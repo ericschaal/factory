@@ -1,14 +1,14 @@
 # Factory settings for one repository. Copy to .factory/config.toml in the
-# repo (tracked or not), or point FACTORY_CONFIG at it. The skills hold no
-# project facts: everything repo-specific lives here or in the repo's
-# CLAUDE.md / AGENTS.md. Values shown are the defaults.
+# repo. The skills hold no project facts: everything repo-specific lives here
+# or in the repo's CLAUDE.md / AGENTS.md.
 
 [repo]
-remote = "origin"
 # Branch PRs target and the dispatcher merges into.
 default_branch = "main"
-# How the dispatcher merges: "squash", "merge" or "rebase".
-merge_method = "squash"
+# How the dispatcher merges: "squash", "merge" or "rebase". Check branch
+# rulesets as well as the repo settings: a ruleset can refuse a method the
+# settings allow.
+merge_method = "merge"
 # Check names that must pass before review and merge. Empty: every check on the PR.
 required_checks = []
 
@@ -18,32 +18,18 @@ setup = ""
 # The local check implement-bead runs until green, for example "make test".
 test = ""
 
-[pr]
-# Open PRs as drafts. Use it when CI runs on drafts and the dispatcher marks
-# them ready before merge.
-draft = false
-
-[worktree]
-# Where implement-bead puts bead worktrees, relative to the main checkout.
-# "{repo}" is the repo directory name.
-dir = "../{repo}.worktrees"
-
 [review]
 # Review rounds on one PR before the bead goes to the team lead.
 max_rounds = 3
 
-# Read by the dispatcher (step 2), never by the skills.
-[dispatch]
-# Retries of a failed run before escalating.
-retries = 1
-
+# Read by the dispatcher (step 2), never by the skills. A reviewer never uses
+# the author's model.
 [models]
-# Backend and model per role. A reviewer never uses the author's model.
 backend = "claude"
 plan = "opus"
 implement = "sonnet"
-# Used on a retry, or for size:m beads.
-implement_strong = "opus"
+# On a retry, or for size:m beads.
+implement_retry = "opus"
 review = "opus"
 # Cheap helpers, such as CI log summaries.
 helper = "haiku"

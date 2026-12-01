@@ -49,14 +49,15 @@ Read first, relative to this skill's base directory:
 Find the bead's PR and branch as the contract says ("The bead's PR and
 branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
 **changes** mode, it is the PR's head branch, whatever its name. The base is
-`<remote>/<default_branch>` from config.
+`origin/<default_branch>` from config. Worktrees live in
+`../<repo>.worktrees/<id>`, next to the main checkout.
 
 - If the current directory is already a worktree on that branch, the
   dispatcher made it: use it.
-- Otherwise, from the main checkout, run `git fetch <remote>`, then:
-  - **new**: `git worktree add <worktree_dir>/<id> -b bead/<id> <remote>/<default_branch>`;
+- Otherwise, from the main checkout, run `git fetch origin`, then:
+  - **new**: `git worktree add ../<repo>.worktrees/<id> -b bead/<id> origin/<default_branch>`;
     if the branch already exists from an earlier attempt, add the worktree on it.
-  - **changes**: `git worktree add <worktree_dir>/<id> -B <branch> <remote>/<branch>`.
+  - **changes**: `git worktree add ../<repo>.worktrees/<id> -B <branch> origin/<branch>`.
     If the branch is already checked out in another worktree, work there.
 - Work only inside that worktree: `cd` into it once, on its own, and run
   everything from there. If the session may not enter it (a permission
@@ -71,7 +72,7 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
 - **changes mode**: work through the review's numbered list (the latest
   `review-pr` run record and the GitHub review on the PR). Fix each item, or
   say why not. If the record says "rebase on <default branch>", rebase onto
-  `<remote>/<default_branch>` and push with `--force-with-lease` to the
+  `origin/<default_branch>` and push with `--force-with-lease` to the
   bead's branch only.
 
 ## 5. Run the checks until green
@@ -92,9 +93,8 @@ the head you push. If it could not run at all, escalate and say why.
 
 - Commit in the repo's commit style (for example Conventional Commits),
   mentioning the bead id. Several small commits are fine.
-- `git push -u <remote> <branch>`. Never push to any other branch.
-- **new**: `gh pr create --base <default_branch> --head <branch>` (add
-  `--draft` if config `pr.draft` is true). Use this body:
+- `git push -u origin <branch>`. Never push to any other branch.
+- **new**: `gh pr create --base <default_branch> --head <branch>`. Use this body:
 
   ```
   Bead: <id> — <title>

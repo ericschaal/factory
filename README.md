@@ -48,7 +48,7 @@ Headless runs need permission to run `bd`, `git`, `gh` and the repo's test
 command, through `--allowedTools` or the repo's Claude settings. Put the prompt
 after `--`: `--allowedTools` otherwise swallows it. implement-bead works in a
 worktree outside the checkout, so pass `--add-dir` for the worktree folder
-(config `worktree.dir`). Without it, Claude Code refuses to `cd` there and the
+(`../<repo>.worktrees`). Without it, Claude Code refuses to `cd` there and the
 run escalates. Review with a
 different model from the one that implemented.
 
@@ -75,8 +75,7 @@ When the dispatcher starts a skill it sets:
 
 - `FACTORY_RUN_ID`: it has already claimed the bead with
   `bd --actor $FACTORY_RUN_ID update <id> --claim`;
-- `FACTORY_MODEL` and `FACTORY_SESSION_ID`;
-- optionally `FACTORY_CONFIG`.
+- `FACTORY_MODEL` and `FACTORY_SESSION_ID`.
 
 Without `FACTORY_RUN_ID` a skill uses `manual-<UTC timestamp>` as the run id
 and claims the bead itself.
@@ -94,4 +93,6 @@ Notes for step 2:
   in a trial, an agent typed a sha by hand and got it wrong.
 - Start implement-bead with the bead's worktree as its working directory (or
   `--add-dir` it).
+- Detect the merge method from branch rulesets as well as repo settings: in
+  the trial, Prysm's settings allowed squash but a ruleset refused it.
 - A repo can override a skill with its own copy in `.factory/skills/<name>/`.

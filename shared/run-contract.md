@@ -51,7 +51,6 @@ environment also holds:
 | `FACTORY_RUN_ID` | The run id. The dispatcher has already claimed the bead with it. |
 | `FACTORY_MODEL` | The model id running this skill. |
 | `FACTORY_SESSION_ID` | The agent session id, so a later run can resume it. |
-| `FACTORY_CONFIG` | Optional path to the config file. |
 
 Read them with `env | grep '^FACTORY_'` (macOS `printenv` takes a single
 name, so a multi-name call prints nothing). Do not guess them.
@@ -69,9 +68,8 @@ Run by hand (no `FACTORY_RUN_ID`):
 
 Read the first file that exists:
 
-1. `$FACTORY_CONFIG`;
-2. `.factory/config.toml` in the current checkout;
-3. `.factory/config.toml` in the main checkout (the first path that
+1. `.factory/config.toml` in the current checkout;
+2. `.factory/config.toml` in the main checkout (the first path that
    `git worktree list` prints). The config may be untracked, so a fresh
    worktree may not have it.
 

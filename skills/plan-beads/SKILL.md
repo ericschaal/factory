@@ -87,7 +87,7 @@ so there is no release step: the record plus the labels are the outcome.
 
 1. Find the branch and its PR: `gh pr list --head <branch> --state all`. A
    merged or closed PR: stop and say so. Read the commits
-   (`git log <remote>/<default_branch>..<remote>/<branch>`), the diff, and any
+   (`git log origin/<default_branch>..origin/<branch>`), the diff, and any
    bead id the branch name or commits mention (it may no longer exist).
 2. File one bead that describes the change as it should be: title,
    description, and acceptance criteria inferred from the commits and the
@@ -97,7 +97,7 @@ so there is no release step: the record plus the labels are the outcome.
    If the branch clearly does more than one thing, or you cannot tell what it
    is for, say so in the bead and escalate it rather than guessing.
 3. If there is no open PR, open one against the default branch from the
-   existing branch, as a draft if config `pr.draft` is true. Use the PR body
+   existing branch. Use the PR body
    from implement-bead (bead link, acceptance criteria with evidence), and
    mark the criteria as inferred. Never push to, rebase or rename the branch.
 4. Write the run record (`mode: adopt`, `pr:` the PR URL, `head:` the PR's
