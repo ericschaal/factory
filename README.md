@@ -37,7 +37,7 @@ Then `/factory:plan-beads plan <goal>` or `/factory:plan-beads groom all`.
 Headless, one bead:
 
 ```bash
-claude -p --plugin-dir /path/to/factory --model sonnet --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
+claude -p --plugin-dir /path/to/factory --add-dir ../<repo>.worktrees --model sonnet --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
 ```
 
 ```bash
@@ -46,7 +46,10 @@ claude -p --plugin-dir /path/to/factory --model opus --allowedTools "Read,Grep,G
 
 Headless runs need permission to run `bd`, `git`, `gh` and the repo's test
 command, through `--allowedTools` or the repo's Claude settings. Put the prompt
-after `--`: `--allowedTools` otherwise swallows it. Review with a
+after `--`: `--allowedTools` otherwise swallows it. implement-bead works in a
+worktree outside the checkout, so pass `--add-dir` for the worktree folder
+(config `worktree.dir`). Without it, Claude Code refuses to `cd` there and the
+run escalates. Review with a
 different model from the one that implemented.
 
 To move a bead from `stage:ci` to `stage:review` by hand (the dispatcher's
@@ -88,4 +91,6 @@ Notes for step 2:
   removes the worktree and branch.
 - Merge gate: the PR head must equal the `head:` in the latest `review-pr`
   record with `verdict: merge`.
+- Start implement-bead with the bead's worktree as its working directory (or
+  `--add-dir` it).
 - A repo can override a skill with its own copy in `.factory/skills/<name>/`.
