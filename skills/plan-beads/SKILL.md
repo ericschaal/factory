@@ -37,8 +37,9 @@ With no argument, ask which mode and what to plan.
 
 1. **Title**: says the change, not the area ("Reject an empty receiver host
    when settings load", not "Receiver URL bug").
-2. **Description**: what is wrong or wanted, why it matters, and how to
-   reproduce it for a bug. Plain words, a few lines.
+2. **Description**: what is wrong or wanted and why it matters, in plain
+   words, a few lines. A bug also gets a `## Steps to Reproduce` section
+   (`bd lint` checks for it).
 3. **Acceptance criteria**: a `- [ ]` checklist. Each item is checkable by
    reading the diff, running a command, or using the product. Include the test
    that proves the change ("a unit test covers an empty host"). No "works
