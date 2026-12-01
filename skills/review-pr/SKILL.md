@@ -59,8 +59,16 @@ Check, in order:
 4. **Scope.** Changes outside the bead's design scope, unrelated refactors, or
    new dependencies. Small incidental fixes are fine if noted in the PR;
    anything else means `changes` ("drop X, it is out of scope").
-5. **Bugs.** Logic errors, unhandled errors, races, resource leaks, broken
-   callers, security problems. Concrete only: inputs, then the wrong result.
+5. **Bugs.** Run Claude Code's code-review skill on the PR at effort `high`:
+   invoke the `code-review` skill with the arguments `high <pr number>`.
+   Never pass `--comment` or `--fix`: findings come back to you and nothing is
+   posted or changed. Check each finding against the code at the reviewed
+   head, and drop the ones that do not hold. A confirmed finding that breaks
+   behaviour, safety or a criterion becomes a numbered change. A minor one
+   (nit, hardening, future risk) becomes a follow-up. If the skill is not
+   available, review by hand instead: logic errors, unhandled errors, races,
+   leaks, broken callers, security; concrete inputs, then the wrong result.
+   Say in the handoff which way you reviewed.
 6. **Tests.** The changed behaviour is tested, and no test was weakened or
    skipped to pass.
 7. **Repo rules.** Commit style, docs, generated files, and anything the
