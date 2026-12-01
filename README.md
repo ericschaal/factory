@@ -99,4 +99,7 @@ Notes for step 2:
   refuses the method, the dispatcher re-reads the rules, retries once, then
   flags the lead. In the trial, Prysm's settings allowed squash but a ruleset
   refused it.
+- After updating a branch from the default branch: if the PR's diff against
+  its merge base is unchanged, the earlier merge verdict still holds once CI
+  is green, so no new review round is needed.
 - A repo can override a skill with its own copy in `.factory/skills/<name>/`.
