@@ -37,15 +37,16 @@ Then `/factory:plan-beads plan <goal>` or `/factory:plan-beads groom all`.
 Headless, one bead:
 
 ```bash
-claude -p --plugin-dir /path/to/factory --model sonnet --permission-mode acceptEdits "/factory:implement-bead <bead-id>"
+claude -p --plugin-dir /path/to/factory --model sonnet --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
 ```
 
 ```bash
-claude -p --plugin-dir /path/to/factory --model opus "/factory:review-pr <bead-id>"
+claude -p --plugin-dir /path/to/factory --model opus --allowedTools "Read,Grep,Glob,Bash" -- "/factory:review-pr <bead-id>"
 ```
 
 Headless runs need permission to run `bd`, `git`, `gh` and the repo's test
-command, through `--allowedTools` or the repo's Claude settings. Review with a
+command, through `--allowedTools` or the repo's Claude settings. Put the prompt
+after `--`: `--allowedTools` otherwise swallows it. Review with a
 different model from the one that implemented.
 
 To move a bead from `stage:ci` to `stage:review` by hand (the dispatcher's

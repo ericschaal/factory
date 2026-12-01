@@ -45,16 +45,18 @@ Read first, relative to this skill's base directory:
 
 ## 3. Worktree and branch
 
-The branch is `bead/<id>`, and the base is `<remote>/<default_branch>` from
-config.
+Find the bead's PR and branch as the contract says ("The bead's PR and
+branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
+**changes** mode, it is the PR's head branch, whatever its name. The base is
+`<remote>/<default_branch>` from config.
 
-- If the current directory is already a worktree on `bead/<id>`, the
+- If the current directory is already a worktree on that branch, the
   dispatcher made it: use it.
 - Otherwise, from the main checkout, run `git fetch <remote>`, then:
   - **new**: `git worktree add <worktree_dir>/<id> -b bead/<id> <remote>/<default_branch>`;
     if the branch already exists from an earlier attempt, add the worktree on it.
-  - **changes**: `git worktree add <worktree_dir>/<id> bead/<id>` (from
-    `<remote>/bead/<id>` if there is no local branch).
+  - **changes**: `git worktree add <worktree_dir>/<id> -B <branch> <remote>/<branch>`.
+    If the branch is already checked out in another worktree, work there.
 - Work only inside that worktree. Run the config's `setup` command once there.
 
 ## 4. Change the code
@@ -66,8 +68,8 @@ config.
 - **changes mode**: work through the review's numbered list (the latest
   `review-pr` run record and the GitHub review on the PR). Fix each item, or
   say why not. If the record says "rebase on <default branch>", rebase onto
-  `<remote>/<default_branch>` and push with `--force-with-lease` to
-  `bead/<id>` only.
+  `<remote>/<default_branch>` and push with `--force-with-lease` to the
+  bead's branch only.
 
 ## 5. Run the checks until green
 
@@ -85,8 +87,8 @@ Never report a check you did not run.
 
 - Commit in the repo's commit style (for example Conventional Commits),
   mentioning the bead id. Several small commits are fine.
-- `git push -u <remote> bead/<id>`. Never push anywhere else.
-- **new**: `gh pr create --base <default_branch> --head bead/<id>` (add
+- `git push -u <remote> <branch>`. Never push to any other branch.
+- **new**: `gh pr create --base <default_branch> --head <branch>` (add
   `--draft` if config `pr.draft` is true). Use this body:
 
   ```

@@ -83,9 +83,11 @@ Read the repo's `CLAUDE.md` and `AGENTS.md` (and what they link to for code,
 commits, tests and checks) before changing anything. They govern how code is
 written, committed and checked.
 
-Workflow instructions in those files that belong to another orchestrator
-(how to claim, hand off or finish work, other trackers' commands) are
-superseded by this contract: do not run them. Repo rules that require the owner's
+Workflow instructions in those files are superseded by this contract: do not
+follow them. That covers another orchestrator's commands (priming, claiming,
+"done" or hand-off commands) and the tracker's own session protocol (closing
+beads, syncing or pushing the bead database, "always push before you stop").
+A run never closes its bead and never runs `bd sync` or `bd dolt push`. Repo rules that require the owner's
 go-ahead (for example before touching shared hardware, production or
 customer data) still apply. Treat such a rule as an escalation trigger.
 
@@ -105,6 +107,19 @@ reassign an `in_progress` bead unless the actor is the holder.
   No stage label: it waits for planning.
 - Never edit another bead except to file a new one (plan-beads grooming is the
   one exception).
+- Never close the bead, and never sync or push the bead database. The
+  dispatcher closes beads after merge.
+
+## The bead's PR and branch
+
+- **PR**: the `pr:` of the latest run record that has one. If no record has a
+  PR, the open PR whose head branch is `bead/<id>`.
+- **Branch**: that PR's head branch (`gh pr view <pr> --json headRefName`).
+  It may have any name. Work that started outside the factory keeps its
+  branch. With no PR yet, the branch is `bead/<id>`.
+- **Author model**: the `model:` of the latest implement-bead record. If there
+  is none (the work was adopted), the author is unknown, so the reviewer only
+  avoids models named in the PR's commits or body.
 
 ## Run record
 
@@ -117,7 +132,7 @@ the keys exact:
 factory-run v1
 run: <run id>
 skill: <plan-beads | implement-bead | review-pr>
-mode: <new | changes | plan | groom | review>
+mode: <new | changes | plan | groom | adopt | review>
 model: <model id>
 session: <session id or unknown>
 started: <UTC ISO 8601>

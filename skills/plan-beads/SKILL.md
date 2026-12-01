@@ -1,7 +1,7 @@
 ---
 name: plan-beads
-description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps, stage:implement) and file them straight away. Use when the user wants work planned, broken down, groomed or queued for the factory.
-argument-hint: "[plan <goal or notes> | groom <bead id…|all>]"
+description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps, stage:implement) and file them straight away, or adopt an existing branch or PR into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
+argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch or PR>]"
 ---
 
 # plan-beads
@@ -27,6 +27,8 @@ says.
   `all` for open beads without a stage label. Grooming is the one case where a
   skill edits beads it did not file. Never touch a bead that is `in_progress`
   or past `stage:implement`.
+- **adopt**: bring work done outside the factory (an existing branch or PR)
+  into the pipeline. See "Adopting a branch or PR" below.
 
 With no argument, ask which mode and what to plan.
 
@@ -77,6 +79,28 @@ Each bead you file or groom gets one run record (`skill: plan-beads`,
 `mode: plan|groom`, `pr: none`, `head: none`). In the handoff, note what you
 checked and any reversible choice you made. plan-beads does not claim beads,
 so there is no release step: the record plus the labels are the outcome.
+
+## Adopting a branch or PR
+
+1. Find the branch and its PR: `gh pr list --head <branch> --state all`. A
+   merged or closed PR: stop and say so. Read the commits
+   (`git log <remote>/<default_branch>..<remote>/<branch>`), the diff, and any
+   bead id the branch name or commits mention (it may no longer exist).
+2. File one bead that describes the change as it should be: title,
+   description, and acceptance criteria inferred from the commits and the
+   diff. Each criterion must be something a reviewer can check against this
+   branch, including the tests the change needs. The design names the files
+   it touches, with an Out of scope line. Add size, priority and area as usual.
+   If the branch clearly does more than one thing, or you cannot tell what it
+   is for, say so in the bead and escalate it rather than guessing.
+3. If there is no open PR, open one against the default branch from the
+   existing branch, as a draft if config `pr.draft` is true. Use the PR body
+   from implement-bead (bead link, acceptance criteria with evidence), and
+   mark the criteria as inferred. Never push to, rebase or rename the branch.
+4. Write the run record (`mode: adopt`, `pr:` the PR URL, `head:` the PR's
+   head sha, the handoff naming the original branch), then label the bead
+   `stage:ci`. CI runs on the PR, and the dispatcher moves the bead to review
+   when it finishes. Later runs find the PR and branch from this record.
 
 ## Finish
 

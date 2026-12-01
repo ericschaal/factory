@@ -25,19 +25,19 @@ detached worktree to run tests, then remove the worktree.
 2. Read the config. `bd show <id> --json`. If it is not labelled
    `stage:review`, stop and write nothing. Claim the bead by hand, or check the
    dispatcher's claim.
-3. Read `bd comments <id>`. The latest `implement-bead` run record gives the PR
-   URL, the author's model and the pushed head. Fall back to
-   `gh pr list --head bead/<id> --state open`.
-4. If your model is the author's model, stop: escalate with the question "who
-   should review this?". A model must not review its own work.
+3. Read `bd comments <id>`. Find the PR, its branch and the author's model as
+   the contract says ("The bead's PR and branch"). If there is no open PR,
+   escalate.
+4. If your model is the author's model, stop and escalate with the question
+   "who should review this?". A model must not review its own work.
 5. Round = the number of earlier `review-pr` run records for this PR, plus one.
 
 ## 2. Gather
 
 - `gh pr view <pr> --json number,headRefOid,baseRefName,isDraft,mergeable,body,files,commits`
   and `gh pr diff <pr>`. Record `headRefOid`: it is the sha you review.
-- If it differs from the head in the implement run record, review the PR head,
-  and note that in the handoff.
+- If it differs from the `head:` of the latest run record, review the PR
+  head and note that in the handoff.
 - CI: `gh pr checks <pr>`. The config's `required_checks` must all pass; if
   that list is empty, every check must pass.
 - Read the repo's `CLAUDE.md` / `AGENTS.md` rules for code, tests and commits,
