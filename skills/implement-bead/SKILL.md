@@ -58,7 +58,8 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
     if the branch already exists from an earlier attempt, add the worktree on it.
   - **changes**: `git worktree add <worktree_dir>/<id> -B <branch> <remote>/<branch>`.
     If the branch is already checked out in another worktree, work there.
-- Work only inside that worktree. Run the config's `setup` command once there.
+- Work only inside that worktree: `cd` into it once, on its own, and run
+  everything from there. Run the config's `setup` command once there.
 
 ## 4. Change the code
 
@@ -82,7 +83,9 @@ Fix and re-run until it passes. Escalate when:
 - it fails for a reason outside the bead (broken default branch, missing tool,
   flaky infrastructure). Say which in the question.
 
-Never report a check you did not run.
+Never report a check you did not run. Advancing to `stage:ci` requires the
+config's `test` command (not a subset of it) to have passed in this run, at
+the head you push. If it could not run at all, escalate and say why.
 
 ## 6. Commit, push, PR
 

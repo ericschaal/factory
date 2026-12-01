@@ -53,8 +53,8 @@ environment also holds:
 | `FACTORY_SESSION_ID` | The agent session id, so a later run can resume it. |
 | `FACTORY_CONFIG` | Optional path to the config file. |
 
-Read them with `printenv FACTORY_RUN_ID FACTORY_MODEL FACTORY_SESSION_ID FACTORY_CONFIG`.
-Do not guess them.
+Read them with `env | grep '^FACTORY_'` (macOS `printenv` takes a single
+name, so a multi-name call prints nothing). Do not guess them.
 
 Run by hand (no `FACTORY_RUN_ID`):
 
@@ -173,6 +173,10 @@ to `open`. The next run reads every comment since the last run record, and treat
 the lead's comment as the answer.
 
 ## Shared rules
+
+- Run one command per Bash call where you can, from the right directory
+  (`git -C <dir>`, or `cd <dir>` alone first). Headless permission rules match
+  whole commands, and a `cd … && …` chain is often refused.
 
 - Stay inside the bead. File what you find instead of widening scope.
 - Never merge, push to the default branch, or change CI unless the bead says
