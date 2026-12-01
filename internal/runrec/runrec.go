@@ -260,3 +260,11 @@ func (w Write) String() string {
 	}
 	return b.String()
 }
+
+// GetOr returns a field, or def when the record is nil or lacks it.
+func (r *Record) GetOr(k, def string) string {
+	if r == nil || r.Fields[k] == "" {
+		return def
+	}
+	return r.Fields[k]
+}
