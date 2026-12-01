@@ -1,0 +1,35 @@
+# Factory settings for one repository. Copy to .factory/config.toml in the
+# repo. The skills hold no project facts: everything repo-specific lives here
+# or in the repo's CLAUDE.md / AGENTS.md.
+
+[repo]
+# Branch PRs target and the dispatcher merges into.
+default_branch = "main"
+# How the dispatcher merges: "squash", "merge" or "rebase". Check branch
+# rulesets as well as the repo settings: a ruleset can refuse a method the
+# settings allow.
+merge_method = "merge"
+# Check names that must pass before review and merge. Empty: every check on the PR.
+required_checks = []
+
+[commands]
+# Run once in a fresh worktree (install dependencies, generate code). Empty: nothing.
+setup = ""
+# The local check implement-bead runs until green, for example "make test".
+test = ""
+
+[review]
+# Review rounds on one PR before the bead goes to the team lead.
+max_rounds = 3
+
+# Read by the dispatcher (step 2), never by the skills. A reviewer never uses
+# the author's model.
+[models]
+backend = "claude"
+plan = "opus"
+implement = "sonnet"
+# On a retry, or for size:m beads.
+implement_retry = "opus"
+review = "opus"
+# Cheap helpers, such as CI log summaries.
+helper = "haiku"

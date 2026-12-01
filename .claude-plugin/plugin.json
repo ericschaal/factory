@@ -1,0 +1,8 @@
+{
+  "name": "factory",
+  "version": "0.1.0",
+  "description": "Generic skills that move beads through plan, implement and review: plan-beads, implement-bead, review-pr.",
+  "author": { "name": "Eric Schaal" },
+  "repository": "https://github.com/ericschaal/factory",
+  "license": "MIT"
+}
