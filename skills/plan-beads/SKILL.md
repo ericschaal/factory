@@ -52,7 +52,10 @@ With no argument, ask which mode and what to plan.
 
 Investigate before you write: read the code the bead touches, so that the
 scope hint names real files and the criteria match real behaviour. Keep the
-investigation proportional. You are planning, not implementing.
+investigation proportional: you are planning, not implementing. Read the code
+yourself, and do not fan out to parallel subagents unless the lead asks. For
+an open-ended "find work" request, look at a few likely areas, then stop at
+the number of beads asked for.
 
 ## When to ask
 
@@ -75,7 +78,7 @@ Add `stage:implement` only when the bead meets the whole bar. An epic gets no
 stage label.
 
 Each bead you file or groom gets one run record (`skill: plan-beads`,
-`mode: plan|groom`, `pr: none`, `head: none`). In the handoff, note what you
+`mode: plan|groom`, `pr: none`, `head: none`; adopt has its own, below). In the handoff, note what you
 checked and any reversible choice you made. plan-beads does not claim beads,
 so there is no release step: the record plus the labels are the outcome.
 
