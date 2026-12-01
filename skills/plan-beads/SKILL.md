@@ -14,6 +14,7 @@ Read first, relative to this skill's base directory:
 
 - `../../shared/run-contract.md`: bead fields, stage labels, bd usage, run
   record, outcome.
+- `../../shared/bd.md`: the bd commands to use, and who may change what.
 - `../../shared/team-lead.md`: what to ask the lead and what to decide yourself.
 
 Then read the repo's `CLAUDE.md` / `AGENTS.md` and the config, as the contract

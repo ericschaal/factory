@@ -13,6 +13,7 @@ Read first, relative to this skill's base directory:
 
 - `../../shared/run-contract.md`: inputs, config, bd usage, run record,
   outcome. Follow it exactly.
+- `../../shared/bd.md`: the bd commands to use, and who may change what.
 - `../../shared/team-lead.md`: when to escalate.
 
 ## 1. Start

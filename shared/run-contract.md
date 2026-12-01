@@ -53,6 +53,9 @@ environment also holds:
 | `FACTORY_SESSION_ID` | The agent session id, so a later run can resume it. |
 | `FACTORY_CONFIG` | Optional path to the config file. |
 
+Read them with `printenv FACTORY_RUN_ID FACTORY_MODEL FACTORY_SESSION_ID FACTORY_CONFIG`.
+Do not guess them.
+
 Run by hand (no `FACTORY_RUN_ID`):
 
 - run id: `manual-<UTC time as YYYYMMDDTHHMMSSZ>`, for example
@@ -74,7 +77,8 @@ Read the first file that exists:
 
 The keys are documented in `config.example.toml` at the plugin root. A missing
 key takes the default shown there. With no config at all, read the default
-branch from `git symbolic-ref refs/remotes/origin/HEAD`. Take the setup and test
+branch from `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`
+(a local `origin/HEAD` can be stale). Take the setup and test
 commands from the repo's docs. Say in your handoff that no config was found.
 
 ## Repo rules and precedence
@@ -87,28 +91,15 @@ Workflow instructions in those files are superseded by this contract: do not
 follow them. That covers another orchestrator's commands (priming, claiming,
 "done" or hand-off commands) and the tracker's own session protocol (closing
 beads, syncing or pushing the bead database, "always push before you stop").
-A run never closes its bead and never runs `bd sync` or `bd dolt push`. Repo rules that require the owner's
-go-ahead (for example before touching shared hardware, production or
+Repo rules that require the owner's go-ahead (for example before touching shared hardware, production or
 customer data) still apply. Treat such a rule as an escalation trigger.
 
 ## bd usage
 
-Every bd write in a run passes `--actor "$RUN"`. bd refuses to release or
-reassign an `in_progress` bead unless the actor is the holder.
-
-- Claim (by hand only): `bd --actor "$RUN" update <id> --claim`. When
-  dispatched, check instead that `bd show <id> --json` has `assignee == $RUN`
-  and `status == in_progress`. If not, stop without writing anything.
-- Lease: a claim holds a lease of about five minutes. The dispatcher renews it.
-  By hand, run `bd --actor "$RUN" heartbeat <id>` before and after any step that
-  may take minutes (setup, the test command, waiting for CI).
-- File a discovered bead:
-  `bd --actor "$RUN" create "<title>" -t <bug|task|chore> -p <0-4> -d "<what and why>" --acceptance "<checklist>" --design "<scope hint>" -l size:s --deps discovered-from:<id> --silent`.
-  No stage label: it waits for planning.
-- Never edit another bead except to file a new one (plan-beads grooming is the
-  one exception).
-- Never close the bead, and never sync or push the bead database. The
-  dispatcher closes beads after merge.
+Every bd command a skill runs is in `bd.md`, next to this file, with who may
+change what. In short: every write passes `--actor "$RUN"`. A run never closes
+its bead and never syncs or pushes the bead database. It edits no other bead
+except to file a new one (plan-beads grooming is the one exception).
 
 ## The bead's PR and branch
 
