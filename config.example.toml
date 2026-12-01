@@ -5,10 +5,10 @@
 [repo]
 # Branch PRs target and the dispatcher merges into.
 default_branch = "main"
-# How the dispatcher merges: "squash", "merge" or "rebase". Check branch
-# rulesets as well as the repo settings: a ruleset can refuse a method the
-# settings allow.
-merge_method = "merge"
+# Written by `factory init` (step 2), not by hand: the merge methods the default
+# branch actually accepts, read from rulesets and branch protection as well as
+# the repo settings. The dispatcher merges with one of these.
+merge_methods = []
 # Check names that must pass before review and merge. Empty: every check on the PR.
 required_checks = []
 

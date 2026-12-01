@@ -26,9 +26,10 @@ A bead in the pipeline has exactly one stage label:
 | --- | --- | --- |
 | `stage:implement` | implement-bead, new mode | `stage:ci` |
 | `stage:ci` | dispatcher waits for the required checks | `stage:review`, or `stage:changes` if checks fail |
+| | dispatcher, when the branch is behind the default branch | updates it from the default branch on GitHub; if that conflicts, `stage:changes` with "update from <default branch>" |
 | `stage:review` | review-pr | `stage:merge` or `stage:changes` |
 | `stage:changes` | implement-bead, changes mode (same author and session where possible) | `stage:ci` |
-| `stage:merge` | dispatcher merges | closed |
+| `stage:merge` | dispatcher merges, if the PR head is the reviewed head | closed; a new head (for example after an update from the default branch) goes back to `stage:ci` |
 
 A bead with no stage label is waiting for planning. Discovered beads are filed
 that way.

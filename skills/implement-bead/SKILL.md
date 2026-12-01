@@ -71,9 +71,11 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
 - Something wrong but outside scope: file a discovered bead (contract) and go on.
 - **changes mode**: work through the review's numbered list (the latest
   `review-pr` run record and the GitHub review on the PR). Fix each item, or
-  say why not. If the record says "rebase on <default branch>", rebase onto
-  `origin/<default_branch>` and push with `--force-with-lease` to the
-  bead's branch only.
+  say why not.
+- **changes mode, "update from <default branch>"**: merge
+  `origin/<default_branch>` into the branch, resolve the conflicts inside the
+  bead's scope (escalate if a conflict needs a decision outside it), run the
+  checks and push. No rebase, no force push.
 
 ## 5. Run the checks until green
 

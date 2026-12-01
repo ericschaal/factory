@@ -93,6 +93,10 @@ Notes for step 2:
   in a trial, an agent typed a sha by hand and got it wrong.
 - Start implement-bead with the bead's worktree as its working directory (or
   `--add-dir` it).
-- Detect the merge method from branch rulesets as well as repo settings: in
-  the trial, Prysm's settings allowed squash but a ruleset refused it.
+- Merge method: `factory init` reads the methods the default branch accepts
+  (rulesets and branch protection, not only repo settings) into
+  `repo.merge_methods`. The dispatcher merges with one of them. If GitHub
+  refuses the method, the dispatcher re-reads the rules, retries once, then
+  flags the lead. In the trial, Prysm's settings allowed squash but a ruleset
+  refused it.
 - A repo can override a skill with its own copy in `.factory/skills/<name>/`.
