@@ -66,13 +66,11 @@ File or groom the bead as far as you can, then escalate it per the contract.
 
 ## Filing
 
-```
-bd --actor "$RUN" create "<title>" -t <bug|feature|task|chore> -p <n> \
-  -d "<description>" --acceptance "<checklist>" --design "<scope hint>" \
-  -l size:s,stage:implement[,area:<x>] [--parent <epic>] [--deps <id>,…] --silent
-```
-
-Grooming: `bd --actor "$RUN" update <id> --title … -d … --acceptance … --design … --add-label …`.
+Use the create and edit commands in `bd.md`. File a bead with labels
+`size:s|m`, `stage:implement` and, optionally, `area:<x>`. Group beads under an
+epic with `--parent`, and add `--deps` for order. Run `bd lint <id>` on each
+bead you file or groom; it must report no warnings. Children inherit the epic's
+labels, so never put a stage label on an epic.
 Add `stage:implement` only when the bead meets the whole bar. An epic gets no
 stage label.
 
