@@ -134,6 +134,11 @@ head: <commit sha the run ended on or reviewed, or none>
 handoff: <1-3 short lines for the next run or the lead>
 ```
 
+Never type a sha, URL or time from memory. Copy the full 40-character sha
+from the output of `git rev-parse HEAD` (or the PR's `headRefOid`), and check
+it with `git cat-file -e <sha>` before posting the record. A wrong `head:`
+blocks the merge.
+
 Extra keys by skill:
 
 - review-pr adds `verdict: merge | changes | escalate | none` and `round: <n>`;

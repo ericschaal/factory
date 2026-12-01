@@ -90,7 +90,8 @@ Notes for step 2:
 - After merge it closes the bead, files the reviewer's `followups:`, and
   removes the worktree and branch.
 - Merge gate: the PR head must equal the `head:` in the latest `review-pr`
-  record with `verdict: merge`.
+  record with `verdict: merge`. Check every `head:` with `git cat-file -e`:
+  in a trial, an agent typed a sha by hand and got it wrong.
 - Start implement-bead with the bead's worktree as its working directory (or
   `--add-dir` it).
 - A repo can override a skill with its own copy in `.factory/skills/<name>/`.
