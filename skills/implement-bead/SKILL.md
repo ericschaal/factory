@@ -1,0 +1,123 @@
+---
+name: implement-bead
+description: Implement one bead end to end on branch bead/<id> in its own worktree, run the repo's local checks until green, push and open or update the PR, then hand the bead to CI. Runs headless. Use with a bead id labelled stage:implement (new mode) or stage:changes (changes mode).
+argument-hint: "<bead id>"
+---
+
+# implement-bead
+
+You implement one bead and hand it on. Work without a human: when something
+needs the lead, escalate instead of waiting.
+
+Read first, relative to this skill's base directory:
+
+- `../../shared/run-contract.md`: inputs, config, bd usage, run record,
+  outcome. Follow it exactly.
+- `../../shared/team-lead.md`: when to escalate.
+
+## 1. Start
+
+1. Work out `$RUN`, the model and the session (contract, Inputs). Note the
+   start time.
+2. Read the config.
+3. `bd show <id> --json`. The mode comes from the stage label:
+   `stage:implement` → **new**, `stage:changes` → **changes**. Any other
+   stage, or a closed bead: stop and write nothing.
+4. Claim by hand, or check the dispatcher's claim (contract, bd usage).
+5. Read `bd comments <id>`: earlier run records (PR link, handoff), and any
+   answer from the lead after the last record. An answer from the lead
+   overrides your own reading of the bead.
+6. Read the repo's `CLAUDE.md` / `AGENTS.md` and the docs they point to for
+   code, commits and tests. Precedence is in the contract: another
+   orchestrator's workflow commands are not yours to run.
+
+## 2. Check the bead is implementable
+
+- **Acceptance criteria.** If there are none, derive them from the description
+  only when exactly one reading is reasonable. List them in the PR under
+  "Derived acceptance criteria". If two readings would ship different
+  behaviour, escalate.
+- **Size.** If the work is clearly bigger than its size label (several
+  unrelated changes, or more than one PR's worth), escalate and propose a
+  split.
+- **Repo rules.** If the repo requires the owner's go-ahead for something the
+  bead needs, and the bead does not record that go-ahead, escalate.
+
+## 3. Worktree and branch
+
+The branch is `bead/<id>`, and the base is `<remote>/<default_branch>` from
+config.
+
+- If the current directory is already a worktree on `bead/<id>`, the
+  dispatcher made it: use it.
+- Otherwise, from the main checkout, run `git fetch <remote>`, then:
+  - **new**: `git worktree add <worktree_dir>/<id> -b bead/<id> <remote>/<default_branch>`;
+    if the branch already exists from an earlier attempt, add the worktree on it.
+  - **changes**: `git worktree add <worktree_dir>/<id> bead/<id>` (from
+    `<remote>/bead/<id>` if there is no local branch).
+- Work only inside that worktree. Run the config's `setup` command once there.
+
+## 4. Change the code
+
+- Do what the acceptance criteria ask, inside the design's scope. Follow the
+  repo's conventions.
+- Test the changed behaviour. A bug fix comes with a test that fails without it.
+- Something wrong but outside scope: file a discovered bead (contract) and go on.
+- **changes mode**: work through the review's numbered list (the latest
+  `review-pr` run record and the GitHub review on the PR). Fix each item, or
+  say why not. If the record says "rebase on <default branch>", rebase onto
+  `<remote>/<default_branch>` and push with `--force-with-lease` to
+  `bead/<id>` only.
+
+## 5. Run the checks until green
+
+Run the config's `test` command (heartbeat first and after if it is slow).
+Fix and re-run until it passes. Escalate when:
+
+- the same failure comes back after a real fix attempt; or
+- it passes only if you weaken, skip or delete a test; or
+- it fails for a reason outside the bead (broken default branch, missing tool,
+  flaky infrastructure). Say which in the question.
+
+Never report a check you did not run.
+
+## 6. Commit, push, PR
+
+- Commit in the repo's commit style (for example Conventional Commits),
+  mentioning the bead id. Several small commits are fine.
+- `git push -u <remote> bead/<id>`. Never push anywhere else.
+- **new**: `gh pr create --base <default_branch> --head bead/<id>` (add
+  `--draft` if config `pr.draft` is true). Use this body:
+
+  ```
+  Bead: <id> — <title>
+
+  <two or three lines: what changed and why>
+
+  ## Acceptance criteria
+  - [x] <criterion> — <how it is met: test name, file, or command>
+
+  ## Derived acceptance criteria   (only if the bead had none)
+  ## Choices made                   (reversible decisions, one line each)
+  ## Filed                          (discovered beads, if any)
+  ## Checks
+  `<test command>`: passed locally at <short sha>
+  ```
+
+- **changes**: push to the same branch. Post one PR comment answering the
+  review's list by number. Do not open a new PR.
+
+Never merge, never push to the default branch, never edit CI unless the bead
+says so.
+
+## 7. Finish
+
+1. Write the run record (`skill: implement-bead`, `mode: new|changes`,
+   `pr`, `head` = the pushed sha, a short handoff).
+2. Post it, then make exactly one outcome call:
+   - success: advance from `stage:implement` or `stage:changes` to
+     `stage:ci`;
+   - escalation: the question in the record, then block with `needs-human`.
+3. Leave the worktree in place: the dispatcher removes it after merge.
+
+Reply with the bead id, the outcome and the PR link.

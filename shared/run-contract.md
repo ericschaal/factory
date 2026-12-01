@@ -1,0 +1,175 @@
+# Run contract
+
+Every factory skill follows this file. It covers the inputs a run gets, where
+its settings come from, how it claims and releases a bead, the run record it
+leaves and the two ways a run may end.
+
+## Beads hold the queue and all state
+
+A work bead carries:
+
+| Field | Meaning |
+| --- | --- |
+| title, description | What to change and why, in plain words. |
+| acceptance criteria | A checklist (`- [ ] …`). Each item is checkable by reading the diff, running a command or using the product. |
+| design | Scope hint: likely files or modules, and what is out of scope. |
+| label `size:s` or `size:m` | `s`: one focused change. `m`: a few files, still one PR. Anything bigger is split before it is queued. |
+| priority | 0 (urgent) to 4 (someday). |
+| deps, parent | Blocking beads; the epic it belongs to. |
+| label `area:<x>` | Optional. The part of the repo it touches. |
+
+### Stage labels
+
+A bead in the pipeline has exactly one stage label:
+
+| Label | Who acts | Next |
+| --- | --- | --- |
+| `stage:implement` | implement-bead, new mode | `stage:ci` |
+| `stage:ci` | dispatcher waits for the required checks | `stage:review`, or `stage:changes` if checks fail |
+| `stage:review` | review-pr | `stage:merge` or `stage:changes` |
+| `stage:changes` | implement-bead, changes mode (same author and session where possible) | `stage:ci` |
+| `stage:merge` | dispatcher merges | closed |
+
+A bead with no stage label is waiting for planning. Discovered beads are filed
+that way.
+
+### Status is beads-native
+
+- `open`: waiting for its stage's actor.
+- `in_progress`: a run holds it; the assignee is the run id.
+- `blocked` + label `needs-human`: waiting for the team lead. The stage label
+  stays, so the bead resumes at the same stage once answered.
+- `closed`: merged (the dispatcher closes it) or dropped.
+
+## Inputs
+
+A skill is started with a bead id. When the dispatcher starts it, the
+environment also holds:
+
+| Variable | Meaning |
+| --- | --- |
+| `FACTORY_RUN_ID` | The run id. The dispatcher has already claimed the bead with it. |
+| `FACTORY_MODEL` | The model id running this skill. |
+| `FACTORY_SESSION_ID` | The agent session id, so a later run can resume it. |
+| `FACTORY_CONFIG` | Optional path to the config file. |
+
+Run by hand (no `FACTORY_RUN_ID`):
+
+- run id: `manual-<UTC time as YYYYMMDDTHHMMSSZ>`, for example
+  `manual-20261201T170500Z`;
+- model: your own model id; session: `unknown` unless you know it;
+- claim the bead yourself (see below).
+
+`$RUN` below means the run id.
+
+## Config
+
+Read the first file that exists:
+
+1. `$FACTORY_CONFIG`;
+2. `.factory/config.toml` in the current checkout;
+3. `.factory/config.toml` in the main checkout (the first path that
+   `git worktree list` prints). The config may be untracked, so a fresh
+   worktree may not have it.
+
+The keys are documented in `config.example.toml` at the plugin root. A missing
+key takes the default shown there. With no config at all, read the default
+branch from `git symbolic-ref refs/remotes/origin/HEAD`. Take the setup and test
+commands from the repo's docs. Say in your handoff that no config was found.
+
+## Repo rules and precedence
+
+Read the repo's `CLAUDE.md` and `AGENTS.md` (and what they link to for code,
+commits, tests and checks) before changing anything. They govern how code is
+written, committed and checked.
+
+Workflow instructions in those files that belong to another orchestrator
+(how to claim, hand off or finish work, other trackers' commands) are
+superseded by this contract: do not run them. Repo rules that require the owner's
+go-ahead (for example before touching shared hardware, production or
+customer data) still apply. Treat such a rule as an escalation trigger.
+
+## bd usage
+
+Every bd write in a run passes `--actor "$RUN"`. bd refuses to release or
+reassign an `in_progress` bead unless the actor is the holder.
+
+- Claim (by hand only): `bd --actor "$RUN" update <id> --claim`. When
+  dispatched, check instead that `bd show <id> --json` has `assignee == $RUN`
+  and `status == in_progress`. If not, stop without writing anything.
+- Lease: a claim holds a lease of about five minutes. The dispatcher renews it.
+  By hand, run `bd --actor "$RUN" heartbeat <id>` before and after any step that
+  may take minutes (setup, the test command, waiting for CI).
+- File a discovered bead:
+  `bd --actor "$RUN" create "<title>" -t <bug|task|chore> -p <0-4> -d "<what and why>" --acceptance "<checklist>" --design "<scope hint>" -l size:s --deps discovered-from:<id> --silent`.
+  No stage label: it waits for planning.
+- Never edit another bead except to file a new one (plan-beads grooming is the
+  one exception).
+
+## Run record
+
+Each run appends exactly one comment to the bead before it releases the bead.
+Write it to a file and post it with `bd --actor "$RUN" comment <id> --file <path>`.
+The dispatcher counts attempts and review rounds from these comments, so keep
+the keys exact:
+
+```
+factory-run v1
+run: <run id>
+skill: <plan-beads | implement-bead | review-pr>
+mode: <new | changes | plan | groom | review>
+model: <model id>
+session: <session id or unknown>
+started: <UTC ISO 8601>
+ended: <UTC ISO 8601>
+outcome: <stage:… label set | needs-human>
+pr: <PR URL or none>
+head: <commit sha the run ended on or reviewed, or none>
+handoff: <1-3 short lines for the next run or the lead>
+```
+
+Extra keys by skill:
+
+- review-pr adds `verdict: merge | changes | escalate | none` and `round: <n>`;
+  with follow-ups, it ends with a `followups:` line and one
+  `- <title> | <type> | <priority> | <one-line why>` line each.
+- An escalation adds a `question:` block (see below).
+
+## Outcome: exactly one of two
+
+A run ends with one bd call after the run record. Anything else is a broken run.
+
+**Advance**: next stage, open, unassigned:
+
+```
+bd --actor "$RUN" update <id> --status open --assignee "" --remove-label stage:<current> --add-label stage:<next>
+```
+
+**Escalate**: blocked, `needs-human`, unassigned, stage label kept:
+
+```
+bd --actor "$RUN" update <id> --status blocked --assignee "" --add-label needs-human
+```
+
+An escalation's run record carries one concrete question, written for a busy
+lead (see `team-lead.md`):
+
+```
+question: <the decision needed, one sentence>
+options:
+  A) <option>: <consequence>
+  B) <option>: <consequence>
+pick: <A or B>, because <reason>
+```
+
+The lead answers with a bd comment, removes `needs-human` and sets the bead back
+to `open`. The next run reads every comment since the last run record, and treats
+the lead's comment as the answer.
+
+## Shared rules
+
+- Stay inside the bead. File what you find instead of widening scope.
+- Never merge, push to the default branch, or change CI unless the bead says
+  so.
+- Keep the handoff short. The PR and the diff carry the detail.
+- Use non-interactive flags. A prompt hangs a headless run.

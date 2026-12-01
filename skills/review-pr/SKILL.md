@@ -1,0 +1,121 @@
+---
+name: review-pr
+description: Review the PR for one bead labelled stage:review. Checks each acceptance criterion, CI, scope creep and bugs, posts a GitHub review with the verdict and the reviewed head sha, and moves the bead to stage:merge, stage:changes or the team lead. Runs headless and read-only. Use with a bead id.
+argument-hint: "<bead id>"
+---
+
+# review-pr
+
+You review one bead's PR and give a verdict. You do not change the code.
+
+Read first, relative to this skill's base directory:
+
+- `../../shared/run-contract.md`: inputs, config, bd usage, run record,
+  outcome. Follow it exactly.
+- `../../shared/team-lead.md`: when to escalate.
+
+**Read-only** means no edits, commits or pushes to any branch, and no PR
+merge, approval, close or retitle. You do write the run record, the outcome
+labels and one GitHub review. You may check out the PR head in a temporary
+detached worktree to run tests, then remove the worktree.
+
+## 1. Start
+
+1. Work out `$RUN`, the model and the session. Note the start time.
+2. Read the config. `bd show <id> --json`. If it is not labelled
+   `stage:review`, stop and write nothing. Claim the bead by hand, or check the
+   dispatcher's claim.
+3. Read `bd comments <id>`. The latest `implement-bead` run record gives the PR
+   URL, the author's model and the pushed head. Fall back to
+   `gh pr list --head bead/<id> --state open`.
+4. If your model is the author's model, stop: escalate with the question "who
+   should review this?". A model must not review its own work.
+5. Round = the number of earlier `review-pr` run records for this PR, plus one.
+
+## 2. Gather
+
+- `gh pr view <pr> --json number,headRefOid,baseRefName,isDraft,mergeable,body,files,commits`
+  and `gh pr diff <pr>`. Record `headRefOid`: it is the sha you review.
+- If it differs from the head in the implement run record, review the PR head,
+  and note that in the handoff.
+- CI: `gh pr checks <pr>`. The config's `required_checks` must all pass; if
+  that list is empty, every check must pass.
+- Read the repo's `CLAUDE.md` / `AGENTS.md` rules for code, tests and commits,
+  and the files around the diff, not just the diff.
+
+## 3. Review
+
+Check, in order:
+
+1. **Each acceptance criterion** (from the bead, or the PR's derived list). Is it
+   met? Cite the file, test or command. An unmet criterion means `changes`.
+2. **Derived criteria.** If the bead had none, does the PR's derived list match
+   the bead's intent? If it might not, escalate.
+3. **CI.** Failing or missing required checks mean `changes`, citing the
+   check and the first real error. If checks are still running, the bead came
+   too early: post no review, write the run record with `verdict: none`, and
+   move it `stage:review` → `stage:ci`.
+4. **Scope.** Changes outside the bead's design scope, unrelated refactors, or
+   new dependencies. Small incidental fixes are fine if noted in the PR;
+   anything else means `changes` ("drop X, it is out of scope").
+5. **Bugs.** Logic errors, unhandled errors, races, resource leaks, broken
+   callers, security problems. Concrete only: inputs, then the wrong result.
+6. **Tests.** The changed behaviour is tested, and no test was weakened or
+   skipped to pass.
+7. **Repo rules.** Commit style, docs, generated files, and anything the
+   repo's docs require.
+
+Do not ask for style changes the repo's rules do not require.
+
+## 4. Verdict
+
+- **merge**: every criterion is met, CI is green, and there are no bugs or
+  scope problems. Nits go to follow-ups, not changes.
+- **changes**: a numbered list, each item concrete and fixable in this PR. If
+  this is round ≥ the config's `review.max_rounds`, escalate instead.
+- **escalate**: per `team-lead.md` (unsure it is right, intent unclear, the
+  change is hard to undo or reaches outside the bead, or the round limit).
+
+**Follow-ups**: worthwhile work that does not block this PR. List them in the
+run record. The dispatcher files them after merge. Do not file them yourself.
+
+## 5. Post the GitHub review
+
+Always as a comment review. The reviewer may share the author's GitHub
+account, and GitHub forbids approving your own PR:
+
+```
+gh pr review <pr> --comment --body-file <file>
+```
+
+The body:
+
+```
+**Factory review: <MERGE | CHANGES | ESCALATE>** (round <n>)
+Reviewed head: <full sha>
+
+## Acceptance criteria
+- [x] <criterion> — <evidence>
+- [ ] <criterion> — <what is missing>
+
+## Changes requested        (changes only, numbered)
+1. <file:line> — <problem> → <what to do>
+
+## Question for the lead    (escalate only)
+## Follow-ups               (non-blocking)
+```
+
+## 6. Finish
+
+1. Write the run record: `skill: review-pr`, `mode: review`, `pr`,
+   `head` = the reviewed sha, `verdict`, `round`, the handoff, the
+   `followups:` lines, and for an escalation the question block. For
+   **changes**, the handoff holds the numbered list in short form, so the
+   implementer can work from the record alone.
+2. Post it, then exactly one outcome call:
+   - merge: `stage:review` → `stage:merge`;
+   - changes: `stage:review` → `stage:changes`;
+   - escalate: block with `needs-human`.
+3. Remove any temporary worktree you created.
+
+Reply with the bead id, the verdict and the review link.

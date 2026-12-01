@@ -1,0 +1,11 @@
+{
+  "name": "factory",
+  "owner": { "name": "Eric Schaal" },
+  "plugins": [
+    {
+      "name": "factory",
+      "source": "./",
+      "description": "Generic skills that move beads through plan, implement and review."
+    }
+  ]
+}
