@@ -1,5 +1,5 @@
 // Package runrec reads and writes run records, the bead comments that carry
-// every run's outcome (docs/dispatcher.md, "Beads, stages and records").
+// every run's outcome (docs/dispatcher.md).
 //
 // The dispatcher writes every record as `factory-run v2`: the header line,
 // then one JSON document (Doc). The `factory-run v1` text records agents
