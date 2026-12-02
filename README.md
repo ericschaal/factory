@@ -54,6 +54,7 @@ works, including the merge line and branch freshness, is in
 | `factory pause` / `resume` | Stop or restart new runs; running agents finish their bead |
 | `factory cap N` | Global cap on concurrent runs |
 | `factory answer ID "TEXT"` | Answer an escalation; the bead goes back to work |
+| `factory plan [GOAL]` | Talk with the planner in this repo; with a goal, it starts `plan-beads plan GOAL` |
 
 **Telegram.** Create a bot with @BotFather, put its token in the keychain, and
 set your chat id in `~/.factory/config.toml` under `[telegram]`:
