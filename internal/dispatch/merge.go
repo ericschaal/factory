@@ -55,7 +55,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 			return
 		}
 		d.act(ctx, r, v, pipeline.Escalate{Mode: runrec.ModeMerge, Handoff: "merge refused twice: " + oneLine(err.Error(), 300),
-			Question: contract.NewQuestion("GitHub refused to merge the PR twice. What should happen?",
+			Question: contract.NewQuestion("GitHub refused to merge the PR twice ("+oneLine(err.Error(), 120)+"). What should happen?",
 				"A, because the change was reviewed and is green.",
 				"Fix the cause or merge by hand, then answer: the bead goes back to the merge line, or is closed if the PR merged.")})
 		return

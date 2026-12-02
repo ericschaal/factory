@@ -46,6 +46,9 @@ func TestParseTag(t *testing.T) {
 		{"[prysm] prysm-clq \"Retry\"\nquestion: what now?", "prysm", "prysm-clq", true}, // older messages
 		{"❓ Your call: [x] in the title\nAsk\n[factory] factory-0nl.2", "factory", "factory-0nl.2", true},
 		{"📋 Digest: prysm\n2 closed today", "", "", false},
+		{"Status\n[prysm] prysm-a1b is waiting\nnothing else", "", "", false}, // a tag mid-message is not this message's
+		{"Planned:\n[prysm] prysm-a1b Add CSV export", "", "", false},
+		{"Done\n[prysm] prysm-a1b answered; back to work.", "", "", false},
 	} {
 		repo, bead, ok := ParseTag(c.in)
 		if repo != c.repo || bead != c.bead || ok != c.ok {

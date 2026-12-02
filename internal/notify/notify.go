@@ -92,7 +92,7 @@ func (n Notice) Message() Message {
 		lines = append(lines, Tag(n.Repo, n.Bead))
 	}
 	opts := append([]Option(nil), n.Options...)
-	if n.Link != "" {
+	if strings.HasPrefix(n.Link, "https://") { // Telegram refuses the whole message for a bad link
 		opts = append(opts, Option{Label: "Open PR", URL: n.Link})
 	}
 	return Message{Text: strings.Join(lines, "\n"), Options: opts}
@@ -100,21 +100,27 @@ func (n Notice) Message() Message {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// A message about a bead has a line starting "[repo] bead-id": first in
-// older messages, last in notices. A reply finds its bead from the
-// replied-to text alone, with nothing stored.
-var tagRE = regexp.MustCompile(`(?m)^\[([^\]\s]+)\] ([A-Za-z0-9][\w.-]*-[\w.]+)`)
+// A message about a bead carries its tag "[repo] bead-id": as its last line
+// in notices, at its start in older messages and in replies to the lead. A
+// reply finds its bead from the replied-to text alone, with nothing stored.
+const tagPat = `\[([^\]\s]+)\] ([A-Za-z0-9][\w.-]*-[\w.]+)`
+
+var (
+	lastTagRE  = regexp.MustCompile(`\n` + tagPat + `$`)
+	firstTagRE = regexp.MustCompile(`^` + tagPat)
+)
 
 // Tag returns the tag of a bead.
 func Tag(repo, bead string) string { return "[" + repo + "] " + bead }
 
-// ParseTag reads the repo and bead from a message's tag line; with several,
-// the last.
+// ParseTag reads the repo and bead from a message's tag.
 func ParseTag(s string) (repo, bead string, ok bool) {
-	ms := tagRE.FindAllStringSubmatch(s, -1)
-	if ms == nil {
+	m := lastTagRE.FindStringSubmatch(s)
+	if m == nil {
+		m = firstTagRE.FindStringSubmatch(s)
+	}
+	if m == nil {
 		return "", "", false
 	}
-	m := ms[len(ms)-1]
 	return m[1], m[2], true
 }

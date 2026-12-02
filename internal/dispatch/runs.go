@@ -285,10 +285,12 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 	}
 	after := lr.bead
 	o := pipeline.Classify(lr.id, &beads.Bead{ID: after.ID, Status: "in_progress", Assignee: lr.id}, s, e)
+	cause := why // for the lead, without the run's last message
 	if why == "" {
-		why = "the run ended without the outcome contract"
+		why, cause = "the run ended without the outcome contract", "it stopped without reporting a result"
 		if e.TimedOut {
 			why = fmt.Sprintf("the run was stopped at the %s timeout; its branch is kept", d.Timeout)
+			cause = fmt.Sprintf("it ran past the %s time limit", d.Timeout)
 		}
 		if e.Result.Text != "" {
 			why += ". Its last message: " + oneLine(e.Result.Text, 300)
@@ -305,6 +307,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 		_ = r.Log.Add(events.Event{Bead: after.ID, Title: after.Title, Event: events.Escalated, Detail: "failed twice"})
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: after.ID, Title: after.Title, Link: s.PR,
 			Line:    "It failed twice in a row. Retry, or reply with what to do differently.",
+			Body:    []string{"Last time " + oneLine(cause, 160) + "."},
 			Options: []notify.Option{{Label: "Retry", Data: answerData(r.Name, after.ID, "retry")}, {Label: "Drop", Data: answerData(r.Name, after.ID, "drop")}},
 		}.Message())
 		return
