@@ -7,6 +7,7 @@ package dispatch
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
@@ -38,8 +40,10 @@ type harness struct {
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
 	claimFlaky bool
-	out        bytes.Buffer
-	global     *config.Global
+	// verdict decides a review from its input; nil approves everything.
+	verdict func(in contract.ReviewInput, s agent.Spec) contract.Review
+	out     bytes.Buffer
+	global  *config.Global
 }
 
 func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
@@ -61,8 +65,9 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	run(t, repo, "git", "commit", "-qm", "init")
 	run(t, repo, "git", "remote", "add", "origin", remote)
 	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
-	run(t, repo, "bd", "init", "--prefix", "t", "--quiet")
-	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n")
+	initBeads(t, repo)
+	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n"+
+		"[models]\nimplement = \"sonnet\"\nimplement_retry = \"opus\"\n")
 	cfg, err := config.LoadRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +77,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h.n = &fakeNotifier{}
 	h.bd = &beads.Client{Dir: repo}
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
-		if strings.Contains(s.Prompt, "review-pr") {
+		if s.JSONSchema != "" {
 			return h.review
 		}
 		return h.implement
@@ -93,6 +98,7 @@ func (h *harness) bead(title, name, content string, labels ...string) string {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: append([]string{beads.StageImplement, "size:s"}, labels...)}); err != nil {
 		h.t.Fatal(err)
 	}
+	run(h.t, h.repo, "bd", "update", id, "--acceptance", "- [ ] "+name+" holds the new content\n- [ ] nothing else changes")
 	h.files[id] = [2]string{name, content}
 	return id
 }
@@ -216,18 +222,48 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 	return agent.Result{}
 }
 
+// review plays review-pr: it reads the input next to the brief and returns a
+// typed result, approving everything unless h.verdict says otherwise.
 func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
-	id := beadOf(s)
-	hs, _ := h.bd.History(h.ctx, id)
-	pr, err := h.gh.PR(h.ctx, hs.PR())
+	f := strings.Fields(s.Prompt)
+	if s.Resume {
+		// A repair turn: the spec carries no brief; the input sits in the run dir.
+		f = []string{filepath.Join(filepath.Dir(s.LogPath), strings.TrimSuffix(filepath.Base(s.LogPath), ".log"), "brief.md")}
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(f[len(f)-1]), "input.json"))
 	if err != nil {
 		h.t.Error(err)
 		return agent.Result{}
 	}
-	round := 1 + count(h.records(id), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview })
-	h.finishRun(s, id, runrec.SkillReview, "review", beads.StageMerge, pr.URL, pr.HeadRefOid,
-		"verdict: merge", "round: "+itoa(round))
-	return agent.Result{}
+	var in contract.ReviewInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		h.t.Error(err)
+		return agent.Result{}
+	}
+	if s.JSONSchema == "" || s.Dir != in.Worktree || in.PR.Head == "" {
+		h.t.Errorf("review spec without a schema or the PR checkout: %+v", s)
+	}
+	var rev contract.Review
+	if h.verdict != nil {
+		rev = h.verdict(in, s)
+	} else {
+		rev = approve(in)
+	}
+	out, _ := json.Marshal(rev)
+	return agent.Result{Structured: out, SessionID: s.SessionID}
+}
+
+// approve is a merge verdict that answers everything in the input.
+func approve(in contract.ReviewInput) contract.Review {
+	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Followups: []contract.Followup{}}
+	for _, c := range in.Criteria {
+		rev.Criteria = append(rev.Criteria, contract.CriterionCheck{N: c.N, Met: true, Evidence: "checked"})
+	}
+	for _, e := range in.Earlier {
+		rev.Earlier = append(rev.Earlier, contract.EarlierCheck{N: e.N, Fixed: true, Note: "fixed"})
+	}
+	rev.Followups = append(rev.Followups, in.Followups...)
+	return rev
 }
 
 func itoa(n int) string { return strings.TrimSpace(strings.Repeat(" ", 0) + string(rune('0'+n))) }
@@ -500,7 +536,7 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 				return agent.Result{ResumeFailed: true, IsError: true}
 			}
 		}
-		if strings.Contains(s.Prompt, "review-pr") {
+		if s.JSONSchema != "" {
 			return h.review
 		}
 		return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agent.Result {
@@ -602,3 +638,99 @@ func TestE2ECITriage(t *testing.T) {
 }
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
+
+// The review contract end to end: a first result that does not answer every
+// criterion is repaired in the same session; the review asks for changes
+// with a follow-up; the re-review checks the earlier item by its number and
+// carries the follow-up over; the dispatcher posts both GitHub reviews,
+// keeps the numbers, counts the round, and files the follow-up after merge.
+func TestE2ETypedReviewRoundTrip(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Typed", "t.txt", "t\n")
+	var repairs []string
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		later := contract.Followup{Title: "Cache the thing", Type: "task", Priority: 3, Why: "saves a call"}
+		switch {
+		case in.Round == 1 && !s.Resume:
+			rev := approve(in)
+			rev.Criteria = rev.Criteria[:1] // forgets criterion 2
+			return rev
+		case in.Round == 1:
+			repairs = append(repairs, s.Prompt)
+			rev := approve(in)
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "t.txt", Line: 1, Problem: "no test", Fix: "add one"}}
+			rev.Followups = []contract.Followup{later}
+			return rev
+		}
+		if len(in.Earlier) != 1 || in.Earlier[0].N != 1 || in.LastReviewed == "" || len(in.Followups) != 1 {
+			t.Errorf("round 2 input: %+v", in)
+		}
+		return approve(in) // marks item 1 fixed, carries the follow-up
+	}
+	h.until("merged", 30, h.closed(id))
+
+	if len(repairs) != 1 || !strings.Contains(repairs[0], "criterion 2 is not answered") {
+		t.Fatalf("repair turns %q", repairs)
+	}
+	var reviews []*runrec.Record
+	for _, r := range h.records(id) {
+		if r.Skill() == runrec.SkillReview {
+			reviews = append(reviews, r)
+		}
+	}
+	if len(reviews) != 2 || reviews[0].Verdict() != "changes" || reviews[1].Verdict() != "merge" ||
+		reviews[0].Get("round") != "1" || reviews[1].Get("round") != "2" || reviews[0].Review.Items[0].N != 1 {
+		t.Fatalf("review records: %+v / %+v", reviews[0].Fields, reviews[len(reviews)-1].Fields)
+	}
+	bodies, _ := h.gh.ReviewBodies(h.ctx, 1)
+	if len(bodies) != 2 || !strings.Contains(bodies[0], "1. `t.txt:1` — no test → add one") || !strings.Contains(bodies[1], "- 1. fixed") {
+		t.Fatalf("GitHub reviews:\n%s", strings.Join(bodies, "\n---\n"))
+	}
+	all, _ := h.bd.List(h.ctx, "open", "")
+	filed := false
+	for _, b := range all {
+		filed = filed || b.Title == "Cache the thing"
+	}
+	if !filed {
+		t.Errorf("follow-up not filed after merge")
+	}
+	if _, err := os.Stat(h.r.Git.ReviewPath(id)); !os.IsNotExist(err) {
+		t.Errorf("review checkout left behind")
+	}
+}
+
+// A review that never returns a valid result counts as a failed run after
+// the repair turns (then, like a crash, it is retried once and escalated).
+func TestE2EReviewRepairsRunOut(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Never valid", "n.txt", "n\n")
+	turns := 0
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		turns++
+		rev := approve(in)
+		rev.Criteria = rev.Criteria[1:] // never answers criterion 1
+		return rev
+	}
+	failed := func() bool {
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Failure() }) > 0
+	}
+	h.until("the review run failed", 30, failed)
+	// The same tick may already have started the retry, so count at least.
+	if turns < 1+pipeline.MaxRepairs {
+		t.Errorf("%d turns, want %d (the run and its repairs)", turns, 1+pipeline.MaxRepairs)
+	}
+	var fail *runrec.Record
+	for _, r := range h.records(id) {
+		if r.Failure() {
+			fail = r
+		}
+	}
+	if !strings.Contains(fail.Handoff(), "rejected after 3 repair turns") || !strings.Contains(fail.Handoff(), "criterion 1 is not answered") ||
+		!strings.Contains(fail.Handoff(), "Retrying once") {
+		t.Errorf("failure record: %q", fail.Handoff())
+	}
+	if b := h.show(id); b.Stage() != beads.StageReview {
+		t.Errorf("left %s, want it back at review for the retry", b.Stage())
+	}
+}

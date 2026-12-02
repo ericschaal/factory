@@ -72,7 +72,7 @@ func TestChangesResumesAuthor(t *testing.T) {
 
 func TestImplementModel(t *testing.T) {
 	m := policy().Models
-	if got := ImplementModel(bead("b", beads.StageImplement), hist(), m); got != "sonnet" {
+	if got := ImplementModel(bead("b", beads.StageImplement), hist(), m); got != "opus" {
 		t.Errorf("default: %s", got)
 	}
 	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), hist(), m); got != "opus" {
@@ -87,15 +87,16 @@ func TestImplementModel(t *testing.T) {
 	}
 }
 
-func TestReviewNeverAuthor(t *testing.T) {
-	m := policy().Models // review: opus, fable
-	if ReviewModel(m, "sonnet") != "opus" || ReviewModel(m, "opus") != "fable" {
-		t.Fatal("review model")
-	}
-	m.Review = config.ModelList{"opus"}
-	h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus"))
-	if _, ok := Decide(View{Bead: bead("b", beads.StageReview), History: h, PR: pr("a")}, Policy{Models: m}).(Escalate); !ok {
-		t.Fatal("want escalate when only the author's model can review")
+// The author's model reviews its own PR, but always in a fresh session.
+func TestReviewSameModelFreshSession(t *testing.T) {
+	for _, review := range []config.ModelList{{"opus"}, {"opus", "fable"}, nil} {
+		m := policy().Models
+		m.Review = review
+		h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus", "session: s-1", "pr: https://github.com/o/r/pull/7"))
+		s, ok := Decide(View{Bead: bead("b", beads.StageReview), History: h, PR: pr("a")}, Policy{Models: m}).(Start)
+		if !ok || s.Skill != runrec.SkillReview || s.Model != "opus" || s.Session != "" {
+			t.Errorf("review %v: %+v", review, s)
+		}
 	}
 }
 

@@ -4,6 +4,13 @@ Every factory skill follows this file. It covers the inputs a run gets, where
 its settings come from, how it claims and releases a bead, the run record it
 leaves and the two ways a run may end.
 
+**review-pr is the exception.** It takes a brief from the dispatcher and
+returns a typed result (`internal/contract`, checked against a JSON Schema
+generated from the Go type). It touches no bd, git ref or GitHub state: the
+dispatcher posts the review, writes its run record and moves the bead. Only
+the stage labels, the record format and the escalation guide below apply to
+it.
+
 ## Beads hold the queue and all state
 
 A work bead carries:
@@ -108,14 +115,18 @@ except to file a new one (plan-beads grooming is the one exception).
   It may have any name. Work that started outside the factory keeps its
   branch. With no PR yet, the branch is `bead/<id>`.
 - **Author model**: the `model:` of the latest implement-bead record. If there
-  is none (the work was adopted), the author is unknown, so the reviewer only
-  avoids models named in the PR's commits or body.
+  is none (the work was adopted), the author is unknown.
 
 ## Run record
 
 Each run appends exactly one comment to the bead before it releases the bead.
+The dispatcher writes its own records, and review-pr's, as `factory-run v2`:
+the header line, then one JSON document with the same keys (the question and
+the review are typed objects there). Skill runs that still write their own
+records use the v1 text format below; both are read.
 Write it to a file and post it with `bd --actor "$RUN" comment <id> --file <path>`.
-The dispatcher counts attempts and review rounds from these comments, so keep
+The dispatcher counts attempts from these comments, and the reviewer counts its
+rounds from them, so keep
 the keys exact. The dispatcher writes records of its own too, with
 `skill: dispatcher` (see below).
 
@@ -141,9 +152,11 @@ blocks the merge.
 
 Extra keys by skill:
 
-- review-pr adds `verdict: merge | changes | escalate | none` and `round: <n>`;
-  with follow-ups, it ends with a `followups:` line and one
-  `- <title> | <type> | <priority> | <one-line why>` line each.
+- review-pr's record (written by the dispatcher, v2) holds the review: the
+  verdict, the round (the number of earlier `changes` verdicts on the PR,
+  plus one), each criterion's answer, the open items by number, and the
+  follow-ups. Older v1 review records carry `verdict:`, `round:` and
+  `followups:` lines; they are still read for PRs already in review.
 - An escalation adds a `question:` block (see below).
 - implement-bead, in changes mode after a CI failure it judges flaky and
   unrelated to its change, adds `flaky: <check name>[ | <check name>]`

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -29,7 +31,11 @@ type liveRun struct {
 	active   time.Duration // time awake: sleep does not count toward the timeout
 	timedOut bool
 	done     chan agent.Result
+	review   *contract.ReviewInput // a review run's input
+	repairs  int                   // repair turns so far
 }
+
+var errNoResult = errors.New("the run ended without returning a result")
 
 func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
 func logPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".log") }
@@ -111,11 +117,24 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		if !strings.HasPrefix(b.Assignee, runPrefix) || live[b.Assignee] {
 			continue
 		}
-		if agent.KillStale(pidPath(r, b.Assignee)) {
+		killed := agent.KillStale(pidPath(r, b.Assignee))
+		if killed {
 			d.logf("%s %s: stopped leftover run %s", r.Name, b.ID, b.Assignee)
 		}
 		lr := &liveRun{id: b.Assignee, repo: r, bead: b, started: b.StartedAt}
-		d.finish(ctx, lr, pipeline.Exit{Lost: true})
+		e := pipeline.Exit{Lost: true}
+		// A review run that ended before the restart left its result in its
+		// log: apply it rather than throw the review away.
+		if in := loadReview(r, b.Assignee); in != nil && !killed {
+			var res agent.Result
+			agent.ParseLog(logPath(r, b.Assignee), &res, d.Now())
+			if res.Structured != nil {
+				lr.review, lr.session = in, res.SessionID
+				lr.start = pipeline.Start{Skill: runrec.SkillReview, Mode: "review", Model: res.Model}
+				e = pipeline.Exit{Result: res}
+			}
+		}
+		d.finish(ctx, lr, e)
 	}
 }
 
@@ -130,6 +149,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	if err := d.launch(ctx, lr, h); err != nil {
 		d.logf("%s %s: could not start: %v", r.Name, b.ID, err)
 		d.finishFailed(ctx, lr, pipeline.Exit{}, "the dispatcher could not start the run: "+err.Error())
+		d.cleanupRun(lr)
 		return
 	}
 	d.mu.Lock()
@@ -171,7 +191,22 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, h *runrec.History)
 		Env:     []string{"FACTORY_RUN_ID=" + lr.id, "FACTORY_MODEL=" + s.Model, "FACTORY_SESSION_ID=" + lr.session},
 		LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id),
 	}
-	if err := os.MkdirAll(r.Git.WorktreesDir(), 0o755); err != nil {
+	if s.Skill == runrec.SkillReview {
+		in, err := d.prepareReview(ctx, lr, h)
+		if err != nil {
+			return err
+		}
+		lr.review = in
+		spec.Dir, spec.JSONSchema = in.Worktree, reviewSchema
+		spec.Prompt = "/factory:review-pr " + briefPath(r, lr.id)
+		spec.Env = nil // the brief carries everything; the run touches no bd
+	}
+	return d.startAgent(ctx, lr, spec)
+}
+
+// startAgent starts the run's agent process.
+func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spec) error {
+	if err := os.MkdirAll(lr.repo.Git.WorktreesDir(), 0o755); err != nil {
 		return err
 	}
 	run, err := d.Backend.Start(ctx, spec)
@@ -224,6 +259,11 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		}
 		return
 	}
+	if lr.review != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
+		!e.TimedOut && !e.Lost && !e.Result.Limit && !e.Result.ResumeFailed {
+		d.finishReview(ctx, lr, h, e)
+		return
+	}
 	o := pipeline.Classify(lr.id, after, h, e)
 	dur := d.Now().Sub(lr.started).Round(time.Second)
 	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id)}
@@ -239,7 +279,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		lr.started, lr.active, lr.timedOut = d.Now(), 0, false
 		if err := d.launch(ctx, lr, h); err != nil {
 			d.finishFailed(ctx, lr, e, "could not restart after the session was not found: "+err.Error())
-			_ = os.Remove(pidPath(r, lr.id))
+			d.cleanupRun(lr)
 			return
 		}
 		d.mu.Lock()
@@ -253,7 +293,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		if e.Result.Limit {
 			why = "usage limit: " + e.Result.LimitLine
 		}
-		d.writeRecord(ctx, lr, h, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", "")
+		d.writeRecord(ctx, lr, h, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil)
 		if err := d.release(ctx, lr, "open"); err != nil {
 			d.logf("%s %s: release: %v", r.Name, after.ID, err)
 		}
@@ -280,7 +320,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 				Detail: o.Record.Verdict() + " (round " + o.Record.Get("round") + ")", Link: o.Record.PR(), Model: lr.start.Model})
 		}
 	}
-	_ = os.Remove(pidPath(r, lr.id))
+	d.cleanupRun(lr)
 }
 
 // finishFailed records a crash or timeout and retries once; the second
@@ -304,8 +344,10 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 	}
 	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id)}
 	if o.Escalate {
-		q := fmt.Sprintf("question: %s failed twice in a row at %s. How should it proceed?\noptions:\n  A) Retry: answer with guidance, and the bead goes back to work.\n  B) Drop: close the bead (/drop).\npick: A, because the run log usually shows a fixable cause.",
-			lr.start.Skill, after.Stage())
+		q := contract.NewQuestion(fmt.Sprintf("%s failed twice in a row at %s. How should it proceed?", lr.start.Skill, after.Stage()),
+			"A, because the run log usually shows a fixable cause.",
+			"Retry: answer with guidance, and the bead goes back to work.",
+			"Drop: close the bead (/drop).")
 		d.writeRecord(ctx, lr, h, o.Mode, why, q)
 		if err := d.release(ctx, lr, "blocked"); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, after.ID, err)
@@ -319,7 +361,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 		})
 		return
 	}
-	d.writeRecord(ctx, lr, h, o.Mode, why+" Retrying once in a fresh run.", "")
+	d.writeRecord(ctx, lr, h, o.Mode, why+" Retrying once in a fresh run.", nil)
 	if err := d.release(ctx, lr, "open"); err != nil {
 		d.logf("%s %s: release: %v", r.Name, after.ID, err)
 	}
@@ -329,14 +371,14 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 
 // writeRecord posts the dispatcher's record for a run, at most once per run
 // id: a tick that dies after writing it must not count the failure twice.
-func (d *Dispatcher) writeRecord(ctx context.Context, lr *liveRun, h *runrec.History, mode, handoff, question string) {
+func (d *Dispatcher) writeRecord(ctx context.Context, lr *liveRun, h *runrec.History, mode, handoff string, question *contract.Question) {
 	if h.Latest(func(x *runrec.Record) bool { return x.Run() == lr.id && x.Skill() == runrec.SkillDispatch }) != nil {
 		return
 	}
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: h.PR(), Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
-	if question != "" {
+	if question != nil {
 		w.Outcome = beads.NeedsHuman
 	}
 	if err := r.BD.Comment(ctx, lr.bead.ID, lr.id, w.String()); err != nil {
@@ -411,4 +453,64 @@ func clip(s string, n int) string {
 		s = s[:n] + "…"
 	}
 	return s
+}
+
+// finishReview checks a review run's result. A valid one is applied; an
+// invalid or missing one goes back to the same session with the errors, up
+// to pipeline.MaxRepairs times, and then the run counts as failed.
+func (d *Dispatcher) finishReview(ctx context.Context, lr *liveRun, h *runrec.History, e pipeline.Exit) {
+	rev, err := checkReview(lr.review, e.Result.Structured)
+	if err == nil {
+		d.applyReview(ctx, lr, h, rev, e.Result)
+		return
+	}
+	r := lr.repo
+	if lr.repairs < pipeline.MaxRepairs {
+		lr.repairs++
+		if errors.Is(err, errNoResult) {
+			err = nil
+		}
+		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
+		spec := agent.Spec{Dir: lr.review.Worktree, Model: lr.start.Model, Prompt: pipeline.RepairPrompt(err),
+			SessionID: lr.session, Resume: true, JSONSchema: reviewSchema,
+			AddDirs: []string{r.Path, r.Git.WorktreesDir()}, AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, PluginDir: r.PluginDir,
+			LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
+		lr.done = make(chan agent.Result, 1)
+		if serr := d.startAgent(ctx, lr, spec); serr == nil {
+			d.mu.Lock()
+			d.runs[lr.id] = lr
+			d.mu.Unlock()
+			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunRetried, Run: lr.id, Model: lr.start.Model,
+				Detail: fmt.Sprintf("result rejected, repair turn %d", lr.repairs), Link: logPath(r, lr.id)})
+			return
+		} else {
+			err = serr
+		}
+	}
+	why := fmt.Sprintf("the review result was rejected after %d repair turns: %s", lr.repairs, oneLine(err.Error(), 600))
+	d.finishFailed(ctx, lr, e, why)
+	d.cleanupRun(lr)
+}
+
+// retryApply puts a run whose result could not be applied back, to be
+// applied on the next tick.
+func (d *Dispatcher) retryApply(lr *liveRun, res agent.Result, step string, err error) {
+	d.logf("%s %s: could not %s, retrying next tick: %v", lr.repo.Name, lr.bead.ID, step, err)
+	if lr.run == nil {
+		return // rebuilt after a restart: the bead stays claimed, and recover applies the log again
+	}
+	lr.done = make(chan agent.Result, 1)
+	lr.done <- res
+	d.mu.Lock()
+	d.runs[lr.id] = lr
+	d.mu.Unlock()
+}
+
+// cleanupRun removes what a finished run leaves behind: its pid file and a
+// review's checkout of the PR head.
+func (d *Dispatcher) cleanupRun(lr *liveRun) {
+	_ = os.Remove(pidPath(lr.repo, lr.id))
+	if lr.review != nil || lr.start.Skill == runrec.SkillReview {
+		lr.repo.Git.RemoveWorktree(context.Background(), lr.repo.Git.ReviewPath(lr.bead.ID))
+	}
 }

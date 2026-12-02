@@ -20,10 +20,11 @@ import (
 // ---- fake GitHub, backed by a real bare remote ----
 
 type fakePR struct {
-	number int
-	branch string
-	state  string
-	merged string
+	number  int
+	branch  string
+	state   string
+	merged  string
+	reviews []string
 }
 
 type fakeGitHub struct {
@@ -69,7 +70,7 @@ func (g *fakeGitHub) open(branch string) string {
 }
 
 func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
-	pr := &github.PR{Number: p.number, URL: g.url(p.number), State: p.state, HeadRefName: p.branch, BaseRefName: "main"}
+	pr := &github.PR{Number: p.number, URL: g.url(p.number), Title: "PR " + p.branch, Body: "a fake PR", State: p.state, HeadRefName: p.branch, BaseRefName: "main"}
 	if p.state == "MERGED" {
 		pr.MergeCommit = &struct {
 			Oid string `json:"oid"`
@@ -191,6 +192,27 @@ func (g *fakeGitHub) RerunFailed(_ context.Context, runID int64) error {
 		}
 	}
 	return fmt.Errorf("no run %d", runID)
+}
+
+func (g *fakeGitHub) Review(_ context.Context, n int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil {
+		return fmt.Errorf("no PR %d", n)
+	}
+	p.reviews = append(p.reviews, body)
+	return nil
+}
+
+func (g *fakeGitHub) ReviewBodies(_ context.Context, n int) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil {
+		return nil, fmt.Errorf("no PR %d", n)
+	}
+	return append([]string(nil), p.reviews...), nil
 }
 
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {

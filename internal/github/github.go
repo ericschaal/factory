@@ -27,6 +27,8 @@ import (
 type PR struct {
 	Number           int    `json:"number"`
 	URL              string `json:"url"`
+	Title            string `json:"title"`
+	Body             string `json:"body"`
 	State            string `json:"state"` // OPEN, CLOSED, MERGED
 	HeadRefName      string `json:"headRefName"`
 	HeadRefOid       string `json:"headRefOid"`
@@ -261,7 +263,7 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, v any
 // prFields is what PR reads: the fields gh pr view --json gave, with the
 // head commit's check runs and status contexts (statusCheckRollup).
 const prFields = `fragment pr on PullRequest {
-  number url state headRefName headRefOid baseRefName mergeable mergeStateStatus
+  number url title body state headRefName headRefOid baseRefName mergeable mergeStateStatus
   mergeCommit { oid }
   commits(last: 1) { nodes { commit { statusCheckRollup {
     contexts(first: 100, after: $after) {
@@ -449,6 +451,56 @@ func (c *Client) Merge(ctx context.Context, number int, method, head string) err
 	}
 	return c.send(ctx, http.MethodPut, "/pulls/"+strconv.Itoa(number)+"/merge",
 		map[string]string{"merge_method": method, "sha": head})
+}
+
+// Review posts a comment review. The reviewer may share the author's GitHub
+// account, and GitHub refuses an approval of one's own PR, so the verdict is
+// in the body, not the review state.
+func (c *Client) Review(ctx context.Context, number int, body string) error {
+	return c.send(ctx, http.MethodPost, "/pulls/"+strconv.Itoa(number)+"/reviews",
+		map[string]string{"body": body, "event": "COMMENT"})
+}
+
+// ReviewBodies returns the bodies of all of a PR's reviews, oldest first.
+func (c *Client) ReviewBodies(ctx context.Context, number int) ([]string, error) {
+	const q = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { body } }
+  } }
+}`
+	var bodies []string
+	var after any // nil: the first page
+	for {
+		var out struct {
+			Repository struct {
+				PullRequest *struct {
+					Reviews struct {
+						PageInfo struct {
+							HasNextPage bool   `json:"hasNextPage"`
+							EndCursor   string `json:"endCursor"`
+						} `json:"pageInfo"`
+						Nodes []struct {
+							Body string `json:"body"`
+						} `json:"nodes"`
+					} `json:"reviews"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		}
+		if err := c.query(ctx, q, map[string]any{"number": number, "after": after}, &out); err != nil {
+			return nil, err
+		}
+		pr := out.Repository.PullRequest
+		if pr == nil {
+			return nil, fmt.Errorf("github: no pull request #%d in %s/%s", number, c.repo.Owner, c.repo.Name)
+		}
+		for _, n := range pr.Reviews.Nodes {
+			bodies = append(bodies, n.Body)
+		}
+		if !pr.Reviews.PageInfo.HasNextPage {
+			return bodies, nil
+		}
+		after = pr.Reviews.PageInfo.EndCursor
+	}
 }
 
 // RerunFailed reruns the failed and cancelled jobs of a completed workflow run.

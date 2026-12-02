@@ -44,6 +44,8 @@ type GitHub interface {
 	UpdateBranch(ctx context.Context, number int) error
 	RerunFailed(ctx context.Context, runID int64) error
 	BranchRules(ctx context.Context, branch string) (*github.Rules, error)
+	Review(ctx context.Context, number int, body string) error
+	ReviewBodies(ctx context.Context, number int) ([]string, error)
 }
 
 // Repo is one registered repo.

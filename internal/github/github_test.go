@@ -83,7 +83,7 @@ var ctx = context.Background()
 
 // Recorded from api.github.com (statusCheckRollup on a PR head), trimmed.
 const prPage1 = `{"data":{"repository":{"pullRequest":{
-  "number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN",
+  "number":7,"url":"https://github.com/o/r/pull/7","title":"T","body":"B","state":"OPEN",
   "headRefName":"bead/x","headRefOid":"aaa","baseRefName":"main",
   "mergeable":"MERGEABLE","mergeStateStatus":"BEHIND","mergeCommit":null,
   "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
@@ -94,7 +94,7 @@ const prPage1 = `{"data":{"repository":{"pullRequest":{
     ]}}}}]}}}}}`
 
 const prPage2 = `{"data":{"repository":{"pullRequest":{
-  "number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN",
+  "number":7,"url":"https://github.com/o/r/pull/7","title":"T","body":"B","state":"OPEN",
   "headRefName":"bead/x","headRefOid":"aaa","baseRefName":"main",
   "mergeable":"MERGEABLE","mergeStateStatus":"BEHIND","mergeCommit":null,
   "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
@@ -117,7 +117,7 @@ func TestPRReadsAllChecksInOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pr.Number != 7 || pr.URL != "https://github.com/o/r/pull/7" || pr.State != "OPEN" || pr.HeadRefName != "bead/x" ||
+		if pr.Number != 7 || pr.URL != "https://github.com/o/r/pull/7" || pr.Title != "T" || pr.Body != "B" || pr.State != "OPEN" || pr.HeadRefName != "bead/x" ||
 			pr.HeadRefOid != "aaa" || pr.BaseRefName != "main" || pr.Mergeable != "MERGEABLE" || pr.MergeStateStatus != "BEHIND" || pr.MergeCommit != nil {
 			t.Fatalf("%s: got %+v", ref, pr)
 		}
@@ -352,6 +352,34 @@ func TestRecentCheckNames(t *testing.T) {
 	names, err := gh.RecentCheckNames(ctx)
 	if err != nil || !reflect.DeepEqual(names, []string{"ci/legacy", "go"}) {
 		t.Fatalf("got %v %v", names, err)
+	}
+}
+
+func TestReviewPostsAComment(t *testing.T) {
+	gh, calls := fake(t, func(c call) (int, string) {
+		if c.Method == "POST" && c.Path == "/repos/o/r/pulls/7/reviews" {
+			return 200, `{"id":1,"state":"COMMENTED","body":"ok"}`
+		}
+		return 404, `{"message":"Not Found"}`
+	})
+	if err := gh.Review(ctx, 7, "verdict: merge"); err != nil {
+		t.Fatal(err)
+	}
+	if b := (*calls)[0].Body; b["event"] != "COMMENT" || b["body"] != "verdict: merge" {
+		t.Fatalf("got %+v", b)
+	}
+}
+
+func TestReviewBodiesReadsEveryPage(t *testing.T) {
+	gh, calls := fake(t, func(c call) (int, string) {
+		if c.Vars["after"] == "MQ" {
+			return 200, `{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":"Mg"},"nodes":[{"body":"two"}]}}}}}`
+		}
+		return 200, `{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":true,"endCursor":"MQ"},"nodes":[{"body":"one"}]}}}}}`
+	})
+	bodies, err := gh.ReviewBodies(ctx, 7)
+	if err != nil || !reflect.DeepEqual(bodies, []string{"one", "two"}) || len(*calls) != 2 || (*calls)[0].Vars["number"] != float64(7) {
+		t.Fatalf("got %v %v %+v", bodies, err, *calls)
 	}
 }
 

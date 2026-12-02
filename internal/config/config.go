@@ -134,7 +134,7 @@ type Models struct {
 	Plan           string `toml:"plan"`
 	Implement      string `toml:"implement"`
 	ImplementRetry string `toml:"implement_retry"`
-	// Review is a preference list: the first model that is not the author's.
+	// Review is a list for older configs; the first entry reviews.
 	Review ModelList `toml:"review"`
 	Helper string    `toml:"helper"`
 }
@@ -171,9 +171,9 @@ func DefaultRepo() *Repo {
 	r.Models = Models{
 		Backend:        "claude",
 		Plan:           "opus",
-		Implement:      "sonnet",
+		Implement:      "opus",
 		ImplementRetry: "opus",
-		Review:         ModelList{"opus", "fable"},
+		Review:         ModelList{"opus"},
 		Helper:         "haiku",
 	}
 	return r
