@@ -145,9 +145,9 @@ func TriageCI(v View, from string, p Policy) Action {
 		return Escalate{Mode: runrec.ModeCI, Handoff: "CI jobs keep stopping without a result: " + names,
 			Question: question(
 				fmt.Sprintf("CI jobs %s were cancelled or timed out again after %d automatic reruns at %s. What should happen?", names, n, short(head)),
+				"A, because the code was not the cause.",
 				"Fix the runners or CI, then answer: the bead goes back to CI and the jobs are rerun.",
-				"Make the jobs optional for this repo, then answer.",
-				"A, because the code was not the cause.")}
+				"Make the jobs optional for this repo, then answer.")}
 	}
 	claim := flakyClaim(v.History, head)
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {

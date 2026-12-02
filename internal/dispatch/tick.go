@@ -254,6 +254,10 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		d.escalated(ctx, r, b, rec)
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
+	case pipeline.Drop:
+		if err := d.dropBead(ctx, r, b, v.PR, actorDispatcher, a.Reason); err != nil {
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+		}
 	case pipeline.UpdateBranch:
 		d.updateBranch(ctx, r, v)
 	case pipeline.Merge:
@@ -321,6 +325,7 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, rec 
 	for _, l := range optionLetters(q) {
 		opts = append(opts, notify.Option{Label: l, Data: answerData(r.Name, b.ID, l)})
 	}
+	opts = append(opts, notify.Option{Label: "Drop", Data: answerData(r.Name, b.ID, "drop")})
 	d.send(ctx, notify.Message{Text: text, Options: opts})
 }
 

@@ -304,7 +304,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 	}
 	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id)}
 	if o.Escalate {
-		q := fmt.Sprintf("question: %s failed twice in a row at %s. How should it proceed?\noptions:\n  A) Retry: answer with guidance, and the bead goes back to work.\n  B) Drop: close the bead (/drop).\npick: A, because the run log usually shows a fixable cause.",
+		q := fmt.Sprintf("question: %s failed twice in a row at %s. How should it proceed?\noptions:\n  A) Retry: answer with guidance, and the bead goes back to work.\npick: A, because the run log usually shows a fixable cause.",
 			lr.start.Skill, after.Stage())
 		d.writeRecord(ctx, lr, h, o.Mode, why, q)
 		if err := d.release(ctx, lr, "blocked"); err != nil {

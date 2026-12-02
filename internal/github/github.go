@@ -212,6 +212,12 @@ func (c *Client) RerunFailed(ctx context.Context, runID int64) error {
 	return err
 }
 
+// ClosePR closes an open PR with a comment.
+func (c *Client) ClosePR(ctx context.Context, number int, comment string) error {
+	_, err := c.gh(ctx, "pr", "close", strconv.Itoa(number), "--comment", comment)
+	return err
+}
+
 // UpdateBranch merges the base branch into the PR branch on GitHub (no force push).
 func (c *Client) UpdateBranch(ctx context.Context, number int) error {
 	_, err := c.gh(ctx, "pr", "update-branch", strconv.Itoa(number))

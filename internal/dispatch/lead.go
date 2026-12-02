@@ -11,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -105,16 +106,51 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	return fmt.Sprintf("%s answered; back to work at %s.", notify.Tag(r.Name, id), b.Stage()), nil
 }
 
+// drop is the lead's drop: /drop, an escalation's Drop button.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return err.Error()
 	}
-	if err := r.BD.Close(ctx, id, "", "Dropped by the lead"); err != nil {
-		return err.Error()
+	var pr *github.PR
+	if h, err := r.BD.History(ctx, id); err == nil {
+		if u := h.PR(); u != "" {
+			pr, err = r.GH.PR(ctx, u)
+		} else {
+			pr, err = r.GH.FindPR(ctx, "bead/"+id)
+		}
+		if err != nil {
+			return err.Error()
+		}
 	}
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.BeadClosed, Detail: "dropped"})
+	if err := d.dropBead(ctx, r, b, pr, "", "Dropped by the lead"); err != nil {
+		return notify.Tag(r.Name, id) + ": " + err.Error()
+	}
 	return notify.Tag(r.Name, id) + " dropped."
+}
+
+// dropBead is the one drop: comment on the bead's PR and close it if it is
+// open, remove the worktree and branches, close the bead. Each step can run
+// twice, and the bead closes last, so a failed drop is finished by the next one.
+func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, b *beads.Bead, pr *github.PR, actor, reason string) error {
+	branch := "bead/" + b.ID
+	link := ""
+	if pr != nil {
+		branch, link = pr.HeadRefName, pr.URL
+		if pr.State == "OPEN" {
+			if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped. "+reason+"."); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.Git.RemoveBead(ctx, b.ID, branch); err != nil {
+		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
+	}
+	if err := r.BD.Close(ctx, b.ID, actor, reason); err != nil {
+		return err
+	}
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
+	return nil
 }
 
 // plan turns a free-text message into beads with a headless plan-beads run.

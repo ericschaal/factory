@@ -43,6 +43,7 @@ func TestDecideCI(t *testing.T) {
 		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
 		{"no PR", View{}, "Escalate"},
 		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
+		{"closed without merging", View{PR: &github.PR{State: "CLOSED"}}, "Drop"},
 		{"conflict found early", View{PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}, CI: github.CI{State: "pass"}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
@@ -298,6 +299,8 @@ func describe(a Action) string {
 		return "Escalate"
 	case PostMerge:
 		return "PostMerge"
+	case Drop:
+		return "Drop"
 	case UpdateBranch:
 		return "UpdateBranch"
 	case Merge:

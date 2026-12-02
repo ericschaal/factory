@@ -104,6 +104,10 @@ type Escalate struct {
 // PostMerge: the PR merged; close the bead and clean up.
 type PostMerge struct{}
 
+// Drop: the PR was closed without merging, so the bead is dropped: the same
+// drop as the lead's /drop. bd reopen undoes it.
+type Drop struct{ Reason string }
+
 // UpdateBranch: bring the PR up to date with the base branch on GitHub.
 type UpdateBranch struct{ Head string }
 
@@ -124,6 +128,7 @@ func (Start) action()        {}
 func (Move) action()         {}
 func (Escalate) action()     {}
 func (PostMerge) action()    {}
+func (Drop) action()         {}
 func (UpdateBranch) action() {}
 func (Merge) action()        {}
 func (Enqueue) action()      {}
@@ -170,9 +175,9 @@ func Decide(v View, p Policy) Action {
 			return Escalate{Mode: runrec.ModeMerge, Handoff: "every review model is the author's model",
 				Question: question(
 					"Which model should review this PR? Every configured review model wrote it.",
+					"A, because a model must not review its own work.",
 					"Add another model to models.review: the review runs with it.",
-					"Review it yourself: merge or comment, then move the bead on.",
-					"A, because a model must not review its own work.")}
+					"Review it yourself: merge or comment, then move the bead on.")}
 		}
 		return Start{Skill: runrec.SkillReview, Mode: "review", Model: m}
 	case beads.StageCI:
@@ -199,17 +204,12 @@ func prProblem(v View, stage string) Action {
 		return Escalate{Mode: runrec.ModeCI, Handoff: "no PR found at " + stage,
 			Question: question(
 				"The bead is at "+stage+" but has no PR. What should happen?",
-				"Send it back to stage:implement: a new run opens the PR.",
-				"Drop the bead: close it.",
-				"A, because the work was never handed over.")}
+				"A, because the work was never handed over.",
+				"Send it back to stage:implement: a new run opens the PR.")}
 	}
 	if v.PR.State == "CLOSED" {
-		return Escalate{Mode: runrec.ModeCI, Handoff: "PR " + v.PR.URL + " was closed without merging",
-			Question: question(
-				"The bead's PR was closed without merging. What should happen?",
-				"Reopen the PR and set the bead back to open at "+stage+".",
-				"Drop the bead: close it.",
-				"B, because someone closed the PR on purpose.")}
+		// Closing the PR is a drop; bd reopen undoes it.
+		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
 	}
 	return nil
 }
@@ -237,8 +237,16 @@ func ciHandoff(ci github.CI) string {
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
 }
 
-func question(q, a, b, pick string) string {
-	return fmt.Sprintf("question: %s\noptions:\n  A) %s\n  B) %s\npick: %s", q, a, b, pick)
+// question formats a question block. Options are lettered A), B), ...; dropping
+// the bead is never one of them: every escalation message has a Drop button.
+func question(q, pick string, options ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "question: %s\noptions:", q)
+	for i, o := range options {
+		fmt.Fprintf(&b, "\n  %c) %s", 'A'+i, o)
+	}
+	fmt.Fprintf(&b, "\npick: %s", pick)
+	return b.String()
 }
 
 // ImplementModel picks the implementer: the bead's model: label, else the
