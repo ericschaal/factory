@@ -48,10 +48,10 @@ jobs:
           git config --global user.name ci
           git config --global user.email ci@example.com
       - run: bd version && dolt version
-      - run: go test $(go list ./... | grep -v '/internal/dispatch$') -count=1
-      # Verbose, and failing on a skip, so the log shows the end-to-end tests ran.
-      - name: go test internal/dispatch
+      # Verbose, and failing if bd was missing, so the log shows the
+      # end-to-end tests ran.
+      - name: go test
         run: |
           set -o pipefail
-          go test ./internal/dispatch -count=1 -v | tee "$RUNNER_TEMP/dispatch.log"
-          ! grep -- '--- SKIP' "$RUNNER_TEMP/dispatch.log"
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log"
+          ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"

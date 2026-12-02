@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -840,9 +841,10 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 func TestE2EReviewRepairsRunOut(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Never valid", "n.txt", "n\n")
-	turns := 0
+	// The retry run may still be writing when the test reads.
+	var turns atomic.Int32
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
-		turns++
+		turns.Add(1)
 		rev := approve(in)
 		rev.Criteria = rev.Criteria[1:] // never answers criterion 1
 		return rev
@@ -852,8 +854,8 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 	}
 	h.until("the review run failed", 30, failed)
 	// The same tick may already have started the retry, so count at least.
-	if turns < 1+pipeline.MaxRepairs {
-		t.Errorf("%d turns, want %d (the run and its repairs)", turns, 1+pipeline.MaxRepairs)
+	if n := int(turns.Load()); n < 1+pipeline.MaxRepairs {
+		t.Errorf("%d turns, want %d (the run and its repairs)", n, 1+pipeline.MaxRepairs)
 	}
 	var fail *runrec.Doc
 	for _, r := range h.records(id) {
