@@ -72,29 +72,43 @@ func Hash(b *beads.Bead) string {
 }
 
 // Fingerprint is what refinement acts on, as a whole: the backlog's content
-// and whether a bead it made ready is in flight. A round starts only when it
-// differs from the one the last round ended with, so the factory's own writes
-// to queued and in-flight beads never start one, but the refined bead
-// finishing does: the next one may then be made ready.
-func Fingerprint(all []beads.Bead) string {
+// and how many beads it may make ready. A round starts only when it differs
+// from the one the last round ended with, so the factory's own writes to
+// queued and in-flight beads never start one, but a refined bead finishing,
+// or the lead's work finishing, does: more may then be made ready.
+func Fingerprint(all []beads.Bead, slots int) string {
 	backlog := Backlog(all)
 	keys := make([]string, 0, len(backlog)+1)
 	for _, b := range backlog {
 		keys = append(keys, b.ID+"="+b.Hash)
 	}
 	slices.Sort(keys)
-	keys = append(keys, fmt.Sprintf("in-flight=%v", RefinedInFlight(all)))
+	keys = append(keys, fmt.Sprintf("ready-slots=%d", ReadySlots(all, slots)))
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:])[:16]
 }
 
-// RefinedInFlight reports whether a bead refinement made ready is still in
-// the pipeline: labelled refined, not closed, with a stage. One waiting on
-// the lead counts: it still needs someone's attention.
-func RefinedInFlight(all []beads.Bead) bool {
-	return slices.ContainsFunc(all, func(b beads.Bead) bool {
-		return b.Has(Refined) && b.Status != "closed" && b.Stage() != ""
-	})
+// ReadySlots is how many beads refinement may make ready now, of the repo's
+// run slots. While other work (the lead's, the planner's) is queued or in
+// flight, refinement keeps one bead going; with none, it may fill every
+// slot. Its beads still in the pipeline count against that, waiting on the
+// lead included: they still need someone's attention.
+func ReadySlots(all []beads.Bead, slots int) int {
+	refined, other := 0, false
+	for _, b := range all {
+		switch {
+		case b.Status == "closed" || b.Stage() == "":
+		case b.Has(Refined):
+			refined++
+		default:
+			other = true
+		}
+	}
+	limit := slots
+	if other || limit < 1 {
+		limit = 1
+	}
+	return max(0, limit-refined)
 }
 
 // LastRefine is the last refinement round, as the event log shows it.
@@ -121,6 +135,7 @@ type RefineNow struct {
 	Charter     bool // .factory/charter.md exists
 	Paused      bool // paused or at a usage limit
 	FreeSlot    bool // a run slot is free after this tick's starts
+	ReadySlots  int  // how many beads the round may make ready
 	Forced      bool // `factory refine` asked for a round
 	Fingerprint string
 	Last        LastRefine
@@ -131,17 +146,20 @@ type RefineNow struct {
 // Possible is RefineDue before the backlog is read: false means no round
 // starts whatever the backlog holds, so the dispatcher need not read it.
 func (r RefineNow) Possible() bool {
-	switch {
-	case !r.Charter, r.Paused, !r.FreeSlot, r.Last.Live(r.Now, r.Timeout):
-		return false
-	}
-	return r.Forced || r.Now.Sub(r.Last.Started) >= RefineEvery
+	return r.Charter && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
 }
 
 // RefineDue says whether a round starts now. Without a charter, paused or
 // with no free slot, never; with one already going, never. Asked for by the
 // lead, yes. Otherwise only when the backlog changed since the last round
-// ended, and at most once every RefineEvery.
+// ended: right away when the round may make work ready, so free slots are
+// filled, else at most once every RefineEvery.
 func RefineDue(r RefineNow) bool {
-	return r.Possible() && (r.Forced || r.Fingerprint != r.Last.Fingerprint)
+	switch {
+	case !r.Possible():
+		return false
+	case r.Forced:
+		return true
+	}
+	return r.Fingerprint != r.Last.Fingerprint && (r.ReadySlots > 0 || r.Now.Sub(r.Last.Started) >= RefineEvery)
 }

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -18,8 +19,9 @@ type Candidate struct {
 
 // Slots is how many runs may start now.
 type Slots struct {
-	Global int // free under the global cap
-	Repo   int // free under this repo's cap
+	Global  int // free under the global cap
+	Repo    int // free under this repo's cap
+	Refined int // live runs on beads refinement made ready
 }
 
 // Schedule picks the candidates to start, in order. Work already in flight
@@ -62,14 +64,25 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 	for a := range busyAreas {
 		busy[a] = true
 	}
+	// While other new work waits, refinement's beads keep one run going and
+	// start no more: they fill only slots nothing else wants.
+	refined := func(c Candidate) bool { return c.Start.Mode == "new" && c.Bead.Has(Refined) }
+	othersWait := slices.ContainsFunc(cands, func(c Candidate) bool { return c.Start.Mode == "new" && !c.Bead.Has(Refined) })
+	refinedRuns := s.Refined
 	var out []Candidate
 	for _, c := range cands {
 		if len(out) == free {
 			break
 		}
+		if refined(c) && othersWait && refinedRuns >= 1 {
+			continue
+		}
 		area := c.Bead.Area()
 		if c.Start.Mode == "new" && area != "" && busy[area] {
 			continue
+		}
+		if c.Bead.Has(Refined) {
+			refinedRuns++
 		}
 		if area != "" {
 			busy[area] = true

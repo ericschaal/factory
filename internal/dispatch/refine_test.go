@@ -152,22 +152,27 @@ func TestE2ERefine(t *testing.T) {
 	if c, _ := config.LoadControl(); len(c.Refine) != 0 {
 		t.Errorf("request not cleared: %v", c.Refine)
 	}
-	if len(briefs) != 2 || !strings.Contains(briefs[1], "make none ready") {
-		t.Errorf("the second brief does not hold back while %s is in flight:\n%s", cache, briefs[len(briefs)-1])
+	// Nothing else is going: the first round may fill both slots, the second
+	// one slot, as the first round's bead holds the other.
+	if !strings.Contains(briefs[0], "up to 2 beads ready") {
+		t.Errorf("the first brief does not offer both slots:\n%s", briefs[0])
+	}
+	if len(briefs) != 2 || !strings.Contains(briefs[1], "You may make one bead ready") {
+		t.Errorf("the second brief does not count %s in flight:\n%s", cache, briefs[len(briefs)-1])
 	}
 	if n := len(h.refineEvents(evRefineEnded)); n != 2 {
 		t.Errorf("%d rounds ended, want 2", n)
 	}
 
-	// The refined bead finishing is a change: after the hour, the next round
-	// may make another one ready, with nothing else in the backlog changed.
+	// The refined bead finishing is a change: the next round may make more
+	// ready, with nothing else in the backlog changed.
 	h.until("no runs", 20, func() bool { return len(h.d.liveRuns()) == 0 })
 	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
-	h.d.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	// Within the hour: a slot to fill does not wait for it.
 	h.until("a round after the refined bead finished", 5, func() bool { return len(h.refineEvents(evRefineStarted)) == 3 })
 	h.waitRefine()
-	if !strings.Contains(briefs[len(briefs)-1], "You may make one bead ready") {
-		t.Errorf("the round after it does not offer the slot again:\n%s", briefs[len(briefs)-1])
+	if !strings.Contains(briefs[len(briefs)-1], "up to 2 beads ready") {
+		t.Errorf("the round after it does not offer both slots again:\n%s", briefs[len(briefs)-1])
 	}
 }
 
