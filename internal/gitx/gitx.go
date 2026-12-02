@@ -188,3 +188,67 @@ func dirExists(p string) bool {
 func (r *Repo) Head(ctx context.Context, ref string) (string, error) {
 	return r.git(ctx, "rev-parse", ref)
 }
+
+// ReviewPath is where a review run sees the PR head, detached.
+func (r *Repo) ReviewPath(bead string) string {
+	return filepath.Join(r.WorktreesDir(), "review-"+bead)
+}
+
+// CheckoutDetached puts a fresh detached worktree of sha at path, replacing
+// any left there.
+func (r *Repo) CheckoutDetached(ctx context.Context, path, sha string) error {
+	r.RemoveWorktree(ctx, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	_, err := r.git(ctx, "worktree", "add", "--detach", "--force", path, sha)
+	return err
+}
+
+// RemoveWorktree removes a worktree and its folder; a missing one is fine.
+func (r *Repo) RemoveWorktree(ctx context.Context, path string) {
+	if dirExists(path) {
+		_, _ = r.git(ctx, "worktree", "remove", "--force", path)
+		_ = os.RemoveAll(path)
+	}
+	_, _ = r.git(ctx, "worktree", "prune")
+}
+
+// PRBase is the commit a PR's diff starts from: where head left base.
+func (r *Repo) PRBase(ctx context.Context, head, base string) (string, error) {
+	return r.git(ctx, "merge-base", head, base)
+}
+
+// Since is the tree a re-review diffs from: the last reviewed head brought up
+// to date with what head merged in from base, so the diff to head is only the
+// PR's own changes since that review. When that merge conflicts, it is the
+// reviewed head itself.
+func (r *Repo) Since(ctx context.Context, reviewed, head, base string) (string, error) {
+	mb, err := r.git(ctx, "merge-base", head, base)
+	if err != nil {
+		return "", err
+	}
+	tree, err := r.git(ctx, "merge-tree", "--write-tree", reviewed, mb)
+	if err != nil {
+		if sh.Code(err) == 1 {
+			return reviewed, nil
+		}
+		return "", err
+	}
+	return firstLine(tree), nil
+}
+
+// Diff is the patch from a commit or tree to another.
+func (r *Repo) Diff(ctx context.Context, from, to string) (string, error) {
+	out, err := sh.Run(ctx, r.Dir, nil, "git", "diff", "--no-color", from, to)
+	return string(out), err
+}
+
+// Changed lists the files that differ between two commits or trees.
+func (r *Repo) Changed(ctx context.Context, from, to string) ([]string, error) {
+	out, err := r.git(ctx, "diff", "--name-only", from, to)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}

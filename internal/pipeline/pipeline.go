@@ -24,6 +24,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -94,10 +95,10 @@ type Move struct {
 	Detail   string
 }
 
-// Escalate: block the bead with needs-human and this question block.
+// Escalate: block the bead with needs-human and ask the lead this question.
 type Escalate struct {
 	Mode     string
-	Question string
+	Question *contract.Question
 	Handoff  string
 }
 
@@ -160,6 +161,14 @@ func Decide(v View, p Policy) Action {
 		}
 		if conflicting(v.PR) {
 			return toChanges(beads.StageReview, p.DefaultBranch, runrec.ModeMerge, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+		}
+		// The review starts on green CI at the current head, so the reviewer
+		// never judges CI: red goes to triage, running goes back to wait.
+		switch v.CI.State {
+		case "fail":
+			return ciFailed(v, beads.StageReview, p)
+		case "pending":
+			return Move{From: beads.StageReview, To: beads.StageCI, Event: "ci.pending", Detail: "CI running at the head → ci"}
 		}
 		author := ""
 		if a := v.History.Author(); a != nil {
@@ -237,9 +246,7 @@ func ciHandoff(ci github.CI) string {
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
 }
 
-func question(q, a, b, pick string) string {
-	return fmt.Sprintf("question: %s\noptions:\n  A) %s\n  B) %s\npick: %s", q, a, b, pick)
-}
+func question(q, a, b, pick string) *contract.Question { return contract.NewQuestion(q, pick, a, b) }
 
 // ImplementModel picks the implementer: the bead's model: label, else the
 // retry model after a failed run or for a size:m bead, else the default.

@@ -18,6 +18,8 @@ import (
 type PR struct {
 	Number           int    `json:"number"`
 	URL              string `json:"url"`
+	Title            string `json:"title"`
+	Body             string `json:"body"`
 	State            string `json:"state"` // OPEN, CLOSED, MERGED
 	HeadRefName      string `json:"headRefName"`
 	HeadRefOid       string `json:"headRefOid"`
@@ -168,7 +170,7 @@ func (c *Client) gh(ctx context.Context, args ...string) ([]byte, error) {
 	return sh.Run(ctx, c.Dir, nil, bin, args...)
 }
 
-const prFields = "number,url,state,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,statusCheckRollup"
+const prFields = "number,url,title,body,state,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,statusCheckRollup"
 
 // PR reads one PR by number, URL or branch.
 func (c *Client) PR(ctx context.Context, ref string) (*PR, error) {
@@ -181,6 +183,28 @@ func (c *Client) PR(ctx context.Context, ref string) (*PR, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// Review posts a comment review. The reviewer may share the author's GitHub
+// account, and GitHub refuses an approval of one's own PR, so the verdict is
+// in the body, not the review state.
+func (c *Client) Review(ctx context.Context, number int, body string) error {
+	bin := c.Bin
+	if bin == "" {
+		bin = "gh"
+	}
+	_, err := sh.Run(ctx, c.Dir, []byte(body), bin, "pr", "review", strconv.Itoa(number), "--comment", "--body-file", "-")
+	return err
+}
+
+// ReviewBodies returns the bodies of a PR's reviews.
+func (c *Client) ReviewBodies(ctx context.Context, number int) ([]string, error) {
+	out, err := c.gh(ctx, "pr", "view", strconv.Itoa(number), "--json", "reviews", "--jq", "[.reviews[].body]")
+	if err != nil {
+		return nil, err
+	}
+	var bodies []string
+	return bodies, json.Unmarshal(out, &bodies)
 }
 
 // FindPR returns the newest PR whose head is branch, or nil.

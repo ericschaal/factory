@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
@@ -148,11 +149,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !withPR {
 		return v, nil
 	}
-	if u := h.PR(); u != "" {
-		v.PR, err = r.GH.PR(ctx, u)
-	} else {
-		v.PR, err = r.GH.FindPR(ctx, "bead/"+b.ID)
-	}
+	v.PR, err = r.findPR(ctx, b, h)
 	if err != nil || v.PR == nil {
 		return v, err
 	}
@@ -185,6 +182,15 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 		}
 	}
 	return v, nil
+}
+
+// findPR is the bead's PR: the latest record's, else the open PR of its
+// bead/<id> branch. nil when it has none.
+func (r *Repo) findPR(ctx context.Context, b *beads.Bead, h *runrec.History) (*github.PR, error) {
+	if u := h.PR(); u != "" {
+		return r.GH.PR(ctx, u)
+	}
+	return r.GH.FindPR(ctx, "bead/"+b.ID)
 }
 
 // startRuns starts what Schedule picks, unless the factory is paused.
@@ -228,7 +234,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Wait:
 	case pipeline.Move:
 		if a.Handoff != "" {
-			d.dispatcherRecord(ctx, r, v, a.Mode, a.To, a.Handoff, "")
+			d.dispatcherRecord(ctx, r, v, a.Mode, a.To, a.Handoff, nil)
 		}
 		err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfAssignee: beads.Ptr(""), Status: "open", Remove: []string{a.From}, Add: []string{a.To}})
 		if err != nil {
@@ -287,7 +293,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 }
 
 // dispatcherRecord writes a dispatcher run record for a move or escalation.
-func (d *Dispatcher) dispatcherRecord(ctx context.Context, r *Repo, v pipeline.View, mode, outcome, handoff, question string) {
+func (d *Dispatcher) dispatcherRecord(ctx context.Context, r *Repo, v pipeline.View, mode, outcome, handoff string, question *contract.Question) {
 	now := d.Now()
 	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: mode, Outcome: outcome,
 		Started: now, Ended: now, Handoff: handoff, Question: question}

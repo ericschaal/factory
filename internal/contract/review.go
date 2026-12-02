@@ -25,7 +25,8 @@ type ReviewInput struct {
 	LastReviewed string     `json:"last_reviewed,omitempty"`
 	ChangedSince []string   `json:"changed_since,omitempty"`
 	Earlier      []Item     `json:"earlier,omitempty"`
-	NextItem     int        `json:"next_item"` // number of the first new item
+	EarlierText  string     `json:"earlier_text,omitempty"` // an older review's list, untyped
+	NextItem     int        `json:"next_item"`              // number of the first new item
 	Followups    []Followup `json:"followups,omitempty"`
 	Answer       string     `json:"answer,omitempty"` // the lead's answer since the last review
 	Rules        string     `json:"rules,omitempty"`  // AGENTS.md at the head; CLAUDE.md loads by itself
@@ -127,7 +128,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 	open := slices.ContainsFunc(r.Earlier, func(c EarlierCheck) bool { return !c.Fixed })
 	switch r.Verdict {
 	case "merge":
-		if len(in.Criteria) == 0 {
+		if len(in.Criteria) == 0 && strings.TrimSpace(in.Answer) == "" {
 			add("/verdict: merge needs acceptance criteria to check, and the brief has none: escalate")
 		}
 		if unmet {
@@ -170,7 +171,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		// From round 2, new scope, structure, test and rule items are only for
 		// code the PR changed since the last review: what the earlier round
 		// saw and passed stays passed. Bugs and unmet criteria are always fair.
-		if in.Round > 1 && !changedSince[c.File] && c.Kind != "bug" && c.Kind != "criterion" {
+		if in.Round > 1 && in.EarlierText == "" && !changedSince[c.File] && c.Kind != "bug" && c.Kind != "criterion" {
 			add("%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier round passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
 		}
 	}
@@ -333,6 +334,10 @@ func (in ReviewInput) Brief() string {
 			}
 			fmt.Fprintf(&b, "%d. [%s] %s%s → %s\n", it.N, it.Kind, w, oneLine(it.Problem), oneLine(it.Fix))
 		}
+	}
+	if t := strings.TrimSpace(in.EarlierText); t != "" {
+		b.WriteString("\n## Earlier items (from an older text record, so not numbered: leave `earlier` empty, list each one still open as a new change, and say in the notes which are fixed)\n\n")
+		b.WriteString(t + "\n")
 	}
 	if len(in.Followups) > 0 {
 		b.WriteString("\n## Follow-ups from earlier rounds\n\n")

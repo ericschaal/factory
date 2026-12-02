@@ -9,7 +9,7 @@ keeps PRs up to date and merges them; you can also run the skills by hand.
 | --- | --- | --- |
 | `plan-beads` | with you, interactive | Files implementable beads from a goal, or grooms existing ones (`groom <id…|all>`). Files right away. |
 | `implement-bead` | headless | Implements a `stage:implement` or `stage:changes` bead on `bead/<id>` in a worktree, runs the local checks until green, pushes, opens or updates the PR, then moves the bead to `stage:ci`. |
-| `review-pr` | headless, read-only | Reviews a `stage:review` bead's PR and posts a comment review with the verdict and reviewed sha. Moves the bead to `stage:merge` or `stage:changes`, or escalates. |
+| `review-pr` | headless, dispatcher only | Judges a `stage:review` bead's PR from a brief the dispatcher writes, and returns a typed verdict. The dispatcher posts the review, records it and moves the bead. |
 
 The rules every skill follows are in [shared/run-contract.md](shared/run-contract.md):
 stage labels, the run record, and the two allowed outcomes. When to ask the
@@ -85,9 +85,8 @@ Headless, one bead:
 claude -p --plugin-dir /path/to/factory --add-dir ../<repo>.worktrees --model sonnet --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
 ```
 
-```bash
-claude -p --plugin-dir /path/to/factory --model opus --allowedTools "Read,Grep,Glob,Bash" -- "/factory:review-pr <bead-id>"
-```
+Reviews run only under the dispatcher (`factory run`): it writes the brief
+the review reads and applies the result.
 
 Headless runs need permission to run `bd`, `git`, `gh` and the repo's test
 command, through `--allowedTools` or the repo's Claude settings. Put the prompt

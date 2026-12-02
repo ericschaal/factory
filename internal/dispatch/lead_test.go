@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -55,7 +56,7 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	pr := "https://github.com/o/r/pull/9"
 	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", PR: pr,
 		Started: time.Now(), Ended: time.Now(),
-		Question: "question: Split it?\noptions:\n  A) yes: two PRs\n  B) no: one PR\npick: A, because small"}
+		Question: contract.NewQuestion("Split it?", "A, because small", "yes: two PRs", "no: one PR")}
 	if err := h.bd.Comment(h.ctx, id, "r1", rec.String()); err != nil {
 		t.Fatal(err)
 	}

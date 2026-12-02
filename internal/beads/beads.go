@@ -31,16 +31,20 @@ var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
 
 // Bead is the part of `bd show --json` the dispatcher reads.
 type Bead struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Status    string    `json:"status"`
-	Priority  int       `json:"priority"`
-	Type      string    `json:"issue_type"`
-	Assignee  string    `json:"assignee"`
-	Labels    []string  `json:"labels"`
-	Parent    string    `json:"parent"`
-	CreatedAt time.Time `json:"created_at"`
-	StartedAt time.Time `json:"started_at"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Description, Design and AcceptanceCriteria come with Show only.
+	Description        string    `json:"description"`
+	Design             string    `json:"design"`
+	AcceptanceCriteria string    `json:"acceptance_criteria"`
+	Status             string    `json:"status"`
+	Priority           int       `json:"priority"`
+	Type               string    `json:"issue_type"`
+	Assignee           string    `json:"assignee"`
+	Labels             []string  `json:"labels"`
+	Parent             string    `json:"parent"`
+	CreatedAt          time.Time `json:"created_at"`
+	StartedAt          time.Time `json:"started_at"`
 }
 
 // Has reports whether the bead has a label.

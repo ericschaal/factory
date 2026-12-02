@@ -107,6 +107,10 @@ func TestReviewNoCriteriaMustEscalate(t *testing.T) {
 	if err := (Review{Verdict: "merge"}).Check(in, func(string) bool { return true }); err == nil || !strings.Contains(err.Error(), "escalate") {
 		t.Fatalf("merge with no criteria: %v", err)
 	}
+	in.Answer = "No criteria needed: merge it."
+	if err := (Review{Verdict: "merge"}).Check(in, func(string) bool { return true }); err != nil {
+		t.Fatalf("the lead's answer settles it: %v", err)
+	}
 }
 
 func TestParseCriteria(t *testing.T) {
