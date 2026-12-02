@@ -107,13 +107,15 @@ After a merge, the dispatcher closes the bead out in this order:
 
 ## CI triage
 
-A red check goes back to the author only when the code broke it. When CI at
-the PR head has failed and nothing is still running:
+Infrastructure failures never reach a person; a failed check always reaches
+the author first. When CI at the PR head has failed and nothing is still
+running:
 
 | What failed | What the dispatcher does |
 | --- | --- |
 | Only cancelled, timed-out or never-started jobs (a runner that did not come) | Reruns the failed jobs, up to 2 times at the same head, then asks you. |
-| A check failed (`FAILURE`) | Reruns it once at the same head. If it passes, it was flaky: the PR moves on and a bead "Fix flaky CI check: NAME" is filed. If it fails again, it is a real failure and goes back to the author. |
+| A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`). The author fixes it, or judges it flaky and unrelated to the change and says so (`flaky:` in its record, evidence in the handoff), with no code change. |
+| The author called it flaky at this head | Files a bead "Fix flaky CI check: NAME" with the author's evidence, and reruns the failed jobs once. If they fail again, back to the author. |
 | A check from outside GitHub Actions | Cannot be rerun from here: goes back to the author. |
 
 Each rerun is a dispatcher record (`mode: rerun`) with the head, so the

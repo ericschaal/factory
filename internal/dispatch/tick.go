@@ -372,8 +372,8 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		names = append(names, c.Label())
 	}
 	why := "the jobs were cancelled or timed out, not failed by the code"
-	if a.Kind == pipeline.RerunVerify {
-		why = "one rerun at the same head tells a flaky check from a real failure"
+	if a.Kind == pipeline.RerunFlaky {
+		why = "the author judged the failure flaky and unrelated to the change"
 	}
 	now := d.Now()
 	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: runrec.ModeRerun, Outcome: b.Stage(),
@@ -411,7 +411,7 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 			return false
 		}
 		_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "from " + nb.DiscoveredFrom})
-		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nFiled: a check was flaky (passed on rerun). The PR moves on.", notify.Tag(r.Name, id), nb.Title)})
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nFiled: the author judged a failed check flaky; its jobs are rerun.", notify.Tag(r.Name, id), nb.Title)})
 	}
 	return true
 }
