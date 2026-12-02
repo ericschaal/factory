@@ -81,11 +81,15 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Link: pr.URL}
 	ev.Event, ev.Detail = events.PRMerged, sha
-	followups := pipeline.MergeFollowups(v.History)
+	followups := pipeline.MergeFollowups(v.History, b.ID, pr.URL)
 	if ok, _ := r.Log.Once(ev); ok {
 		text := fmt.Sprintf("%s %q\nMerged: %s", notify.Tag(r.Name, b.ID), b.Title, pr.URL)
 		for _, f := range followups {
-			text += "\nFollow-up: " + f.Title
+			if f.Status == "deferred" {
+				text += "\nDeferred improvement: " + f.Title
+			} else {
+				text += "\nFollow-up bug: " + f.Title
+			}
 		}
 		d.send(ctx, notify.Message{Text: text})
 	}
@@ -103,8 +107,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 			if existing[f.Title] {
 				continue
 			}
-			id, err := r.BD.Create(ctx, actorDispatcher, f.Title, f.Type, strconv.Itoa(f.Priority),
-				f.Why+"\n\nFollow-up from the review of "+pr.URL+".", []string{"discovered-from:" + b.ID})
+			id, err := r.BD.File(ctx, actorDispatcher, f)
 			if err != nil {
 				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Title, err)
 				return

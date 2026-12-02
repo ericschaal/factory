@@ -22,14 +22,13 @@ type ReviewInput struct {
 	// From round 2: the last reviewed head, the files the PR itself changed
 	// since then (not what a merge of the base brought in), and the earlier
 	// review's open items.
-	LastReviewed string     `json:"last_reviewed,omitempty"`
-	ChangedSince []string   `json:"changed_since,omitempty"`
-	Earlier      []Item     `json:"earlier,omitempty"`
-	EarlierText  string     `json:"earlier_text,omitempty"` // an older review's list, untyped
-	NextItem     int        `json:"next_item"`              // number of the first new item
-	Followups    []Followup `json:"followups,omitempty"`
-	Answer       string     `json:"answer,omitempty"` // the lead's answer since the last review
-	Rules        string     `json:"rules,omitempty"`  // AGENTS.md at the head; CLAUDE.md loads by itself
+	LastReviewed string   `json:"last_reviewed,omitempty"`
+	ChangedSince []string `json:"changed_since,omitempty"`
+	Earlier      []Item   `json:"earlier,omitempty"`
+	EarlierText  string   `json:"earlier_text,omitempty"` // an older review's list, untyped
+	NextItem     int      `json:"next_item"`              // number of the first new item
+	Answer       string   `json:"answer,omitempty"`       // the lead's answer since the last review
+	Rules        string   `json:"rules,omitempty"`        // AGENTS.md at the head; CLAUDE.md loads by itself
 }
 
 // Bead is the part of a bead a run reads.
@@ -62,7 +61,7 @@ type Review struct {
 	Criteria  []CriterionCheck `json:"criteria" desc:"One entry per numbered acceptance criterion in the brief."`
 	Earlier   []EarlierCheck   `json:"earlier" desc:"One entry per earlier item in the brief; empty in round 1."`
 	Changes   []Change         `json:"changes" desc:"New items that block the merge. Empty for merge."`
-	Followups []Followup       `json:"followups" desc:"Non-blocking work. In a merge verdict, carry over earlier rounds' follow-ups that still apply."`
+	Followups []Followup       `json:"followups" desc:"Only in a merge verdict: bugs this PR leaves in place, and at most 2 improvements worth a bead. Nits go in notes."`
 	Question  *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
 	Notes     string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
 }
@@ -138,7 +137,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 			add("/verdict: merge with an earlier item still open; use changes")
 		}
 		if len(r.Changes) > 0 {
-			add("/verdict: merge with changes listed; use changes, or move them to followups")
+			add("/verdict: merge with changes listed; use changes")
 		}
 	case "changes":
 		if !open && len(r.Changes) == 0 {
@@ -174,6 +173,9 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		if in.Round > 1 && in.EarlierText == "" && !changedSince[c.File] && c.Kind != "bug" && c.Kind != "criterion" {
 			add("%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier round passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
 		}
+	}
+	if r.Verdict != "merge" && len(r.Followups) > 0 {
+		add("/followups: only a merge verdict names follow-ups; leave them empty and put anything worth saying in notes")
 	}
 	checkFollowups(r.Followups, &errs)
 	if len(errs) > 0 {
@@ -338,12 +340,6 @@ func (in ReviewInput) Brief() string {
 	if t := strings.TrimSpace(in.EarlierText); t != "" {
 		b.WriteString("\n## Earlier items (from an older text record, so not numbered: leave `earlier` empty, list each one still open as a new change, and say in the notes which are fixed)\n\n")
 		b.WriteString(t + "\n")
-	}
-	if len(in.Followups) > 0 {
-		b.WriteString("\n## Follow-ups from earlier rounds\n\n")
-		for _, f := range in.Followups {
-			fmt.Fprintf(&b, "- %s (%s, P%d): %s\n", oneLine(f.Title), f.Type, f.Priority, oneLine(f.Why))
-		}
 	}
 	if a := strings.TrimSpace(in.Answer); a != "" {
 		fmt.Fprintf(&b, "\n## The lead's answer\n\n%s\n", a)

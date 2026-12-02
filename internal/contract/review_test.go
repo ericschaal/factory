@@ -84,8 +84,24 @@ func TestReviewCheck(t *testing.T) {
 			r.Changes = []Change{{Kind: "structure", File: "old.go", Problem: "p", Fix: "f"}}
 		}, ""},
 		{"duplicate follow-up", 1, func(r *Review) {
-			r.Followups = []Followup{{Title: "X", Type: "task", Priority: 2, Why: "w"}, {Title: "x ", Type: "bug", Priority: 1, Why: "w"}}
+			r.Followups = []Followup{{Title: "X", Type: "improvement", Priority: 2, Why: "w"}, {Title: "x ", Type: "bug", Priority: 1, Why: "w"}}
 		}, "listed twice"},
+		{"follow-ups only on merge", 1, func(r *Review) {
+			r.Verdict = "changes"
+			r.Changes = []Change{{Kind: "tests", File: "new.go", Problem: "p", Fix: "f"}}
+			r.Followups = []Followup{{Title: "X", Type: "bug", Priority: 2, Why: "w"}}
+		}, "only a merge verdict names follow-ups"},
+		{"too many improvements", 1, func(r *Review) {
+			for _, t := range []string{"A", "B", "C"} {
+				r.Followups = append(r.Followups, Followup{Title: t, Type: "improvement", Priority: 3, Why: "w"})
+			}
+		}, "3 improvements; name at most 2"},
+		{"bugs are not limited", 1, func(r *Review) {
+			for _, t := range []string{"A", "B", "C", "D"} {
+				r.Followups = append(r.Followups, Followup{Title: t, Type: "bug", Priority: 3, Why: "w"})
+			}
+			r.Followups = append(r.Followups, Followup{Title: "E", Type: "improvement", Priority: 3, Why: "w"}, Followup{Title: "F", Type: "improvement", Priority: 4, Why: "w"})
+		}, ""},
 	}
 	for _, c := range cases {
 		in := input(c.round)
@@ -148,10 +164,10 @@ func TestBodyAndHandoff(t *testing.T) {
 		Criteria:  []CriterionCheck{{1, true, "test A"}, {2, false, "no test"}},
 		Earlier:   []EarlierCheck{{3, false, "still there"}},
 		Items:     []Item{in.Earlier[0], {N: 4, Change: Change{Kind: "tests", File: "new.go", Line: 7, Problem: "untested", Fix: "add a test"}}},
-		Followups: []Followup{{Title: "Later", Type: "task", Priority: 3, Why: "w"}}}
+		Followups: []Followup{{Title: "Later", Type: "improvement", Priority: 3, Why: "w"}}}
 	body := rr.Body(in, "<!-- m -->")
 	for _, w := range []string{"**Factory review: CHANGES** (round 2)", "Reviewed head: abc", "- [x] a — test A", "- [ ] b — no test",
-		"- 3. still open — still there", "4. `new.go:7` — untested → add a test", "- Later (task, P3): w", "<!-- m -->"} {
+		"- 3. still open — still there", "4. `new.go:7` — untested → add a test", "- Later (improvement, P3): w", "<!-- m -->"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("body lacks %q:\n%s", w, body)
 		}

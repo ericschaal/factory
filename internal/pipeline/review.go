@@ -37,14 +37,11 @@ type ReviewHistory struct {
 	EarlierText string
 	// NextItem numbers the next new item, so numbers are never reused.
 	NextItem int
-	// Followups are every earlier round's follow-ups, once each.
-	Followups []contract.Followup
 }
 
 // Reviews reads a PR's review history from the bead's run records.
 func Reviews(h *runrec.History, prURL string) ReviewHistory {
 	rh := ReviewHistory{Round: 1, NextItem: 1}
-	seen := map[string]bool{}
 	var latest *runrec.Record
 	for _, r := range h.Records {
 		if r == nil || r.Skill() != runrec.SkillReview || r.PR() != prURL || r.Verdict() == "none" || r.Verdict() == "" {
@@ -53,12 +50,6 @@ func Reviews(h *runrec.History, prURL string) ReviewHistory {
 		latest = r
 		if r.Verdict() == "changes" {
 			rh.Round++
-		}
-		for _, f := range reviewFollowups(r) {
-			if k := strings.ToLower(f.Title); !seen[k] {
-				seen[k] = true
-				rh.Followups = append(rh.Followups, f)
-			}
 		}
 		if r.Review != nil {
 			for _, it := range r.Review.Items {
@@ -94,14 +85,25 @@ func reviewFollowups(r *runrec.Record) []contract.Followup {
 	return out
 }
 
-// MergeFollowups are the follow-ups of the latest merge review: the dispatcher
-// files them after the merge. That review carried over the earlier rounds'
-// follow-ups that still apply.
-func MergeFollowups(h *runrec.History) []contract.Followup {
-	if r := h.Latest(func(x *runrec.Record) bool { return x.Skill() == runrec.SkillReview && x.Verdict() == "merge" }); r != nil {
-		return reviewFollowups(r)
+// MergeFollowups are the beads to file for the latest merge review's
+// follow-ups: a bug open, anything else deferred as a task until the lead or
+// a planning pass promotes it. Only a merge verdict names follow-ups, judged
+// once at the final head.
+func MergeFollowups(h *runrec.History, beadID, prURL string) []beads.Spec {
+	r := h.Latest(func(x *runrec.Record) bool { return x.Skill() == runrec.SkillReview && x.Verdict() == "merge" })
+	if r == nil {
+		return nil
 	}
-	return nil
+	var out []beads.Spec
+	for _, f := range reviewFollowups(r) {
+		s := beads.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
+			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
+		if !f.Bug() {
+			s.Type, s.Status = "task", "deferred"
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // LeadAnswer is what the lead wrote since the last record a skill run wrote:

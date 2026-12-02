@@ -261,7 +261,6 @@ func approve(in contract.ReviewInput) contract.Review {
 	for _, e := range in.Earlier {
 		rev.Earlier = append(rev.Earlier, contract.EarlierCheck{N: e.N, Fixed: true, Note: "fixed"})
 	}
-	rev.Followups = append(rev.Followups, in.Followups...)
 	return rev
 }
 
@@ -650,15 +649,15 @@ func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
 // The review contract end to end: a first result that does not answer every
 // criterion is repaired in the same session; the review asks for changes
-// with a follow-up; the re-review checks the earlier item by its number and
-// carries the follow-up over; the dispatcher posts both GitHub reviews,
-// keeps the numbers, counts the round, and files the follow-up after merge.
+// on a missing test; the re-review checks the earlier item by its number and
+// merges with a bug and an improvement; the dispatcher posts both GitHub
+// reviews, keeps the numbers, counts the round, and after the merge files the
+// bug open and the improvement deferred.
 func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
-		later := contract.Followup{Title: "Cache the thing", Type: "task", Priority: 3, Why: "saves a call"}
 		switch {
 		case in.Round == 1 && !s.Resume:
 			rev := approve(in)
@@ -669,13 +668,17 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 			rev := approve(in)
 			rev.Verdict = "changes"
 			rev.Changes = []contract.Change{{Kind: "tests", File: "t.txt", Line: 1, Problem: "no test", Fix: "add one"}}
-			rev.Followups = []contract.Followup{later}
 			return rev
 		}
-		if len(in.Earlier) != 1 || in.Earlier[0].N != 1 || in.LastReviewed == "" || len(in.Followups) != 1 {
+		if len(in.Earlier) != 1 || in.Earlier[0].N != 1 || in.LastReviewed == "" {
 			t.Errorf("round 2 input: %+v", in)
 		}
-		return approve(in) // marks item 1 fixed, carries the follow-up
+		rev := approve(in) // marks item 1 fixed
+		rev.Followups = []contract.Followup{
+			{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "t.txt with no lines: index out of range"},
+			{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call per tick"},
+		}
+		return rev
 	}
 	h.until("merged", 30, h.closed(id))
 
@@ -696,13 +699,15 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	if len(bodies) != 2 || !strings.Contains(bodies[0], "1. `t.txt:1` — no test → add one") || !strings.Contains(bodies[1], "- 1. fixed") {
 		t.Fatalf("GitHub reviews:\n%s", strings.Join(bodies, "\n---\n"))
 	}
-	all, _ := h.bd.List(h.ctx, "open", "")
-	filed := false
-	for _, b := range all {
-		filed = filed || b.Title == "Cache the thing"
-	}
-	if !filed {
-		t.Errorf("follow-up not filed after merge")
+	for status, title := range map[string]string{"open": "Empty input panics", "deferred": "Cache the thing"} {
+		all, _ := h.bd.List(h.ctx, status, "")
+		filed := false
+		for _, b := range all {
+			filed = filed || b.Title == title
+		}
+		if !filed {
+			t.Errorf("follow-up %q not filed %s after merge", title, status)
+		}
 	}
 	if _, err := os.Stat(h.r.Git.ReviewPath(id)); !os.IsNotExist(err) {
 		t.Errorf("review checkout left behind")

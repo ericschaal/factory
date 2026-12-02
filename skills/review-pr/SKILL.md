@@ -49,8 +49,9 @@ result, with a `kind` that says which check it came from.
 4. **Bugs** (`bug`). Invoke Claude Code's `code-review` skill with
    `medium <PR number>`, never `--comment` or `--fix`. Its findings are not
    verified: check each against the code at the head and drop what does not
-   hold. A confirmed `important` finding is a change; `nit` and
-   `pre_existing` are follow-ups, unless they break a repo rule.
+   hold. A confirmed `important` finding is a change. A `nit` goes in the
+   notes and is never a change, unless it breaks a repo rule. A
+   `pre_existing` finding is a follow-up only if it is a bug (see below).
 5. **Tests** (`tests`). The changed behaviour is tested, and no test was
    weakened or skipped to pass.
 6. **Repo rules** (`rules`). Anything the repo's docs require that the code
@@ -81,10 +82,18 @@ target. Unmet criteria and bugs are always fair game.
   right, the intent is unclear, or the change is hard to undo or reaches
   outside the bead. Ask one question with two or three options and your pick.
 
-**Follow-ups** are worthwhile work that does not block this PR. The
-dispatcher files them only after the merge, from the merge verdict, so in a
-merge verdict carry over the brief's earlier follow-ups that still apply and
-drop the rest.
+**Follow-ups** are what a careful engineer would file a ticket for, named
+only in a merge verdict (any other verdict leaves them empty). The
+dispatcher files each one as a bead after the merge.
+
+- A **bug** is a defect this PR leaves in place: `why` names the input or
+  state and the wrong result, checked at the head. It is filed open.
+- An **improvement** is worthwhile work that is not a defect: `why` says who
+  gains what. Name at most two, the ones that matter most. They are filed
+  deferred, for the lead or a planning pass to pick up.
+
+One follow-up per fault, not per symptom. Nits, style, test hardening, and
+ideas that did not make the cut go in the notes, not in follow-ups.
 
 **Notes** hold anything else the author or the lead should know, briefly.
 

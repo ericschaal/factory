@@ -152,8 +152,10 @@ round `review.max_rounds` goes to you instead; after your answer, the next
 After a merge, the dispatcher closes the bead out in this order:
 
 1. Files the merge review's follow-ups (skipping any that already exist) and
-   lists them in the merge notice. That review carries over earlier rounds'
-   follow-ups that still apply.
+   lists them in the merge notice: a bug open, an improvement (at most two
+   per review) deferred until you or a planning pass promote it. Only a
+   merge verdict names follow-ups, so they are judged once, at the final
+   head.
 2. Removes the worktree and branch.
 3. Closes the bead.
 4. Closes the epic, if this was its last open child.
@@ -214,16 +216,16 @@ briefed it.
 **Review.** A review starts only on green CI at the PR head (red goes to CI
 triage, running goes back to `stage:ci`), in a fresh session, in a detached
 checkout of the head. The brief holds the bead, the numbered criteria, the
-round, the earlier open items by number, earlier follow-ups, the lead's
-answer and the changed files, with `pr.diff` and, after an earlier review,
-`since.diff`. The result holds the verdict, an answer per criterion and per
-earlier item, new changes (kind, file, line, problem, fix), follow-ups, a
-question when it escalates, and notes. The check: every criterion and
-earlier item answered exactly once, the verdict consistent with the answers,
-files that exist at the head, and from round 2 no new scope, structure, test
-or rule item on a file unchanged since the last review. Applying it numbers
-the items (open ones keep their number, new ones take the next), posts the
-GitHub review, records it and moves the bead.
+round, the earlier open items by number, the lead's answer and the changed
+files, with `pr.diff` and, after an earlier review, `since.diff`. The result
+holds the verdict, an answer per criterion and per earlier item, new changes
+(kind, file, line, problem, fix), follow-ups (merge only: bugs, and at most
+two improvements), a question when it escalates, and notes. The check: every
+criterion and earlier item answered exactly once, the verdict consistent with
+the answers, files that exist at the head, and from round 2 no new scope,
+structure, test or rule item on a file unchanged since the last review.
+Applying it numbers the items (open ones keep their number, new ones take the
+next), posts the GitHub review, records it and moves the bead.
 
 ## Failures
 
