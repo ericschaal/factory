@@ -564,6 +564,10 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 			if _, err := h.bd.Create(h.ctx, "eric", "Follow-up", "task", "2", "no stage yet", nil); err != nil {
 				t.Fatal(err)
 			}
+			// An epic never takes a stage, so it is not counted.
+			if _, err := h.bd.Create(h.ctx, "eric", "An epic", "epic", "2", "children take the stages", nil); err != nil {
+				t.Fatal(err)
+			}
 			if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
 				t.Fatalf("status does not count the unplanned bead:\n%s", st)
 			}
