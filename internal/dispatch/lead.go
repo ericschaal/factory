@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -133,24 +135,63 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		text = strings.TrimSpace(rest)
 	}
 	id := newID(runPrefix+"plan-", d.Now())
-	run, err := d.Backend.Start(ctx, agent.Spec{
+	spec := agent.Spec{
 		Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:plan-beads plan " + text,
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"},
-		PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
-	})
+		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: plannerForbidden,
+		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
+	}
+	run, err := d.Backend.Start(ctx, spec)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
 	d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning: " + oneLine(text, 200)})
 	go func() {
-		res := run.Wait()
-		msg := strings.TrimSpace(res.Text)
-		if msg == "" {
-			msg = "Planning ended with no reply. Log: " + logPath(r, id)
-		}
-		d.send(context.Background(), notify.Message{Text: "[" + r.Name + "] " + clip(msg, 3500)})
+		ctx := context.Background()
+		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
 	}()
+}
+
+// The headless planner reads bd but writes nothing: its plan is applied here.
+var plannerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
+	"Bash(bd create:*)", "Bash(bd update:*)", "Bash(bd close:*)", "Bash(bd comment:*)", "Bash(bd dep:*)", "Bash(bd delete:*)"}
+
+// planned waits for a headless planning run, repairs a rejected plan in the
+// same session up to pipeline.MaxRepairs times, applies it, and says what
+// happened.
+func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec agent.Spec) string {
+	for turn := 0; ; turn++ {
+		res := run.Wait()
+		if res.Limit {
+			return "Planning stopped at a usage limit: " + res.LimitLine
+		}
+		err := errNoResult
+		var p contract.Plan
+		if res.Structured != nil {
+			p, err = CheckPlan(ctx, r, res.Structured)
+		}
+		if err == nil {
+			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID)
+			msg := table
+			if err != nil {
+				msg += "\nStopped: " + err.Error()
+			}
+			if p.Question != nil {
+				msg += "\n" + p.Question.Text()
+			}
+			return msg
+		}
+		if turn == pipeline.MaxRepairs {
+			return "Planning failed: the plan was rejected after " + fmt.Sprint(turn) + " repair turns: " + oneLine(err.Error(), 600) + "\nLog: " + spec.LogPath
+		}
+		if errors.Is(err, errNoResult) {
+			err = nil
+		}
+		spec.Resume, spec.Prompt = true, pipeline.RepairPrompt(err)
+		if run, err = d.Backend.Start(ctx, spec); err != nil {
+			return "Planning failed: " + err.Error()
+		}
+	}
 }
 
 // Pause sets or clears the pause switch. Running agents finish their bead.

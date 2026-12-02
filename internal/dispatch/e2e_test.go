@@ -215,7 +215,10 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 	case in.Mode == "changes":
 		git("commit", "-q", "--allow-empty", "-m", "fix: "+in.Bead.ID)
 	default:
-		f := h.files[in.Bead.ID]
+		f, ok := h.files[in.Bead.ID]
+		if !ok { // filed by a plan
+			f = [2]string{in.Bead.ID + ".txt", "x\n"}
+		}
 		writeFile(h.t, filepath.Join(s.Dir, f[0]), f[1])
 		git("add", ".")
 		git("commit", "-qm", "feat: "+in.Bead.ID)
@@ -796,5 +799,114 @@ func TestE2ETypedImplement(t *testing.T) {
 		if r.Skill() == runrec.SkillImplement && (!r.V2() || r.Implement == nil || r.Head() == "") {
 			t.Errorf("implement record not typed: %+v", r.Fields)
 		}
+	}
+}
+
+// The planner's door: a plan is checked whole (a rejected one writes
+// nothing), then filed parents and deps first, a bead groomed in place, and a
+// branch adopted, which the pipeline then reviews and merges.
+func TestE2EPlanApply(t *testing.T) {
+	h := newHarness(t, 1, true)
+	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	// Work done outside the factory, on its own branch.
+	run(t, h.repo, "git", "checkout", "-q", "-b", "outside")
+	writeFile(t, filepath.Join(h.repo, "o.txt"), "o\n")
+	run(t, h.repo, "git", "add", "o.txt")
+	run(t, h.repo, "git", "commit", "-qm", "feat: outside work")
+	run(t, h.repo, "git", "push", "-q", "origin", "outside")
+	run(t, h.repo, "git", "checkout", "-q", "main")
+
+	ready := func(key, title string) contract.PlannedBead {
+		return contract.PlannedBead{Key: key, Title: title, Type: "task", Description: "why it matters", Criteria: []string{"it works"},
+			Design: "x.go. Out of scope: the rest.", Size: "s", Priority: 2, Deps: []string{}, Ready: true}
+	}
+	epic := contract.PlannedBead{Key: "e", Title: "Export", Type: "epic", Description: "exports", Criteria: []string{"both formats export"},
+		Size: "none", Priority: 2, Deps: []string{}}
+	a := ready("a", "Export CSV")
+	a.Parent = "e"
+	b := ready("b", "Export JSON")
+	b.Parent, b.Deps, b.Area = "e", []string{"a"}, "export"
+	g := ready("g", "Groomed idea")
+	g.ID = old
+	o := ready("o", "Adopt the outside work")
+	plan := contract.Plan{Beads: []contract.PlannedBead{b, a, epic, g, o}, Adopt: &contract.Adopt{Branch: "outside", Key: "o"}}
+
+	bad := plan
+	bad.Beads = append([]contract.PlannedBead{}, plan.Beads...)
+	bad.Beads[0].Deps = []string{"nope"}
+	raw, _ := json.Marshal(bad)
+	before, _ := h.bd.List(h.ctx, "open", "")
+	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
+		t.Fatalf("bad plan: %v", err)
+	}
+	if after, _ := h.bd.List(h.ctx, "open", ""); len(after) != len(before) {
+		t.Fatal("a rejected plan wrote beads")
+	}
+
+	raw, _ = json.Marshal(plan)
+	p, err := CheckPlan(h.ctx, h.r, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, table)
+	}
+	byTitle := map[string]*beads.Bead{}
+	all, _ := h.bd.List(h.ctx, "open", "")
+	for i := range all {
+		full := h.show(all[i].ID)
+		byTitle[full.Title] = full
+	}
+	e, csv, js := byTitle["Export"], byTitle["Export CSV"], byTitle["Export JSON"]
+	if e == nil || csv == nil || js == nil || e.Stage() != "" || csv.Stage() != beads.StageImplement || !js.Has("area:export") {
+		t.Fatalf("filed: %+v\n%s", byTitle, table)
+	}
+	if csv.Parent != e.ID || js.Parent != e.ID || !strings.Contains(csv.AcceptanceCriteria, "- [ ] it works") {
+		t.Errorf("parents or criteria: %+v %+v", csv, js)
+	}
+	if gb := h.show(old); gb.Title != "Groomed idea" || gb.Stage() != beads.StageImplement || !gb.Has("size:s") {
+		t.Errorf("groomed: %+v", gb)
+	}
+	if n := count(h.records(old), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillPlan && r.Mode() == "groom" }); n != 1 {
+		t.Errorf("%d groom records", n)
+	}
+	ad := byTitle["Adopt the outside work"]
+	if ad == nil || ad.Stage() != beads.StageCI {
+		t.Fatalf("adopted: %+v", ad)
+	}
+	h.until("the adopted work merged", 20, h.closed(ad.ID))
+	if main := run(t, h.gh.remote, "git", "ls-tree", "--name-only", "main"); !strings.Contains(main, "o.txt") {
+		t.Errorf("adopted work not on main: %s", main)
+	}
+}
+
+// A plan asked for on Telegram runs headless and returns the plan as its
+// result; the dispatcher files it and reports back.
+func TestE2EHeadlessPlan(t *testing.T) {
+	h := newHarness(t, 0, true) // no runs start: only the planning run
+	turns := 0
+	h.be.script = func(s agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			if s.JSONSchema != PlanSchema {
+				t.Errorf("planning run without the plan schema")
+			}
+			turns++
+			b := contract.PlannedBead{Key: "a", Title: "Add CSV export", Type: "feature", Description: "users ask", Criteria: []string{"a CSV downloads"},
+				Design: "export.go. Out of scope: JSON.", Size: "s", Priority: 2, Deps: []string{}, Ready: true}
+			if turns == 1 {
+				b.Size = "none" // rejected: only an epic has no size
+			}
+			return result(contract.Plan{Beads: []contract.PlannedBead{b}})
+		}
+	}
+	h.d.plan(h.ctx, "add CSV export")
+	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Add CSV export") })
+	if turns != 2 {
+		t.Errorf("%d turns, want 2 (one repair)", turns)
+	}
+	all, _ := h.bd.List(h.ctx, "open", "")
+	if len(all) != 1 || !h.show(all[0].ID).Has(beads.StageImplement) {
+		t.Errorf("filed: %+v\n%s", all, h.n.texts())
 	}
 }
