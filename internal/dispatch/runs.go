@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,11 +30,9 @@ type liveRun struct {
 	active   time.Duration // time awake: sleep does not count toward the timeout
 	timedOut bool
 	done     chan agent.Result
-	review   *contract.ReviewInput // a review run's input
-	repairs  int                   // repair turns so far
+	job      job // the run's input, and how its result is checked and applied
+	repairs  int // repair turns so far
 }
-
-var errNoResult = errors.New("the run ended without returning a result")
 
 func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
 func logPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".log") }
@@ -123,14 +120,14 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		}
 		lr := &liveRun{id: b.Assignee, repo: r, bead: b, started: b.StartedAt}
 		e := pipeline.Exit{Lost: true}
-		// A review run that ended before the restart left its result in its
-		// log: apply it rather than throw the review away.
-		if in := loadReview(r, b.Assignee); in != nil && !killed {
+		// A run that ended before the restart left its result in its log:
+		// apply it rather than throw the work away.
+		if j := loadJob(r, b.Assignee); j != nil && !killed {
 			var res agent.Result
 			agent.ParseLog(logPath(r, b.Assignee), &res, d.Now())
 			if res.Structured != nil {
-				lr.review, lr.session = in, res.SessionID
-				lr.start = pipeline.Start{Skill: runrec.SkillReview, Mode: "review", Model: res.Model}
+				lr.job, lr.session = j, res.SessionID
+				lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: res.Model}
 				e = pipeline.Exit{Result: res}
 			}
 		}
@@ -159,49 +156,21 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 		Detail: fmt.Sprintf("%s %s", s.Skill, s.Mode), Link: logPath(r, id)})
 }
 
-// launch prepares the working directory and starts the agent. A changes run
-// resumes the author's session when it has one.
+// launch prepares the run's input and working directory, writes its brief,
+// and starts the agent. A changes run resumes the author's session when it
+// has a typed one.
 func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, h *runrec.History) error {
-	r, s := lr.repo, lr.start
-	dir := r.Path
-	tools := []string{"Read", "Grep", "Glob", "Bash"}
-	if s.Skill == runrec.SkillImplement {
-		branch, err := d.beadBranch(ctx, r, lr.bead.ID, h)
-		if err != nil {
-			return err
-		}
-		if err := r.Git.Fetch(ctx); err != nil {
-			return err
-		}
-		if dir, err = r.Git.PrepareWorktree(ctx, lr.bead.ID, branch, r.Cfg.Repo.DefaultBranch); err != nil {
-			return err
-		}
-		tools = []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}
+	j, err := d.prepare(ctx, lr, h)
+	if err != nil {
+		return err
 	}
-	lr.session = s.Session
-	resume := s.Session != ""
+	lr.job = j
+	lr.session = lr.start.Session
+	resume := lr.session != ""
 	if !resume {
 		lr.session = newSessionID()
 	}
-	spec := agent.Spec{
-		Dir: dir, Model: s.Model, Prompt: fmt.Sprintf("/factory:%s %s", s.Skill, lr.bead.ID),
-		SessionID: lr.session, Resume: resume,
-		AddDirs:      []string{r.Path, r.Git.WorktreesDir()},
-		AllowedTools: tools, PluginDir: r.PluginDir,
-		Env:     []string{"FACTORY_RUN_ID=" + lr.id, "FACTORY_MODEL=" + s.Model, "FACTORY_SESSION_ID=" + lr.session},
-		LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id),
-	}
-	if s.Skill == runrec.SkillReview {
-		in, err := d.prepareReview(ctx, lr, h)
-		if err != nil {
-			return err
-		}
-		lr.review = in
-		spec.Dir, spec.JSONSchema = in.Worktree, reviewSchema
-		spec.Prompt = "/factory:review-pr " + briefPath(r, lr.id)
-		spec.Env = nil // the brief carries everything; the run touches no bd
-	}
-	return d.startAgent(ctx, lr, spec)
+	return d.startAgent(ctx, lr, d.spec(lr, "/factory:"+j.skill()+" "+briefPath(lr.repo, lr.id), resume))
 }
 
 // startAgent starts the run's agent process.
@@ -216,18 +185,6 @@ func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spe
 	lr.run = run
 	go func() { lr.done <- run.Wait() }()
 	return nil
-}
-
-// beadBranch is the bead's branch: its PR's head branch, else bead/<id>.
-func (d *Dispatcher) beadBranch(ctx context.Context, r *Repo, id string, h *runrec.History) (string, error) {
-	if u := h.PR(); u != "" {
-		pr, err := r.GH.PR(ctx, u)
-		if err != nil {
-			return "", err
-		}
-		return pr.HeadRefName, nil
-	}
-	return "bead/" + id, nil
 }
 
 // endRun handles a run whose process ended.
@@ -259,9 +216,9 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		}
 		return
 	}
-	if lr.review != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
+	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Result.Limit && !e.Result.ResumeFailed {
-		d.finishReview(ctx, lr, h, e)
+		d.finishJob(ctx, lr, h, e)
 		return
 	}
 	o := pipeline.Classify(lr.id, after, h, e)
@@ -453,64 +410,4 @@ func clip(s string, n int) string {
 		s = s[:n] + "…"
 	}
 	return s
-}
-
-// finishReview checks a review run's result. A valid one is applied; an
-// invalid or missing one goes back to the same session with the errors, up
-// to pipeline.MaxRepairs times, and then the run counts as failed.
-func (d *Dispatcher) finishReview(ctx context.Context, lr *liveRun, h *runrec.History, e pipeline.Exit) {
-	rev, err := checkReview(lr.review, e.Result.Structured)
-	if err == nil {
-		d.applyReview(ctx, lr, h, rev, e.Result)
-		return
-	}
-	r := lr.repo
-	if lr.repairs < pipeline.MaxRepairs {
-		lr.repairs++
-		if errors.Is(err, errNoResult) {
-			err = nil
-		}
-		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
-		spec := agent.Spec{Dir: lr.review.Worktree, Model: lr.start.Model, Prompt: pipeline.RepairPrompt(err),
-			SessionID: lr.session, Resume: true, JSONSchema: reviewSchema,
-			AddDirs: []string{r.Path, r.Git.WorktreesDir()}, AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, PluginDir: r.PluginDir,
-			LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
-		lr.done = make(chan agent.Result, 1)
-		if serr := d.startAgent(ctx, lr, spec); serr == nil {
-			d.mu.Lock()
-			d.runs[lr.id] = lr
-			d.mu.Unlock()
-			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunRetried, Run: lr.id, Model: lr.start.Model,
-				Detail: fmt.Sprintf("result rejected, repair turn %d", lr.repairs), Link: logPath(r, lr.id)})
-			return
-		} else {
-			err = serr
-		}
-	}
-	why := fmt.Sprintf("the review result was rejected after %d repair turns: %s", lr.repairs, oneLine(err.Error(), 600))
-	d.finishFailed(ctx, lr, e, why)
-	d.cleanupRun(lr)
-}
-
-// retryApply puts a run whose result could not be applied back, to be
-// applied on the next tick.
-func (d *Dispatcher) retryApply(lr *liveRun, res agent.Result, step string, err error) {
-	d.logf("%s %s: could not %s, retrying next tick: %v", lr.repo.Name, lr.bead.ID, step, err)
-	if lr.run == nil {
-		return // rebuilt after a restart: the bead stays claimed, and recover applies the log again
-	}
-	lr.done = make(chan agent.Result, 1)
-	lr.done <- res
-	d.mu.Lock()
-	d.runs[lr.id] = lr
-	d.mu.Unlock()
-}
-
-// cleanupRun removes what a finished run leaves behind: its pid file and a
-// review's checkout of the PR head.
-func (d *Dispatcher) cleanupRun(lr *liveRun) {
-	_ = os.Remove(pidPath(lr.repo, lr.id))
-	if lr.review != nil || lr.start.Skill == runrec.SkillReview {
-		lr.repo.Git.RemoveWorktree(context.Background(), lr.repo.Git.ReviewPath(lr.bead.ID))
-	}
 }

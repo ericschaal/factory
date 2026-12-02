@@ -148,11 +148,7 @@ func Decide(v View, p Policy) Action {
 		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.History, p.Models)}
 	case beads.StageChanges:
 		if a := v.History.Author(); a != nil && a.Model() != "" && a.Model() != "none" {
-			s := a.Session()
-			if s == "unknown" || s == "none" {
-				s = ""
-			}
-			return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: a.Model(), Session: s}
+			return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: a.Model(), Session: ResumeSession(v.History)}
 		}
 		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: ImplementModel(b, v.History, p.Models)}
 	case beads.StageReview:
@@ -160,7 +156,7 @@ func Decide(v View, p Policy) Action {
 			return a
 		}
 		if conflicting(v.PR) {
-			return toChanges(beads.StageReview, p.DefaultBranch, runrec.ModeMerge, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+			return toChanges(beads.StageReview, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		}
 		// The review starts on green CI at the current head, so the reviewer
 		// never judges CI: red goes to triage, running goes back to wait.
@@ -176,7 +172,7 @@ func Decide(v View, p Policy) Action {
 			return a
 		}
 		if conflicting(v.PR) {
-			return toChanges(beads.StageCI, p.DefaultBranch, runrec.ModeMerge, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+			return toChanges(beads.StageCI, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		}
 		switch v.CI.State {
 		case "fail":
@@ -214,7 +210,7 @@ func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == "CONF
 
 func toChanges(from, base, mode, handoff, detail string) Move {
 	ev := "ci.failed"
-	if mode == runrec.ModeMerge {
+	if mode == runrec.ModeUpdate {
 		ev = "pr.conflict"
 	}
 	if detail == "" {
@@ -283,7 +279,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
 				Event:   "review.stale", Detail: "head changed since review → ci"}
 		case conflicting(v.PR):
-			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeMerge, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		default:
 			line = append(line, v)
 		}

@@ -461,6 +461,83 @@ func (c *Client) Review(ctx context.Context, number int, body string) error {
 		map[string]string{"body": body, "event": "COMMENT"})
 }
 
+// CreatePR opens a PR from branch into base and returns it.
+func (c *Client) CreatePR(ctx context.Context, branch, base, title, body string) (*PR, error) {
+	if err := c.connect(ctx); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(map[string]string{"head": branch, "base": base, "title": title, "body": body})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Number int `json:"number"`
+	}
+	if err := c.rest.DoWithContext(ctx, http.MethodPost, c.repoPath()+"/pulls", bytes.NewReader(b), &out); err != nil {
+		return nil, err
+	}
+	return c.byNumber(ctx, out.Number)
+}
+
+// Comment posts a PR comment.
+func (c *Client) Comment(ctx context.Context, number int, body string) error {
+	return c.send(ctx, http.MethodPost, "/issues/"+strconv.Itoa(number)+"/comments", map[string]string{"body": body})
+}
+
+// CommentBodies returns the bodies of all of a PR's comments, oldest first.
+func (c *Client) CommentBodies(ctx context.Context, number int) ([]string, error) {
+	var bodies []string
+	for page := 1; ; page++ {
+		var out []struct {
+			Body string `json:"body"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("/issues/%d/comments?per_page=100&page=%d", number, page), &out); err != nil {
+			return nil, err
+		}
+		for _, x := range out {
+			bodies = append(bodies, x.Body)
+		}
+		if len(out) < 100 {
+			return bodies, nil
+		}
+	}
+}
+
+// FailedLog returns the end of each failed job's log in a workflow run.
+func (c *Client) FailedLog(ctx context.Context, runID int64, lines int) (string, error) {
+	var jobs struct {
+		Jobs []struct {
+			ID         int64  `json:"id"`
+			Name       string `json:"name"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := c.get(ctx, "/actions/runs/"+strconv.FormatInt(runID, 10)+"/jobs?filter=latest&per_page=100", &jobs); err != nil {
+		return "", err
+	}
+	var out []string
+	for _, j := range jobs.Jobs {
+		if j.Conclusion != "failure" {
+			continue
+		}
+		resp, err := c.rest.RequestWithContext(ctx, http.MethodGet, c.repoPath()+"/actions/jobs/"+strconv.FormatInt(j.ID, 10)+"/logs", nil)
+		if err != nil {
+			return "", err
+		}
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return "", err
+		}
+		all := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+		if len(all) > lines {
+			all = all[len(all)-lines:]
+		}
+		out = append(out, "== "+j.Name+"\n"+strings.Join(all, "\n"))
+	}
+	return strings.Join(out, "\n\n"), nil
+}
+
 // ReviewBodies returns the bodies of all of a PR's reviews, oldest first.
 func (c *Client) ReviewBodies(ctx context.Context, number int) ([]string, error) {
 	const q = `query($owner: String!, $name: String!, $number: Int!, $after: String) {

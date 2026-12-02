@@ -40,6 +40,7 @@ const (
 	ModeCI          = "ci"          // CI result moved the bead
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
+	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
 )
 
 // Record is one parsed run record.
@@ -48,27 +49,39 @@ type Record struct {
 	Followups []Followup // v1 only; a v2 review keeps them in Review
 	Question  string     // the question block as text, if any
 	Review    *contract.ReviewRecord
-	Author    string // bd comment author
+	Implement *contract.Implement // a v2 implement record's result
+	Rerun     *Rerun              // a v2 rerun record's facts
+	Author    string              // bd comment author
 	Created   time.Time
 }
 
 // Doc is a v2 record.
 type Doc struct {
-	Run      string                 `json:"run"`
-	Skill    string                 `json:"skill"`
-	Mode     string                 `json:"mode"`
-	Model    string                 `json:"model"`
-	Session  string                 `json:"session"`
-	Started  time.Time              `json:"started"`
-	Ended    time.Time              `json:"ended"`
-	Outcome  string                 `json:"outcome"`
-	PR       string                 `json:"pr"`
-	Head     string                 `json:"head"`
-	Handoff  string                 `json:"handoff"`
-	Question *contract.Question     `json:"question,omitempty"`
-	Review   *contract.ReviewRecord `json:"review,omitempty"`
-	Extra    map[string]string      `json:"extra,omitempty"`
+	Run       string                 `json:"run"`
+	Skill     string                 `json:"skill"`
+	Mode      string                 `json:"mode"`
+	Model     string                 `json:"model"`
+	Session   string                 `json:"session"`
+	Started   time.Time              `json:"started"`
+	Ended     time.Time              `json:"ended"`
+	Outcome   string                 `json:"outcome"`
+	PR        string                 `json:"pr"`
+	Head      string                 `json:"head"`
+	Handoff   string                 `json:"handoff"`
+	Question  *contract.Question     `json:"question,omitempty"`
+	Review    *contract.ReviewRecord `json:"review,omitempty"`
+	Implement *contract.Implement    `json:"implement,omitempty"`
+	Rerun     *Rerun                 `json:"rerun,omitempty"`
 }
+
+// Rerun is what a rerun record keeps: why, and which checks.
+type Rerun struct {
+	Kind   string   `json:"kind"` // infra or flaky
+	Checks []string `json:"checks"`
+}
+
+// V2 reports whether the dispatcher wrote the record in the typed format.
+func (r *Record) V2() bool { return r.Fields["version"] == "2" }
 
 // Followup is one `- title | type | priority | why` line under a v1
 // record's followups:.
@@ -282,16 +295,12 @@ func parseV2(body string) (*Record, bool) {
 		}
 		return s
 	}
-	r := &Record{Review: d.Review, Fields: map[string]string{
-		"run": d.Run, "skill": d.Skill, "mode": d.Mode, "model": none(d.Model), "session": none(d.Session),
+	r := &Record{Review: d.Review, Implement: d.Implement, Rerun: d.Rerun, Fields: map[string]string{
+		"version": "2",
+		"run":     d.Run, "skill": d.Skill, "mode": d.Mode, "model": none(d.Model), "session": none(d.Session),
 		"started": d.Started.UTC().Format(time.RFC3339), "ended": d.Ended.UTC().Format(time.RFC3339),
 		"outcome": d.Outcome, "pr": none(d.PR), "head": none(d.Head), "handoff": d.Handoff,
 	}}
-	for k, v := range d.Extra {
-		if _, taken := r.Fields[k]; !taken {
-			r.Fields[k] = v
-		}
-	}
 	if d.Review != nil {
 		r.Fields["verdict"] = d.Review.Verdict
 		r.Fields["round"] = strconv.Itoa(d.Review.Round)
@@ -309,7 +318,8 @@ type Write struct {
 	Started, Ended                                               time.Time
 	Question                                                     *contract.Question
 	Review                                                       *contract.ReviewRecord
-	Extra                                                        map[string]string
+	Implement                                                    *contract.Implement
+	Rerun                                                        *Rerun
 }
 
 // String renders the record.
@@ -317,7 +327,7 @@ func (w Write) String() string {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Review: w.Review, Extra: w.Extra}
+		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}

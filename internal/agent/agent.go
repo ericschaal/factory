@@ -24,11 +24,13 @@ type Spec struct {
 	Resume       bool     // resume SessionID instead of creating it
 	AddDirs      []string // more directories the agent may use
 	AllowedTools []string
-	PluginDir    string
-	JSONSchema   string   // the result's JSON Schema; "" for a run with no typed result
-	Env          []string // extra KEY=value
-	LogPath      string   // the run's full output
-	PIDPath      string   // where the process id is written while it runs
+	// DisallowedTools are refused even when allowed, such as "Bash(git push:*)".
+	DisallowedTools []string
+	PluginDir       string
+	JSONSchema      string   // the result's JSON Schema; "" for a run with no typed result
+	Env             []string // extra KEY=value
+	LogPath         string   // the run's full output
+	PIDPath         string   // where the process id is written while it runs
 }
 
 // Result is how a run ended.

@@ -67,9 +67,9 @@ type RerunRecord struct {
 
 const checkSep = " | "
 
-// RerunExtra is the record's extra keys for a rerun.
-func RerunExtra(r Rerun) map[string]string {
-	return map[string]string{"rerun": r.Kind, "checks": strings.Join(checkNames(r.Checks), checkSep)}
+// RerunFacts is what the rerun's record keeps.
+func RerunFacts(r Rerun) *runrec.Rerun {
+	return &runrec.Rerun{Kind: r.Kind, Checks: checkNames(r.Checks)}
 }
 
 // RerunsAt returns the reruns of a kind recorded at head, oldest first.
@@ -79,7 +79,13 @@ func RerunsAt(h *runrec.History, head, kind string) []RerunRecord {
 		return out
 	}
 	for _, r := range h.Records {
-		if r != nil && r.Skill() == runrec.SkillDispatch && r.Mode() == runrec.ModeRerun && r.Head() == head && r.Get("rerun") == kind {
+		if r == nil || r.Skill() != runrec.SkillDispatch || r.Mode() != runrec.ModeRerun || r.Head() != head {
+			continue
+		}
+		switch {
+		case r.Rerun != nil && r.Rerun.Kind == kind:
+			out = append(out, RerunRecord{Kind: kind, Checks: r.Rerun.Checks})
+		case r.Rerun == nil && r.Get("rerun") == kind: // an older text record
 			out = append(out, RerunRecord{Kind: kind, Checks: splitChecks(r.Get("checks"))})
 		}
 	}
@@ -117,7 +123,16 @@ func flakyClaim(h *runrec.History, head string) *FlakyClaim {
 		return nil
 	}
 	a := h.Author()
-	if a == nil || a.Head() != head || a.Get("flaky") == "" {
+	if a == nil || a.Head() != head {
+		return nil
+	}
+	if a.Implement != nil {
+		if f := a.Implement.Flaky; f != nil {
+			return &FlakyClaim{Checks: f.Checks, Evidence: f.Evidence}
+		}
+		return nil
+	}
+	if a.Get("flaky") == "" { // an older text record
 		return nil
 	}
 	return &FlakyClaim{Checks: splitChecks(a.Get("flaky")), Evidence: a.Handoff()}

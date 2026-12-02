@@ -240,6 +240,33 @@ func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
 	return err
 }
 
+// Spec is a bead to file with its planning fields.
+type Spec struct {
+	Title, Type, Description, Acceptance, Design string
+	Priority                                     int
+	Labels, Deps                                 []string
+	Parent                                       string
+}
+
+// File files a bead from a spec and returns its id.
+func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error) {
+	args := []string{"--actor", actor, "create", "--title", s.Title, "--silent", "--priority", strconv.Itoa(s.Priority)}
+	for _, kv := range [][2]string{{"--type", s.Type}, {"--description", s.Description}, {"--acceptance", s.Acceptance},
+		{"--design", s.Design}, {"--parent", s.Parent}} {
+		if kv[1] != "" {
+			args = append(args, kv[0], kv[1])
+		}
+	}
+	if len(s.Labels) > 0 {
+		args = append(args, "--labels", strings.Join(s.Labels, ","))
+	}
+	if len(s.Deps) > 0 {
+		args = append(args, "--deps", strings.Join(s.Deps, ","))
+	}
+	out, err := c.bd(ctx, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
 // Create files a new bead and returns its id.
 func (c *Client) Create(ctx context.Context, actor, title, typ, priority, description string, deps []string) (string, error) {
 	args := []string{"--actor", actor, "create", "--title", title, "--silent"}

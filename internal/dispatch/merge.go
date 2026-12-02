@@ -23,7 +23,7 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View)
 	if err := r.GH.UpdateBranch(ctx, v.PR.Number); err != nil {
 		if isConflict(err) {
 			base := r.Cfg.Repo.DefaultBranch
-			d.act(ctx, r, v, pipeline.Move{From: b.Stage(), To: beads.StageChanges, Mode: runrec.ModeMerge,
+			d.act(ctx, r, v, pipeline.Move{From: b.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
 				Handoff: pipeline.UpdateHandoff(base), Event: "pr.conflict", Detail: "conflicts with " + base + " → changes"})
 			return
 		}

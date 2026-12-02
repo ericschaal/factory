@@ -2,72 +2,75 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/ericschaal/factory/internal/agent"
-	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/schema"
 )
 
-// A review run reads a brief the dispatcher wrote, in a detached checkout of
-// the PR head, and returns a contract.Review. The dispatcher checks it,
-// resumes the session with the errors when it does not hold (up to
-// pipeline.MaxRepairs times), and applies it: the GitHub review, the run
-// record and the stage move.
+// A review run reads the brief in a detached checkout of the PR head and
+// returns a contract.Review. The dispatcher applies it: the GitHub review, the
+// run record and the stage move.
 
 var reviewSchema = schema.For[contract.Review]()
 
-func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id) }
-func inputPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "input.json") }
-func briefPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "brief.md") }
+// reviewJob is a review run: its input, and its result once checked.
+type reviewJob struct {
+	In  contract.ReviewInput `json:"input"`
+	rev contract.Review
+}
 
-// prepareReview gathers the review's input, checks out the PR head, and
-// writes the brief, the diffs and the input next to the run's log.
-func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.History) (*contract.ReviewInput, error) {
+func (j *reviewJob) skill() string   { return runrec.SkillReview }
+func (j *reviewJob) mode() string    { return "review" }
+func (j *reviewJob) workdir() string { return j.In.Worktree }
+func (j *reviewJob) schema() string  { return reviewSchema }
+func (j *reviewJob) tools() []string { return []string{"Read", "Grep", "Glob", "Bash"} }
+func (j *reviewJob) cleanup(r *Repo) { r.Git.RemoveWorktree(context.Background(), j.In.Worktree) }
+
+// prepareReview gathers the review's input and checks out the PR head. Its
+// files are the brief and the diffs.
+func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.History) (*reviewJob, map[string]string, error) {
 	r := lr.repo
 	b, err := r.BD.Show(ctx, lr.bead.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pr, err := r.findPR(ctx, b, h)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if pr == nil || pr.State != "OPEN" {
-		return nil, fmt.Errorf("no open PR")
+		return nil, nil, fmt.Errorf("no open PR")
 	}
 	if err := r.Git.Fetch(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	head, base := pr.HeadRefOid, "origin/"+r.Cfg.Repo.DefaultBranch
 	wt := r.Git.ReviewPath(b.ID)
 	if err := r.Git.CheckoutDetached(ctx, wt, head); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	from, err := r.Git.PRBase(ctx, head, base)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	changed, err := r.Git.Changed(ctx, from, head)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	prDiff, err := r.Git.Diff(ctx, from, head)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rh := pipeline.Reviews(h, pr.URL)
-	in := &contract.ReviewInput{
+	in := contract.ReviewInput{
 		Bead:        contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
 		PR:          contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Cfg.Repo.DefaultBranch, Head: head},
 		Round:       rh.Round,
@@ -80,6 +83,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.H
 		NextItem:    rh.NextItem,
 		Followups:   rh.Followups,
 		Answer:      pipeline.LeadAnswer(h),
+		Rules:       readRules(wt),
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {
@@ -91,37 +95,31 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.H
 	if rh.LastReviewed != "" && r.Git.Exists(ctx, rh.LastReviewed) {
 		since, err := r.Git.Since(ctx, rh.LastReviewed, head, base)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if in.ChangedSince, err = r.Git.Changed(ctx, since, head); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if sinceDiff, err = r.Git.Diff(ctx, since, head); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		in.LastReviewed = rh.LastReviewed
-	}
-	if rules, err := os.ReadFile(filepath.Join(wt, "AGENTS.md")); err == nil {
-		in.Rules = string(rules)
 	}
 	files := map[string]string{"brief.md": in.Brief(), "pr.diff": prDiff}
 	if in.LastReviewed != "" {
 		files["since.diff"] = sinceDiff
 	}
-	js, err := json.MarshalIndent(in, "", "  ")
+	return &reviewJob{In: in}, files, nil
+}
+
+// readRules is the repo's AGENTS.md in a checkout, "" if it has none.
+// CLAUDE.md is not read: Claude Code loads it by itself.
+func readRules(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
 	if err != nil {
-		return nil, err
+		return ""
 	}
-	files["input.json"] = string(js)
-	if err := os.MkdirAll(runDir(r, lr.id), 0o755); err != nil {
-		return nil, err
-	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(runDir(r, lr.id), name), []byte(body), 0o644); err != nil {
-			return nil, err
-		}
-	}
-	return in, nil
+	return string(b)
 }
 
 // passed names the checks that gate the review: the required ones, or every
@@ -139,87 +137,53 @@ func passed(checks []github.Check, required []string) []string {
 	return out
 }
 
-// loadReview reads a review run's saved input, nil if it has none.
-func loadReview(r *Repo, id string) *contract.ReviewInput {
-	b, err := os.ReadFile(inputPath(r, id))
-	if err != nil {
-		return nil
-	}
-	var in contract.ReviewInput
-	if json.Unmarshal(b, &in) != nil {
-		return nil
-	}
-	return &in
-}
-
-// checkReview decodes a review result against the schema, then holds it
-// against the run's input.
-func checkReview(in *contract.ReviewInput, raw []byte) (contract.Review, error) {
-	if raw == nil {
-		return contract.Review{}, errNoResult
-	}
+func (j *reviewJob) check(_ context.Context, _ *Repo, raw []byte) error {
 	rev, err := schema.Decode[contract.Review](raw)
 	if err != nil {
-		return rev, err
+		return err
 	}
-	exists := func(f string) bool {
+	if err := rev.Check(j.In, inCheckout(j.In.Worktree)); err != nil {
+		return err
+	}
+	j.rev = rev
+	return nil
+}
+
+// inCheckout reports whether a repo-relative path exists in a checkout.
+func inCheckout(dir string) func(string) bool {
+	return func(f string) bool {
 		if filepath.IsAbs(f) || strings.Contains(f, "..") {
 			return false
 		}
-		_, err := os.Stat(filepath.Join(in.Worktree, f))
+		_, err := os.Stat(filepath.Join(dir, f))
 		return err == nil
 	}
-	return rev, rev.Check(*in, exists)
 }
 
-// applyReview carries out a checked review. Every step can run again: the
-// GitHub review carries the run id, the record is written once per run id,
-// and the claim is released last, guarded by the run id. A step that fails
-// puts the run back, to be applied on the next tick.
-func (d *Dispatcher) applyReview(ctx context.Context, lr *liveRun, h *runrec.History, rev contract.Review, res agent.Result) {
-	r, in := lr.repo, lr.review
-	rr, act := pipeline.DecideReview(*in, rev)
+// apply posts the GitHub review (marked with the run id, so it is posted
+// once), writes the record, and releases the bead.
+func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h *runrec.History) error {
+	r, in := lr.repo, j.In
+	rr, act := pipeline.DecideReview(in, j.rev)
 	marker := "<!-- factory-run: " + lr.id + " -->"
 	bodies, err := r.GH.ReviewBodies(ctx, in.PR.Number)
 	if err != nil {
-		d.retryApply(lr, res, "read the PR's reviews", err)
-		return
+		return err
 	}
 	if !slices.ContainsFunc(bodies, func(s string) bool { return strings.Contains(s, marker) }) {
-		if err := r.GH.Review(ctx, in.PR.Number, rr.Body(*in, marker)); err != nil {
-			d.retryApply(lr, res, "post the review", err)
-			return
+		if err := r.GH.Review(ctx, in.PR.Number, rr.Body(in, marker)); err != nil {
+			return err
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: "review", Model: lr.start.Model, Session: lr.session,
-		Started: lr.started, Ended: d.Now(), PR: in.PR.URL, Head: in.PR.Head, Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
-	switch a := act.(type) {
-	case pipeline.Move:
-		w.Outcome = a.To
-		u.Remove, u.Add = []string{a.From}, []string{a.To}
-	case pipeline.Escalate:
-		w.Outcome = beads.NeedsHuman
-		u.Status, u.Add = "blocked", []string{beads.NeedsHuman}
+		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
+		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
+	if err := d.writeOnce(ctx, lr, h, w); err != nil {
+		return err
 	}
-	if h.Latest(func(x *runrec.Record) bool { return x.Run() == lr.id && x.Skill() == runrec.SkillReview }) == nil {
-		if err := r.BD.Comment(ctx, lr.bead.ID, lr.id, w.String()); err != nil {
-			d.retryApply(lr, res, "write the run record", err)
-			return
-		}
+	if err := d.releaseTo(ctx, lr, act); err != nil {
+		return err
 	}
-	if err := r.BD.Update(ctx, lr.bead.ID, lr.id, u); err != nil && err != beads.ErrGuard {
-		d.retryApply(lr, res, "release the bead", err)
-		return
-	}
-	d.cleanupRun(lr)
-	ev := events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Link: in.PR.URL}
-	ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", w.Outcome, d.Now().Sub(lr.started).Round(1e9))
-	_ = r.Log.Add(ev)
-	ev.Event, ev.Detail = events.ReviewVerdict, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round)
-	_ = r.Log.Add(ev)
-	if _, ok := act.(pipeline.Escalate); ok {
-		rec, _ := runrec.Parse(w.String())
-		d.escalated(ctx, r, lr.bead, rec)
-	}
+	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))
+	return nil
 }

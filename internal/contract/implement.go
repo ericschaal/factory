@@ -1,0 +1,304 @@
+package contract
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// ImplementInput is what the dispatcher gathers before an implement run, new
+// or changes. The worktree is ready on the bead's branch; the run edits,
+// commits and tests there, and the dispatcher pushes and opens the PR.
+type ImplementInput struct {
+	Bead     Bead        `json:"bead"`
+	Criteria []Criterion `json:"criteria"` // numbered from 1; none means derive them
+	Mode     string      `json:"mode"`     // new or changes
+	Branch   string      `json:"branch"`
+	Base     string      `json:"base"`
+	Worktree string      `json:"worktree"`
+	Start    string      `json:"start"`        // HEAD when the run started
+	PR       *PR         `json:"pr,omitempty"` // nil until a PR exists
+	// Why changes mode runs: the review's open items, failed CI checks, or
+	// an update from the base branch (Merge says how the dispatcher's merge
+	// of it went).
+	Items     []Item     `json:"items,omitempty"`
+	ItemsText string     `json:"items_text,omitempty"` // an older review's list, untyped
+	Failed    []CIFailed `json:"failed,omitempty"`
+	Merge     string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
+	Answer    string     `json:"answer,omitempty"`
+	Test      string     `json:"test"`  // the repo's test command
+	Setup     string     `json:"setup"` // run once in a new worktree
+	Rules     string     `json:"rules,omitempty"`
+}
+
+// CIFailed is one failed check at the PR head.
+type CIFailed struct {
+	Check string `json:"check"`
+	Link  string `json:"link"`
+	Log   string `json:"log,omitempty"` // the end of the failed job's log
+}
+
+// Implement is an implement run's result.
+type Implement struct {
+	Outcome    string         `json:"outcome" enum:"done,flaky,escalate" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required)."`
+	Title      string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
+	Summary    string         `json:"summary" desc:"Two or three lines: what changed and why."`
+	Criteria   []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
+	Derived    []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
+	Choices    []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
+	Answers    []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
+	Tested     string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
+	Flaky      *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
+	Question   *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
+	Discovered []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
+	Notes      string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
+}
+
+// Evidence is how one numbered criterion is met.
+type Evidence struct {
+	N        int    `json:"n" min:"1"`
+	Evidence string `json:"evidence" min:"1" desc:"The test, file or command that shows it."`
+}
+
+// Derived is a criterion the run derived, with how it is met.
+type Derived struct {
+	Criterion string `json:"criterion" min:"1"`
+	Evidence  string `json:"evidence" min:"1"`
+}
+
+// Flaky is the author's judgement that failed checks are flaky and unrelated.
+type Flaky struct {
+	Checks   []string `json:"checks" min:"1" desc:"The failed checks, by the names in the brief."`
+	Evidence string   `json:"evidence" min:"1" desc:"Why: it fails on the base branch too, or tests code the diff does not touch, and the failure is a timeout or race."`
+}
+
+// BeadSpec is a bead to file.
+type BeadSpec struct {
+	Title       string   `json:"title" min:"1" desc:"Says the change, not the area."`
+	Type        string   `json:"type" enum:"bug,task,feature,chore"`
+	Priority    int      `json:"priority" min:"0" max:"4"`
+	Description string   `json:"description" min:"1" desc:"What is wrong or wanted and why, in plain words."`
+	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no."`
+	Design      string   `json:"design" desc:"Likely files, the approach if clear, and what is out of scope."`
+}
+
+// Worktree is what git says about the worktree after the run.
+type Worktree struct {
+	Head  string // HEAD sha
+	Clean bool   // nothing uncommitted, no merge in progress
+	Ahead int    // commits on HEAD that the base does not have
+}
+
+// Check holds a structurally valid result against the input and the
+// worktree after the run.
+func (r Implement) Check(in ImplementInput, wt Worktree) error {
+	var errs []string
+	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
+	if (r.Outcome == "flaky") != (r.Flaky != nil) {
+		add("/flaky: give flaky with outcome flaky, and only then")
+	}
+	if (r.Outcome == "escalate") != (r.Question != nil) {
+		add("/question: give a question with outcome escalate, and only then")
+	}
+	if r.Question != nil {
+		r.Question.check("/question", &errs)
+	}
+	switch r.Outcome {
+	case "done":
+		if !wt.Clean {
+			add("/outcome: done, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
+		}
+		if wt.Ahead == 0 {
+			add("/outcome: done, but the branch has no commits beyond %s", in.Base)
+		}
+		if in.Mode == "changes" && wt.Head == in.Start {
+			add("/outcome: done in changes mode, but nothing was committed since %s; fix the items, or escalate", short(in.Start))
+		}
+		if r.Tested != wt.Head {
+			add("/tested: %q is not the head %s; run the tests at the head you hand over and give that sha", r.Tested, wt.Head)
+		}
+		if in.PR == nil && strings.TrimSpace(r.Title) == "" {
+			add("/title: there is no PR yet, so give its title")
+		}
+		if strings.TrimSpace(r.Summary) == "" {
+			add("/summary: say what changed and why")
+		}
+		nums := make([]int, len(in.Criteria))
+		for i, c := range in.Criteria {
+			nums[i] = c.N
+		}
+		coverage("/criteria", "criterion", nums, r.Criteria, func(e Evidence) int { return e.N }, &errs)
+		switch {
+		case len(in.Criteria) == 0 && len(r.Derived) == 0:
+			add("/derived: the bead has no criteria; derive them (only when one reading is reasonable), or escalate")
+		case len(in.Criteria) > 0 && len(r.Derived) > 0:
+			add("/derived: the bead has criteria; leave derived empty")
+		}
+		items := make([]int, len(in.Items))
+		for i, it := range in.Items {
+			items[i] = it.N
+		}
+		coverage("/answers", "review item", items, r.Answers, func(c EarlierCheck) int { return c.N }, &errs)
+	case "flaky":
+		if len(in.Failed) == 0 {
+			add("/outcome: flaky, but no check failed; only a CI failure can be flaky")
+		}
+		if wt.Head != in.Start || !wt.Clean {
+			add("/outcome: flaky changes nothing, but the worktree moved from %s; reset it, or fix the failure and return done", short(in.Start))
+		}
+		if r.Flaky != nil {
+			failed := make([]string, len(in.Failed))
+			for i, f := range in.Failed {
+				failed[i] = f.Check
+			}
+			for i, c := range r.Flaky.Checks {
+				if !slices.Contains(failed, c) {
+					add("/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for i, b := range r.Discovered {
+		k := strings.ToLower(strings.TrimSpace(b.Title))
+		if seen[k] {
+			add("/discovered/%d/title: %q is listed twice", i, b.Title)
+		}
+		seen[k] = true
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return nil
+}
+
+// PRBody renders the body of the PR a new run opens. The reviewer reads the
+// "Derived acceptance criteria" section when the bead had none.
+func (r Implement) PRBody(in ImplementInput, filed []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Bead: %s — %s\n\n%s\n", in.Bead.ID, in.Bead.Title, strings.TrimSpace(r.Summary))
+	text := map[int]string{}
+	for _, c := range in.Criteria {
+		text[c.N] = c.Text
+	}
+	if len(r.Criteria) > 0 {
+		b.WriteString("\n## Acceptance criteria\n")
+		for _, e := range r.Criteria {
+			fmt.Fprintf(&b, "- [x] %s — %s\n", oneLine(text[e.N]), oneLine(e.Evidence))
+		}
+	}
+	if len(r.Derived) > 0 {
+		b.WriteString("\n## Derived acceptance criteria\n")
+		for _, d := range r.Derived {
+			fmt.Fprintf(&b, "- [x] %s — %s\n", oneLine(d.Criterion), oneLine(d.Evidence))
+		}
+	}
+	if len(r.Choices) > 0 {
+		b.WriteString("\n## Choices made\n")
+		for _, c := range r.Choices {
+			fmt.Fprintf(&b, "- %s\n", oneLine(c))
+		}
+	}
+	if len(filed) > 0 {
+		fmt.Fprintf(&b, "\n## Filed\n%s\n", strings.Join(filed, ", "))
+	}
+	test := "The repo's checks"
+	if in.Test != "" {
+		test = "`" + in.Test + "`"
+	}
+	fmt.Fprintf(&b, "\n## Checks\n%s: passed locally at %s\n", test, short(r.Tested))
+	if n := strings.TrimSpace(r.Notes); n != "" {
+		fmt.Fprintf(&b, "\n## Notes\n%s\n", n)
+	}
+	return b.String()
+}
+
+// Reply renders the PR comment a changes run leaves: the review's items
+// answered by number.
+func (r Implement) Reply(in ImplementInput, marker string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "**Changes for the review** (head %s)\n\n%s\n", short(r.Tested), strings.TrimSpace(r.Summary))
+	if len(r.Answers) > 0 {
+		b.WriteString("\n")
+		for _, a := range r.Answers {
+			state := "fixed"
+			if !a.Fixed {
+				state = "not changed"
+			}
+			fmt.Fprintf(&b, "%d. %s — %s\n", a.N, state, oneLine(a.Note))
+		}
+	}
+	if n := strings.TrimSpace(r.Notes); n != "" {
+		fmt.Fprintf(&b, "\n%s\n", n)
+	}
+	fmt.Fprintf(&b, "\n%s\n", marker)
+	return b.String()
+}
+
+// Brief renders the input as the implement run reads it.
+func (in ImplementInput) Brief() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Implement brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
+	fmt.Fprintf(&b, "- Mode: %s.\n", in.Mode)
+	fmt.Fprintf(&b, "- Worktree: %s, on branch %s (base %s), at %s. Work only there.\n", in.Worktree, in.Branch, in.Base, in.Start)
+	if in.PR != nil {
+		fmt.Fprintf(&b, "- PR #%d: %s\n", in.PR.Number, in.PR.URL)
+	} else {
+		b.WriteString("- No PR yet: the dispatcher opens it from your result.\n")
+	}
+	if in.Test != "" {
+		fmt.Fprintf(&b, "- Test command: `%s`. It must pass at the head you hand over.\n", in.Test)
+	} else {
+		b.WriteString("- No test command is configured: run the checks the repo's docs give. They must pass at the head you hand over.\n")
+	}
+	if in.Setup != "" {
+		fmt.Fprintf(&b, "- Setup (already run in this worktree): `%s`.\n", in.Setup)
+	}
+	fmt.Fprintf(&b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
+	if d := strings.TrimSpace(in.Bead.Design); d != "" {
+		fmt.Fprintf(&b, "\n### Design (scope)\n\n%s\n", d)
+	}
+	if len(in.Criteria) == 0 {
+		b.WriteString("\n## Acceptance criteria\n\nNone. Derive them, only when one reading is reasonable; otherwise escalate.\n")
+	} else {
+		b.WriteString("\n## Acceptance criteria\n\n")
+		for _, c := range in.Criteria {
+			fmt.Fprintf(&b, "%d. %s\n", c.N, oneLine(c.Text))
+		}
+	}
+	if len(in.Items) > 0 {
+		b.WriteString("\n## Review items to answer\n\n")
+		for _, it := range in.Items {
+			w := ""
+			if it.Where() != "" {
+				w = it.Where() + " — "
+			}
+			fmt.Fprintf(&b, "%d. [%s] %s%s → %s\n", it.N, it.Kind, w, oneLine(it.Problem), oneLine(it.Fix))
+		}
+	}
+	if t := strings.TrimSpace(in.ItemsText); t != "" {
+		fmt.Fprintf(&b, "\n## Review items (from an older text record, not numbered: answer them in the summary, leave answers empty)\n\n%s\n", t)
+	}
+	if len(in.Failed) > 0 {
+		b.WriteString("\n## CI failed at the PR head\n")
+		for _, f := range in.Failed {
+			fmt.Fprintf(&b, "\n### %s\n%s\n", f.Check, f.Link)
+			if l := strings.TrimSpace(f.Log); l != "" {
+				fmt.Fprintf(&b, "\n```\n%s\n```\n", l)
+			}
+		}
+	}
+	switch in.Merge {
+	case "clean":
+		fmt.Fprintf(&b, "\n## Update from %s\n\nThe branch conflicted with %s on GitHub. The dispatcher merged origin/%s into it here without conflicts: run the tests, fix what the merge broke, and commit.\n", in.Base, in.Base, in.Base)
+	case "conflicts":
+		fmt.Fprintf(&b, "\n## Update from %s\n\nThe dispatcher started merging origin/%s into the branch; it stopped on conflicts (`git status`). Resolve them inside the bead's scope, commit the merge, and run the tests. No rebase, no force.\n", in.Base, in.Base)
+	}
+	if a := strings.TrimSpace(in.Answer); a != "" {
+		fmt.Fprintf(&b, "\n## The lead's answer\n\nIt overrides your own reading of the bead.\n\n%s\n", a)
+	}
+	if r := strings.TrimSpace(in.Rules); r != "" {
+		fmt.Fprintf(&b, "\n## AGENTS.md\n\n%s\n", r)
+	}
+	return b.String()
+}
