@@ -173,38 +173,46 @@ type Client struct {
 	// server.
 	transport http.RoundTripper
 
-	once sync.Once
+	mu   sync.Mutex
 	repo repository.Repository
 	rest *api.RESTClient
 	gql  *api.GraphQLClient
-	err  error
 }
 
-// connect reads the origin remote and builds the API clients, once.
+// connect reads the origin remote and builds the API clients. It keeps them
+// only once that succeeds, so a failure (no remote yet, no login) is retried
+// on the next call.
 func (c *Client) connect(ctx context.Context) error {
-	c.once.Do(func() {
-		out, err := sh.Run(ctx, c.Dir, nil, "git", "remote", "get-url", "origin")
-		if err != nil {
-			c.err = fmt.Errorf("github: read origin remote: %w", err)
-			return
-		}
-		if c.repo, err = repository.Parse(strings.TrimSpace(string(out))); err != nil {
-			c.err = fmt.Errorf("github: origin remote: %w", err)
-			return
-		}
-		opts := api.ClientOptions{Host: c.repo.Host}
-		if c.transport != nil {
-			opts.Transport, opts.AuthToken = c.transport, "test"
-		}
-		if c.rest, err = api.NewRESTClient(opts); err != nil {
-			c.err = err
-			return
-		}
-		// gh asks for the merge-info preview so mergeStateStatus is filled in.
-		opts.Headers = map[string]string{"Accept": "application/vnd.github.merge-info-preview+json"}
-		c.gql, c.err = api.NewGraphQLClient(opts)
-	})
-	return c.err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gql != nil {
+		return nil
+	}
+	out, err := sh.Run(ctx, c.Dir, nil, "git", "remote", "get-url", "origin")
+	if err != nil {
+		return fmt.Errorf("github: read origin remote: %w", err)
+	}
+	repo, err := repository.Parse(strings.TrimSpace(string(out)))
+	if err != nil {
+		return fmt.Errorf("github: origin remote: %w", err)
+	}
+	// Every call is bounded, as the gh commands were by sh.Run.
+	opts := api.ClientOptions{Host: repo.Host, Timeout: sh.Timeout}
+	if c.transport != nil {
+		opts.Transport, opts.AuthToken = c.transport, "test"
+	}
+	rest, err := api.NewRESTClient(opts)
+	if err != nil {
+		return err
+	}
+	// gh asks for the merge-info preview so mergeStateStatus is filled in.
+	opts.Headers = map[string]string{"Accept": "application/vnd.github.merge-info-preview+json"}
+	gql, err := api.NewGraphQLClient(opts)
+	if err != nil {
+		return err
+	}
+	c.repo, c.rest, c.gql = repo, rest, gql
+	return nil
 }
 
 func (c *Client) repoPath() string { return "repos/" + c.repo.Owner + "/" + c.repo.Name }

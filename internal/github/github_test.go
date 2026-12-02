@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 // call is one request the fake GitHub received.
@@ -349,6 +352,39 @@ func TestRecentCheckNames(t *testing.T) {
 	names, err := gh.RecentCheckNames(ctx)
 	if err != nil || !reflect.DeepEqual(names, []string{"ci/legacy", "go"}) {
 		t.Fatalf("got %v %v", names, err)
+	}
+}
+
+func TestConnectRetriesAfterAFailure(t *testing.T) {
+	gh, _ := fake(t, rulesRoute(nil))
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = gh.Dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("remote", "remove", "origin")
+	if _, err := gh.DefaultBranch(ctx); err == nil || !strings.Contains(err.Error(), "origin") {
+		t.Fatalf("no origin: %v", err)
+	}
+	run("remote", "add", "origin", "https://github.com/o/r.git")
+	if b, err := gh.DefaultBranch(ctx); err != nil || b != "main" {
+		t.Fatalf("after adding origin: %q %v", b, err)
+	}
+}
+
+func TestCallsAreBounded(t *testing.T) {
+	old := sh.Timeout
+	sh.Timeout = 50 * time.Millisecond
+	t.Cleanup(func() { sh.Timeout = old })
+	gh, _ := fake(t, func(call) (int, string) {
+		time.Sleep(time.Second)
+		return 200, `{"default_branch":"main"}`
+	})
+	start := time.Now()
+	if _, err := gh.DefaultBranch(ctx); err == nil || time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("got %v after %v", err, time.Since(start))
 	}
 }
 
