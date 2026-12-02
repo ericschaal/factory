@@ -43,11 +43,21 @@ type Bead struct {
 	Labels             []string  `json:"labels"`
 	Parent             string    `json:"parent"`
 	CreatedAt          time.Time `json:"created_at"`
+	CreatedBy          string    `json:"created_by"`
+	UpdatedAt          time.Time `json:"updated_at"`
 	StartedAt          time.Time `json:"started_at"`
+	Dependencies       []Dep     `json:"dependencies"`
+	DependentCount     int       `json:"dependent_count"`
 	CommentCount       int       `json:"comment_count"`
 	// Metadata is the bead's custom metadata by key; the dispatcher keeps its
 	// state under MetaKey.
 	Metadata map[string]json.RawMessage `json:"metadata"`
+}
+
+// Dep is one of a bead's dependencies, as bd list shows it.
+type Dep struct {
+	DependsOn string `json:"depends_on_id"`
+	Type      string `json:"type"`
 }
 
 // MetaKey is the metadata key that holds the dispatcher's state for a bead.
@@ -138,6 +148,11 @@ func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error)
 	return decode[[]Bead](c.bd(ctx, args...))
 }
 
+// ListFull is List with every bead's text: description, design and criteria.
+func (c *Client) ListFull(ctx context.Context, status string) ([]Bead, error) {
+	return decode[[]Bead](c.bd(ctx, "list", "--json", "-n", "0", "--status", status))
+}
+
 // Ready returns unblocked open beads carrying any of the labels, by priority.
 func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 	args := []string{"ready", "--json", "--brief", "-n", "0"}
@@ -192,9 +207,17 @@ type Update struct {
 	Assignee   *string
 	Add        []string
 	Remove     []string
+	// Text, when set, replaces the bead's planning fields in the same write.
+	Text *Text
 	// State, when set, replaces the dispatcher's state (metadata MetaKey) in
 	// the same write.
 	State any
+}
+
+// Text is a bead's planning fields.
+type Text struct {
+	Title, Description, Acceptance, Design string
+	Priority                               int
 }
 
 // Ptr returns &s, for Update's optional fields.
@@ -218,6 +241,10 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 	}
 	if u.Assignee != nil {
 		args = append(args, "--assignee", *u.Assignee)
+	}
+	if t := u.Text; t != nil {
+		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance,
+			"--design", t.Design, "--priority", strconv.Itoa(t.Priority))
 	}
 	for _, l := range u.Remove {
 		args = append(args, "--remove-label", l)

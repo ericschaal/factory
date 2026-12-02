@@ -97,6 +97,9 @@ type Dispatcher struct {
 	runs     map[string]*liveRun
 	lastTick time.Time
 	digestAt map[string]time.Time // last digest attempt per repo
+	// Backlog refinement: rounds going, by repo, and each repo's last round.
+	refines    map[string]bool
+	refineLast map[string]pipeline.LastRefine
 }
 
 // New fills in defaults.
@@ -109,7 +112,8 @@ func New(g *config.Global, repos []*Repo, b agent.Backend, n notify.Notifier, ou
 	}
 	return &Dispatcher{Global: g, Repos: repos, Backend: b, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now,
-		runs: map[string]*liveRun{}, digestAt: map[string]time.Time{}}
+		runs: map[string]*liveRun{}, digestAt: map[string]time.Time{},
+		refines: map[string]bool{}, refineLast: map[string]pipeline.LastRefine{}}
 }
 
 func (d *Dispatcher) logf(format string, a ...any) {

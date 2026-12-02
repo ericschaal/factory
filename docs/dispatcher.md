@@ -51,3 +51,16 @@ Telegram or with `factory answer`).
   ([`pipeline.TriageCI`](../internal/pipeline/ci.go)).
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
+- **The product owner plans and refines.** It turns requests into specs
+  (plan-beads), and it keeps the backlog in shape
+  ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
+  closes stale review follow-ups, makes the next item ready and adds ideas
+  within the repo's `.factory/charter.md`. A round runs when the backlog
+  changed, at most hourly, or on `factory refine`, in a free run slot, and
+  never without a charter ([`pipeline.RefineDue`](../internal/pipeline/refine.go)).
+  It only sees beads nobody has queued, closes only follow-ups and its own
+  ideas, and keeps one item it made ready in flight at a time, so small work
+  keeps moving without crowding out yours. Each move is one guarded write,
+  skipped if the bead changed since the brief
+  ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
+  bead as it was.

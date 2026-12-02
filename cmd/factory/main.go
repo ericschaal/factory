@@ -8,8 +8,9 @@
 //	factory pause | resume    stop or restart new runs
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
-//	factory plan [goal]       talk with the planner in this repo
-//	factory beads apply FILE  file or groom the planner's beads (--schema: the plan's schema)
+//	factory plan [goal]       talk with the product owner in this repo
+//	factory refine [repo]     a backlog refinement round now
+//	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 package main
 
 import (
@@ -49,8 +50,9 @@ type cli struct {
 	Resume resumeCmd `cmd:"" help:"Restart new runs."`
 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
-	Plan   planCmd   `cmd:"" help:"Talk with the planner (plan-beads) in this repo."`
-	Beads  beadsCmd  `cmd:"" help:"The planner's door to bd."`
+	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
+	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
+	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
 }
 
 func main() {
@@ -184,6 +186,29 @@ type planCmd struct {
 
 func (c planCmd) Run(ctx context.Context) error {
 	return plan(ctx, strings.TrimSpace(strings.Join(c.Goal, " ")))
+}
+
+type refineCmd struct {
+	Repo string `arg:"" optional:"" help:"Registered repo name; default: the repo you are in."`
+}
+
+func (c refineCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	wd, _ := os.Getwd()
+	for _, r := range repos {
+		rel, err := filepath.Rel(r.Path, wd)
+		if c.Repo == r.Name || c.Repo == "" && err == nil && !strings.HasPrefix(rel, "..") {
+			msg, err := dispatch.RequestRefine(r)
+			if err == nil {
+				fmt.Println(msg)
+			}
+			return err
+		}
+	}
+	return fmt.Errorf("no registered repo %q; run it inside one or name it", c.Repo)
 }
 
 // load reads the global config and every registered repo. withPlugin

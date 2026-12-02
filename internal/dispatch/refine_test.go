@@ -1,0 +1,184 @@
+package dispatch
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// waitRefine waits for the refinement round going in the background to end.
+func (h *harness) waitRefine() {
+	h.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); h.d.refining(nil) > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("refinement never ended\n%s", h.out.String())
+		}
+	}
+}
+
+func (h *harness) refineEvents(name string) []events.Event {
+	evs, _ := events.Read(events.Path(h.repo))
+	return slices.DeleteFunc(evs, func(e events.Event) bool { return e.Event != name })
+}
+
+// A refinement round runs when the backlog has a charter and a free slot. A
+// rejected result is repaired; a valid one is applied move by move, skipping
+// a bead the lead edited meanwhile, and reported in one message. The round's
+// own writes do not start another one; `factory refine` does.
+func TestE2ERefine(t *testing.T) {
+	h := newHarness(t, 2, false)
+	mk := func(title, typ, desc string, followUp bool) string {
+		var deps []string
+		if followUp {
+			deps = []string{"discovered-from:" + h.source()}
+		}
+		id, err := h.bd.Create(h.ctx, "eric", title, typ, "3", desc, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	cache := mk("Cache the lookup", "task", "it is slow", true)
+	if err := h.bd.Update(h.ctx, cache, "eric", beads.Update{Status: "deferred"}); err != nil {
+		t.Fatal(err)
+	}
+	stale := mk("Old crash", "bug", "## Steps to Reproduce\nrun it", true)
+	mine := mk("Lead's idea", "task", "later maybe", false)
+	edited := mk("Lead's other idea", "task", "rough", false)
+
+	turns := 0
+	var briefs []string
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema != RefineSchema {
+			return h.implement // the bead refinement made ready
+		}
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) {
+				t.Errorf("tools: %v", s.AllowedTools)
+			}
+			if !s.Resume {
+				b, _ := os.ReadFile(strings.TrimPrefix(s.Prompt, "/factory:refine-backlog "))
+				briefs = append(briefs, string(b))
+			}
+			turns++
+			spec := &contract.Respec{Title: "Cache the lookup", Description: "it is slow", Criteria: []string{"a test shows one call"},
+				Design: "lookup.go. Out of scope: eviction.", Size: "s", Priority: 2}
+			switch turns {
+			case 1: // rejected: a bead outside the backlog
+				return refineResult(contract.Refine{Moves: []contract.Move{{ID: "t-nope", Action: "defer", Reason: "x"}}})
+			case 2:
+				// The lead edits a bead while the round runs.
+				run(t, h.repo, "bd", "update", edited, "--title", "Lead's sharper idea")
+				return refineResult(contract.Refine{
+					Moves: []contract.Move{
+						{ID: cache, Action: "ready", Reason: "small and useful", Spec: spec},
+						{ID: stale, Action: "close", Reason: "fixed by the rewrite"},
+						{ID: mine, Action: "defer", Reason: "not now"},
+						{ID: edited, Action: "update", Reason: "sharper", Spec: &contract.Respec{Title: "Overwritten", Description: "d", Criteria: []string{}, Size: "s", Priority: 3}},
+					},
+					Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Priority: 3}},
+					Notes: "Consider closing " + mine + ".",
+				})
+			}
+			return refineResult(contract.Refine{})
+		}
+	}
+
+	h.tick() // no charter: nothing happens
+	if h.d.refining(nil) != 0 || len(h.refineEvents(evRefineStarted)) != 0 {
+		t.Fatal("refined without a charter")
+	}
+	if _, err := RequestRefine(h.r); err == nil {
+		t.Error("factory refine accepted a repo with no charter")
+	}
+	writeFile(t, CharterPath(h.repo), "1. Prune dead code.\n")
+	h.tick()
+	h.waitRefine()
+
+	if turns != 2 {
+		t.Errorf("%d turns, want 2 (one repair)", turns)
+	}
+	if c := h.show(cache); c.Status != "open" || c.Stage() != beads.StageImplement || !c.Has(pipeline.Refined) || c.Priority != 2 {
+		t.Errorf("made ready: %+v", c)
+	}
+	if s := h.show(stale).Status; s != "closed" {
+		t.Errorf("follow-up %s", s)
+	}
+	if s := h.show(mine).Status; s != "deferred" {
+		t.Errorf("lead's bead %s", s)
+	}
+	if e := h.show(edited); e.Title != "Lead's sharper idea" {
+		t.Errorf("the lead's edit was overwritten: %q", e.Title)
+	}
+	ideas, _ := h.bd.ListFull(h.ctx, "deferred")
+	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
+		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
+	}) {
+		t.Errorf("idea not filed deferred by refinement: %+v", ideas)
+	}
+	if n := len(h.refineEvents(evRefineMove)); n != 4 {
+		t.Errorf("%d moves logged, want 4", n)
+	}
+	msg := h.n.texts()
+	for _, want := range []string{"1 made ready", "1 deferred", "1 closed", "1 new ideas", "1 skipped", "Made ready: Cache the lookup (" + cache + ")", "Consider closing " + mine} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q:\n%s", want, msg)
+		}
+	}
+
+	// Its own writes do not start another round.
+	h.tick()
+	h.waitRefine()
+	if n := len(h.refineEvents(evRefineStarted)); n != 1 {
+		t.Fatalf("%d rounds after its own writes, want 1", n)
+	}
+
+	// The lead asks for one: it starts, and the request is cleared.
+	if _, err := RequestRefine(h.r); err != nil {
+		t.Fatal(err)
+	}
+	h.until("a forced round", 5, func() bool { return len(h.refineEvents(evRefineStarted)) == 2 })
+	h.waitRefine()
+	if c, _ := config.LoadControl(); len(c.Refine) != 0 {
+		t.Errorf("request not cleared: %v", c.Refine)
+	}
+	if len(briefs) != 2 || !strings.Contains(briefs[1], "make none ready") {
+		t.Errorf("the second brief does not hold back while %s is in flight:\n%s", cache, briefs[len(briefs)-1])
+	}
+	if n := len(h.refineEvents(evRefineEnded)); n != 2 {
+		t.Errorf("%d rounds ended, want 2", n)
+	}
+}
+
+// refineResult returns r as an agent would: lists as arrays, never null.
+func refineResult(r contract.Refine) agent.Result {
+	if r.Moves == nil {
+		r.Moves = []contract.Move{}
+	}
+	if r.Ideas == nil {
+		r.Ideas = []contract.Idea{}
+	}
+	return result(r)
+}
+
+// source is a closed bead a follow-up was discovered from.
+func (h *harness) source() string {
+	id, err := h.bd.Create(h.ctx, "eric", "Shipped work", "task", "2", "done", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, id, "eric", "merged"); err != nil {
+		h.t.Fatal(err)
+	}
+	return id
+}

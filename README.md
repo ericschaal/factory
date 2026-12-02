@@ -5,7 +5,11 @@ through plan → implement → review, and the `factory` dispatcher that runs th
 moves beads between stages, keeps PRs up to date and merges them. Beads hold
 the queue and all state.
 
-- [plan-beads](skills/plan-beads/SKILL.md) runs with you and files beads.
+- [plan-beads](skills/plan-beads/SKILL.md) is the product owner: it runs with
+  you and files beads.
+- [refine-backlog](skills/refine-backlog/SKILL.md) is the product owner's
+  backlog refinement, run headless by the dispatcher in a repo with a
+  `.factory/charter.md` (or now, with `factory refine`).
 - [implement-bead](skills/implement-bead/SKILL.md) and
   [review-pr](skills/review-pr/SKILL.md) run headless, under the dispatcher
   only.
@@ -38,7 +42,7 @@ factory run
 ```
 
 `factory --help` lists the controls (`status`, `answer`, `pause`, `cap`,
-`plan`, …).
+`plan`, `refine`, …).
 
 **Telegram** (optional): fill in `[telegram]` in `~/.factory/config.toml`;
 the comments there say how. Reply to an escalation to answer it; `/drop`,
