@@ -35,6 +35,28 @@ func TestParseLog(t *testing.T) {
 	}
 }
 
+func TestParseLogStructured(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "run.log")
+	// A run, then a repair turn resumed into the same log: the last result wins.
+	os.WriteFile(p, []byte(`{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
+{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+{"type":"result","subtype":"success","result":"I could not","session_id":"s"}
+`), 0o644)
+	var r Result
+	ParseLog(p, &r, time.Now())
+	if r.Structured != nil || r.Model != "claude-opus-x" {
+		t.Fatalf("%+v", r)
+	}
+	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
+`), 0o644)
+	r = Result{}
+	ParseLog(p, &r, time.Now())
+	if string(r.Structured) != `{"verdict":"merge"}` {
+		t.Fatalf("%s", r.Structured)
+	}
+}
+
 func TestLimitReset(t *testing.T) {
 	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
 	if got := LimitReset("You've hit your limit · resets 5pm", now); got.Hour() != 17 || got.Day() != 1 {

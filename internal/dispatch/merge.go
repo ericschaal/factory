@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -55,7 +56,10 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 			return
 		}
 		d.act(ctx, r, v, pipeline.Escalate{Mode: runrec.ModeMerge, Handoff: "merge refused twice: " + oneLine(err.Error(), 300),
-			Question: fmt.Sprintf("question: GitHub refused to merge %s twice, after the branch rules were read again (%s). What should happen?\noptions:\n  A) Fix the cause or merge by hand, then answer: the bead goes back to the merge line, or is closed if the PR merged.\n  B) Drop the bead.\npick: A, because the change was reviewed and is green.", v.PR.URL, oneLine(err.Error(), 200))})
+			Question: contract.NewQuestion(fmt.Sprintf("GitHub refused to merge %s twice, after the branch rules were read again (%s). What should happen?", v.PR.URL, oneLine(err.Error(), 200)),
+				"A, because the change was reviewed and is green.",
+				"Fix the cause or merge by hand, then answer: the bead goes back to the merge line, or is closed if the PR merged.",
+				"Drop the bead.")})
 		return
 	}
 	pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number))
@@ -78,10 +82,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Link: pr.URL}
 	ev.Event, ev.Detail = events.PRMerged, sha
-	var followups []runrec.Followup
-	if rev := v.History.Latest(func(x *runrec.Record) bool { return x.Skill() == runrec.SkillReview && x.Verdict() == "merge" }); rev != nil {
-		followups = rev.Followups
-	}
+	followups := pipeline.MergeFollowups(v.History)
 	if ok, _ := r.Log.Once(ev); ok {
 		text := fmt.Sprintf("%s %q\nMerged: %s", notify.Tag(r.Name, b.ID), b.Title, pr.URL)
 		for _, f := range followups {
@@ -103,7 +104,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 			if existing[f.Title] {
 				continue
 			}
-			id, err := r.BD.Create(ctx, actorDispatcher, f.Title, f.Type, f.Priority,
+			id, err := r.BD.Create(ctx, actorDispatcher, f.Title, f.Type, strconv.Itoa(f.Priority),
 				f.Why+"\n\nFollow-up from the review of "+pr.URL+".", []string{"discovered-from:" + b.ID})
 			if err != nil {
 				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Title, err)

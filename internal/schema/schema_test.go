@@ -1,0 +1,78 @@
+package schema
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+type sub struct {
+	N    int    `json:"n" min:"1"`
+	Note string `json:"note" min:"1"`
+}
+
+type doc struct {
+	Kind  string `json:"kind" enum:"a,b"`
+	Prio  int    `json:"prio" min:"0" max:"4"`
+	Code  string `json:"code" pattern:"^[A-Z]+$"`
+	Items []sub  `json:"items" min:"1" max:"2"`
+	Opt   *sub   `json:"opt,omitempty"`
+	Flag  bool   `json:"flag"`
+}
+
+func TestForIsClosedAndRequired(t *testing.T) {
+	var s map[string]any
+	if err := json.Unmarshal([]byte(For[doc]()), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s["additionalProperties"] != false {
+		t.Errorf("object not closed: %v", s)
+	}
+	req := s["required"].([]any)
+	if len(req) != 5 {
+		t.Errorf("required %v, want every field but opt", req)
+	}
+	props := s["properties"].(map[string]any)
+	if items := props["items"].(map[string]any); items["minItems"] != 1.0 || items["maxItems"] != 2.0 {
+		t.Errorf("items constraints: %v", items)
+	}
+	if k := props["kind"].(map[string]any); len(k["enum"].([]any)) != 2 {
+		t.Errorf("enum: %v", k)
+	}
+}
+
+func TestDecode(t *testing.T) {
+	ok := `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true}`
+	cases := []struct {
+		name, in string
+		want     []string // substrings of the errors; none for a valid document
+	}{
+		{"valid", ok, nil},
+		{"optional present", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"opt":{"n":2,"note":"y"}}`, nil},
+		{"every violation at once", `{"kind":"c","prio":7,"code":"ab","items":[],"extra":1}`,
+			[]string{`/kind: must be one of a, b, got "c"`, "/prio: must be at most 4", "/code: must match", "/items: needs at least 1 items", `unknown field "extra"`, `missing required field "flag"`}},
+		{"nested", `{"kind":"a","prio":0,"code":"A","items":[{"n":0,"note":"  "}],"flag":false}`,
+			[]string{"/items/0/n: must be at least 1", "/items/0/note: needs at least 1 characters"}},
+		{"wrong types", `{"kind":1,"prio":1.5,"code":"A","items":{},"flag":"yes"}`,
+			[]string{"/kind: must be a string", "/prio: must be an integer", "/items: must be an array", "/flag: must be true or false"}},
+		{"not json", `{`, []string{"not valid JSON"}},
+	}
+	for _, c := range cases {
+		_, err := Decode[doc]([]byte(c.in))
+		if len(c.want) == 0 {
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: no error", c.name)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: %q missing from\n%v", c.name, w, err)
+			}
+		}
+	}
+}

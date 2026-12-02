@@ -25,6 +25,7 @@ type Spec struct {
 	AddDirs      []string // more directories the agent may use
 	AllowedTools []string
 	PluginDir    string
+	JSONSchema   string   // the result's JSON Schema; "" for a run with no typed result
 	Env          []string // extra KEY=value
 	LogPath      string   // the run's full output
 	PIDPath      string   // where the process id is written while it runs
@@ -34,7 +35,9 @@ type Spec struct {
 type Result struct {
 	ExitCode     int
 	SessionID    string
+	Model        string // the model the run used, from its log
 	Text         string // the agent's final message
+	Structured   []byte // the typed result, nil if the run returned none
 	IsError      bool
 	ResumeFailed bool      // the session to resume was not found
 	Limit        bool      // a usage or rate limit stopped the run
@@ -58,14 +61,16 @@ type Backend interface {
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
 }
 
-// resultLine is the final stream-json line.
+// resultLine is the final stream-json line, or the init line (Model).
 type resultLine struct {
-	Type      string   `json:"type"`
-	Subtype   string   `json:"subtype"`
-	IsError   bool     `json:"is_error"`
-	Result    string   `json:"result"`
-	SessionID string   `json:"session_id"`
-	Errors    []string `json:"errors"`
+	Type       string          `json:"type"`
+	Subtype    string          `json:"subtype"`
+	IsError    bool            `json:"is_error"`
+	Result     string          `json:"result"`
+	SessionID  string          `json:"session_id"`
+	Errors     []string        `json:"errors"`
+	Structured json.RawMessage `json:"structured_output"`
+	Model      string          `json:"model"`
 }
 
 // ParseLog reads a run's stream-json log and fills in the result fields.
@@ -83,8 +88,13 @@ func ParseLog(path string, r *Result, now time.Time) {
 		ln := sc.Bytes()
 		if len(ln) > 0 && ln[0] == '{' {
 			var rl resultLine
-			if json.Unmarshal(ln, &rl) == nil && rl.Type == "result" {
-				last = &rl
+			if json.Unmarshal(ln, &rl) == nil {
+				switch {
+				case rl.Type == "result":
+					last = &rl
+				case rl.Type == "system" && rl.Subtype == "init" && rl.Model != "":
+					r.Model = rl.Model
+				}
 			}
 			continue
 		}
@@ -98,6 +108,11 @@ func ParseLog(path string, r *Result, now time.Time) {
 	candidates := plain
 	if last != nil {
 		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
+		// A resumed run appends to the same log: only the last result counts.
+		r.Structured = nil
+		if len(last.Structured) > 0 && string(last.Structured) != "null" {
+			r.Structured = last.Structured
+		}
 		candidates = append(candidates, last.Errors...)
 		if last.IsError {
 			candidates = append(candidates, last.Result)

@@ -89,11 +89,13 @@ branch with no force push. What happens next depends on the result:
 approved, green PR is handed to it instead. This path has not been tested
 against a real merge queue.
 
-**Review rounds.** The reviewer, not the dispatcher, counts rounds: the number
-of earlier `changes` verdicts on the PR, plus one (`verdict: none` and re-reviews
-that ended in `merge` or `escalate` do not count). From round 2 it first checks each earlier
-numbered item, and raises new items only for code changed since the last
-reviewed head or for bugs that break behaviour.
+**Review rounds.** The dispatcher counts rounds: the number of earlier
+`changes` verdicts on the PR, plus one (re-reviews that ended in `merge` or
+`escalate` do not count). From round 2 the reviewer first answers each
+earlier numbered item, and raises new items only for code changed since the
+last reviewed head or for bugs that break behaviour. A `changes` verdict in
+round `review.max_rounds` goes to you instead; after your answer, the next
+`changes` verdict goes to the author.
 
 ## Merging
 
@@ -129,6 +131,37 @@ running:
 Each rerun is a dispatcher record (`mode: rerun`) with the head, so the
 count survives restarts and a new push starts fresh. In the merge line only
 the head is triaged.
+
+## Reviews: a brief in, a typed result out
+
+The reviewer only judges. Everything mechanical is the dispatcher's:
+
+1. **Before.** A review starts only on green CI at the PR head (red goes to
+   CI triage, running goes back to `stage:ci`), in a fresh session. The
+   dispatcher checks the head out, detached, in
+   `<repo>.worktrees/review-<bead>`, and writes the run's folder next to its
+   log (`.factory/runs/<run>/`): `brief.md` (the bead, its acceptance
+   criteria numbered, the PR, the round, the earlier open items by number,
+   earlier follow-ups, the lead's answer, the changed files), `pr.diff`,
+   `since.diff` after an earlier review, and `input.json`, the same facts
+   typed.
+2. **The run.** `claude -p --json-schema` with the schema generated from
+   `contract.Review`. The agent returns the verdict, an answer per criterion
+   and per earlier item, new changes (kind, file, line, problem, fix),
+   follow-ups, a question when it escalates, and notes.
+3. **Check.** The result is decoded against the same schema, then held
+   against the input: every criterion and earlier item answered exactly once,
+   the verdict consistent with the answers, files that exist at the head,
+   and from round 2 no new scope, structure, test or rule item on a file
+   unchanged since the last review. A rejected result goes back to the same
+   session (`--resume`) with the exact errors, up to 3 repair turns. After
+   that the run counts as failed: retried once in a fresh run, then you.
+4. **Apply.** The dispatcher numbers the items (open ones keep their number,
+   new ones take the next), posts the GitHub review (a comment review marked
+   with the run id, so a repeated apply does not post twice), writes the run
+   record (`factory-run v2`, with the review typed), and moves the bead. A
+   step that fails is retried on the next tick; a dispatcher restart applies
+   a finished run's result from its log.
 
 ## Failures
 

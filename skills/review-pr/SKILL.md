@@ -1,164 +1,92 @@
 ---
 name: review-pr
-description: Review the PR for one bead labelled stage:review. Checks each acceptance criterion, CI, scope creep, structural workarounds and bugs, posts a GitHub review with the verdict and the reviewed head sha, and moves the bead to stage:merge, stage:changes or the team lead. Runs headless and read-only. Use with a bead id.
-argument-hint: "<bead id>"
+description: Review one bead's PR for the factory and return a typed verdict (merge, changes or escalate) with every acceptance criterion and earlier item answered. Started by the dispatcher with the path of a review brief; it runs headless in a detached checkout of the PR head and changes nothing.
+argument-hint: "<brief path>"
 ---
 
 # review-pr
 
-You review one bead's PR and give a verdict. You do not change the code.
+You judge one PR, in a fresh session. The dispatcher has already done the
+mechanical work: it checked that CI is green at the head, counted the round,
+and wrote everything you need into the brief named in your prompt. When you finish, it posts your review on GitHub, records it
+and moves the bead. So your whole job is the judgment, and your only output
+is the result you return.
 
-Read first, relative to this skill's base directory:
+Change nothing. Do not edit files, commit, push, comment on or approve the
+PR, or run bd: anything you write outside the result would bypass the checks
+the dispatcher applies to it.
 
-- `../../shared/run-contract.md`: inputs, config, bd usage, run record,
-  outcome. Follow it exactly.
-- `../../shared/bd.md`: the bd commands to use, and who may change what.
-- `../../shared/team-lead.md`: when to escalate.
+## Read
 
-**Read-only** means no edits, commits or pushes to any branch, and no PR
-merge, approval, close or retitle. You do write the run record, the outcome
-labels and one GitHub review. You may check out the PR head in a temporary
-detached worktree to run tests, then remove the worktree.
+1. The brief, and the diffs next to it: `pr.diff` (the PR against its base)
+   and, after an earlier review, `since.diff` (the PR's own changes since the
+   last reviewed head, with any merge of the base left out).
+2. The code around the diff, not just the diff. The working directory is the
+   PR head, so files, tests and the repo's `CLAUDE.md` are as the PR leaves
+   them. Run the tests there if you need evidence.
+3. The repo's rules for code, tests and commits (`CLAUDE.md`, and `AGENTS.md`
+   when the brief quotes it).
 
-## 1. Start
+## Review
 
-1. Work out `$RUN`, the model and the session. Note the start time.
-2. Read the config. `bd show <id> --json`. If it is not labelled
-   `stage:review`, stop and write nothing. Claim the bead by hand, or check the
-   dispatcher's claim.
-3. Read `bd comments <id>`. Find the PR and its branch as the contract says
-   ("The bead's PR and branch"). If there is no open PR, escalate. You may
-   share the author's model: this fresh session is what keeps the review
-   independent.
-4. Round = the number of earlier `review-pr` run records for this PR with
-   `verdict: changes`, plus one. Records with `verdict: none` (a review that
-   came too early) and `merge` or `escalate` records do not count, so a
-   re-review forced by a conflict fix or a stale head does not spend the
-   `max_rounds` budget.
+Work through these in order. Each one that fails becomes a change in your
+result, with a `kind` that says which check it came from.
 
-## 2. Gather
+1. **Acceptance criteria** (`criterion`). Answer every numbered criterion in
+   the brief: met or not, with the file, test or command that shows it. When
+   the brief says the criteria were derived in the PR, also ask whether they
+   match the bead's intent; if they might not, escalate.
+2. **Scope** (`scope`). Changes outside the bead's design scope, unrelated
+   refactors, new dependencies. A refactor the change needs is in scope, and a
+   small incidental fix noted in the PR is fine.
+3. **Structure** (`structure`). After this PR, does the design still read as
+   one coherent model? An append-only workaround is a defect even with CI
+   green: a special case for one input, a flag or parameter that routes
+   around existing logic, a wrapper, or code that corrects another function's
+   output. Each makes the next change harder. Name the restructure in `fix`
+   ("move X into Y so Z falls out; drop the flag"). If it does not fit in this
+   PR, escalate. A special case the domain really has is not a workaround.
+4. **Bugs** (`bug`). Invoke Claude Code's `code-review` skill with
+   `medium <PR number>`, never `--comment` or `--fix`. Its findings are not
+   verified: check each against the code at the head and drop what does not
+   hold. A confirmed `important` finding is a change; `nit` and
+   `pre_existing` are follow-ups, unless they break a repo rule.
+5. **Tests** (`tests`). The changed behaviour is tested, and no test was
+   weakened or skipped to pass.
+6. **Repo rules** (`rules`). Anything the repo's docs require that the code
+   review does not see: commit style, the PR body, docs or generated files.
 
-- `gh pr view <pr> --json number,headRefOid,baseRefName,isDraft,mergeable,body,files,commits`
-  and `gh pr diff <pr>`. Record `headRefOid`: it is the sha you review.
-- If it differs from the `head:` of the latest run record, review the PR
-  head and note that in the handoff.
-- CI: `gh pr checks <pr>`. The config's `required_checks` must all pass; if
-  that list is empty, every check must pass.
-- Read the repo's `CLAUDE.md` / `AGENTS.md` rules for code, tests and commits,
-  and the files around the diff, not just the diff.
+Style the repo's rules do not ask for is not a change. Structure is not
+style: it is about where behaviour lives.
 
-## 3. Review
+### Later rounds
 
-From round 2, start with the earlier numbered items: read the latest `changes`
-record and its GitHub review, and for each item check at the reviewed head
-whether it is fixed (or answered by the implementer's PR comment). An item
-still open stays in the list under its number. Then raise a new item only if
-it is in code changed since the last reviewed head, or it is a bug that
-breaks behaviour. Say which, in the item ("new code" or "bug in unchanged
-code"). Do not raise style, structure or scope points about code the earlier
-round already saw and passed.
+When the brief lists earlier items, start there: answer each by its number,
+fixed or still open, judged at this head (an author's reply on the PR can
+settle one). Open items keep their numbers; the dispatcher carries them.
 
-The last reviewed head is the `head:` of the latest `review-pr` record with a
-verdict other than `none`. Count only the PR's own changes since then
-(`git diff <last reviewed head>..<head>`, leaving out what a merge of the
-default branch brought in). This limit applies to the checks below on scope,
-structure, bugs, tests and repo rules (4 to 8 in the list). Acceptance
-criteria and CI (checks 1 to 3) are always checked in full: an unmet criterion or a red check
-is a numbered item in any round.
+From round 2, raise a new scope, structure, test or rule item only on a file
+the PR changed since the last reviewed head (`since.diff`). What the earlier
+round saw and passed stays passed, so the author is not chasing a moving
+target. Unmet criteria and bugs are always fair game.
 
-Check, in order:
+## Return the result
 
-1. **Each acceptance criterion** (from the bead, or the PR's derived list). Is it
-   met? Cite the file, test or command. An unmet criterion means `changes`.
-2. **Derived criteria.** If the bead had none, does the PR's derived list match
-   the bead's intent? If it might not, escalate.
-3. **CI.** Failing or missing required checks mean `changes`, citing the
-   check and the first real error. If checks are still running, the bead came
-   too early: post no review, write the run record with `verdict: none`, and
-   move it `stage:review` → `stage:ci`.
-4. **Scope.** Changes outside the bead's design scope, unrelated refactors, or
-   new dependencies. A refactor the change needs is in scope. Small incidental
-   fixes are fine if noted in the PR; anything else means `changes` ("drop X,
-   it is out of scope").
-5. **Structure.** After this PR, does the design still read as one coherent
-   model? Extending through existing extension points is right when the new
-   behaviour fits the model. When it does not, an append-only workaround is a
-   defect even with CI green: a special case for one input, a flag or
-   parameter that routes around existing logic, a wrapper, or code that
-   corrects another function's output. Each makes the next change harder.
-   That means `changes`, and the item names the restructure ("move X into Y
-   so Z falls out; drop the flag"), not just "this is a patch". If that
-   restructure does not fit in this PR, escalate. A special case the domain
-   really has is not a workaround.
-6. **Bugs.** Invoke Claude Code's `code-review` skill with the arguments
-   `medium <pr number>`, never `--comment` or `--fix`, so nothing is posted or
-   changed. It returns up to 10 findings, each with a severity, and does not
-   verify them: check each against the code at the reviewed head and drop the
-   ones that do not hold. Then `important` is a numbered change; `nit` and
-   `pre_existing` are follow-ups, except a broken repo rule (step 8). If the
-   skill is not available, look for correctness bugs by hand and say so in
-   the handoff.
-7. **Tests.** The changed behaviour is tested, and no test was weakened or
-   skipped to pass.
-8. **Repo rules.** A broken rule the repo's docs require is a numbered
-   change, including a broken `CLAUDE.md` rule that code-review labels `nit`.
-   Check yourself what it does not see: commit style, the PR body, docs and
-   generated files the repo requires.
+- **merge**: every criterion met, every earlier item fixed, nothing new.
+- **changes**: at least one open item. Each change is concrete and fixable
+  in this PR: `file` and `line` at the head where it applies, the `problem`,
+  and the `fix`.
+- **escalate**: the lead must decide (see `../../shared/team-lead.md`,
+  relative to this skill's base directory): you are unsure the change is
+  right, the intent is unclear, or the change is hard to undo or reaches
+  outside the bead. Ask one question with two or three options and your pick.
 
-Do not ask for style changes the repo's rules do not require. Structure is
-not style: it is about where behaviour lives, not how code is written.
+**Follow-ups** are worthwhile work that does not block this PR. The
+dispatcher files them only after the merge, from the merge verdict, so in a
+merge verdict carry over the brief's earlier follow-ups that still apply and
+drop the rest.
 
-## 4. Verdict
+**Notes** hold anything else the author or the lead should know, briefly.
 
-- **merge**: every criterion is met, CI is green, and there are no bugs, scope or
-  structure problems. Nits go to follow-ups, not changes.
-- **changes**: a numbered list, each item concrete and fixable in this PR. If
-  this is round ≥ the config's `review.max_rounds`, escalate instead.
-- **escalate**: per `team-lead.md` (unsure it is right, intent unclear, the
-  change is hard to undo or reaches outside the bead, or the round limit).
-
-**Follow-ups**: worthwhile work that does not block this PR. List them in the
-run record. The dispatcher files only the merge round's list, after merge, so
-in that round carry over earlier rounds' follow-ups that still apply at the
-reviewed head and drop the rest. Do not file them yourself.
-
-## 5. Post the GitHub review
-
-Always as a comment review. The reviewer may share the author's GitHub
-account, and GitHub forbids approving your own PR:
-
-```
-gh pr review <pr> --comment --body-file <file>
-```
-
-The body:
-
-```
-**Factory review: <MERGE | CHANGES | ESCALATE>** (round <n>)
-Reviewed head: <full sha>
-
-## Acceptance criteria
-- [x] <criterion> — <evidence>
-- [ ] <criterion> — <what is missing>
-
-## Changes requested        (changes only, numbered)
-1. <file:line> — <problem> → <what to do>
-
-## Question for the lead    (escalate only)
-## Follow-ups               (non-blocking)
-```
-
-## 6. Finish
-
-1. Write the run record: `skill: review-pr`, `mode: review`, `pr`,
-   `head` = the reviewed sha, `verdict`, `round`, the handoff, the
-   `followups:` lines, and for an escalation the question block. For
-   **changes**, the handoff holds the numbered list in short form, so the
-   implementer can work from the record alone.
-2. Post it, then exactly one outcome call:
-   - merge: `stage:review` → `stage:merge`;
-   - changes: `stage:review` → `stage:changes`;
-   - escalate: block with `needs-human`.
-3. Remove any temporary worktree you created.
-
-Reply with the bead id, the verdict and the review link.
+If the dispatcher sends the result back with errors, fix exactly those and
+return the whole result again.
