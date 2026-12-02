@@ -6,7 +6,6 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // MaxRepairs is how many times a run whose result was rejected is resumed,
@@ -32,97 +31,31 @@ type ReviewHistory struct {
 	LastReviewed string
 	// Earlier are the latest review's open items, with their numbers.
 	Earlier []contract.Item
-	// EarlierText is the latest review's list when an older text record
-	// holds it, with no typed items.
-	EarlierText string
 	// NextItem numbers the next new item, so numbers are never reused.
 	NextItem int
 }
 
-// Reviews reads a PR's review history from the bead's run records.
-func Reviews(h *runrec.History, prURL string) ReviewHistory {
-	rh := ReviewHistory{Round: 1, NextItem: 1}
-	var latest *runrec.Record
-	for _, r := range h.Records {
-		if r == nil || r.Skill() != runrec.SkillReview || r.PR() != prURL || r.Verdict() == "none" || r.Verdict() == "" {
-			continue
-		}
-		latest = r
-		if r.Verdict() == "changes" {
-			rh.Round++
-		}
-		if r.Review != nil {
-			for _, it := range r.Review.Items {
-				if it.N >= rh.NextItem {
-					rh.NextItem = it.N + 1
-				}
-			}
-		}
-	}
-	if latest != nil {
-		rh.LastReviewed = latest.Head()
-		if latest.Review != nil {
-			rh.Earlier = latest.Review.Items
-		} else if latest.Verdict() == "changes" {
-			rh.EarlierText = latest.Handoff()
-		}
-	}
-	return rh
-}
-
-// reviewFollowups are a review record's follow-ups, typed or from an older
-// text record.
-func reviewFollowups(r *runrec.Record) []contract.Followup {
-	if r.Review != nil {
-		return r.Review.Followups
-	}
-	var out []contract.Followup
-	for _, f := range r.Followups {
-		p := 2
-		fmt.Sscanf(strings.TrimPrefix(strings.ToUpper(f.Priority), "P"), "%d", &p)
-		out = append(out, contract.Followup{Title: f.Title, Type: f.Type, Priority: p, Why: f.Why})
-	}
-	return out
+// Reviews is what the earlier reviews of prURL tell the next run.
+func Reviews(s State, prURL string) ReviewHistory {
+	r := s.ReviewOf(prURL)
+	return ReviewHistory{Round: r.Changes + 1, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
 }
 
 // MergeFollowups are the beads to file for the latest merge review's
 // follow-ups: a bug open, anything else deferred as a task until the lead or
 // a planning pass promotes it. Only a merge verdict names follow-ups, judged
 // once at the final head.
-func MergeFollowups(h *runrec.History, beadID, prURL string) []beads.Spec {
-	r := h.Latest(func(x *runrec.Record) bool { return x.Skill() == runrec.SkillReview && x.Verdict() == "merge" })
-	if r == nil {
-		return nil
-	}
+func MergeFollowups(s State, beadID, prURL string) []beads.Spec {
 	var out []beads.Spec
-	for _, f := range reviewFollowups(r) {
-		s := beads.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
+	for _, f := range s.Followups {
+		sp := beads.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
 			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
 		if !f.Bug() {
-			s.Type, s.Status = "task", "deferred"
+			sp.Type, sp.Status = "task", "deferred"
 		}
-		out = append(out, s)
+		out = append(out, sp)
 	}
 	return out
-}
-
-// LeadAnswer is what the lead wrote since the last record a skill run wrote:
-// plain comments, not run records.
-func LeadAnswer(h *runrec.History) string {
-	start := 0
-	for i := len(h.Records) - 1; i >= 0; i-- {
-		if r := h.Records[i]; r != nil && r.Skill() != runrec.SkillDispatch {
-			start = i + 1
-			break
-		}
-	}
-	var out []string
-	for i := start; i < len(h.Comments); i++ {
-		if h.Records[i] == nil {
-			out = append(out, strings.TrimSpace(h.Comments[i].Text))
-		}
-	}
-	return strings.Join(out, "\n\n")
 }
 
 // DecideReview turns a checked review into the record to keep and what

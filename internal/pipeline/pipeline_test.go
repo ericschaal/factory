@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,11 +24,35 @@ func bead(id, stage string, labels ...string) *beads.Bead {
 	return &beads.Bead{ID: id, Title: id, Status: "open", Priority: 2, CreatedAt: t0, Labels: append([]string{stage}, labels...)}
 }
 
+// rec is a record comment written by a factory run, from "key: value" lines.
 func rec(at time.Time, lines ...string) runrec.Comment {
-	return runrec.Comment{Author: "x", Created: at, Text: runrec.Header + "\n" + strings.Join(lines, "\n")}
+	f := map[string]string{}
+	for _, ln := range lines {
+		k, v, _ := strings.Cut(ln, ":")
+		f[k] = strings.TrimSpace(v)
+	}
+	w := runrec.Write{Run: f["run"], Skill: f["skill"], Mode: f["mode"], Model: f["model"], Session: f["session"],
+		Outcome: f["outcome"], PR: f["pr"], Head: f["head"], Handoff: f["handoff"]}
+	if v := f["verdict"]; v != "" {
+		round, _ := strconv.Atoi(f["round"])
+		w.Review = &contract.ReviewRecord{Verdict: v, Round: round}
+	}
+	if c := f["flaky"]; c != "" {
+		w.Implement = &contract.Implement{Outcome: "flaky", Flaky: &contract.Flaky{Checks: strings.Split(c, " | "), Evidence: f["handoff"]}}
+	}
+	if k := f["rerun"]; k != "" {
+		w.Rerun = &runrec.Rerun{Kind: k, Checks: strings.Split(f["checks"], " | ")}
+	}
+	if q := f["question"]; q != "" {
+		w.Question = &contract.Question{Ask: q}
+	}
+	return runrec.Comment{Author: "factory-" + f["run"], Created: at, Text: w.String()}
 }
 
 func hist(cs ...runrec.Comment) *runrec.History { return runrec.NewHistory(cs) }
+
+// st is the state the records leave.
+func st(cs ...runrec.Comment) State { return Fold(hist(cs...)) }
 
 func pr(head string) *github.PR {
 	return &github.PR{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", HeadRefName: "bead/x", HeadRefOid: head, Mergeable: "MERGEABLE"}
@@ -50,7 +75,7 @@ func TestDecideCI(t *testing.T) {
 	}
 	for _, c := range cases {
 		c.v.Bead = bead("b", beads.StageCI)
-		c.v.History = hist()
+		c.v.State = st()
 		if got := describe(Decide(c.v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
@@ -78,7 +103,7 @@ func TestNoPR(t *testing.T) {
 		{"the escalation itself is no send-back", beads.StageCI, hist(asked), "Move:stage:implement"},
 	}
 	for _, c := range cases {
-		got := Decide(View{Bead: bead("b", c.stage), History: c.h}, policy())
+		got := Decide(View{Bead: bead("b", c.stage), State: Fold(c.h)}, policy())
 		if describe(got) != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, describe(got), c.want)
 		}
@@ -95,7 +120,7 @@ func TestNoPR(t *testing.T) {
 }
 
 func TestConflictHandoffAsksForUpdate(t *testing.T) {
-	v := View{Bead: bead("b", beads.StageReview), History: hist(), PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}}
+	v := View{Bead: bead("b", beads.StageReview), State: st(), PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}}
 	m := Decide(v, policy()).(Move)
 	if !strings.HasPrefix(m.Handoff, "update from main") {
 		t.Fatalf("handoff %q", m.Handoff)
@@ -106,15 +131,9 @@ func TestChangesResumesAuthor(t *testing.T) {
 	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "sonnet", Session: "s-1", PR: "https://github.com/o/r/pull/7",
 		Implement: &contract.Implement{Outcome: "done"}}
 	h := hist(runrec.Comment{Text: w.String()})
-	s := Decide(View{Bead: bead("b", beads.StageChanges), History: h}, policy()).(Start)
+	s := Decide(View{Bead: bead("b", beads.StageChanges), State: Fold(h)}, policy()).(Start)
 	if s.Model != "sonnet" || s.Session != "s-1" || s.Mode != "changes" {
 		t.Fatalf("%+v", s)
-	}
-	// An older text record's session was told to push and write bd itself:
-	// same model, fresh session.
-	old := hist(rec(t0, "run: r1", "skill: implement-bead", "model: sonnet", "session: s-1"))
-	if s := Decide(View{Bead: bead("b", beads.StageChanges), History: old}, policy()).(Start); s.Model != "sonnet" || s.Session != "" {
-		t.Fatalf("older record: %+v", s)
 	}
 }
 
@@ -130,12 +149,11 @@ func TestChangesReason(t *testing.T) {
 		{"review", hist(rec(t0, "run: r", "skill: review-pr", "verdict: changes"), disp("crash", "x")), ChangesReview},
 		{"ci", hist(rec(t0, "run: r", "skill: review-pr"), disp("ci", "CI failed"), disp("rerun", "reran")), ChangesCI},
 		{"update", hist(disp("update", "update from main: ...")), ChangesUpdate},
-		{"older update", hist(disp("merge", "update from main: ...")), ChangesUpdate},
 		{"re-review is no reason", hist(disp("merge", "re-review: the PR head ...")), ""},
 		{"none", hist(), ""},
 	}
 	for _, c := range cases {
-		if got := ChangesReason(c.h); got != c.want {
+		if got := Fold(c.h).Changes; got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -143,17 +161,17 @@ func TestChangesReason(t *testing.T) {
 
 func TestImplementModel(t *testing.T) {
 	m := policy().Models
-	if got := ImplementModel(bead("b", beads.StageImplement), hist(), m); got != "opus" {
+	if got := ImplementModel(bead("b", beads.StageImplement), st(), m); got != "opus" {
 		t.Errorf("default: %s", got)
 	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), hist(), m); got != "opus" {
+	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), st(), m); got != "opus" {
 		t.Errorf("size:m: %s", got)
 	}
 	crashed := hist(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
-	if got := ImplementModel(bead("b", beads.StageImplement), crashed, m); got != "opus" {
+	if got := ImplementModel(bead("b", beads.StageImplement), Fold(crashed), m); got != "opus" {
 		t.Errorf("retry: %s", got)
 	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "model:fable"), crashed, m); got != "fable" {
+	if got := ImplementModel(bead("b", beads.StageImplement, "model:fable"), Fold(crashed), m); got != "fable" {
 		t.Errorf("label: %s", got)
 	}
 }
@@ -164,7 +182,7 @@ func TestReviewSameModelFreshSession(t *testing.T) {
 		m := policy().Models
 		m.Review = review
 		h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus", "session: s-1", "pr: https://github.com/o/r/pull/7"))
-		s, ok := Decide(View{Bead: bead("b", beads.StageReview), History: h, PR: pr("a")}, Policy{Models: m}).(Start)
+		s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: Fold(h), PR: pr("a")}, Policy{Models: m}).(Start)
 		if !ok || s.Skill != runrec.SkillReview || s.Model != "opus" || s.Session != "" {
 			t.Errorf("review %v: %+v", review, s)
 		}
@@ -175,7 +193,7 @@ func TestReviewSameModelFreshSession(t *testing.T) {
 func line(id, head, reviewed string, since time.Time, valid bool) View {
 	p := pr(head)
 	p.URL = "https://github.com/o/r/pull/" + id
-	return View{Bead: bead(id, beads.StageMerge), History: hist(), PR: p, CI: github.CI{State: "pass"}, Main: github.CI{State: "pass"},
+	return View{Bead: bead(id, beads.StageMerge), State: st(), PR: p, CI: github.CI{State: "pass"}, Main: github.CI{State: "pass"},
 		Approval: Approval{Reviewed: reviewed, Since: since, Valid: valid}}
 }
 
@@ -315,13 +333,13 @@ func TestReviewApprovalKeepsFirstPlace(t *testing.T) {
 		rec(t0.Add(4*time.Hour), "run: r4", "skill: review-pr", "pr: "+u, "head: a3", "verdict: none"),
 		rec(t0.Add(5*time.Hour), "run: r5", "skill: review-pr", "pr: "+u, "head: a2", "verdict: merge"),
 	)
-	a := ReviewApproval(h, u)
+	a := ReviewApproval(Fold(h), u)
 	if !a.Since.Equal(t0) || a.Reviewed != "a2" {
 		t.Fatalf("%+v", a)
 	}
 	h2 := hist(rec(t0, "run: r1", "skill: review-pr", "pr: "+u, "head: a1", "verdict: merge"),
 		rec(t0.Add(time.Hour), "run: r2", "skill: review-pr", "pr: "+u, "head: a2", "verdict: changes"))
-	if ReviewApproval(h2, u).Reviewed != "" {
+	if ReviewApproval(Fold(h2), u).Reviewed != "" {
 		t.Fatal("a later changes verdict withdraws the approval")
 	}
 }

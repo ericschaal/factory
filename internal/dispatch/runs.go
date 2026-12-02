@@ -268,13 +268,13 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	case pipeline.Advanced:
 		detail := fmt.Sprintf("%s after %s", after.Stage(), dur)
 		if o.Record != nil {
-			detail = fmt.Sprintf("%s after %s", o.Record.Outcome(), dur)
+			detail = fmt.Sprintf("%s after %s", o.Record.Outcome, dur)
 		}
 		ev.Event, ev.Detail = events.RunEnded, detail
 		_ = r.Log.Add(ev)
-		if o.Record != nil && o.Record.Skill() == runrec.SkillReview && o.Record.Verdict() != "" {
+		if o.Record != nil && o.Record.Skill == runrec.SkillReview && o.Record.Verdict() != "" {
 			_ = r.Log.Add(events.Event{Bead: after.ID, Title: after.Title, Event: events.ReviewVerdict,
-				Detail: o.Record.Verdict() + " (round " + o.Record.Get("round") + ")", Link: o.Record.PR(), Model: lr.start.Model})
+				Detail: fmt.Sprintf("%s (round %d)", o.Record.Verdict(), o.Record.Review.Round), Link: o.Record.PR, Model: lr.start.Model})
 		}
 	}
 	d.cleanupRun(lr)
@@ -328,12 +328,12 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 // writeRecord posts the dispatcher's record for a run, at most once per run
 // id: a tick that dies after writing it must not count the failure twice.
 func (d *Dispatcher) writeRecord(ctx context.Context, lr *liveRun, h *runrec.History, mode, handoff string, question *contract.Question) {
-	if h.Latest(func(x *runrec.Record) bool { return x.Run() == lr.id && x.Skill() == runrec.SkillDispatch }) != nil {
+	if h.Latest(func(x *runrec.Record) bool { return x.Run == lr.id && x.Skill == runrec.SkillDispatch }) != nil {
 		return
 	}
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
-		PR: h.PR(), Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
+		PR: pipeline.Fold(h).PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
 	if question != nil {
 		w.Outcome = beads.NeedsHuman
 	}

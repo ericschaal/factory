@@ -81,7 +81,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Link: pr.URL}
 	ev.Event, ev.Detail = events.PRMerged, sha
-	followups := pipeline.MergeFollowups(v.History, b.ID, pr.URL)
+	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
 	if ok, _ := r.Log.Once(ev); ok {
 		text := fmt.Sprintf("%s %q\nMerged: %s", notify.Tag(r.Name, b.ID), b.Title, pr.URL)
 		for _, f := range followups {

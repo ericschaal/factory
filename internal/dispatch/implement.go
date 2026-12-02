@@ -55,9 +55,10 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, h *runre
 	if err != nil {
 		return nil, nil, err
 	}
+	s := pipeline.Fold(h)
 	var pr *github.PR
 	if lr.start.Mode == "changes" {
-		if pr, err = r.findPR(ctx, b, h); err != nil {
+		if pr, err = r.findPR(ctx, b, s.PR); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -79,7 +80,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, h *runre
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: wt,
-		Answer: pipeline.LeadAnswer(h), Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
+		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
 	}
 	if fresh && in.Setup != "" {
 		if out, err := runSetup(ctx, wt, in.Setup); err != nil {
@@ -95,11 +96,10 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, h *runre
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Base: base, Head: pr.HeadRefOid}
 	}
 	if in.Mode == "changes" {
-		switch pipeline.ChangesReason(h) {
+		switch s.Changes {
 		case pipeline.ChangesReview:
 			if pr != nil {
-				rh := pipeline.Reviews(h, pr.URL)
-				in.Items, in.ItemsText = rh.Earlier, rh.EarlierText
+				in.Items = pipeline.Reviews(s, pr.URL).Earlier
 			}
 		case pipeline.ChangesCI:
 			if pr != nil {
@@ -180,7 +180,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h 
 				}
 			}
 			prURL = pr.URL
-		} else if len(in.Items) > 0 || in.ItemsText != "" {
+		} else if len(in.Items) > 0 {
 			marker := "<!-- factory-run: " + lr.id + " -->"
 			bodies, err := r.GH.CommentBodies(ctx, in.PR.Number)
 			if err != nil {

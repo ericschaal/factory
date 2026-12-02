@@ -18,7 +18,7 @@ func failed(conclusion string) github.Check {
 
 // ciView is a red CI at head h1 with the given records before it.
 func ciView(conclusion string, records ...runrec.Comment) View {
-	return View{Bead: bead("b", beads.StageCI), History: hist(records...), PR: pr("h1"),
+	return View{Bead: bead("b", beads.StageCI), State: st(records...), PR: pr("h1"),
 		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}, Main: github.CI{State: "pass"}}
 }
 
@@ -113,7 +113,7 @@ func TestTriageCI(t *testing.T) {
 
 // passView is CI green at head h1 after the given records.
 func passView(stage string, records ...runrec.Comment) View {
-	return View{Bead: bead("b", stage), History: hist(records...), PR: pr("h1"), CI: github.CI{State: "pass"}}
+	return View{Bead: bead("b", stage), State: st(records...), PR: pr("h1"), CI: github.CI{State: "pass"}}
 }
 
 // flakyRerun is the dispatcher's typed record of the flaky rerun at h1.
@@ -133,7 +133,7 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 		{"claimed, not rerun yet: no bead", ciView("FAILURE", claim), "Rerun:flaky"},
 		{"rerun failed: author, no bead", ciView("FAILURE", claim, flakyRerun()), "Move:stage:changes"},
 		{"rerun passed: bead, then review", passView(beads.StageCI, claim, flakyRerun()), "Followups+Move:stage:review"},
-		{"older text rerun record passed: bead", passView(beads.StageCI, claim, rerunRec("flaky")), "Followups+Move:stage:review"},
+		{"rerun record without job links passed: bead", passView(beads.StageCI, claim, rerunRec("flaky")), "Followups+Move:stage:review"},
 		{"pass with no flaky rerun: no bead", passView(beads.StageCI, claim), "Move:stage:review"},
 		{"pass after an infra rerun: no bead", passView(beads.StageCI, claim, rerunRec("infra")), "Move:stage:review"},
 		{"flaky rerun at another head: no bead", passView(beads.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},

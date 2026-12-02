@@ -31,10 +31,10 @@ import (
 
 // View is everything the dispatcher knows about one bead this tick.
 type View struct {
-	Bead    *beads.Bead
-	History *runrec.History
-	PR      *github.PR // nil: the bead has no PR
-	CI      github.CI  // the PR's checks on its current head
+	Bead  *beads.Bead
+	State State      // what the bead's records say
+	PR    *github.PR // nil: the bead has no PR
+	CI    github.CI  // the PR's checks on its current head
 	// Main is the checks at the default branch's head, read once per repo
 	// per tick: a check that fails there is not the PR's to fix. State ""
 	// means they were not read.
@@ -154,12 +154,12 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beads.StageImplement:
-		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.History, p.Models)}
+		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.State, p.Models)}
 	case beads.StageChanges:
-		if a := v.History.Author(); a != nil && a.Model() != "" && a.Model() != "none" {
-			return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: a.Model(), Session: ResumeSession(v.History)}
+		if a := v.State.Author; a != nil && a.Model != "" && a.Model != "none" {
+			return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: a.Model, Session: ResumeSession(v.State)}
 		}
-		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: ImplementModel(b, v.History, p.Models)}
+		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: ImplementModel(b, v.State, p.Models)}
 	case beads.StageReview:
 		if a := prProblem(v, beads.StageReview); a != nil {
 			return a
@@ -200,7 +200,7 @@ func Decide(v View, p Policy) Action {
 // lead asked, so the lead's answer sends it back once more.
 func prProblem(v View, stage string) Action {
 	if v.PR == nil {
-		if !sentBackForNoPR(v.History.SinceLead()) {
+		if !v.State.NoPR {
 			return Move{From: stage, To: beads.StageImplement, Mode: runrec.ModeNoPR,
 				Handoff: "no PR found at " + stage + ": back to implement, so a new run opens it",
 				Event:   "pr.missing", Detail: "no PR at " + stage + " → implement"}
@@ -217,14 +217,6 @@ func prProblem(v View, stage string) Action {
 		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
 	}
 	return nil
-}
-
-// sentBackForNoPR reports whether the dispatcher already sent the bead back
-// to implement for a missing PR in h.
-func sentBackForNoPR(h *runrec.History) bool {
-	return h != nil && h.Latest(func(r *runrec.Record) bool {
-		return r.Skill() == runrec.SkillDispatch && r.Mode() == runrec.ModeNoPR && r.Outcome() == beads.StageImplement
-	}) != nil
 }
 
 func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == "CONFLICTING" }
@@ -258,11 +250,11 @@ func question(q, pick string, options ...string) *contract.Question {
 
 // ImplementModel picks the implementer: the bead's model: label, else the
 // retry model after a failed run or for a size:m bead, else the default.
-func ImplementModel(b *beads.Bead, h *runrec.History, m config.Models) string {
+func ImplementModel(b *beads.Bead, s State, m config.Models) string {
 	if o := b.ModelOverride(); o != "" {
 		return o
 	}
-	if b.Has("size:m") || (h != nil && h.RecentFailures() > 0) {
+	if b.Has("size:m") || s.Failures > 0 {
 		return m.ImplementRetry
 	}
 	return m.Implement
@@ -388,20 +380,11 @@ func Stuck(views []View, p Policy, now time.Time) []View {
 // ReviewApproval reads the approval facts that come from the run records for
 // a PR: the latest review's approved head, and the first merge verdict. Valid
 // is left for the caller, which needs git to decide it.
-func ReviewApproval(h *runrec.History, prURL string) Approval {
-	var a Approval
-	if prURL == "" {
-		return a
-	}
-	samePR := func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview && r.PR() == prURL }
-	for _, r := range h.Records {
-		if r != nil && samePR(r) && r.Verdict() == "merge" {
-			a.Since = r.Created
-			break
-		}
-	}
-	if latest := h.Latest(func(r *runrec.Record) bool { return samePR(r) && r.Verdict() != "none" }); latest != nil && latest.Verdict() == "merge" {
-		a.Reviewed = latest.Head()
+func ReviewApproval(s State, prURL string) Approval {
+	r := s.ReviewOf(prURL)
+	a := Approval{Since: r.Since}
+	if prURL != "" && r.Verdict == "merge" {
+		a.Reviewed = r.Head
 	}
 	return a
 }

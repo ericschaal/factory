@@ -74,15 +74,6 @@ func Final(a Action) Action {
 func (Rerun) action()         {}
 func (WithFollowups) action() {}
 
-// RerunRecord is one rerun at a head, read from the run records.
-type RerunRecord struct {
-	Kind   string
-	Checks []string
-	Links  []string // the failed job of each check; absent in older records
-}
-
-const checkSep = " | "
-
 // RerunFacts is what the rerun's record keeps.
 func RerunFacts(r Rerun) *runrec.Rerun {
 	links := make([]string, 0, len(r.Checks))
@@ -92,70 +83,12 @@ func RerunFacts(r Rerun) *runrec.Rerun {
 	return &runrec.Rerun{Kind: r.Kind, Checks: checkNames(r.Checks), Links: links}
 }
 
-// RerunsAt returns the reruns of a kind recorded at head, oldest first.
-func RerunsAt(h *runrec.History, head, kind string) []RerunRecord {
-	var out []RerunRecord
-	if h == nil || head == "" {
-		return out
-	}
-	for _, r := range h.Records {
-		if r == nil || r.Skill() != runrec.SkillDispatch || r.Mode() != runrec.ModeRerun || r.Head() != head {
-			continue
-		}
-		switch {
-		case r.Rerun != nil && r.Rerun.Kind == kind:
-			out = append(out, RerunRecord{Kind: kind, Checks: r.Rerun.Checks, Links: r.Rerun.Links})
-		case r.Rerun == nil && r.Get("rerun") == kind: // an older text record
-			out = append(out, RerunRecord{Kind: kind, Checks: splitChecks(r.Get("checks"))})
-		}
-	}
-	return out
-}
-
-func splitChecks(s string) []string {
-	var out []string
-	for _, c := range strings.Split(s, checkSep) {
-		if c = strings.TrimSpace(c); c != "" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 func checkNames(cs []github.Check) []string {
 	var out []string
 	for _, c := range cs {
 		out = append(out, c.Label())
 	}
 	return out
-}
-
-// FlakyClaim is the author's judgement that failed checks are flaky.
-type FlakyClaim struct {
-	Checks   []string
-	Evidence string // the record's handoff
-}
-
-// flakyClaim returns the latest implement-bead record's flaky: claim, if that
-// record is at head (a claim is about one head; a new push needs a new one).
-func flakyClaim(h *runrec.History, head string) *FlakyClaim {
-	if h == nil {
-		return nil
-	}
-	a := h.Author()
-	if a == nil || a.Head() != head {
-		return nil
-	}
-	if a.Implement != nil {
-		if f := a.Implement.Flaky; f != nil {
-			return &FlakyClaim{Checks: f.Checks, Evidence: f.Evidence}
-		}
-		return nil
-	}
-	if a.Get("flaky") == "" { // an older text record
-		return nil
-	}
-	return &FlakyClaim{Checks: splitChecks(a.Get("flaky")), Evidence: a.Handoff()}
 }
 
 // MainRed is the checks that fail at the default branch's head by their
@@ -233,8 +166,8 @@ func TriageCI(v View, from string, p Policy) Action {
 	}
 	names := strings.Join(checkNames(v.CI.Failed), ", ")
 	if infra {
-		// Reruns before the lead's answer do not count: the answer reruns.
-		n := len(RerunsAt(v.History.SinceLead(), head, RerunInfra))
+		// Reruns before the lead's answer do not count (State.Reruns): the answer reruns.
+		n := v.State.RerunsAt(head).Infra
 		if rerunnable && n < MaxInfraReruns {
 			return Rerun{Head: head, Kind: RerunInfra, Checks: v.CI.Failed}
 		}
@@ -245,11 +178,11 @@ func TriageCI(v View, from string, p Policy) Action {
 				"Fix the runners or CI, then answer: the bead goes back to CI and the jobs are rerun.",
 				"Make the jobs optional for this repo, then answer.")}
 	}
-	claim := flakyClaim(v.History, head)
+	claim := v.State.FlakyAt(head)
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {
 		return toChanges(from, p.DefaultBranch, runrec.ModeCI, ciHandoff(v.CI), "")
 	}
-	if len(RerunsAt(v.History, head, RerunFlaky)) > 0 {
+	if v.State.RerunsAt(head).Flaky != nil {
 		return toChanges(from, p.DefaultBranch, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
 	}
@@ -266,16 +199,15 @@ func flakyFollowups(v View) []NewBead {
 		return nil
 	}
 	head := v.PR.HeadRefOid
-	reruns := RerunsAt(v.History, head, RerunFlaky)
-	claim := flakyClaim(v.History, head)
-	if len(reruns) == 0 || claim == nil {
+	r := v.State.RerunsAt(head).Flaky
+	claim := v.State.FlakyAt(head)
+	if r == nil || claim == nil {
 		return nil
 	}
 	claimed := map[string]bool{}
 	for _, c := range claim.Checks {
 		claimed[c] = true
 	}
-	r := reruns[len(reruns)-1]
 	var bs []NewBead
 	for i, c := range r.Checks {
 		if !claimed[c] {
