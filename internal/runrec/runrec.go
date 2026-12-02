@@ -182,6 +182,25 @@ func (h *History) Latest(match func(*Record) bool) *Record {
 	return nil
 }
 
+// Followups gathers the follow-ups of every review round, whatever its
+// verdict, oldest first, one per title.
+func (h *History) Followups() []Followup {
+	var out []Followup
+	seen := map[string]bool{}
+	for _, r := range h.Records {
+		if r == nil || r.Skill() != SkillReview {
+			continue
+		}
+		for _, f := range r.Followups {
+			if !seen[f.Title] {
+				seen[f.Title] = true
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
 // PR is the pr: of the latest record that has one.
 func (h *History) PR() string {
 	if r := h.Latest(func(r *Record) bool { return r.PR() != "" }); r != nil {

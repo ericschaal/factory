@@ -66,10 +66,10 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	d.postMerge(ctx, r, v)
 }
 
-// postMerge closes out a merged bead: files the reviewer's follow-ups,
-// removes the worktree and branch, closes the bead, then its epic if this was
-// the last open child. Each step can run twice; the bead is closed last so a
-// tick that dies halfway is finished by the next one.
+// postMerge closes out a merged bead: files the follow-ups of every review
+// round, removes the worktree and branch, closes the bead, then its epic if
+// this was the last open child. Each step can run twice; the bead is closed
+// last so a tick that dies halfway is finished by the next one.
 func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	b, pr := v.Bead, v.PR
 	sha := ""
@@ -78,11 +78,16 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Link: pr.URL}
 	ev.Event, ev.Detail = events.PRMerged, sha
+	followups := v.History.Followups()
 	if ok, _ := r.Log.Once(ev); ok {
-		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nMerged: %s", notify.Tag(r.Name, b.ID), b.Title, pr.URL)})
+		text := fmt.Sprintf("%s %q\nMerged: %s", notify.Tag(r.Name, b.ID), b.Title, pr.URL)
+		for _, f := range followups {
+			text += "\nFollow-up: " + f.Title
+		}
+		d.send(ctx, notify.Message{Text: text})
 	}
 
-	if rev := v.History.Latest(func(x *runrec.Record) bool { return x.Skill() == runrec.SkillReview && x.Verdict() == "merge" }); rev != nil && len(rev.Followups) > 0 {
+	if len(followups) > 0 {
 		existing := map[string]bool{}
 		if all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err == nil {
 			for _, x := range all {
@@ -91,7 +96,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		} else {
 			return // cannot check for duplicates; try again next tick
 		}
-		for _, f := range rev.Followups {
+		for _, f := range followups {
 			if existing[f.Title] {
 				continue
 			}
