@@ -27,6 +27,7 @@ const (
 	ModeInterrupted = "interrupted" // usage limit or dispatcher shutdown; not a failure
 	ModeCI          = "ci"          // CI result moved the bead
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
+	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
 )
 
 // Record is one parsed run record.
@@ -231,7 +232,8 @@ func (h *History) Attempts() int {
 type Write struct {
 	Run, Mode, Model, Session, Outcome, PR, Head, Handoff string
 	Started, Ended                                        time.Time
-	Question                                              string // full question block, optional
+	Question                                              string      // full question block, optional
+	Extra                                                 [][2]string // more keys, written after handoff
 }
 
 // String renders the record in the contract's format.
@@ -255,6 +257,9 @@ func (w Write) String() string {
 	fmt.Fprintf(&b, "pr: %s\n", none(w.PR))
 	fmt.Fprintf(&b, "head: %s\n", none(w.Head))
 	fmt.Fprintf(&b, "handoff: %s\n", strings.ReplaceAll(strings.TrimSpace(w.Handoff), "\n", "\n  "))
+	for _, kv := range w.Extra {
+		fmt.Fprintf(&b, "%s: %s\n", kv[0], kv[1])
+	}
 	if w.Question != "" {
 		fmt.Fprintln(&b, strings.TrimSpace(w.Question))
 	}
