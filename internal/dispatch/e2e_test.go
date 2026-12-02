@@ -704,8 +704,8 @@ func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
 // Main is red on the same check the PR fails: the bead waits at ci (no move
 // to the author, no rerun), main's checks are read once per tick, and the
-// lead hears once for main's head. When main is green again, the PR's red is
-// its own and goes to the author.
+// lead hears once for main's head. When main is green again, the PR, still
+// red at the same head, goes to the author.
 func TestE2ERedMainWaits(t *testing.T) {
 	h := newHarness(t, 1, false)
 	h.gh.mainRed = true

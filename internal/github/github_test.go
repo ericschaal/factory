@@ -112,6 +112,10 @@ func TestEvaluate(t *testing.T) {
 			t.Errorf("%s: got %+v", tc.name, got)
 		}
 	}
+	ci := Evaluate([]Check{run("go", "COMPLETED", "FAILURE"), run("e2e", "IN_PROGRESS", ""), run("lint", "COMPLETED", "SUCCESS")}, nil)
+	if len(ci.Failed) != 1 || ci.Failed[0].Name != "go" || len(ci.Pending) != 1 || ci.Pending[0].Name != "e2e" {
+		t.Errorf("failed and pending: %+v", ci)
+	}
 }
 
 func TestFindPRIsNewest(t *testing.T) {

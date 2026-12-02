@@ -40,7 +40,8 @@ func TestDecideCI(t *testing.T) {
 		want string
 	}{
 		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
-		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Move:stage:changes"},
+		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, Main: github.CI{State: "pass"}}, "Move:stage:changes"},
+		{"fail, main not read", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Wait"},
 		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
 		{"no PR", View{}, "Move:stage:implement"},
 		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
@@ -174,7 +175,7 @@ func TestReviewSameModelFreshSession(t *testing.T) {
 func line(id, head, reviewed string, since time.Time, valid bool) View {
 	p := pr(head)
 	p.URL = "https://github.com/o/r/pull/" + id
-	return View{Bead: bead(id, beads.StageMerge), History: hist(), PR: p, CI: github.CI{State: "pass"},
+	return View{Bead: bead(id, beads.StageMerge), History: hist(), PR: p, CI: github.CI{State: "pass"}, Main: github.CI{State: "pass"},
 		Approval: Approval{Reviewed: reviewed, Since: since, Valid: valid}}
 }
 

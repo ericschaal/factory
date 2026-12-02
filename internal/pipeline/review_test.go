@@ -121,7 +121,7 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
 		{github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
-		v := View{Bead: bead("b", beads.StageReview), History: hist(), PR: pr("a"), CI: c.ci}
+		v := View{Bead: bead("b", beads.StageReview), History: hist(), PR: pr("a"), CI: c.ci, Main: github.CI{State: "pass"}}
 		if got := describe(Decide(v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.ci.State, got, c.want)
 		}

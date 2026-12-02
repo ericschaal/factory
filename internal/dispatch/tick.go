@@ -103,28 +103,38 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
-// per repo per tick, and tells the lead once per red head. A failed read is
-// read as no failures: PR triage then works as if main were green.
+// per repo per tick, and tells the lead once per red head, when nothing is
+// still running there. A failed read leaves State empty: PRs red on any
+// check then wait for the next tick.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) github.CI {
-	branch := r.Cfg.Repo.DefaultBranch
-	c, err := r.GH.Checks(ctx, branch)
+	ci, sha, err := r.mainChecks(ctx)
 	if err != nil {
-		d.logf("%s: checks on %s: %v", r.Name, branch, err)
-		return github.CI{}
+		d.logf("%s: checks on %s: %v", r.Name, r.Cfg.Repo.DefaultBranch, err)
+		return ci
 	}
-	ci := github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks)
-	if len(ci.Failed) == 0 {
+	red := pipeline.MainRed(ci)
+	if ci.State != "fail" || len(red) == 0 {
 		return ci
 	}
 	var names []string
-	for _, ch := range ci.Failed {
-		names = append(names, ch.Label())
+	for _, c := range red {
+		names = append(names, c.Label())
 	}
-	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: c.Oid}); ok {
+	branch := r.Cfg.Repo.DefaultBranch
+	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
 		d.send(ctx, notify.Message{Text: fmt.Sprintf("[%s] %s is red at %s: %s.\nPRs whose failed checks fail on %s too wait for it instead of going to their authors. The merge line keeps running, so a fix can merge.",
-			r.Name, branch, c.Oid[:min(12, len(c.Oid))], strings.Join(names, ", "), branch)})
+			r.Name, branch, sha[:min(12, len(sha))], strings.Join(names, ", "), branch)})
 	}
 	return ci
+}
+
+// mainChecks reads and judges the checks at the default branch's head.
+func (r *Repo) mainChecks(ctx context.Context) (github.CI, string, error) {
+	c, err := r.GH.Checks(ctx, r.Cfg.Repo.DefaultBranch)
+	if err != nil {
+		return github.CI{}, "", err
+	}
+	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c.Oid, nil
 }
 
 // closeMergedWhileWaiting closes out a bead that waits on the lead but whose

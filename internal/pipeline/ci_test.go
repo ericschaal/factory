@@ -19,7 +19,7 @@ func failed(conclusion string) github.Check {
 // ciView is a red CI at head h1 with the given records before it.
 func ciView(conclusion string, records ...runrec.Comment) View {
 	return View{Bead: bead("b", beads.StageCI), History: hist(records...), PR: pr("h1"),
-		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}}
+		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}, Main: github.CI{State: "pass"}}
 }
 
 // onMain sets the checks named to fail at the default branch's head.
@@ -30,6 +30,21 @@ func onMain(v View, names ...string) View {
 		v.Main.Failed = append(v.Main.Failed, c)
 	}
 	v.Main.State = "fail"
+	return v
+}
+
+func unread(v View) View { v.Main = github.CI{}; return v }
+
+// running is main's new head with the check not finished yet.
+func running(v View) View {
+	c := failed("")
+	c.Status = "IN_PROGRESS"
+	v.Main = github.CI{State: "pending", Pending: []github.Check{c}}
+	return v
+}
+
+func cancelledOnMain(v View) View {
+	v.Main = github.CI{State: "fail", Failed: []github.Check{failed("CANCELLED")}}
 	return v
 }
 
@@ -70,6 +85,10 @@ func TestTriageCI(t *testing.T) {
 		{"fails on main too after a flaky rerun: wait", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), macos), "Wait"},
 		{"cancelled, and main fails it: wait, no rerun", onMain(ciView("CANCELLED"), macos), "Wait"},
 		{"main fails another check: author", onMain(ciView("FAILURE"), "e2e"), "Move:stage:changes"},
+		{"main's checks not read: wait", unread(ciView("FAILURE")), "Wait"},
+		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
+		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
+		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}
 	for _, c := range cases {
 		if got := describe(Decide(c.v, policy())); got != c.want {

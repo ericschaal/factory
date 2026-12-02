@@ -36,7 +36,8 @@ type View struct {
 	PR      *github.PR // nil: the bead has no PR
 	CI      github.CI  // the PR's checks on its current head
 	// Main is the checks at the default branch's head, read once per repo
-	// per tick: a check that fails there is not the PR's to fix.
+	// per tick: a check that fails there is not the PR's to fix. State ""
+	// means they were not read.
 	Main github.CI
 	// Behind: the base branch has commits the PR lacks, and the repo requires
 	// PRs to be up to date before they merge.
@@ -306,7 +307,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 				Event:   "review.stale", Detail: "head changed since review → ci"}
 		case conflicting(v.PR):
 			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
-		case v.CI.State == "fail" && FailsOnMain(v):
+		case v.CI.State == "fail" && waitsForMain(v, p):
 			// Red because main is: it waits outside the line, so the line
 			// keeps moving and a fix for main can merge.
 			out[id] = TriageCI(v, beads.StageMerge, p)

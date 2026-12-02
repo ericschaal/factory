@@ -174,10 +174,12 @@ running:
 | A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`), with the end of each failed job's log in the brief. The author fixes it, or judges it flaky and unrelated to the change and returns `flaky` with the checks and the evidence, changing nothing. |
 | The author called it flaky at this head | Reruns the failed jobs once. If they fail again, back to the author, with no bead filed. If CI then passes at that head, the flake is confirmed: files a bead "Fix flaky CI check: NAME" with the author's evidence (once; an open bead with the same title is not filed again). |
 | A check from outside GitHub Actions | Cannot be rerun from here: goes back to the author. |
-| Every failed check also fails at the default branch's head | Main is red, not the change: the bead waits where it is, with no move, no rerun and no flaky bead. You get one notice per red main head, naming the checks. A PR in the merge line that waits on this leaves the line, so the line keeps running and a fix for main can merge. Once main is green, a PR still red goes to its author as usual. |
+| Every failed check also fails at the default branch's head, or is still running there | Main is red, not the change: the bead waits where it is, with no move, no rerun and no flaky bead. You get one notice per red main head, once nothing is running there, naming the checks. A PR in the merge line that waits on this leaves the line, so the line keeps running and a fix for main can merge. Once main is green, a PR still red goes to its author as usual. |
 
-Checks match main's by name. The dispatcher does not revert main or hold the
-merge line for it.
+Checks match main's by name; a job cancelled or timed out on main does not
+make main red, and a check main does not report is the PR's own. When main's
+checks could not be read this tick, a red PR waits for the next one. The
+dispatcher does not revert main or hold the merge line for it.
 
 Each rerun is a dispatcher record (`mode: rerun`) with the head, so the
 count survives restarts and a new push starts fresh. In the merge line only

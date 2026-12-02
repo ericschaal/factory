@@ -158,30 +158,68 @@ func flakyClaim(h *runrec.History, head string) *FlakyClaim {
 	return &FlakyClaim{Checks: splitChecks(a.Get("flaky")), Evidence: a.Handoff()}
 }
 
-// FailsOnMain reports whether every check that failed at the PR head also
-// fails at the default branch's head: main is red, and the author cannot fix
-// it. Checks match by name.
-func FailsOnMain(v View) bool {
-	red := map[string]bool{}
-	for _, c := range v.Main.Failed {
-		red[c.Label()] = true
-	}
-	for _, c := range v.CI.Failed {
-		if !red[c.Label()] {
-			return false
+// MainRed is the checks that fail at the default branch's head by their
+// code: a job cancelled or timed out on main does not make main red.
+func MainRed(main github.CI) []github.Check {
+	var out []github.Check
+	for _, c := range main.Failed {
+		if !c.Infra() {
+			out = append(out, c)
 		}
 	}
-	return len(v.CI.Failed) > 0
+	return out
+}
+
+// waitForMain says why a red PR waits for the default branch instead of
+// going to its author, if it does. It waits when every failed PR check is red
+// on main too, or still running there (main moved and its new head has not
+// reported yet), and when main's checks were not read this tick: a failed
+// read is never a transition. A check main does not report is the PR's own.
+func waitForMain(v View, base string) (string, bool) {
+	if len(v.CI.Failed) == 0 {
+		return "", false
+	}
+	if v.Main.State == "" {
+		return "the checks on " + base + " were not read", true
+	}
+	const red, running = 1, 2
+	on := map[string]int{}
+	for _, c := range v.Main.Pending {
+		on[c.Label()] = running
+	}
+	for _, c := range MainRed(v.Main) {
+		on[c.Label()] = red
+	}
+	waitRun := false
+	for _, c := range v.CI.Failed {
+		switch on[c.Label()] {
+		case red:
+		case running:
+			waitRun = true
+		default:
+			return "", false
+		}
+	}
+	names := strings.Join(checkNames(v.CI.Failed), ", ")
+	if waitRun {
+		return names + " still running on " + base, true
+	}
+	return names + " fail on " + base + " too", true
+}
+
+func waitsForMain(v View, p Policy) bool {
+	_, ok := waitForMain(v, p.DefaultBranch)
+	return ok
 }
 
 // TriageCI decides what a failed CI at the PR head means, for a bead at
 // stage from. It is called only when CI has failed and nothing is pending.
-// When every failed check also fails on main, it waits: no move, no rerun,
-// no flaky bead, since the cause is main's (the lead hears once per red
-// main head).
+// When every failed check also fails on main (see waitForMain), it waits: no
+// move, no rerun, no flaky bead, since the cause is main's (the lead hears
+// once per red main head).
 func TriageCI(v View, from string, p Policy) Action {
-	if FailsOnMain(v) {
-		return Wait{Reason: "the failed checks fail on " + p.DefaultBranch + " too: " + strings.Join(checkNames(v.CI.Failed), ", ")}
+	if why, ok := waitForMain(v, p.DefaultBranch); ok {
+		return Wait{Reason: why}
 	}
 	head := v.PR.HeadRefOid
 	infra, rerunnable := true, true

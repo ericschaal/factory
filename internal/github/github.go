@@ -88,8 +88,9 @@ func (c Check) result() string {
 
 // CI is the verdict over a PR's checks on its current head.
 type CI struct {
-	State  string  // "pass", "fail" or "pending"
-	Failed []Check // the failing checks
+	State   string  // "pass", "fail" or "pending"; "" when not read
+	Failed  []Check // the failing checks
+	Pending []Check // the checks reported but not finished
 }
 
 // Evaluate judges checks against the required names. With no required names,
@@ -124,6 +125,7 @@ func Evaluate(checks []Check, required []string) CI {
 		case "fail":
 			ci.Failed = append(ci.Failed, c)
 		case "pending":
+			ci.Pending = append(ci.Pending, c)
 			if ci.State == "pass" {
 				ci.State = "pending"
 			}
