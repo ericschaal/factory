@@ -189,3 +189,15 @@ func (f Filter) Match(e Event) bool {
 	}
 	return true
 }
+
+// Decode parses JSON lines, skipping any that do not parse.
+func Decode(b []byte) []Event {
+	var out []Event
+	for _, ln := range strings.Split(string(b), "\n") {
+		var e Event
+		if strings.TrimSpace(ln) != "" && json.Unmarshal([]byte(ln), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}

@@ -13,7 +13,7 @@ import (
 )
 
 // Timeout bounds every command.
-const Timeout = 2 * time.Minute
+var Timeout = 2 * time.Minute
 
 // Error is a failed command with its output.
 type Error struct {

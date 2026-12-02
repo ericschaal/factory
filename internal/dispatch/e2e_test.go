@@ -1,0 +1,467 @@
+package dispatch
+
+// End-to-end tests: real bd and git, a bare git remote, a fake GitHub that
+// merges and updates branches on that remote, and a fake agent that plays the
+// skills by writing run records and outcome calls with bd, as the contract says.
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/runrec"
+	"github.com/ericschaal/factory/internal/sh"
+)
+
+type harness struct {
+	t      *testing.T
+	ctx    context.Context
+	repo   string
+	gh     *fakeGitHub
+	be     *fakeBackend
+	n      *fakeNotifier
+	d      *Dispatcher
+	r      *Repo
+	bd     *beads.Client
+	files  map[string][2]string // bead → file name, content
+	out    bytes.Buffer
+	global *config.Global
+}
+
+func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
+	if _, err := exec.LookPath("bd"); err != nil {
+		t.Skip("bd not installed")
+	}
+	root := t.TempDir()
+	sh.Timeout = 20 * time.Second
+	t.Setenv("FACTORY_HOME", filepath.Join(root, "home"))
+	if err := config.SaveControl(&config.Control{Cap: capN}); err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(root, "remote.git")
+	repo := filepath.Join(root, "repo")
+	run(t, root, "git", "init", "-q", "--bare", "-b", "main", remote)
+	run(t, root, "git", "init", "-q", "-b", "main", repo)
+	writeFile(t, filepath.Join(repo, "README"), "hello\n")
+	writeFile(t, filepath.Join(repo, "shared.txt"), "one\ntwo\nthree\n")
+	run(t, repo, "git", "add", ".")
+	run(t, repo, "git", "commit", "-qm", "init")
+	run(t, repo, "git", "remote", "add", "origin", remote)
+	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
+	run(t, repo, "bd", "init", "--prefix", "t", "--quiet")
+	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n")
+	cfg, err := config.LoadRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, ctx: context.Background(), repo: repo, files: map[string][2]string{}}
+	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
+	h.n = &fakeNotifier{}
+	h.bd = &beads.Client{Dir: repo}
+	h.be = &fakeBackend{script: func(s agent.Spec) script {
+		if strings.Contains(s.Prompt, "review-pr") {
+			return h.review
+		}
+		return h.implement
+	}}
+	h.r = &Repo{Name: "t", Path: repo, Cfg: cfg, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t")}
+	h.global = &config.Global{RepoCap: capN, AutoMerge: autoMerge}
+	h.d = New(h.global, []*Repo{h.r}, h.be, h.n, &h.out)
+	h.d.loadRules(h.ctx, h.r)
+	return h
+}
+
+// file creates a bead at stage:implement that writes name with content.
+func (h *harness) bead(title, name, content string, labels ...string) string {
+	id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: append([]string{beads.StageImplement, "size:s"}, labels...)}); err != nil {
+		h.t.Fatal(err)
+	}
+	h.files[id] = [2]string{name, content}
+	return id
+}
+
+func (h *harness) show(id string) *beads.Bead {
+	b, err := h.bd.Show(h.ctx, id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return b
+}
+
+func (h *harness) records(id string) []*runrec.Record {
+	hs, err := h.bd.History(h.ctx, id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var out []*runrec.Record
+	for _, r := range hs.Records {
+		if r != nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func count(recs []*runrec.Record, match func(*runrec.Record) bool) int {
+	n := 0
+	for _, r := range recs {
+		if match(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// tick runs one dispatcher tick, then lets runs that finish quickly finish.
+func (h *harness) tick() {
+	h.d.Tick(h.ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for _, lr := range h.d.liveRuns() {
+		for len(lr.done) == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+// until ticks until cond holds.
+func (h *harness) until(what string, max int, cond func() bool) {
+	h.t.Helper()
+	for i := 0; i < max; i++ {
+		if cond() {
+			return
+		}
+		h.tick()
+	}
+	if !cond() {
+		h.t.Fatalf("never reached: %s\n--- dispatcher output\n%s", what, h.out.String())
+	}
+}
+
+func (h *harness) closed(ids ...string) func() bool {
+	return func() bool {
+		for _, id := range ids {
+			if h.show(id).Status != "closed" {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// ---- the skills, played by a fake agent ----
+
+func (h *harness) finishRun(s agent.Spec, id, skill, mode, outcome, pr, head string, extra ...string) {
+	rec := []string{runrec.Header, "run: " + env(s, "FACTORY_RUN_ID"), "skill: " + skill, "mode: " + mode,
+		"model: " + env(s, "FACTORY_MODEL"), "session: " + env(s, "FACTORY_SESSION_ID"), "started: " + now(), "ended: " + now(),
+		"outcome: " + outcome, "pr: " + pr, "head: " + head, "handoff: fake run"}
+	rec = append(rec, extra...)
+	runID := env(s, "FACTORY_RUN_ID")
+	if err := h.bd.Comment(h.ctx, id, runID, strings.Join(rec, "\n")); err != nil {
+		h.t.Error(err)
+	}
+	b := h.show(id)
+	u := beads.Update{IfAssignee: beads.Ptr(runID), Status: "open", Assignee: beads.Ptr(""), Remove: []string{b.Stage()}, Add: []string{outcome}}
+	if err := h.bd.Update(h.ctx, id, runID, u); err != nil {
+		h.t.Error(err)
+	}
+}
+
+func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+	id := beadOf(s)
+	b := h.show(id)
+	git := func(args ...string) string { return run(h.t, s.Dir, "git", args...) }
+	if b.Stage() == beads.StageChanges {
+		git("fetch", "-q", "origin")
+		git("merge", "-q", "-X", "ours", "--no-edit", "origin/main")
+	} else {
+		f := h.files[id]
+		writeFile(h.t, filepath.Join(s.Dir, f[0]), f[1])
+		git("add", ".")
+		git("commit", "-qm", "feat: "+id)
+	}
+	git("push", "-q", "-u", "origin", "HEAD")
+	branch := git("rev-parse", "--abbrev-ref", "HEAD")
+	url := h.gh.open(branch)
+	mode := "new"
+	if b.Stage() == beads.StageChanges {
+		mode = "changes"
+	}
+	h.finishRun(s, id, runrec.SkillImplement, mode, beads.StageCI, url, git("rev-parse", "HEAD"))
+	return agent.Result{}
+}
+
+func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+	id := beadOf(s)
+	hs, _ := h.bd.History(h.ctx, id)
+	pr, err := h.gh.PR(h.ctx, hs.PR())
+	if err != nil {
+		h.t.Error(err)
+		return agent.Result{}
+	}
+	round := 1 + count(h.records(id), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview })
+	h.finishRun(s, id, runrec.SkillReview, "review", beads.StageMerge, pr.URL, pr.HeadRefOid,
+		"verdict: merge", "round: "+itoa(round))
+	return agent.Result{}
+}
+
+func itoa(n int) string { return strings.TrimSpace(strings.Repeat(" ", 0) + string(rune('0'+n))) }
+
+// ---- scenarios ----
+
+// The #120 case: two approved PRs; the first merges, the second falls behind,
+// is updated from main, CI reruns, and it merges with no second review.
+func TestE2EBehindPRIsUpdatedAndMergedWithoutReReview(t *testing.T) {
+	h := newHarness(t, 2, true)
+	a := h.bead("Add a", "a.txt", "a\n")
+	b := h.bead("Add b", "b.txt", "b\n")
+	h.until("both merged", 40, h.closed(a, b))
+
+	for _, id := range []string{a, b} {
+		if n := count(h.records(id), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview }); n != 1 {
+			t.Errorf("%s: %d reviews, want 1", id, n)
+		}
+	}
+	evs, _ := events.Read(events.Path(h.repo))
+	updated := false
+	for _, e := range evs {
+		updated = updated || (e.Event == "pr.updated")
+	}
+	if !updated {
+		t.Errorf("no pr.updated event:\n%s", h.out.String())
+	}
+	main := run(t, h.gh.remote, "git", "ls-tree", "--name-only", "main")
+	if !strings.Contains(main, "a.txt") || !strings.Contains(main, "b.txt") {
+		t.Errorf("main lacks a merged file: %s", main)
+	}
+	if _, err := os.Stat(h.r.Git.WorktreePath(a)); !os.IsNotExist(err) {
+		t.Errorf("worktree for %s not removed", a)
+	}
+	if !strings.Contains(h.n.texts(), "Merged:") {
+		t.Errorf("no merge notice: %s", h.n.texts())
+	}
+}
+
+// A behind PR that conflicts goes back to its author with "update from main",
+// and is reviewed again after the author resolves it.
+func TestE2EConflictGoesBackToAuthor(t *testing.T) {
+	h := newHarness(t, 2, true)
+	a := h.bead("Edit shared A", "shared.txt", "one\nA\nthree\n")
+	b := h.bead("Edit shared B", "shared.txt", "one\nB\nthree\n")
+	h.until("both merged", 60, h.closed(a, b))
+
+	var conflicted string
+	for _, id := range []string{a, b} {
+		if count(h.records(id), func(r *runrec.Record) bool { return strings.HasPrefix(r.Handoff(), "update from main") }) > 0 {
+			conflicted = id
+		}
+	}
+	if conflicted == "" {
+		t.Fatalf("no bead was sent back with \"update from main\":\n%s", h.out.String())
+	}
+	recs := h.records(conflicted)
+	if n := count(recs, func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview }); n != 2 {
+		t.Errorf("%s: %d reviews, want 2 (the resolution is new code)", conflicted, n)
+	}
+	if n := count(recs, func(r *runrec.Record) bool { return r.Skill() == runrec.SkillImplement && r.Mode() == "changes" }); n != 1 {
+		t.Errorf("%s: %d changes runs, want 1", conflicted, n)
+	}
+}
+
+// A run that ends without the outcome contract is retried once; the second
+// failure goes to the lead.
+func TestE2ECrashRetryThenEscalate(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result { return agent.Result{Text: "oops"} }
+	}
+	id := h.bead("Crashy", "c.txt", "c\n")
+	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	b := h.show(id)
+	if b.Status != "blocked" || b.Stage() != beads.StageImplement || b.Assignee != "" {
+		t.Fatalf("bead %+v", b)
+	}
+	recs := h.records(id)
+	if n := count(recs, (*runrec.Record).Failure); n != 2 {
+		t.Fatalf("%d failure records, want 2", n)
+	}
+	if !strings.Contains(recs[len(recs)-1].Question, "failed twice") {
+		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1].Fields)
+	}
+	if !strings.Contains(h.n.texts(), "/drop") {
+		t.Errorf("no stuck notice: %s", h.n.texts())
+	}
+	// The retry used the retry model.
+	if m := h.be.specs[1].Model; m != "opus" {
+		t.Errorf("retry model %s, want opus", m)
+	}
+	// The lead answers; the bead goes back to work with a fresh failure count.
+	if _, err := Answer(h.ctx, h.r, id, "Try again."); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	h.tick()
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("one failure after an answer escalated again: %+v", b)
+	}
+}
+
+func TestE2ETimeout(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.d.Timeout = time.Nanosecond
+	h.be.script = func(agent.Spec) script {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+			<-killed
+			return agent.Result{Killed: true}
+		}
+	}
+	id := h.bead("Slow", "s.txt", "s\n")
+	h.d.Tick(h.ctx) // starts
+	time.Sleep(5 * time.Millisecond)
+	h.until("timeout recorded", 10, func() bool {
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeTimeout }) > 0
+	})
+}
+
+// A usage limit is not a failure: the bead is released, new runs pause until
+// the reset, and the run is retried after it.
+func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
+	h := newHarness(t, 1, true)
+	limited := true
+	h.be.script = func(s agent.Spec) script {
+		if limited {
+			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+				return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: time.Now().Add(time.Hour)}
+			}
+		}
+		return h.implement
+	}
+	id := h.bead("Limited", "l.txt", "l\n")
+	h.until("interrupted", 5, func() bool {
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeInterrupted }) > 0
+	})
+	c, _ := config.LoadControl()
+	if c.LimitUntil.IsZero() {
+		t.Fatal("no limit pause")
+	}
+	starts := len(h.be.specs)
+	h.tick()
+	h.tick()
+	if len(h.be.specs) != starts || h.show(id).Status != "open" {
+		t.Fatalf("started during the limit, or bead not released")
+	}
+	// The limit resets.
+	limited = false
+	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil = time.Now().Add(-time.Second) }); err != nil {
+		t.Fatal(err)
+	}
+	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	if n := count(h.records(id), (*runrec.Record).Failure); n != 0 {
+		t.Errorf("limit counted as %d failures", n)
+	}
+	if h.be.specs[len(h.be.specs)-1].Model != "sonnet" {
+		t.Errorf("an interruption must not switch to the retry model")
+	}
+}
+
+// A claim left by a dispatcher that died is reaped and the bead runs again.
+func TestE2ERecoverAfterRestart(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Orphan", "o.txt", "o\n")
+	if err := h.bd.Claim(h.ctx, id, "factory-20261201T000000Z-dead00"); err != nil {
+		t.Fatal(err)
+	}
+	h.until("reached ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	if n := count(h.records(id), func(r *runrec.Record) bool {
+		return r.Run() == "factory-20261201T000000Z-dead00" && r.Mode() == runrec.ModeInterrupted
+	}); n != 1 {
+		t.Fatalf("want one interrupted record for the dead run, got %d", n)
+	}
+	// A run started by hand is left alone.
+	other := h.bead("Manual", "m.txt", "m\n")
+	if err := h.bd.Claim(h.ctx, other, "manual-20261201T000000Z"); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if b := h.show(other); b.Assignee != "manual-20261201T000000Z" {
+		t.Fatalf("manual claim touched: %+v", b)
+	}
+}
+
+// With auto-merge off, a merge verdict waits for Eric; a new push after the
+// verdict sends the bead back to review; a hand merge closes it.
+func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Hand", "h.txt", "h\n")
+	h.until("ready to merge", 20, func() bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) })
+	h.tick()
+	if strings.Count(h.n.texts(), "Ready to merge") != 1 {
+		t.Fatalf("ready notice not sent exactly once: %s", h.n.texts())
+	}
+	// Someone pushes new code after the review.
+	wt := h.r.Git.WorktreePath(id)
+	writeFile(t, filepath.Join(wt, "h.txt"), "changed\n")
+	run(t, wt, "git", "commit", "-qam", "more")
+	run(t, wt, "git", "push", "-q")
+	h.until("back to review and approved again", 10, func() bool {
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview }) == 2 &&
+			h.show(id).Stage() == beads.StageMerge
+	})
+	h.gh.mergeByHand(t, 1)
+	h.until("closed after hand merge", 5, h.closed(id))
+}
+
+// GitHub refuses the configured method: the rules are read again and the
+// merge retried with what they allow.
+func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.r.Cfg.Repo.MergeMethods = []string{"squash"}
+	h.r.rules = nil
+	h.gh.rules.MergeMethods = []string{"merge"}
+	id := h.bead("Method", "m.txt", "m\n")
+	h.until("merged", 20, h.closed(id))
+}
+
+func (h *harness) headOf(id string) string {
+	hs, _ := h.bd.History(h.ctx, id)
+	if hs.PR() == "" {
+		return "-"
+	}
+	pr, err := h.gh.PR(h.ctx, hs.PR())
+	if err != nil {
+		return "-"
+	}
+	return pr.HeadRefOid
+}
+
+// Area scheduling: a bead does not start while another with its area has a PR in flight.
+func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
+	h := newHarness(t, 2, false)
+	a := h.bead("UI one", "u1.txt", "1\n", "area:ui")
+	b := h.bead("UI two", "u2.txt", "2\n", "area:ui")
+	h.until("first at merge", 20, func() bool { return h.show(a).Stage() == beads.StageMerge || h.show(b).Stage() == beads.StageMerge })
+	first, second := a, b
+	if h.show(b).Stage() == beads.StageMerge {
+		first, second = b, a
+	}
+	if s := h.show(second).Stage(); s != beads.StageImplement {
+		t.Fatalf("second ui bead started while the first PR is open: %s", s)
+	}
+	h.gh.mergeByHand(t, 1)
+	h.until("second at merge", 20, func() bool { return h.show(second).Stage() == beads.StageMerge })
+	_ = first
+}

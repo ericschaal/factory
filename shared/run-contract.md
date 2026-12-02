@@ -26,10 +26,10 @@ A bead in the pipeline has exactly one stage label:
 | --- | --- | --- |
 | `stage:implement` | implement-bead, new mode | `stage:ci` |
 | `stage:ci` | dispatcher waits for the required checks | `stage:review`, or `stage:changes` if checks fail |
-| | dispatcher, when the branch is behind the default branch | updates it from the default branch on GitHub; if that conflicts, `stage:changes` with "update from <default branch>" |
+| | dispatcher, when GitHub reports the PR conflicting | `stage:changes` with "update from <default branch>" (also from `stage:review`) |
 | `stage:review` | review-pr | `stage:merge` or `stage:changes` |
 | `stage:changes` | implement-bead, changes mode (same author and session where possible) | `stage:ci` |
-| `stage:merge` | dispatcher merges, if the PR head is the reviewed head | closed; a new head (for example after an update from the default branch) goes back to `stage:ci` |
+| `stage:merge` | dispatcher: a first-come merge line; only its head is updated from the default branch and merged | closed. A clean update (the new head only merges the default branch into the reviewed head) keeps the approval and waits for CI; any other new head goes back to `stage:review`; a conflict or red CI goes to `stage:changes` |
 
 A bead with no stage label is waiting for planning. Discovered beads are filed
 that way.
@@ -116,7 +116,8 @@ except to file a new one (plan-beads grooming is the one exception).
 Each run appends exactly one comment to the bead before it releases the bead.
 Write it to a file and post it with `bd --actor "$RUN" comment <id> --file <path>`.
 The dispatcher counts attempts and review rounds from these comments, so keep
-the keys exact:
+the keys exact. The dispatcher writes records of its own too, with
+`skill: dispatcher` (see below).
 
 ```
 factory-run v1
@@ -173,8 +174,26 @@ pick: <A or B>, because <reason>
 ```
 
 The lead answers with a bd comment, removes `needs-human` and sets the bead back
-to `open`. The next run reads every comment since the last run record, and treats
-the lead's comment as the answer.
+to `open`. The next run reads every comment since the last record written by a
+skill (not by the dispatcher), and treats the lead's comment as the answer.
+
+## Dispatcher records
+
+The dispatcher writes a record with `skill: dispatcher` when it moves a bead for
+a reason the next run must know, or when a run ends without the outcome
+contract. Its `mode` says why:
+
+| mode | Meaning | Next run |
+| --- | --- | --- |
+| `crash` | The run ended without an outcome. Retried once; the second failure in a row escalates. | Read the handoff: it says what was left. |
+| `timeout` | The run was stopped at the timeout. The branch is kept. | Continue from the branch. |
+| `interrupted` | A usage limit or a dispatcher restart stopped the run. Not a failure. | Start over from the bead and branch. |
+| `ci` | Required checks failed on the PR head. | changes mode: fix the failing checks named in the handoff. |
+| `merge` | The PR conflicts with the default branch ("update from <default branch>"), the head changed after an approval (re-review), or the merge gate escalated. | As the handoff says. |
+
+A dispatcher record never counts as a review round or an implement attempt.
+Read the PR and author from skill records; `pr:` in a dispatcher record is a
+copy.
 
 ## Shared rules
 

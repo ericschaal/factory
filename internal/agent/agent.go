@@ -34,7 +34,7 @@ type Spec struct {
 type Result struct {
 	ExitCode     int
 	SessionID    string
-	Text         string    // the agent's final message
+	Text         string // the agent's final message
 	IsError      bool
 	ResumeFailed bool      // the session to resume was not found
 	Limit        bool      // a usage or rate limit stopped the run

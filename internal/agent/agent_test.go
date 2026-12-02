@@ -1,0 +1,56 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestParseLog(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "run.log")
+	os.WriteFile(p, []byte(`No conversation found with session ID: abc
+{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"abc","errors":["No conversation found with session ID: abc"]}
+`), 0o644)
+	var r Result
+	ParseLog(p, &r, time.Now())
+	if !r.ResumeFailed || !r.IsError || r.Limit {
+		t.Fatalf("%+v", r)
+	}
+	os.WriteFile(p, []byte(`{"type":"assistant"}
+{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1796200000","session_id":"s"}
+`), 0o644)
+	r = Result{}
+	ParseLog(p, &r, time.Now())
+	if !r.Limit || r.LimitReset.Unix() != 1796200000 {
+		t.Fatalf("%+v", r)
+	}
+	// A limit word in the agent's normal final message is not a limit.
+	os.WriteFile(p, []byte(`{"type":"result","is_error":false,"result":"Added retry for the rate limit response","session_id":"s"}
+`), 0o644)
+	r = Result{}
+	ParseLog(p, &r, time.Now())
+	if r.Limit {
+		t.Fatalf("false limit: %+v", r)
+	}
+}
+
+func TestLimitReset(t *testing.T) {
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
+	if got := LimitReset("You've hit your limit · resets 5pm", now); got.Hour() != 17 || got.Day() != 1 {
+		t.Errorf("5pm: %v", got)
+	}
+	if got := LimitReset("limit resets at 9:30am", now); got.Hour() != 9 || got.Minute() != 30 || got.Day() != 2 {
+		t.Errorf("9:30am tomorrow: %v", got)
+	}
+	if !LimitReset("usage limit reached", now).IsZero() {
+		t.Error("no time given")
+	}
+}
+
+func TestArgsPutPromptLast(t *testing.T) {
+	a := (&Claude{}).Args(Spec{Model: "sonnet", Prompt: "/factory:implement-bead x", SessionID: "s", Resume: true, AllowedTools: []string{"Read", "Bash"}})
+	if a[len(a)-2] != "--" || a[len(a)-1] != "/factory:implement-bead x" {
+		t.Fatalf("%v", a)
+	}
+}

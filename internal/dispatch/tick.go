@@ -196,7 +196,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		if a.Handoff != "" {
 			d.dispatcherRecord(ctx, r, v, a.Mode, a.To, a.Handoff, "")
 		}
-		err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfAssignee: beads.Ptr(""), Remove: []string{a.From}, Add: []string{a.To}})
+		err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfAssignee: beads.Ptr(""), Status: "open", Remove: []string{a.From}, Add: []string{a.To}})
 		if err != nil {
 			d.logf("%s %s: move %s → %s: %v", r.Name, b.ID, a.From, a.To, err)
 			return

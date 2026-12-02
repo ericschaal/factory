@@ -1,0 +1,299 @@
+package dispatch
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/notify"
+)
+
+// ---- fake GitHub, backed by a real bare remote ----
+
+type fakePR struct {
+	number int
+	branch string
+	state  string
+	merged string
+}
+
+type fakeGitHub struct {
+	t       *testing.T
+	remote  string // bare repo
+	mu      sync.Mutex
+	prs     []*fakePR
+	rules   github.Rules
+	ci      func(head string) string // "pass", "fail", "pending"
+	refused map[string]bool          // merge methods GitHub refuses despite the rules
+}
+
+func (g *fakeGitHub) git(args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = g.remote
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (g *fakeGitHub) url(n int) string { return fmt.Sprintf("https://github.com/o/r/pull/%d", n) }
+
+func (g *fakeGitHub) find(ref string) *fakePR {
+	ref = strings.TrimPrefix(ref, "https://github.com/o/r/pull/")
+	for _, p := range g.prs {
+		if strconv.Itoa(p.number) == ref || p.branch == ref {
+			return p
+		}
+	}
+	return nil
+}
+
+// open is called by the fake implement-bead run.
+func (g *fakeGitHub) open(branch string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if p := g.find(branch); p != nil && p.state == "OPEN" {
+		return g.url(p.number)
+	}
+	p := &fakePR{number: len(g.prs) + 1, branch: branch, state: "OPEN"}
+	g.prs = append(g.prs, p)
+	return g.url(p.number)
+}
+
+func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
+	pr := &github.PR{Number: p.number, URL: g.url(p.number), State: p.state, HeadRefName: p.branch, BaseRefName: "main"}
+	if p.state == "MERGED" {
+		pr.MergeCommit = &struct {
+			Oid string `json:"oid"`
+		}{p.merged}
+		return pr, nil
+	}
+	head, err := g.git("rev-parse", "refs/heads/"+p.branch)
+	if err != nil {
+		return nil, err
+	}
+	pr.HeadRefOid = head
+	pr.Mergeable = "MERGEABLE"
+	if _, err := g.git("merge-tree", "--write-tree", "main", head); err != nil {
+		pr.Mergeable = "CONFLICTING"
+	}
+	state := "pass"
+	if g.ci != nil {
+		state = g.ci(head)
+	}
+	c := github.Check{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS", DetailsURL: "https://ci/" + head}
+	switch state {
+	case "fail":
+		c.Conclusion = "FAILURE"
+	case "pending":
+		c.Status, c.Conclusion = "IN_PROGRESS", ""
+	}
+	pr.Checks = []github.Check{c}
+	return pr, nil
+}
+
+func (g *fakeGitHub) PR(_ context.Context, ref string) (*github.PR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(ref)
+	if p == nil {
+		return nil, fmt.Errorf("no PR %s", ref)
+	}
+	return g.view(p)
+}
+
+func (g *fakeGitHub) FindPR(_ context.Context, branch string) (*github.PR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if p := g.find(branch); p != nil {
+		return g.view(p)
+	}
+	return nil, nil
+}
+
+func (g *fakeGitHub) Merge(_ context.Context, n int, method, head string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil || p.state != "OPEN" {
+		return fmt.Errorf("PR %d is not open", n)
+	}
+	ok := false
+	for _, m := range g.rules.MergeMethods {
+		ok = ok || m == method
+	}
+	if !ok || g.refused[method] {
+		return fmt.Errorf("GraphQL: %s merges are not allowed on this repository (mergePullRequest): merge method not allowed", method)
+	}
+	cur, _ := g.git("rev-parse", "refs/heads/"+p.branch)
+	if cur != head {
+		return fmt.Errorf("Head branch was modified. Review and try the merge again.")
+	}
+	if g.rules.Strict {
+		if _, err := g.git("merge-base", "--is-ancestor", "main", head); err != nil {
+			return fmt.Errorf("Base branch was modified. Review and try the merge again.")
+		}
+	}
+	tree, err := g.git("merge-tree", "--write-tree", "main", head)
+	if err != nil {
+		return fmt.Errorf("merge conflict")
+	}
+	sha, err := g.git("commit-tree", strings.Split(tree, "\n")[0], "-p", "main", "-p", head, "-m", fmt.Sprintf("Merge pull request #%d", n))
+	if err != nil {
+		return err
+	}
+	if _, err := g.git("update-ref", "refs/heads/main", sha); err != nil {
+		return err
+	}
+	p.state, p.merged = "MERGED", sha
+	return nil
+}
+
+func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	head, _ := g.git("rev-parse", "refs/heads/"+p.branch)
+	tree, err := g.git("merge-tree", "--write-tree", head, "main")
+	if err != nil {
+		return fmt.Errorf("GraphQL: merge conflict between base and head (updatePullRequestBranch)")
+	}
+	sha, err := g.git("commit-tree", strings.Split(tree, "\n")[0], "-p", head, "-p", "main", "-m", "Merge branch 'main'")
+	if err != nil {
+		return err
+	}
+	_, err = g.git("update-ref", "refs/heads/"+p.branch, sha)
+	return err
+}
+
+func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r := g.rules
+	return &r, nil
+}
+
+// mergeByHand merges a PR the way Eric would on GitHub.
+func (g *fakeGitHub) mergeByHand(t *testing.T, n int) {
+	head, _ := g.git("rev-parse", "refs/heads/"+g.find(strconv.Itoa(n)).branch)
+	strict := g.rules.Strict
+	g.rules.Strict = false
+	defer func() { g.rules.Strict = strict }()
+	if err := g.Merge(context.Background(), n, g.rules.MergeMethods[0], head); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ---- fake agent backend: plays the skills with real bd and git ----
+
+type script func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result
+
+type fakeBackend struct {
+	mu     sync.Mutex
+	script func(s agent.Spec) script
+	specs  []agent.Spec
+}
+
+type fakeRun struct {
+	done   chan struct{}
+	res    agent.Result
+	killed chan struct{}
+	once   sync.Once
+}
+
+func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error) {
+	f.mu.Lock()
+	f.specs = append(f.specs, s)
+	f.mu.Unlock()
+	r := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
+	go func() {
+		r.res = f.script(s)(ctx, s, r.killed)
+		close(r.done)
+	}()
+	return r, nil
+}
+
+func (f *fakeBackend) Ask(context.Context, string, string, string) (string, error) {
+	return "## Shipped\nNone.", nil
+}
+
+func (r *fakeRun) Wait() agent.Result { <-r.done; return r.res }
+func (r *fakeRun) PID() int           { return 0 }
+func (r *fakeRun) Kill() {
+	r.once.Do(func() { close(r.killed) })
+	<-r.done
+}
+
+// ---- fake notifier ----
+
+type fakeNotifier struct {
+	mu   sync.Mutex
+	sent []notify.Message
+}
+
+func (n *fakeNotifier) Send(_ context.Context, m notify.Message) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sent = append(n.sent, m)
+	return nil
+}
+
+func (n *fakeNotifier) Replies(ctx context.Context) <-chan notify.Reply {
+	return notify.Noop{}.Replies(ctx)
+}
+
+func (n *fakeNotifier) texts() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var s []string
+	for _, m := range n.sent {
+		s = append(s, m.Text)
+	}
+	return strings.Join(s, "\n---\n")
+}
+
+// ---- helpers ----
+
+func run(t *testing.T, dir string, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func env(s agent.Spec, k string) string {
+	for _, e := range s.Env {
+		if v, ok := strings.CutPrefix(e, k+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func beadOf(s agent.Spec) string {
+	f := strings.Fields(s.Prompt)
+	return f[len(f)-1]
+}
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
