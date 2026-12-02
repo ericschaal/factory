@@ -132,11 +132,21 @@ func (t *Telegram) toReply(ctx context.Context, b *bot.Bot, u *models.Update) (R
 		return r, true
 	case u.CallbackQuery != nil:
 		cb := u.CallbackQuery
-		if cb.Message.Message == nil || cb.Message.Message.Chat.ID != t.ChatID {
+		// Telegram sends an old or deleted message as inaccessible: it has
+		// a chat but no text.
+		var chat int64
+		var text string
+		switch {
+		case cb.Message.Message != nil:
+			chat, text = cb.Message.Message.Chat.ID, cb.Message.Message.Text
+		case cb.Message.InaccessibleMessage != nil:
+			chat = cb.Message.InaccessibleMessage.Chat.ID
+		}
+		if chat != t.ChatID {
 			return Reply{}, false
 		}
 		_, _ = b.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: cb.ID})
-		return Reply{Data: cb.Data, ReplyTo: cb.Message.Message.Text}, true
+		return Reply{Data: cb.Data, ReplyTo: text}, true
 	}
 	return Reply{}, false
 }

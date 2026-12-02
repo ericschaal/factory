@@ -41,7 +41,9 @@ func TestTelegram(t *testing.T) {
 			w.Write([]byte(`{"ok":true,"result":[
 				{"update_id":1,"message":{"message_id":1,"date":1,"text":"intruder","chat":{"id":999}}},
 				{"update_id":2,"message":{"message_id":2,"date":1,"text":"Go with B","chat":{"id":42},"reply_to_message":{"text":"[prysm] prysm-clq \"Retry\"\nquestion"}}},
-				{"update_id":3,"callback_query":{"id":"cb","data":"ans|prysm|prysm-clq|A","message":{"message_id":7,"date":1,"text":"[prysm] prysm-clq","chat":{"id":42}}}}
+				{"update_id":3,"callback_query":{"id":"cb","data":"ans|prysm|prysm-clq|A","message":{"message_id":7,"date":1,"text":"[prysm] prysm-clq","chat":{"id":42}}}},
+				{"update_id":4,"callback_query":{"id":"cb2","data":"other","message":{"message_id":8,"date":0,"chat":{"id":999}}}},
+				{"update_id":5,"callback_query":{"id":"cb3","data":"old","message":{"message_id":9,"date":0,"chat":{"id":42}}}}
 			]}`))
 		}
 	}))
@@ -54,7 +56,7 @@ func TestTelegram(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch := tg.Replies(ctx)
-	r1, r2 := <-ch, <-ch
+	r1, r2, r3 := <-ch, <-ch, <-ch
 	if r1.Text != "Go with B" {
 		t.Fatalf("other chats must be dropped; got %+v", r1)
 	}
@@ -64,6 +66,9 @@ func TestTelegram(t *testing.T) {
 	if r2.Data != "ans|prysm|prysm-clq|A" {
 		t.Fatalf("button: %+v", r2)
 	}
+	if r3.Data != "old" || r3.ReplyTo != "" {
+		t.Fatalf("inaccessible button (the one from chat 999 must be dropped): %+v", r3)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if sent[0]["chat_id"] != "42" || !strings.Contains(sent[0]["reply_markup"], `"callback_data":"x"`) {
@@ -71,8 +76,19 @@ func TestTelegram(t *testing.T) {
 	}
 }
 
+// tokenLeaker answers every call with a non-JSON body holding the token; the
+// library copies such a body into its error.
+func tokenLeaker(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("gateway says SECRET"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func TestTokenNotInErrors(t *testing.T) {
-	tg := &Telegram{Token: "SECRET", BaseURL: "http://127.0.0.1:1"}
+	srv := tokenLeaker(t)
+	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: srv.URL}
 	err := tg.Send(context.Background(), Message{Text: "x"})
 	if err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("err %v", err)
@@ -80,8 +96,9 @@ func TestTokenNotInErrors(t *testing.T) {
 }
 
 func TestTokenNotInOnError(t *testing.T) {
+	srv := tokenLeaker(t)
 	errs := make(chan error, 1)
-	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: "http://127.0.0.1:1",
+	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: srv.URL,
 		OnError: func(err error) {
 			select {
 			case errs <- err:
