@@ -183,41 +183,59 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 	}
 	for _, r := range repos {
 		fmt.Fprintf(&b, "\n%s\n", r.Name)
-		inProg, err := r.BD.List(ctx, "in_progress", "")
+		all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
 		if err != nil {
 			fmt.Fprintf(&b, "  bd unavailable: %v\n", err)
 			continue
 		}
-		for _, x := range inProg {
-			if strings.HasPrefix(x.Assignee, runPrefix) {
-				fmt.Fprintf(&b, "  running  %s %q  %s, %s\n", x.ID, x.Title, x.Stage(), time.Since(x.StartedAt).Round(time.Minute))
+		rank := map[string]int{}
+		for i, s := range pipelineStages {
+			rank[s] = i // sorted high first: merge first, implement last
+		}
+		sort.SliceStable(all, func(i, j int) bool {
+			if rank[all[i].Stage()] != rank[all[j].Stage()] {
+				return rank[all[i].Stage()] > rank[all[j].Stage()]
 			}
-		}
-		merge, _ := r.BD.List(ctx, "open", beads.StageMerge)
-		sort.Slice(merge, func(i, j int) bool { return merge[i].ID < merge[j].ID })
-		for _, x := range merge {
-			fmt.Fprintf(&b, "  merge    %s %q\n", x.ID, x.Title)
-		}
-		waiting, _ := r.BD.List(ctx, "blocked", beads.NeedsHuman)
-		for _, x := range waiting {
-			fmt.Fprintf(&b, "  you      %s %q  (%s)\n", x.ID, x.Title, x.Stage())
-		}
-		open, _ := r.BD.List(ctx, "open", "")
-		counts := map[string]int{}
-		for _, x := range open {
-			if s := x.Stage(); s != "" && s != beads.StageMerge {
-				counts[s]++
+			return all[i].ID < all[j].ID
+		})
+		queued := 0
+		for _, x := range all {
+			stage := x.Stage()
+			if !inPipeline(stage) {
+				continue
 			}
-		}
-		var parts []string
-		for _, s := range pipelineStages {
-			if counts[s] > 0 {
-				parts = append(parts, fmt.Sprintf("%s %d", strings.TrimPrefix(s, "stage:"), counts[s]))
+			state := statusWord(&x)
+			pr := ""
+			if h, err := r.BD.History(ctx, x.ID); err == nil {
+				pr = h.PR()
 			}
+			if state == "waiting" && pr == "" {
+				queued++ // not started: counted, not listed
+				continue
+			}
+			fmt.Fprintf(&b, "  %-8s %-9s %-14s %q", strings.TrimPrefix(stage, "stage:"), state, x.ID, x.Title)
+			if pr != "" {
+				fmt.Fprintf(&b, "  %s", pr)
+			}
+			b.WriteString("\n")
 		}
-		if len(parts) > 0 {
-			fmt.Fprintf(&b, "  queued   %s\n", strings.Join(parts, ", "))
+		if queued > 0 {
+			fmt.Fprintf(&b, "  %d more bead(s) waiting to start\n", queued)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// statusWord says who holds a pipeline bead now: an agent run, the lead, or
+// nobody (waiting for its stage's next step).
+func statusWord(b *beads.Bead) string {
+	switch {
+	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runPrefix):
+		return "agent"
+	case b.Status == "in_progress":
+		return "held:" + b.Assignee
+	case b.Has(beads.NeedsHuman):
+		return "you"
+	}
+	return "waiting"
 }

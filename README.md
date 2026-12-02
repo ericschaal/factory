@@ -49,7 +49,7 @@ works, including the merge line and branch freshness, is in
 
 | Command | Does |
 | --- | --- |
-| `factory status` | Live runs, the merge line, what waits on you |
+| `factory status` | Every in-flight bead with its stage, who holds it (an agent, you, or nobody) and its PR |
 | `factory log -f [--bead ID] [--event NAME]` | Follow the event log of every repo |
 | `factory pause` / `resume` | Stop or restart new runs; running agents finish their bead |
 | `factory cap N` | Global cap on concurrent runs |
