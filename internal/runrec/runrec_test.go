@@ -90,3 +90,26 @@ func TestRecentFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestSinceLead(t *testing.T) {
+	crash := Write{Run: "factory-1", Mode: ModeCrash, Outcome: ModeCrash}.String()
+	c := func(author, text string) Comment { return Comment{Author: author, Text: text} }
+	for _, tc := range []struct {
+		name string
+		cs   []Comment
+		want int
+	}{
+		{"no lead comment: all", []Comment{c("factory-1", crash), c("factory-2", crash)}, 2},
+		{"after the latest lead comment", []Comment{c("factory-1", crash), c("Eric", "A"), c("factory-2", crash), c("Eric", "B"), c("factory-3", crash)}, 1},
+		{"lead comment last: none", []Comment{c("factory-1", crash), c("Eric", "Retry.")}, 0},
+		{"a run's plain comment is not the lead's", []Comment{c("factory-1", crash), c("factory-2", "done, I think"), c("factory-3", crash)}, 3},
+	} {
+		if got := len(NewHistory(tc.cs).SinceLead().Records); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	var h *History
+	if h.SinceLead() != nil {
+		t.Error("nil history")
+	}
+}
