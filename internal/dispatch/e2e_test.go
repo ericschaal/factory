@@ -321,7 +321,7 @@ func TestE2EBehindPRIsUpdatedAndMergedWithoutReReview(t *testing.T) {
 	if _, err := os.Stat(h.r.Git.WorktreePath(a)); !os.IsNotExist(err) {
 		t.Errorf("worktree for %s not removed", a)
 	}
-	if !strings.Contains(h.n.texts(), "Merged:") {
+	if !strings.Contains(h.n.texts(), "✅ Merged") {
 		t.Errorf("no merge notice: %s", h.n.texts())
 	}
 }
@@ -397,7 +397,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
 		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1])
 	}
-	if !strings.Contains(h.n.texts(), "Stuck: ") || !h.n.hasButton("Retry") {
+	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !h.n.hasButton("Retry") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
 	if strings.Contains(recs[len(recs)-1].Question.Text(), "Drop") {

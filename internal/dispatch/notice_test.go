@@ -11,19 +11,20 @@ import (
 
 func TestDigestNotice(t *testing.T) {
 	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
-	dg := pipeline.Digest{Closed: 3,
+	prysm := pipeline.Digest{Closed: 3,
 		Waiting: []pipeline.Waiting{{ID: "p-1", Title: "Add CSV export", Since: now.Add(-50 * time.Hour)}},
 		Stuck:   []pipeline.StuckBead{{ID: "p-2", Title: "Fix login", Since: now.Add(-30 * time.Hour)}}}
-	got := digestNotice("prysm", dg, now).Message().Text
-	want := "📋 Digest: prysm\n3 closed today, 1 waiting on you, 1 stuck.\nWaiting on you 2d 2h: Add CSV export (p-1)\nStuck 30h: Fix login (p-2)"
+	ds := []repoDigest{{"prysm", prysm}, {"factory", pipeline.Digest{Closed: 12}}}
+	got := digestNotice(ds, now).Message().Text
+	want := "<b>📋 Digest</b>\nprysm: 3 closed, 1 waiting on you, 1 stuck\nfactory: 12 closed\nWaiting on you 2d 2h: Add CSV export (p-1)\nStuck 30h: Fix login (p-2)"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	for i := 0; i < 6; i++ {
-		dg.Waiting = append(dg.Waiting, dg.Waiting[0])
+		prysm.Waiting = append(prysm.Waiting, prysm.Waiting[0])
 	}
-	if got := digestNotice("prysm", dg, now).Message().Text; !strings.HasSuffix(got, "\nand 3 more") || strings.Count(got, "\n") != 7 {
-		t.Errorf("a long digest is not cut to five beads:\n%s", got)
+	if got := digestNotice([]repoDigest{{"prysm", prysm}}, now).Message().Text; !strings.HasSuffix(got, "\nand 5 more") || strings.Count(got, "\n") != 5 {
+		t.Errorf("a long digest is not cut to three beads:\n%s", got)
 	}
 }
 
@@ -34,7 +35,7 @@ func TestEscalatedShowsQuestion(t *testing.T) {
 	q := contract.NewQuestion("Keep the v1 endpoint?", "A, because old clients use it.", "Keep it: old clients keep working", "Remove it: a smaller API")
 	h.d.escalated(h.ctx, h.r, h.show(id), q, "https://github.com/o/r/pull/7")
 	m := h.n.sent[0]
-	want := "❓ Your call: Asks\nKeep the v1 endpoint?\nA) Keep it: old clients keep working\nB) Remove it: a smaller API\nRecommended: A, because old clients use it.\n[t] " + id
+	want := "<b>❓ Your call</b> <a href=\"https://github.com/o/r/pull/7\">Asks</a>\nKeep the v1 endpoint?\nA) Keep it: old clients keep working\nB) Remove it: a smaller API\nRecommended: A, because old clients use it.\n<i>[t] " + id + "</i>"
 	if m.Text != want {
 		t.Errorf("got\n%s\nwant\n%s", m.Text, want)
 	}
@@ -42,7 +43,7 @@ func TestEscalatedShowsQuestion(t *testing.T) {
 	for _, o := range m.Options {
 		labels = append(labels, o.Label)
 	}
-	if strings.Join(labels, ",") != "A,B,Drop,Open PR" {
+	if strings.Join(labels, ",") != "A,B,Drop" {
 		t.Errorf("buttons %v", labels)
 	}
 }

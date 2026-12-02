@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -83,12 +84,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
 	if ok, _ := r.Log.Once(ev); ok {
 		n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
-		for _, f := range followups {
-			if f.Status == "deferred" {
-				n.Body = append(n.Body, "Filed for later: "+f.Title)
-			} else {
-				n.Body = append(n.Body, "Filed a follow-up bug: "+f.Title)
-			}
+		if k := len(followups); k == 1 {
+			n.Line = "1 follow-up filed."
+		} else if k > 1 {
+			n.Line = fmt.Sprintf("%d follow-ups filed.", k)
 		}
 		d.send(ctx, n.Message())
 	}

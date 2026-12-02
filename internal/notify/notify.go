@@ -5,20 +5,21 @@ package notify
 
 import (
 	"context"
+	"html"
 	"regexp"
 	"strings"
 )
 
-// Option is a button: a reply button with Data, or a link with URL.
+// Option is a reply button.
 type Option struct {
 	Label string
 	Data  string // returned in Reply.Data when pressed
-	URL   string // opened when pressed; Data is then unused
 }
 
 // Message is one outgoing message.
 type Message struct {
 	Text    string
+	HTML    bool // Text is Telegram HTML: <b>, <i>, <a href>, and escaped text
 	Options []Option
 }
 
@@ -68,8 +69,9 @@ var heads = map[Kind]string{
 	Refined:      "🧹 Backlog",
 }
 
-// Notice is a message for the lead, read at a glance: what happened and
-// whether to act on the first line, a sentence under it, the PR as a button.
+// Notice is a message for the lead, read at a glance on a phone: the kind
+// in bold and the title on the first line, linked to the PR, then a sentence
+// or a few short lines.
 type Notice struct {
 	Kind       Kind
 	Repo, Bead string   // the bead it is about; "" for none
@@ -80,24 +82,27 @@ type Notice struct {
 	Options    []Option // reply buttons
 }
 
-// Message renders the notice. A notice about a bead ends with its tag, so a
-// reply finds the bead.
+// Message renders the notice as Telegram HTML. A notice about a bead ends
+// with its tag, so a reply finds the bead.
 func (n Notice) Message() Message {
-	lines := []string{heads[n.Kind] + ": " + oneLine(n.Title)}
+	head := "<b>" + heads[n.Kind] + "</b>"
+	if t := html.EscapeString(oneLine(n.Title)); t != "" {
+		if strings.HasPrefix(n.Link, "https://") { // Telegram refuses the whole message for a bad link
+			t = `<a href="` + html.EscapeString(n.Link) + `">` + t + "</a>"
+		}
+		head += " " + t
+	}
+	lines := []string{head}
 	if n.Line != "" {
-		lines = append(lines, oneLine(n.Line))
+		lines = append(lines, html.EscapeString(oneLine(n.Line)))
 	}
 	for _, l := range n.Body {
-		lines = append(lines, oneLine(l))
+		lines = append(lines, html.EscapeString(oneLine(l)))
 	}
 	if n.Bead != "" {
-		lines = append(lines, Tag(n.Repo, n.Bead))
+		lines = append(lines, "<i>"+html.EscapeString(Tag(n.Repo, n.Bead))+"</i>")
 	}
-	opts := append([]Option(nil), n.Options...)
-	if strings.HasPrefix(n.Link, "https://") { // Telegram refuses the whole message for a bad link
-		opts = append(opts, Option{Label: "Open PR", URL: n.Link})
-	}
-	return Message{Text: strings.Join(lines, "\n"), Options: opts}
+	return Message{Text: strings.Join(lines, "\n"), HTML: true, Options: n.Options}
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
