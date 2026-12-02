@@ -8,6 +8,7 @@
 //	factory pause | resume    stop or restart new runs
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
+//	factory plan [goal]       talk with the planner in this repo
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -47,6 +49,7 @@ const usage = `usage: factory <command>
   pause | resume           stop or restart new runs (running agents finish)
   cap N                    global cap on concurrent runs
   answer ID "TEXT"         answer an escalation; the bead goes back to work
+  plan [GOAL]              talk with the planner (plan-beads) in this repo
 `
 
 func main() {
@@ -131,6 +134,8 @@ func runCmd(ctx context.Context, cmd string, args []string) error {
 			fmt.Println(msg)
 		}
 		return err
+	case "plan":
+		return plan(ctx, strings.TrimSpace(strings.Join(args, " ")))
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -293,4 +298,39 @@ func logCmd(ctx context.Context, args []string) error {
 
 func sortEvents(evs []events.Event) {
 	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Time.Before(evs[j].Time) })
+}
+
+// plan opens an interactive Claude Code session in the current repo with the
+// factory skills loaded and the repo's plan model, starting plan-beads on the
+// goal when one is given. It replaces this process, so the terminal is
+// Claude's.
+func plan(ctx context.Context, goal string) error {
+	wd, _ := os.Getwd()
+	out, err := exec.CommandContext(ctx, "git", "-C", wd, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return fmt.Errorf("not in a git checkout")
+	}
+	repo := strings.TrimSpace(string(out))
+	cfg, err := config.LoadRepo(repo)
+	if err != nil {
+		return fmt.Errorf("%s has no usable .factory/config.toml (run factory init): %w", repo, err)
+	}
+	// Its own copy: rewriting the dispatcher's while it runs would pull the
+	// skills out from under a live run.
+	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
+	if err != nil {
+		return err
+	}
+	bin, err := exec.LookPath("claude")
+	if err != nil {
+		return err
+	}
+	argv := []string{"claude", "--plugin-dir", dir, "--model", cfg.Models.Plan}
+	if goal != "" {
+		argv = append(argv, "--", "/factory:plan-beads plan "+goal)
+	}
+	if err := os.Chdir(repo); err != nil {
+		return err
+	}
+	return syscall.Exec(bin, argv, os.Environ())
 }
