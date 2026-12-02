@@ -230,15 +230,23 @@ func (h *History) Author() *Record {
 	return h.Latest(func(r *Record) bool { return r.Skill() == SkillImplement })
 }
 
+// FactoryAuthor prefixes the bd actor of every factory run and of the
+// dispatcher itself.
+const FactoryAuthor = "factory-"
+
 // RecentFailures counts failed runs since the last real progress: newest
 // first, it counts dispatcher crash and timeout records, skips interruptions
 // (a usage limit is not a failure) and stops at anything else, including a
 // comment from the lead, so an answered escalation starts a fresh count.
+// A comment from a factory run that is not a valid record (a garbled record)
+// is skipped: it is not progress, and must not reset the count.
 func (h *History) RecentFailures() int {
 	n := 0
 	for i := len(h.Records) - 1; i >= 0; i-- {
 		r := h.Records[i]
 		switch {
+		case r == nil && strings.HasPrefix(h.Comments[i].Author, FactoryAuthor):
+			continue
 		case r == nil:
 			return n
 		case r.Failure():
