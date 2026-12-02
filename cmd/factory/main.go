@@ -28,12 +28,9 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/ericschaal/factory/internal/agent"
-	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github"
-	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/initrepo"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/plugin"
@@ -224,12 +221,9 @@ func load(ctx context.Context, withPlugin bool) (*config.Global, []*dispatch.Rep
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", e.Path, err)
 		}
-		name := filepath.Base(e.Path)
-		r := &dispatch.Repo{Name: name, Path: e.Path, Cfg: cfg,
-			BD: &beads.Client{Dir: e.Path}, GH: &github.Client{Dir: e.Path},
-			Git: &gitx.Repo{Dir: e.Path}, Log: events.Open(e.Path, name)}
+		r := dispatch.NewRepo(e.Path, cfg)
 		if withPlugin {
-			if r.PluginDir, err = plugin.Materialize(name, e.Path); err != nil {
+			if r.PluginDir, err = plugin.Materialize(r.Name, e.Path); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -397,8 +391,7 @@ func (c applyCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r := &dispatch.Repo{Name: filepath.Base(repo), Path: repo, Cfg: cfg, BD: &beads.Client{Dir: repo},
-		GH: &github.Client{Dir: repo}, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, filepath.Base(repo))}
+	r := dispatch.NewRepo(repo, cfg)
 	p, err := dispatch.CheckPlan(ctx, r, raw)
 	if err != nil {
 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
