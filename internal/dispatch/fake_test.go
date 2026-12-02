@@ -32,7 +32,8 @@ type fakeGitHub struct {
 	mu      sync.Mutex
 	prs     []*fakePR
 	rules   github.Rules
-	ci      func(head string) string // "pass", "fail", "pending"
+	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending"
+	attempt map[string]int                         // reruns per head
 	refused map[string]bool          // merge methods GitHub refuses despite the rules
 }
 
@@ -86,12 +87,15 @@ func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
 	}
 	state := "pass"
 	if g.ci != nil {
-		state = g.ci(head)
+		state = g.ci(head, g.attempt[head])
 	}
-	c := github.Check{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS", DetailsURL: "https://ci/" + head}
+	c := github.Check{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS",
+		DetailsURL: fmt.Sprintf("https://github.com/o/r/actions/runs/%d/job/1", 1000+p.number)}
 	switch state {
 	case "fail":
 		c.Conclusion = "FAILURE"
+	case "cancelled":
+		c.Conclusion = "CANCELLED"
 	case "pending":
 		c.Status, c.Conclusion = "IN_PROGRESS", ""
 	}
@@ -171,6 +175,22 @@ func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
 	}
 	_, err = g.git("update-ref", "refs/heads/"+p.branch, sha)
 	return err
+}
+
+func (g *fakeGitHub) RerunFailed(_ context.Context, runID int64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.prs {
+		if int64(1000+p.number) == runID {
+			head, _ := g.git("rev-parse", "refs/heads/"+p.branch)
+			if g.attempt == nil {
+				g.attempt = map[string]int{}
+			}
+			g.attempt[head]++
+			return nil
+		}
+	}
+	return fmt.Errorf("no run %d", runID)
 }
 
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {

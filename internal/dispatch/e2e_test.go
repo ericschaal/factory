@@ -20,6 +20,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -469,7 +470,7 @@ func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
 func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	h := newHarness(t, 1, false)
 	fixed := false
-	h.gh.ci = func(string) string {
+	h.gh.ci = func(string, int) string {
 		if fixed {
 			return "pass"
 		}
@@ -511,3 +512,74 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 		t.Fatalf("a gone session counted as %d failures", n)
 	}
 }
+
+// CI triage end to end: a cancelled job is rerun with no one asked; a check
+// that passes on rerun is flaky (a bead is filed, the PR moves on); a check
+// that fails again goes back to the author.
+func TestE2ECITriage(t *testing.T) {
+	cases := []struct {
+		name  string
+		ci    func(attempt int) string
+		check func(h *harness, id string)
+	}{
+		{"cancelled job is rerun", func(a int) string {
+			if a == 0 {
+				return "cancelled"
+			}
+			return "pass"
+		}, func(h *harness, id string) {
+			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
+			if h.show(id).Has(beads.NeedsHuman) || strings.Contains(h.n.texts(), "flaky") {
+				t.Errorf("a cancelled job reached the lead or was called flaky: %s", h.n.texts())
+			}
+		}},
+		{"flaky check gets a bead", func(a int) string {
+			if a == 0 {
+				return "fail"
+			}
+			return "pass"
+		}, func(h *harness, id string) {
+			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
+			all, _ := h.bd.List(h.ctx, "open", "")
+			n := 0
+			for _, b := range all {
+				if b.Title == "Fix flaky CI check: test" {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("want one flaky bead, got %d", n)
+			}
+		}},
+		{"real failure goes to the author", func(a int) string {
+			if a < 2 {
+				return "fail"
+			}
+			return "pass"
+		}, func(h *harness, id string) {
+			h.until("sent back", 15, func() bool {
+				return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0
+			})
+			recs := h.records(id)
+			if n := count(recs, func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != 1 {
+				t.Errorf("want exactly one verify rerun, got %d", n)
+			}
+		}},
+		{"cancelled again and again goes to the lead", func(int) string { return "cancelled" }, func(h *harness, id string) {
+			h.until("escalated", 15, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != pipelineMaxInfra() {
+				t.Errorf("reruns before asking: %d", n)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			h.gh.ci = func(_ string, a int) string { return c.ci(a) }
+			id := h.bead("CI "+c.name, "c.txt", "c\n")
+			c.check(h, id)
+		})
+	}
+}
+
+func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }

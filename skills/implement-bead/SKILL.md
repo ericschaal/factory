@@ -70,8 +70,8 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
 - Test the changed behaviour. A bug fix comes with a test that fails without it.
 - Something wrong but outside scope: file a discovered bead (contract) and go on.
 - **changes mode**: work from the newest record, skipping dispatcher records
-  with `mode: crash`, `timeout` or `interrupted` (those only say an earlier
-  run stopped). If it is a `review-pr` record, work through the review's numbered list (that record and the GitHub
+  with `mode: crash`, `timeout`, `interrupted` or `rerun` (those only say an
+  earlier run stopped, or CI jobs were rerun). If it is a `review-pr` record, work through the review's numbered list (that record and the GitHub
   review on the PR); fix each item, or say why not. If it is a dispatcher
   record with `mode: ci`, fix the failing checks it names (`gh run view
   --log-failed`).

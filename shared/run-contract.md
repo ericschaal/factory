@@ -25,7 +25,7 @@ A bead in the pipeline has exactly one stage label:
 | Label | Who acts | Next |
 | --- | --- | --- |
 | `stage:implement` | implement-bead, new mode | `stage:ci` |
-| `stage:ci` | dispatcher waits for the required checks | `stage:review`, or `stage:changes` if checks fail |
+| `stage:ci` | dispatcher waits for the required checks, then triages a red result | `stage:review`; cancelled or timed-out jobs are rerun; a failed check is rerun once, and goes to `stage:changes` only if it fails again |
 | | dispatcher, when GitHub reports the PR conflicting | `stage:changes` with "update from <default branch>" (also from `stage:review`) |
 | `stage:review` | review-pr | `stage:merge` or `stage:changes` |
 | `stage:changes` | implement-bead, changes mode (same author and session where possible) | `stage:ci` |
@@ -188,7 +188,8 @@ contract. Its `mode` says why:
 | `crash` | The run ended without an outcome. Retried once; the second failure in a row escalates. | Read the handoff: it says what was left. |
 | `timeout` | The run was stopped at the timeout. The branch is kept. | Continue from the branch. |
 | `interrupted` | A usage limit or a dispatcher restart stopped the run. Not a failure. | Start over from the bead and branch. |
-| `ci` | Required checks failed on the PR head. | changes mode: fix the failing checks named in the handoff. |
+| `ci` | Required checks failed on the PR head, and failed again when rerun. | changes mode: fix the failing checks named in the handoff. |
+| `rerun` | The dispatcher reran failed jobs at `head:` (`rerun: infra` for cancelled or timed-out jobs, `verify` to tell a flake from a break), listed in `checks:`. | Nothing: not a review or a failure. |
 | `merge` | The PR conflicts with the default branch ("update from <default branch>"), the head changed after an approval (re-review), or the merge gate escalated. | As the handoff says. |
 
 A dispatcher record never counts as a review round or an implement attempt.

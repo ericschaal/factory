@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,10 +122,36 @@ func Evaluate(checks []Check, required []string) CI {
 			}
 		}
 	}
-	if len(ci.Failed) > 0 {
+	// A failure is judged only once nothing is pending: a failed job can be
+	// rerun only after its workflow run completes.
+	if len(ci.Failed) > 0 && ci.State == "pass" {
 		ci.State = "fail"
 	}
 	return ci
+}
+
+// Infra reports whether a failed check stopped for a reason outside the code:
+// cancelled (often a runner that never came), timed out, failed to start, or
+// stale. Rerunning it is the fix.
+func (c Check) Infra() bool {
+	switch c.Conclusion {
+	case "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "STALE":
+		return true
+	}
+	return false
+}
+
+var runIDRE = regexp.MustCompile(`/actions/runs/(\d+)`)
+
+// RunID is the GitHub Actions workflow run of the check, 0 if it is not an
+// Actions job (it cannot be rerun from here).
+func (c Check) RunID() int64 {
+	m := runIDRE.FindStringSubmatch(c.Link())
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(m[1], 10, 64)
+	return n
 }
 
 // Client runs gh in one repo's checkout.
@@ -176,6 +203,12 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
 // Merge merges the PR with method, only if its head is still head.
 func (c *Client) Merge(ctx context.Context, number int, method, head string) error {
 	_, err := c.gh(ctx, "pr", "merge", strconv.Itoa(number), "--"+method, "--match-head-commit", head)
+	return err
+}
+
+// RerunFailed reruns the failed and cancelled jobs of a completed workflow run.
+func (c *Client) RerunFailed(ctx context.Context, runID int64) error {
+	_, err := c.gh(ctx, "run", "rerun", strconv.FormatInt(runID, 10), "--failed")
 	return err
 }
 

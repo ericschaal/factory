@@ -182,11 +182,11 @@ func TestMergeLineAutoMergeOff(t *testing.T) {
 
 func TestMergeLineHeadFailsCI(t *testing.T) {
 	a := line("a", "a2", "a1", t0, true)
-	a.CI = github.CI{State: "fail", Failed: []github.Check{{Name: "e2e"}}}
+	a.CI = github.CI{State: "fail", Failed: []github.Check{{Name: "e2e", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/9/job/1"}}}
 	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
 	got := MergeLine([]View{a, b}, policy())
-	if m, ok := got["a"].(Move); !ok || m.To != beads.StageChanges {
-		t.Fatalf("a=%#v", got["a"])
+	if _, ok := got["a"].(Rerun); !ok {
+		t.Fatalf("a failure at the head is rerun once first: %#v", got["a"])
 	}
 	if describe(got["b"]) != "Wait" {
 		t.Fatalf("b moves up next tick, once a has left: %s", describe(got["b"]))
@@ -306,6 +306,10 @@ func describe(a Action) string {
 		return "Enqueue"
 	case ReadyToMerge:
 		return "ReadyToMerge"
+	case Rerun:
+		return "Rerun:" + x.Kind
+	case WithFollowups:
+		return "Followups+" + describe(x.Then)
 	}
 	return "?"
 }
