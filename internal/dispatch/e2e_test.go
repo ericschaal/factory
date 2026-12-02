@@ -960,7 +960,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	}
 }
 
-// The planner's door: a plan is checked whole (a rejected one writes
+// The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
 // branch adopted, which the pipeline then reviews and merges.
 func TestE2EPlanApply(t *testing.T) {

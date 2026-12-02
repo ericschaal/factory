@@ -192,7 +192,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	id := newID(runPrefix+"plan-", d.Now())
 	spec := agent.Spec{
 		Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:plan-beads plan " + text,
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: plannerForbidden,
+		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: ownerForbidden,
 		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
 	}
 	run, err := d.Backend.Start(ctx, spec)
@@ -207,8 +207,8 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	}()
 }
 
-// The headless planner reads bd but writes nothing: its plan is applied here.
-var plannerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
+// The headless product owner reads bd but writes nothing: its plan is applied here.
+var ownerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
 	"Bash(bd create:*)", "Bash(bd update:*)", "Bash(bd close:*)", "Bash(bd comment:*)", "Bash(bd dep:*)", "Bash(bd delete:*)"}
 
 // planned waits for a headless planning run, repairs a rejected plan in the

@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Plan is what the planner files: new beads, beads groomed in place, and an
-// optional branch adopted into the pipeline. The interactive planner hands it
+// Plan is what the product owner files: new beads, beads groomed in place, and an
+// optional branch adopted into the pipeline. The interactive product owner hands it
 // to `factory beads apply`; a headless planning run returns it as its result.
 // Either way it is checked whole before anything is written.
 type Plan struct {

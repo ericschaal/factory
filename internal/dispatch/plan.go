@@ -18,9 +18,9 @@ import (
 	"github.com/ericschaal/factory/internal/schema"
 )
 
-// The planner's beads go through one door: a contract.Plan, checked whole
+// The product owner's beads go through one door: a contract.Plan, checked whole
 // against the beads that exist, then filed or groomed here. The interactive
-// planner hands its plan to `factory beads apply`; a headless planning run
+// product owner hands its plan to `factory beads apply`; a headless planning run
 // returns it as its result.
 
 // PlanSchema is the JSON Schema of a plan.
