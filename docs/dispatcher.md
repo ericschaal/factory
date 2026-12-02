@@ -100,7 +100,9 @@ against a real merge queue.
 
 After a merge, the dispatcher closes the bead out in this order:
 
-1. Files the follow-ups of every review round, whatever its verdict (skipping any that already exist), and lists them in the merge notice.
+1. Files the merge review's follow-ups (skipping any that already exist) and
+   lists them in the merge notice. That review carries over earlier rounds'
+   follow-ups that still apply.
 2. Removes the worktree and branch.
 3. Closes the bead.
 4. Closes the epic, if this was its last open child.
