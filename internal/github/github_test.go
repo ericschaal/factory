@@ -88,6 +88,32 @@ func TestPR(t *testing.T) {
 	}
 }
 
+func TestEvaluate(t *testing.T) {
+	run := func(name, status, conclusion string) Check {
+		return Check{Typename: "CheckRun", Name: name, Status: status, Conclusion: conclusion}
+	}
+	status := func(name, state string) Check { return Check{Typename: "StatusContext", Context: name, State: state} }
+	cases := []struct {
+		name     string
+		checks   []Check
+		required []string
+		want     string
+	}{
+		{"no checks", nil, nil, "pending"},
+		{"a rerun later in the rollup wins", []Check{run("go", "COMPLETED", "FAILURE"), run("go", "COMPLETED", "SUCCESS")}, nil, "pass"},
+		{"status context", []Check{run("go", "COMPLETED", "SUCCESS"), status("ci/legacy", "ERROR")}, nil, "fail"},
+		{"status context pending", []Check{status("ci/legacy", "PENDING")}, nil, "pending"},
+		{"failure waits for pending", []Check{run("go", "COMPLETED", "FAILURE"), run("e2e", "IN_PROGRESS", "")}, nil, "pending"},
+		{"required not reported", []Check{run("go", "COMPLETED", "SUCCESS")}, []string{"go", "e2e"}, "pending"},
+		{"only required count", []Check{run("go", "COMPLETED", "SUCCESS"), run("lint", "COMPLETED", "FAILURE")}, []string{"go"}, "pass"},
+	}
+	for _, tc := range cases {
+		if got := Evaluate(tc.checks, tc.required); got.State != tc.want {
+			t.Errorf("%s: got %+v", tc.name, got)
+		}
+	}
+}
+
 func TestFindPRIsNewest(t *testing.T) {
 	gh, f := newFake(t, map[string]string{
 		"'pr list --head bead/x --state all --json number --limit 5'": `[{"number":5},{"number":8}]`,
