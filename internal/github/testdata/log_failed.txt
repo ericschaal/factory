@@ -1,0 +1,5 @@
+go	Run actions/checkout@v4	﻿2026-12-02T09:18:21.1183339Z ##[group]Run actions/checkout@v4
+go	Run actions/checkout@v4	2026-12-02T09:18:21.1185010Z with:
+go	Run actions/checkout@v4	2026-12-02T09:18:55.1996456Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +e8b4e88e46a4015ba6d7808e8125666477463a33b44ca3f060bce24b61d11c63:refs/remotes/pull/8/merge
+go	Run actions/checkout@v4	2026-12-02T09:18:55.4904495Z ##[error]fatal: couldn't find remote ref e8b4e88e46a4015ba6d7808e8125666477463a33b44ca3f060bce24b61d11c63
+go	Run actions/checkout@v4	2026-12-02T09:18:55.4969754Z ##[error]The process '/usr/bin/git' failed with exit code 128

@@ -1,24 +1,20 @@
-// Package github reads PRs, checks and branch rules, and merges, through
-// GitHub's REST and GraphQL APIs (github.com/cli/go-gh/v2).
+// Package github reads PRs, checks and branch rules, and merges, through the
+// gh CLI. Branch rules alone are read with go-gh's REST client.
 package github
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/cli/go-gh/v2/pkg/api"
-	"github.com/cli/go-gh/v2/pkg/repository"
 
 	"github.com/ericschaal/factory/internal/sh"
 )
@@ -165,463 +161,179 @@ func (c Check) RunID() int64 {
 	return n
 }
 
-// Client talks to the GitHub repo of one checkout (its origin remote) through
-// go-gh's REST and GraphQL clients, with gh's own auth: GH_TOKEN, else gh's
-// stored login (go-gh asks `gh auth token` for a login kept in the keychain).
+// Client runs gh in one repo's checkout. gh resolves the repo and the login.
 type Client struct {
 	Dir string
 
-	// transport, if set, carries every request; tests point it at a local
-	// server.
-	transport http.RoundTripper
-
-	mu   sync.Mutex
-	repo repository.Repository
-	rest *api.RESTClient
-	gql  *api.GraphQLClient
+	bin       string            // default "gh"; tests point it at a fake
+	transport http.RoundTripper // BranchRules' REST calls; tests point it at a local server
 }
 
-// connect reads the origin remote and builds the API clients. It keeps them
-// only once that succeeds, so a failure (no remote yet, no login) is retried
-// on the next call.
-func (c *Client) connect(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gql != nil {
-		return nil
+func (c *Client) gh(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	bin := c.bin
+	if bin == "" {
+		bin = "gh"
 	}
-	out, err := sh.Run(ctx, c.Dir, nil, "git", "remote", "get-url", "origin")
-	if err != nil {
-		return fmt.Errorf("github: read origin remote: %w", err)
-	}
-	repo, err := repository.Parse(strings.TrimSpace(string(out)))
-	if err != nil {
-		return fmt.Errorf("github: origin remote: %w", err)
-	}
-	// Every call is bounded, as the gh commands were by sh.Run.
-	opts := api.ClientOptions{Host: repo.Host, Timeout: sh.Timeout}
-	if c.transport != nil {
-		opts.Transport, opts.AuthToken = c.transport, "test"
-	}
-	rest, err := api.NewRESTClient(opts)
+	return sh.Run(ctx, c.Dir, stdin, bin, args...)
+}
+
+// ghJSON runs gh and decodes its JSON output into v.
+func (c *Client) ghJSON(ctx context.Context, v any, args ...string) error {
+	out, err := c.gh(ctx, nil, args...)
 	if err != nil {
 		return err
 	}
-	// gh asks for the merge-info preview so mergeStateStatus is filled in.
-	opts.Headers = map[string]string{"Accept": "application/vnd.github.merge-info-preview+json"}
-	gql, err := api.NewGraphQLClient(opts)
-	if err != nil {
-		return err
-	}
-	c.repo, c.rest, c.gql = repo, rest, gql
-	return nil
+	return json.Unmarshal(out, v)
 }
 
-func (c *Client) repoPath() string { return "repos/" + c.repo.Owner + "/" + c.repo.Name }
-
-// send makes a REST call whose response body the factory does not read (it
-// may be empty).
-func (c *Client) send(ctx context.Context, method, path string, body any) error {
-	if err := c.connect(ctx); err != nil {
-		return err
-	}
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		r = bytes.NewReader(b)
-	}
-	resp, err := c.rest.RequestWithContext(ctx, method, c.repoPath()+path, r)
-	if err != nil {
-		return err
-	}
-	return resp.Body.Close()
-}
-
-// get reads a REST resource of the repo into v.
-func (c *Client) get(ctx context.Context, path string, v any) error {
-	if err := c.connect(ctx); err != nil {
-		return err
-	}
-	return c.rest.DoWithContext(ctx, http.MethodGet, c.repoPath()+path, nil, v)
-}
-
-// query runs a GraphQL query against the repo ($owner and $name are set).
-func (c *Client) query(ctx context.Context, q string, vars map[string]any, v any) error {
-	if err := c.connect(ctx); err != nil {
-		return err
-	}
-	all := map[string]any{"owner": c.repo.Owner, "name": c.repo.Name}
-	for k, x := range vars {
-		all[k] = x
-	}
-	return c.gql.DoWithContext(ctx, q, all, v)
-}
-
-// prFields is what PR reads: the fields gh pr view --json gave, with the
-// head commit's check runs and status contexts (statusCheckRollup).
-const prFields = `fragment pr on PullRequest {
-  number url title body state headRefName headRefOid baseRefName mergeable mergeStateStatus
-  mergeCommit { oid }
-  commits(last: 1) { nodes { commit { statusCheckRollup {
-    contexts(first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        __typename
-        ... on CheckRun { name status conclusion detailsUrl }
-        ... on StatusContext { context state targetUrl }
-      }
-    }
-  } } } }
-}`
-
-const prByNumber = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { ...pr } }
-}
-` + prFields
-
-const prsByHead = `query($owner: String!, $name: String!, $head: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(headRefName: $head, states: [OPEN, CLOSED, MERGED], first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...pr } }
-  }
-}
-` + prFields
-
-// prNode is a pull request as prFields returns it.
-type prNode struct {
-	PR
-	Commits struct {
-		Nodes []struct {
-			Commit struct {
-				Rollup *struct {
-					Contexts struct {
-						PageInfo struct {
-							HasNextPage bool   `json:"hasNextPage"`
-							EndCursor   string `json:"endCursor"`
-						} `json:"pageInfo"`
-						Nodes []Check `json:"nodes"`
-					} `json:"contexts"`
-				} `json:"statusCheckRollup"`
-			} `json:"commit"`
-		} `json:"nodes"`
-	} `json:"commits"`
-}
-
-// checks returns this page of the rollup and the cursor of the next, "" if
-// it is the last.
-func (n *prNode) checks() ([]Check, string) {
-	if len(n.Commits.Nodes) == 0 || n.Commits.Nodes[0].Commit.Rollup == nil {
-		return nil, ""
-	}
-	cs := n.Commits.Nodes[0].Commit.Rollup.Contexts
-	if !cs.PageInfo.HasNextPage {
-		return cs.Nodes, ""
-	}
-	return cs.Nodes, cs.PageInfo.EndCursor
-}
-
-// complete turns a node into a PR, reading the rest of its rollup in API
-// order (a rerun comes later).
-func (c *Client) complete(ctx context.Context, n *prNode) (*PR, error) {
-	p := n.PR
-	page, after := n.checks()
-	p.Checks = page
-	for after != "" {
-		var out struct {
-			Repository struct {
-				PullRequest *prNode `json:"pullRequest"`
-			} `json:"repository"`
-		}
-		if err := c.query(ctx, prByNumber, map[string]any{"number": p.Number, "after": after}, &out); err != nil {
-			return nil, err
-		}
-		if out.Repository.PullRequest == nil {
-			break
-		}
-		page, after = out.Repository.PullRequest.checks()
-		p.Checks = append(p.Checks, page...)
-	}
-	return &p, nil
-}
-
-func (c *Client) byNumber(ctx context.Context, number int) (*PR, error) {
-	var out struct {
-		Repository struct {
-			PullRequest *prNode `json:"pullRequest"`
-		} `json:"repository"`
-	}
-	if err := c.query(ctx, prByNumber, map[string]any{"number": number}, &out); err != nil {
-		return nil, err
-	}
-	if out.Repository.PullRequest == nil {
-		return nil, fmt.Errorf("github: no pull request #%d in %s/%s", number, c.repo.Owner, c.repo.Name)
-	}
-	return c.complete(ctx, out.Repository.PullRequest)
-}
-
-// byHead returns the PRs whose head branch is branch, newest first.
-func (c *Client) byHead(ctx context.Context, branch string) ([]*prNode, error) {
-	var out struct {
-		Repository struct {
-			PullRequests struct {
-				Nodes []*prNode `json:"nodes"`
-			} `json:"pullRequests"`
-		} `json:"repository"`
-	}
-	if err := c.query(ctx, prsByHead, map[string]any{"head": branch}, &out); err != nil {
-		return nil, err
-	}
-	ns := out.Repository.PullRequests.Nodes
-	sort.SliceStable(ns, func(i, j int) bool { return ns[i].Number > ns[j].Number })
-	return ns, nil
-}
-
-var prURLRE = regexp.MustCompile(`/pull/(\d+)/?$`)
+const prFields = "number,url,title,body,state,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,statusCheckRollup"
 
 // PR reads one PR by number, URL or branch. A branch gives its open PR, else
 // its newest.
 func (c *Client) PR(ctx context.Context, ref string) (*PR, error) {
-	if n, err := strconv.Atoi(ref); err == nil {
-		return c.byNumber(ctx, n)
-	}
-	if m := prURLRE.FindStringSubmatch(ref); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return c.byNumber(ctx, n)
-	}
-	ns, err := c.byHead(ctx, ref)
-	if err != nil {
+	var p PR
+	if err := c.ghJSON(ctx, &p, "pr", "view", ref, "--json", prFields); err != nil {
 		return nil, err
 	}
-	if len(ns) == 0 {
-		return nil, fmt.Errorf("github: no pull requests found for branch %q", ref)
-	}
-	pick := ns[0]
-	for _, n := range ns {
-		if n.State == "OPEN" {
-			pick = n
-			break
-		}
-	}
-	return c.complete(ctx, pick)
+	return &p, nil
 }
 
 // FindPR returns the newest PR whose head is branch, or nil.
 func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
-	ns, err := c.byHead(ctx, branch)
-	if err != nil || len(ns) == 0 {
+	var ps []struct{ Number int }
+	if err := c.ghJSON(ctx, &ps, "pr", "list", "--head", branch, "--state", "all", "--json", "number", "--limit", "5"); err != nil {
 		return nil, err
 	}
-	return c.complete(ctx, ns[0])
+	if len(ps) == 0 {
+		return nil, nil
+	}
+	sort.Slice(ps, func(i, j int) bool { return ps[i].Number > ps[j].Number })
+	return c.PR(ctx, strconv.Itoa(ps[0].Number))
 }
 
 // Merge merges the PR with method, only if its head is still head. On a
-// branch with a merge queue it does what gh pr merge does: it enables auto
-// merge at that head, which adds the PR to the queue, and a PR already in the
-// queue is left there.
+// branch with a merge queue, gh adds the PR to the queue instead, and leaves
+// a PR already in it there.
 func (c *Client) Merge(ctx context.Context, number int, method, head string) error {
-	var out struct {
-		Repository struct {
-			PullRequest *struct {
-				ID      string `json:"id"`
-				Queue   bool   `json:"isMergeQueueEnabled"`
-				InQueue bool   `json:"isInMergeQueue"`
-			} `json:"pullRequest"`
-		} `json:"repository"`
-	}
-	const q = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id isMergeQueueEnabled isInMergeQueue } }
-}`
-	if err := c.query(ctx, q, map[string]any{"number": number}, &out); err != nil {
-		return err
-	}
-	pr := out.Repository.PullRequest
-	if pr == nil {
-		return fmt.Errorf("github: no pull request #%d in %s/%s", number, c.repo.Owner, c.repo.Name)
-	}
-	if pr.InQueue {
-		return nil
-	}
-	if pr.Queue {
-		const m = `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
-  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}) { clientMutationId }
-}`
-		return c.query(ctx, m, map[string]any{"id": pr.ID, "method": strings.ToUpper(method), "head": head}, &struct{}{})
-	}
-	return c.send(ctx, http.MethodPut, "/pulls/"+strconv.Itoa(number)+"/merge",
-		map[string]string{"merge_method": method, "sha": head})
+	_, err := c.gh(ctx, nil, "pr", "merge", strconv.Itoa(number), "--"+method, "--match-head-commit", head)
+	return err
 }
 
 // Review posts a comment review. The reviewer may share the author's GitHub
 // account, and GitHub refuses an approval of one's own PR, so the verdict is
 // in the body, not the review state.
 func (c *Client) Review(ctx context.Context, number int, body string) error {
-	return c.send(ctx, http.MethodPost, "/pulls/"+strconv.Itoa(number)+"/reviews",
-		map[string]string{"body": body, "event": "COMMENT"})
+	_, err := c.gh(ctx, []byte(body), "pr", "review", strconv.Itoa(number), "--comment", "--body-file", "-")
+	return err
 }
 
 // CreatePR opens a PR from branch into base and returns it.
 func (c *Client) CreatePR(ctx context.Context, branch, base, title, body string) (*PR, error) {
-	if err := c.connect(ctx); err != nil {
-		return nil, err
-	}
-	b, err := json.Marshal(map[string]string{"head": branch, "base": base, "title": title, "body": body})
+	out, err := c.gh(ctx, []byte(body), "pr", "create", "--head", branch, "--base", base, "--title", title, "--body-file", "-")
 	if err != nil {
 		return nil, err
 	}
-	var out struct {
-		Number int `json:"number"`
+	// gh prints the new PR's URL last.
+	f := strings.Fields(string(out))
+	if len(f) == 0 {
+		return nil, fmt.Errorf("github: gh pr create printed no URL")
 	}
-	if err := c.rest.DoWithContext(ctx, http.MethodPost, c.repoPath()+"/pulls", bytes.NewReader(b), &out); err != nil {
-		return nil, err
-	}
-	return c.byNumber(ctx, out.Number)
+	return c.PR(ctx, f[len(f)-1])
 }
 
 // Comment posts a PR comment.
 func (c *Client) Comment(ctx context.Context, number int, body string) error {
-	return c.send(ctx, http.MethodPost, "/issues/"+strconv.Itoa(number)+"/comments", map[string]string{"body": body})
+	_, err := c.gh(ctx, []byte(body), "pr", "comment", strconv.Itoa(number), "--body-file", "-")
+	return err
+}
+
+// bodies returns the bodies of a PR's comments or reviews (field), oldest
+// first.
+func (c *Client) bodies(ctx context.Context, number int, field string) ([]string, error) {
+	var out map[string][]struct {
+		Body string `json:"body"`
+	}
+	if err := c.ghJSON(ctx, &out, "pr", "view", strconv.Itoa(number), "--json", field); err != nil {
+		return nil, err
+	}
+	var bs []string
+	for _, x := range out[field] {
+		bs = append(bs, x.Body)
+	}
+	return bs, nil
 }
 
 // CommentBodies returns the bodies of all of a PR's comments, oldest first.
 func (c *Client) CommentBodies(ctx context.Context, number int) ([]string, error) {
-	var bodies []string
-	for page := 1; ; page++ {
-		var out []struct {
-			Body string `json:"body"`
-		}
-		if err := c.get(ctx, fmt.Sprintf("/issues/%d/comments?per_page=100&page=%d", number, page), &out); err != nil {
-			return nil, err
-		}
-		for _, x := range out {
-			bodies = append(bodies, x.Body)
-		}
-		if len(out) < 100 {
-			return bodies, nil
-		}
-	}
-}
-
-// FailedLog returns the end of each failed job's log in a workflow run.
-func (c *Client) FailedLog(ctx context.Context, runID int64, lines int) (string, error) {
-	var jobs struct {
-		Jobs []struct {
-			ID         int64  `json:"id"`
-			Name       string `json:"name"`
-			Conclusion string `json:"conclusion"`
-		} `json:"jobs"`
-	}
-	if err := c.get(ctx, "/actions/runs/"+strconv.FormatInt(runID, 10)+"/jobs?filter=latest&per_page=100", &jobs); err != nil {
-		return "", err
-	}
-	var out []string
-	for _, j := range jobs.Jobs {
-		if j.Conclusion != "failure" {
-			continue
-		}
-		resp, err := c.rest.RequestWithContext(ctx, http.MethodGet, c.repoPath()+"/actions/jobs/"+strconv.FormatInt(j.ID, 10)+"/logs", nil)
-		if err != nil {
-			return "", err
-		}
-		b, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return "", err
-		}
-		all := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-		if len(all) > lines {
-			all = all[len(all)-lines:]
-		}
-		out = append(out, "== "+j.Name+"\n"+strings.Join(all, "\n"))
-	}
-	return strings.Join(out, "\n\n"), nil
+	return c.bodies(ctx, number, "comments")
 }
 
 // ReviewBodies returns the bodies of all of a PR's reviews, oldest first.
 func (c *Client) ReviewBodies(ctx context.Context, number int) ([]string, error) {
-	const q = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { body } }
-  } }
-}`
-	var bodies []string
-	var after any // nil: the first page
-	for {
-		var out struct {
-			Repository struct {
-				PullRequest *struct {
-					Reviews struct {
-						PageInfo struct {
-							HasNextPage bool   `json:"hasNextPage"`
-							EndCursor   string `json:"endCursor"`
-						} `json:"pageInfo"`
-						Nodes []struct {
-							Body string `json:"body"`
-						} `json:"nodes"`
-					} `json:"reviews"`
-				} `json:"pullRequest"`
-			} `json:"repository"`
-		}
-		if err := c.query(ctx, q, map[string]any{"number": number, "after": after}, &out); err != nil {
-			return nil, err
-		}
-		pr := out.Repository.PullRequest
-		if pr == nil {
-			return nil, fmt.Errorf("github: no pull request #%d in %s/%s", number, c.repo.Owner, c.repo.Name)
-		}
-		for _, n := range pr.Reviews.Nodes {
-			bodies = append(bodies, n.Body)
-		}
-		if !pr.Reviews.PageInfo.HasNextPage {
-			return bodies, nil
-		}
-		after = pr.Reviews.PageInfo.EndCursor
+	return c.bodies(ctx, number, "reviews")
+}
+
+// FailedLog returns the end of each failed job's log in a workflow run: the
+// lines of its failed steps.
+func (c *Client) FailedLog(ctx context.Context, runID int64, lines int) (string, error) {
+	out, err := c.gh(ctx, nil, "run", "view", strconv.FormatInt(runID, 10), "--log-failed")
+	if err != nil {
+		return "", err
 	}
+	// Each line is "job<TAB>step<TAB>text".
+	var jobs []string
+	logs := map[string][]string{}
+	for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		f := strings.SplitN(l, "\t", 3)
+		if len(f) < 3 {
+			continue
+		}
+		if _, ok := logs[f[0]]; !ok {
+			jobs = append(jobs, f[0])
+		}
+		logs[f[0]] = append(logs[f[0]], f[2])
+	}
+	var parts []string
+	for _, j := range jobs {
+		all := logs[j]
+		if len(all) > lines {
+			all = all[len(all)-lines:]
+		}
+		parts = append(parts, "== "+j+"\n"+strings.Join(all, "\n"))
+	}
+	return strings.Join(parts, "\n\n"), nil
 }
 
 // RerunFailed reruns the failed and cancelled jobs of a completed workflow run.
 func (c *Client) RerunFailed(ctx context.Context, runID int64) error {
-	return c.send(ctx, http.MethodPost, "/actions/runs/"+strconv.FormatInt(runID, 10)+"/rerun-failed-jobs", nil)
+	_, err := c.gh(ctx, nil, "run", "rerun", strconv.FormatInt(runID, 10), "--failed")
+	return err
 }
 
 // ClosePR comments on an open PR, then closes it.
 func (c *Client) ClosePR(ctx context.Context, number int, comment string) error {
-	n := strconv.Itoa(number)
-	if err := c.send(ctx, http.MethodPost, "/issues/"+n+"/comments", map[string]string{"body": comment}); err != nil {
-		return err
-	}
-	return c.send(ctx, http.MethodPatch, "/pulls/"+n, map[string]string{"state": "closed"})
-}
-
-// UpdateBranch merges the base branch into the PR branch on GitHub (no force
-// push). A branch already up to date is not an error, as with gh. GitHub's
-// refusal on a conflict says "merge conflict".
-func (c *Client) UpdateBranch(ctx context.Context, number int) error {
-	err := c.send(ctx, http.MethodPut, "/pulls/"+strconv.Itoa(number)+"/update-branch", nil)
-	var he *api.HTTPError
-	if errors.As(err, &he) && he.StatusCode == http.StatusUnprocessableEntity &&
-		strings.Contains(strings.ToLower(he.Message), "no new commits") {
-		return nil
-	}
+	_, err := c.gh(ctx, nil, "pr", "close", strconv.Itoa(number), "--comment", comment)
 	return err
 }
 
-// Slug returns owner/name of the checkout's GitHub repo (its origin remote).
+// UpdateBranch merges the base branch into the PR branch on GitHub (no force
+// push). A branch already up to date is not an error. gh's refusal on a
+// conflict says "conflicts".
+func (c *Client) UpdateBranch(ctx context.Context, number int) error {
+	_, err := c.gh(ctx, nil, "pr", "update-branch", strconv.Itoa(number))
+	return err
+}
+
+// Slug returns owner/name of the checkout's GitHub repo, as gh resolves it.
 func (c *Client) Slug(ctx context.Context) (string, error) {
-	if err := c.connect(ctx); err != nil {
-		return "", err
-	}
-	return c.repo.Owner + "/" + c.repo.Name, nil
+	out, err := c.gh(ctx, nil, "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+	return strings.TrimSpace(string(out)), err
 }
 
 // DefaultBranch returns the repo's default branch from GitHub.
 func (c *Client) DefaultBranch(ctx context.Context) (string, error) {
-	var repo struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	err := c.get(ctx, "", &repo)
-	return repo.DefaultBranch, err
+	out, err := c.gh(ctx, nil, "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+	return strings.TrimSpace(string(out)), err
 }
 
 // isNotFound reports whether err is GitHub answering 404.
@@ -644,13 +356,33 @@ type Rules struct {
 var AllMethods = []string{"squash", "merge", "rebase"}
 
 // BranchRules reads the merge methods and required checks branch accepts.
+//
+// It calls the REST API through go-gh rather than gh api: a branch with no
+// classic protection answers 404, which only a typed error tells apart from a
+// real failure.
 func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error) {
+	slug, err := c.Slug(ctx)
+	if err != nil {
+		return nil, err
+	}
+	opts := api.ClientOptions{Timeout: sh.Timeout} // bounded, as gh is by sh.Run
+	if c.transport != nil {
+		opts.Transport, opts.AuthToken = c.transport, "test"
+	}
+	rest, err := api.NewRESTClient(opts)
+	if err != nil {
+		return nil, err
+	}
+	get := func(path string, v any) error {
+		return rest.DoWithContext(ctx, http.MethodGet, "repos/"+slug+path, nil, v)
+	}
+
 	var settings struct {
 		Squash bool `json:"allow_squash_merge"`
 		Merge  bool `json:"allow_merge_commit"`
 		Rebase bool `json:"allow_rebase_merge"`
 	}
-	if err := c.get(ctx, "", &settings); err != nil {
+	if err := get("", &settings); err != nil {
 		return nil, err
 	}
 	allowed := map[string]bool{"squash": settings.Squash, "merge": settings.Merge, "rebase": settings.Rebase}
@@ -659,7 +391,7 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 		Type       string          `json:"type"`
 		Parameters json.RawMessage `json:"parameters"`
 	}
-	if err := c.get(ctx, "/rules/branches/"+url.PathEscape(branch), &rules); err != nil {
+	if err := get("/rules/branches/"+url.PathEscape(branch), &rules); err != nil {
 		return nil, err
 	}
 	r := &Rules{}
@@ -712,7 +444,7 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 			} `json:"checks"`
 		} `json:"required_status_checks"`
 	}
-	if err := c.get(ctx, "/branches/"+url.PathEscape(branch)+"/protection", &p); err != nil && !isNotFound(err) {
+	if err := get("/branches/"+url.PathEscape(branch)+"/protection", &p); err != nil && !isNotFound(err) {
 		return nil, err
 	}
 	if p.Linear != nil && p.Linear.Enabled {
@@ -743,29 +475,9 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 // RecentCheckNames returns the check names seen on recent merged PRs, for repos
 // with no required checks in their rules.
 func (c *Client) RecentCheckNames(ctx context.Context) ([]string, error) {
-	const q = `query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(states: [MERGED], first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...pr } }
-  }
-}
-` + prFields
-	var out struct {
-		Repository struct {
-			PullRequests struct {
-				Nodes []*prNode `json:"nodes"`
-			} `json:"pullRequests"`
-		} `json:"repository"`
-	}
-	if err := c.query(ctx, q, nil, &out); err != nil {
+	var ps []PR
+	if err := c.ghJSON(ctx, &ps, "pr", "list", "--state", "merged", "--limit", "5", "--json", "statusCheckRollup"); err != nil {
 		return nil, err
-	}
-	var ps []*PR
-	for _, n := range out.Repository.PullRequests.Nodes {
-		p, err := c.complete(ctx, n)
-		if err != nil {
-			return nil, err
-		}
-		ps = append(ps, p)
 	}
 	seen := map[string]bool{}
 	var names []string
