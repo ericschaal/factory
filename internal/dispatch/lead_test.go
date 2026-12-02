@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -57,10 +58,7 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", PR: pr,
 		Started: time.Now(), Ended: time.Now(),
 		Question: contract.NewQuestion("Split it?", "A, because small", "yes: two PRs", "no: one PR")}
-	if err := h.bd.Comment(h.ctx, id, "r1", rec.String()); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.bd.Update(h.ctx, id, "r1", beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
 		t.Fatal(err)
 	}
 	st := Status(h.ctx, h.global, h.d.Repos)

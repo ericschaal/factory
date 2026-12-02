@@ -7,7 +7,7 @@
 //	 ├─ runs      time out, reap finished runs, heartbeat live ones
 //	 └─ per repo
 //	     ├─ recover  claims held by runs that no longer exist
-//	     ├─ observe  one View per pipeline bead (bd, run records, PR, CI, git)
+//	     ├─ observe  one View per pipeline bead (bd and its state, PR, CI, git)
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
 //	     └─ start    pipeline.Schedule under the caps, then claim and launch
@@ -68,8 +68,8 @@ type Repo struct {
 
 	rules *github.Rules // read from GitHub at start and after a refused merge
 
-	histMu sync.Mutex
-	hist   map[string]*runrec.History // by bead id; see history
+	// onRecord, when set (tests), hears every record committed to a bead.
+	onRecord func(id string, d runrec.Doc)
 }
 
 // Tunables. They are constants of the design, not settings.
@@ -79,7 +79,7 @@ const (
 	StuckAfter      = 24 * time.Hour
 	LimitProbe      = time.Hour // retry after a usage limit with no reset time
 	actorDispatcher = "factory-dispatcher"
-	runPrefix       = runrec.FactoryAuthor
+	runPrefix       = runrec.RunPrefix
 )
 
 // Dispatcher runs the loop.
@@ -98,6 +98,10 @@ type Dispatcher struct {
 	runs     map[string]*liveRun
 	lastTick time.Time
 	digestAt map[string]time.Time // last digest attempt per repo
+	// Backlog refinement: rounds going, by repo, and each repo's last round.
+	refines    map[string]*refineRun
+	refineLast map[string]pipeline.LastRefine
+	refineWG   sync.WaitGroup
 }
 
 // New fills in defaults.
@@ -110,7 +114,8 @@ func New(g *config.Global, repos []*Repo, b agent.Backend, n notify.Notifier, ou
 	}
 	return &Dispatcher{Global: g, Repos: repos, Backend: b, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now,
-		runs: map[string]*liveRun{}, digestAt: map[string]time.Time{}}
+		runs: map[string]*liveRun{}, digestAt: map[string]time.Time{},
+		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}}
 }
 
 func (d *Dispatcher) logf(format string, a ...any) {
@@ -233,7 +238,6 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	for _, r := range d.Repos {
 		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: "usage limit reset"})
 	}
-	d.send(ctx, notify.Message{Text: "Usage limit reset: the factory is starting runs again."})
 }
 
 // paused reports why new runs may not start, "" if they may.

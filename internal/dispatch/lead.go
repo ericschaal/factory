@@ -89,23 +89,33 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 	return msg
 }
 
-// Answer comments the lead's answer and reopens the bead (also `factory answer`).
+// Answer gives the bead the lead's answer and reopens it (also `factory
+// answer`), in one write guarded on the bead still being blocked: a second
+// press of the same answer finds it open and writes nothing. The answer is
+// then left as a comment, for people.
 func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	if !b.Has(beads.NeedsHuman) {
+	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
 		return "", fmt.Errorf("not waiting on you (status %s)", b.Status)
 	}
-	if err := r.BD.Comment(ctx, id, "", text); err != nil {
+	s, err := r.state(ctx, b)
+	if err != nil {
 		return "", err
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Status: "open", Remove: []string{beads.NeedsHuman}}); err != nil {
+	u := beads.Update{IfStatus: "blocked", Status: "open", Remove: []string{beads.NeedsHuman},
+		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})}
+	if err := r.BD.Update(ctx, id, "", u); err != nil {
+		if errors.Is(err, beads.ErrGuard) {
+			return "", fmt.Errorf("not waiting on you any more: answered already?")
+		}
 		return "", err
 	}
+	_ = r.BD.Comment(ctx, id, "", text)
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
-	return fmt.Sprintf("%s answered; back to work at %s.", notify.Tag(r.Name, id), b.Stage()), nil
+	return notify.Tag(r.Name, id) + " answered; back to work.", nil
 }
 
 // drop is the lead's drop: /drop, an escalation's Drop button.
@@ -114,15 +124,19 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return err.Error()
 	}
+	if b.Status == "closed" {
+		// A second tap on Drop: the first one finished the job.
+		return notify.Tag(r.Name, id) + " is already closed."
+	}
 	if b.Status == "in_progress" {
 		return fmt.Sprintf("%s: a run holds the bead (%s); not dropped. Try again when it ends.", notify.Tag(r.Name, id), b.Assignee)
 	}
-	h, err := r.BD.History(ctx, id)
+	s, err := r.state(ctx, b)
 	if err != nil {
 		return err.Error()
 	}
 	var pr *github.PR
-	if u := pipeline.Fold(h).PR; u != "" {
+	if u := s.PR; u != "" {
 		pr, err = r.GH.PR(ctx, u)
 	} else {
 		pr, err = r.GH.FindPR(ctx, "bead/"+id)
@@ -178,7 +192,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	id := newID(runPrefix+"plan-", d.Now())
 	spec := agent.Spec{
 		Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:plan-beads plan " + text,
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: plannerForbidden,
+		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: ownerForbidden,
 		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
 	}
 	run, err := d.Backend.Start(ctx, spec)
@@ -186,15 +200,15 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
-	d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning: " + oneLine(text, 200)})
+	_ = r.Log.Add(events.Event{Run: id, Event: "plan.started", Detail: oneLine(text, 160)})
 	go func() {
 		ctx := context.Background()
 		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
 	}()
 }
 
-// The headless planner reads bd but writes nothing: its plan is applied here.
-var plannerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
+// The headless product owner reads bd but writes nothing: its plan is applied here.
+var ownerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
 	"Bash(bd create:*)", "Bash(bd update:*)", "Bash(bd close:*)", "Bash(bd comment:*)", "Bash(bd dep:*)", "Bash(bd delete:*)"}
 
 // planned waits for a headless planning run, repairs a rejected plan in the
@@ -289,10 +303,10 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 		switch {
 		case b.Has(beads.NeedsHuman):
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer " + b.ID}
-			if h, err := r.BD.History(ctx, b.ID); err == nil {
-				if rec := h.Latest(nil); rec != nil {
-					it.Link = rec.PR
-					it.Detail = oneLine(rec.Ask(), 160)
+			if s, err := r.state(ctx, b); err == nil {
+				it.Link = s.PR
+				if s.Question != nil {
+					it.Detail = oneLine(s.Question.Ask, 160)
 				}
 			}
 			items = append(items, it)
@@ -368,8 +382,8 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			}
 			state := statusWord(&x)
 			pr := ""
-			if h, err := r.BD.History(ctx, x.ID); err == nil {
-				pr = pipeline.Fold(h).PR
+			if s, err := r.state(ctx, &x); err == nil {
+				pr = s.PR
 			}
 			if state == "queued" && pr == "" {
 				queued++ // not started: counted, not listed

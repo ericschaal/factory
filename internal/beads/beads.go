@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -43,10 +42,26 @@ type Bead struct {
 	Assignee           string    `json:"assignee"`
 	Labels             []string  `json:"labels"`
 	Parent             string    `json:"parent"`
-	CommentCount       int       `json:"comment_count"`
 	CreatedAt          time.Time `json:"created_at"`
+	CreatedBy          string    `json:"created_by"`
+	UpdatedAt          time.Time `json:"updated_at"`
 	StartedAt          time.Time `json:"started_at"`
+	Dependencies       []Dep     `json:"dependencies"`
+	DependentCount     int       `json:"dependent_count"`
+	CommentCount       int       `json:"comment_count"`
+	// Metadata is the bead's custom metadata by key; the dispatcher keeps its
+	// state under MetaKey.
+	Metadata map[string]json.RawMessage `json:"metadata"`
 }
+
+// Dep is one of a bead's dependencies, as bd list shows it.
+type Dep struct {
+	DependsOn string `json:"depends_on_id"`
+	Type      string `json:"type"`
+}
+
+// MetaKey is the metadata key that holds the dispatcher's state for a bead.
+const MetaKey = "factory"
 
 // Has reports whether the bead has a label.
 func (b *Bead) Has(label string) bool {
@@ -133,6 +148,11 @@ func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error)
 	return decode[[]Bead](c.bd(ctx, args...))
 }
 
+// ListFull is List with every bead's text: description, design and criteria.
+func (c *Client) ListFull(ctx context.Context, status string) ([]Bead, error) {
+	return decode[[]Bead](c.bd(ctx, "list", "--json", "-n", "0", "--status", status))
+}
+
 // Ready returns unblocked open beads carrying any of the labels, by priority.
 func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 	args := []string{"ready", "--json", "--brief", "-n", "0"}
@@ -145,20 +165,6 @@ func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 // Children returns an epic's children.
 func (c *Client) Children(ctx context.Context, id string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, "children", id, "--json"))
-}
-
-// Comments returns a bead's comments, oldest first.
-func (c *Client) Comments(ctx context.Context, id string) ([]runrec.Comment, error) {
-	return decode[[]runrec.Comment](c.bd(ctx, "comments", id, "--json"))
-}
-
-// History returns the bead's comments with run records parsed.
-func (c *Client) History(ctx context.Context, id string) (*runrec.History, error) {
-	cs, err := c.Comments(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return runrec.NewHistory(cs), nil
 }
 
 // Claim atomically claims the bead for actor.
@@ -201,6 +207,17 @@ type Update struct {
 	Assignee   *string
 	Add        []string
 	Remove     []string
+	// Text, when set, replaces the bead's planning fields in the same write.
+	Text *Text
+	// State, when set, replaces the dispatcher's state (metadata MetaKey) in
+	// the same write.
+	State any
+}
+
+// Text is a bead's planning fields.
+type Text struct {
+	Title, Description, Acceptance, Design string
+	Priority                               int
 }
 
 // Ptr returns &s, for Update's optional fields.
@@ -225,11 +242,22 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 	if u.Assignee != nil {
 		args = append(args, "--assignee", *u.Assignee)
 	}
+	if t := u.Text; t != nil {
+		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance,
+			"--design", t.Design, "--priority", strconv.Itoa(t.Priority))
+	}
 	for _, l := range u.Remove {
 		args = append(args, "--remove-label", l)
 	}
 	for _, l := range u.Add {
 		args = append(args, "--add-label", l)
+	}
+	if u.State != nil {
+		js, err := json.Marshal(map[string]any{MetaKey: u.State})
+		if err != nil {
+			return err
+		}
+		args = append(args, "--metadata", string(js))
 	}
 	_, err := c.bd(ctx, args...)
 	return err

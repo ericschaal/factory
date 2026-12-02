@@ -24,8 +24,8 @@ func bead(id, stage string, labels ...string) *beads.Bead {
 	return &beads.Bead{ID: id, Title: id, Status: "open", Priority: 2, CreatedAt: t0, Labels: append([]string{stage}, labels...)}
 }
 
-// rec is a record comment written by a factory run, from "key: value" lines.
-func rec(at time.Time, lines ...string) runrec.Comment {
+// rec is a record event, from "key: value" lines.
+func rec(at time.Time, lines ...string) Event {
 	f := map[string]string{}
 	for _, ln := range lines {
 		k, v, _ := strings.Cut(ln, ":")
@@ -46,13 +46,19 @@ func rec(at time.Time, lines ...string) runrec.Comment {
 	if q := f["question"]; q != "" {
 		w.Question = &contract.Question{Ask: q}
 	}
-	return runrec.Comment{Author: "factory-" + f["run"], Created: at, Text: w.String()}
+	return recW(at, w)
 }
 
-func hist(cs ...runrec.Comment) *runrec.History { return runrec.NewHistory(cs) }
+// recW is the event of a record written at.
+func recW(at time.Time, w runrec.Write) Event {
+	d := w.Doc()
+	return Event{At: at, Record: &d}
+}
+
+func hist(es ...Event) []Event { return es }
 
 // st is the state the records leave.
-func st(cs ...runrec.Comment) State { return Fold(hist(cs...)) }
+func st(es ...Event) State { return fold(es...) }
 
 func pr(head string) *github.PR {
 	return &github.PR{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", HeadRefName: "bead/x", HeadRefOid: head, Mergeable: "MERGEABLE"}
@@ -92,7 +98,7 @@ func TestNoPR(t *testing.T) {
 	cases := []struct {
 		name  string
 		stage string
-		h     *runrec.History
+		h     []Event
 		want  string
 	}{
 		{"ci, first time: back to implement", beads.StageCI, hist(), "Move:stage:implement"},
@@ -103,7 +109,7 @@ func TestNoPR(t *testing.T) {
 		{"the escalation itself is no send-back", beads.StageCI, hist(asked), "Move:stage:implement"},
 	}
 	for _, c := range cases {
-		got := Decide(View{Bead: bead("b", c.stage), State: Fold(c.h)}, policy())
+		got := Decide(View{Bead: bead("b", c.stage), State: fold(c.h...)}, policy())
 		if describe(got) != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, describe(got), c.want)
 		}
@@ -130,20 +136,20 @@ func TestConflictHandoffAsksForUpdate(t *testing.T) {
 func TestChangesResumesAuthor(t *testing.T) {
 	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "sonnet", Session: "s-1", PR: "https://github.com/o/r/pull/7",
 		Implement: &contract.Implement{Outcome: "done"}}
-	h := hist(runrec.Comment{Text: w.String()})
-	s := Decide(View{Bead: bead("b", beads.StageChanges), State: Fold(h)}, policy()).(Start)
+	h := hist(recW(t0, w))
+	s := Decide(View{Bead: bead("b", beads.StageChanges), State: fold(h...)}, policy()).(Start)
 	if s.Model != "sonnet" || s.Session != "s-1" || s.Mode != "changes" {
 		t.Fatalf("%+v", s)
 	}
 }
 
 func TestChangesReason(t *testing.T) {
-	disp := func(mode, handoff string) runrec.Comment {
+	disp := func(mode, handoff string) Event {
 		return rec(t0, "run: d", "skill: dispatcher", "mode: "+mode, "handoff: "+handoff)
 	}
 	cases := []struct {
 		name string
-		h    *runrec.History
+		h    []Event
 		want string
 	}{
 		{"review", hist(rec(t0, "run: r", "skill: review-pr", "verdict: changes"), disp("crash", "x")), ChangesReview},
@@ -153,7 +159,7 @@ func TestChangesReason(t *testing.T) {
 		{"none", hist(), ""},
 	}
 	for _, c := range cases {
-		if got := Fold(c.h).Changes; got != c.want {
+		if got := fold(c.h...).Changes; got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -168,10 +174,10 @@ func TestImplementModel(t *testing.T) {
 		t.Errorf("size:m: %s", got)
 	}
 	crashed := hist(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
-	if got := ImplementModel(bead("b", beads.StageImplement), Fold(crashed), m); got != "opus" {
+	if got := ImplementModel(bead("b", beads.StageImplement), fold(crashed...), m); got != "opus" {
 		t.Errorf("retry: %s", got)
 	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "model:fable"), Fold(crashed), m); got != "fable" {
+	if got := ImplementModel(bead("b", beads.StageImplement, "model:fable"), fold(crashed...), m); got != "fable" {
 		t.Errorf("label: %s", got)
 	}
 }
@@ -182,7 +188,7 @@ func TestReviewSameModelFreshSession(t *testing.T) {
 		m := policy().Models
 		m.Review = review
 		h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus", "session: s-1", "pr: https://github.com/o/r/pull/7"))
-		s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: Fold(h), PR: pr("a")}, Policy{Models: m}).(Start)
+		s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(h...), PR: pr("a")}, Policy{Models: m}).(Start)
 		if !ok || s.Skill != runrec.SkillReview || s.Model != "opus" || s.Session != "" {
 			t.Errorf("review %v: %+v", review, s)
 		}
@@ -333,13 +339,13 @@ func TestReviewApprovalKeepsFirstPlace(t *testing.T) {
 		rec(t0.Add(4*time.Hour), "run: r4", "skill: review-pr", "pr: "+u, "head: a3", "verdict: none"),
 		rec(t0.Add(5*time.Hour), "run: r5", "skill: review-pr", "pr: "+u, "head: a2", "verdict: merge"),
 	)
-	a := ReviewApproval(Fold(h), u)
+	a := ReviewApproval(fold(h...), u)
 	if !a.Since.Equal(t0) || a.Reviewed != "a2" {
 		t.Fatalf("%+v", a)
 	}
 	h2 := hist(rec(t0, "run: r1", "skill: review-pr", "pr: "+u, "head: a1", "verdict: merge"),
 		rec(t0.Add(time.Hour), "run: r2", "skill: review-pr", "pr: "+u, "head: a2", "verdict: changes"))
-	if ReviewApproval(Fold(h2), u).Reviewed != "" {
+	if ReviewApproval(fold(h2...), u).Reviewed != "" {
 		t.Fatal("a later changes verdict withdraws the approval")
 	}
 }
@@ -396,32 +402,32 @@ func TestBusyAreas(t *testing.T) {
 func TestClassify(t *testing.T) {
 	held := &beads.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
 	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
-	if o := Classify("run-2", held, hist(), Exit{}); o.Kind != Failed || o.Escalate {
+	if o := Classify("run-2", held, st(), Exit{}); o.Kind != Failed || o.Escalate {
 		t.Errorf("first crash: %+v", o)
 	}
-	if o := Classify("run-2", held, crashOnce, Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
+	if o := Classify("run-2", held, fold(crashOnce...), Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
 		t.Errorf("second failure: %+v", o)
 	}
-	if o := Classify("run-2", held, crashOnce, Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
+	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
 		t.Errorf("limit: %+v", o)
 	}
 	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
-	if o := Classify("run-2", held, limitBetween, Exit{}); !o.Escalate {
+	if o := Classify("run-2", held, fold(limitBetween...), Exit{}); !o.Escalate {
 		t.Errorf("an interruption does not reset the failure count: %+v", o)
 	}
-	answered := runrec.NewHistory([]runrec.Comment{crashOnce.Comments[0], {Author: "eric", Text: "Try again, the flaky test is fixed."}})
-	if o := Classify("run-2", held, answered, Exit{}); o.Escalate {
+	answered := hist(crashOnce[0], answer("Try again, the flaky test is fixed."))
+	if o := Classify("run-2", held, fold(answered...), Exit{}); o.Escalate {
 		t.Errorf("the lead's answer starts a fresh count: %+v", o)
 	}
-	if o := Classify("run-2", held, hist(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
+	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)
 	}
 	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}
-	if o := Classify("run-2", blocked, hist(), Exit{}); o.Kind != Escalated {
+	if o := Classify("run-2", blocked, st(), Exit{}); o.Kind != Escalated {
 		t.Errorf("escalated: %+v", o)
 	}
 	moved := &beads.Bead{ID: "b", Status: "open", Labels: []string{beads.StageCI}}
-	if o := Classify("run-2", moved, hist(), Exit{}); o.Kind != Advanced {
+	if o := Classify("run-2", moved, st(), Exit{}); o.Kind != Advanced {
 		t.Errorf("advanced: %+v", o)
 	}
 }

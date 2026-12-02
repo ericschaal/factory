@@ -12,9 +12,9 @@ import (
 
 const prURL = "https://github.com/o/r/pull/7"
 
-func reviewRec(run, head string, rr contract.ReviewRecord) runrec.Comment {
+func reviewRec(run, head string, rr contract.ReviewRecord) Event {
 	w := runrec.Write{Run: run, Skill: runrec.SkillReview, Mode: "review", PR: prURL, Head: head, Review: &rr}
-	return runrec.Comment{Author: run, Created: t0, Text: w.String()}
+	return recW(t0, w)
 }
 
 func TestReviews(t *testing.T) {
@@ -22,7 +22,7 @@ func TestReviews(t *testing.T) {
 		return contract.Item{N: n, Change: contract.Change{Kind: "bug", Problem: "p", Fix: "f"}}
 	}
 	other := reviewRec("rx", "hx", contract.ReviewRecord{Verdict: "changes", Round: 1})
-	other.Text = strings.Replace(other.Text, prURL, "https://github.com/o/r/pull/6", 1) // an earlier PR
+	other.Record.PR = "https://github.com/o/r/pull/6" // an earlier PR
 	h := hist(
 		other,
 		reviewRec("r0", "h0", contract.ReviewRecord{Verdict: "changes", Round: 1}),
@@ -30,7 +30,7 @@ func TestReviews(t *testing.T) {
 		reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "none"}),
 		reviewRec("r3", "h3", contract.ReviewRecord{Verdict: "escalate", Round: 3, Items: []contract.Item{item(2), item(5)}}),
 	)
-	rh := Reviews(Fold(h), prURL)
+	rh := Reviews(fold(h...), prURL)
 	if rh.Round != 3 {
 		t.Errorf("round %d, want 3 (two changes verdicts; none, escalate and another PR's do not count)", rh.Round)
 	}
@@ -40,7 +40,7 @@ func TestReviews(t *testing.T) {
 	if len(rh.Earlier) != 2 || rh.Earlier[1].N != 5 || rh.NextItem != 6 {
 		t.Errorf("earlier %+v next %d", rh.Earlier, rh.NextItem)
 	}
-	if again := Reviews(Fold(h), "https://github.com/o/r/pull/6"); again.Round != 1 {
+	if again := Reviews(fold(h...), "https://github.com/o/r/pull/6"); again.Round != 1 {
 		t.Errorf("an earlier PR's reviews are gone once another PR is reviewed: %+v", again)
 	}
 	if first := Reviews(st(), prURL); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
@@ -49,19 +49,18 @@ func TestReviews(t *testing.T) {
 }
 
 func TestLeadAnswer(t *testing.T) {
-	lead := func(text string) runrec.Comment { return runrec.Comment{Author: "eric", Text: text} }
+	lead := answer
 	h := hist(
 		rec(t0, "run: r1", "skill: review-pr", "verdict: escalate"),
 		lead("Go with A."),
 		rec(t0, "run: d1", "skill: dispatcher", "mode: merge"),
-		runrec.Comment{Author: "factory-r2", Text: "not a record"},
 		lead("And keep it small."),
 	)
-	if got := Fold(h).Answer; got != "Go with A.\n\nAnd keep it small." {
+	if got := fold(h...).Answer; got != "Go with A.\n\nAnd keep it small." {
 		t.Errorf("%q", got)
 	}
 	h = hist(lead("early note"), rec(t0, "run: r1", "skill: implement-bead"))
-	if got := Fold(h).Answer; got != "" {
+	if got := fold(h...).Answer; got != "" {
 		t.Errorf("an answer before the last skill record: %q", got)
 	}
 }
@@ -136,7 +135,7 @@ func TestMergeFollowups(t *testing.T) {
 	}
 	cases := []struct {
 		name string
-		h    *runrec.History
+		h    []Event
 		want []string // title:type:status
 	}{
 		{"no merge review", hist(reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1})), nil},
@@ -147,7 +146,7 @@ func TestMergeFollowups(t *testing.T) {
 	}
 	for _, c := range cases {
 		var got []string
-		for _, s := range MergeFollowups(Fold(c.h), "f-1", prURL) {
+		for _, s := range MergeFollowups(fold(c.h...), "f-1", prURL) {
 			got = append(got, s.Title+":"+s.Type+":"+s.Status)
 			if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
 				t.Errorf("%s: spec %+v", c.name, s)

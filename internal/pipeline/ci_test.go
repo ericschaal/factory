@@ -17,7 +17,7 @@ func failed(conclusion string) github.Check {
 }
 
 // ciView is a red CI at head h1 with the given records before it.
-func ciView(conclusion string, records ...runrec.Comment) View {
+func ciView(conclusion string, records ...Event) View {
 	return View{Bead: bead("b", beads.StageCI), State: st(records...), PR: pr("h1"),
 		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}, Main: github.CI{State: "pass"}}
 }
@@ -48,16 +48,14 @@ func cancelledOnMain(v View) View {
 	return v
 }
 
-func rerunRec(kind string) runrec.Comment {
+func rerunRec(kind string) Event {
 	return rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h1", "rerun: "+kind, "checks: "+macos)
 }
 
-// leadRec is the lead's answer: a plain comment.
-func leadRec(text string) runrec.Comment {
-	return runrec.Comment{Author: "eric", Created: t0, Text: text}
-}
+// leadRec is the lead's answer.
+func leadRec(text string) Event { return answer(text) }
 
-func authorRec(head string, extra ...string) runrec.Comment {
+func authorRec(head string, extra ...string) Event {
 	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: sonnet", "head: " + head,
 		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
 }
@@ -74,7 +72,6 @@ func TestTriageCI(t *testing.T) {
 		{"cancelled after the limit: lead", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra")), "Escalate"},
 		{"cancelled after the lead's answer: rerun", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra"), leadRec("Fixed the runners.")), "Rerun:infra"},
 		{"cancelled again after the answer's reruns: lead", ciView("CANCELLED", rerunRec("infra"), leadRec("Fixed the runners."), rerunRec("infra"), rerunRec("infra")), "Escalate"},
-		{"a run's plain comment is no answer: lead", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra"), runrec.Comment{Author: "factory-run-1", Text: "oops"}), "Escalate"},
 		{"a failed check: straight to the author", ciView("FAILURE"), "Move:stage:changes"},
 		{"author called it flaky: rerun, no bead yet", ciView("FAILURE", authorRec("h1", "flaky: "+macos)), "Rerun:flaky"},
 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
@@ -112,14 +109,14 @@ func TestTriageCI(t *testing.T) {
 }
 
 // passView is CI green at head h1 after the given records.
-func passView(stage string, records ...runrec.Comment) View {
+func passView(stage string, records ...Event) View {
 	return View{Bead: bead("b", stage), State: st(records...), PR: pr("h1"), CI: github.CI{State: "pass"}}
 }
 
 // flakyRerun is the dispatcher's typed record of the flaky rerun at h1.
-func flakyRerun() runrec.Comment {
-	return runrec.Comment{Author: "factory-dispatcher", Text: runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
-		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []github.Check{failed("FAILURE")}})}.String()}
+func flakyRerun() Event {
+	return recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
+		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []github.Check{failed("FAILURE")}})})
 }
 
 // "Fix flaky CI check" is filed only once the rerun passes at that head.
@@ -168,8 +165,8 @@ func TestFlakyBeadCarriesEvidence(t *testing.T) {
 // A check that failed alongside the flaky one but was not claimed (an infra
 // failure) gets no bead.
 func TestFlakyBeadOnlyForClaimedChecks(t *testing.T) {
-	both := runrec.Comment{Author: "factory-dispatcher", Text: runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
-		Rerun: &runrec.Rerun{Kind: RerunFlaky, Checks: []string{"lint", macos}}}.String()}
+	both := recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
+		Rerun: &runrec.Rerun{Kind: RerunFlaky, Checks: []string{"lint", macos}}})
 	a := Decide(passView(beads.StageCI, authorRec("h1", "flaky: "+macos), both), policy()).(WithFollowups)
 	if len(a.Beads) != 1 || a.Beads[0].Title != "Fix flaky CI check: "+macos {
 		t.Fatalf("%+v", a.Beads)

@@ -1,9 +1,11 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -153,24 +155,25 @@ func TestStepNoPRAndQuestion(t *testing.T) {
 	}
 }
 
-// Fold reads every record, takes plain comments from people as answers, and
-// skips a factory run's comment that is not a record.
-func TestFold(t *testing.T) {
-	crash := runrec.Write{Run: "factory-1", Mode: runrec.ModeCrash}.String()
-	h := runrec.NewHistory([]runrec.Comment{
-		{Author: "factory-1", Text: crash},
-		{Author: "factory-2", Text: "factory-run v2\n{garbled"},
-		{Author: "factory-dispatcher", Text: crash},
-	})
-	if s := Fold(h); s.Failures != 2 || s.Answer != "" {
-		t.Errorf("garbled: %+v", s)
+func TestLoadState(t *testing.T) {
+	b := func(raw string) *beads.Bead {
+		bd := &beads.Bead{ID: "b"}
+		if raw != "" {
+			bd.Metadata = map[string]json.RawMessage{beads.MetaKey: json.RawMessage(raw)}
+		}
+		return bd
 	}
-	h.Comments = append(h.Comments, runrec.Comment{Author: "Eric", Text: "Retry."})
-	h.Records = append(h.Records, nil)
-	if s := Fold(h); s.Failures != 0 || s.Answer != "Retry." {
-		t.Errorf("answered: %+v", s)
+	if _, ok, err := LoadState(b("")); ok || err != nil {
+		t.Errorf("none: %v %v", ok, err)
 	}
-	if s := Fold(nil); s.PR != "" {
-		t.Error("nil history")
+	stored, _ := json.Marshal(fold(ev(1, runrec.Doc{PR: "p", Mode: runrec.ModeCrash})))
+	if s, ok, err := LoadState(b(string(stored))); !ok || err != nil || s.PR != "p" || s.Failures != 1 || s.V != StateVersion {
+		t.Errorf("round trip: %+v %v %v", s, ok, err)
+	}
+	if _, ok, err := LoadState(b(`{"v":99}`)); !ok || err == nil {
+		t.Error("a newer layout is an error, not a guess")
+	}
+	if _, ok, err := LoadState(b(`"garbled"`)); !ok || err == nil {
+		t.Error("a garbled state is an error")
 	}
 }

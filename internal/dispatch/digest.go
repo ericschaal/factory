@@ -67,12 +67,12 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.Diges
 		if b.Status == "closed" {
 			continue
 		}
-		h, err := r.BD.History(ctx, b.ID)
+		s, err := r.state(ctx, &b)
 		if err != nil {
 			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
 			continue
 		}
-		db := pipeline.DigestBead{Bead: b, State: pipeline.Fold(h), Required: r.Cfg.Repo.RequiredChecks}
+		db := pipeline.DigestBead{Bead: b, State: s, Required: r.Cfg.Repo.RequiredChecks}
 		if b.Stage() == beads.StageCI {
 			var err error
 			if u := db.State.PR; u != "" {
@@ -117,7 +117,8 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 		d.logf("%s digest: %v", r.Name, err)
 		return
 	}
-	text := pipeline.BuildDigest(open, evs, day, d.Now()).Markdown(prose, d.Now())
+	dg := pipeline.BuildDigest(open, evs, day, d.Now())
+	text := dg.Markdown(prose, d.Now())
 	text = fmt.Sprintf("# %s digest, %s\n\n%s\n", r.Name, day.Format("Mon Jan 2 2006"), strings.TrimSpace(text))
 	p := DigestPath(r, day)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -128,5 +129,25 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 		d.logf("%s digest: %v", r.Name, err)
 		return
 	}
-	d.send(ctx, notify.Message{Text: clip(text, 4000)})
+	d.send(ctx, digestNotice(r.Name, dg, d.Now()).Message())
+}
+
+// digestListed is how many waiting or stuck beads the digest notice names.
+const digestListed = 5
+
+// digestNotice is the digest in a few lines: the counts, then what waits on
+// the lead and what is stuck. The full digest stays in its file.
+func digestNotice(repo string, dg pipeline.Digest, now time.Time) notify.Notice {
+	n := notify.Notice{Kind: notify.Digest, Title: repo,
+		Line: fmt.Sprintf("%d closed today, %d waiting on you, %d stuck.", dg.Closed, len(dg.Waiting), len(dg.Stuck))}
+	for _, w := range dg.Waiting {
+		n.Body = append(n.Body, fmt.Sprintf("Waiting on you %s: %s (%s)", pipeline.Age(now.Sub(w.Since)), w.Title, w.ID))
+	}
+	for _, s := range dg.Stuck {
+		n.Body = append(n.Body, fmt.Sprintf("Stuck %s: %s (%s)", pipeline.Age(now.Sub(s.Since)), s.Title, s.ID))
+	}
+	if more := len(n.Body) - digestListed; more > 0 {
+		n.Body = append(n.Body[:digestListed], fmt.Sprintf("and %d more", more))
+	}
+	return n
 }

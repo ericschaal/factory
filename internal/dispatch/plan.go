@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,13 +13,14 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/schema"
 )
 
-// The planner's beads go through one door: a contract.Plan, checked whole
+// The product owner's beads go through one door: a contract.Plan, checked whole
 // against the beads that exist, then filed or groomed here. The interactive
-// planner hands its plan to `factory beads apply`; a headless planning run
+// product owner hands its plan to `factory beads apply`; a headless planning run
 // returns it as its result.
 
 // PlanSchema is the JSON Schema of a plan.
@@ -70,6 +72,11 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 		for _, d := range pb.Deps {
 			spec.Deps = append(spec.Deps, ref(d))
 		}
+		// The stage label comes last, with the bead's state and record, in
+		// one write: until then the dispatcher does not see the bead, so an
+		// adopted bead is never observed without its PR.
+		stage := stageOf(spec.Labels)
+		spec.Labels = slices.DeleteFunc(slices.Clone(spec.Labels), func(l string) bool { return l == stage })
 		mode := "plan"
 		id := pb.ID
 		if id == "" {
@@ -91,8 +98,20 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 			}
 		}
 		ids[pb.Key] = id
+		var s pipeline.State
+		status := ""
+		if mode == "groom" {
+			cur, err := r.BD.Show(ctx, id)
+			if err == nil {
+				status = cur.Status
+				s, err = r.state(ctx, cur)
+			}
+			if err != nil {
+				return b.String(), fmt.Errorf("groom %s: %w", id, err)
+			}
+		}
 		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Mode: mode, Model: model, Session: session,
-			Started: time.Now(), Ended: time.Now(), Outcome: stageOf(spec.Labels), Handoff: strings.TrimSpace(p.Notes)}
+			Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: strings.TrimSpace(p.Notes)}
 		if adopted {
 			pr, err := adopt(ctx, r, p.Adopt.Branch, id, pb)
 			if err != nil {
@@ -101,13 +120,23 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 			w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
 			w.Handoff = strings.TrimSpace("adopted branch " + p.Adopt.Branch + ". " + w.Handoff)
 		}
-		if err := r.BD.Comment(ctx, id, actorDispatcher, w.String()); err != nil {
+		u := beads.Update{IfAssignee: beads.Ptr("")} // not while a run holds it
+		if stage != "none" {
+			u.Add = []string{stage}
+			// bd ready skips a deferred bead: a ready one opens with its stage.
+			if status == "deferred" {
+				u.Status, u.IfStatus = "open", "deferred"
+			}
+		}
+		if err := r.commit(ctx, id, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+			warnings = append(warnings, id+": a run holds it; its stage and the plan's record were not written")
+		} else if err != nil {
 			return b.String(), err
 		}
 		if lint := r.BD.Lint(ctx, id); lint != "" {
 			warnings = append(warnings, lint)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", id, pb.Title, pb.Size, pb.Priority, stageOf(spec.Labels))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", id, pb.Title, pb.Size, pb.Priority, stage)
 	}
 	tw.Flush()
 	if len(warnings) > 0 {

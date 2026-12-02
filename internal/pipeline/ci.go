@@ -14,7 +14,7 @@ import (
 //   - Infra: every failed job was cancelled, timed out, or never started (a
 //     runner that did not come). Nobody's code failed, so the dispatcher
 //     reruns the failed jobs, up to MaxInfraReruns times at the same head,
-//     then asks the lead. Only reruns since the lead's latest comment count,
+//     then asks the lead. Only reruns since the lead's latest answer count,
 //     so the lead's answer reruns the jobs instead of asking again.
 //   - A check failed: it goes straight to the author, who knows the change.
 //     The author fixes it, or judges it flaky and unrelated to the change and
