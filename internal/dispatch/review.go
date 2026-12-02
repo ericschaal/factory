@@ -36,13 +36,12 @@ func (j *reviewJob) cleanup(r *Repo) { r.Git.RemoveWorktree(context.Background()
 
 // prepareReview gathers the review's input and checks out the PR head. Its
 // files are the brief and the diffs.
-func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.History) (*reviewJob, map[string]string, error) {
+func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.State) (*reviewJob, map[string]string, error) {
 	r := lr.repo
 	b, err := r.BD.Show(ctx, lr.bead.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	s := pipeline.Fold(h)
 	pr, err := r.findPR(ctx, b, s.PR)
 	if err != nil {
 		return nil, nil, err
@@ -161,7 +160,7 @@ func inCheckout(dir string) func(string) bool {
 
 // apply posts the GitHub review (marked with the run id, so it is posted
 // once), writes the record, and releases the bead.
-func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h *runrec.History) error {
+func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
 	r, in := lr.repo, j.In
 	rr, act := pipeline.DecideReview(in, j.rev)
 	marker := "<!-- factory-run: " + lr.id + " -->"
@@ -177,10 +176,7 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h *ru
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: "review", Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
 		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
-	if err := d.writeOnce(ctx, lr, h, w); err != nil {
-		return err
-	}
-	if err := d.releaseTo(ctx, lr, act); err != nil {
+	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
 		return err
 	}
 	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))

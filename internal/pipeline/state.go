@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 // the PR or head it is looking at, and a group kept for another one reads as
 // empty, so a new PR or a new push needs no reset.
 type State struct {
+	// V is the version of this layout, StateVersion.
+	V int `json:"v"`
 	// PR is the bead's PR, from the latest record that names one.
 	PR string `json:"pr,omitempty"`
 	// Author is the latest implement run.
@@ -92,8 +96,29 @@ type Event struct {
 	Answer string
 }
 
+// StateVersion is the layout of State that this dispatcher reads and writes.
+// A change that an older dispatcher would misread bumps it.
+const StateVersion = 1
+
+// LoadState reads the state stored on a bead. ok is false when the bead has
+// none. A state this dispatcher cannot read is an error, never a guess.
+func LoadState(b *beads.Bead) (s State, ok bool, err error) {
+	raw, ok := b.Metadata[beads.MetaKey]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return State{}, false, nil
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return State{}, true, fmt.Errorf("%s: metadata %s: %w", b.ID, beads.MetaKey, err)
+	}
+	if s.V != StateVersion {
+		return State{}, true, fmt.Errorf("%s: metadata %s is version %d; this dispatcher reads %d", b.ID, beads.MetaKey, s.V, StateVersion)
+	}
+	return s, true, nil
+}
+
 // Step is the state after e. It is pure: the time comes from the event.
 func Step(s State, e Event) State {
+	s.V = StateVersion
 	if e.Record == nil {
 		if a := strings.TrimSpace(e.Answer); a != "" {
 			s.Answer = joinAnswer(s.Answer, a)

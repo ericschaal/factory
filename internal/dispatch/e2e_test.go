@@ -364,9 +364,23 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "opus" {
 		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, opus", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
 	}
+	// The state is on the bead, and a hand comment is not an answer.
+	if err := h.r.BD.Comment(h.ctx, id, "eric", "a note, not an answer"); err != nil {
+		t.Fatal(err)
+	}
+	s, ok, err := pipeline.LoadState(h.show(id))
+	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Answer != "" {
+		t.Fatalf("state on the bead: %v %v %+v", ok, err, s)
+	}
 	// The lead answers; the bead goes back to work with a fresh failure count.
 	if _, err := Answer(h.ctx, h.r, id, "Try again."); err != nil {
 		t.Fatal(err)
+	}
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != "Try again." {
+		t.Errorf("state after the answer: %+v", s)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Try again."); err == nil {
+		t.Error("a second press of the answer was taken")
 	}
 	h.tick()
 	h.tick()

@@ -67,12 +67,12 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.Diges
 		if b.Status == "closed" {
 			continue
 		}
-		h, err := r.BD.History(ctx, b.ID)
+		s, err := r.state(ctx, &b)
 		if err != nil {
 			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
 			continue
 		}
-		db := pipeline.DigestBead{Bead: b, State: pipeline.Fold(h), Required: r.Cfg.Repo.RequiredChecks}
+		db := pipeline.DigestBead{Bead: b, State: s, Required: r.Cfg.Repo.RequiredChecks}
 		if b.Stage() == beads.StageCI {
 			var err error
 			if u := db.State.PR; u != "" {

@@ -118,9 +118,8 @@ const (
 
 // Outcome is what a finished run means for its bead.
 type Outcome struct {
-	Kind   string
-	Mode   string         // dispatcher record mode for Failed and Interrupted
-	Record *runrec.Record // the run's own record, for Advanced and Escalated
+	Kind string
+	Mode string // dispatcher record mode for Failed and Interrupted
 	// Failures counts this failure and the ones just before it at this stage.
 	Failures int
 	// Escalate: the second failure in a row; the bead goes to the lead.
@@ -129,7 +128,7 @@ type Outcome struct {
 
 // Classify judges a finished run from the bead's state after it, never from
 // the exit code: the outcome contract is a bd write, so bd is the truth.
-func Classify(run string, after *beads.Bead, h *runrec.History, e Exit) Outcome {
+func Classify(run string, after *beads.Bead, s State, e Exit) Outcome {
 	if after.Status == "in_progress" && after.Assignee == run {
 		switch {
 		case e.Result.ResumeFailed:
@@ -141,12 +140,11 @@ func Classify(run string, after *beads.Bead, h *runrec.History, e Exit) Outcome 
 		if e.TimedOut {
 			mode = runrec.ModeTimeout
 		}
-		n := Fold(h).Failures + 1
+		n := s.Failures + 1
 		return Outcome{Kind: Failed, Mode: mode, Failures: n, Escalate: n >= 2}
 	}
-	rec := h.Latest(func(r *runrec.Record) bool { return r.Run == run })
 	if after.Has(beads.NeedsHuman) && after.Status == "blocked" {
-		return Outcome{Kind: Escalated, Record: rec}
+		return Outcome{Kind: Escalated}
 	}
-	return Outcome{Kind: Advanced, Record: rec}
+	return Outcome{Kind: Advanced}
 }
