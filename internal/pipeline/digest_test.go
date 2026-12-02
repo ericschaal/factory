@@ -100,15 +100,17 @@ func TestMissing(t *testing.T) {
 
 func TestDigestProseAndPRError(t *testing.T) {
 	for _, tc := range []struct{ name, prose, want string }{
-		{"any level and trailing text", "# Shipped today\nA\n### in flight now\nB", "## Shipped\nA\n\n## Waiting"},
+		{"any level and trailing text", "# Shipped today\nA\n# in flight now\nB", "## Shipped\nA\n\n## Waiting"},
 		{"no sections keeps raw prose", "Just words.", "## Shipped\nJust words."},
 		{"empty", "", "## Shipped\nNone."},
+		{"hash-number line is text", "## Shipped\n#17 merged: fix CI\n## In flight\nB", "## Shipped\n#17 merged: fix CI\n\n## Waiting"},
+		{"sub-heading stays inside", "## Shipped\nA\n### details\nmore\n## In flight\nB", "## Shipped\nA\n### details\nmore\n\n## Waiting"},
 	} {
 		if md := (Digest{}).Markdown(tc.prose, digestNow); !strings.Contains(md, tc.want) {
 			t.Errorf("%s:\n%s", tc.name, md)
 		}
 	}
-	if md := (Digest{}).Markdown("# Shipped today\nA\n### in flight now\nB", digestNow); !strings.Contains(md, "## In flight\nB") {
+	if md := (Digest{}).Markdown("# Shipped today\nA\n# in flight now\nB", digestNow); !strings.Contains(md, "## In flight\nB") {
 		t.Errorf("in flight lost:\n%s", md)
 	}
 	b := beads.Bead{ID: "x", Labels: []string{"stage:ci"}, Status: "open"}

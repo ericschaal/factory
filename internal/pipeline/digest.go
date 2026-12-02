@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -172,16 +173,27 @@ func (d Digest) NumbersMarkdown() string {
 	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d", d.Closed, d.Runs, d.Escalations)
 }
 
-// Section returns the body of the section whose heading (any "#" level)
-// starts with name, ignoring case and trailing text, or "" if there is none.
+var atxHeading = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)
+
+// Section returns the body of the section whose ATX heading ("#" to "######"
+// and a space) starts with name, ignoring case and trailing text, or "" if
+// there is none. The section ends at the next heading of the same or a higher
+// level; deeper headings stay inside it. A line like "#17 merged" is text.
 func Section(text, name string) string {
 	var out []string
-	in := false
+	in, level := false, 0
 	for _, ln := range strings.Split(text, "\n") {
-		if t := strings.TrimSpace(ln); strings.HasPrefix(t, "#") {
-			h := strings.TrimSpace(strings.TrimLeft(t, "#"))
-			in = len(h) >= len(name) && strings.EqualFold(h[:len(name)], name)
-			continue
+		if m := atxHeading.FindStringSubmatch(strings.TrimSpace(ln)); m != nil {
+			if in && len(m[1]) <= level {
+				in = false
+			}
+			if !in && len(m[2]) >= len(name) && strings.EqualFold(m[2][:len(name)], name) {
+				in, level = true, len(m[1])
+				continue
+			}
+			if !in {
+				continue
+			}
 		}
 		if in {
 			out = append(out, ln)
