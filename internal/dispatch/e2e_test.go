@@ -397,7 +397,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
 		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1])
 	}
-	if !strings.Contains(h.n.texts(), "/drop") {
+	if !strings.Contains(h.n.texts(), "Stuck: ") || !h.n.hasButton("Retry") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
 	if strings.Contains(recs[len(recs)-1].Question.Text(), "Drop") {
@@ -743,8 +743,8 @@ func TestE2ECITriage(t *testing.T) {
 			if n != 1 {
 				t.Errorf("want one flaky bead, got %d", n)
 			}
-			if msgs := h.n.texts(); !strings.Contains(msgs, "Filed: a check the author judged flaky passed on rerun.") {
-				t.Errorf("filing notice does not say the rerun passed:\n%s", msgs)
+			if msgs := h.n.texts(); strings.Contains(msgs, "Fix flaky CI check") {
+				t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
 			}
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {

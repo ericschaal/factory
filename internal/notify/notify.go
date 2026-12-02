@@ -6,12 +6,14 @@ package notify
 import (
 	"context"
 	"regexp"
+	"strings"
 )
 
-// Option is a reply button.
+// Option is a button: a reply button with Data, or a link with URL.
 type Option struct {
 	Label string
 	Data  string // returned in Reply.Data when pressed
+	URL   string // opened when pressed; Data is then unused
 }
 
 // Message is one outgoing message.
@@ -44,16 +46,79 @@ func (Noop) Replies(ctx context.Context) <-chan Reply {
 	return ch
 }
 
-// Every message about a bead starts with "[repo] bead-id", so a reply finds
-// its bead from the replied-to text alone, with nothing stored.
-var tagRE = regexp.MustCompile(`^\[([^\]\s]+)\] ([A-Za-z0-9][\w.-]*-[\w.]+)`)
+// Kind is what a notice reports, and so whether the lead must act. Only
+// these are pushed; everything else goes to the event log alone.
+type Kind int
 
-// Tag returns the tag line prefix for a bead.
+const (
+	Decision     Kind = iota + 1 // the lead must choose
+	Failed                       // the factory stopped on a bead and needs the lead
+	ReadyToMerge                 // the PR waits for the lead's merge
+	Merged                       // a result; nothing to do
+	Digest                       // the daily summary
+)
+
+var heads = map[Kind]string{
+	Decision:     "❓ Your call",
+	Failed:       "🛑 Stuck",
+	ReadyToMerge: "🟢 Ready to merge",
+	Merged:       "✅ Merged",
+	Digest:       "📋 Digest",
+}
+
+// Notice is a message for the lead, read at a glance: what happened and
+// whether to act on the first line, a sentence under it, the PR as a button.
+type Notice struct {
+	Kind       Kind
+	Repo, Bead string   // the bead it is about; "" for none
+	Title      string   // the bead's title, or what the notice covers
+	Line       string   // what happened or the ask, in one sentence
+	Body       []string // a few more short lines, such as a question's options
+	Link       string   // the PR
+	Options    []Option // reply buttons
+}
+
+// Message renders the notice. A notice about a bead ends with its tag, so a
+// reply finds the bead.
+func (n Notice) Message() Message {
+	lines := []string{heads[n.Kind] + ": " + oneLine(n.Title)}
+	if n.Line != "" {
+		lines = append(lines, oneLine(n.Line))
+	}
+	for _, l := range n.Body {
+		lines = append(lines, oneLine(l))
+	}
+	if n.Bead != "" {
+		lines = append(lines, Tag(n.Repo, n.Bead))
+	}
+	opts := append([]Option(nil), n.Options...)
+	if strings.HasPrefix(n.Link, "https://") { // Telegram refuses the whole message for a bad link
+		opts = append(opts, Option{Label: "Open PR", URL: n.Link})
+	}
+	return Message{Text: strings.Join(lines, "\n"), Options: opts}
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// A message about a bead carries its tag "[repo] bead-id": as its last line
+// in notices, at its start in older messages and in replies to the lead. A
+// reply finds its bead from the replied-to text alone, with nothing stored.
+const tagPat = `\[([^\]\s]+)\] ([A-Za-z0-9][\w.-]*-[\w.]+)`
+
+var (
+	lastTagRE  = regexp.MustCompile(`\n` + tagPat + `$`)
+	firstTagRE = regexp.MustCompile(`^` + tagPat)
+)
+
+// Tag returns the tag of a bead.
 func Tag(repo, bead string) string { return "[" + repo + "] " + bead }
 
-// ParseTag reads the repo and bead from a message that starts with a tag.
+// ParseTag reads the repo and bead from a message's tag.
 func ParseTag(s string) (repo, bead string, ok bool) {
-	m := tagRE.FindStringSubmatch(s)
+	m := lastTagRE.FindStringSubmatch(s)
+	if m == nil {
+		m = firstTagRE.FindStringSubmatch(s)
+	}
 	if m == nil {
 		return "", "", false
 	}
