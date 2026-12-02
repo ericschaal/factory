@@ -55,11 +55,9 @@ result, with a `kind` that says which check it came from.
 5. **Tests** (`tests`). The changed behaviour is tested, and no test was
    weakened or skipped to pass.
 6. **Repo rules** (`rules`). Anything the repo's rules require that the code
-   review does not see: commit style, the PR body, generated files. Docs and
-   comments follow `../../shared/source-of-truth.md` (relative to this
-   skill's base directory): doc text that restates code, or a comment that
-   states an assumption the code could check, is a change; never ask for
-   docs to be added.
+   review does not see: commit style, the PR body, generated files. For docs
+   and comments, read `../../shared/source-of-truth.md` (relative to this
+   skill's base directory); what it rules out is a `rules` change.
 
 Style the repo's rules do not ask for is not a change. Structure is not
 style: it is about where behaviour lives.
