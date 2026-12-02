@@ -33,8 +33,8 @@ type fakeGitHub struct {
 	prs     []*fakePR
 	rules   github.Rules
 	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending"
-	attempt map[string]int                         // reruns per head
-	refused map[string]bool          // merge methods GitHub refuses despite the rules
+	attempt map[string]int                        // reruns per head
+	refused map[string]bool                       // merge methods GitHub refuses despite the rules
 }
 
 func (g *fakeGitHub) git(args ...string) (string, error) {
