@@ -21,13 +21,10 @@ func TestReviews(t *testing.T) {
 	item := func(n int) contract.Item {
 		return contract.Item{N: n, Change: contract.Change{Kind: "bug", Problem: "p", Fix: "f"}}
 	}
-	f := func(title string) contract.Followup {
-		return contract.Followup{Title: title, Type: "task", Priority: 3, Why: "w"}
-	}
 	h := hist(
-		// An older text record from before typed results: counts, and its follow-ups carry over.
-		rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: changes", "followups:", "- Old idea | task | 2 | why"),
-		reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 2, Items: []contract.Item{item(1), item(2)}, Followups: []contract.Followup{f("Old idea"), f("New idea")}}),
+		// An older text record from before typed results counts.
+		rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: changes"),
+		reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 2, Items: []contract.Item{item(1), item(2)}}),
 		rec(t0, "run: r2", "skill: review-pr", "pr: "+prURL, "head: h2", "verdict: none"),
 		reviewRec("r3", "h3", contract.ReviewRecord{Verdict: "escalate", Round: 3, Items: []contract.Item{item(2), item(5)}}),
 		reviewRec("rx", "hx", contract.ReviewRecord{Verdict: "changes", Round: 1}), // another PR below
@@ -42,9 +39,6 @@ func TestReviews(t *testing.T) {
 	}
 	if len(rh.Earlier) != 2 || rh.Earlier[1].N != 5 || rh.NextItem != 6 {
 		t.Errorf("earlier %+v next %d", rh.Earlier, rh.NextItem)
-	}
-	if len(rh.Followups) != 2 || rh.Followups[0].Title != "Old idea" || rh.Followups[0].Priority != 2 {
-		t.Errorf("follow-ups %+v", rh.Followups)
 	}
 	legacy := Reviews(hist(rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: changes", "handoff: 1) fix a 2) fix b")), prURL)
 	if legacy.Round != 2 || legacy.EarlierText != "1) fix a 2) fix b" || len(legacy.Earlier) != 0 {
@@ -130,6 +124,39 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
 		v := View{Bead: bead("b", beads.StageReview), History: hist(), PR: pr("a"), CI: c.ci}
 		if got := describe(Decide(v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.ci.State, got, c.want)
+		}
+	}
+}
+
+func TestMergeFollowups(t *testing.T) {
+	fs := []contract.Followup{
+		{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "no lines: index out of range"},
+		{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call"},
+	}
+	cases := []struct {
+		name string
+		h    *runrec.History
+		want []string // title:type:status
+	}{
+		{"no merge review", hist(reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1})), nil},
+		{"bug open, improvement deferred", hist(
+			reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1}),
+			reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "merge", Round: 2, Followups: fs}),
+		), []string{"Empty input panics:bug:", "Cache the thing:task:deferred"}},
+		{"older text record: a task is deferred", hist(
+			rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: merge", "followups:", "- Old idea | task | 2 | why", "- Old bug | bug | 1 | why"),
+		), []string{"Old idea:task:deferred", "Old bug:bug:"}},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, s := range MergeFollowups(c.h, "f-1", prURL) {
+			got = append(got, s.Title+":"+s.Type+":"+s.Status)
+			if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
+				t.Errorf("%s: spec %+v", c.name, s)
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 }

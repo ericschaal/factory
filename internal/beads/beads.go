@@ -244,6 +244,7 @@ func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
 // Spec is a bead to file with its planning fields.
 type Spec struct {
 	Title, Type, Description, Acceptance, Design string
+	Status                                       string // bd's initial status; "" is open
 	Priority                                     int
 	Labels, Deps                                 []string
 	Parent                                       string
@@ -253,7 +254,7 @@ type Spec struct {
 func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error) {
 	args := []string{"--actor", actor, "create", "--title", s.Title, "--silent", "--priority", strconv.Itoa(s.Priority)}
 	for _, kv := range [][2]string{{"--type", s.Type}, {"--description", s.Description}, {"--acceptance", s.Acceptance},
-		{"--design", s.Design}, {"--parent", s.Parent}} {
+		{"--design", s.Design}, {"--parent", s.Parent}, {"--status", s.Status}} {
 		if kv[1] != "" {
 			args = append(args, kv[0], kv[1])
 		}

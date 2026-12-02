@@ -81,7 +81,6 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.H
 		Earlier:     rh.Earlier,
 		EarlierText: rh.EarlierText,
 		NextItem:    rh.NextItem,
-		Followups:   rh.Followups,
 		Answer:      pipeline.LeadAnswer(h),
 		Rules:       readRules(wt),
 	}
