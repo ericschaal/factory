@@ -20,11 +20,13 @@ import (
 // ---- fake GitHub, backed by a real bare remote ----
 
 type fakePR struct {
-	number  int
-	branch  string
-	state   string
-	merged  string
-	reviews []string
+	number      int
+	branch      string
+	state       string
+	merged      string
+	reviews     []string
+	comments    []string
+	title, body string
 }
 
 type fakeGitHub struct {
@@ -70,7 +72,7 @@ func (g *fakeGitHub) open(branch string) string {
 }
 
 func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
-	pr := &github.PR{Number: p.number, URL: g.url(p.number), Title: "PR " + p.branch, Body: "a fake PR", State: p.state, HeadRefName: p.branch, BaseRefName: "main"}
+	pr := &github.PR{Number: p.number, URL: g.url(p.number), Title: p.title, Body: p.body, State: p.state, HeadRefName: p.branch, BaseRefName: "main"}
 	if p.state == "MERGED" {
 		pr.MergeCommit = &struct {
 			Oid string `json:"oid"`
@@ -215,6 +217,40 @@ func (g *fakeGitHub) ReviewBodies(_ context.Context, n int) ([]string, error) {
 	return append([]string(nil), p.reviews...), nil
 }
 
+func (g *fakeGitHub) CreatePR(_ context.Context, branch, base, title, body string) (*github.PR, error) {
+	g.open(branch)
+	g.mu.Lock()
+	p := g.find(branch)
+	p.title, p.body = title, body
+	g.mu.Unlock()
+	return g.PR(context.Background(), branch)
+}
+
+func (g *fakeGitHub) Comment(_ context.Context, n int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil {
+		return fmt.Errorf("no PR %d", n)
+	}
+	p.comments = append(p.comments, body)
+	return nil
+}
+
+func (g *fakeGitHub) CommentBodies(_ context.Context, n int) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil {
+		return nil, fmt.Errorf("no PR %d", n)
+	}
+	return append([]string(nil), p.comments...), nil
+}
+
+func (g *fakeGitHub) FailedLog(context.Context, int64, int) (string, error) {
+	return "--- FAIL: TestSomething", nil
+}
+
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -312,20 +348,6 @@ func run(t *testing.T, dir string, name string, args ...string) string {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func env(s agent.Spec, k string) string {
-	for _, e := range s.Env {
-		if v, ok := strings.CutPrefix(e, k+"="); ok {
-			return v
-		}
-	}
-	return ""
-}
-
-func beadOf(s agent.Spec) string {
-	f := strings.Fields(s.Prompt)
-	return f[len(f)-1]
 }
 
 func writeFile(t *testing.T, path, body string) {

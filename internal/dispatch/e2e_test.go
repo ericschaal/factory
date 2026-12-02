@@ -40,6 +40,8 @@ type harness struct {
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
 	claimFlaky bool
+	// tweak changes an implement result before it is returned.
+	tweak func(in contract.ImplementInput, s agent.Spec, out *contract.Implement)
 	// verdict decides a review from its input; nil approves everything.
 	verdict func(in contract.ReviewInput, s agent.Spec) contract.Review
 	out     bytes.Buffer
@@ -77,7 +79,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h.n = &fakeNotifier{}
 	h.bd = &beads.Client{Dir: repo}
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
-		if s.JSONSchema != "" {
+		if s.JSONSchema == reviewSchema {
 			return h.review
 		}
 		return h.implement
@@ -173,75 +175,70 @@ func (h *harness) closed(ids ...string) func() bool {
 
 // ---- the skills, played by a fake agent ----
 
-func (h *harness) finishRun(s agent.Spec, id, skill, mode, outcome, pr, head string, extra ...string) {
-	rec := []string{runrec.Header, "run: " + env(s, "FACTORY_RUN_ID"), "skill: " + skill, "mode: " + mode,
-		"model: " + env(s, "FACTORY_MODEL"), "session: " + env(s, "FACTORY_SESSION_ID"), "started: " + now(), "ended: " + now(),
-		"outcome: " + outcome, "pr: " + pr, "head: " + head, "handoff: fake run"}
-	rec = append(rec, extra...)
-	runID := env(s, "FACTORY_RUN_ID")
-	if err := h.bd.Comment(h.ctx, id, runID, strings.Join(rec, "\n")); err != nil {
-		h.t.Error(err)
-	}
-	b := h.show(id)
-	u := beads.Update{IfAssignee: beads.Ptr(runID), Status: "open", Assignee: beads.Ptr(""), Remove: []string{b.Stage()}, Add: []string{outcome}}
-	if err := h.bd.Update(h.ctx, id, runID, u); err != nil {
-		h.t.Error(err)
-	}
-}
-
-func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
-	id := beadOf(s)
-	b := h.show(id)
-	git := func(args ...string) string { return run(h.t, s.Dir, "git", args...) }
-	if b.Stage() == beads.StageChanges && h.claimFlaky {
-		hs, _ := h.bd.History(h.ctx, id)
-		if last := hs.Latest(nil); last != nil && last.Mode() == runrec.ModeCI {
-			branch := git("rev-parse", "--abbrev-ref", "HEAD")
-			h.finishRun(s, id, runrec.SkillImplement, "changes", beads.StageCI, h.gh.open(branch), git("rev-parse", "HEAD"),
-				"flaky: test")
-			return agent.Result{}
-		}
-	}
-	if b.Stage() == beads.StageChanges {
-		git("fetch", "-q", "origin")
-		git("merge", "-q", "-X", "ours", "--no-edit", "origin/main")
-	} else {
-		f := h.files[id]
-		writeFile(h.t, filepath.Join(s.Dir, f[0]), f[1])
-		git("add", ".")
-		git("commit", "-qm", "feat: "+id)
-	}
-	git("push", "-q", "-u", "origin", "HEAD")
-	branch := git("rev-parse", "--abbrev-ref", "HEAD")
-	url := h.gh.open(branch)
-	mode := "new"
-	if b.Stage() == beads.StageChanges {
-		mode = "changes"
-	}
-	h.finishRun(s, id, runrec.SkillImplement, mode, beads.StageCI, url, git("rev-parse", "HEAD"))
-	return agent.Result{}
-}
-
-// review plays review-pr: it reads the input next to the brief and returns a
-// typed result, approving everything unless h.verdict says otherwise.
-func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
-	f := strings.Fields(s.Prompt)
-	if s.Resume {
-		// A repair turn: the spec carries no brief; the input sits in the run dir.
-		f = []string{filepath.Join(filepath.Dir(s.LogPath), strings.TrimSuffix(filepath.Base(s.LogPath), ".log"), "brief.md")}
-	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(f[len(f)-1]), "input.json"))
+// job reads the run's saved job, as the agent reads its brief.
+func (h *harness) job(s agent.Spec) saved {
+	raw, err := os.ReadFile(filepath.Join(strings.TrimSuffix(s.LogPath, ".log"), "job.json"))
 	if err != nil {
 		h.t.Error(err)
-		return agent.Result{}
+		return saved{}
 	}
-	var in contract.ReviewInput
-	if err := json.Unmarshal(raw, &in); err != nil {
+	var j saved
+	if err := json.Unmarshal(raw, &j); err != nil {
 		h.t.Error(err)
-		return agent.Result{}
 	}
-	if s.JSONSchema == "" || s.Dir != in.Worktree || in.PR.Head == "" {
-		h.t.Errorf("review spec without a schema or the PR checkout: %+v", s)
+	return j
+}
+
+func result(v any) agent.Result {
+	out, _ := json.Marshal(v)
+	return agent.Result{Structured: out}
+}
+
+// implement plays implement-bead: it commits in the worktree the dispatcher
+// prepared and returns a typed result. The dispatcher pushes and opens the PR.
+func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+	in := h.job(s).Implement.In
+	git := func(args ...string) string { return run(h.t, s.Dir, "git", args...) }
+	out := contract.Implement{Outcome: "done", Title: "feat: " + in.Bead.ID, Summary: "fake run",
+		Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
+	switch {
+	case h.claimFlaky && len(in.Failed) > 0:
+		out.Outcome = "flaky"
+		out.Flaky = &contract.Flaky{Checks: []string{in.Failed[0].Check}, Evidence: "fails on main too"}
+		return result(out)
+	case in.Merge == "conflicts":
+		git("checkout", "--ours", ".")
+		git("add", "-A")
+		git("commit", "-q", "--no-edit")
+	case in.Merge == "clean", s.Resume && strings.Contains(s.Prompt, "rejected"):
+		// A clean update needs no commit; a repair turn fixes only the result.
+	case in.Mode == "changes":
+		git("commit", "-q", "--allow-empty", "-m", "fix: "+in.Bead.ID)
+	default:
+		f := h.files[in.Bead.ID]
+		writeFile(h.t, filepath.Join(s.Dir, f[0]), f[1])
+		git("add", ".")
+		git("commit", "-qm", "feat: "+in.Bead.ID)
+	}
+	for _, c := range in.Criteria {
+		out.Criteria = append(out.Criteria, contract.Evidence{N: c.N, Evidence: "fake test"})
+	}
+	for _, it := range in.Items {
+		out.Answers = append(out.Answers, contract.EarlierCheck{N: it.N, Fixed: true, Note: "done"})
+	}
+	out.Tested = git("rev-parse", "HEAD")
+	if h.tweak != nil {
+		h.tweak(in, s, &out)
+	}
+	return result(out)
+}
+
+// review plays review-pr: it reads its input and returns a typed result,
+// approving everything unless h.verdict says otherwise.
+func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+	in := h.job(s).Review.In
+	if s.Dir != in.Worktree || in.PR.Head == "" {
+		h.t.Errorf("review spec without the PR checkout: %+v", s)
 	}
 	var rev contract.Review
 	if h.verdict != nil {
@@ -249,8 +246,7 @@ func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) age
 	} else {
 		rev = approve(in)
 	}
-	out, _ := json.Marshal(rev)
-	return agent.Result{Structured: out, SessionID: s.SessionID}
+	return result(rev)
 }
 
 // approve is a merge verdict that answers everything in the input.
@@ -352,9 +348,16 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(h.n.texts(), "/drop") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
-	// The retry used the retry model.
-	if m := h.be.specs[1].Model; m != "opus" {
-		t.Errorf("retry model %s, want opus", m)
+	// Each run got its repair turns, in its own session; then the retry was
+	// a fresh run on the retry model.
+	var fresh []agent.Spec
+	for _, s := range h.be.specs {
+		if !s.Resume {
+			fresh = append(fresh, s)
+		}
+	}
+	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "opus" {
+		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, opus", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
 	}
 	// The lead answers; the bead goes back to work with a fresh failure count.
 	if _, err := Answer(h.ctx, h.r, id, "Try again."); err != nil {
@@ -536,11 +539,11 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 				return agent.Result{ResumeFailed: true, IsError: true}
 			}
 		}
-		if s.JSONSchema != "" {
+		if s.JSONSchema == reviewSchema {
 			return h.review
 		}
 		return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agent.Result {
-			if h.show(beadOf(s)).Stage() == beads.StageChanges {
+			if h.job(s).Implement.In.Mode == "changes" {
 				fixed = true
 			}
 			return h.implement(ctx, s, k)
@@ -732,5 +735,66 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 	}
 	if b := h.show(id); b.Stage() != beads.StageReview {
 		t.Errorf("left %s, want it back at review for the retry", b.Stage())
+	}
+}
+
+// The implement contract end to end: a result that claims a test run at
+// another sha is repaired; the dispatcher pushes, opens the PR with a body
+// built from the result, files the discovered bead once, and after a review
+// answers its items on the PR by number.
+func TestE2ETypedImplement(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Typed impl", "i.txt", "i\n")
+	var repairs []string
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode == "new" {
+			out.Discovered = []contract.BeadSpec{{Title: "Rename the helper", Type: "chore", Priority: 3, Description: "it says the wrong thing",
+				Criteria: []string{"the helper is renamed"}}}
+			if !s.Resume {
+				out.Tested = "0000000"
+			} else {
+				repairs = append(repairs, s.Prompt)
+			}
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		if in.Round == 1 {
+			rev := approve(in)
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "i.txt", Problem: "untested", Fix: "test it"}}
+			return rev
+		}
+		return approve(in)
+	}
+	h.until("merged", 30, h.closed(id))
+	if len(repairs) != 1 || !strings.Contains(repairs[0], `"0000000" is not the head`) {
+		t.Fatalf("repairs %q", repairs)
+	}
+	pr, _ := h.gh.PR(h.ctx, "1")
+	if pr.Title != "feat: "+id || !strings.Contains(pr.Body, "## Acceptance criteria\n- [x] i.txt holds the new content — fake test") ||
+		!strings.Contains(pr.Body, "## Filed\n") {
+		t.Fatalf("PR %q:\n%s", pr.Title, pr.Body)
+	}
+	comments, _ := h.gh.CommentBodies(h.ctx, 1)
+	if len(comments) != 1 || !strings.Contains(comments[0], "1. fixed — done") {
+		t.Fatalf("PR comments:\n%s", strings.Join(comments, "\n---\n"))
+	}
+	all, _ := h.bd.List(h.ctx, "open", "")
+	n := 0
+	for _, b := range all {
+		if b.Title == "Rename the helper" {
+			n++
+			if b.Stage() != "" {
+				t.Errorf("discovered bead has a stage: %+v", b)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("discovered bead filed %d times, want once", n)
+	}
+	for _, r := range h.records(id) {
+		if r.Skill() == runrec.SkillImplement && (!r.V2() || r.Implement == nil || r.Head() == "") {
+			t.Errorf("implement record not typed: %+v", r.Fields)
+		}
 	}
 }

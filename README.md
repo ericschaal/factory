@@ -8,7 +8,7 @@ keeps PRs up to date and merges them; you can also run the skills by hand.
 | Skill | Runs | Does |
 | --- | --- | --- |
 | `plan-beads` | with you, interactive | Files implementable beads from a goal, or grooms existing ones (`groom <id…|all>`). Files right away. |
-| `implement-bead` | headless | Implements a `stage:implement` or `stage:changes` bead on `bead/<id>` in a worktree, runs the local checks until green, pushes, opens or updates the PR, then moves the bead to `stage:ci`. |
+| `implement-bead` | headless, dispatcher only | Implements a `stage:implement` or `stage:changes` bead in the worktree the dispatcher prepares, commits, runs the local checks until green, and returns a typed result. The dispatcher pushes, opens or updates the PR, and moves the bead to `stage:ci`. |
 | `review-pr` | headless, dispatcher only | Judges a `stage:review` bead's PR from a brief the dispatcher writes, and returns a typed verdict. The dispatcher posts the review, records it and moves the bead. |
 
 The rules every skill follows are in [shared/run-contract.md](shared/run-contract.md):
@@ -79,22 +79,10 @@ claude --plugin-dir /path/to/factory
 
 Then `/factory:plan-beads plan <goal>` or `/factory:plan-beads groom all`.
 
-Headless, one bead:
-
-```bash
-claude -p --plugin-dir /path/to/factory --add-dir ../<repo>.worktrees --model opus --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
-```
-
-Reviews run only under the dispatcher (`factory run`): it writes the brief
-the review reads and applies the result.
-
-Headless runs need permission to run `bd`, `git`, `gh` and the repo's test
-command, through `--allowedTools` or the repo's Claude settings. Put the prompt
-after `--`: `--allowedTools` otherwise swallows it. implement-bead works in a
-worktree outside the checkout, so pass `--add-dir` for the worktree folder
-(`../<repo>.worktrees`). Without it, Claude Code refuses to `cd` there and the
-run escalates. Review in a fresh session, never by resuming the
-implementer's.
+implement-bead and review-pr run only under the dispatcher (`factory run`):
+it prepares the worktree, writes the brief the run reads, and applies the
+result. Agents may not push, write to PRs or run bd; the dispatcher refuses
+those commands to them and does the work itself.
 
 To move a bead from `stage:ci` to `stage:review` by hand (the dispatcher's
 job), check that CI is green, then run:

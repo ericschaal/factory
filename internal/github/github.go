@@ -197,6 +197,51 @@ func (c *Client) Review(ctx context.Context, number int, body string) error {
 	return err
 }
 
+// CreatePR opens a PR from branch into base and returns it.
+func (c *Client) CreatePR(ctx context.Context, branch, base, title, body string) (*PR, error) {
+	bin := c.Bin
+	if bin == "" {
+		bin = "gh"
+	}
+	if _, err := sh.Run(ctx, c.Dir, []byte(body), bin, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body-file", "-"); err != nil {
+		return nil, err
+	}
+	return c.PR(ctx, branch)
+}
+
+// Comment posts a PR comment.
+func (c *Client) Comment(ctx context.Context, number int, body string) error {
+	bin := c.Bin
+	if bin == "" {
+		bin = "gh"
+	}
+	_, err := sh.Run(ctx, c.Dir, []byte(body), bin, "pr", "comment", strconv.Itoa(number), "--body-file", "-")
+	return err
+}
+
+// CommentBodies returns the bodies of a PR's comments.
+func (c *Client) CommentBodies(ctx context.Context, number int) ([]string, error) {
+	out, err := c.gh(ctx, "pr", "view", strconv.Itoa(number), "--json", "comments", "--jq", "[.comments[].body]")
+	if err != nil {
+		return nil, err
+	}
+	var bodies []string
+	return bodies, json.Unmarshal(out, &bodies)
+}
+
+// FailedLog returns the end of the failed jobs' log of a workflow run.
+func (c *Client) FailedLog(ctx context.Context, runID int64, lines int) (string, error) {
+	out, err := c.gh(ctx, "run", "view", strconv.FormatInt(runID, 10), "--log-failed")
+	if err != nil {
+		return "", err
+	}
+	all := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n"), nil
+}
+
 // ReviewBodies returns the bodies of a PR's reviews.
 func (c *Client) ReviewBodies(ctx context.Context, number int) ([]string, error) {
 	out, err := c.gh(ctx, "pr", "view", strconv.Itoa(number), "--json", "reviews", "--jq", "[.reviews[].body]")

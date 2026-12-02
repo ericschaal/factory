@@ -54,10 +54,10 @@ func TestWriteRoundTrip(t *testing.T) {
 	now := time.Now()
 	w := Write{Run: "factory-1", Mode: ModeCrash, Outcome: ModeCrash, Started: now, Ended: now, Handoff: "line one\nline two",
 		Question: &contract.Question{Ask: "Retry?", Options: []contract.Option{{Choice: "yes", Consequence: "again"}, {Choice: "no", Consequence: "stop"}}, Pick: "A", Why: "cheap"},
-		Extra:    map[string]string{"rerun": "infra"}}
+		Rerun:    &Rerun{Kind: "infra", Checks: []string{"test"}}}
 	r, ok := Parse(w.String())
 	if !ok || !r.Failure() || r.PR() != "" || r.Handoff() != "line one\nline two" || !strings.Contains(r.Question, "B) no: stop") ||
-		r.Get("rerun") != "infra" || r.Skill() != SkillDispatch {
+		r.Rerun.Kind != "infra" || r.Skill() != SkillDispatch || !r.V2() {
 		t.Fatalf("%+v %q", r.Fields, r.Question)
 	}
 }

@@ -124,7 +124,7 @@ running:
 | What failed | What the dispatcher does |
 | --- | --- |
 | Only cancelled, timed-out or never-started jobs (a runner that did not come) | Reruns the failed jobs, up to 2 times at the same head, then asks you. |
-| A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`). The author fixes it, or judges it flaky and unrelated to the change and says so (`flaky:` in its record, evidence in the handoff), with no code change. |
+| A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`), with the end of each failed job's log in the brief. The author fixes it, or judges it flaky and unrelated to the change and returns `flaky` with the checks and the evidence, changing nothing. |
 | The author called it flaky at this head | Files a bead "Fix flaky CI check: NAME" with the author's evidence, and reruns the failed jobs once. If they fail again, back to the author. |
 | A check from outside GitHub Actions | Cannot be rerun from here: goes back to the author. |
 
@@ -132,36 +132,55 @@ Each rerun is a dispatcher record (`mode: rerun`) with the head, so the
 count survives restarts and a new push starts fresh. In the merge line only
 the head is triaged.
 
-## Reviews: a brief in, a typed result out
+## Runs: a brief in, a typed result out
 
-The reviewer only judges. Everything mechanical is the dispatcher's:
+Agents only judge and write code. Everything mechanical is the
+dispatcher's, the same way for every run:
 
-1. **Before.** A review starts only on green CI at the PR head (red goes to
-   CI triage, running goes back to `stage:ci`), in a fresh session. The
-   dispatcher checks the head out, detached, in
-   `<repo>.worktrees/review-<bead>`, and writes the run's folder next to its
-   log (`.factory/runs/<run>/`): `brief.md` (the bead, its acceptance
-   criteria numbered, the PR, the round, the earlier open items by number,
-   earlier follow-ups, the lead's answer, the changed files), `pr.diff`,
-   `since.diff` after an earlier review, and `input.json`, the same facts
-   typed.
-2. **The run.** `claude -p --json-schema` with the schema generated from
-   `contract.Review`. The agent returns the verdict, an answer per criterion
-   and per earlier item, new changes (kind, file, line, problem, fix),
-   follow-ups, a question when it escalates, and notes.
+1. **Before.** The dispatcher prepares the working directory and writes the
+   run's folder next to its log (`.factory/runs/<run>/`): `brief.md`, any
+   diffs, and `job.json`, the same facts typed.
+2. **The run.** `claude -p --json-schema` with the schema generated from the
+   result's Go type (`internal/contract`). Agents may not push, write to PRs
+   or run bd (`--disallowedTools`).
 3. **Check.** The result is decoded against the same schema, then held
-   against the input: every criterion and earlier item answered exactly once,
-   the verdict consistent with the answers, files that exist at the head,
-   and from round 2 no new scope, structure, test or rule item on a file
-   unchanged since the last review. A rejected result goes back to the same
-   session (`--resume`) with the exact errors, up to 3 repair turns. After
-   that the run counts as failed: retried once in a fresh run, then you.
-4. **Apply.** The dispatcher numbers the items (open ones keep their number,
-   new ones take the next), posts the GitHub review (a comment review marked
-   with the run id, so a repeated apply does not post twice), writes the run
-   record (`factory-run v2`, with the review typed), and moves the bead. A
-   step that fails is retried on the next tick; a dispatcher restart applies
-   a finished run's result from its log.
+   against the input and the state the run left. A rejected result goes back
+   to the same session (`--resume`) with the exact errors, up to 3 repair
+   turns. After that the run counts as failed: retried once in a fresh run,
+   then you.
+4. **Apply.** Every step can run twice: what goes to GitHub carries the run
+   id, the record (`factory-run v2`, typed) is written once per run, and the
+   claim is released last. A step that fails is retried on the next tick; a
+   dispatcher restart applies a finished run's result from its log.
+
+**Implement and rework.** The worktree is ready on the bead's branch (setup
+run once when it is new). The brief holds the bead with its criteria
+numbered and, in changes mode, why it is back: the review's open items by
+number, the failed checks with the end of their logs, or an update from the
+base branch, which the dispatcher has started merging (conflicts left for the
+author). The result is `done`, `flaky` or `escalate`, with evidence per
+criterion, answers per review item, the sha the tests passed at, choices and
+discovered beads. The check holds it against the worktree: clean, ahead of
+the base, new commits in changes mode, the tested sha is the head; a flaky
+claim only names checks that failed and changes nothing. Applying `done`
+pushes (never forced), opens the PR with a body built from the result or
+answers the review on it, files the discovered beads, and moves the bead to
+CI. A changes run resumes the author's session only when the dispatcher
+briefed it.
+
+**Review.** A review starts only on green CI at the PR head (red goes to CI
+triage, running goes back to `stage:ci`), in a fresh session, in a detached
+checkout of the head. The brief holds the bead, the numbered criteria, the
+round, the earlier open items by number, earlier follow-ups, the lead's
+answer and the changed files, with `pr.diff` and, after an earlier review,
+`since.diff`. The result holds the verdict, an answer per criterion and per
+earlier item, new changes (kind, file, line, problem, fix), follow-ups, a
+question when it escalates, and notes. The check: every criterion and
+earlier item answered exactly once, the verdict consistent with the answers,
+files that exist at the head, and from round 2 no new scope, structure, test
+or rule item on a file unchanged since the last review. Applying it numbers
+the items (open ones keep their number, new ones take the next), posts the
+GitHub review, records it and moves the bead.
 
 ## Failures
 

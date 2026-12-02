@@ -252,3 +252,54 @@ func (r *Repo) Changed(ctx context.Context, from, to string) ([]string, error) {
 	}
 	return strings.Split(out, "\n"), nil
 }
+
+// State is what a worktree's git says after a run.
+type State struct {
+	Head  string // HEAD sha
+	Clean bool   // nothing uncommitted and no merge in progress
+	Ahead int    // commits on HEAD that base lacks
+}
+
+// WorktreeState reads a worktree's head, whether it is clean, and how far it
+// is ahead of base.
+func (r *Repo) WorktreeState(ctx context.Context, dir, base string) (State, error) {
+	w := &Repo{Dir: dir}
+	var s State
+	var err error
+	if s.Head, err = w.git(ctx, "rev-parse", "HEAD"); err != nil {
+		return s, err
+	}
+	status, err := w.git(ctx, "status", "--porcelain")
+	if err != nil {
+		return s, err
+	}
+	_, merging := w.git(ctx, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+	s.Clean = status == "" && merging != nil
+	n, err := w.git(ctx, "rev-list", "--count", base+"..HEAD")
+	if err != nil {
+		return s, err
+	}
+	fmt.Sscanf(n, "%d", &s.Ahead)
+	return s, nil
+}
+
+// MergeBase starts merging base into the worktree's branch. It reports
+// whether the merge stopped on conflicts, which it leaves in place.
+func (r *Repo) MergeBase(ctx context.Context, dir, base string) (conflicts bool, err error) {
+	w := &Repo{Dir: dir}
+	_, err = w.git(ctx, "merge", "--no-edit", base)
+	if err == nil {
+		return false, nil
+	}
+	if _, merging := w.git(ctx, "rev-parse", "-q", "--verify", "MERGE_HEAD"); merging == nil {
+		return true, nil
+	}
+	return false, err
+}
+
+// Push pushes the worktree's HEAD to branch on origin, never forced. A
+// rejection (the remote has commits HEAD lacks) is an error.
+func (r *Repo) Push(ctx context.Context, dir, branch string) error {
+	_, err := (&Repo{Dir: dir}).git(ctx, "push", "--quiet", "--set-upstream", "origin", "HEAD:refs/heads/"+branch)
+	return err
+}

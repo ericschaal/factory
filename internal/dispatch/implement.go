@@ -1,0 +1,252 @@
+package dispatch
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
+	"github.com/ericschaal/factory/internal/schema"
+)
+
+// An implement run (new or changes) edits, commits and tests in the bead's
+// worktree and returns a contract.Implement. The dispatcher checks the
+// worktree against it, pushes, opens the PR or answers the review on it,
+// files the discovered beads, writes the record and moves the bead to CI.
+
+var implementSchema = schema.For[contract.Implement]()
+
+// setupTimeout bounds the repo's setup command in a new worktree.
+const setupTimeout = 20 * time.Minute
+
+// implementJob is an implement run: its input, and its result once checked.
+type implementJob struct {
+	In  contract.ImplementInput `json:"input"`
+	out contract.Implement
+	wt  contract.Worktree
+}
+
+func (j *implementJob) skill() string   { return runrec.SkillImplement }
+func (j *implementJob) mode() string    { return j.In.Mode }
+func (j *implementJob) workdir() string { return j.In.Worktree }
+func (j *implementJob) schema() string  { return implementSchema }
+func (j *implementJob) tools() []string {
+	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}
+}
+
+// cleanup keeps the worktree: the work in it is the bead's until it merges.
+func (j *implementJob) cleanup(*Repo) {}
+
+// prepareImplement readies the bead's worktree on its branch and gathers what
+// the run needs: the bead, and in changes mode why it is back (the review's
+// items, the failed checks with their logs, or an update from the base, which
+// the dispatcher starts merging here).
+func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, h *runrec.History) (*implementJob, map[string]string, error) {
+	r := lr.repo
+	b, err := r.BD.Show(ctx, lr.bead.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var pr *github.PR
+	if lr.start.Mode == "changes" {
+		if pr, err = r.findPR(ctx, b, h); err != nil {
+			return nil, nil, err
+		}
+	}
+	branch := "bead/" + b.ID
+	if pr != nil {
+		branch = pr.HeadRefName
+	}
+	if err := r.Git.Fetch(ctx); err != nil {
+		return nil, nil, err
+	}
+	_, statErr := os.Stat(r.Git.WorktreePath(b.ID))
+	fresh := os.IsNotExist(statErr)
+	base := r.Cfg.Repo.DefaultBranch
+	wt, err := r.Git.PrepareWorktree(ctx, b.ID, branch, base)
+	if err != nil {
+		return nil, nil, err
+	}
+	in := contract.ImplementInput{
+		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
+		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
+		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: wt,
+		Answer: pipeline.LeadAnswer(h), Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
+	}
+	if fresh && in.Setup != "" {
+		if out, err := runSetup(ctx, wt, in.Setup); err != nil {
+			return nil, nil, fmt.Errorf("setup %q failed: %v: %s", in.Setup, err, oneLine(out, 400))
+		}
+	}
+	st, err := r.Git.WorktreeState(ctx, wt, "origin/"+base)
+	if err != nil {
+		return nil, nil, err
+	}
+	in.Start = st.Head
+	if pr != nil && pr.State == "OPEN" {
+		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Base: base, Head: pr.HeadRefOid}
+	}
+	if in.Mode == "changes" {
+		switch pipeline.ChangesReason(h) {
+		case pipeline.ChangesReview:
+			if pr != nil {
+				rh := pipeline.Reviews(h, pr.URL)
+				in.Items, in.ItemsText = rh.Earlier, rh.EarlierText
+			}
+		case pipeline.ChangesCI:
+			if pr != nil {
+				for _, c := range github.Evaluate(pr.Checks, r.Cfg.Repo.RequiredChecks).Failed {
+					f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
+					if id := c.RunID(); id != 0 {
+						f.Log, _ = r.GH.FailedLog(ctx, id, 150)
+					}
+					in.Failed = append(in.Failed, f)
+				}
+			}
+		case pipeline.ChangesUpdate:
+			conflicts, err := r.Git.MergeBase(ctx, wt, "origin/"+base)
+			if err != nil {
+				return nil, nil, err
+			}
+			in.Merge = "clean"
+			if conflicts {
+				in.Merge = "conflicts"
+			}
+		}
+	}
+	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
+}
+
+func runSetup(ctx context.Context, dir, command string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
+	out, err := schema.Decode[contract.Implement](raw)
+	if err != nil {
+		return err
+	}
+	st, err := r.Git.WorktreeState(ctx, j.In.Worktree, "origin/"+j.In.Base)
+	if err != nil {
+		return err
+	}
+	wt := contract.Worktree{Head: st.Head, Clean: st.Clean, Ahead: st.Ahead}
+	if err := out.Check(j.In, wt); err != nil {
+		return err
+	}
+	j.out, j.wt = out, wt
+	return nil
+}
+
+// apply hands the work on. done: push, open the PR or answer the review on
+// it, file the discovered beads, record, and on to CI. flaky: record the
+// claim (the CI triage reruns the jobs), and on to CI. escalate: record and
+// ask the lead; the work stays in the worktree.
+func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h *runrec.History) error {
+	r, in, out := lr.repo, j.In, j.out
+	filed, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered)
+	if err != nil {
+		return err
+	}
+	prURL := ""
+	if in.PR != nil {
+		prURL = in.PR.URL
+	}
+	if out.Outcome == "done" {
+		if err := r.Git.Push(ctx, in.Worktree, in.Branch); err != nil {
+			return failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+		}
+		if in.PR == nil {
+			pr, err := r.GH.FindPR(ctx, in.Branch)
+			if err != nil {
+				return err
+			}
+			if pr == nil || pr.State != "OPEN" {
+				if pr, err = r.GH.CreatePR(ctx, in.Branch, in.Base, out.Title, out.PRBody(in, filed)); err != nil {
+					return err
+				}
+			}
+			prURL = pr.URL
+		} else if len(in.Items) > 0 || in.ItemsText != "" {
+			marker := "<!-- factory-run: " + lr.id + " -->"
+			bodies, err := r.GH.CommentBodies(ctx, in.PR.Number)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(bodies, func(s string) bool { return strings.Contains(s, marker) }) {
+				if err := r.GH.Comment(ctx, in.PR.Number, out.Reply(in, marker)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	var act pipeline.Action = pipeline.Move{From: lr.bead.Stage(), To: beads.StageCI}
+	handoff := strings.TrimSpace(out.Summary)
+	switch out.Outcome {
+	case "flaky":
+		handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
+	case "escalate":
+		act = pipeline.Escalate{Question: out.Question}
+		handoff = "escalated: " + out.Question.Ask
+	}
+	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
+		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
+		Handoff: handoff, Question: out.Question, Implement: &out}
+	if err := d.writeOnce(ctx, lr, h, w); err != nil {
+		return err
+	}
+	if err := d.releaseTo(ctx, lr, act); err != nil {
+		return err
+	}
+	d.ended(ctx, lr, w, "")
+	return nil
+}
+
+// fileDiscovered files the run's discovered beads, skipping a title already
+// filed, so a repeated apply files each once. They wait for planning: no
+// stage label. It returns their ids.
+func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, specs []contract.BeadSpec) ([]string, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]string{}
+	for _, b := range all {
+		have[strings.ToLower(b.Title)] = b.ID
+	}
+	var ids []string
+	for _, s := range specs {
+		if id, ok := have[strings.ToLower(s.Title)]; ok {
+			ids = append(ids, id)
+			continue
+		}
+		var acc strings.Builder
+		for _, c := range s.Criteria {
+			fmt.Fprintf(&acc, "- [ ] %s\n", c)
+		}
+		id, err := r.BD.File(ctx, actorDispatcher, beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
+			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}})
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+		_ = r.Log.Add(eventFiled(id, s.Title, from))
+	}
+	return ids, nil
+}

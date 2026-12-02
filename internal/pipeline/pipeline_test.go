@@ -8,6 +8,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -63,10 +64,41 @@ func TestConflictHandoffAsksForUpdate(t *testing.T) {
 }
 
 func TestChangesResumesAuthor(t *testing.T) {
-	h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: sonnet", "session: s-1", "pr: https://github.com/o/r/pull/7"))
+	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "sonnet", Session: "s-1", PR: "https://github.com/o/r/pull/7",
+		Implement: &contract.Implement{Outcome: "done"}}
+	h := hist(runrec.Comment{Text: w.String()})
 	s := Decide(View{Bead: bead("b", beads.StageChanges), History: h}, policy()).(Start)
 	if s.Model != "sonnet" || s.Session != "s-1" || s.Mode != "changes" {
 		t.Fatalf("%+v", s)
+	}
+	// An older text record's session was told to push and write bd itself:
+	// same model, fresh session.
+	old := hist(rec(t0, "run: r1", "skill: implement-bead", "model: sonnet", "session: s-1"))
+	if s := Decide(View{Bead: bead("b", beads.StageChanges), History: old}, policy()).(Start); s.Model != "sonnet" || s.Session != "" {
+		t.Fatalf("older record: %+v", s)
+	}
+}
+
+func TestChangesReason(t *testing.T) {
+	disp := func(mode, handoff string) runrec.Comment {
+		return rec(t0, "run: d", "skill: dispatcher", "mode: "+mode, "handoff: "+handoff)
+	}
+	cases := []struct {
+		name string
+		h    *runrec.History
+		want string
+	}{
+		{"review", hist(rec(t0, "run: r", "skill: review-pr", "verdict: changes"), disp("crash", "x")), ChangesReview},
+		{"ci", hist(rec(t0, "run: r", "skill: review-pr"), disp("ci", "CI failed"), disp("rerun", "reran")), ChangesCI},
+		{"update", hist(disp("update", "update from main: ...")), ChangesUpdate},
+		{"older update", hist(disp("merge", "update from main: ...")), ChangesUpdate},
+		{"re-review is no reason", hist(disp("merge", "re-review: the PR head ...")), ""},
+		{"none", hist(), ""},
+	}
+	for _, c := range cases {
+		if got := ChangesReason(c.h); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
