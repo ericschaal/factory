@@ -49,13 +49,12 @@ func (j *implementJob) cleanup(*Repo) {}
 // the run needs: the bead, and in changes mode why it is back (the review's
 // items, the failed checks with their logs, or an update from the base, which
 // the dispatcher starts merging here).
-func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, h *runrec.History) (*implementJob, map[string]string, error) {
+func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeline.State) (*implementJob, map[string]string, error) {
 	r := lr.repo
 	b, err := r.BD.Show(ctx, lr.bead.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	s := pipeline.Fold(h)
 	var pr *github.PR
 	if lr.start.Mode == "changes" {
 		if pr, err = r.findPR(ctx, b, s.PR); err != nil {
@@ -155,7 +154,7 @@ func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
 // it, file the discovered beads, record, and on to CI. flaky: record the
 // claim (the CI triage reruns the jobs), and on to CI. escalate: record and
 // ask the lead; the work stays in the worktree.
-func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h *runrec.History) error {
+func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
 	r, in, out := lr.repo, j.In, j.out
 	filed, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered)
 	if err != nil {
@@ -205,10 +204,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, h 
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: out.Question, Implement: &out}
-	if err := d.writeOnce(ctx, lr, h, w); err != nil {
-		return err
-	}
-	if err := d.releaseTo(ctx, lr, act); err != nil {
+	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
 		return err
 	}
 	d.ended(ctx, lr, w, "")

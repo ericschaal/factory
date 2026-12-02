@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -65,6 +66,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			continue
 		}
 		v, err := d.observe(ctx, r, b, needsGitHub)
+		if errors.Is(err, pipeline.ErrStateUnreadable) {
+			d.unreadable(ctx, r, b, err)
+		}
 		if err != nil {
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
@@ -100,6 +104,15 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	d.startRuns(ctx, r, ctrl, cands, busy)
 }
 
+// unreadable tells the lead, once, that a bead's stored state cannot be
+// read: the dispatcher leaves the bead alone until it is fixed.
+func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "state.unreadable", Detail: oneLine(err.Error(), 160)}); ok {
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nIts stored state cannot be read, so the dispatcher leaves it alone: %s\nTo rebuild it from the bead's comments: bd update %s --unset-metadata %s, then factory migrate-state (with the dispatcher stopped).",
+			notify.Tag(r.Name, b.ID), b.Title, oneLine(err.Error(), 300), b.ID, beads.MetaKey)})
+	}
+}
+
 // closeMergedWhileWaiting closes out a bead that waits on the lead but whose
 // PR was merged by hand meanwhile.
 func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
@@ -112,8 +125,7 @@ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
 		if s := b.Stage(); s == "" || s == beads.StageImplement {
 			continue
 		}
-		h, err := r.history(ctx, b)
-		s := pipeline.Fold(h)
+		s, err := r.state(ctx, b)
 		if err != nil || s.PR == "" {
 			continue
 		}
@@ -146,11 +158,11 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 }
 
 func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipeline.View, error) {
-	h, err := r.history(ctx, b)
+	s, err := r.state(ctx, b)
 	if err != nil {
 		return pipeline.View{}, err
 	}
-	v := pipeline.View{Bead: b, State: pipeline.Fold(h)}
+	v := pipeline.View{Bead: b, State: s}
 	if !withPR {
 		return v, nil
 	}
@@ -219,11 +231,11 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	slots := pipeline.Slots{Global: ctrl.Cap - len(d.liveRuns()), Repo: d.Global.RepoCap - len(d.liveIn(r))}
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
-		h, err := r.BD.History(ctx, c.Bead.ID)
+		s, err := r.state(ctx, c.Bead)
 		if err != nil {
 			continue
 		}
-		d.startRun(ctx, r, c.Bead, c.Start, h)
+		d.startRun(ctx, r, c.Bead, c.Start, s)
 	}
 }
 
@@ -238,10 +250,13 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	switch a := a.(type) {
 	case pipeline.Wait:
 	case pipeline.Move:
+		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{a.From}, Add: []string{a.To}}
+		var err error
 		if a.Handoff != "" {
-			d.dispatcherRecord(ctx, r, v, a.Mode, a.To, a.Handoff, nil)
+			err = d.commit(ctx, r, b.ID, actorDispatcher, v.State, d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil), u)
+		} else {
+			err = r.BD.Update(ctx, b.ID, actorDispatcher, u)
 		}
-		err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfAssignee: beads.Ptr(""), Status: "open", Remove: []string{a.From}, Add: []string{a.To}})
 		if err != nil {
 			d.logf("%s %s: move %s → %s: %v", r.Name, b.ID, a.From, a.To, err)
 			return
@@ -251,18 +266,13 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			_ = r.Log.Add(ev)
 		}
 	case pipeline.Escalate:
-		d.dispatcherRecord(ctx, r, v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
-		err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfAssignee: beads.Ptr(""), Status: "blocked", Add: []string{beads.NeedsHuman}})
-		if err != nil {
+		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
+		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "blocked", Add: []string{beads.NeedsHuman}}
+		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
 		}
-		h, _ := r.BD.History(ctx, b.ID)
-		var rec *runrec.Record
-		if h != nil {
-			rec = h.Latest(nil)
-		}
-		d.escalated(ctx, r, b, rec)
+		d.escalated(ctx, r, b, w.Question, w.PR)
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
@@ -301,8 +311,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	}
 }
 
-// dispatcherRecord writes a dispatcher run record for a move or escalation.
-func (d *Dispatcher) dispatcherRecord(ctx context.Context, r *Repo, v pipeline.View, mode, outcome, handoff string, question *contract.Question) {
+// dispatcherRecord is the dispatcher's record of a move or escalation.
+func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff string, question *contract.Question) runrec.Write {
 	now := d.Now()
 	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: mode, Outcome: outcome,
 		Started: now, Ended: now, Handoff: handoff, Question: question}
@@ -311,22 +321,16 @@ func (d *Dispatcher) dispatcherRecord(ctx context.Context, r *Repo, v pipeline.V
 	} else {
 		w.PR = v.State.PR
 	}
-	if err := r.BD.Comment(ctx, v.Bead.ID, actorDispatcher, w.String()); err != nil {
-		d.logf("%s %s: record: %v", r.Name, v.Bead.ID, err)
-	}
+	return w
 }
 
 // escalated logs an escalation and sends it to the lead with its options.
-func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, rec *runrec.Record) {
-	q := "The bead needs you (no question was recorded)."
-	pr := ""
-	if rec != nil {
-		pr = rec.PR
-		if rec.Question != nil {
-			q = rec.Question.Text()
-		}
+func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, question *contract.Question, pr string) {
+	q, ask := "The bead needs you (no question was recorded).", ""
+	if question != nil {
+		q, ask = question.Text(), question.Ask
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(rec.Ask(), 160), Link: pr})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(ask, 160), Link: pr})
 	text := fmt.Sprintf("%s %q\n%s", notify.Tag(r.Name, b.ID), b.Title, q)
 	if pr != "" {
 		text += "\n" + pr
@@ -403,7 +407,8 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		PR: v.PR.URL, Head: a.Head, Started: now, Ended: now,
 		Handoff: "reran " + strings.Join(names, ", ") + ": " + why,
 		Rerun:   pipeline.RerunFacts(a)}
-	if err := r.BD.Comment(ctx, b.ID, actorDispatcher, w.String()); err != nil {
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
 		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "ci.rerun", Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})

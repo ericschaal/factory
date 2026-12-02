@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/schema"
 )
@@ -91,6 +92,16 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 			}
 		}
 		ids[pb.Key] = id
+		var s pipeline.State
+		if mode == "groom" {
+			cur, err := r.BD.Show(ctx, id)
+			if err == nil {
+				s, err = r.state(ctx, cur)
+			}
+			if err != nil {
+				return b.String(), fmt.Errorf("groom %s: %w", id, err)
+			}
+		}
 		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Mode: mode, Model: model, Session: session,
 			Started: time.Now(), Ended: time.Now(), Outcome: stageOf(spec.Labels), Handoff: strings.TrimSpace(p.Notes)}
 		if adopted {
@@ -101,7 +112,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 			w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
 			w.Handoff = strings.TrimSpace("adopted branch " + p.Adopt.Branch + ". " + w.Handoff)
 		}
-		if err := r.BD.Comment(ctx, id, actorDispatcher, w.String()); err != nil {
+		if err := r.commit(ctx, id, actorDispatcher, s, w, beads.Update{}, time.Now(), func(error) {}); err != nil {
 			return b.String(), err
 		}
 		if lint := r.BD.Lint(ctx, id); lint != "" {

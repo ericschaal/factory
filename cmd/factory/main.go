@@ -40,17 +40,18 @@ import (
 
 // cli is the command line: one struct per command, each with its own --help.
 type cli struct {
-	Init   initCmd   `cmd:"" help:"Onboard the current repo."`
-	Add    addCmd    `cmd:"" help:"Register a repo that already has .factory/config.toml."`
-	Run    runCmd    `cmd:"" help:"Run the dispatcher in the foreground."`
-	Status statusCmd `cmd:"" help:"Live runs, the merge line, what waits on you."`
-	Log    logCmd    `cmd:"" help:"The event log of every registered repo."`
-	Pause  pauseCmd  `cmd:"" help:"Stop new runs (running agents finish)."`
-	Resume resumeCmd `cmd:"" help:"Restart new runs."`
-	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
-	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
-	Plan   planCmd   `cmd:"" help:"Talk with the planner (plan-beads) in this repo."`
-	Beads  beadsCmd  `cmd:"" help:"The planner's door to bd."`
+	Init         initCmd         `cmd:"" help:"Onboard the current repo."`
+	Add          addCmd          `cmd:"" help:"Register a repo that already has .factory/config.toml."`
+	Run          runCmd          `cmd:"" help:"Run the dispatcher in the foreground."`
+	Status       statusCmd       `cmd:"" help:"Live runs, the merge line, what waits on you."`
+	Log          logCmd          `cmd:"" help:"The event log of every registered repo."`
+	Pause        pauseCmd        `cmd:"" help:"Stop new runs (running agents finish)."`
+	Resume       resumeCmd       `cmd:"" help:"Restart new runs."`
+	Cap          capCmd          `cmd:"" help:"Global cap on concurrent runs."`
+	Answer       answerCmd       `cmd:"" help:"Answer an escalation; the bead goes back to work."`
+	Plan         planCmd         `cmd:"" help:"Talk with the planner (plan-beads) in this repo."`
+	Beads        beadsCmd        `cmd:"" help:"The planner's door to bd."`
+	MigrateState migrateStateCmd `cmd:"" name:"migrate-state" help:"Once, with the dispatcher stopped: store each open bead's state, replayed from its comments."`
 }
 
 func main() {
@@ -154,6 +155,28 @@ func (c capCmd) Run() error {
 		return err
 	}
 	fmt.Printf("Global cap set to %d.\n", c.N)
+	return nil
+}
+
+type migrateStateCmd struct{}
+
+func (migrateStateCmd) Run(ctx context.Context) error {
+	lock, err := dispatch.Lock() // refuses while a dispatcher runs
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	for _, r := range repos {
+		done, err := dispatch.MigrateState(ctx, r)
+		fmt.Printf("%s: state stored on %d bead(s) %v\n", r.Name, len(done), done)
+		if err != nil {
+			return fmt.Errorf("%s: %w", r.Name, err)
+		}
+	}
 	return nil
 }
 

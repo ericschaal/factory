@@ -23,10 +23,11 @@ Telegram or with `factory answer`).
 ## Decisions
 
 - **No state of its own.** Everything comes from beads, git and GitHub, so
-  the dispatcher can be killed at any time. Every run leaves a typed record on
-  its bead ([internal/runrec](../internal/runrec)), and
-  [`pipeline.Fold`](../internal/pipeline/state.go) replays the records into
-  the `State` every decision reads.
+  the dispatcher can be killed at any time. Each bead carries its typed
+  [`pipeline.State`](../internal/pipeline/state.go) in its metadata, written
+  in the same guarded update as its stage
+  ([`commit`](../internal/dispatch/state.go)), so the two never disagree. The
+  run-record comments ([internal/runrec](../internal/runrec)) are for people.
 - **Decide pure, act idempotent.** Decisions are pure functions with table
   tests; every action can repeat safely, so a tick that dies halfway is
   finished by the next.

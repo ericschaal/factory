@@ -127,6 +127,26 @@ func (h *harness) records(id string) []*runrec.Record {
 	return out
 }
 
+// stateIsRecords checks that the state stored on the bead is what replaying
+// its comments gives (times aside: a replay takes them from the comments).
+func (h *harness) stateIsRecords(id string) {
+	h.t.Helper()
+	stored, ok, err := pipeline.LoadState(h.show(id))
+	hs, herr := h.bd.History(h.ctx, id)
+	if !ok || err != nil || herr != nil {
+		h.t.Fatalf("%s: state %v %v %v", id, ok, err, herr)
+	}
+	replayed := pipeline.Fold(hs)
+	for _, s := range []*pipeline.State{&stored, &replayed} {
+		s.Updated, s.Review.Since = time.Time{}, time.Time{}
+	}
+	a, _ := json.Marshal(stored)
+	b, _ := json.Marshal(replayed)
+	if string(a) != string(b) {
+		h.t.Errorf("%s: stored state\n%s\nis not the replayed one\n%s", id, a, b)
+	}
+}
+
 func count(recs []*runrec.Record, match func(*runrec.Record) bool) int {
 	n := 0
 	for _, r := range recs {
@@ -325,6 +345,31 @@ func TestE2EConflictGoesBackToAuthor(t *testing.T) {
 	if n := count(recs, func(r *runrec.Record) bool { return r.Skill == runrec.SkillImplement && r.Mode == "changes" }); n != 1 {
 		t.Errorf("%s: %d changes runs, want 1", conflicted, n)
 	}
+	h.stateIsRecords(a)
+	h.stateIsRecords(b)
+}
+
+// Each writer holds its own guard: the tick does not write on a bead that
+// waits on the lead, and a run's release writes nothing once its claim is
+// gone. Neither leaves a state or a comment behind.
+func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id := h.bead("Guarded", "g.txt", "g\n")
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	v := pipeline.View{Bead: h.show(id)}
+	w := h.d.dispatcherRecord(v, runrec.ModeCI, beads.StageChanges, "x", nil)
+	tickGuard := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open"}
+	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, w, tickGuard); err != beads.ErrGuard {
+		t.Errorf("tick on a blocked bead: %v", err)
+	}
+	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
+	h.d.releaseRun(h.ctx, lr, pipeline.State{}, "open", runrec.ModeCrash, "x", nil)
+	b := h.show(id)
+	if _, ok, _ := pipeline.LoadState(b); ok || len(h.records(id)) != 0 || b.Status != "blocked" {
+		t.Errorf("a refused write left something: %+v %d records", b, len(h.records(id)))
+	}
 }
 
 // A run that ends without the outcome contract is retried once; the second
@@ -364,9 +409,23 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "opus" {
 		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, opus", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
 	}
+	// The state is on the bead, and a hand comment is not an answer.
+	if err := h.r.BD.Comment(h.ctx, id, "eric", "a note, not an answer"); err != nil {
+		t.Fatal(err)
+	}
+	s, ok, err := pipeline.LoadState(h.show(id))
+	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Answer != "" {
+		t.Fatalf("state on the bead: %v %v %+v", ok, err, s)
+	}
 	// The lead answers; the bead goes back to work with a fresh failure count.
 	if _, err := Answer(h.ctx, h.r, id, "Try again."); err != nil {
 		t.Fatal(err)
+	}
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != "Try again." {
+		t.Errorf("state after the answer: %+v", s)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Try again."); err == nil {
+		t.Error("a second press of the answer was taken")
 	}
 	h.tick()
 	h.tick()
@@ -751,6 +810,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 		reviews[0].Review.Round != 1 || reviews[1].Review.Round != 2 || reviews[0].Review.Items[0].N != 1 {
 		t.Fatalf("review records: %+v / %+v", reviews[0].Doc, reviews[len(reviews)-1].Doc)
 	}
+	h.stateIsRecords(id)
 	bodies, _ := h.gh.ReviewBodies(h.ctx, 1)
 	if len(bodies) != 2 || !strings.Contains(bodies[0], "1. `t.txt:1` — no test → add one") || !strings.Contains(bodies[1], "- 1. fixed") {
 		t.Fatalf("GitHub reviews:\n%s", strings.Join(bodies, "\n---\n"))
@@ -866,12 +926,17 @@ func TestE2ETypedImplement(t *testing.T) {
 	}
 }
 
-// A tick reads a bead's comments only when it has new ones.
-func TestE2EHistoryReadOnlyWhenCommentsChange(t *testing.T) {
+// A tick reads no comments: the state comes with the bead list. Beads from
+// before the state was stored get it once, from their records, by
+// MigrateState.
+func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	h := newHarness(t, 0, false) // cap 0: beads are observed, nothing starts
 	id := h.bead("Add a", "a.txt", "a\n")
-	if err := h.bd.Comment(h.ctx, id, "eric", "first"); err != nil {
-		t.Fatal(err)
+	crash := runrec.Write{Run: "factory-1", Mode: runrec.ModeCrash, PR: "https://github.com/o/r/pull/1"}.String()
+	for _, c := range []string{crash, crash, "a note"} {
+		if err := h.bd.Comment(h.ctx, id, "factory-1", c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	calls := filepath.Join(t.TempDir(), "calls")
 	wrapper := filepath.Join(t.TempDir(), "bd")
@@ -880,28 +945,22 @@ func TestE2EHistoryReadOnlyWhenCommentsChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.bd.Bin = wrapper
-	reads := func() int {
-		b, _ := os.ReadFile(calls)
-		_ = os.Remove(calls)
-		return strings.Count(string(b), "comments "+id)
-	}
-	for i, want := range []int{1, 0, 0} {
+	for i := 0; i < 2; i++ {
 		h.tick()
-		if n := reads(); n != want {
-			t.Errorf("tick %d: %d comment reads, want %d", i+1, n, want)
-		}
 	}
-	if err := h.bd.Comment(h.ctx, id, "eric", "second"); err != nil {
-		t.Fatal(err)
+	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "comments") {
+		t.Errorf("a tick read comments:\n%s", b)
 	}
-	h.tick()
-	if n := reads(); n != 1 {
-		t.Errorf("after a new comment: %d comment reads, want 1", n)
+	done, err := MigrateState(h.ctx, h.r)
+	if err != nil || len(done) != 1 || done[0] != id {
+		t.Fatalf("migrate: %v %v", done, err)
 	}
-	b := h.show(id)
-	hs, err := h.r.history(h.ctx, b)
-	if err != nil || len(hs.Comments) != 2 || reads() != 0 {
-		t.Errorf("cached history: %v %+v", err, hs)
+	s, ok, err := pipeline.LoadState(h.show(id))
+	if !ok || err != nil || s.Failures != 2 || s.PR != "https://github.com/o/r/pull/1" {
+		t.Errorf("migrated state: %v %v %+v", ok, err, s)
+	}
+	if done, err := MigrateState(h.ctx, h.r); err != nil || len(done) != 0 {
+		t.Errorf("a second migration wrote %v %v", done, err)
 	}
 }
 

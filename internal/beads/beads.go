@@ -43,10 +43,16 @@ type Bead struct {
 	Assignee           string    `json:"assignee"`
 	Labels             []string  `json:"labels"`
 	Parent             string    `json:"parent"`
-	CommentCount       int       `json:"comment_count"`
 	CreatedAt          time.Time `json:"created_at"`
 	StartedAt          time.Time `json:"started_at"`
+	CommentCount       int       `json:"comment_count"`
+	// Metadata is the bead's custom metadata by key; the dispatcher keeps its
+	// state under MetaKey.
+	Metadata map[string]json.RawMessage `json:"metadata"`
 }
+
+// MetaKey is the metadata key that holds the dispatcher's state for a bead.
+const MetaKey = "factory"
 
 // Has reports whether the bead has a label.
 func (b *Bead) Has(label string) bool {
@@ -201,6 +207,9 @@ type Update struct {
 	Assignee   *string
 	Add        []string
 	Remove     []string
+	// State, when set, replaces the dispatcher's state (metadata MetaKey) in
+	// the same write.
+	State any
 }
 
 // Ptr returns &s, for Update's optional fields.
@@ -230,6 +239,13 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 	}
 	for _, l := range u.Add {
 		args = append(args, "--add-label", l)
+	}
+	if u.State != nil {
+		js, err := json.Marshal(map[string]any{MetaKey: u.State})
+		if err != nil {
+			return err
+		}
+		args = append(args, "--metadata", string(js))
 	}
 	_, err := c.bd(ctx, args...)
 	return err
