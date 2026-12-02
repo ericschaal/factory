@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 func answerData(repo, bead, choice string) string { return "ans|" + repo + "|" + bead + "|" + choice }
@@ -167,8 +168,75 @@ func Pause(repos []*Repo, on bool) string {
 	return msg
 }
 
-// Status describes live runs, the merge line, and what waits on the lead.
-// It reads only beads and the control state, so the CLI and the bot share it.
+// leadItem is one thing that needs the lead, with the one action it needs.
+type leadItem struct {
+	Bead, Title string
+	Action      string // "answer <bead>" or "merge #N"
+	Detail      string // the question's first line, for an answer
+	Link        string
+}
+
+// renderNeedsYou is the section that opens Status.
+func renderNeedsYou(items []leadItem) string {
+	if len(items) == 0 {
+		return "Nothing needs you\n"
+	}
+	var b strings.Builder
+	b.WriteString("Needs you\n")
+	for _, it := range items {
+		fmt.Fprintf(&b, "  %-14s %s %q", it.Action, it.Bead, it.Title)
+		if it.Detail != "" {
+			fmt.Fprintf(&b, ": %s", it.Detail)
+		}
+		if it.Link != "" {
+			fmt.Fprintf(&b, "  %s", it.Link)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// needsYou lists what waits on the lead in one repo: beads blocked on a
+// question, and the PR at the head of the merge line when it is ready and
+// auto-merge is off (the same two cases the lead is notified about).
+func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) []leadItem {
+	var items []leadItem
+	var merge []pipeline.View
+	for i := range all {
+		b := &all[i]
+		switch {
+		case b.Has(beads.NeedsHuman):
+			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer " + b.ID}
+			if h, err := r.BD.History(ctx, b.ID); err == nil {
+				if rec := h.Latest(nil); rec != nil {
+					it.Link = rec.PR()
+					q, _, _ := strings.Cut(rec.Question, "\n")
+					it.Detail = oneLine(strings.TrimSpace(strings.TrimPrefix(q, "question:")), 160)
+				}
+			}
+			items = append(items, it)
+		case b.Stage() == beads.StageMerge && b.Status == "open" && !autoMerge:
+			if v, err := r.observe(ctx, b, true); err == nil && v.PR != nil {
+				merge = append(merge, v)
+			}
+		}
+	}
+	if len(merge) == 0 {
+		return items
+	}
+	acts := pipeline.MergeLine(merge, r.policy(autoMerge))
+	for _, v := range merge {
+		if _, ok := acts[v.Bead.ID].(pipeline.ReadyToMerge); ok {
+			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,
+				Action: fmt.Sprintf("merge #%d", v.PR.Number), Link: v.PR.URL})
+		}
+	}
+	return items
+}
+
+// Status opens with what needs the lead, then describes live runs and the
+// merge line. It reads beads, GitHub and the control state, so the CLI and the
+// bot share it. The caller loads each repo's branch rules first (LoadRules).
 func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 	var b strings.Builder
 	if c, err := config.LoadControl(); err == nil {
@@ -181,13 +249,16 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		}
 		fmt.Fprintf(&b, "factory: %s, cap %d, auto-merge %v\n", state, c.Cap, g.AutoMerge)
 	}
+	var items []leadItem
+	var rest strings.Builder
 	for _, r := range repos {
-		fmt.Fprintf(&b, "\n%s\n", r.Name)
+		fmt.Fprintf(&rest, "\n%s\n", r.Name)
 		all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
 		if err != nil {
-			fmt.Fprintf(&b, "  bd unavailable: %v\n", err)
+			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
 		}
+		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
 		rank := map[string]int{}
 		for i, s := range pipelineStages {
 			rank[s] = i // sorted high first: merge first, implement last
@@ -201,41 +272,45 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		queued := 0
 		for _, x := range all {
 			stage := x.Stage()
-			if !inPipeline(stage) {
-				continue
+			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
+				continue // a bead waiting on the lead is in the section above
 			}
 			state := statusWord(&x)
 			pr := ""
 			if h, err := r.BD.History(ctx, x.ID); err == nil {
 				pr = h.PR()
 			}
-			if state == "waiting" && pr == "" {
+			if state == "queued" && pr == "" {
 				queued++ // not started: counted, not listed
 				continue
 			}
-			fmt.Fprintf(&b, "  %-8s %-9s %-14s %q", strings.TrimPrefix(stage, "stage:"), state, x.ID, x.Title)
+			fmt.Fprintf(&rest, "  %-8s %-9s %-14s %q", strings.TrimPrefix(stage, "stage:"), state, x.ID, x.Title)
 			if pr != "" {
-				fmt.Fprintf(&b, "  %s", pr)
+				fmt.Fprintf(&rest, "  %s", pr)
 			}
-			b.WriteString("\n")
+			rest.WriteString("\n")
 		}
 		if queued > 0 {
-			fmt.Fprintf(&b, "  %d more bead(s) waiting to start\n", queued)
+			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", queued)
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()
+	return strings.TrimSpace(out)
 }
 
-// statusWord says who holds a pipeline bead now: an agent run, the lead, or
-// nobody (waiting for its stage's next step).
+// statusWord says what a pipeline bead is doing now: an agent is working on
+// it, it waits for an agent slot (queued), or it waits on CI or the merge
+// line (waiting). A bead waiting on the lead is not in the list.
 func statusWord(b *beads.Bead) string {
 	switch {
 	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runPrefix):
-		return "agent"
+		return "working"
 	case b.Status == "in_progress":
 		return "held:" + b.Assignee
-	case b.Has(beads.NeedsHuman):
-		return "you"
+	}
+	switch b.Stage() {
+	case beads.StageImplement, beads.StageChanges, beads.StageReview:
+		return "queued"
 	}
 	return "waiting"
 }

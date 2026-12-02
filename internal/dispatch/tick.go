@@ -132,6 +132,14 @@ func inPipeline(stage string) bool {
 // implement, its PR, CI on the PR head, whether it is behind, and whether the
 // latest approval still holds for the current head.
 func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR bool) (pipeline.View, error) {
+	v, err := r.observe(ctx, b, withPR)
+	if v.PR != nil {
+		d.noticePR(r, b, v.PR)
+	}
+	return v, err
+}
+
+func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipeline.View, error) {
 	h, err := r.BD.History(ctx, b.ID)
 	if err != nil {
 		return pipeline.View{}, err
@@ -148,7 +156,6 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 	if err != nil || v.PR == nil {
 		return v, err
 	}
-	d.noticePR(r, b, v.PR)
 	v.CI = github.Evaluate(v.PR.Checks, r.Cfg.Repo.RequiredChecks)
 	if v.PR.State != "OPEN" {
 		return v, nil

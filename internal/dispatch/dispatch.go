@@ -151,22 +151,32 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 }
 
 func (d *Dispatcher) loadRules(ctx context.Context, r *Repo) {
+	if err := r.LoadRules(ctx); err != nil {
+		d.logf("%s: could not read branch rules, using config: %v", r.Name, err)
+	}
+}
+
+// LoadRules reads the default branch's rules from GitHub. On an error the
+// previous rules, or the config, stay in force.
+func (r *Repo) LoadRules(ctx context.Context) error {
 	rules, err := r.GH.BranchRules(ctx, r.Cfg.Repo.DefaultBranch)
 	if err != nil {
-		d.logf("%s: could not read branch rules, using config: %v", r.Name, err)
-		return
+		return err
 	}
 	r.rules = rules
+	return nil
 }
 
 // policy builds the pipeline policy for a repo. Merge methods come from the
 // config (written by factory init from the branch rules), refreshed by the
 // rules read at start, never a hardcoded method.
-func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
+func (d *Dispatcher) policy(r *Repo) pipeline.Policy { return r.policy(d.Global.AutoMerge) }
+
+func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	p := pipeline.Policy{
 		Models:        r.Cfg.Models,
 		DefaultBranch: r.Cfg.Repo.DefaultBranch,
-		AutoMerge:     d.Global.AutoMerge,
+		AutoMerge:     autoMerge,
 		MergeMethods:  r.Cfg.Repo.MergeMethods,
 		StuckAfter:    StuckAfter,
 	}

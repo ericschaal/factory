@@ -116,6 +116,9 @@ func (statusCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for _, r := range repos {
+		_ = r.LoadRules(ctx) // without them the repo is read as strict
+	}
 	fmt.Println(dispatch.Status(ctx, g, repos))
 	return nil
 }
