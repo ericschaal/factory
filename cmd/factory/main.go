@@ -55,15 +55,31 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var c cli
-	k := kong.Parse(&c,
+	k := newParser(&c, ctx)
+	kc, err := parse(k, os.Args[1:])
+	k.FatalIfErrorf(err)
+	if err := kc.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "factory:", err)
+		os.Exit(1)
+	}
+}
+
+func newParser(c *cli, ctx context.Context) *kong.Kong {
+	return kong.Must(c,
 		kong.Name("factory"),
 		kong.Description("Runs the dispatcher and its controls."),
 		kong.UsageOnError(),
 		kong.BindTo(ctx, (*context.Context)(nil)))
-	if err := k.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "factory:", err)
-		os.Exit(1)
+}
+
+// parse reads args into the cli behind k. The answer text is free text, so
+// a "--" goes after the bead id and kong takes everything after it as
+// positional, even when it starts with "-".
+func parse(k *kong.Kong, args []string) (*kong.Context, error) {
+	if len(args) >= 3 && args[0] == "answer" && args[2] != "--" && args[1] != "--help" && args[1] != "-h" {
+		args = append(append(append([]string{}, args[:2]...), "--"), args[2:]...)
 	}
+	return k.Parse(args)
 }
 
 type initCmd struct{}
@@ -78,7 +94,7 @@ type addCmd struct {
 }
 
 func (c addCmd) Run() error {
-	p := c.Path
+	p := filepath.Clean(c.Path)
 	if _, err := config.LoadRepo(p); err != nil {
 		return fmt.Errorf("%s has no usable .factory/config.toml (run factory init there): %w", p, err)
 	}
@@ -158,7 +174,7 @@ func (c answerCmd) Run(ctx context.Context) error {
 }
 
 type planCmd struct {
-	Goal []string `arg:"" optional:"" help:"What to plan; omit to start an open conversation."`
+	Goal []string `arg:"" optional:"" passthrough:"" help:"What to plan; omit to start an open conversation."`
 }
 
 func (c planCmd) Run(ctx context.Context) error {
