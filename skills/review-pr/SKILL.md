@@ -98,7 +98,8 @@ not style: it is about where behaviour lives, not how code is written.
   change is hard to undo or reaches outside the bead, or the round limit).
 
 **Follow-ups**: worthwhile work that does not block this PR. List them in the
-run record. The dispatcher files them after merge. Do not file them yourself.
+run record, whatever the verdict. The dispatcher files them after merge. Do
+not file them yourself.
 
 ## 5. Post the GitHub review
 

@@ -57,3 +57,16 @@ func TestWriteRoundTrip(t *testing.T) {
 		t.Fatalf("%+v %q", r.Fields, r.Question)
 	}
 }
+
+func TestFollowupsFromEveryRound(t *testing.T) {
+	changes := strings.Replace(strings.Replace(review, "verdict: merge", "verdict: changes", 1),
+		"- Rename helper | chore | 4 | clearer", "- Drop dead flag | chore | 4 | unused", 1)
+	h := NewHistory([]Comment{{Text: changes}, {Text: "a plain comment"}, {Text: review}})
+	var got []string
+	for _, f := range h.Followups() {
+		got = append(got, f.Title)
+	}
+	if strings.Join(got, ",") != "Cache the token,Drop dead flag,Rename helper" {
+		t.Fatalf("%v", got)
+	}
+}
