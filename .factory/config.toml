@@ -1,0 +1,25 @@
+# Factory settings for this repo, written by factory init. Keys are documented
+# in config.example.toml in the factory repo.
+
+[repo]
+default_branch = "main"
+# Read from the branch rules by factory init; the dispatcher re-reads them
+# if GitHub refuses a merge.
+merge_methods = ["squash", "merge", "rebase"]
+required_checks = []
+
+[commands]
+setup = ""
+test = "test -z \"$(gofmt -l .)\" && go vet ./... && go test ./..."
+
+[review]
+max_rounds = 3
+
+[models]
+backend = "claude"
+plan = "opus"
+implement = "sonnet"
+implement_retry = "opus"
+# The first model here that did not write the code reviews it.
+review = ["opus", "fable"]
+helper = "haiku"
