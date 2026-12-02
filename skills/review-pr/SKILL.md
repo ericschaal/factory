@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review the PR for one bead labelled stage:review. Checks each acceptance criterion, CI, scope creep and bugs, posts a GitHub review with the verdict and the reviewed head sha, and moves the bead to stage:merge, stage:changes or the team lead. Runs headless and read-only. Use with a bead id.
+description: Review the PR for one bead labelled stage:review. Checks each acceptance criterion, CI, scope creep, structural workarounds and bugs, posts a GitHub review with the verdict and the reviewed head sha, and moves the bead to stage:merge, stage:changes or the team lead. Runs headless and read-only. Use with a bead id.
 argument-hint: "<bead id>"
 ---
 
@@ -57,9 +57,20 @@ Check, in order:
    too early: post no review, write the run record with `verdict: none`, and
    move it `stage:review` → `stage:ci`.
 4. **Scope.** Changes outside the bead's design scope, unrelated refactors, or
-   new dependencies. Small incidental fixes are fine if noted in the PR;
-   anything else means `changes` ("drop X, it is out of scope").
-5. **Bugs.** Run Claude Code's code-review skill on the PR at effort `high`:
+   new dependencies. A refactor the change needs is in scope. Small incidental
+   fixes are fine if noted in the PR; anything else means `changes` ("drop X,
+   it is out of scope").
+5. **Structure.** After this PR, does the design still read as one coherent
+   model? Extending through existing extension points is right when the new
+   behaviour fits the model. When it does not, an append-only workaround is a
+   defect even with CI green: a special case for one input, a flag or
+   parameter that routes around existing logic, a wrapper, or code that
+   corrects another function's output. Each makes the next change harder.
+   That means `changes`, and the item names the restructure ("move X into Y
+   so Z falls out; drop the flag"), not just "this is a patch". If that
+   restructure does not fit in this PR, escalate. A special case the domain
+   really has is not a workaround.
+6. **Bugs.** Run Claude Code's code-review skill on the PR at effort `high`:
    invoke the `code-review` skill with the arguments `high <pr number>`.
    Never pass `--comment` or `--fix`: findings come back to you and nothing is
    posted or changed. Check each finding against the code at the reviewed
@@ -69,17 +80,18 @@ Check, in order:
    available, review by hand instead: logic errors, unhandled errors, races,
    leaks, broken callers, security; concrete inputs, then the wrong result.
    Say in the handoff which way you reviewed.
-6. **Tests.** The changed behaviour is tested, and no test was weakened or
+7. **Tests.** The changed behaviour is tested, and no test was weakened or
    skipped to pass.
-7. **Repo rules.** Commit style, docs, generated files, and anything the
+8. **Repo rules.** Commit style, docs, generated files, and anything the
    repo's docs require.
 
-Do not ask for style changes the repo's rules do not require.
+Do not ask for style changes the repo's rules do not require. Structure is
+not style: it is about where behaviour lives, not how code is written.
 
 ## 4. Verdict
 
-- **merge**: every criterion is met, CI is green, and there are no bugs or
-  scope problems. Nits go to follow-ups, not changes.
+- **merge**: every criterion is met, CI is green, and there are no bugs, scope or
+  structure problems. Nits go to follow-ups, not changes.
 - **changes**: a numbered list, each item concrete and fixable in this PR. If
   this is round ≥ the config's `review.max_rounds`, escalate instead.
 - **escalate**: per `team-lead.md` (unsure it is right, intent unclear, the

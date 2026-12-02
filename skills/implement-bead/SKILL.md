@@ -67,6 +67,21 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
 
 - Do what the acceptance criteria ask, inside the design's scope. Follow the
   repo's conventions.
+- **Fit the structure first.** If the new behaviour fits the code's existing
+  model, add it through the existing extension points (a new case, impl or
+  entry beside the others) and leave the rest alone. If it does not fit, do
+  not force it in with an append-only workaround: a special case for one
+  input, a flag or parameter that routes around existing logic, a wrapper, or
+  code that corrects another function's output. Refactor first so the
+  behaviour has a natural home, then add it. The test: afterwards, does the
+  design still read as one coherent model? Workarounds pass today's tests and
+  make every later change harder. A refactor the change needs is in scope;
+  keep it to the code the change touches and its callers. If it needs more
+  than that, or more than the bead's size, escalate with the restructure you
+  propose rather than patch around it. Commit the refactor before the
+  behaviour change and name it under "Choices made".
+- Fix failing checks and review items the same way: at the cause, not the
+  symptom the test or reviewer pointed at.
 - Test the changed behaviour. A bug fix comes with a test that fails without it.
 - Something wrong but outside scope: file a discovered bead (contract) and go on.
 - **changes mode**: work from the newest record, skipping dispatcher records
