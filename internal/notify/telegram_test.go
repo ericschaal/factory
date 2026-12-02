@@ -2,8 +2,6 @@ package notify
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,16 +12,19 @@ import (
 
 func TestTelegram(t *testing.T) {
 	var mu sync.Mutex
-	var sent []map[string]any
+	var sent []map[string]string
 	served := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/botTOKEN/") {
 			http.Error(w, "bad token", 404)
 			return
 		}
-		b, _ := io.ReadAll(r.Body)
-		var body map[string]any
-		json.Unmarshal(b, &body)
+		body := map[string]string{}
+		if r.ParseMultipartForm(1<<20) == nil {
+			for k, v := range r.MultipartForm.Value {
+				body[k] = v[0]
+			}
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		switch strings.TrimPrefix(r.URL.Path, "/botTOKEN/") {
@@ -38,9 +39,9 @@ func TestTelegram(t *testing.T) {
 			}
 			served = true
 			w.Write([]byte(`{"ok":true,"result":[
-				{"update_id":1,"message":{"text":"intruder","chat":{"id":999}}},
-				{"update_id":2,"message":{"text":"Go with B","chat":{"id":42},"reply_to_message":{"text":"[prysm] prysm-clq \"Retry\"\nquestion"}}},
-				{"update_id":3,"callback_query":{"id":"cb","data":"ans|prysm|prysm-clq|A","message":{"text":"[prysm] prysm-clq","chat":{"id":42}}}}
+				{"update_id":1,"message":{"message_id":1,"date":1,"text":"intruder","chat":{"id":999}}},
+				{"update_id":2,"message":{"message_id":2,"date":1,"text":"Go with B","chat":{"id":42},"reply_to_message":{"text":"[prysm] prysm-clq \"Retry\"\nquestion"}}},
+				{"update_id":3,"callback_query":{"id":"cb","data":"ans|prysm|prysm-clq|A","message":{"message_id":7,"date":1,"text":"[prysm] prysm-clq","chat":{"id":42}}}}
 			]}`))
 		}
 	}))
@@ -65,7 +66,7 @@ func TestTelegram(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if sent[0]["chat_id"].(float64) != 42 || sent[0]["reply_markup"] == nil {
+	if sent[0]["chat_id"] != "42" || !strings.Contains(sent[0]["reply_markup"], `"callback_data":"x"`) {
 		t.Fatalf("send: %+v", sent[0])
 	}
 }
@@ -75,5 +76,27 @@ func TestTokenNotInErrors(t *testing.T) {
 	err := tg.Send(context.Background(), Message{Text: "x"})
 	if err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestTokenNotInOnError(t *testing.T) {
+	errs := make(chan error, 1)
+	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: "http://127.0.0.1:1",
+		OnError: func(err error) {
+			select {
+			case errs <- err:
+			default:
+			}
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tg.Replies(ctx)
+	select {
+	case err := <-errs:
+		if strings.Contains(err.Error(), "SECRET") {
+			t.Fatalf("token leaked: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no polling error reported")
 	}
 }
