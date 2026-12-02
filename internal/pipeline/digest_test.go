@@ -97,3 +97,23 @@ func TestMissing(t *testing.T) {
 		}
 	}
 }
+
+func TestDigestProseAndPRError(t *testing.T) {
+	for _, tc := range []struct{ name, prose, want string }{
+		{"any level and trailing text", "# Shipped today\nA\n### in flight now\nB", "## Shipped\nA\n\n## Waiting"},
+		{"no sections keeps raw prose", "Just words.", "## Shipped\nJust words."},
+		{"empty", "", "## Shipped\nNone."},
+	} {
+		if md := (Digest{}).Markdown(tc.prose, digestNow); !strings.Contains(md, tc.want) {
+			t.Errorf("%s:\n%s", tc.name, md)
+		}
+	}
+	if md := (Digest{}).Markdown("# Shipped today\nA\n### in flight now\nB", digestNow); !strings.Contains(md, "## In flight\nB") {
+		t.Errorf("in flight lost:\n%s", md)
+	}
+	b := beads.Bead{ID: "x", Labels: []string{"stage:ci"}, Status: "open"}
+	d := BuildDigest([]DigestBead{{Bead: b, History: digestHist(30*time.Hour, ""), PRErr: "gh: timeout"}}, nil, digestNow, digestNow)
+	if len(d.Stuck) != 1 || d.Stuck[0].Reason != "could not read the PR: gh: timeout" {
+		t.Errorf("stuck = %+v", d.Stuck)
+	}
+}

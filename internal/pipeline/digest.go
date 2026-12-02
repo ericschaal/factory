@@ -22,6 +22,7 @@ type DigestBead struct {
 	Bead     beads.Bead
 	History  *runrec.History
 	PR       *github.PR // for a bead at stage:ci; nil if it has none
+	PRErr    string     // why the PR could not be read, if it could not
 	Required []string   // the repo's required checks
 }
 
@@ -108,6 +109,9 @@ func inPipelineStage(s string) bool {
 func stuckReason(db DigestBead) string {
 	switch s := db.Bead.Stage(); s {
 	case beads.StageCI:
+		if db.PRErr != "" {
+			return "could not read the PR: " + db.PRErr
+		}
 		if db.PR == nil {
 			return "at CI with no PR found"
 		}
@@ -168,14 +172,15 @@ func (d Digest) NumbersMarkdown() string {
 	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d", d.Closed, d.Runs, d.Escalations)
 }
 
-// Section returns the body of a "## name" section in model text, or "" if
-// there is none.
+// Section returns the body of the section whose heading (any "#" level)
+// starts with name, ignoring case and trailing text, or "" if there is none.
 func Section(text, name string) string {
 	var out []string
 	in := false
 	for _, ln := range strings.Split(text, "\n") {
-		if h, ok := strings.CutPrefix(ln, "## "); ok {
-			in = strings.EqualFold(strings.TrimSpace(h), name)
+		if t := strings.TrimSpace(ln); strings.HasPrefix(t, "#") {
+			h := strings.TrimSpace(strings.TrimLeft(t, "#"))
+			in = len(h) >= len(name) && strings.EqualFold(h[:len(name)], name)
 			continue
 		}
 		if in {
@@ -194,7 +199,11 @@ func (d Digest) Markdown(prose string, now time.Time) string {
 		}
 		return s
 	}
+	shipped, flight := Section(prose, "Shipped"), Section(prose, "In flight")
+	if shipped == "" && flight == "" {
+		shipped = strings.TrimSpace(prose) // keep what the model wrote rather than lose it
+	}
 	return fmt.Sprintf("## Shipped\n%s\n\n## Waiting on Eric\n%s\n\n## Stuck\n%s\n\n## In flight\n%s\n\n## Numbers\n%s",
-		or(Section(prose, "Shipped")), d.WaitingMarkdown(now), d.StuckMarkdown(now),
-		or(Section(prose, "In flight")), d.NumbersMarkdown())
+		or(shipped), d.WaitingMarkdown(now), d.StuckMarkdown(now),
+		or(flight), d.NumbersMarkdown())
 }
