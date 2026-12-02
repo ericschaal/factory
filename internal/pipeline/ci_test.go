@@ -26,6 +26,11 @@ func rerunRec(kind string) runrec.Comment {
 	return rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h1", "rerun: "+kind, "checks: "+macos)
 }
 
+// leadRec is the lead's answer: a plain comment.
+func leadRec(text string) runrec.Comment {
+	return runrec.Comment{Author: "eric", Created: t0, Text: text}
+}
+
 func authorRec(head string, extra ...string) runrec.Comment {
 	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: sonnet", "head: " + head,
 		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
@@ -41,6 +46,9 @@ func TestTriageCI(t *testing.T) {
 		{"timed out: rerun", ciView("TIMED_OUT"), "Rerun:infra"},
 		{"cancelled once more: rerun", ciView("CANCELLED", rerunRec("infra")), "Rerun:infra"},
 		{"cancelled after the limit: lead", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra")), "Escalate"},
+		{"cancelled after the lead's answer: rerun", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra"), leadRec("Fixed the runners.")), "Rerun:infra"},
+		{"cancelled again after the answer's reruns: lead", ciView("CANCELLED", rerunRec("infra"), leadRec("Fixed the runners."), rerunRec("infra"), rerunRec("infra")), "Escalate"},
+		{"a run's plain comment is no answer: lead", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra"), runrec.Comment{Author: "factory-run-1", Text: "oops"}), "Escalate"},
 		{"a failed check: straight to the author", ciView("FAILURE"), "Move:stage:changes"},
 		{"author called it flaky: bead, then rerun", ciView("FAILURE", authorRec("h1", "flaky: "+macos)), "Followups+Rerun:flaky"},
 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},

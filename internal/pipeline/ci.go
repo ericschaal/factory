@@ -14,7 +14,8 @@ import (
 //   - Infra: every failed job was cancelled, timed out, or never started (a
 //     runner that did not come). Nobody's code failed, so the dispatcher
 //     reruns the failed jobs, up to MaxInfraReruns times at the same head,
-//     then asks the lead.
+//     then asks the lead. Only reruns since the lead's latest comment count,
+//     so the lead's answer reruns the jobs instead of asking again.
 //   - A check failed: it goes straight to the author, who knows the change.
 //     The author fixes it, or judges it flaky and unrelated to the change and
 //     says so in the run record (`flaky:` with the check names, evidence in
@@ -153,7 +154,8 @@ func TriageCI(v View, from string, p Policy) Action {
 	}
 	names := strings.Join(checkNames(v.CI.Failed), ", ")
 	if infra {
-		n := len(RerunsAt(v.History, head, RerunInfra))
+		// Reruns before the lead's answer do not count: the answer reruns.
+		n := len(RerunsAt(v.History.SinceLead(), head, RerunInfra))
 		if rerunnable && n < MaxInfraReruns {
 			return Rerun{Head: head, Kind: RerunInfra, Checks: v.CI.Failed}
 		}
