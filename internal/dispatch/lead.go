@@ -115,7 +115,7 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	}
 	_ = r.BD.Comment(ctx, id, "", text)
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
-	return fmt.Sprintf("%s answered; back to work at %s.", notify.Tag(r.Name, id), b.Stage()), nil
+	return notify.Tag(r.Name, id) + " answered; back to work.", nil
 }
 
 // drop is the lead's drop: /drop, an escalation's Drop button.
@@ -200,7 +200,6 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
-	d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning: " + oneLine(text, 200)})
 	go func() {
 		ctx := context.Background()
 		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})

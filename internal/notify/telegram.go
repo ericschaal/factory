@@ -75,12 +75,23 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 		Text:               m.Text,
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: bot.True()},
 	}
-	if len(m.Options) > 0 {
-		var row []models.InlineKeyboardButton
-		for _, o := range m.Options {
-			row = append(row, models.InlineKeyboardButton{Text: o.Label, CallbackData: o.Data})
+	// Reply buttons on one row, links under them.
+	var replies, links []models.InlineKeyboardButton
+	for _, o := range m.Options {
+		if o.URL != "" {
+			links = append(links, models.InlineKeyboardButton{Text: o.Label, URL: o.URL})
+		} else {
+			replies = append(replies, models.InlineKeyboardButton{Text: o.Label, CallbackData: o.Data})
 		}
-		p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{row}}
+	}
+	var rows [][]models.InlineKeyboardButton
+	for _, row := range [][]models.InlineKeyboardButton{replies, links} {
+		if len(row) > 0 {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) > 0 {
+		p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: rows}
 	}
 	if _, err := b.SendMessage(ctx, p); err != nil {
 		return fmt.Errorf("telegram sendMessage: %w", t.scrubbed(err))

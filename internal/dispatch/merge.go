@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -56,7 +55,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 			return
 		}
 		d.act(ctx, r, v, pipeline.Escalate{Mode: runrec.ModeMerge, Handoff: "merge refused twice: " + oneLine(err.Error(), 300),
-			Question: contract.NewQuestion(fmt.Sprintf("GitHub refused to merge %s twice, after the branch rules were read again (%s). What should happen?", v.PR.URL, oneLine(err.Error(), 200)),
+			Question: contract.NewQuestion("GitHub refused to merge the PR twice. What should happen?",
 				"A, because the change was reviewed and is green.",
 				"Fix the cause or merge by hand, then answer: the bead goes back to the merge line, or is closed if the PR merged.")})
 		return
@@ -83,15 +82,15 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	ev.Event, ev.Detail = events.PRMerged, sha
 	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
 	if ok, _ := r.Log.Once(ev); ok {
-		text := fmt.Sprintf("%s %q\nMerged: %s", notify.Tag(r.Name, b.ID), b.Title, pr.URL)
+		n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
 		for _, f := range followups {
 			if f.Status == "deferred" {
-				text += "\nDeferred improvement: " + f.Title
+				n.Body = append(n.Body, "Filed for later: "+f.Title)
 			} else {
-				text += "\nFollow-up bug: " + f.Title
+				n.Body = append(n.Body, "Filed a follow-up bug: "+f.Title)
 			}
 		}
-		d.send(ctx, notify.Message{Text: text})
+		d.send(ctx, n.Message())
 	}
 
 	if len(followups) > 0 {

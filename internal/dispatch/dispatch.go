@@ -232,7 +232,6 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	for _, r := range d.Repos {
 		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: "usage limit reset"})
 	}
-	d.send(ctx, notify.Message{Text: "Usage limit reset: the factory is starting runs again."})
 }
 
 // paused reports why new runs may not start, "" if they may.

@@ -303,10 +303,10 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Failures)
 		_ = r.Log.Add(ev)
 		_ = r.Log.Add(events.Event{Bead: after.ID, Title: after.Title, Event: events.Escalated, Detail: "failed twice"})
-		d.send(ctx, notify.Message{
-			Text:    fmt.Sprintf("%s %q\nStuck: %s failed twice at %s.\n%s\nLog: %s\nReply with guidance, or /drop to close the bead.", notify.Tag(r.Name, after.ID), after.Title, lr.start.Skill, after.Stage(), why, logPath(r, lr.id)),
+		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: after.ID, Title: after.Title, Link: s.PR,
+			Line:    "It failed twice in a row. Retry, or reply with what to do differently.",
 			Options: []notify.Option{{Label: "Retry", Data: answerData(r.Name, after.ID, "retry")}, {Label: "Drop", Data: answerData(r.Name, after.ID, "drop")}},
-		})
+		}.Message())
 		return
 	}
 	d.releaseRun(ctx, lr, s, "open", o.Mode, why+" Retrying once in a fresh run.", nil)
@@ -351,7 +351,6 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, res agent.Result) {
 	for _, r := range d.Repos {
 		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: "usage limit until " + c.LimitUntil.Local().Format("15:04")})
 	}
-	d.send(ctx, notify.Message{Text: fmt.Sprintf("Usage limit hit: new runs paused until %s. The interrupted run will be retried.", c.LimitUntil.Local().Format("Mon 15:04"))})
 }
 
 // Shutdown stops every live run and puts its bead back. Interrupted runs are
