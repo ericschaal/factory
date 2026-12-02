@@ -82,7 +82,7 @@ Then `/factory:plan-beads plan <goal>` or `/factory:plan-beads groom all`.
 Headless, one bead:
 
 ```bash
-claude -p --plugin-dir /path/to/factory --add-dir ../<repo>.worktrees --model sonnet --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
+claude -p --plugin-dir /path/to/factory --add-dir ../<repo>.worktrees --model opus --allowedTools "Read,Edit,Write,Grep,Glob,Bash" -- "/factory:implement-bead <bead-id>"
 ```
 
 Reviews run only under the dispatcher (`factory run`): it writes the brief
@@ -93,8 +93,8 @@ command, through `--allowedTools` or the repo's Claude settings. Put the prompt
 after `--`: `--allowedTools` otherwise swallows it. implement-bead works in a
 worktree outside the checkout, so pass `--add-dir` for the worktree folder
 (`../<repo>.worktrees`). Without it, Claude Code refuses to `cd` there and the
-run escalates. Review with a
-different model from the one that implemented.
+run escalates. Review in a fresh session, never by resuming the
+implementer's.
 
 To move a bead from `stage:ci` to `stage:review` by hand (the dispatcher's
 job), check that CI is green, then run:

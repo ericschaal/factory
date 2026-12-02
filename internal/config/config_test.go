@@ -11,7 +11,7 @@ func TestReviewModels(t *testing.T) {
 	for body, want := range map[string]ModelList{
 		"[models]\nreview = \"opus\"\n":              {"opus"},
 		"[models]\nreview = [\"opus\", \"fable\"]\n": {"opus", "fable"},
-		"[repo]\ndefault_branch = \"main\"\n":        {"opus", "fable"},
+		"[repo]\ndefault_branch = \"main\"\n":        {"opus"},
 	} {
 		dir := t.TempDir()
 		os.MkdirAll(filepath.Join(dir, ".factory"), 0o755)
@@ -23,7 +23,7 @@ func TestReviewModels(t *testing.T) {
 		if !reflect.DeepEqual(r.Models.Review, want) {
 			t.Errorf("%q: got %v, want %v", body, r.Models.Review, want)
 		}
-		if r.Models.Implement != "sonnet" {
+		if r.Models.Implement != "opus" {
 			t.Errorf("default implement model lost: %+v", r.Models)
 		}
 	}
