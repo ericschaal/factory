@@ -61,7 +61,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	run(t, repo, "git", "commit", "-qm", "init")
 	run(t, repo, "git", "remote", "add", "origin", remote)
 	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
-	run(t, repo, "bd", "init", "--prefix", "t", "--quiet")
+	initBeads(t, repo)
 	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n"+
 		"[models]\nimplement = \"sonnet\"\nimplement_retry = \"opus\"\n")
 	cfg, err := config.LoadRepo(repo)
