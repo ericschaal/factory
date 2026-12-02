@@ -790,6 +790,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		t.Helper()
 		switch {
 		case in.Round == 1 && !s.Resume:
 			rev := approve(in)
@@ -1062,6 +1063,7 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	turns := 0
 	h.be.script = func(s agent.Spec) script {
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			t.Helper()
 			if s.JSONSchema != PlanSchema {
 				t.Errorf("planning run without the plan schema")
 			}
