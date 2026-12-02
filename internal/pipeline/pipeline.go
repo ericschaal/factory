@@ -118,7 +118,8 @@ type Merge struct {
 	Head   string
 }
 
-// Enqueue: hand the PR to GitHub's merge queue.
+// Enqueue: hand the PR to GitHub's merge queue. Not yet tested against a
+// real merge queue.
 type Enqueue struct{ Head string }
 
 // ReadyToMerge: auto-merge is off; the PR waits for Eric's merge.

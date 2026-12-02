@@ -13,3 +13,7 @@ skills it runs (`skills/`, `shared/`). How it fits together is in
   logical change each.
 - Don't change `skills/` or `shared/` unless the bead is about them: they are
   the contract the running factory uses.
+- Docs and comments follow
+  [shared/source-of-truth.md](shared/source-of-truth.md): code is the source
+  of truth; never restate it in docs or assume in a comment what it could
+  check.

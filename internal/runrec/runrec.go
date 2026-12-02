@@ -1,7 +1,7 @@
 // Package runrec is a run record: what one run, or one dispatcher step, did
 // to a bead. pipeline.Step folds it into the bead's state, and the
 // dispatcher leaves it on the bead as a comment in plain words, for people
-// (docs/dispatcher.md, "Beads, stages and records").
+// (docs/dispatcher.md).
 package runrec
 
 import (

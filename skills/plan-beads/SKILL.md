@@ -52,8 +52,9 @@ it up without asking anyone. So it must be implementable as written:
    words, a few lines. A bug has a `## Steps to Reproduce` section.
 3. **Criteria**: each checkable yes or no by reading the diff, running a
    command or using the product, including the test that proves the change
-   ("a unit test covers an empty host"). No "works well", no "clean code". The
-   reviewer checks every one.
+   ("a unit test covers an empty host"). No "works well", no "clean code", no
+   doc sync (see `../../shared/source-of-truth.md`, relative to this skill's
+   base directory). The reviewer checks every one.
 4. **Design**: the likely files or modules, the approach if one is clearly
    right, and an `Out of scope:` line, so the implementer knows where to stop.
 5. **Size** `s` (one focused change) or `m` (a few files, still one PR).
