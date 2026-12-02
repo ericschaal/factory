@@ -25,7 +25,7 @@ A bead in the pipeline has exactly one stage label:
 | Label | Who acts | Next |
 | --- | --- | --- |
 | `stage:implement` | implement-bead, new mode | `stage:ci` |
-| `stage:ci` | dispatcher waits for the required checks, then triages a red result | `stage:review`; cancelled or timed-out jobs are rerun; a failed check is rerun once, and goes to `stage:changes` only if it fails again |
+| `stage:ci` | dispatcher waits for the required checks, then triages a red result | `stage:review`; cancelled or timed-out jobs are rerun; a failed check goes to `stage:changes`, unless the author called it flaky at this head (then a bead is filed and the jobs rerun) |
 | | dispatcher, when GitHub reports the PR conflicting | `stage:changes` with "update from <default branch>" (also from `stage:review`) |
 | `stage:review` | review-pr | `stage:merge` or `stage:changes` |
 | `stage:changes` | implement-bead, changes mode (same author and session where possible) | `stage:ci` |
@@ -145,6 +145,9 @@ Extra keys by skill:
   with follow-ups, it ends with a `followups:` line and one
   `- <title> | <type> | <priority> | <one-line why>` line each.
 - An escalation adds a `question:` block (see below).
+- implement-bead, in changes mode after a CI failure it judges flaky and
+  unrelated to its change, adds `flaky: <check name>[ | <check name>]`
+  and changes nothing; its handoff carries the evidence.
 
 ## Outcome: exactly one of two
 
@@ -188,8 +191,8 @@ contract. Its `mode` says why:
 | `crash` | The run ended without an outcome. Retried once; the second failure in a row escalates. | Read the handoff: it says what was left. |
 | `timeout` | The run was stopped at the timeout. The branch is kept. | Continue from the branch. |
 | `interrupted` | A usage limit or a dispatcher restart stopped the run. Not a failure. | Start over from the bead and branch. |
-| `ci` | Required checks failed on the PR head, and failed again when rerun. | changes mode: fix the failing checks named in the handoff. |
-| `rerun` | The dispatcher reran failed jobs at `head:` (`rerun: infra` for cancelled or timed-out jobs, `verify` to tell a flake from a break), listed in `checks:`. | Nothing: not a review or a failure. |
+| `ci` | Required checks failed on the PR head. | changes mode: fix the failing checks named in the handoff, or call them flaky (`flaky:`). |
+| `rerun` | The dispatcher reran failed jobs at `head:` (`rerun: infra` for cancelled or timed-out jobs, `flaky` after the author called a failure flaky), listed in `checks:`. | Nothing: not a review or a failure. |
 | `merge` | The PR conflicts with the default branch ("update from <default branch>"), the head changed after an approval (re-review), or the merge gate escalated. | As the handoff says. |
 
 A dispatcher record never counts as a review round or an implement attempt.

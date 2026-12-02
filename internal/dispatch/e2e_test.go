@@ -25,18 +25,21 @@ import (
 )
 
 type harness struct {
-	t      *testing.T
-	ctx    context.Context
-	repo   string
-	gh     *fakeGitHub
-	be     *fakeBackend
-	n      *fakeNotifier
-	d      *Dispatcher
-	r      *Repo
-	bd     *beads.Client
-	files  map[string][2]string // bead → file name, content
-	out    bytes.Buffer
-	global *config.Global
+	t     *testing.T
+	ctx   context.Context
+	repo  string
+	gh    *fakeGitHub
+	be    *fakeBackend
+	n     *fakeNotifier
+	d     *Dispatcher
+	r     *Repo
+	bd    *beads.Client
+	files map[string][2]string // bead → file name, content
+	// claimFlaky: in changes mode after a CI failure, the author judges the
+	// failed check flaky instead of changing code.
+	claimFlaky bool
+	out        bytes.Buffer
+	global     *config.Global
 }
 
 func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
@@ -184,6 +187,15 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 	id := beadOf(s)
 	b := h.show(id)
 	git := func(args ...string) string { return run(h.t, s.Dir, "git", args...) }
+	if b.Stage() == beads.StageChanges && h.claimFlaky {
+		hs, _ := h.bd.History(h.ctx, id)
+		if last := hs.Latest(nil); last != nil && last.Mode() == runrec.ModeCI {
+			branch := git("rev-parse", "--abbrev-ref", "HEAD")
+			h.finishRun(s, id, runrec.SkillImplement, "changes", beads.StageCI, h.gh.open(branch), git("rev-parse", "HEAD"),
+				"flaky: test")
+			return agent.Result{}
+		}
+	}
 	if b.Stage() == beads.StageChanges {
 		git("fetch", "-q", "origin")
 		git("merge", "-q", "-X", "ours", "--no-edit", "origin/main")
@@ -513,33 +525,47 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	}
 }
 
-// CI triage end to end: a cancelled job is rerun with no one asked; a check
-// that passes on rerun is flaky (a bead is filed, the PR moves on); a check
-// that fails again goes back to the author.
+// CI triage end to end: a cancelled job is rerun with no one asked; a failed
+// check goes straight to the author; when the author calls it flaky, a bead
+// is filed and the jobs are rerun.
 func TestE2ECITriage(t *testing.T) {
 	cases := []struct {
-		name  string
-		ci    func(attempt int) string
-		check func(h *harness, id string)
+		name       string
+		claimFlaky bool
+		ci         func(attempt int) string
+		check      func(h *harness, id string)
 	}{
-		{"cancelled job is rerun", func(a int) string {
+		{"cancelled job is rerun", false, func(a int) string {
 			if a == 0 {
 				return "cancelled"
 			}
 			return "pass"
 		}, func(h *harness, id string) {
 			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
-			if h.show(id).Has(beads.NeedsHuman) || strings.Contains(h.n.texts(), "flaky") {
-				t.Errorf("a cancelled job reached the lead or was called flaky: %s", h.n.texts())
+			if h.show(id).Has(beads.NeedsHuman) || count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0 {
+				t.Errorf("a cancelled job reached the author or the lead")
 			}
 		}},
-		{"flaky check gets a bead", func(a int) string {
+		{"failed check goes to the author at once", false, func(a int) string {
 			if a == 0 {
 				return "fail"
 			}
 			return "pass"
 		}, func(h *harness, id string) {
-			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
+			h.until("sent back", 15, func() bool {
+				return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0
+			})
+			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != 0 {
+				t.Errorf("rerun %d times before the author saw it", n)
+			}
+		}},
+		{"author calls it flaky", true, func(a int) string {
+			if a == 0 {
+				return "fail"
+			}
+			return "pass"
+		}, func(h *harness, id string) {
+			h.until("reviewed", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
 			all, _ := h.bd.List(h.ctx, "open", "")
 			n := 0
 			for _, b := range all {
@@ -551,21 +577,7 @@ func TestE2ECITriage(t *testing.T) {
 				t.Errorf("want one flaky bead, got %d", n)
 			}
 		}},
-		{"real failure goes to the author", func(a int) string {
-			if a < 2 {
-				return "fail"
-			}
-			return "pass"
-		}, func(h *harness, id string) {
-			h.until("sent back", 15, func() bool {
-				return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0
-			})
-			recs := h.records(id)
-			if n := count(recs, func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != 1 {
-				t.Errorf("want exactly one verify rerun, got %d", n)
-			}
-		}},
-		{"cancelled again and again goes to the lead", func(int) string { return "cancelled" }, func(h *harness, id string) {
+		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
 			h.until("escalated", 15, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != pipelineMaxInfra() {
 				t.Errorf("reruns before asking: %d", n)
@@ -575,6 +587,7 @@ func TestE2ECITriage(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 1, false)
+			h.claimFlaky = c.claimFlaky
 			h.gh.ci = func(_ string, a int) string { return c.ci(a) }
 			id := h.bead("CI "+c.name, "c.txt", "c\n")
 			c.check(h, id)

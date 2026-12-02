@@ -88,8 +88,13 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
   with `mode: crash`, `timeout`, `interrupted` or `rerun` (those only say an
   earlier run stopped, or CI jobs were rerun). If it is a `review-pr` record, work through the review's numbered list (that record and the GitHub
   review on the PR); fix each item, or say why not. If it is a dispatcher
-  record with `mode: ci`, fix the failing checks it names (`gh run view
-  --log-failed`).
+  record with `mode: ci`, read the failing checks it names (`gh run view
+  --log-failed`) and fix them. If a check failed for a reason unrelated to
+  your change and looks flaky (it fails on the default branch too, or it
+  tests code your diff does not touch, and the failure is a timeout or race),
+  change nothing: write the record with `flaky: <check name>[ | <check name>]`,
+  the evidence in `handoff`, and `head` at the current head, then advance to
+  `stage:ci`. The dispatcher files a bead for the flake and reruns the jobs.
 - **changes mode, "update from <default branch>"**: merge
   `origin/<default_branch>` into the branch, resolve the conflicts inside the
   bead's scope (escalate if a conflict needs a decision outside it), run the
