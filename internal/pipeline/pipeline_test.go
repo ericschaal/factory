@@ -42,7 +42,7 @@ func TestDecideCI(t *testing.T) {
 		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
 		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Move:stage:changes"},
 		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
-		{"no PR", View{}, "Escalate"},
+		{"no PR", View{}, "Move:stage:implement"},
 		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
 		{"closed without merging", View{PR: &github.PR{State: "CLOSED"}}, "Drop"},
 		{"conflict found early", View{PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}, CI: github.CI{State: "pass"}}, "Move:stage:changes"},
@@ -53,6 +53,43 @@ func TestDecideCI(t *testing.T) {
 		if got := describe(Decide(c.v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// A bead past implement with no PR goes back to implement once on its own;
+// the lead is asked only when it comes back without one again, and the
+// lead's answer sends it back once more.
+func TestNoPR(t *testing.T) {
+	sentBack := rec(t0, "run: d", "skill: dispatcher", "mode: no-pr", "outcome: stage:implement")
+	asked := rec(t0, "run: d", "skill: dispatcher", "mode: no-pr", "outcome: needs-human")
+	author := rec(t0, "run: r", "skill: implement-bead", "mode: new", "model: opus")
+	cases := []struct {
+		name  string
+		stage string
+		h     *runrec.History
+		want  string
+	}{
+		{"ci, first time: back to implement", beads.StageCI, hist(), "Move:stage:implement"},
+		{"review, first time: back to implement", beads.StageReview, hist(), "Move:stage:implement"},
+		{"again after a new run: lead", beads.StageCI, hist(sentBack, author), "Escalate"},
+		{"again at review: lead", beads.StageReview, hist(sentBack, author), "Escalate"},
+		{"after the lead's answer: back to implement", beads.StageCI, hist(sentBack, author, asked, leadRec("Try again.")), "Move:stage:implement"},
+		{"the escalation itself is no send-back", beads.StageCI, hist(asked), "Move:stage:implement"},
+	}
+	for _, c := range cases {
+		got := Decide(View{Bead: bead("b", c.stage), History: c.h}, policy())
+		if describe(got) != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, describe(got), c.want)
+		}
+		if m, ok := got.(Move); ok && (m.From != c.stage || m.Mode != runrec.ModeNoPR || m.Handoff == "") {
+			t.Errorf("%s: %+v", c.name, m)
+		}
+	}
+	// The merge line treats a missing PR the same way.
+	v := line("a", "a1", "a1", t0, true)
+	v.PR = nil
+	if got := describe(MergeLine([]View{v}, policy())["a"]); got != "Move:stage:implement" {
+		t.Errorf("merge line: %s", got)
 	}
 }
 

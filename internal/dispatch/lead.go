@@ -308,7 +308,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 	}
 	acts := pipeline.MergeLine(merge, r.policy(autoMerge))
 	for _, v := range merge {
-		if _, ok := acts[v.Bead.ID].(pipeline.ReadyToMerge); ok {
+		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
 			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,
 				Action: fmt.Sprintf("merge #%d", v.PR.Number), Link: v.PR.URL})
 		}

@@ -628,8 +628,8 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 }
 
 // CI triage end to end: a cancelled job is rerun with no one asked; a failed
-// check goes straight to the author; when the author calls it flaky, a bead
-// is filed and the jobs are rerun.
+// check goes straight to the author; when the author calls it flaky, the
+// jobs are rerun, and a bead is filed once they pass.
 func TestE2ECITriage(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -677,6 +677,9 @@ func TestE2ECITriage(t *testing.T) {
 			}
 			if n != 1 {
 				t.Errorf("want one flaky bead, got %d", n)
+			}
+			if msgs := h.n.texts(); !strings.Contains(msgs, "Filed: a check the author judged flaky passed on rerun.") {
+				t.Errorf("filing notice does not say the rerun passed:\n%s", msgs)
 			}
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {

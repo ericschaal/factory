@@ -40,7 +40,8 @@ from before typed results (`factory-run v1`, key: value text) are still read
 for beads in flight, never written. The dispatcher's own records say why it
 moved a bead (`mode`): `crash`, `timeout` and `interrupted` for runs that
 stopped, `ci` for failed checks, `update` for a conflict, `rerun` for CI jobs
-it reran, `merge` for a re-review or a merge it could not make.
+it reran, `merge` for a re-review or a merge it could not make, `no-pr` for a
+bead past implement that had no PR.
 
 **Your answer.** You answer an escalation with `factory answer` or on
 Telegram: your comment goes on the bead, `needs-human` comes off, and the next
@@ -168,9 +169,9 @@ running:
 
 | What failed | What the dispatcher does |
 | --- | --- |
-| Only cancelled, timed-out or never-started jobs (a runner that did not come) | Reruns the failed jobs, up to 2 times at the same head, then asks you. |
+| Only cancelled, timed-out or never-started jobs (a runner that did not come) | Reruns the failed jobs, up to 2 times at the same head, then asks you. Only reruns since your latest comment count, so your answer reruns them again. |
 | A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`), with the end of each failed job's log in the brief. The author fixes it, or judges it flaky and unrelated to the change and returns `flaky` with the checks and the evidence, changing nothing. |
-| The author called it flaky at this head | Files a bead "Fix flaky CI check: NAME" with the author's evidence, and reruns the failed jobs once. If they fail again, back to the author. |
+| The author called it flaky at this head | Reruns the failed jobs once. If they fail again, back to the author, with no bead filed. If CI then passes at that head, the flake is confirmed: files a bead "Fix flaky CI check: NAME" with the author's evidence (once; an open bead with the same title is not filed again). |
 | A check from outside GitHub Actions | Cannot be rerun from here: goes back to the author. |
 
 Each rerun is a dispatcher record (`mode: rerun`) with the head, so the
@@ -231,15 +232,17 @@ next), posts the GitHub review, records it and moves the bead.
 
 | Failure | Response |
 | --- | --- |
-| Run ends without the outcome contract | Crash record, retry once on the retry model. The second failure in a row escalates. |
+| Run ends without the outcome contract | Crash record, retry once. At implement the retry runs on the retry model; in changes mode it reuses the author's model and session (the session when the dispatcher briefed it), not the retry model. The second failure in a row escalates. |
 | Timeout (45 min awake) | Run killed, branch kept, counted like a crash. |
 | Usage limit | Bead released. New runs pause until the reset time, or for an hour when no reset time is given. Not counted as a failure. |
 | The author's session is gone (changes mode) | Restarted with a fresh session, from the bead and branch. |
+| No PR for a bead at ci, review or merge | Back to `stage:implement` with a `no-pr` record, where a new run opens the PR. If it happens again since your latest comment, you are asked; your answer sends it back once more. |
 | PR closed on GitHub without merging | Dropped, with no question (see Drop). To undo it, restore the branch from the closed PR on GitHub, reopen the PR, then `bd reopen`. |
 | bd, git or GitHub unreachable | That piece is skipped until the next tick. A failed call is never read as a transition. |
 
 The lead's answer to an escalation, given in Telegram or with
-`factory answer`, resets the failure count.
+`factory answer`, resets the failure count, and the counts behind the
+dispatcher's own escalations (infra reruns, missing PRs).
 
 ## Drop
 
