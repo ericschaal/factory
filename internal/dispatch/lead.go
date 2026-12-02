@@ -114,6 +114,10 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return err.Error()
 	}
+	if b.Status == "closed" {
+		// A second tap on Drop: the first one finished the job.
+		return notify.Tag(r.Name, id) + " is already closed."
+	}
 	if b.Status == "in_progress" {
 		return fmt.Sprintf("%s: a run holds the bead (%s); not dropped. Try again when it ends.", notify.Tag(r.Name, id), b.Assignee)
 	}

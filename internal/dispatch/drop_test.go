@@ -57,6 +57,10 @@ func TestE2ELeadDropClosesPR(t *testing.T) {
 	if c := h.gh.find("1").comments; len(c) != 1 || !strings.Contains(c[0], id) {
 		t.Errorf("PR comments %q", c)
 	}
+	// A second tap on Drop does nothing and says so.
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "already closed") {
+		t.Fatalf("second drop said %q", msg)
+	}
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
