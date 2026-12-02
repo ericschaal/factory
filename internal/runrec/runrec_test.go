@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/contract"
 )
 
 const review = `factory-run v1
@@ -51,9 +53,40 @@ func TestQuestionBlock(t *testing.T) {
 func TestWriteRoundTrip(t *testing.T) {
 	now := time.Now()
 	w := Write{Run: "factory-1", Mode: ModeCrash, Outcome: ModeCrash, Started: now, Ended: now, Handoff: "line one\nline two",
-		Question: "question: Retry?\noptions:\n  A) yes\n  B) no\npick: A, because."}
+		Question: &contract.Question{Ask: "Retry?", Options: []contract.Option{{Choice: "yes", Consequence: "again"}, {Choice: "no", Consequence: "stop"}}, Pick: "A", Why: "cheap"},
+		Extra:    map[string]string{"rerun": "infra"}}
 	r, ok := Parse(w.String())
-	if !ok || !r.Failure() || r.PR() != "" || r.Handoff() != "line one\nline two" || !strings.Contains(r.Question, "B) no") {
+	if !ok || !r.Failure() || r.PR() != "" || r.Handoff() != "line one\nline two" || !strings.Contains(r.Question, "B) no: stop") ||
+		r.Get("rerun") != "infra" || r.Skill() != SkillDispatch {
 		t.Fatalf("%+v %q", r.Fields, r.Question)
+	}
+}
+
+func TestWriteReview(t *testing.T) {
+	rr := &contract.ReviewRecord{Verdict: "changes", Round: 2, Items: []contract.Item{{N: 3, Change: contract.Change{Kind: "bug", Problem: "p", Fix: "f"}}},
+		Followups: []contract.Followup{{Title: "Later", Type: "task", Priority: 3, Why: "w"}}}
+	w := Write{Run: "factory-2", Skill: SkillReview, Mode: "review", PR: "https://github.com/o/r/pull/7", Head: "abc", Review: rr}
+	r, ok := Parse(w.String())
+	if !ok || r.Skill() != SkillReview || r.Verdict() != "changes" || r.Get("round") != "2" || r.Review.Items[0].N != 3 || r.Review.Followups[0].Title != "Later" {
+		t.Fatalf("%+v %+v", r.Fields, r.Review)
+	}
+}
+
+func TestRecentFailures(t *testing.T) {
+	crash := Write{Run: "factory-1", Mode: ModeCrash, Outcome: ModeCrash}.String()
+	c := func(author, text string) Comment { return Comment{Author: author, Text: text} }
+	for _, tc := range []struct {
+		name string
+		cs   []Comment
+		want int
+	}{
+		{"two crashes", []Comment{c("factory-1", crash), c("factory-2", crash)}, 2},
+		{"lead's answer resets", []Comment{c("factory-1", crash), c("Eric", "Retry."), c("factory-2", crash)}, 1},
+		{"garbled run record does not reset", []Comment{c("factory-1", crash), c("factory-2", "factory-run v2\n{not json"), c("factory-2", crash)}, 2},
+		{"plain comment from a run does not reset", []Comment{c("factory-1", crash), c("factory-2", "done, I think"), c("factory-dispatcher", crash)}, 2},
+	} {
+		if got := NewHistory(tc.cs).RecentFailures(); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

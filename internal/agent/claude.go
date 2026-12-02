@@ -41,6 +41,9 @@ func (c *Claude) Args(s Spec) []string {
 	for _, d := range s.AddDirs {
 		args = append(args, "--add-dir", d)
 	}
+	if s.JSONSchema != "" {
+		args = append(args, "--json-schema", s.JSONSchema)
+	}
 	if len(s.AllowedTools) > 0 {
 		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
 	}

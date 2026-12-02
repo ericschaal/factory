@@ -1,15 +1,27 @@
-// Package runrec reads and writes `factory-run v1` run records, the bead
-// comments that carry every run's outcome (shared/run-contract.md).
+// Package runrec reads and writes run records, the bead comments that carry
+// every run's outcome (shared/run-contract.md).
+//
+// The dispatcher writes every record as `factory-run v2`: the header line,
+// then one JSON document (Doc). Records written by agents before the
+// dispatcher took that over are `factory-run v1` key: value text; they are
+// still read, so beads already in flight keep their history, and never
+// written.
 package runrec
 
 import (
-	"fmt"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ericschaal/factory/internal/contract"
 )
 
-// Header is the first line of every run record.
-const Header = "factory-run v1"
+// Header is the first line of a v1 record; HeaderV2 of a v2 record.
+const (
+	Header   = "factory-run v1"
+	HeaderV2 = "factory-run v2"
+)
 
 // Skill values. Dispatcher is the dispatcher's own record (crash, timeout,
 // interruption, CI result, merge-gate result).
@@ -33,13 +45,33 @@ const (
 // Record is one parsed run record.
 type Record struct {
 	Fields    map[string]string
-	Followups []Followup
-	Question  string // the question: block, verbatim, if any
+	Followups []Followup // v1 only; a v2 review keeps them in Review
+	Question  string     // the question block as text, if any
+	Review    *contract.ReviewRecord
 	Author    string // bd comment author
 	Created   time.Time
 }
 
-// Followup is one `- title | type | priority | why` line under followups:.
+// Doc is a v2 record.
+type Doc struct {
+	Run      string                 `json:"run"`
+	Skill    string                 `json:"skill"`
+	Mode     string                 `json:"mode"`
+	Model    string                 `json:"model"`
+	Session  string                 `json:"session"`
+	Started  time.Time              `json:"started"`
+	Ended    time.Time              `json:"ended"`
+	Outcome  string                 `json:"outcome"`
+	PR       string                 `json:"pr"`
+	Head     string                 `json:"head"`
+	Handoff  string                 `json:"handoff"`
+	Question *contract.Question     `json:"question,omitempty"`
+	Review   *contract.ReviewRecord `json:"review,omitempty"`
+	Extra    map[string]string      `json:"extra,omitempty"`
+}
+
+// Followup is one `- title | type | priority | why` line under a v1
+// record's followups:.
 type Followup struct {
 	Title, Type, Priority, Why string
 }
@@ -81,6 +113,9 @@ func (r *Record) Failure() bool {
 // Parse parses one comment. ok is false when it is not a run record.
 func Parse(text string) (*Record, bool) {
 	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "```"))
+	if body, ok := strings.CutPrefix(text, HeaderV2+"\n"); ok {
+		return parseV2(body)
+	}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != Header {
 		return nil, false
@@ -195,15 +230,23 @@ func (h *History) Author() *Record {
 	return h.Latest(func(r *Record) bool { return r.Skill() == SkillImplement })
 }
 
+// FactoryAuthor prefixes the bd actor of every factory run and of the
+// dispatcher itself.
+const FactoryAuthor = "factory-"
+
 // RecentFailures counts failed runs since the last real progress: newest
 // first, it counts dispatcher crash and timeout records, skips interruptions
 // (a usage limit is not a failure) and stops at anything else, including a
 // comment from the lead, so an answered escalation starts a fresh count.
+// A comment from a factory run that is not a valid record (a garbled record)
+// is skipped: it is not progress, and must not reset the count.
 func (h *History) RecentFailures() int {
 	n := 0
 	for i := len(h.Records) - 1; i >= 0; i-- {
 		r := h.Records[i]
 		switch {
+		case r == nil && strings.HasPrefix(h.Comments[i].Author, FactoryAuthor):
+			continue
 		case r == nil:
 			return n
 		case r.Failure():
@@ -228,42 +271,61 @@ func (h *History) Attempts() int {
 	return n
 }
 
-// Write builds a dispatcher record. fields are written in the order given.
-type Write struct {
-	Run, Mode, Model, Session, Outcome, PR, Head, Handoff string
-	Started, Ended                                        time.Time
-	Question                                              string      // full question block, optional
-	Extra                                                 [][2]string // more keys, written after handoff
-}
-
-// String renders the record in the contract's format.
-func (w Write) String() string {
+func parseV2(body string) (*Record, bool) {
+	var d Doc
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &d); err != nil {
+		return nil, false
+	}
 	none := func(s string) string {
 		if s == "" {
 			return "none"
 		}
 		return s
 	}
-	var b strings.Builder
-	fmt.Fprintln(&b, Header)
-	fmt.Fprintf(&b, "run: %s\n", w.Run)
-	fmt.Fprintf(&b, "skill: %s\n", SkillDispatch)
-	fmt.Fprintf(&b, "mode: %s\n", w.Mode)
-	fmt.Fprintf(&b, "model: %s\n", none(w.Model))
-	fmt.Fprintf(&b, "session: %s\n", none(w.Session))
-	fmt.Fprintf(&b, "started: %s\n", w.Started.UTC().Format(time.RFC3339))
-	fmt.Fprintf(&b, "ended: %s\n", w.Ended.UTC().Format(time.RFC3339))
-	fmt.Fprintf(&b, "outcome: %s\n", w.Outcome)
-	fmt.Fprintf(&b, "pr: %s\n", none(w.PR))
-	fmt.Fprintf(&b, "head: %s\n", none(w.Head))
-	fmt.Fprintf(&b, "handoff: %s\n", strings.ReplaceAll(strings.TrimSpace(w.Handoff), "\n", "\n  "))
-	for _, kv := range w.Extra {
-		fmt.Fprintf(&b, "%s: %s\n", kv[0], kv[1])
+	r := &Record{Review: d.Review, Fields: map[string]string{
+		"run": d.Run, "skill": d.Skill, "mode": d.Mode, "model": none(d.Model), "session": none(d.Session),
+		"started": d.Started.UTC().Format(time.RFC3339), "ended": d.Ended.UTC().Format(time.RFC3339),
+		"outcome": d.Outcome, "pr": none(d.PR), "head": none(d.Head), "handoff": d.Handoff,
+	}}
+	for k, v := range d.Extra {
+		if _, taken := r.Fields[k]; !taken {
+			r.Fields[k] = v
+		}
 	}
-	if w.Question != "" {
-		fmt.Fprintln(&b, strings.TrimSpace(w.Question))
+	if d.Review != nil {
+		r.Fields["verdict"] = d.Review.Verdict
+		r.Fields["round"] = strconv.Itoa(d.Review.Round)
 	}
-	return b.String()
+	if d.Question != nil {
+		r.Question = d.Question.Text()
+		r.Fields["question"] = d.Question.Ask
+	}
+	return r, true
+}
+
+// Write builds a v2 record. Skill defaults to the dispatcher's own.
+type Write struct {
+	Run, Skill, Mode, Model, Session, Outcome, PR, Head, Handoff string
+	Started, Ended                                               time.Time
+	Question                                                     *contract.Question
+	Review                                                       *contract.ReviewRecord
+	Extra                                                        map[string]string
+}
+
+// String renders the record.
+func (w Write) String() string {
+	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
+		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
+		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
+		Question: w.Question, Review: w.Review, Extra: w.Extra}
+	if d.Skill == "" {
+		d.Skill = SkillDispatch
+	}
+	b, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		panic(err) // plain data; cannot fail
+	}
+	return HeaderV2 + "\n" + string(b) + "\n"
 }
 
 // GetOr returns a field, or def when the record is nil or lacks it.

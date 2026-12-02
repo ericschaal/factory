@@ -68,8 +68,8 @@ type RerunRecord struct {
 const checkSep = " | "
 
 // RerunExtra is the record's extra keys for a rerun.
-func RerunExtra(r Rerun) [][2]string {
-	return [][2]string{{"rerun", r.Kind}, {"checks", strings.Join(checkNames(r.Checks), checkSep)}}
+func RerunExtra(r Rerun) map[string]string {
+	return map[string]string{"rerun": r.Kind, "checks": strings.Join(checkNames(r.Checks), checkSep)}
 }
 
 // RerunsAt returns the reruns of a kind recorded at head, oldest first.

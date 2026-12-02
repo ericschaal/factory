@@ -1,0 +1,251 @@
+// Package schema turns a Go struct into the JSON Schema an agent's result
+// must match, and checks a result against it. The Go type is the single
+// source of truth: the schema handed to `claude -p --json-schema` and the
+// check the dispatcher runs on what comes back are both derived from it.
+//
+// Only the subset the factory's result types use is supported: structs,
+// strings, ints, bools, slices and pointers to structs. Every object is
+// closed (no extra properties) and every field is required unless its json
+// tag says omitempty. Struct tags add constraints:
+//
+//	enum:"a,b,c"   string must be one of these
+//	min:"1"        int minimum, or minimum string length, or minimum items
+//	max:"4"        int maximum, or maximum items
+//	pattern:"^x"   string must match the regular expression
+//	desc:"..."     description shown to the agent
+package schema
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// For returns the JSON Schema for T as a compact JSON string.
+func For[T any]() string {
+	b, err := json.Marshal(build(reflect.TypeFor[T]()))
+	if err != nil {
+		panic(err) // the schema is built from plain maps; this cannot fail
+	}
+	return string(b)
+}
+
+func build(t reflect.Type) map[string]any {
+	switch t.Kind() {
+	case reflect.Pointer:
+		return build(t.Elem())
+	case reflect.Struct:
+		props := map[string]any{}
+		required := []string{}
+		for _, f := range fields(t) {
+			s := build(f.typ)
+			constrain(s, f)
+			props[f.name] = s
+			if !f.optional {
+				required = append(required, f.name)
+			}
+		}
+		return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+	case reflect.Slice:
+		return map[string]any{"type": "array", "items": build(t.Elem())}
+	case reflect.String:
+		return map[string]any{"type": "string"}
+	case reflect.Int, reflect.Int64:
+		return map[string]any{"type": "integer"}
+	case reflect.Bool:
+		return map[string]any{"type": "boolean"}
+	}
+	panic(fmt.Sprintf("schema: unsupported type %s", t))
+}
+
+type field struct {
+	name     string
+	index    int
+	typ      reflect.Type
+	optional bool
+	tag      reflect.StructTag
+}
+
+func fields(t reflect.Type) []field {
+	var out []field
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			name = sf.Name
+		}
+		out = append(out, field{name: name, index: i, typ: sf.Type, optional: strings.Contains(opts, "omitempty"), tag: sf.Tag})
+	}
+	return out
+}
+
+func constrain(s map[string]any, f field) {
+	if d := f.tag.Get("desc"); d != "" {
+		s["description"] = d
+	}
+	if e := f.tag.Get("enum"); e != "" {
+		s["enum"] = strings.Split(e, ",")
+	}
+	if p := f.tag.Get("pattern"); p != "" {
+		s["pattern"] = p
+	}
+	num := func(k string) (int, bool) {
+		v := f.tag.Get(k)
+		if v == "" {
+			return 0, false
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			panic(fmt.Sprintf("schema: %s:%q on %s is not a number", k, v, f.name))
+		}
+		return n, true
+	}
+	kind := s["type"]
+	if n, ok := num("min"); ok {
+		switch kind {
+		case "integer":
+			s["minimum"] = n
+		case "string":
+			s["minLength"] = n
+		case "array":
+			s["minItems"] = n
+		}
+	}
+	if n, ok := num("max"); ok {
+		switch kind {
+		case "integer":
+			s["maximum"] = n
+		case "string":
+			s["maxLength"] = n
+		case "array":
+			s["maxItems"] = n
+		}
+	}
+}
+
+// Decode checks raw against T's schema and decodes it. Every violation is
+// reported, each with its JSON path, so an agent can fix them all at once.
+func Decode[T any](raw []byte) (T, error) {
+	var v T
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return v, Errors{"/: not valid JSON: " + err.Error()}
+	}
+	var errs Errors
+	check(build(reflect.TypeFor[T]()), doc, "", &errs)
+	if len(errs) > 0 {
+		return v, errs
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return v, Errors{"/: " + err.Error()}
+	}
+	return v, nil
+}
+
+// Errors is a list of violations, one per line.
+type Errors []string
+
+func (e Errors) Error() string { return strings.Join(e, "\n") }
+
+func check(s map[string]any, v any, path string, errs *Errors) {
+	at := path
+	if at == "" {
+		at = "/"
+	}
+	bad := func(format string, a ...any) { *errs = append(*errs, at+": "+fmt.Sprintf(format, a...)) }
+	switch s["type"] {
+	case "object":
+		obj, ok := v.(map[string]any)
+		if !ok {
+			bad("must be an object")
+			return
+		}
+		props := s["properties"].(map[string]any)
+		for _, k := range s["required"].([]string) {
+			if _, ok := obj[k]; !ok {
+				bad("missing required field %q", k)
+			}
+		}
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			ps, ok := props[k]
+			if !ok {
+				bad("unknown field %q", k)
+				continue
+			}
+			check(ps.(map[string]any), obj[k], path+"/"+k, errs)
+		}
+	case "array":
+		arr, ok := v.([]any)
+		if !ok {
+			bad("must be an array")
+			return
+		}
+		if n, ok := s["minItems"].(int); ok && len(arr) < n {
+			bad("needs at least %d items, has %d", n, len(arr))
+		}
+		if n, ok := s["maxItems"].(int); ok && len(arr) > n {
+			bad("allows at most %d items, has %d", n, len(arr))
+		}
+		for i, x := range arr {
+			check(s["items"].(map[string]any), x, path+"/"+strconv.Itoa(i), errs)
+		}
+	case "string":
+		str, ok := v.(string)
+		if !ok {
+			bad("must be a string")
+			return
+		}
+		if n, ok := s["minLength"].(int); ok && len([]rune(strings.TrimSpace(str))) < n {
+			bad("needs at least %d characters besides spaces", n)
+		}
+		if n, ok := s["maxLength"].(int); ok && len([]rune(str)) > n {
+			bad("must be at most %d characters", n)
+		}
+		if e, ok := s["enum"].([]string); ok && !contains(e, str) {
+			bad("must be one of %s, got %q", strings.Join(e, ", "), str)
+		}
+		if p, ok := s["pattern"].(string); ok && !regexp.MustCompile(p).MatchString(str) {
+			bad("must match %s, got %q", p, str)
+		}
+	case "integer":
+		f, ok := v.(float64)
+		if !ok || f != float64(int64(f)) {
+			bad("must be an integer")
+			return
+		}
+		if n, ok := s["minimum"].(int); ok && int(f) < n {
+			bad("must be at least %d, got %d", n, int(f))
+		}
+		if n, ok := s["maximum"].(int); ok && int(f) > n {
+			bad("must be at most %d, got %d", n, int(f))
+		}
+	case "boolean":
+		if _, ok := v.(bool); !ok {
+			bad("must be true or false")
+		}
+	}
+}
+
+func contains(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

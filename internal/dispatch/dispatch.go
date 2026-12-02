@@ -33,6 +33,7 @@ import (
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // GitHub is what the dispatcher needs from GitHub. *github.Client implements
@@ -45,6 +46,8 @@ type GitHub interface {
 	ClosePR(ctx context.Context, number int, comment string) error
 	RerunFailed(ctx context.Context, runID int64) error
 	BranchRules(ctx context.Context, branch string) (*github.Rules, error)
+	Review(ctx context.Context, number int, body string) error
+	ReviewBodies(ctx context.Context, number int) ([]string, error)
 }
 
 // Repo is one registered repo.
@@ -68,7 +71,7 @@ const (
 	StuckAfter      = 24 * time.Hour
 	LimitProbe      = time.Hour // retry after a usage limit with no reset time
 	actorDispatcher = "factory-dispatcher"
-	runPrefix       = "factory-"
+	runPrefix       = runrec.FactoryAuthor
 )
 
 // Dispatcher runs the loop.
