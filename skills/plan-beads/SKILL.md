@@ -1,111 +1,100 @@
 ---
 name: plan-beads
-description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps, stage:implement) and file them straight away, or adopt an existing branch or PR into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
-argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch or PR>]"
+description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps) and file them straight away, groom existing ones, or adopt an existing branch into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
+argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]"
 ---
 
 # plan-beads
 
-You plan work with the team lead, interactively, and file beads as you go.
-Filing needs no confirmation: beads are cheap to edit and the lead sees them
-straight away.
+You plan work with the team lead and file it as beads. Filing needs no
+confirmation: beads are cheap to edit and the lead sees them straight away.
 
-Read first, relative to this skill's base directory:
+Everything you file goes through one door, a **plan**: a JSON document whose
+schema `factory beads apply --schema` prints. The plan is checked whole
+against the bar below and the beads that exist before anything is written,
+so a rejected plan leaves bd untouched and its errors say exactly what to
+fix. Do not create, edit or comment on beads with bd yourself; read them with
+`bd show <id> --json`, `bd list --json` and `bd comments <id> --json` as much
+as you like.
 
-- `../../shared/run-contract.md`: bead fields, stage labels, bd usage, run
-  record, outcome.
-- `../../shared/bd.md`: the bd commands to use, and who may change what.
-- `../../shared/team-lead.md`: what to ask the lead and what to decide yourself.
+- **With the lead** (interactive): write the plan to a file and run
+  `factory beads apply <file>`. Fix every error it reports and apply again. It
+  prints a table of what it filed.
+- **Headless** (you have a StructuredOutput tool): return the plan as your
+  result instead. Nobody can answer you, so where `team-lead.md` says to ask,
+  put the question in the plan's `question` and plan only what does not
+  depend on it.
 
-Then read the repo's `CLAUDE.md` / `AGENTS.md` and the config, as the contract
-says.
+Read the repo's `CLAUDE.md` / `AGENTS.md` first, and `.factory/config.toml`
+for the default branch.
 
 ## Modes
 
-- **plan**: from a goal, notes or a problem list. Create beads, and an epic
-  when there are three or more related beads.
-- **groom**: bring existing beads up to the bar. Arguments are bead ids, or
-  `all` for open beads without a stage label. Grooming is the one case where a
-  skill edits beads it did not file. Never touch a bead that is `in_progress`
-  or past `stage:implement`.
-- **adopt**: bring work done outside the factory (an existing branch or PR)
-  into the pipeline. See "Adopting a branch or PR" below.
+- **plan**: from a goal, notes or a problem list. New beads, under an epic
+  when there are three or more related ones.
+- **groom**: bring existing beads up to the bar, in place: give the bead's
+  `id` in the plan. Arguments are bead ids, or `all` for open beads without a
+  stage label. Beads someone is working on, or past `stage:implement`, are
+  not yours to groom.
+- **adopt**: bring work done outside the factory, on its own branch, into the
+  pipeline (see below).
 
 With no argument, ask which mode and what to plan.
 
-## The bar a bead must meet before `stage:implement`
+## The bar for `ready`
 
-1. **Title**: says the change, not the area ("Reject an empty receiver host
+A bead marked `ready` goes straight to `stage:implement`, where an agent picks
+it up without asking anyone. So it must be implementable as written:
+
+1. **Title** says the change, not the area ("Reject an empty receiver host
    when settings load", not "Receiver URL bug").
 2. **Description**: what is wrong or wanted and why it matters, in plain
-   words, a few lines. A bug also gets a `## Steps to Reproduce` section
-   (`bd lint` checks for it).
-3. **Acceptance criteria**: a `- [ ]` checklist. Each item is checkable by
-   reading the diff, running a command, or using the product. Include the test
-   that proves the change ("a unit test covers an empty host"). No "works
-   well", no "clean code".
-4. **Design (scope hint)**: likely files or modules, the approach if one is
-   clearly right, and an explicit **Out of scope** line.
-5. **Size**: `size:s` (one focused change) or `size:m` (a few files, still one
-   PR). Bigger: split into beads under an epic, with deps between them where
-   order matters.
-6. **Priority** 0-4, **deps**, **parent** epic, optional `area:<x>` label.
+   words, a few lines. A bug has a `## Steps to Reproduce` section.
+3. **Criteria**: each checkable yes or no by reading the diff, running a
+   command or using the product, including the test that proves the change
+   ("a unit test covers an empty host"). No "works well", no "clean code". The
+   reviewer checks every one.
+4. **Design**: the likely files or modules, the approach if one is clearly
+   right, and an `Out of scope:` line, so the implementer knows where to stop.
+5. **Size** `s` (one focused change) or `m` (a few files, still one PR).
+   Bigger: split into beads under an epic (size `none`, with success
+   criteria, never ready itself), with deps where order matters.
+6. **Priority** 0 to 4, **deps** and **parent** (keys within the plan or
+   existing ids), and an optional **area** (beads in one area never run at
+   the same time).
 
-Investigate before you write: read the code the bead touches, so that the
-scope hint names real files and the criteria match real behaviour. Keep the
-investigation proportional: you are planning, not implementing. Read the code
-yourself, and do not fan out to parallel subagents unless the lead asks. For
-an open-ended "find work" request, look at a few likely areas, then stop at
-the number of beads asked for.
+A bead that is not there yet is filed with `ready: false` and waits for more
+planning.
+
+Investigate before you write: read the code the bead touches, so the design
+names real files and the criteria match real behaviour. Keep it proportional:
+you are planning, not implementing. Read the code yourself rather than fanning
+out to subagents unless the lead asks. For an open-ended "find work" request,
+look at a few likely areas, then stop at the number of beads asked for.
 
 ## When to ask
 
-Ask the lead in the conversation when `team-lead.md` says to escalate.
-Typically: two readings ship different behaviour, the fix changes a stored
-format or API, or the bead might be unwanted. Ask one short question at a time,
-with options and your pick. Decide everything else yourself.
+Ask the lead when `../../shared/team-lead.md` (relative to this skill's base
+directory) says to escalate: typically when two readings ship different
+behaviour, the fix changes a stored format or API, or the bead might be
+unwanted. One short question at a time, with options and your pick. Decide
+everything else yourself.
 
-If nobody can answer (you were run headless), do not guess on those points.
-File or groom the bead as far as you can, then escalate it per the contract.
+## Adopting a branch
 
-## Filing
-
-Use the create and edit commands in `bd.md`. File a bead with labels
-`size:s|m`, `stage:implement` and, optionally, `area:<x>`. Group beads under an
-epic with `--parent`, and add `--deps` for order. Run `bd lint <id>` on each
-bead you file or groom; it must report no warnings. Children inherit the epic's
-labels, so never put a stage label on an epic.
-Add `stage:implement` only when the bead meets the whole bar. An epic gets no
-stage label.
-
-Each bead you file or groom gets one run record (`skill: plan-beads`,
-`mode: plan|groom`, `pr: none`, `head: none`; adopt has its own, below). In the handoff, note what you
-checked and any reversible choice you made. plan-beads does not claim beads,
-so there is no release step: the record plus the labels are the outcome.
-
-## Adopting a branch or PR
-
-1. Find the branch and its PR: `gh pr list --head <branch> --state all`. A
+1. Find the branch and any PR: `gh pr list --head <branch> --state all`. A
    merged or closed PR: stop and say so. Read the commits
-   (`git log origin/<default_branch>..origin/<branch>`), the diff, and any
-   bead id the branch name or commits mention (it may no longer exist).
-2. File one bead that describes the change as it should be: title,
-   description, and acceptance criteria inferred from the commits and the
-   diff. Each criterion must be something a reviewer can check against this
-   branch, including the tests the change needs. The design names the files
-   it touches, with an Out of scope line. Add size, priority and area as usual.
-   If the branch clearly does more than one thing, or you cannot tell what it
-   is for, say so in the bead and escalate it rather than guessing.
-3. If there is no open PR, open one against the default branch from the
-   existing branch. Use the PR body
-   from implement-bead (bead link, acceptance criteria with evidence), and
-   mark the criteria as inferred. Never push to, rebase or rename the branch.
-4. Write the run record (`mode: adopt`, `pr:` the PR URL, `head:` the PR's
-   head sha, the handoff naming the original branch), then label the bead
-   `stage:ci`. CI runs on the PR, and the dispatcher moves the bead to review
-   when it finishes. Later runs find the PR and branch from this record.
+   (`git log origin/<default branch>..origin/<branch>`) and the diff.
+2. Describe the change as it should be in one ready bead: criteria inferred
+   from the commits and the diff, each checkable against this branch,
+   including the tests the change needs, and a design naming the files it
+   touches. If the branch does more than one thing, or you cannot tell what
+   it is for, say so and ask rather than guess.
+3. Put `adopt: {branch, key}` in the plan. Applying it keeps the branch's open
+   PR or opens one, and puts the bead at `stage:ci`; the pipeline reviews it
+   from there. The branch itself is never pushed to, rebased or renamed.
 
 ## Finish
 
-Reply with a short table (id, title, size, priority, stage) and the questions
-still open. Do not start implementing.
+Show the table `factory beads apply` printed (headless: your plan is the
+answer) and the questions still open. Do not start implementing.

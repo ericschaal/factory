@@ -117,6 +117,7 @@ func TestActions(t *testing.T) {
 		{"merge", func(gh *Client) error { return gh.Merge(ctx, 7, "squash", "aaa") }, "pr merge 7 --squash --match-head-commit aaa"},
 		{"rerun", func(gh *Client) error { return gh.RerunFailed(ctx, 9) }, "run rerun 9 --failed"},
 		{"update branch", func(gh *Client) error { return gh.UpdateBranch(ctx, 7) }, "pr update-branch 7"},
+		{"close", func(gh *Client) error { return gh.ClosePR(ctx, 7, "dropped") }, "pr close 7 --comment dropped"},
 	}
 	for _, tc := range cases {
 		gh, _ := newFake(t, map[string]string{"'" + tc.want + "'": ""})

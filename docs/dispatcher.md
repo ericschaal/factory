@@ -5,6 +5,47 @@ It holds no state of its own: everything it knows comes from beads (stage
 labels, claims, run records), git and GitHub. Kill it at any time, and the
 next start picks up where it left off.
 
+## Beads, stages and records
+
+A work bead carries a title and description (what and why), acceptance
+criteria (a `- [ ]` checklist, each item checkable), a design (likely files,
+the approach, what is out of scope), a `size:s` or `size:m` label, a priority
+(0 urgent to 4 someday), deps and a parent epic, and an optional `area:<x>`
+label. The planner files beads through `factory beads apply` (or a headless
+planning run's typed plan), which checks that bar before anything is written.
+
+A bead in the pipeline has exactly one stage label:
+
+| Label | Who acts | Next |
+| --- | --- | --- |
+| `stage:implement` | implement-bead, new mode | `stage:ci` |
+| `stage:ci` | dispatcher waits for the required checks, then triages a red result | `stage:review`; a failed check goes to `stage:changes` (see CI triage); a conflict with the default branch goes to `stage:changes` as an update |
+| `stage:review` | review-pr, once CI is green at the head | `stage:merge` or `stage:changes` |
+| `stage:changes` | implement-bead, changes mode (the author's session when the dispatcher briefed it) | `stage:ci` |
+| `stage:merge` | dispatcher: the merge line | closed after the merge |
+
+A bead with no stage label is waiting for planning; discovered beads and
+follow-ups are filed that way. Status is bd's own: `open` waits for its
+stage's actor, `in_progress` is held by a run (the assignee is the run id),
+`blocked` with `needs-human` waits for you (the stage label stays, so the bead
+resumes where it was), `closed` is merged or dropped.
+
+**Run records.** Every run leaves one comment on its bead, written by the
+dispatcher as `factory-run v2`: the header line, then one JSON document with
+the run, skill, mode, model, session, times, outcome, PR and head, a short
+handoff, and the typed parts (the question, the review, the implement result,
+the rerun). The dispatcher counts attempts, review rounds, reruns and the
+merge line's order from them, so they hold everything it decides by. Records
+from before typed results (`factory-run v1`, key: value text) are still read
+for beads in flight, never written. The dispatcher's own records say why it
+moved a bead (`mode`): `crash`, `timeout` and `interrupted` for runs that
+stopped, `ci` for failed checks, `update` for a conflict, `rerun` for CI jobs
+it reran, `merge` for a re-review or a merge it could not make.
+
+**Your answer.** You answer an escalation with `factory answer` or on
+Telegram: your comment goes on the bead, `needs-human` comes off, and the next
+run's brief carries everything you wrote since the last run.
+
 ## How a tick works
 
 Every 45 seconds, and once for each repo, the dispatcher runs these steps:
@@ -190,7 +231,16 @@ GitHub review, records it and moves the bead.
 | Timeout (45 min awake) | Run killed, branch kept, counted like a crash. |
 | Usage limit | Bead released. New runs pause until the reset time, or for an hour when no reset time is given. Not counted as a failure. |
 | The author's session is gone (changes mode) | Restarted with a fresh session, from the bead and branch. |
+| PR closed on GitHub without merging | Dropped, with no question (see Drop). To undo it, restore the branch from the closed PR on GitHub, reopen the PR, then `bd reopen`. |
 | bd, git or GitHub unreachable | That piece is skipped until the next tick. A failed call is never read as a transition. |
 
 The lead's answer to an escalation, given in Telegram or with
 `factory answer`, resets the failure count.
+
+## Drop
+
+One action, used everywhere: `/drop`, the Drop button on every escalation
+message, and a PR closed on GitHub without merging. It comments on the PR and
+closes it if it is open, removes the worktree and the local and remote branch,
+then closes the bead. The bead closes last, so a drop that fails halfway is
+finished by the next one. A bead a run holds is not dropped: stop the run first. Escalation questions never list Drop as an option.

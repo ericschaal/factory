@@ -303,8 +303,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 	if o.Escalate {
 		q := contract.NewQuestion(fmt.Sprintf("%s failed twice in a row at %s. How should it proceed?", lr.start.Skill, after.Stage()),
 			"A, because the run log usually shows a fixable cause.",
-			"Retry: answer with guidance, and the bead goes back to work.",
-			"Drop: close the bead (/drop).")
+			"Retry: answer with guidance, and the bead goes back to work.")
 		d.writeRecord(ctx, lr, h, o.Mode, why, q)
 		if err := d.release(ctx, lr, "blocked"); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, after.ID, err)

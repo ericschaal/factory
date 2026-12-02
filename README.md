@@ -3,18 +3,19 @@
 Claude Code skills that move [beads](https://github.com/steveyegge/beads)
 through plan → implement → review. Beads hold the queue and all state.
 The `factory` dispatcher runs the headless skills, moves beads between stages,
-keeps PRs up to date and merges them; you can also run the skills by hand.
+keeps PRs up to date and merges them.
 
 | Skill | Runs | Does |
 | --- | --- | --- |
-| `plan-beads` | with you, interactive | Files implementable beads from a goal, or grooms existing ones (`groom <id…|all>`). Files right away. |
+| `plan-beads` | with you, interactive | Plans implementable beads from a goal, grooms existing ones (`groom <id…|all>`) or adopts a branch, and files them right away through `factory beads apply`. |
 | `implement-bead` | headless, dispatcher only | Implements a `stage:implement` or `stage:changes` bead in the worktree the dispatcher prepares, commits, runs the local checks until green, and returns a typed result. The dispatcher pushes, opens or updates the PR, and moves the bead to `stage:ci`. |
 | `review-pr` | headless, dispatcher only | Judges a `stage:review` bead's PR from a brief the dispatcher writes, and returns a typed verdict. The dispatcher posts the review, records it and moves the bead. |
 
-The rules every skill follows are in [shared/run-contract.md](shared/run-contract.md):
-stage labels, the run record, and the two allowed outcomes. When to ask the
-team lead is in [shared/team-lead.md](shared/team-lead.md); edit it there,
-once, for every skill.
+Agents judge and write code; the dispatcher does everything else. Each run
+gets a brief and returns a typed result that the dispatcher checks and
+applies ([docs/dispatcher.md](docs/dispatcher.md)). When to ask the team lead
+is in [shared/team-lead.md](shared/team-lead.md); edit it there, once, for
+every skill.
 
 ## Install and onboard a repo
 
@@ -65,7 +66,7 @@ security add-generic-password -s factory-telegram -a bot -w '<token>'
 
 The bot sends escalations (with a button per option), merges, stuck beads,
 usage-limit pauses and the daily digest. Reply to an escalation to answer it,
-reply `/drop` to close a stuck bead, and use `/status`, `/pause`, `/resume`.
+press Drop (or reply `/drop`) to close the PR, remove the branch and worktree, and close the bead, and use `/status`, `/pause`, `/resume`.
 Any other message starts a planning run that files beads (prefix it with the
 repo name when several repos are registered).
 
