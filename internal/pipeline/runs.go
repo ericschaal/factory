@@ -122,10 +122,10 @@ func Classify(run string, after *beads.Bead, h *runrec.History, e Exit) Outcome 
 		if e.TimedOut {
 			mode = runrec.ModeTimeout
 		}
-		n := h.RecentFailures() + 1
+		n := Fold(h).Failures + 1
 		return Outcome{Kind: Failed, Mode: mode, Failures: n, Escalate: n >= 2}
 	}
-	rec := h.Latest(func(r *runrec.Record) bool { return r.Run() == run })
+	rec := h.Latest(func(r *runrec.Record) bool { return r.Run == run })
 	if after.Has(beads.NeedsHuman) && after.Status == "blocked" {
 		return Outcome{Kind: Escalated, Record: rec}
 	}

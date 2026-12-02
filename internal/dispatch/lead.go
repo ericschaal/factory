@@ -122,7 +122,7 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 		return err.Error()
 	}
 	var pr *github.PR
-	if u := h.PR(); u != "" {
+	if u := pipeline.Fold(h).PR; u != "" {
 		pr, err = r.GH.PR(ctx, u)
 	} else {
 		pr, err = r.GH.FindPR(ctx, "bead/"+id)
@@ -291,9 +291,8 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer " + b.ID}
 			if h, err := r.BD.History(ctx, b.ID); err == nil {
 				if rec := h.Latest(nil); rec != nil {
-					it.Link = rec.PR()
-					q, _, _ := strings.Cut(rec.Question, "\n")
-					it.Detail = oneLine(strings.TrimSpace(strings.TrimPrefix(q, "question:")), 160)
+					it.Link = rec.PR
+					it.Detail = oneLine(rec.Ask(), 160)
 				}
 			}
 			items = append(items, it)
@@ -360,7 +359,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			state := statusWord(&x)
 			pr := ""
 			if h, err := r.BD.History(ctx, x.ID); err == nil {
-				pr = h.PR()
+				pr = pipeline.Fold(h).PR
 			}
 			if state == "queued" && pr == "" {
 				queued++ // not started: counted, not listed

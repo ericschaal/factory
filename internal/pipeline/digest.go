@@ -10,7 +10,6 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
-	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // DigestStuckAfter is how long a pipeline bead may go without a run record
@@ -21,7 +20,7 @@ const DigestStuckAfter = 24 * time.Hour
 // from the event log, so old escalations and silent beads are not missed.
 type DigestBead struct {
 	Bead     beads.Bead
-	History  *runrec.History
+	State    State
 	PR       *github.PR // for a bead at stage:ci; nil if it has none
 	PRErr    string     // why the PR could not be read, if it could not
 	Required []string   // the repo's required checks
@@ -49,13 +48,9 @@ type Digest struct {
 
 // lastActivity is the time of the bead's newest run record, or its creation.
 // The second result is false when the bead has no record at all.
-func lastActivity(b beads.Bead, h *runrec.History) (time.Time, bool) {
-	if h != nil {
-		for i := len(h.Records) - 1; i >= 0; i-- {
-			if h.Records[i] != nil && !h.Comments[i].Created.IsZero() {
-				return h.Comments[i].Created, true
-			}
-		}
+func lastActivity(b beads.Bead, s State) (time.Time, bool) {
+	if !s.Updated.IsZero() {
+		return s.Updated, true
 	}
 	return b.CreatedAt, false
 }
@@ -66,14 +61,12 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	var d Digest
 	for _, db := range open {
 		b := db.Bead
-		since, hasRecord := lastActivity(b, db.History)
+		since, hasRecord := lastActivity(b, db.State)
 		switch {
 		case b.Has(beads.NeedsHuman):
 			q := ""
-			if db.History != nil {
-				if r := db.History.Latest(func(r *runrec.Record) bool { return r.Get("question") != "" }); r != nil {
-					q = r.Get("question")
-				}
+			if db.State.Question != nil {
+				q = db.State.Question.Ask
 			}
 			d.Waiting = append(d.Waiting, Waiting{ID: b.ID, Title: b.Title, Stage: b.Stage(), Question: q, Since: since})
 		case inPipelineStage(b.Stage()) && b.Status != "in_progress" && hasRecord && now.Sub(since) > DigestStuckAfter:

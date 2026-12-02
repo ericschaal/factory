@@ -8,14 +8,18 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
-	"github.com/ericschaal/factory/internal/runrec"
 )
 
 var digestNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
-func digestHist(ago time.Duration, extra string) *runrec.History {
-	text := "factory-run v1\nrun: r\nskill: implement-bead\nmode: new\nmodel: m\nsession: s\nstarted: x\nended: x\noutcome: needs-human\npr: none\nhead: none\nhandoff: h\n" + extra
-	return runrec.NewHistory([]runrec.Comment{{Text: text, Created: digestNow.Add(-ago)}})
+// digestState is the state a needs-human implement record left ago, with
+// the question q ("" for none).
+func digestState(ago time.Duration, q string) State {
+	lines := []string{"run: r", "skill: implement-bead", "mode: new", "outcome: needs-human"}
+	if q != "" {
+		lines = append(lines, "question: "+q)
+	}
+	return st(rec(digestNow.Add(-ago), lines...))
 }
 
 func TestBuildDigest(t *testing.T) {
@@ -30,14 +34,14 @@ func TestBuildDigest(t *testing.T) {
 		return beads.Bead{ID: id, Title: id, Status: status, Labels: append([]string{stage}, extra...), CreatedAt: digestNow.Add(-1000 * time.Hour)}
 	}
 	open := []DigestBead{
-		{Bead: mk("old", "stage:review", "blocked", beads.NeedsHuman), History: digestHist(100*time.Hour, "question: which?")},
-		{Bead: mk("older", "stage:ci", "blocked", beads.NeedsHuman), History: digestHist(200*time.Hour, "")},
-		{Bead: mk("ci", "stage:ci", "open"), History: digestHist(30*time.Hour, ""), PR: ci("build"), Required: []string{"build", "lint"}},
-		{Bead: mk("fresh", "stage:review", "open"), History: digestHist(2*time.Hour, "")},
-		{Bead: mk("running", "stage:changes", "in_progress"), History: digestHist(40*time.Hour, "")},
-		{Bead: mk("queued", "stage:implement", "open"), History: runrec.NewHistory(nil)},
-		{Bead: mk("unstaged", "area:x", "open"), History: digestHist(90*time.Hour, "")},
-		{Bead: mk("rev", "stage:review", "open"), History: digestHist(25*time.Hour, "")},
+		{Bead: mk("old", "stage:review", "blocked", beads.NeedsHuman), State: digestState(100*time.Hour, "which?")},
+		{Bead: mk("older", "stage:ci", "blocked", beads.NeedsHuman), State: digestState(200*time.Hour, "")},
+		{Bead: mk("ci", "stage:ci", "open"), State: digestState(30*time.Hour, ""), PR: ci("build"), Required: []string{"build", "lint"}},
+		{Bead: mk("fresh", "stage:review", "open"), State: digestState(2*time.Hour, "")},
+		{Bead: mk("running", "stage:changes", "in_progress"), State: digestState(40*time.Hour, "")},
+		{Bead: mk("queued", "stage:implement", "open"), State: State{}},
+		{Bead: mk("unstaged", "area:x", "open"), State: digestState(90*time.Hour, "")},
+		{Bead: mk("rev", "stage:review", "open"), State: digestState(25*time.Hour, "")},
 	}
 	today := digestNow.Local()
 	yesterday := today.Add(-24 * time.Hour)
@@ -114,7 +118,7 @@ func TestDigestProseAndPRError(t *testing.T) {
 		t.Errorf("in flight lost:\n%s", md)
 	}
 	b := beads.Bead{ID: "x", Labels: []string{"stage:ci"}, Status: "open"}
-	d := BuildDigest([]DigestBead{{Bead: b, History: digestHist(30*time.Hour, ""), PRErr: "gh: timeout"}}, nil, digestNow, digestNow)
+	d := BuildDigest([]DigestBead{{Bead: b, State: digestState(30*time.Hour, ""), PRErr: "gh: timeout"}}, nil, digestNow, digestNow)
 	if len(d.Stuck) != 1 || d.Stuck[0].Reason != "could not read the PR: gh: timeout" {
 		t.Errorf("stuck = %+v", d.Stuck)
 	}

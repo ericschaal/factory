@@ -21,14 +21,13 @@ type ImplementInput struct {
 	// Why changes mode runs: the review's open items, failed CI checks, or
 	// an update from the base branch (Merge says how the dispatcher's merge
 	// of it went).
-	Items     []Item     `json:"items,omitempty"`
-	ItemsText string     `json:"items_text,omitempty"` // an older review's list, untyped
-	Failed    []CIFailed `json:"failed,omitempty"`
-	Merge     string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
-	Answer    string     `json:"answer,omitempty"`
-	Test      string     `json:"test"`  // the repo's test command
-	Setup     string     `json:"setup"` // run once in a new worktree
-	Rules     string     `json:"rules,omitempty"`
+	Items  []Item     `json:"items,omitempty"`
+	Failed []CIFailed `json:"failed,omitempty"`
+	Merge  string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
+	Answer string     `json:"answer,omitempty"`
+	Test   string     `json:"test"`  // the repo's test command
+	Setup  string     `json:"setup"` // run once in a new worktree
+	Rules  string     `json:"rules,omitempty"`
 }
 
 // CIFailed is one failed check at the PR head.
@@ -275,9 +274,6 @@ func (in ImplementInput) Brief() string {
 			}
 			fmt.Fprintf(&b, "%d. [%s] %s%s → %s\n", it.N, it.Kind, w, oneLine(it.Problem), oneLine(it.Fix))
 		}
-	}
-	if t := strings.TrimSpace(in.ItemsText); t != "" {
-		fmt.Fprintf(&b, "\n## Review items (from an older text record, not numbered: answer them in the summary, leave answers empty)\n\n%s\n", t)
 	}
 	if len(in.Failed) > 0 {
 		b.WriteString("\n## CI failed at the PR head\n")

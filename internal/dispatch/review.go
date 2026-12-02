@@ -42,7 +42,8 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.H
 	if err != nil {
 		return nil, nil, err
 	}
-	pr, err := r.findPR(ctx, b, h)
+	s := pipeline.Fold(h)
+	pr, err := r.findPR(ctx, b, s.PR)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,20 +70,19 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, h *runrec.H
 	if err != nil {
 		return nil, nil, err
 	}
-	rh := pipeline.Reviews(h, pr.URL)
+	rh := pipeline.Reviews(s, pr.URL)
 	in := contract.ReviewInput{
-		Bead:        contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
-		PR:          contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Cfg.Repo.DefaultBranch, Head: head},
-		Round:       rh.Round,
-		MaxRounds:   r.Cfg.Review.MaxRounds,
-		Checks:      passed(pr.Checks, r.Cfg.Repo.RequiredChecks),
-		Worktree:    wt,
-		Changed:     changed,
-		Earlier:     rh.Earlier,
-		EarlierText: rh.EarlierText,
-		NextItem:    rh.NextItem,
-		Answer:      pipeline.LeadAnswer(h),
-		Rules:       readRules(wt),
+		Bead:      contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
+		PR:        contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Cfg.Repo.DefaultBranch, Head: head},
+		Round:     rh.Round,
+		MaxRounds: r.Cfg.Review.MaxRounds,
+		Checks:    passed(pr.Checks, r.Cfg.Repo.RequiredChecks),
+		Worktree:  wt,
+		Changed:   changed,
+		Earlier:   rh.Earlier,
+		NextItem:  rh.NextItem,
+		Answer:    s.Answer,
+		Rules:     readRules(wt),
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {

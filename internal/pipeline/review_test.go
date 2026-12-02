@@ -21,18 +21,18 @@ func TestReviews(t *testing.T) {
 	item := func(n int) contract.Item {
 		return contract.Item{N: n, Change: contract.Change{Kind: "bug", Problem: "p", Fix: "f"}}
 	}
+	other := reviewRec("rx", "hx", contract.ReviewRecord{Verdict: "changes", Round: 1})
+	other.Text = strings.Replace(other.Text, prURL, "https://github.com/o/r/pull/6", 1) // an earlier PR
 	h := hist(
-		// An older text record from before typed results counts.
-		rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: changes"),
+		other,
+		reviewRec("r0", "h0", contract.ReviewRecord{Verdict: "changes", Round: 1}),
 		reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 2, Items: []contract.Item{item(1), item(2)}}),
-		rec(t0, "run: r2", "skill: review-pr", "pr: "+prURL, "head: h2", "verdict: none"),
+		reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "none"}),
 		reviewRec("r3", "h3", contract.ReviewRecord{Verdict: "escalate", Round: 3, Items: []contract.Item{item(2), item(5)}}),
-		reviewRec("rx", "hx", contract.ReviewRecord{Verdict: "changes", Round: 1}), // another PR below
 	)
-	h.Records[4].Fields["pr"] = "https://github.com/o/r/pull/8"
-	rh := Reviews(h, prURL)
+	rh := Reviews(Fold(h), prURL)
 	if rh.Round != 3 {
-		t.Errorf("round %d, want 3 (two changes verdicts; none and escalate do not count)", rh.Round)
+		t.Errorf("round %d, want 3 (two changes verdicts; none, escalate and another PR's do not count)", rh.Round)
 	}
 	if rh.LastReviewed != "h3" {
 		t.Errorf("last reviewed %q, want h3 (verdict none is not a review)", rh.LastReviewed)
@@ -40,27 +40,28 @@ func TestReviews(t *testing.T) {
 	if len(rh.Earlier) != 2 || rh.Earlier[1].N != 5 || rh.NextItem != 6 {
 		t.Errorf("earlier %+v next %d", rh.Earlier, rh.NextItem)
 	}
-	legacy := Reviews(hist(rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: changes", "handoff: 1) fix a 2) fix b")), prURL)
-	if legacy.Round != 2 || legacy.EarlierText != "1) fix a 2) fix b" || len(legacy.Earlier) != 0 {
-		t.Errorf("older text record: %+v", legacy)
+	if again := Reviews(Fold(h), "https://github.com/o/r/pull/6"); again.Round != 1 {
+		t.Errorf("an earlier PR's reviews are gone once another PR is reviewed: %+v", again)
 	}
-	if first := Reviews(hist(), prURL); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
+	if first := Reviews(st(), prURL); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
 		t.Errorf("first review: %+v", first)
 	}
 }
 
 func TestLeadAnswer(t *testing.T) {
+	lead := func(text string) runrec.Comment { return runrec.Comment{Author: "eric", Text: text} }
 	h := hist(
 		rec(t0, "run: r1", "skill: review-pr", "verdict: escalate"),
-		runrec.Comment{Text: "Go with A."},
+		lead("Go with A."),
 		rec(t0, "run: d1", "skill: dispatcher", "mode: merge"),
-		runrec.Comment{Text: "And keep it small."},
+		runrec.Comment{Author: "factory-r2", Text: "not a record"},
+		lead("And keep it small."),
 	)
-	if got := LeadAnswer(h); got != "Go with A.\n\nAnd keep it small." {
+	if got := Fold(h).Answer; got != "Go with A.\n\nAnd keep it small." {
 		t.Errorf("%q", got)
 	}
-	h = hist(runrec.Comment{Text: "early note"}, rec(t0, "run: r1", "skill: implement-bead"))
-	if got := LeadAnswer(h); got != "" {
+	h = hist(lead("early note"), rec(t0, "run: r1", "skill: implement-bead"))
+	if got := Fold(h).Answer; got != "" {
 		t.Errorf("an answer before the last skill record: %q", got)
 	}
 }
@@ -121,7 +122,7 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
 		{github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
-		v := View{Bead: bead("b", beads.StageReview), History: hist(), PR: pr("a"), CI: c.ci}
+		v := View{Bead: bead("b", beads.StageReview), State: st(), PR: pr("a"), CI: c.ci}
 		if got := describe(Decide(v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.ci.State, got, c.want)
 		}
@@ -143,13 +144,10 @@ func TestMergeFollowups(t *testing.T) {
 			reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1}),
 			reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "merge", Round: 2, Followups: fs}),
 		), []string{"Empty input panics:bug:", "Cache the thing:task:deferred"}},
-		{"older text record: a task is deferred", hist(
-			rec(t0, "run: r0", "skill: review-pr", "pr: "+prURL, "head: h0", "verdict: merge", "followups:", "- Old idea | task | 2 | why", "- Old bug | bug | 1 | why"),
-		), []string{"Old idea:task:deferred", "Old bug:bug:"}},
 	}
 	for _, c := range cases {
 		var got []string
-		for _, s := range MergeFollowups(c.h, "f-1", prURL) {
+		for _, s := range MergeFollowups(Fold(c.h), "f-1", prURL) {
 			got = append(got, s.Title+":"+s.Type+":"+s.Status)
 			if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
 				t.Errorf("%s: spec %+v", c.name, s)
