@@ -105,7 +105,7 @@ type Escalate struct {
 type PostMerge struct{}
 
 // Drop: the PR was closed without merging, so the bead is dropped: the same
-// drop as the lead's /drop. bd reopen undoes it.
+// drop as the lead's /drop. To undo, restore the branch, reopen the PR, then bd reopen.
 type Drop struct{ Reason string }
 
 // UpdateBranch: bring the PR up to date with the base branch on GitHub.
@@ -208,7 +208,7 @@ func prProblem(v View, stage string) Action {
 				"Send it back to stage:implement: a new run opens the PR.")}
 	}
 	if v.PR.State == "CLOSED" {
-		// Closing the PR is a drop; bd reopen undoes it.
+		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
 		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
 	}
 	return nil

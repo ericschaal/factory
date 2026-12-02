@@ -319,9 +319,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if strings.Contains(recs[len(recs)-1].Question, "Drop") {
 		t.Errorf("the question offers Drop as an option: %s", recs[len(recs)-1].Question)
 	}
-	if !h.n.hasButton("Drop") {
-		t.Errorf("the stuck notice has no Drop button: %+v", h.n.sent)
-	}
+
 	// The retry used the retry model.
 	if m := h.be.specs[1].Model; m != "opus" {
 		t.Errorf("retry model %s, want opus", m)

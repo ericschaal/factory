@@ -112,16 +112,21 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return err.Error()
 	}
+	if b.Status == "in_progress" {
+		return fmt.Sprintf("%s: a run holds the bead (%s); not dropped. Try again when it ends.", notify.Tag(r.Name, id), b.Assignee)
+	}
+	h, err := r.BD.History(ctx, id)
+	if err != nil {
+		return err.Error()
+	}
 	var pr *github.PR
-	if h, err := r.BD.History(ctx, id); err == nil {
-		if u := h.PR(); u != "" {
-			pr, err = r.GH.PR(ctx, u)
-		} else {
-			pr, err = r.GH.FindPR(ctx, "bead/"+id)
-		}
-		if err != nil {
-			return err.Error()
-		}
+	if u := h.PR(); u != "" {
+		pr, err = r.GH.PR(ctx, u)
+	} else {
+		pr, err = r.GH.FindPR(ctx, "bead/"+id)
+	}
+	if err != nil {
+		return err.Error()
 	}
 	if err := d.dropBead(ctx, r, b, pr, "", "Dropped by the lead"); err != nil {
 		return notify.Tag(r.Name, id) + ": " + err.Error()

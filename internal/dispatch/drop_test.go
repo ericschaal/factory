@@ -60,3 +60,32 @@ func TestE2ELeadDropClosesPR(t *testing.T) {
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// Every message from escalated carries a Drop button next to the option letters.
+func TestEscalatedHasDropButton(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Asks", "a.txt", "a\n")
+	h.d.escalated(h.ctx, h.r, h.show(id), nil)
+	if len(h.n.sent) != 1 {
+		t.Fatalf("sent %+v", h.n.sent)
+	}
+	opts := h.n.sent[0].Options
+	if len(opts) == 0 || opts[len(opts)-1].Label != "Drop" || opts[len(opts)-1].Data != answerData("t", id, "drop") {
+		t.Fatalf("options %+v", opts)
+	}
+}
+
+// A bead a run holds is not dropped: the run would be left with its PR and worktree gone.
+func TestLeadDropRefusedWhileRunHoldsBead(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Held", "h.txt", "h\n")
+	if err := h.bd.Claim(h.ctx, id, "factory-20261201T000000Z-aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "not dropped") {
+		t.Fatalf("drop said %q", msg)
+	}
+	if b := h.show(id); b.Status != "in_progress" {
+		t.Fatalf("bead %+v", b)
+	}
+}
