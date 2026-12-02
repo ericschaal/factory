@@ -71,15 +71,19 @@ func Hash(b *beads.Bead) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// Fingerprint is the backlog's content as a whole. A round starts only when
-// it differs from the one the last round ended with, so the factory's own
-// writes to queued and in-flight beads never start one.
-func Fingerprint(backlog []contract.BacklogBead) string {
-	keys := make([]string, len(backlog))
-	for i, b := range backlog {
-		keys[i] = b.ID + "=" + b.Hash
+// Fingerprint is what refinement acts on, as a whole: the backlog's content
+// and whether a bead it made ready is in flight. A round starts only when it
+// differs from the one the last round ended with, so the factory's own writes
+// to queued and in-flight beads never start one, but the refined bead
+// finishing does: the next one may then be made ready.
+func Fingerprint(all []beads.Bead) string {
+	backlog := Backlog(all)
+	keys := make([]string, 0, len(backlog)+1)
+	for _, b := range backlog {
+		keys = append(keys, b.ID+"="+b.Hash)
 	}
 	slices.Sort(keys)
+	keys = append(keys, fmt.Sprintf("in-flight=%v", RefinedInFlight(all)))
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:])[:16]
 }

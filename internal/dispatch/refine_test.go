@@ -63,8 +63,8 @@ func TestE2ERefine(t *testing.T) {
 			return h.implement // the bead refinement made ready
 		}
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) {
-				t.Errorf("tools: %v", s.AllowedTools)
+			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) || !slices.Contains(s.DisallowedTools, "Bash") {
+				t.Errorf("tools: %v, refused %v", s.AllowedTools, s.DisallowedTools)
 			}
 			if !s.Resume {
 				b, _ := os.ReadFile(strings.TrimPrefix(s.Prompt, "/factory:refine-backlog "))
@@ -157,6 +157,17 @@ func TestE2ERefine(t *testing.T) {
 	}
 	if n := len(h.refineEvents(evRefineEnded)); n != 2 {
 		t.Errorf("%d rounds ended, want 2", n)
+	}
+
+	// The refined bead finishing is a change: after the hour, the next round
+	// may make another one ready, with nothing else in the backlog changed.
+	h.until("no runs", 20, func() bool { return len(h.d.liveRuns()) == 0 })
+	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
+	h.d.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	h.until("a round after the refined bead finished", 5, func() bool { return len(h.refineEvents(evRefineStarted)) == 3 })
+	h.waitRefine()
+	if !strings.Contains(briefs[len(briefs)-1], "You may make one bead ready") {
+		t.Errorf("the round after it does not offer the slot again:\n%s", briefs[len(briefs)-1])
 	}
 }
 

@@ -48,14 +48,29 @@ func TestHashAndFingerprint(t *testing.T) {
 	if Hash(&b) == Hash(&c) {
 		t.Error("an edit kept the hash")
 	}
-	one, two := Backlog([]beads.Bead{b}), Backlog([]beads.Bead{c})
-	if Fingerprint(one) == Fingerprint(two) {
+	one := Fingerprint([]beads.Bead{b})
+	if one == Fingerprint([]beads.Bead{c}) {
 		t.Error("an edit kept the fingerprint")
 	}
 	queued := b
 	queued.ID, queued.Labels = "q", []string{beads.StageImplement}
-	if Fingerprint(Backlog([]beads.Bead{b, queued})) != Fingerprint(one) {
+	if Fingerprint([]beads.Bead{b, queued}) != one {
 		t.Error("a queued bead changed the fingerprint")
+	}
+	moved := queued
+	moved.Labels = []string{beads.StageReview}
+	if Fingerprint([]beads.Bead{b, moved}) != one {
+		t.Error("a bead moving through the pipeline changed the fingerprint")
+	}
+	refined := queued
+	refined.Labels = []string{beads.StageReview, Refined}
+	inFlight := Fingerprint([]beads.Bead{b, refined})
+	if inFlight == one {
+		t.Error("a refined bead in flight kept the fingerprint")
+	}
+	refined.Status = "closed"
+	if Fingerprint([]beads.Bead{b, refined}) == inFlight {
+		t.Error("the refined bead finishing kept the fingerprint")
 	}
 }
 

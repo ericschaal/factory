@@ -51,6 +51,12 @@ func (d *Dispatcher) lastRefine(r *Repo) pipeline.LastRefine {
 	if l, ok := d.refineLast[r.Name]; ok {
 		return l
 	}
+	l := readLastRefine(r)
+	d.refineLast[r.Name] = l
+	return l
+}
+
+func readLastRefine(r *Repo) pipeline.LastRefine {
 	evs, _ := events.Read(events.Path(r.Path))
 	var l pipeline.LastRefine
 	for _, e := range evs {
@@ -61,7 +67,6 @@ func (d *Dispatcher) lastRefine(r *Repo) pipeline.LastRefine {
 			l.Ended, l.Fingerprint = e.Time, e.Detail
 		}
 	}
-	d.refineLast[r.Name] = l
 	return l
 }
 
@@ -84,7 +89,7 @@ func (d *Dispatcher) refining(r *Repo) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if r != nil {
-		if d.refines[r.Name] {
+		if _, ok := d.refines[r.Name]; ok {
 			return 1
 		}
 		return 0
@@ -119,7 +124,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
 		return
 	}
-	n.Fingerprint = pipeline.Fingerprint(pipeline.Backlog(all))
+	n.Fingerprint = pipeline.Fingerprint(all)
 	if !pipeline.RefineDue(n) {
 		return
 	}
@@ -130,20 +135,44 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	id := newID(runPrefix+"refine-", now)
 	d.mu.Lock()
-	d.refines[r.Name] = true
+	d.refines[r.Name] = &refineRun{}
 	d.mu.Unlock()
 	d.noteRefine(r, events.Event{Event: evRefineStarted, Run: id, Link: logPath(r, id)})
+	d.refineWG.Add(1)
 	go d.refine(context.Background(), r, id, string(charter), all)
+}
+
+// refineRun is a round going: its current agent run, once started.
+type refineRun struct{ run agent.Run }
+
+// stopRefines stops the rounds going and waits for each to end itself in
+// the event log, so a restart does not leave one that blocks the next.
+func (d *Dispatcher) stopRefines() {
+	d.mu.Lock()
+	for _, rr := range d.refines {
+		if rr.run != nil {
+			go rr.run.Kill()
+		}
+	}
+	d.mu.Unlock()
+	d.refineWG.Wait()
 }
 
 // refine runs one round, applies it, ends it in the event log with the
 // backlog's fingerprint as it is now (so its own writes do not start
 // another), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) {
-	msg, res := d.refineRound(ctx, r, id, charter, all)
-	fp := "unread"
-	if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
-		fp = pipeline.Fingerprint(pipeline.Backlog(now))
+	defer d.refineWG.Done()
+	msg, res, applied := d.refineRound(ctx, r, id, charter, all)
+	// A round that applied nothing (a failure, a limit, a stop) ends without
+	// a fingerprint: the next one starts after the hour even if the backlog
+	// did not change.
+	fp := "not applied"
+	if applied {
+		fp = "unread"
+		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
+			fp = pipeline.Fingerprint(now)
+		}
 	}
 	d.noteRefine(r, events.Event{Event: evRefineEnded, Run: id, Detail: fp})
 	d.mu.Lock()
@@ -157,43 +186,46 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 	}
 }
 
+// The refinement agent only reads: everything else is refused outright,
+// whatever the user's own Claude settings allow.
+var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"}
+
 // refineRound briefs and runs the agent, repairs a rejected result in the
-// same session, and applies a valid one. It returns the lead's message and
-// the run's last result.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) (string, agent.Result) {
+// same session, and applies a valid one. It returns the lead's message, the
+// run's last result, and whether a result was applied.
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) (string, agent.Result, bool) {
 	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.RefinedInFlight(all)}
-	inBacklog := map[string]bool{}
-	for _, b := range in.Backlog {
-		inBacklog[b.ID] = true
-	}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
-		return "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}
+		return "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}, false
 	}
 	for _, b := range append(all, closed...) {
-		if !inBacklog[b.ID] {
-			in.Titles = append(in.Titles, strings.ToLower(strings.TrimSpace(b.Title)))
-		}
+		in.Titles = append(in.Titles, strings.ToLower(strings.TrimSpace(b.Title)))
 	}
 	if err := os.MkdirAll(runDir(r, id), 0o755); err != nil {
-		return "Backlog refinement failed: " + err.Error(), agent.Result{}
+		return "Backlog refinement failed: " + err.Error(), agent.Result{}, false
 	}
 	if err := os.WriteFile(briefPath(r, id), []byte(in.Brief()), 0o644); err != nil {
-		return "Backlog refinement failed: " + err.Error(), agent.Result{}
+		return "Backlog refinement failed: " + err.Error(), agent.Result{}, false
 	}
 	spec := agent.Spec{Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:refine-backlog " + briefPath(r, id),
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob"}, JSONSchema: RefineSchema,
-		PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
+		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
+		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	for turn := 0; ; turn++ {
 		run, err := d.Backend.Start(ctx, spec)
 		if err != nil {
-			return "Backlog refinement could not start: " + err.Error(), agent.Result{}
+			return "Backlog refinement could not start: " + err.Error(), agent.Result{}, false
 		}
+		d.mu.Lock()
+		if rr := d.refines[r.Name]; rr != nil {
+			rr.run = run
+		}
+		d.mu.Unlock()
 		stop := time.AfterFunc(d.Timeout, run.Kill)
 		res := run.Wait()
 		stop.Stop()
 		if res.Limit {
-			return "", res
+			return "", res, false
 		}
 		err = errNoResult
 		var out contract.Refine
@@ -203,10 +235,13 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 			}
 		}
 		if err == nil {
-			return d.applyRefine(ctx, r, id, in, out, spec.Model, res.SessionID), res
+			return d.applyRefine(ctx, r, id, in, out, spec.Model, res.SessionID), res, true
 		}
-		if turn == pipeline.MaxRepairs || res.Killed {
-			return "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res
+		if res.Killed {
+			return "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
+		}
+		if turn == pipeline.MaxRepairs {
+			return "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false
 		}
 		if errors.Is(err, errNoResult) {
 			err = nil
@@ -356,5 +391,9 @@ func RequestRefine(r *Repo) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	return "Refinement asked for " + r.Name + ": it starts at the dispatcher's next tick with a free run slot, and reports on Telegram.", nil
+	msg := "Refinement asked for " + r.Name + ": it starts at the dispatcher's next tick with a free run slot, and reports on Telegram."
+	if readLastRefine(r).Live(time.Now(), DefaultTimeout) {
+		msg = "A refinement round is running in " + r.Name + " now; another starts after it, at the next tick with a free run slot."
+	}
+	return msg, nil
 }
