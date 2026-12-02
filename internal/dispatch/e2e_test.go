@@ -351,6 +351,9 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(h.n.texts(), "/drop") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
+	if strings.Contains(recs[len(recs)-1].Question, "Drop") {
+		t.Errorf("the question offers Drop as an option: %s", recs[len(recs)-1].Question)
+	}
 	// Each run got its repair turns, in its own session; then the retry was
 	// a fresh run on the retry model.
 	var fresh []agent.Spec

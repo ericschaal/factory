@@ -66,7 +66,7 @@ security add-generic-password -s factory-telegram -a bot -w '<token>'
 
 The bot sends escalations (with a button per option), merges, stuck beads,
 usage-limit pauses and the daily digest. Reply to an escalation to answer it,
-reply `/drop` to close a stuck bead, and use `/status`, `/pause`, `/resume`.
+press Drop (or reply `/drop`) to close the PR, remove the branch and worktree, and close the bead, and use `/status`, `/pause`, `/resume`.
 Any other message starts a planning run that files beads (prefix it with the
 repo name when several repos are registered).
 

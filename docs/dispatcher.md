@@ -231,7 +231,16 @@ GitHub review, records it and moves the bead.
 | Timeout (45 min awake) | Run killed, branch kept, counted like a crash. |
 | Usage limit | Bead released. New runs pause until the reset time, or for an hour when no reset time is given. Not counted as a failure. |
 | The author's session is gone (changes mode) | Restarted with a fresh session, from the bead and branch. |
+| PR closed on GitHub without merging | Dropped, with no question (see Drop). To undo it, restore the branch from the closed PR on GitHub, reopen the PR, then `bd reopen`. |
 | bd, git or GitHub unreachable | That piece is skipped until the next tick. A failed call is never read as a transition. |
 
 The lead's answer to an escalation, given in Telegram or with
 `factory answer`, resets the failure count.
+
+## Drop
+
+One action, used everywhere: `/drop`, the Drop button on every escalation
+message, and a PR closed on GitHub without merging. It comments on the PR and
+closes it if it is open, removes the worktree and the local and remote branch,
+then closes the bead. The bead closes last, so a drop that fails halfway is
+finished by the next one. A bead a run holds is not dropped: stop the run first. Escalation questions never list Drop as an option.

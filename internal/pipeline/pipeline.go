@@ -105,6 +105,10 @@ type Escalate struct {
 // PostMerge: the PR merged; close the bead and clean up.
 type PostMerge struct{}
 
+// Drop: the PR was closed without merging, so the bead is dropped: the same
+// drop as the lead's /drop. To undo, restore the branch, reopen the PR, then bd reopen.
+type Drop struct{ Reason string }
+
 // UpdateBranch: bring the PR up to date with the base branch on GitHub.
 type UpdateBranch struct{ Head string }
 
@@ -125,6 +129,7 @@ func (Start) action()        {}
 func (Move) action()         {}
 func (Escalate) action()     {}
 func (PostMerge) action()    {}
+func (Drop) action()         {}
 func (UpdateBranch) action() {}
 func (Merge) action()        {}
 func (Enqueue) action()      {}
@@ -191,17 +196,12 @@ func prProblem(v View, stage string) Action {
 		return Escalate{Mode: runrec.ModeCI, Handoff: "no PR found at " + stage,
 			Question: question(
 				"The bead is at "+stage+" but has no PR. What should happen?",
-				"Send it back to stage:implement: a new run opens the PR.",
-				"Drop the bead: close it.",
-				"A, because the work was never handed over.")}
+				"A, because the work was never handed over.",
+				"Send it back to stage:implement: a new run opens the PR.")}
 	}
 	if v.PR.State == "CLOSED" {
-		return Escalate{Mode: runrec.ModeCI, Handoff: "PR " + v.PR.URL + " was closed without merging",
-			Question: question(
-				"The bead's PR was closed without merging. What should happen?",
-				"Reopen the PR and set the bead back to open at "+stage+".",
-				"Drop the bead: close it.",
-				"B, because someone closed the PR on purpose.")}
+		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
+		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
 	}
 	return nil
 }
@@ -229,7 +229,11 @@ func ciHandoff(ci github.CI) string {
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
 }
 
-func question(q, a, b, pick string) *contract.Question { return contract.NewQuestion(q, pick, a, b) }
+// question builds a question block. Dropping the bead is never an option:
+// every escalation message has a Drop button.
+func question(q, pick string, options ...string) *contract.Question {
+	return contract.NewQuestion(q, pick, options...)
+}
 
 // ImplementModel picks the implementer: the bead's model: label, else the
 // retry model after a failed run or for a size:m bead, else the default.
