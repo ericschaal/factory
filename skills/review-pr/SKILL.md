@@ -54,10 +54,18 @@ From round 2, start with the earlier numbered items: read the latest `changes`
 record and its GitHub review, and for each item check at the reviewed head
 whether it is fixed (or answered by the implementer's PR comment). An item
 still open stays in the list under its number. Then raise a new item only if
-it is in code changed since the last reviewed head (`git diff <last reviewed
-head>..<head>`), or it is a bug that breaks behaviour. Say which, in the item
-("new code" or "bug in unchanged code"). Do not raise style, structure or
-scope points about code the earlier round already saw and passed.
+it is in code changed since the last reviewed head, or it is a bug that
+breaks behaviour. Say which, in the item ("new code" or "bug in unchanged
+code"). Do not raise style, structure or scope points about code the earlier
+round already saw and passed.
+
+The last reviewed head is the `head:` of the latest `review-pr` record with a
+verdict other than `none`. Count only the PR's own changes since then
+(`git diff <last reviewed head>..<head>`, leaving out what a merge of the
+default branch brought in). This limit applies to the checks below on scope,
+structure, bugs, tests and repo rules (4 to 8 in the list). Acceptance
+criteria and CI (checks 1 to 3) are always checked in full: an unmet criterion or a red check
+is a numbered item in any round.
 
 Check, in order:
 

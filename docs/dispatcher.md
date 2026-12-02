@@ -91,7 +91,7 @@ against a real merge queue.
 
 **Review rounds.** The reviewer, not the dispatcher, counts rounds: the number
 of earlier `changes` verdicts on the PR, plus one (`verdict: none` and re-reviews
-that ended in `merge` do not count). From round 2 it first checks each earlier
+that ended in `merge` or `escalate` do not count). From round 2 it first checks each earlier
 numbered item, and raises new items only for code changed since the last
 reviewed head or for bugs that break behaviour.
 

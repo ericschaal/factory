@@ -115,7 +115,8 @@ except to file a new one (plan-beads grooming is the one exception).
 
 Each run appends exactly one comment to the bead before it releases the bead.
 Write it to a file and post it with `bd --actor "$RUN" comment <id> --file <path>`.
-The dispatcher counts attempts and review rounds from these comments, so keep
+The dispatcher counts attempts from these comments, and the reviewer counts its
+rounds from them, so keep
 the keys exact. The dispatcher writes records of its own too, with
 `skill: dispatcher` (see below).
 
