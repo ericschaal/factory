@@ -230,6 +230,11 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	// A refinement round holds a slot like any run.
 	slots := pipeline.Slots{Global: ctrl.Cap - len(d.liveRuns()) - d.refining(nil), Repo: d.Global.RepoCap - len(d.liveIn(r)) - d.refining(r)}
+	for _, lr := range d.liveIn(r) {
+		if lr.bead.Has(pipeline.Refined) {
+			slots.Refined++
+		}
+	}
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
 		s, err := r.state(ctx, c.Bead)
 		if err != nil {

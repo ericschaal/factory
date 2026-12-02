@@ -55,12 +55,15 @@ Telegram or with `factory answer`).
   (plan-beads), and it keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, makes the next item ready and adds ideas
-  within the repo's `.factory/charter.md`. A round runs when the backlog
-  changed, at most hourly, or on `factory refine`, in a free run slot, and
-  never without a charter ([`pipeline.RefineDue`](../internal/pipeline/refine.go)).
-  It only sees beads nobody has queued, closes only follow-ups and its own
-  ideas, and keeps one item it made ready in flight at a time, so small work
-  keeps moving without crowding out yours. Each move is one guarded write,
+  within the repo's `.factory/charter.md`. It only sees beads nobody has
+  queued and closes only follow-ups and its own ideas. When nothing else is
+  going, its beads may fill every run slot; while your work is queued or in
+  flight, it keeps one going and starts no more
+  ([`pipeline.ReadySlots`](../internal/pipeline/refine.go),
+  [`pipeline.Schedule`](../internal/pipeline/runs.go)). A round runs in a free
+  run slot when the backlog changed: right away when it may make work ready,
+  else at most hourly. `factory refine` starts one now. Without a charter, no
+  round runs ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.

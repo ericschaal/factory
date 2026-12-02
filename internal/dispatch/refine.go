@@ -124,7 +124,8 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
 		return
 	}
-	n.Fingerprint = pipeline.Fingerprint(all)
+	slots := min(ctrl.Cap, d.Global.RepoCap)
+	n.Fingerprint, n.ReadySlots = pipeline.Fingerprint(all, slots), pipeline.ReadySlots(all, slots)
 	if !pipeline.RefineDue(n) {
 		return
 	}
@@ -139,7 +140,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	d.mu.Unlock()
 	d.noteRefine(r, events.Event{Event: evRefineStarted, Run: id, Link: logPath(r, id)})
 	d.refineWG.Add(1)
-	go d.refine(context.Background(), r, id, string(charter), all)
+	go d.refine(context.Background(), r, id, string(charter), all, slots)
 }
 
 // refineRun is a round going: its current agent run, once started.
@@ -161,9 +162,9 @@ func (d *Dispatcher) stopRefines() {
 // refine runs one round, applies it, ends it in the event log with the
 // backlog's fingerprint as it is now (so its own writes do not start
 // another), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) {
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, all []beads.Bead, slots int) {
 	defer d.refineWG.Done()
-	notice, failure, res, applied := d.refineRound(ctx, r, id, charter, all)
+	notice, failure, res, applied := d.refineRound(ctx, r, id, charter, all, slots)
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
@@ -171,7 +172,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 	if applied {
 		fp = "unread"
 		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
-			fp = pipeline.Fingerprint(now)
+			fp = pipeline.Fingerprint(now, slots)
 		}
 	}
 	d.noteRefine(r, events.Event{Event: evRefineEnded, Run: id, Detail: fp})
@@ -198,8 +199,8 @@ var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetc
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) (*notify.Notice, string, agent.Result, bool) {
-	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.RefinedInFlight(all)}
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agent.Result, bool) {
+	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), Ready: pipeline.ReadySlots(all, slots)}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}, false
