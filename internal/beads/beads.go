@@ -43,6 +43,7 @@ type Bead struct {
 	Assignee           string    `json:"assignee"`
 	Labels             []string  `json:"labels"`
 	Parent             string    `json:"parent"`
+	CommentCount       int       `json:"comment_count"`
 	CreatedAt          time.Time `json:"created_at"`
 	StartedAt          time.Time `json:"started_at"`
 }

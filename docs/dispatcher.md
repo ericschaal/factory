@@ -55,7 +55,9 @@ Every 45 seconds, and once for each repo, the dispatcher runs these steps:
    releases the bead. An interrupted run is not counted as a failure.
 2. **Observe.** Builds one view per pipeline bead: the bead, its run records,
    its PR, CI on the PR's current head, whether it is behind the default
-   branch, and whether its approval still holds.
+   branch, and whether its approval still holds. Run records are read from
+   bd only when the bead's comment count has grown since the last read:
+   comments are append-only, so an unchanged count means nothing new.
 3. **Decide.** Calls pure functions in `internal/pipeline`:
    - `Decide` gives the next step for a bead at implement, changes, review or
      ci.
