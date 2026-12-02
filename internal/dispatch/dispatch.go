@@ -7,7 +7,7 @@
 //	 ├─ runs      time out, reap finished runs, heartbeat live ones
 //	 └─ per repo
 //	     ├─ recover  claims held by runs that no longer exist
-//	     ├─ observe  one View per pipeline bead (bd, run records, PR, CI, git)
+//	     ├─ observe  one View per pipeline bead (bd and its state, PR, CI, git)
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
 //	     └─ start    pipeline.Schedule under the caps, then claim and launch
@@ -66,6 +66,9 @@ type Repo struct {
 	PluginDir string
 
 	rules *github.Rules // read from GitHub at start and after a refused merge
+
+	// onRecord, when set (tests), hears every record committed to a bead.
+	onRecord func(id string, d runrec.Doc)
 }
 
 // Tunables. They are constants of the design, not settings.
@@ -75,7 +78,7 @@ const (
 	StuckAfter      = 24 * time.Hour
 	LimitProbe      = time.Hour // retry after a usage limit with no reset time
 	actorDispatcher = "factory-dispatcher"
-	runPrefix       = runrec.FactoryAuthor
+	runPrefix       = runrec.RunPrefix
 )
 
 // Dispatcher runs the loop.

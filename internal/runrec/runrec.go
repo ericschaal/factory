@@ -1,21 +1,16 @@
-// Package runrec reads and writes run records, the bead comments that carry
-// every run's outcome (docs/dispatcher.md).
-//
-// The dispatcher writes every record as `factory-run v2`: the header line,
-// then one JSON document (Doc). The `factory-run v1` text records agents
-// wrote before that are no longer read: no bead that is not closed has one.
+// Package runrec is a run record: what one run, or one dispatcher step, did
+// to a bead. pipeline.Step folds it into the bead's state, and the
+// dispatcher leaves it on the bead as a comment in plain words, for people
+// (docs/dispatcher.md).
 package runrec
 
 import (
-	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/contract"
 )
-
-// HeaderV2 is the first line of a record.
-const HeaderV2 = "factory-run v2"
 
 // Skill values. Dispatcher is the dispatcher's own record (crash, timeout,
 // interruption, CI result, merge-gate result).
@@ -64,86 +59,22 @@ type Rerun struct {
 	Links  []string `json:"links,omitempty"` // each check's failed job, in the same order
 }
 
-// Record is one parsed run record: the document, and the comment it came in.
-type Record struct {
-	Doc
-	Author  string // bd comment author
-	Created time.Time
-}
-
 // Verdict is a review record's verdict, "" for any other record.
-func (r *Record) Verdict() string {
-	if r.Review == nil {
+func (d Doc) Verdict() string {
+	if d.Review == nil {
 		return ""
 	}
-	return r.Review.Verdict
-}
-
-// Ask is the record's question for the lead in one sentence, "" for none.
-func (r *Record) Ask() string {
-	if r == nil || r.Question == nil {
-		return ""
-	}
-	return r.Question.Ask
+	return d.Review.Verdict
 }
 
 // Failure reports whether this is a dispatcher record of a failed run.
-func (r *Record) Failure() bool {
-	return r.Skill == SkillDispatch && (r.Mode == ModeCrash || r.Mode == ModeTimeout)
+func (d Doc) Failure() bool {
+	return d.Skill == SkillDispatch && (d.Mode == ModeCrash || d.Mode == ModeTimeout)
 }
 
-// Parse parses one comment. ok is false when it is not a run record.
-func Parse(text string) (*Record, bool) {
-	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "```"))
-	body, ok := strings.CutPrefix(text, HeaderV2+"\n")
-	if !ok {
-		return nil, false
-	}
-	var d Doc
-	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &d); err != nil {
-		return nil, false
-	}
-	return &Record{Doc: d}, true
-}
-
-// Comment is a bead comment as bd returns it.
-type Comment struct {
-	Author  string    `json:"author"`
-	Text    string    `json:"text"`
-	Created time.Time `json:"created_at"`
-}
-
-// History is a bead's comments, oldest first, with the records parsed.
-type History struct {
-	Comments []Comment
-	Records  []*Record // in the same order; nil for a plain comment
-}
-
-// NewHistory parses every comment.
-func NewHistory(cs []Comment) *History {
-	h := &History{Comments: cs, Records: make([]*Record, len(cs))}
-	for i, c := range cs {
-		if r, ok := Parse(c.Text); ok {
-			r.Author, r.Created = c.Author, c.Created
-			h.Records[i] = r
-		}
-	}
-	return h
-}
-
-// Latest returns the newest record that matches, or nil.
-func (h *History) Latest(match func(*Record) bool) *Record {
-	for i := len(h.Records) - 1; i >= 0; i-- {
-		if r := h.Records[i]; r != nil && (match == nil || match(r)) {
-			return r
-		}
-	}
-	return nil
-}
-
-// FactoryAuthor prefixes the bd actor of every factory run and of the
-// dispatcher itself.
-const FactoryAuthor = "factory-"
+// RunPrefix starts the id of every factory run, and the bd actor of every
+// factory run and of the dispatcher itself.
+const RunPrefix = "factory-"
 
 // Write builds a record. Skill defaults to the dispatcher's own.
 type Write struct {
@@ -167,11 +98,71 @@ func (w Write) Doc() Doc {
 	return d
 }
 
-// String renders the record.
+// String is the record in plain words: the comment it leaves on the bead,
+// for people. No code reads it; the bead's state is in its metadata.
 func (w Write) String() string {
-	b, err := json.MarshalIndent(w.Doc(), "", "  ")
-	if err != nil {
-		panic(err) // plain data; cannot fail
+	d := w.Doc()
+	var b strings.Builder
+	b.WriteString(headline(d))
+	if d.Outcome != "" && d.Outcome != d.Mode {
+		b.WriteString(" → " + d.Outcome)
 	}
-	return HeaderV2 + "\n" + string(b) + "\n"
+	b.WriteString("\n")
+	if h := d.Handoff; h != "" {
+		b.WriteString("\n" + h + "\n")
+	}
+	if d.Question != nil {
+		b.WriteString("\n" + d.Question.Text() + "\n")
+	}
+	b.WriteString("\n")
+	if d.PR != "" {
+		fmt.Fprintf(&b, "PR %s", d.PR)
+		if d.Head != "" {
+			fmt.Fprintf(&b, " at %.12s", d.Head)
+		}
+		b.WriteString(". ")
+	}
+	fmt.Fprintf(&b, "Run %s", d.Run)
+	if d.Model != "" {
+		fmt.Fprintf(&b, " (%s)", d.Model)
+	}
+	b.WriteString(".\n")
+	return b.String()
+}
+
+// headline says what happened in a few words.
+func headline(d Doc) string {
+	switch d.Skill {
+	case SkillImplement:
+		return "Implement run (" + d.Mode + ")"
+	case SkillReview:
+		if d.Review != nil {
+			return fmt.Sprintf("Review, round %d: %s", d.Review.Round, d.Review.Verdict)
+		}
+		return "Review"
+	case SkillPlan:
+		return "Planner (" + d.Mode + ")"
+	}
+	switch d.Mode {
+	case ModeCrash:
+		return "The run ended without a result"
+	case ModeTimeout:
+		return "The run was stopped at the timeout"
+	case ModeInterrupted:
+		return "The run was interrupted"
+	case ModeCI:
+		return "CI"
+	case ModeUpdate:
+		return "Conflicts with the base branch"
+	case ModeMerge:
+		return "Merge line"
+	case ModeNoPR:
+		return "No PR"
+	case ModeRerun:
+		if d.Rerun != nil {
+			return fmt.Sprintf("Reran CI jobs (%s): %s", d.Rerun.Kind, strings.Join(d.Rerun.Checks, ", "))
+		}
+		return "Reran CI jobs"
+	}
+	return "Dispatcher: " + d.Mode
 }
