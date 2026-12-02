@@ -4,12 +4,13 @@ Every factory skill follows this file. It covers the inputs a run gets, where
 its settings come from, how it claims and releases a bead, the run record it
 leaves and the two ways a run may end.
 
-**review-pr is the exception.** It takes a brief from the dispatcher and
-returns a typed result (`internal/contract`, checked against a JSON Schema
-generated from the Go type). It touches no bd, git ref or GitHub state: the
-dispatcher posts the review, writes its run record and moves the bead. Only
-the stage labels, the record format and the escalation guide below apply to
-it.
+**implement-bead and review-pr are briefed runs.** Each takes a brief from
+the dispatcher and returns a typed result (`internal/contract`, checked
+against a JSON Schema generated from the Go type). They touch no bd and no
+GitHub state, and implement-bead pushes nothing: the dispatcher pushes,
+opens or answers the PR, posts the review, writes their run records and
+moves the bead. For them only the stage labels and the escalation guide below
+apply; the inputs, claims, records and outcome calls are the dispatcher's.
 
 ## Beads hold the queue and all state
 
@@ -158,9 +159,10 @@ Extra keys by skill:
   follow-ups. Older v1 review records carry `verdict:`, `round:` and
   `followups:` lines; they are still read for PRs already in review.
 - An escalation adds a `question:` block (see below).
-- implement-bead, in changes mode after a CI failure it judges flaky and
-  unrelated to its change, adds `flaky: <check name>[ | <check name>]`
-  and changes nothing; its handoff carries the evidence.
+- implement-bead's record (written by the dispatcher, v2) holds the run's
+  typed result, including a flaky claim (the checks and the evidence) when
+  it judged a CI failure flaky and changed nothing. Older v1 records carry a
+  `flaky:` line; it is still read for beads in flight.
 
 ## Outcome: exactly one of two
 

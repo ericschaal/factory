@@ -44,6 +44,9 @@ func (c *Claude) Args(s Spec) []string {
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
 	}
+	if len(s.DisallowedTools) > 0 {
+		args = append(args, "--disallowedTools", strings.Join(s.DisallowedTools, ","))
+	}
 	if len(s.AllowedTools) > 0 {
 		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
 	}

@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // DigestPath is the digest file for a day.
@@ -39,27 +41,62 @@ func (d *Dispatcher) maybeDigest(ctx context.Context) {
 	}
 }
 
-const digestPrompt = `You write the factory's daily digest for %s, from its event log for %s only.
-Write one page of Markdown with these sections, in this order, and nothing else:
+const digestPrompt = `You write the prose of the factory's daily digest for %s, from its event log for %s only.
+Write Markdown with exactly these two sections, in this order, and nothing else:
 
 ## Shipped
 Merged PRs and closed epics, with links.
-## Waiting on Eric
-Open escalations, oldest first.
-## Stuck
-Beads with repeated failures or no progress in 24 hours, and why.
 ## In flight
 What is being worked on now.
-## Numbers
-Beads closed, runs, escalation rate, time paused by usage limits.
 
 Use only what the events show; never guess. A section with nothing in it says "None."
+Do not write about waiting, stuck beads or numbers: code adds those.
 
 Events (JSON lines):
 %s`
 
+// digestBeads reads every open bead's current state, for the digest's
+// waiting and stuck lists. A bead whose records cannot be read is skipped.
+func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.DigestBead, error) {
+	bs, err := r.BD.List(ctx, "", "")
+	if err != nil {
+		return nil, err
+	}
+	var out []pipeline.DigestBead
+	for _, b := range bs {
+		if b.Status == "closed" {
+			continue
+		}
+		h, err := r.BD.History(ctx, b.ID)
+		if err != nil {
+			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
+			continue
+		}
+		db := pipeline.DigestBead{Bead: b, History: h, Required: r.Cfg.Repo.RequiredChecks}
+		if b.Stage() == beads.StageCI {
+			var err error
+			if u := h.PR(); u != "" {
+				db.PR, err = r.GH.PR(ctx, u)
+			} else {
+				db.PR, err = r.GH.FindPR(ctx, "bead/"+b.ID)
+			}
+			if err != nil {
+				d.logf("%s digest: %s: PR: %v", r.Name, b.ID, err)
+				db.PR, db.PRErr = nil, err.Error()
+			}
+		}
+		out = append(out, db)
+	}
+	return out, nil
+}
+
 func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 	evs, err := events.Read(events.Path(r.Path))
+	if err != nil {
+		d.logf("%s digest: %v", r.Name, err)
+		return
+	}
+	open, err := d.digestBeads(ctx, r)
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
 		return
@@ -74,12 +111,13 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 	if len(lines) == 0 {
 		lines = append(lines, "(no events today)")
 	}
-	text, err := d.Backend.Ask(ctx, r.Path, r.Cfg.Models.Helper,
+	prose, err := d.Backend.Ask(ctx, r.Path, r.Cfg.Models.Helper,
 		fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")))
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
 		return
 	}
+	text := pipeline.BuildDigest(open, evs, day, d.Now()).Markdown(prose, d.Now())
 	text = fmt.Sprintf("# %s digest, %s\n\n%s\n", r.Name, day.Format("Mon Jan 2 2006"), strings.TrimSpace(text))
 	p := DigestPath(r, day)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

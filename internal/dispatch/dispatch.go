@@ -48,6 +48,10 @@ type GitHub interface {
 	BranchRules(ctx context.Context, branch string) (*github.Rules, error)
 	Review(ctx context.Context, number int, body string) error
 	ReviewBodies(ctx context.Context, number int) ([]string, error)
+	CreatePR(ctx context.Context, branch, base, title, body string) (*github.PR, error)
+	Comment(ctx context.Context, number int, body string) error
+	CommentBodies(ctx context.Context, number int) ([]string, error)
+	FailedLog(ctx context.Context, runID int64, lines int) (string, error)
 }
 
 // Repo is one registered repo.

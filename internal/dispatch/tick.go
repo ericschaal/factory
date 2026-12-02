@@ -397,7 +397,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: runrec.ModeRerun, Outcome: b.Stage(),
 		PR: v.PR.URL, Head: a.Head, Started: now, Ended: now,
 		Handoff: "reran " + strings.Join(names, ", ") + ": " + why,
-		Extra:   pipeline.RerunExtra(a)}
+		Rerun:   pipeline.RerunFacts(a)}
 	if err := r.BD.Comment(ctx, b.ID, actorDispatcher, w.String()); err != nil {
 		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
 	}

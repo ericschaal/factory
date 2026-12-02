@@ -1,0 +1,116 @@
+package contract
+
+import (
+	"strings"
+	"testing"
+)
+
+func implementInput(mode string) ImplementInput {
+	in := ImplementInput{Mode: mode, Base: "main", Start: "s0", Test: "go test ./...",
+		Bead:     Bead{ID: "b-1", Title: "Do it"},
+		Criteria: []Criterion{{1, "a"}, {2, "b"}}}
+	if mode == "changes" {
+		in.PR = &PR{Number: 7}
+		in.Items = []Item{{N: 4, Change: Change{Kind: "bug", Problem: "p", Fix: "f"}}}
+	}
+	return in
+}
+
+func done(in ImplementInput, head string) Implement {
+	r := Implement{Outcome: "done", Title: "feat: b-1", Summary: "did it", Tested: head}
+	for _, c := range in.Criteria {
+		r.Criteria = append(r.Criteria, Evidence{N: c.N, Evidence: "TestA"})
+	}
+	for _, it := range in.Items {
+		r.Answers = append(r.Answers, EarlierCheck{N: it.N, Fixed: true, Note: "fixed"})
+	}
+	return r
+}
+
+func TestImplementCheck(t *testing.T) {
+	moved := Worktree{Head: "h1", Clean: true, Ahead: 2}
+	q := &Question{Ask: "?", Options: []Option{{"a", "x"}, {"b", "y"}}, Pick: "A", Why: "w"}
+	cases := []struct {
+		name string
+		mode string
+		wt   Worktree
+		edit func(*ImplementInput, *Implement)
+		want string
+	}{
+		{"new done", "new", moved, func(*ImplementInput, *Implement) {}, ""},
+		{"changes done", "changes", moved, func(*ImplementInput, *Implement) {}, ""},
+		{"dirty", "new", Worktree{Head: "h1", Ahead: 1}, func(*ImplementInput, *Implement) {}, "uncommitted changes"},
+		{"nothing on the branch", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) { r.Tested = "s0" }, "no commits beyond main"},
+		{"changes with no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(_ *ImplementInput, r *Implement) { r.Tested = "s0" }, "nothing was committed since"},
+		{"tested elsewhere", "new", moved, func(_ *ImplementInput, r *Implement) { r.Tested = "old" }, `"old" is not the head h1`},
+		{"no title for a new PR", "new", moved, func(_ *ImplementInput, r *Implement) { r.Title = " " }, "give its title"},
+		{"criterion missing", "new", moved, func(_ *ImplementInput, r *Implement) { r.Criteria = r.Criteria[1:] }, "criterion 1 is not answered"},
+		{"item missing", "changes", moved, func(_ *ImplementInput, r *Implement) { r.Answers = nil }, "review item 4 is not answered"},
+		{"derive when none", "new", moved, func(in *ImplementInput, r *Implement) { in.Criteria, r.Criteria = nil, nil }, "derive them"},
+		{"derived", "new", moved, func(in *ImplementInput, r *Implement) {
+			in.Criteria, r.Criteria = nil, nil
+			r.Derived = []Derived{{"x works", "TestX"}}
+		}, ""},
+		{"derived beside criteria", "new", moved, func(_ *ImplementInput, r *Implement) { r.Derived = []Derived{{"x", "y"}} }, "leave derived empty"},
+		{"flaky", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers = nil, nil
+			in.Failed = []CIFailed{{Check: "test"}}
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "red on main"}}
+		}, ""},
+		{"flaky without a failure", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
+		}, "no check failed"},
+		{"flaky names a passing check", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
+			in.Failed = []CIFailed{{Check: "test"}}
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"lint"}, Evidence: "e"}}
+		}, `"lint" did not fail`},
+		{"flaky with changes made", "changes", moved, func(in *ImplementInput, r *Implement) {
+			in.Failed = []CIFailed{{Check: "test"}}
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
+		}, "the worktree moved"},
+		{"flaky field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Flaky = &Flaky{Checks: []string{"t"}, Evidence: "e"} }, "give flaky with outcome flaky"},
+		{"escalate", "new", Worktree{Head: "s0", Clean: false}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: "escalate", Question: q}
+		}, ""},
+		{"escalate without question", "new", moved, func(_ *ImplementInput, r *Implement) { *r = Implement{Outcome: "escalate"} }, "give a question"},
+		{"duplicate discovered", "new", moved, func(_ *ImplementInput, r *Implement) {
+			r.Discovered = []BeadSpec{{Title: "Fix X"}, {Title: "fix x"}}
+		}, "listed twice"},
+	}
+	for _, c := range cases {
+		in := implementInput(c.mode)
+		r := done(in, c.wt.Head)
+		c.edit(&in, &r)
+		err := r.Check(in, c.wt)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestPRBodyAndReply(t *testing.T) {
+	in := implementInput("new")
+	r := done(in, "0123456789abcdef")
+	r.Choices = []string{"kept the old name"}
+	body := r.PRBody(in, []string{"b-9"})
+	for _, w := range []string{"Bead: b-1 — Do it", "did it", "## Acceptance criteria\n- [x] a — TestA", "## Choices made\n- kept the old name",
+		"## Filed\nb-9", "`go test ./...`: passed locally at 0123456789ab"} {
+		if !strings.Contains(body, w) {
+			t.Errorf("PR body lacks %q:\n%s", w, body)
+		}
+	}
+	// The reviewer reads a derived list back from the body.
+	in.Criteria, r.Criteria = nil, nil
+	r.Derived = []Derived{{"x works", "TestX"}}
+	if got := ParseCriteria(Section(r.PRBody(in, nil), "Derived acceptance criteria")); len(got) != 1 || !strings.HasPrefix(got[0].Text, "x works") {
+		t.Errorf("derived round trip: %+v", got)
+	}
+	ch := implementInput("changes")
+	reply := done(ch, "h1").Reply(ch, "<!-- m -->")
+	if !strings.Contains(reply, "4. fixed — fixed") || !strings.Contains(reply, "<!-- m -->") {
+		t.Errorf("reply:\n%s", reply)
+	}
+}
