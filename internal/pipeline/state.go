@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -100,6 +101,10 @@ type Event struct {
 // A change that an older dispatcher would misread bumps it.
 const StateVersion = 1
 
+// ErrStateUnreadable: the state stored on a bead does not decode, or is
+// another version.
+var ErrStateUnreadable = errors.New("unreadable state")
+
 // LoadState reads the state stored on a bead. ok is false when the bead has
 // none. A state this dispatcher cannot read is an error, never a guess.
 func LoadState(b *beads.Bead) (s State, ok bool, err error) {
@@ -108,10 +113,10 @@ func LoadState(b *beads.Bead) (s State, ok bool, err error) {
 		return State{}, false, nil
 	}
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return State{}, true, fmt.Errorf("%s: metadata %s: %w", b.ID, beads.MetaKey, err)
+		return State{}, true, fmt.Errorf("%s: metadata %s: %w: %v", b.ID, beads.MetaKey, ErrStateUnreadable, err)
 	}
 	if s.V != StateVersion {
-		return State{}, true, fmt.Errorf("%s: metadata %s is version %d; this dispatcher reads %d", b.ID, beads.MetaKey, s.V, StateVersion)
+		return State{}, true, fmt.Errorf("%s: metadata %s: %w: version %d, this dispatcher reads %d", b.ID, beads.MetaKey, ErrStateUnreadable, s.V, StateVersion)
 	}
 	return s, true, nil
 }

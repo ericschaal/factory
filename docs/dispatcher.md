@@ -49,13 +49,16 @@ author's model and session, your latest answer and the latest question.
 `pipeline.Step` computes the next state from each record, and every move
 writes it in the same guarded `bd update` as the stage, status and claim, so
 the stage and the state never disagree. The record comment is written after
-that update, for people. A bead with no state yet (from before the state
-was stored) gets it by replaying its records once (`pipeline.Fold`).
+that update, for people; no code reads it. A bead with no state has the
+empty one. Beads from before the state was stored got theirs once from
+`factory migrate-state`, which replays their records (`pipeline.Fold`);
+run it with the dispatcher stopped, after installing this version.
 
 The pipeline's writers each have their own guard, so two never overwrite each other: a run's
 release holds on its run id, the tick on an unassigned open bead, your
 answer on a blocked one. A state this dispatcher cannot read (garbled, or a
-newer version) is an error for that bead, never a guess.
+newer version) is an error for that bead, never a guess: the dispatcher
+leaves it alone and tells you once, with how to rebuild it.
 
 **Your answer.** You answer an escalation with `factory answer` or on
 Telegram. It goes into the state in one write guarded on the bead still

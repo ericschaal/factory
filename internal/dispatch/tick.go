@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -65,6 +66,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			continue
 		}
 		v, err := d.observe(ctx, r, b, needsGitHub)
+		if errors.Is(err, pipeline.ErrStateUnreadable) {
+			d.unreadable(ctx, r, b, err)
+		}
 		if err != nil {
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
@@ -98,6 +102,15 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.closeMergedWhileWaiting(ctx, r)
 	}
 	d.startRuns(ctx, r, ctrl, cands, busy)
+}
+
+// unreadable tells the lead, once, that a bead's stored state cannot be
+// read: the dispatcher leaves the bead alone until it is fixed.
+func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "state.unreadable", Detail: oneLine(err.Error(), 160)}); ok {
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nIts stored state cannot be read, so the dispatcher leaves it alone: %s\nTo rebuild it from the bead's comments: bd update %s --unset-metadata %s, then factory migrate-state (with the dispatcher stopped).",
+			notify.Tag(r.Name, b.ID), b.Title, oneLine(err.Error(), 300), b.ID, beads.MetaKey)})
+	}
 }
 
 // closeMergedWhileWaiting closes out a bead that waits on the lead but whose
