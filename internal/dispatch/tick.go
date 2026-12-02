@@ -113,14 +113,15 @@ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
 			continue
 		}
 		h, err := r.history(ctx, b)
-		if err != nil || h.PR() == "" {
+		s := pipeline.Fold(h)
+		if err != nil || s.PR == "" {
 			continue
 		}
-		pr, err := r.GH.PR(ctx, h.PR())
+		pr, err := r.GH.PR(ctx, s.PR)
 		if err != nil || pr.State != "MERGED" {
 			continue
 		}
-		d.postMerge(ctx, r, pipeline.View{Bead: b, History: h, PR: pr})
+		d.postMerge(ctx, r, pipeline.View{Bead: b, State: s, PR: pr})
 	}
 }
 
@@ -149,11 +150,11 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if err != nil {
 		return pipeline.View{}, err
 	}
-	v := pipeline.View{Bead: b, History: h}
+	v := pipeline.View{Bead: b, State: pipeline.Fold(h)}
 	if !withPR {
 		return v, nil
 	}
-	v.PR, err = r.findPR(ctx, b, h)
+	v.PR, err = r.findPR(ctx, b, v.State.PR)
 	if err != nil || v.PR == nil {
 		return v, err
 	}
@@ -174,7 +175,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 		}
 		v.Behind = strict && !upToDate
 	}
-	v.Approval = pipeline.ReviewApproval(h, v.PR.URL)
+	v.Approval = pipeline.ReviewApproval(v.State, v.PR.URL)
 	if v.Approval.Reviewed != "" {
 		// A reviewed sha that does not exist (typed by hand, wrong) never approves.
 		if r.Git.Exists(ctx, v.Approval.Reviewed) {
@@ -188,10 +189,10 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	return v, nil
 }
 
-// findPR is the bead's PR: the latest record's, else the open PR of its
+// findPR is the bead's PR: url, the latest record's, else the open PR of its
 // bead/<id> branch. nil when it has none.
-func (r *Repo) findPR(ctx context.Context, b *beads.Bead, h *runrec.History) (*github.PR, error) {
-	if u := h.PR(); u != "" {
+func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.PR, error) {
+	if u := url; u != "" {
 		return r.GH.PR(ctx, u)
 	}
 	return r.GH.FindPR(ctx, "bead/"+b.ID)
@@ -307,8 +308,8 @@ func (d *Dispatcher) dispatcherRecord(ctx context.Context, r *Repo, v pipeline.V
 		Started: now, Ended: now, Handoff: handoff, Question: question}
 	if v.PR != nil {
 		w.PR, w.Head = v.PR.URL, v.PR.HeadRefOid
-	} else if v.History != nil {
-		w.PR = v.History.PR()
+	} else {
+		w.PR = v.State.PR
 	}
 	if err := r.BD.Comment(ctx, v.Bead.ID, actorDispatcher, w.String()); err != nil {
 		d.logf("%s %s: record: %v", r.Name, v.Bead.ID, err)
@@ -320,12 +321,12 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, rec 
 	q := "The bead needs you (no question was recorded)."
 	pr := ""
 	if rec != nil {
-		pr = rec.PR()
-		if rec.Question != "" {
-			q = rec.Question
+		pr = rec.PR
+		if rec.Question != nil {
+			q = rec.Question.Text()
 		}
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(rec.GetOr("question", ""), 160), Link: pr})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(rec.Ask(), 160), Link: pr})
 	text := fmt.Sprintf("%s %q\n%s", notify.Tag(r.Name, b.ID), b.Title, q)
 	if pr != "" {
 		text += "\n" + pr

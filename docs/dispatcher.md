@@ -34,10 +34,12 @@ resumes where it was), `closed` is merged or dropped.
 dispatcher as `factory-run v2`: the header line, then one JSON document with
 the run, skill, mode, model, session, times, outcome, PR and head, a short
 handoff, and the typed parts (the question, the review, the implement result,
-the rerun). The dispatcher counts attempts, review rounds, reruns and the
-merge line's order from them, so they hold everything it decides by. Records
-from before typed results (`factory-run v1`, key: value text) are still read
-for beads in flight, never written. The dispatcher's own records say why it
+the rerun). `pipeline.Fold` replays them, with your answers, into the bead's
+`State`: failures in a row, review rounds and open items, reruns at the head,
+the merge line's order, the author's session. Every decision reads that
+state, one `pipeline.Step` per record, so the records hold everything the
+dispatcher decides by. Records from before typed results (`factory-run v1`,
+key: value text) are no longer read. The dispatcher's own records say why it
 moved a bead (`mode`): `crash`, `timeout` and `interrupted` for runs that
 stopped, `ci` for failed checks, `update` for a conflict, `rerun` for CI jobs
 it reran, `merge` for a re-review or a merge it could not make, `no-pr` for a

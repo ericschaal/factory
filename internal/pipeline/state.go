@@ -1,0 +1,247 @@
+package pipeline
+
+import (
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/runrec"
+)
+
+// State is everything the pipeline remembers about one bead between ticks:
+// the facts its decisions read. Step computes it one event at a time, and
+// Fold replays a bead's comments into it. It keeps facts, never conclusions:
+// whether an approval still holds, whether the PR is behind and how CI stands
+// are derived each tick from GitHub and git.
+//
+// Groups that belong to one PR or one head carry that key. A reader passes
+// the PR or head it is looking at, and a group kept for another one reads as
+// empty, so a new PR or a new push needs no reset.
+type State struct {
+	// PR is the bead's PR, from the latest record that names one.
+	PR string `json:"pr,omitempty"`
+	// Author is the latest implement run.
+	Author *Author `json:"author,omitempty"`
+	// Failures counts failed runs (crash, timeout) since the last progress.
+	// An interruption leaves it as it is; anything else, the lead's answer
+	// included, starts it over.
+	Failures int `json:"failures,omitempty"`
+	// Changes is why the bead is at stage:changes: ChangesReview, ChangesCI,
+	// ChangesUpdate or "".
+	Changes string `json:"changes,omitempty"`
+	// Review is the review history of one PR.
+	Review Review `json:"review"`
+	// Followups are the latest merge review's follow-ups, filed after the merge.
+	Followups []contract.Followup `json:"followups,omitempty"`
+	// Reruns are the CI reruns at one head.
+	Reruns Reruns `json:"reruns"`
+	// NoPR: the dispatcher sent the bead back to implement for a missing PR
+	// since the lead's latest answer.
+	NoPR bool `json:"no_pr,omitempty"`
+	// Answer is what the lead wrote since the last skill run, for its brief.
+	Answer string `json:"answer,omitempty"`
+	// Question is the latest question asked of the lead.
+	Question *contract.Question `json:"question,omitempty"`
+	// Updated is the time of the latest record.
+	Updated time.Time `json:"updated"`
+}
+
+// Author is the latest implement run: who wrote the branch, and what it said
+// about the head it left.
+type Author struct {
+	Model   string `json:"model,omitempty"`
+	Session string `json:"session,omitempty"` // "" when it cannot be resumed
+	Head    string `json:"head,omitempty"`
+	// Flaky is the author's claim that the failed checks at Head are flaky.
+	Flaky *contract.Flaky `json:"flaky,omitempty"`
+}
+
+// Review is the review history of one PR.
+type Review struct {
+	PR string `json:"pr,omitempty"`
+	// Changes counts changes verdicts: the round of the next review is one more.
+	Changes int `json:"changes,omitempty"`
+	// Verdict and Head are the latest review's.
+	Verdict string `json:"verdict,omitempty"`
+	Head    string `json:"head,omitempty"`
+	// Items are the latest review's open items.
+	Items []contract.Item `json:"items,omitempty"`
+	// LastItem is the highest item number used, so numbers are never reused.
+	LastItem int `json:"last_item,omitempty"`
+	// Since is the time of the first merge verdict: the PR's place in the
+	// merge line, kept when it goes back for changes and is approved again.
+	Since time.Time `json:"since"`
+}
+
+// Reruns are the CI reruns at one head.
+type Reruns struct {
+	Head string `json:"head,omitempty"`
+	// Infra counts infra reruns since the lead's latest answer: the answer
+	// reruns the jobs instead of asking again.
+	Infra int `json:"infra,omitempty"`
+	// Flaky is the latest flaky rerun, nil before one.
+	Flaky *runrec.Rerun `json:"flaky,omitempty"`
+}
+
+// Event is one thing that happened to a bead: a record that a run or the
+// dispatcher wrote, or the lead's answer.
+type Event struct {
+	At     time.Time
+	Record *runrec.Doc // nil for an answer
+	Answer string
+}
+
+// Step is the state after e. It is pure: the time comes from the event.
+func Step(s State, e Event) State {
+	if e.Record == nil {
+		if a := strings.TrimSpace(e.Answer); a != "" {
+			s.Answer = joinAnswer(s.Answer, a)
+		}
+		s.Failures, s.NoPR, s.Reruns.Infra = 0, false, 0
+		return s
+	}
+	d := e.Record
+	s.Updated = e.At
+	if d.PR != "" {
+		s.PR = d.PR
+	}
+	if d.Question != nil {
+		s.Question = d.Question
+	}
+	dispatcher := d.Skill == runrec.SkillDispatch
+	switch {
+	case dispatcher && (d.Mode == runrec.ModeCrash || d.Mode == runrec.ModeTimeout):
+		s.Failures++
+	case dispatcher && d.Mode == runrec.ModeInterrupted:
+	default:
+		s.Failures = 0
+	}
+	if !dispatcher {
+		s.Answer = ""
+	}
+	switch d.Skill {
+	case runrec.SkillImplement:
+		s.Changes = ""
+		a := &Author{Model: d.Model, Head: d.Head}
+		if d.Implement != nil {
+			a.Flaky = d.Implement.Flaky
+			if d.Session != "unknown" && d.Session != "none" {
+				a.Session = d.Session
+			}
+		}
+		s.Author = a
+	case runrec.SkillReview:
+		s.Changes = ChangesReview
+		s.Review = stepReview(s.Review, d, e.At)
+		if d.Review != nil && d.Review.Verdict == "merge" {
+			s.Followups = d.Review.Followups
+		}
+	case runrec.SkillDispatch:
+		switch d.Mode {
+		case runrec.ModeCrash, runrec.ModeTimeout, runrec.ModeInterrupted:
+		case runrec.ModeRerun:
+			s.Reruns = stepRerun(s.Reruns, d)
+		case runrec.ModeCI:
+			s.Changes = ChangesCI
+		case runrec.ModeUpdate:
+			s.Changes = ChangesUpdate
+		default:
+			s.Changes = ""
+		}
+		if d.Mode == runrec.ModeNoPR && d.Outcome == beads.StageImplement {
+			s.NoPR = true
+		}
+	}
+	return s
+}
+
+func stepReview(r Review, d *runrec.Doc, at time.Time) Review {
+	if d.PR == "" || d.Review == nil || d.Review.Verdict == "" || d.Review.Verdict == "none" {
+		return r
+	}
+	if r.PR != d.PR {
+		r = Review{PR: d.PR}
+	}
+	rr := d.Review
+	r.Verdict, r.Head, r.Items = rr.Verdict, d.Head, rr.Items
+	switch rr.Verdict {
+	case "changes":
+		r.Changes++
+	case "merge":
+		if r.Since.IsZero() {
+			r.Since = at
+		}
+	}
+	for _, it := range rr.Items {
+		r.LastItem = max(r.LastItem, it.N)
+	}
+	return r
+}
+
+func stepRerun(r Reruns, d *runrec.Doc) Reruns {
+	if d.Rerun == nil || d.Head == "" {
+		return r
+	}
+	if r.Head != d.Head {
+		r = Reruns{Head: d.Head}
+	}
+	switch d.Rerun.Kind {
+	case RerunInfra:
+		r.Infra++
+	case RerunFlaky:
+		r.Flaky = d.Rerun
+	}
+	return r
+}
+
+func joinAnswer(have, add string) string {
+	if have == "" {
+		return add
+	}
+	return have + "\n\n" + add
+}
+
+// Fold replays a bead's comments into its state: every record, and every
+// plain comment from someone who is not a factory run as the lead's answer.
+// A factory run's comment that is not a record (garbled) changes nothing.
+func Fold(h *runrec.History) State {
+	var s State
+	if h == nil {
+		return s
+	}
+	for i, c := range h.Comments {
+		switch r := h.Records[i]; {
+		case r != nil:
+			s = Step(s, Event{At: c.Created, Record: &r.Doc})
+		case r == nil && !strings.HasPrefix(c.Author, runrec.FactoryAuthor):
+			s = Step(s, Event{At: c.Created, Answer: c.Text})
+		}
+	}
+	return s
+}
+
+// ReviewOf is the review history of prURL; empty for another PR.
+func (s State) ReviewOf(prURL string) Review {
+	if prURL == "" || s.Review.PR != prURL {
+		return Review{PR: prURL}
+	}
+	return s.Review
+}
+
+// RerunsAt are the reruns at head; none for another head.
+func (s State) RerunsAt(head string) Reruns {
+	if head == "" || s.Reruns.Head != head {
+		return Reruns{Head: head}
+	}
+	return s.Reruns
+}
+
+// FlakyAt is the author's flaky claim about head, nil if it made none there:
+// a claim is about one head, and a new push needs a new one.
+func (s State) FlakyAt(head string) *contract.Flaky {
+	if s.Author == nil || head == "" || s.Author.Head != head {
+		return nil
+	}
+	return s.Author.Flaky
+}

@@ -277,7 +277,7 @@ func TestE2EBehindPRIsUpdatedAndMergedWithoutReReview(t *testing.T) {
 	h.until("both merged", 40, h.closed(a, b))
 
 	for _, id := range []string{a, b} {
-		if n := count(h.records(id), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview }); n != 1 {
+		if n := count(h.records(id), func(r *runrec.Record) bool { return r.Skill == runrec.SkillReview }); n != 1 {
 			t.Errorf("%s: %d reviews, want 1", id, n)
 		}
 	}
@@ -311,7 +311,7 @@ func TestE2EConflictGoesBackToAuthor(t *testing.T) {
 
 	var conflicted string
 	for _, id := range []string{a, b} {
-		if count(h.records(id), func(r *runrec.Record) bool { return strings.HasPrefix(r.Handoff(), "update from main") }) > 0 {
+		if count(h.records(id), func(r *runrec.Record) bool { return strings.HasPrefix(r.Handoff, "update from main") }) > 0 {
 			conflicted = id
 		}
 	}
@@ -319,10 +319,10 @@ func TestE2EConflictGoesBackToAuthor(t *testing.T) {
 		t.Fatalf("no bead was sent back with \"update from main\":\n%s", h.out.String())
 	}
 	recs := h.records(conflicted)
-	if n := count(recs, func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview }); n != 2 {
+	if n := count(recs, func(r *runrec.Record) bool { return r.Skill == runrec.SkillReview }); n != 2 {
 		t.Errorf("%s: %d reviews, want 2 (the resolution is new code)", conflicted, n)
 	}
-	if n := count(recs, func(r *runrec.Record) bool { return r.Skill() == runrec.SkillImplement && r.Mode() == "changes" }); n != 1 {
+	if n := count(recs, func(r *runrec.Record) bool { return r.Skill == runrec.SkillImplement && r.Mode == "changes" }); n != 1 {
 		t.Errorf("%s: %d changes runs, want 1", conflicted, n)
 	}
 }
@@ -344,14 +344,14 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if n := count(recs, (*runrec.Record).Failure); n != 2 {
 		t.Fatalf("%d failure records, want 2", n)
 	}
-	if !strings.Contains(recs[len(recs)-1].Question, "failed twice") {
-		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1].Fields)
+	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
+		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1].Doc)
 	}
 	if !strings.Contains(h.n.texts(), "/drop") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
-	if strings.Contains(recs[len(recs)-1].Question, "Drop") {
-		t.Errorf("the question offers Drop as an option: %s", recs[len(recs)-1].Question)
+	if strings.Contains(recs[len(recs)-1].Question.Text(), "Drop") {
+		t.Errorf("the question offers Drop as an option: %s", recs[len(recs)-1].Question.Text())
 	}
 	// Each run got its repair turns, in its own session; then the retry was
 	// a fresh run on the retry model.
@@ -388,7 +388,7 @@ func TestE2ETimeout(t *testing.T) {
 	h.d.Tick(h.ctx) // starts
 	time.Sleep(5 * time.Millisecond)
 	h.until("timeout recorded", 10, func() bool {
-		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeTimeout }) > 0
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode == runrec.ModeTimeout }) > 0
 	})
 }
 
@@ -407,7 +407,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	}
 	id := h.bead("Limited", "l.txt", "l\n")
 	h.until("interrupted", 5, func() bool {
-		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeInterrupted }) > 0
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
 	c, _ := config.LoadControl()
 	if c.LimitUntil.IsZero() {
@@ -442,7 +442,7 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	}
 	h.until("reached ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
 	if n := count(h.records(id), func(r *runrec.Record) bool {
-		return r.Run() == "factory-20261201T000000Z-dead00" && r.Mode() == runrec.ModeInterrupted
+		return r.Run == "factory-20261201T000000Z-dead00" && r.Mode == runrec.ModeInterrupted
 	}); n != 1 {
 		t.Fatalf("want one interrupted record for the dead run, got %d", n)
 	}
@@ -476,7 +476,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	run(t, wt, "git", "commit", "-qam", "more")
 	run(t, wt, "git", "push", "-q")
 	h.until("back to review and approved again", 10, func() bool {
-		return count(h.records(id), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillReview }) == 2 &&
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Skill == runrec.SkillReview }) == 2 &&
 			h.show(id).Stage() == beads.StageMerge
 	})
 	h.gh.mergeByHand(t, 1)
@@ -499,10 +499,11 @@ func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
 
 func (h *harness) headOf(id string) string {
 	hs, _ := h.bd.History(h.ctx, id)
-	if hs.PR() == "" {
+	u := pipeline.Fold(hs).PR
+	if u == "" {
 		return "-"
 	}
-	pr, err := h.gh.PR(h.ctx, hs.PR())
+	pr, err := h.gh.PR(h.ctx, u)
 	if err != nil {
 		return "-"
 	}
@@ -644,7 +645,7 @@ func TestE2ECITriage(t *testing.T) {
 			return "pass"
 		}, func(h *harness, id string) {
 			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
-			if h.show(id).Has(beads.NeedsHuman) || count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0 {
+			if h.show(id).Has(beads.NeedsHuman) || count(h.records(id), func(r *runrec.Record) bool { return r.Mode == runrec.ModeCI }) > 0 {
 				t.Errorf("a cancelled job reached the author or the lead")
 			}
 		}},
@@ -655,9 +656,9 @@ func TestE2ECITriage(t *testing.T) {
 			return "pass"
 		}, func(h *harness, id string) {
 			h.until("sent back", 15, func() bool {
-				return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0
+				return count(h.records(id), func(r *runrec.Record) bool { return r.Mode == runrec.ModeCI }) > 0
 			})
-			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != 0 {
+			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode == runrec.ModeRerun }); n != 0 {
 				t.Errorf("rerun %d times before the author saw it", n)
 			}
 		}},
@@ -684,7 +685,7 @@ func TestE2ECITriage(t *testing.T) {
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
 			h.until("escalated", 15, func() bool { return h.show(id).Has(beads.NeedsHuman) })
-			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeRerun }); n != pipelineMaxInfra() {
+			if n := count(h.records(id), func(r *runrec.Record) bool { return r.Mode == runrec.ModeRerun }); n != pipelineMaxInfra() {
 				t.Errorf("reruns before asking: %d", n)
 			}
 		}},
@@ -742,13 +743,13 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	}
 	var reviews []*runrec.Record
 	for _, r := range h.records(id) {
-		if r.Skill() == runrec.SkillReview {
+		if r.Skill == runrec.SkillReview {
 			reviews = append(reviews, r)
 		}
 	}
 	if len(reviews) != 2 || reviews[0].Verdict() != "changes" || reviews[1].Verdict() != "merge" ||
-		reviews[0].Get("round") != "1" || reviews[1].Get("round") != "2" || reviews[0].Review.Items[0].N != 1 {
-		t.Fatalf("review records: %+v / %+v", reviews[0].Fields, reviews[len(reviews)-1].Fields)
+		reviews[0].Review.Round != 1 || reviews[1].Review.Round != 2 || reviews[0].Review.Items[0].N != 1 {
+		t.Fatalf("review records: %+v / %+v", reviews[0].Doc, reviews[len(reviews)-1].Doc)
 	}
 	bodies, _ := h.gh.ReviewBodies(h.ctx, 1)
 	if len(bodies) != 2 || !strings.Contains(bodies[0], "1. `t.txt:1` — no test → add one") || !strings.Contains(bodies[1], "- 1. fixed") {
@@ -795,9 +796,9 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 			fail = r
 		}
 	}
-	if !strings.Contains(fail.Handoff(), "rejected after 3 repair turns") || !strings.Contains(fail.Handoff(), "criterion 1 is not answered") ||
-		!strings.Contains(fail.Handoff(), "Retrying once") {
-		t.Errorf("failure record: %q", fail.Handoff())
+	if !strings.Contains(fail.Handoff, "rejected after 3 repair turns") || !strings.Contains(fail.Handoff, "criterion 1 is not answered") ||
+		!strings.Contains(fail.Handoff, "Retrying once") {
+		t.Errorf("failure record: %q", fail.Handoff)
 	}
 	if b := h.show(id); b.Stage() != beads.StageReview {
 		t.Errorf("left %s, want it back at review for the retry", b.Stage())
@@ -859,8 +860,8 @@ func TestE2ETypedImplement(t *testing.T) {
 		t.Errorf("discovered bead filed %d times, want once", n)
 	}
 	for _, r := range h.records(id) {
-		if r.Skill() == runrec.SkillImplement && (!r.V2() || r.Implement == nil || r.Head() == "") {
-			t.Errorf("implement record not typed: %+v", r.Fields)
+		if r.Skill == runrec.SkillImplement && (r.Implement == nil || r.Head == "") {
+			t.Errorf("implement record not typed: %+v", r.Doc)
 		}
 	}
 }
@@ -970,7 +971,7 @@ func TestE2EPlanApply(t *testing.T) {
 	if gb := h.show(old); gb.Title != "Groomed idea" || gb.Stage() != beads.StageImplement || !gb.Has("size:s") {
 		t.Errorf("groomed: %+v", gb)
 	}
-	if n := count(h.records(old), func(r *runrec.Record) bool { return r.Skill() == runrec.SkillPlan && r.Mode() == "groom" }); n != 1 {
+	if n := count(h.records(old), func(r *runrec.Record) bool { return r.Skill == runrec.SkillPlan && r.Mode == "groom" }); n != 1 {
 		t.Errorf("%d groom records", n)
 	}
 	ad := byTitle["Adopt the outside work"]

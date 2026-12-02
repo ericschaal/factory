@@ -240,7 +240,7 @@ func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, det
 
 // writeOnce posts the run's own record unless it is already there.
 func (d *Dispatcher) writeOnce(ctx context.Context, lr *liveRun, h *runrec.History, w runrec.Write) error {
-	if h.Latest(func(x *runrec.Record) bool { return x.Run() == lr.id && x.Skill() == w.Skill }) != nil {
+	if h.Latest(func(x *runrec.Record) bool { return x.Run == lr.id && x.Skill == w.Skill }) != nil {
 		return nil
 	}
 	return lr.repo.BD.Comment(ctx, lr.bead.ID, lr.id, w.String())
