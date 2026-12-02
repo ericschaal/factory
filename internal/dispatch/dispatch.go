@@ -162,11 +162,13 @@ func (d *Dispatcher) loadRules(ctx context.Context, r *Repo) {
 // policy builds the pipeline policy for a repo. Merge methods come from the
 // config (written by factory init from the branch rules), refreshed by the
 // rules read at start, never a hardcoded method.
-func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
+func (d *Dispatcher) policy(r *Repo) pipeline.Policy { return r.policy(d.Global.AutoMerge) }
+
+func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	p := pipeline.Policy{
 		Models:        r.Cfg.Models,
 		DefaultBranch: r.Cfg.Repo.DefaultBranch,
-		AutoMerge:     d.Global.AutoMerge,
+		AutoMerge:     autoMerge,
 		MergeMethods:  r.Cfg.Repo.MergeMethods,
 		StuckAfter:    StuckAfter,
 	}
