@@ -423,6 +423,9 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	if strings.Count(h.n.texts(), "Ready to merge") != 1 {
 		t.Fatalf("ready notice not sent exactly once: %s", h.n.texts())
 	}
+	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "Needs you\n  merge #1") || !strings.Contains(st, h.gh.url(1)) {
+		t.Fatalf("status does not open with the PR to merge:\n%s", st)
+	}
 	// Someone pushes new code after the review.
 	wt := h.r.Git.WorktreePath(id)
 	writeFile(t, filepath.Join(wt, "h.txt"), "changed\n")
@@ -434,6 +437,9 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	})
 	h.gh.mergeByHand(t, 1)
 	h.until("closed after hand merge", 5, h.closed(id))
+	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "Nothing needs you") {
+		t.Fatalf("status lists something after the merge:\n%s", st)
+	}
 }
 
 // GitHub refuses the configured method: the rules are read again and the
