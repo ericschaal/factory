@@ -20,9 +20,11 @@ import (
 //     The author fixes it, or judges it flaky and unrelated to the change and
 //     says so in the run record (`flaky:` with the check names, evidence in
 //     the handoff), leaving the head as it is.
-//   - The author called it flaky at this head: the dispatcher files a bead to
-//     fix each flaky check, with the author's evidence, and reruns the failed
-//     jobs once. If they fail again, the bead goes back to the author.
+//   - The author called it flaky at this head: the dispatcher reruns the
+//     failed jobs once. If they fail again, the bead goes back to the author,
+//     since it may not be a flake. If CI then passes at that head, the flake
+//     is confirmed and the dispatcher files a bead to fix each flaky check,
+//     with the author's evidence (flakyFollowups).
 //
 // Every rerun leaves a dispatcher record (mode rerun) with the head, the kind
 // and the checks, so counts survive restarts and are per head.
@@ -64,13 +66,18 @@ func (WithFollowups) action() {}
 type RerunRecord struct {
 	Kind   string
 	Checks []string
+	Links  []string // the failed job of each check; absent in older records
 }
 
 const checkSep = " | "
 
 // RerunFacts is what the rerun's record keeps.
 func RerunFacts(r Rerun) *runrec.Rerun {
-	return &runrec.Rerun{Kind: r.Kind, Checks: checkNames(r.Checks)}
+	links := make([]string, 0, len(r.Checks))
+	for _, c := range r.Checks {
+		links = append(links, c.Link())
+	}
+	return &runrec.Rerun{Kind: r.Kind, Checks: checkNames(r.Checks), Links: links}
 }
 
 // RerunsAt returns the reruns of a kind recorded at head, oldest first.
@@ -85,7 +92,7 @@ func RerunsAt(h *runrec.History, head, kind string) []RerunRecord {
 		}
 		switch {
 		case r.Rerun != nil && r.Rerun.Kind == kind:
-			out = append(out, RerunRecord{Kind: kind, Checks: r.Rerun.Checks})
+			out = append(out, RerunRecord{Kind: kind, Checks: r.Rerun.Checks, Links: r.Rerun.Links})
 		case r.Rerun == nil && r.Get("rerun") == kind: // an older text record
 			out = append(out, RerunRecord{Kind: kind, Checks: splitChecks(r.Get("checks"))})
 		}
@@ -174,15 +181,53 @@ func TriageCI(v View, from string, p Policy) Action {
 		return toChanges(from, p.DefaultBranch, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
 	}
+	return Rerun{Head: head, Kind: RerunFlaky, Checks: v.CI.Failed}
+}
+
+// flakyFollowups is the beads to file once CI passes at the PR head after a
+// flaky rerun there: one per check the author called flaky, with the
+// author's evidence. Filing them on the pass, not with the rerun, means a
+// rerun that fails again leaves no bead behind. The dispatcher skips a title
+// that is already open, so asking again on a later tick files nothing new.
+func flakyFollowups(v View) []NewBead {
+	if v.PR == nil || v.CI.State != "pass" {
+		return nil
+	}
+	head := v.PR.HeadRefOid
+	reruns := RerunsAt(v.History, head, RerunFlaky)
+	claim := flakyClaim(v.History, head)
+	if len(reruns) == 0 || claim == nil {
+		return nil
+	}
+	claimed := map[string]bool{}
+	for _, c := range claim.Checks {
+		claimed[c] = true
+	}
+	r := reruns[len(reruns)-1]
 	var bs []NewBead
-	for _, c := range code {
+	for i, c := range r.Checks {
+		if !claimed[c] {
+			continue // failed with it, but the author did not call it flaky
+		}
+		job := ""
+		if i < len(r.Links) && r.Links[i] != "" {
+			job = "\n\nFailed job: " + r.Links[i]
+		}
 		bs = append(bs, NewBead{
-			Title: "Fix flaky CI check: " + c.Label(), Type: "bug", Priority: "2", DiscoveredFrom: v.Bead.ID,
-			Description: fmt.Sprintf("CI check %q failed on %s at %s, and the author judged it flaky and unrelated to the change:\n\n%s\n\nFailed job: %s\n\nFind the cause and make the check deterministic.",
-				c.Label(), v.PR.URL, head, claim.Evidence, c.Link()),
+			Title: "Fix flaky CI check: " + c, Type: "bug", Priority: "2", DiscoveredFrom: v.Bead.ID,
+			Description: fmt.Sprintf("CI check %q failed on %s at %s, and the author judged it flaky and unrelated to the change:\n\n%s%s\n\nThe dispatcher reran it and it passed. Find the cause and make the check deterministic.",
+				c, v.PR.URL, head, claim.Evidence, job),
 		})
 	}
-	return WithFollowups{Beads: bs, Then: Rerun{Head: head, Kind: RerunFlaky, Checks: v.CI.Failed}}
+	return bs
+}
+
+// withFlakyFollowups files the confirmed flaky-check beads before then.
+func withFlakyFollowups(v View, then Action) Action {
+	if bs := flakyFollowups(v); len(bs) > 0 {
+		return WithFollowups{Beads: bs, Then: then}
+	}
+	return then
 }
 
 // covers reports whether every check failed by code is in the claim.

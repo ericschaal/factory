@@ -50,7 +50,7 @@ func TestTriageCI(t *testing.T) {
 		{"cancelled again after the answer's reruns: lead", ciView("CANCELLED", rerunRec("infra"), leadRec("Fixed the runners."), rerunRec("infra"), rerunRec("infra")), "Escalate"},
 		{"a run's plain comment is no answer: lead", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra"), runrec.Comment{Author: "factory-run-1", Text: "oops"}), "Escalate"},
 		{"a failed check: straight to the author", ciView("FAILURE"), "Move:stage:changes"},
-		{"author called it flaky: bead, then rerun", ciView("FAILURE", authorRec("h1", "flaky: "+macos)), "Followups+Rerun:flaky"},
+		{"author called it flaky: rerun, no bead yet", ciView("FAILURE", authorRec("h1", "flaky: "+macos)), "Rerun:flaky"},
 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
 		{"flaky claim for another check: author", ciView("FAILURE", authorRec("h1", "flaky: e2e")), "Move:stage:changes"},
 		{"failed again after the flaky rerun: author", ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), "Move:stage:changes"},
@@ -68,11 +68,63 @@ func TestTriageCI(t *testing.T) {
 	}
 }
 
+// passView is CI green at head h1 after the given records.
+func passView(stage string, records ...runrec.Comment) View {
+	return View{Bead: bead("b", stage), History: hist(records...), PR: pr("h1"), CI: github.CI{State: "pass"}}
+}
+
+// flakyRerun is the dispatcher's typed record of the flaky rerun at h1.
+func flakyRerun() runrec.Comment {
+	return runrec.Comment{Author: "factory-dispatcher", Text: runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
+		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []github.Check{failed("FAILURE")}})}.String()}
+}
+
+// "Fix flaky CI check" is filed only once the rerun passes at that head.
+func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
+	claim := authorRec("h1", "flaky: "+macos)
+	cases := []struct {
+		name string
+		v    View
+		want string
+	}{
+		{"claimed, not rerun yet: no bead", ciView("FAILURE", claim), "Rerun:flaky"},
+		{"rerun failed: author, no bead", ciView("FAILURE", claim, flakyRerun()), "Move:stage:changes"},
+		{"rerun passed: bead, then review", passView(beads.StageCI, claim, flakyRerun()), "Followups+Move:stage:review"},
+		{"older text rerun record passed: bead", passView(beads.StageCI, claim, rerunRec("flaky")), "Followups+Move:stage:review"},
+		{"pass with no flaky rerun: no bead", passView(beads.StageCI, claim), "Move:stage:review"},
+		{"pass after an infra rerun: no bead", passView(beads.StageCI, claim, rerunRec("infra")), "Move:stage:review"},
+		{"flaky rerun at another head: no bead", passView(beads.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},
+	}
+	for _, c := range cases {
+		if got := describe(Decide(c.v, policy())); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+	// The merge line files it too, ahead of what it does with the PR.
+	m := passView(beads.StageMerge, claim, flakyRerun())
+	m.Approval = Approval{Reviewed: "h1", Since: t0, Valid: true}
+	if got := describe(MergeLine([]View{m}, policy())["b"]); got != "Followups+ReadyToMerge" {
+		t.Errorf("merge line: %s", got)
+	}
+}
+
 func TestFlakyBeadCarriesEvidence(t *testing.T) {
-	a := Decide(ciView("FAILURE", authorRec("h1", "flaky: "+macos)), policy()).(WithFollowups)
+	a := Decide(passView(beads.StageCI, authorRec("h1", "flaky: "+macos), flakyRerun()), policy()).(WithFollowups)
 	b := a.Beads[0]
-	if b.Title != "Fix flaky CI check: "+macos || b.DiscoveredFrom != "b" || !strings.Contains(b.Description, "races on a shared port") {
-		t.Fatalf("%+v", b)
+	if len(a.Beads) != 1 || b.Title != "Fix flaky CI check: "+macos || b.DiscoveredFrom != "b" ||
+		!strings.Contains(b.Description, "races on a shared port") || !strings.Contains(b.Description, failed("FAILURE").Link()) {
+		t.Fatalf("%+v", a.Beads)
+	}
+}
+
+// A check that failed alongside the flaky one but was not claimed (an infra
+// failure) gets no bead.
+func TestFlakyBeadOnlyForClaimedChecks(t *testing.T) {
+	both := runrec.Comment{Author: "factory-dispatcher", Text: runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
+		Rerun: &runrec.Rerun{Kind: RerunFlaky, Checks: []string{"lint", macos}}}.String()}
+	a := Decide(passView(beads.StageCI, authorRec("h1", "flaky: "+macos), both), policy()).(WithFollowups)
+	if len(a.Beads) != 1 || a.Beads[0].Title != "Fix flaky CI check: "+macos {
+		t.Fatalf("%+v", a.Beads)
 	}
 }
 

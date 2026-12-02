@@ -183,7 +183,7 @@ func Decide(v View, p Policy) Action {
 		case "fail":
 			return ciFailed(v, beads.StageCI, p)
 		case "pass":
-			return Move{From: beads.StageCI, To: beads.StageReview, Event: "ci.passed", Detail: "→ review"}
+			return withFlakyFollowups(v, Move{From: beads.StageCI, To: beads.StageReview, Event: "ci.passed", Detail: "→ review"})
 		}
 		return Wait{Reason: "CI running"}
 	}
@@ -338,6 +338,10 @@ func MergeLine(views []View, p Policy) map[string]Action {
 		default:
 			out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 		}
+	}
+	// CI passed after a flaky rerun at the head: the flake is confirmed.
+	for _, v := range line {
+		out[v.Bead.ID] = withFlakyFollowups(v, out[v.Bead.ID])
 	}
 	return out
 }

@@ -79,6 +79,7 @@ type Doc struct {
 type Rerun struct {
 	Kind   string   `json:"kind"` // infra or flaky
 	Checks []string `json:"checks"`
+	Links  []string `json:"links,omitempty"` // each check's failed job, in the same order
 }
 
 // V2 reports whether the dispatcher wrote the record in the typed format.
