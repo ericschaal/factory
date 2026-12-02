@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -105,16 +108,56 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	return fmt.Sprintf("%s answered; back to work at %s.", notify.Tag(r.Name, id), b.Stage()), nil
 }
 
+// drop is the lead's drop: /drop, an escalation's Drop button.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return err.Error()
 	}
-	if err := r.BD.Close(ctx, id, "", "Dropped by the lead"); err != nil {
+	if b.Status == "in_progress" {
+		return fmt.Sprintf("%s: a run holds the bead (%s); not dropped. Try again when it ends.", notify.Tag(r.Name, id), b.Assignee)
+	}
+	h, err := r.BD.History(ctx, id)
+	if err != nil {
 		return err.Error()
 	}
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.BeadClosed, Detail: "dropped"})
+	var pr *github.PR
+	if u := h.PR(); u != "" {
+		pr, err = r.GH.PR(ctx, u)
+	} else {
+		pr, err = r.GH.FindPR(ctx, "bead/"+id)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	if err := d.dropBead(ctx, r, b, pr, "", "Dropped by the lead"); err != nil {
+		return notify.Tag(r.Name, id) + ": " + err.Error()
+	}
 	return notify.Tag(r.Name, id) + " dropped."
+}
+
+// dropBead is the one drop: comment on the bead's PR and close it if it is
+// open, remove the worktree and branches, close the bead. Each step can run
+// twice, and the bead closes last, so a failed drop is finished by the next one.
+func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, b *beads.Bead, pr *github.PR, actor, reason string) error {
+	branch := "bead/" + b.ID
+	link := ""
+	if pr != nil {
+		branch, link = pr.HeadRefName, pr.URL
+		if pr.State == "OPEN" {
+			if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped. "+reason+"."); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.Git.RemoveBead(ctx, b.ID, branch); err != nil {
+		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
+	}
+	if err := r.BD.Close(ctx, b.ID, actor, reason); err != nil {
+		return err
+	}
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
+	return nil
 }
 
 // plan turns a free-text message into beads with a headless plan-beads run.
@@ -133,24 +176,63 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		text = strings.TrimSpace(rest)
 	}
 	id := newID(runPrefix+"plan-", d.Now())
-	run, err := d.Backend.Start(ctx, agent.Spec{
+	spec := agent.Spec{
 		Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:plan-beads plan " + text,
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"},
-		PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
-	})
+		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: plannerForbidden,
+		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
+	}
+	run, err := d.Backend.Start(ctx, spec)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
 	d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning: " + oneLine(text, 200)})
 	go func() {
-		res := run.Wait()
-		msg := strings.TrimSpace(res.Text)
-		if msg == "" {
-			msg = "Planning ended with no reply. Log: " + logPath(r, id)
-		}
-		d.send(context.Background(), notify.Message{Text: "[" + r.Name + "] " + clip(msg, 3500)})
+		ctx := context.Background()
+		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
 	}()
+}
+
+// The headless planner reads bd but writes nothing: its plan is applied here.
+var plannerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
+	"Bash(bd create:*)", "Bash(bd update:*)", "Bash(bd close:*)", "Bash(bd comment:*)", "Bash(bd dep:*)", "Bash(bd delete:*)"}
+
+// planned waits for a headless planning run, repairs a rejected plan in the
+// same session up to pipeline.MaxRepairs times, applies it, and says what
+// happened.
+func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec agent.Spec) string {
+	for turn := 0; ; turn++ {
+		res := run.Wait()
+		if res.Limit {
+			return "Planning stopped at a usage limit: " + res.LimitLine
+		}
+		err := errNoResult
+		var p contract.Plan
+		if res.Structured != nil {
+			p, err = CheckPlan(ctx, r, res.Structured)
+		}
+		if err == nil {
+			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID)
+			msg := table
+			if err != nil {
+				msg += "\nStopped: " + err.Error()
+			}
+			if p.Question != nil {
+				msg += "\n" + p.Question.Text()
+			}
+			return msg
+		}
+		if turn == pipeline.MaxRepairs {
+			return "Planning failed: the plan was rejected after " + fmt.Sprint(turn) + " repair turns: " + oneLine(err.Error(), 600) + "\nLog: " + spec.LogPath
+		}
+		if errors.Is(err, errNoResult) {
+			err = nil
+		}
+		spec.Resume, spec.Prompt = true, pipeline.RepairPrompt(err)
+		if run, err = d.Backend.Start(ctx, spec); err != nil {
+			return "Planning failed: " + err.Error()
+		}
+	}
 }
 
 // Pause sets or clears the pause switch. Running agents finish their bead.

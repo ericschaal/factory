@@ -585,6 +585,15 @@ func (c *Client) RerunFailed(ctx context.Context, runID int64) error {
 	return c.send(ctx, http.MethodPost, "/actions/runs/"+strconv.FormatInt(runID, 10)+"/rerun-failed-jobs", nil)
 }
 
+// ClosePR comments on an open PR, then closes it.
+func (c *Client) ClosePR(ctx context.Context, number int, comment string) error {
+	n := strconv.Itoa(number)
+	if err := c.send(ctx, http.MethodPost, "/issues/"+n+"/comments", map[string]string{"body": comment}); err != nil {
+		return err
+	}
+	return c.send(ctx, http.MethodPatch, "/pulls/"+n, map[string]string{"state": "closed"})
+}
+
 // UpdateBranch merges the base branch into the PR branch on GitHub (no force
 // push). A branch already up to date is not an error, as with gh. GitHub's
 // refusal on a conflict says "merge conflict".

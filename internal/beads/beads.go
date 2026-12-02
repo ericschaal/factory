@@ -1,5 +1,5 @@
 // Package beads drives the bd CLI. Every command and flag used here is in
-// shared/bd.md or `bd <command> --help` at bd v1.3.4.
+// `bd <command> --help` at bd v1.3.4.
 package beads
 
 import (
@@ -266,6 +266,42 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 	}
 	out, err := c.bd(ctx, args...)
 	return strings.TrimSpace(string(out)), err
+}
+
+// Edit changes a bead's planning fields; labels in Remove go, Labels come.
+func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []string) error {
+	args := []string{"--actor", actor, "update", id, "--title", s.Title, "--description", s.Description,
+		"--acceptance", s.Acceptance, "--design", s.Design, "--priority", strconv.Itoa(s.Priority)}
+	if s.Parent != "" {
+		args = append(args, "--parent", s.Parent)
+	}
+	for _, l := range remove {
+		args = append(args, "--remove-label", l)
+	}
+	for _, l := range s.Labels {
+		args = append(args, "--add-label", l)
+	}
+	if _, err := c.bd(ctx, args...); err != nil {
+		return err
+	}
+	for _, d := range s.Deps {
+		if _, err := c.bd(ctx, "--actor", actor, "dep", "add", id, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Lint returns bd's warnings for a bead, "" when it meets its type's bar.
+func (c *Client) Lint(ctx context.Context, id string) string {
+	out, err := c.bd(ctx, "lint", id)
+	if err == nil {
+		return ""
+	}
+	if w := strings.TrimSpace(string(out)); w != "" {
+		return w
+	}
+	return err.Error()
 }
 
 // Create files a new bead and returns its id.

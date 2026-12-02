@@ -9,6 +9,7 @@
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory plan [goal]       talk with the planner in this repo
+//	factory beads apply FILE  file or groom the planner's beads (--schema: the plan's schema)
 package main
 
 import (
@@ -49,6 +50,7 @@ type cli struct {
 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
 	Plan   planCmd   `cmd:"" help:"Talk with the planner (plan-beads) in this repo."`
+	Beads  beadsCmd  `cmd:"" help:"The planner's door to bd."`
 }
 
 func main() {
@@ -340,20 +342,77 @@ func sortEvents(evs []events.Event) {
 	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Time.Before(evs[j].Time) })
 }
 
+type beadsCmd struct {
+	Apply applyCmd `cmd:"" help:"Check a plan (JSON) and file or groom its beads in this repo."`
+}
+
+type applyCmd struct {
+	File   string `arg:"" optional:"" help:"The plan, as JSON; - reads stdin."`
+	Schema bool   `help:"Print the plan's JSON Schema and exit."`
+}
+
+// Run checks the whole plan against the repo's beads first, so a rejected
+// plan writes nothing; the errors say what to fix.
+func (c applyCmd) Run(ctx context.Context) error {
+	if c.Schema {
+		fmt.Println(dispatch.PlanSchema)
+		return nil
+	}
+	if c.File == "" {
+		return fmt.Errorf("give the plan file, or - for stdin")
+	}
+	raw, err := readFileOrStdin(c.File)
+	if err != nil {
+		return err
+	}
+	repo, cfg, err := cwdRepo(ctx)
+	if err != nil {
+		return err
+	}
+	r := &dispatch.Repo{Name: filepath.Base(repo), Path: repo, Cfg: cfg, BD: &beads.Client{Dir: repo},
+		GH: &github.Client{Dir: repo}, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, filepath.Base(repo))}
+	p, err := dispatch.CheckPlan(ctx, r, raw)
+	if err != nil {
+		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
+	}
+	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive")
+	fmt.Print(table)
+	if p.Question != nil {
+		fmt.Println("\n" + p.Question.Text())
+	}
+	return err
+}
+
+func readFileOrStdin(f string) ([]byte, error) {
+	if f == "-" {
+		return io.ReadAll(os.Stdin)
+	}
+	return os.ReadFile(f)
+}
+
+// cwdRepo is the repo of the current directory and its factory config.
+func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
+	wd, _ := os.Getwd()
+	out, err := exec.CommandContext(ctx, "git", "-C", wd, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("not in a git checkout")
+	}
+	repo := strings.TrimSpace(string(out))
+	cfg, err := config.LoadRepo(repo)
+	if err != nil {
+		return "", nil, fmt.Errorf("%s has no usable .factory/config.toml (run factory init): %w", repo, err)
+	}
+	return repo, cfg, nil
+}
+
 // plan opens an interactive Claude Code session in the current repo with the
 // factory skills loaded and the repo's plan model, starting plan-beads on the
 // goal when one is given. It replaces this process, so the terminal is
 // Claude's.
 func plan(ctx context.Context, goal string) error {
-	wd, _ := os.Getwd()
-	out, err := exec.CommandContext(ctx, "git", "-C", wd, "rev-parse", "--show-toplevel").Output()
+	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
-		return fmt.Errorf("not in a git checkout")
-	}
-	repo := strings.TrimSpace(string(out))
-	cfg, err := config.LoadRepo(repo)
-	if err != nil {
-		return fmt.Errorf("%s has no usable .factory/config.toml (run factory init): %w", repo, err)
+		return err
 	}
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.

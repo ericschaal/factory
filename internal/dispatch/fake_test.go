@@ -180,6 +180,18 @@ func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
 	return err
 }
 
+func (g *fakeGitHub) ClosePR(_ context.Context, n int, comment string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil || p.state != "OPEN" {
+		return fmt.Errorf("PR %d is not open", n)
+	}
+	p.state = "CLOSED"
+	p.comments = append(p.comments, comment)
+	return nil
+}
+
 func (g *fakeGitHub) RerunFailed(_ context.Context, runID int64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -335,6 +347,19 @@ func (n *fakeNotifier) texts() string {
 		s = append(s, m.Text)
 	}
 	return strings.Join(s, "\n---\n")
+}
+
+func (n *fakeNotifier) hasButton(label string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, m := range n.sent {
+		for _, o := range m.Options {
+			if o.Label == label {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- helpers ----
