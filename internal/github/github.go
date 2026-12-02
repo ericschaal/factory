@@ -211,6 +211,64 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
 	return c.PR(ctx, strconv.Itoa(ps[0].Number))
 }
 
+// Commit is a commit and the checks reported on it.
+type Commit struct {
+	Oid    string
+	Checks []Check
+}
+
+// commitChecksQuery reads a ref's commit and its check rollup, in the same
+// shape as a PR's statusCheckRollup.
+const commitChecksQuery = `query($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $ref) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100) {
+            nodes {
+              __typename
+              ... on CheckRun { name status conclusion detailsUrl }
+              ... on StatusContext { context state targetUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+
+// Checks reads the commit at ref (a branch name) and its checks, in one
+// call. gh fills in the checkout's owner and repo.
+func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
+	var out struct {
+		Data struct {
+			Repository struct {
+				Object *struct {
+					Oid               string `json:"oid"`
+					StatusCheckRollup *struct {
+						Contexts struct {
+							Nodes []Check `json:"nodes"`
+						} `json:"contexts"`
+					} `json:"statusCheckRollup"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := c.ghJSON(ctx, &out, "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "ref="+ref, "-f", "query="+commitChecksQuery); err != nil {
+		return nil, err
+	}
+	o := out.Data.Repository.Object
+	if o == nil || o.Oid == "" {
+		return nil, fmt.Errorf("github: no commit at %s", ref)
+	}
+	cm := &Commit{Oid: o.Oid}
+	if o.StatusCheckRollup != nil {
+		cm.Checks = o.StatusCheckRollup.Contexts.Nodes
+	}
+	return cm, nil
+}
+
 // Merge merges the PR with method, only if its head is still head. On a
 // branch with a merge queue, gh adds the PR to the queue instead, and leaves
 // a PR already in it there.
