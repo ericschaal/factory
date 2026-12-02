@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -58,6 +59,26 @@ func leadRec(text string) Event { return answer(text) }
 func authorRec(head string, extra ...string) Event {
 	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: sonnet", "head: " + head,
 		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
+}
+
+func TestMainRedNotice(t *testing.T) {
+	named := func(n, conclusion string) github.Check { c := failed(conclusion); c.Name = n; return c }
+	cases := []struct {
+		name string
+		main github.CI
+		want []string
+	}{
+		{"not read", github.CI{}, nil},
+		{"pass", github.CI{State: "pass"}, nil},
+		{"a failure while others run", github.CI{State: "pending", Failed: []github.Check{named("go", "FAILURE")}}, nil},
+		{"only cancelled or timed out", github.CI{State: "fail", Failed: []github.Check{named("go", "CANCELLED"), named("e2e", "TIMED_OUT")}}, nil},
+		{"failed by code", github.CI{State: "fail", Failed: []github.Check{named("go", "FAILURE"), named("e2e", "CANCELLED"), named("lint", "FAILURE")}}, []string{"go", "lint"}},
+	}
+	for _, c := range cases {
+		if got := MainRedNotice(c.main); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
 }
 
 func TestTriageCI(t *testing.T) {

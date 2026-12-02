@@ -91,9 +91,19 @@ func checkNames(cs []github.Check) []string {
 	return out
 }
 
-// MainRed is the checks that fail at the default branch's head by their
+// MainRedNotice is the checks to name when telling the lead the default
+// branch is red, or nil when there is nothing to tell: main is red once
+// nothing is still running there and a check failed by its code.
+func MainRedNotice(main github.CI) []string {
+	if main.State != "fail" {
+		return nil
+	}
+	return checkNames(mainRed(main))
+}
+
+// mainRed is the checks that fail at the default branch's head by their
 // code: a job cancelled or timed out on main does not make main red.
-func MainRed(main github.CI) []github.Check {
+func mainRed(main github.CI) []github.Check {
 	var out []github.Check
 	for _, c := range main.Failed {
 		if !c.Infra() {
@@ -120,7 +130,7 @@ func waitForMain(v View, base string) (string, bool) {
 	for _, c := range v.Main.Pending {
 		on[c.Label()] = running
 	}
-	for _, c := range MainRed(v.Main) {
+	for _, c := range mainRed(v.Main) {
 		on[c.Label()] = red
 	}
 	waitRun := false

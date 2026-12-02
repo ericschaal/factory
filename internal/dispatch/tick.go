@@ -115,24 +115,19 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
-// per repo per tick, and tells the lead once per red head, when nothing is
-// still running there. A failed read leaves State empty: PRs red on any
-// check then wait for the next tick.
+// per repo per tick, and tells the lead once per red head. A failed read
+// leaves State empty, so red PRs wait for the next tick.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) github.CI {
+	branch := r.Cfg.Repo.DefaultBranch
 	ci, sha, err := r.mainChecks(ctx)
 	if err != nil {
-		d.logf("%s: checks on %s: %v", r.Name, r.Cfg.Repo.DefaultBranch, err)
+		d.logf("%s: checks on %s: %v", r.Name, branch, err)
 		return ci
 	}
-	red := pipeline.MainRed(ci)
-	if ci.State != "fail" || len(red) == 0 {
+	names := pipeline.MainRedNotice(ci)
+	if len(names) == 0 {
 		return ci
 	}
-	var names []string
-	for _, c := range red {
-		names = append(names, c.Label())
-	}
-	branch := r.Cfg.Repo.DefaultBranch
 	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed,
 			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
