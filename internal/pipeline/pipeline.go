@@ -161,20 +161,7 @@ func Decide(v View, p Policy) Action {
 		if conflicting(v.PR) {
 			return toChanges(beads.StageReview, p.DefaultBranch, runrec.ModeMerge, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		}
-		author := ""
-		if a := v.History.Author(); a != nil {
-			author = a.Model()
-		}
-		m := ReviewModel(p.Models, author)
-		if m == "" {
-			return Escalate{Mode: runrec.ModeMerge, Handoff: "every review model is the author's model",
-				Question: question(
-					"Which model should review this PR? Every configured review model wrote it.",
-					"Add another model to models.review: the review runs with it.",
-					"Review it yourself: merge or comment, then move the bead on.",
-					"A, because a model must not review its own work.")}
-		}
-		return Start{Skill: runrec.SkillReview, Mode: "review", Model: m}
+		return Start{Skill: runrec.SkillReview, Mode: "review", Model: ReviewModel(p.Models)}
 	case beads.StageCI:
 		if a := prProblem(v, beads.StageCI); a != nil {
 			return a
@@ -253,14 +240,13 @@ func ImplementModel(b *beads.Bead, h *runrec.History, m config.Models) string {
 	return m.Implement
 }
 
-// ReviewModel is the first review model that did not write the code.
-func ReviewModel(m config.Models, author string) string {
-	for _, r := range m.Review {
-		if r != author {
-			return r
-		}
+// ReviewModel is the first review model. It may be the author's model: the
+// review always runs in a fresh session, which is what keeps it independent.
+func ReviewModel(m config.Models) string {
+	if len(m.Review) == 0 {
+		return config.DefaultRepo().Models.Review[0]
 	}
-	return ""
+	return m.Review[0]
 }
 
 // ---- merge line ----

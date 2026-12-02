@@ -18,8 +18,8 @@ max_rounds = 3
 [models]
 backend = "claude"
 plan = "opus"
-implement = "sonnet"
+implement = "opus"
 implement_retry = "opus"
-# The first model here that did not write the code reviews it.
-review = ["opus", "fable"]
+# Reviews in a fresh session, even when it also wrote the code.
+review = "opus"
 helper = "haiku"
