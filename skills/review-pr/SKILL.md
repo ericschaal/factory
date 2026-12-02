@@ -70,20 +70,19 @@ Check, in order:
    so Z falls out; drop the flag"), not just "this is a patch". If that
    restructure does not fit in this PR, escalate. A special case the domain
    really has is not a workaround.
-6. **Bugs.** Run Claude Code's code-review skill on the PR at effort `high`:
-   invoke the `code-review` skill with the arguments `high <pr number>`.
-   Never pass `--comment` or `--fix`: findings come back to you and nothing is
-   posted or changed. Check each finding against the code at the reviewed
-   head, and drop the ones that do not hold. A confirmed finding that breaks
-   behaviour, safety or a criterion becomes a numbered change. A minor one
+6. **Bugs.** Invoke Claude Code's `code-review` skill with the arguments
+   `medium <pr number>`. Medium returns fewer, higher-confidence findings;
+   higher levels add uncertain ones that cost time and review rounds. Never
+   pass `--comment` or `--fix`: findings come back to you and nothing is
+   posted or changed. It also flags broken `CLAUDE.md` rules in the code.
+   Drop any finding that does not hold at the reviewed head. One that breaks
+   behaviour, safety or a criterion becomes a numbered change; a minor one
    (nit, hardening, future risk) becomes a follow-up. If the skill is not
-   available, review by hand instead: logic errors, unhandled errors, races,
-   leaks, broken callers, security; concrete inputs, then the wrong result.
-   Say in the handoff which way you reviewed.
+   available, look for correctness bugs by hand, and say so in the handoff.
 7. **Tests.** The changed behaviour is tested, and no test was weakened or
    skipped to pass.
-8. **Repo rules.** Commit style, docs, generated files, and anything the
-   repo's docs require.
+8. **Repo rules** that code-review does not see: commit style, the PR body,
+   docs and generated files the repo's rules require.
 
 Do not ask for style changes the repo's rules do not require. Structure is
 not style: it is about where behaviour lives, not how code is written.
