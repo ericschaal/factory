@@ -165,7 +165,7 @@ func (c Check) RunID() int64 {
 
 // Client talks to the GitHub repo of one checkout (its origin remote) through
 // go-gh's REST and GraphQL clients, with gh's own auth: GH_TOKEN, else gh's
-// stored login.
+// stored login (go-gh asks `gh auth token` for a login kept in the keychain).
 type Client struct {
 	Dir string
 
@@ -407,18 +407,21 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
 }
 
 // Merge merges the PR with method, only if its head is still head. On a
-// branch with a merge queue it enqueues the PR instead, as gh pr merge does.
+// branch with a merge queue it does what gh pr merge does: it enables auto
+// merge at that head, which adds the PR to the queue, and a PR already in the
+// queue is left there.
 func (c *Client) Merge(ctx context.Context, number int, method, head string) error {
 	var out struct {
 		Repository struct {
 			PullRequest *struct {
-				ID     string `json:"id"`
-				Queued bool   `json:"isMergeQueueEnabled"`
+				ID      string `json:"id"`
+				Queue   bool   `json:"isMergeQueueEnabled"`
+				InQueue bool   `json:"isInMergeQueue"`
 			} `json:"pullRequest"`
 		} `json:"repository"`
 	}
 	const q = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id isMergeQueueEnabled } }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id isMergeQueueEnabled isInMergeQueue } }
 }`
 	if err := c.query(ctx, q, map[string]any{"number": number}, &out); err != nil {
 		return err
@@ -427,11 +430,14 @@ func (c *Client) Merge(ctx context.Context, number int, method, head string) err
 	if pr == nil {
 		return fmt.Errorf("github: no pull request #%d in %s/%s", number, c.repo.Owner, c.repo.Name)
 	}
-	if pr.Queued {
-		const m = `mutation($id: ID!, $head: GitObjectID!) {
-  enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId }
+	if pr.InQueue {
+		return nil
+	}
+	if pr.Queue {
+		const m = `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}) { clientMutationId }
 }`
-		return c.query(ctx, m, map[string]any{"id": pr.ID, "head": head}, &struct{}{})
+		return c.query(ctx, m, map[string]any{"id": pr.ID, "method": strings.ToUpper(method), "head": head}, &struct{}{})
 	}
 	return c.send(ctx, http.MethodPut, "/pulls/"+strconv.Itoa(number)+"/merge",
 		map[string]string{"merge_method": method, "sha": head})

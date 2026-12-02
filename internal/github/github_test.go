@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -242,17 +243,14 @@ func TestSlugAndDefaultBranch(t *testing.T) {
 	}
 }
 
-func mergeRoute(queued bool) route {
+func mergeRoute(queue, inQueue bool) route {
 	return func(c call) (int, string) {
 		switch {
 		case strings.Contains(c.Query, "isMergeQueueEnabled"):
-			q := "false"
-			if queued {
-				q = "true"
-			}
-			return 200, `{"data":{"repository":{"pullRequest":{"id":"PR_1","isMergeQueueEnabled":` + q + `}}}}`
-		case strings.Contains(c.Query, "enqueuePullRequest"):
-			return 200, `{"data":{"enqueuePullRequest":{"clientMutationId":null}}}`
+			return 200, `{"data":{"repository":{"pullRequest":{"id":"PR_1","isMergeQueueEnabled":` +
+				strconv.FormatBool(queue) + `,"isInMergeQueue":` + strconv.FormatBool(inQueue) + `}}}}`
+		case strings.Contains(c.Query, "enablePullRequestAutoMerge"):
+			return 200, `{"data":{"enablePullRequestAutoMerge":{"clientMutationId":null}}}`
 		case c.Method == "PUT" && c.Path == "/repos/o/r/pulls/7/merge":
 			if c.Body["sha"] != "aaa" {
 				return 409, `{"message":"Head branch was modified. Review and try the merge again."}`
@@ -264,7 +262,7 @@ func mergeRoute(queued bool) route {
 }
 
 func TestMergeGuardsTheHead(t *testing.T) {
-	gh, calls := fake(t, mergeRoute(false))
+	gh, calls := fake(t, mergeRoute(false, false))
 	if err := gh.Merge(ctx, 7, "squash", "aaa"); err != nil {
 		t.Fatal(err)
 	}
@@ -277,14 +275,22 @@ func TestMergeGuardsTheHead(t *testing.T) {
 	}
 }
 
-func TestMergeEnqueuesOnAMergeQueue(t *testing.T) {
-	gh, calls := fake(t, mergeRoute(true))
+func TestMergeOnAMergeQueueEnablesAutoMerge(t *testing.T) {
+	gh, calls := fake(t, mergeRoute(true, false))
 	if err := gh.Merge(ctx, 7, "merge", "aaa"); err != nil {
 		t.Fatal(err)
 	}
 	last := (*calls)[len(*calls)-1]
-	if !strings.Contains(last.Query, "enqueuePullRequest") || last.Vars["id"] != "PR_1" || last.Vars["head"] != "aaa" {
+	if !strings.Contains(last.Query, "enablePullRequestAutoMerge") || last.Vars["id"] != "PR_1" ||
+		last.Vars["method"] != "MERGE" || last.Vars["head"] != "aaa" {
 		t.Fatalf("got %+v", last)
+	}
+}
+
+func TestMergeAlreadyInQueueIsDone(t *testing.T) {
+	gh, calls := fake(t, mergeRoute(true, true))
+	if err := gh.Merge(ctx, 7, "squash", "aaa"); err != nil || len(*calls) != 1 {
+		t.Fatalf("got %v %+v", err, *calls)
 	}
 }
 
