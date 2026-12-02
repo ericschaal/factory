@@ -208,6 +208,9 @@ type Control struct {
 	Cap        int       `json:"cap"`
 	Paused     bool      `json:"paused"`
 	LimitUntil time.Time `json:"limit_until,omitempty"`
+	// Refine lists the repos `factory refine` asked a refinement round for;
+	// the dispatcher clears a repo when it starts the round.
+	Refine []string `json:"refine,omitempty"`
 }
 
 func controlPath() string { return filepath.Join(Home(), "state.json") }

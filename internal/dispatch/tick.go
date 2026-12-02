@@ -99,6 +99,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.closeMergedWhileWaiting(ctx, r)
 	}
 	d.startRuns(ctx, r, ctrl, cands, busy)
+	d.maybeRefine(ctx, r, ctrl)
 }
 
 // unreadable tells the lead, once, that a bead's stored state cannot be
@@ -227,7 +228,8 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 			ok = append(ok, c)
 		}
 	}
-	slots := pipeline.Slots{Global: ctrl.Cap - len(d.liveRuns()), Repo: d.Global.RepoCap - len(d.liveIn(r))}
+	// A refinement round holds a slot like any run.
+	slots := pipeline.Slots{Global: ctrl.Cap - len(d.liveRuns()) - d.refining(nil), Repo: d.Global.RepoCap - len(d.liveIn(r)) - d.refining(r)}
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
 		s, err := r.state(ctx, c.Bead)
 		if err != nil {

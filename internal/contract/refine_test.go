@@ -1,0 +1,69 @@
+package contract
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ericschaal/factory/internal/schema"
+)
+
+func TestRefineSchema(t *testing.T) {
+	if s := schema.For[Refine](); !strings.Contains(s, `"moves"`) || !strings.Contains(s, `"ideas"`) {
+		t.Fatalf("schema: %s", s)
+	}
+}
+
+func TestRefineCheck(t *testing.T) {
+	in := RefineInput{
+		Backlog: []BacklogBead{
+			{ID: "f-1", Title: "Follow-up", Type: "task", Status: "deferred", Closable: true},
+			{ID: "b-1", Title: "A bug", Type: "bug", Status: "open", Closable: true},
+			{ID: "h-1", Title: "Lead's idea", Type: "task", Status: "open"},
+		},
+		Titles: []string{"taken", "dropped earlier"},
+	}
+	spec := func(edit ...func(*Respec)) *Respec {
+		s := &Respec{Title: "Do it", Description: "why", Criteria: []string{"a test shows it"}, Design: "x.go. Out of scope: y.", Size: "s", Priority: 2}
+		for _, e := range edit {
+			e(s)
+		}
+		return s
+	}
+	inFlight := in
+	inFlight.InFlight = true
+	cases := []struct {
+		name string
+		in   RefineInput
+		r    Refine
+		want string
+	}{
+		{"ready, close, defer, idea", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "next", Spec: spec()},
+			{ID: "b-1", Action: "close", Reason: "fixed already"}, {ID: "h-1", Action: "defer", Reason: "later"}},
+			Ideas: []Idea{{Title: "Drop dead helper", Type: "chore", Description: "prune", Priority: 3}}}, ""},
+		{"update keeps it waiting", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "sharper", Spec: spec(func(s *Respec) { s.Criteria, s.Design = nil, "" })}}}, ""},
+		{"not in backlog", in, Refine{Moves: []Move{{ID: "q-9", Action: "defer", Reason: "x"}}}, "not in the backlog"},
+		{"two moves", in, Refine{Moves: []Move{{ID: "h-1", Action: "defer", Reason: "x"}, {ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, "more than one move"},
+		{"two ready", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "h-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, "at most one bead ready"},
+		{"ready while one is in flight", inFlight, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}}}, "still in flight"},
+		{"ready without criteria", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Criteria = nil })}}}, "needs acceptance criteria"},
+		{"ready without out of scope", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Design = "x.go" })}}}, "out of scope"},
+		{"ready without spec", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x"}}}, "give a spec"},
+		{"close with spec", in, Refine{Moves: []Move{{ID: "b-1", Action: "close", Reason: "x", Spec: spec()}}}, "give a spec"},
+		{"close the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "close", Reason: "x"}}}, "not closable"},
+		{"defer a deferred bead", in, Refine{Moves: []Move{{ID: "f-1", Action: "defer", Reason: "x"}}}, "already deferred"},
+		{"bug loses its steps", in, Refine{Moves: []Move{{ID: "b-1", Action: "update", Reason: "x", Spec: spec()}}}, "Steps to Reproduce"},
+		{"renamed onto a taken title", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Taken" })}}}, "already called"},
+		{"idea already dropped", in, Refine{Ideas: []Idea{{Title: "Dropped earlier", Type: "task", Description: "d", Priority: 3}}}, "already exists"},
+		{"too many ideas", in, Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Priority: 3},
+			{Title: "B", Type: "task", Description: "d", Priority: 3}, {Title: "C", Type: "task", Description: "d", Priority: 3}}}, "at most 2 ideas"},
+	}
+	for _, c := range cases {
+		err := c.r.Check(c.in)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
+		}
+	}
+}

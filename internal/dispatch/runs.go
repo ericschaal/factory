@@ -369,6 +369,7 @@ func (d *Dispatcher) Shutdown() {
 		d.mu.Unlock()
 		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
 	}
+	d.stopRefines()
 }
 
 func oneLine(s string, n int) string {

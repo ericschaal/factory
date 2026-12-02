@@ -18,6 +18,7 @@ const (
 	SkillImplement = "implement-bead"
 	SkillReview    = "review-pr"
 	SkillPlan      = "plan-beads"
+	SkillRefine    = "refine-backlog"
 	SkillDispatch  = "dispatcher"
 )
 
@@ -141,7 +142,9 @@ func headline(d Doc) string {
 		}
 		return "Review"
 	case SkillPlan:
-		return "Planner (" + d.Mode + ")"
+		return "Product owner (" + d.Mode + ")"
+	case SkillRefine:
+		return "Backlog refinement (" + d.Mode + ")"
 	}
 	switch d.Mode {
 	case ModeCrash:

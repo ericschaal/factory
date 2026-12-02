@@ -1,0 +1,147 @@
+package pipeline
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
+)
+
+// ---- backlog refinement ----
+
+// Refined labels a bead that refinement made ready. While one is in flight,
+// refinement makes no other bead ready.
+const Refined = "refined"
+
+// ActorRefine files refinement's own ideas, so a later round may close them.
+const ActorRefine = "factory-refine"
+
+// RefineEvery is the least time between two refinement rounds a backlog
+// change starts.
+const RefineEvery = time.Hour
+
+// Backlog picks the beads refinement may touch from every open and deferred
+// bead, and says which of them it may close: a review follow-up (it carries
+// a discovered-from dep) or an earlier round's idea, with no open bead
+// depending on it or under it. Queued and in-flight work, epics and beads
+// waiting on the lead are left out.
+func Backlog(all []beads.Bead) []contract.BacklogBead {
+	parents := map[string]bool{}
+	for _, b := range all {
+		if b.Parent != "" {
+			parents[b.Parent] = true
+		}
+	}
+	var out []contract.BacklogBead
+	for _, b := range all {
+		if !touchable(&b) {
+			continue
+		}
+		followUp := b.CreatedBy == ActorRefine || slices.ContainsFunc(b.Dependencies, func(d beads.Dep) bool { return d.Type == "discovered-from" })
+		out = append(out, contract.BacklogBead{ID: b.ID, Title: b.Title, Type: b.Type, Status: b.Status, Priority: b.Priority,
+			Labels: b.Labels, Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
+			Closable: followUp && b.DependentCount == 0 && !parents[b.ID], Hash: Hash(&b)})
+	}
+	return out
+}
+
+func touchable(b *beads.Bead) bool {
+	switch {
+	case b.Assignee != "", b.Type == "epic", b.Has(beads.NeedsHuman):
+		return false
+	case b.Status == "deferred":
+		return true
+	}
+	return b.Status == "open" && b.Stage() == ""
+}
+
+// Hash is a bead's content: what a move rewrites or decides on. A move is
+// applied only while the bead still has the hash the brief showed.
+func Hash(b *beads.Bead) string {
+	labels := slices.Clone(b.Labels)
+	slices.Sort(labels)
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%s\x00%s", b.Title, b.Description, b.Design, b.AcceptanceCriteria,
+		b.Status, b.Priority, b.Assignee, strings.Join(labels, ","))
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// Fingerprint is what refinement acts on, as a whole: the backlog's content
+// and whether a bead it made ready is in flight. A round starts only when it
+// differs from the one the last round ended with, so the factory's own writes
+// to queued and in-flight beads never start one, but the refined bead
+// finishing does: the next one may then be made ready.
+func Fingerprint(all []beads.Bead) string {
+	backlog := Backlog(all)
+	keys := make([]string, 0, len(backlog)+1)
+	for _, b := range backlog {
+		keys = append(keys, b.ID+"="+b.Hash)
+	}
+	slices.Sort(keys)
+	keys = append(keys, fmt.Sprintf("in-flight=%v", RefinedInFlight(all)))
+	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
+	return hex.EncodeToString(h[:])[:16]
+}
+
+// RefinedInFlight reports whether a bead refinement made ready is still in
+// the pipeline: labelled refined, not closed, with a stage. One waiting on
+// the lead counts: it still needs someone's attention.
+func RefinedInFlight(all []beads.Bead) bool {
+	return slices.ContainsFunc(all, func(b beads.Bead) bool {
+		return b.Has(Refined) && b.Status != "closed" && b.Stage() != ""
+	})
+}
+
+// LastRefine is the last refinement round, as the event log shows it.
+type LastRefine struct {
+	Run         string
+	Started     time.Time
+	Ended       time.Time
+	Fingerprint string // the backlog when it ended
+}
+
+// Live reports whether the round is still going: started, not ended, and
+// younger than timeout. An older one was lost to a restart.
+func (l LastRefine) Live(now time.Time, timeout time.Duration) bool {
+	return l.Started.After(l.Ended) && now.Sub(l.Started) < timeout
+}
+
+// Lost reports whether the last round started and never ended in time.
+func (l LastRefine) Lost(now time.Time, timeout time.Duration) bool {
+	return l.Started.After(l.Ended) && now.Sub(l.Started) >= timeout
+}
+
+// RefineNow is what decides whether a refinement round starts.
+type RefineNow struct {
+	Charter     bool // .factory/charter.md exists
+	Paused      bool // paused or at a usage limit
+	FreeSlot    bool // a run slot is free after this tick's starts
+	Forced      bool // `factory refine` asked for a round
+	Fingerprint string
+	Last        LastRefine
+	Now         time.Time
+	Timeout     time.Duration
+}
+
+// Possible is RefineDue before the backlog is read: false means no round
+// starts whatever the backlog holds, so the dispatcher need not read it.
+func (r RefineNow) Possible() bool {
+	switch {
+	case !r.Charter, r.Paused, !r.FreeSlot, r.Last.Live(r.Now, r.Timeout):
+		return false
+	}
+	return r.Forced || r.Now.Sub(r.Last.Started) >= RefineEvery
+}
+
+// RefineDue says whether a round starts now. Without a charter, paused or
+// with no free slot, never; with one already going, never. Asked for by the
+// lead, yes. Otherwise only when the backlog changed since the last round
+// ended, and at most once every RefineEvery.
+func RefineDue(r RefineNow) bool {
+	return r.Possible() && (r.Forced || r.Fingerprint != r.Last.Fingerprint)
+}
