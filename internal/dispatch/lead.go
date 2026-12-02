@@ -351,9 +351,15 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			}
 			return all[i].ID < all[j].ID
 		})
-		queued := 0
+		queued, unplanned := 0, 0
 		for _, x := range all {
 			stage := x.Stage()
+			if stage == "" && !x.Has(beads.NeedsHuman) {
+				if x.Type != "epic" { // an epic never takes a stage; its children do
+					unplanned++ // follow-ups, flaky checks, discovered: not planned yet
+				}
+				continue
+			}
 			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
 				continue // a bead waiting on the lead is in the section above
 			}
@@ -374,6 +380,9 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		}
 		if queued > 0 {
 			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", queued)
+		}
+		if unplanned > 0 {
+			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)
 		}
 	}
 	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()

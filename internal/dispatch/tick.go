@@ -38,23 +38,27 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: git fetch failed; PR checks wait for the next tick", r.Name)
 	}
 
-	p := d.policy(r)
-	var cands []pipeline.Candidate
-	var merge []pipeline.View
-	busy := map[string]bool{}
+	// Busy areas: a live run's, and those with a PR in flight, including
+	// beads waiting on the lead or held by hand.
+	held, err := r.BD.List(ctx, "in_progress,blocked", "")
+	if err != nil {
+		d.logf("%s: bd list: %v", r.Name, err)
+		return
+	}
+	busy := pipeline.BusyAreas(append(held, open...))
 	for _, lr := range d.liveIn(r) {
 		if a := lr.bead.Area(); a != "" {
 			busy[a] = true
 		}
 	}
+	p := d.policy(r)
+	var cands []pipeline.Candidate
+	var merge []pipeline.View
 	for i := range open {
 		b := &open[i]
 		stage := b.Stage()
 		if !inPipeline(stage) || b.Has(beads.NeedsHuman) {
 			continue
-		}
-		if stage != beads.StageImplement && b.Area() != "" {
-			busy[b.Area()] = true // its PR is in flight
 		}
 		needsGitHub := stage != beads.StageImplement
 		if needsGitHub && !fetched {

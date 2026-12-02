@@ -527,6 +527,58 @@ func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
 	_ = first
 }
 
+// A bead past implement that waits on the lead (blocked) or is held by hand
+// (in progress) still has its PR open: a new bead in its area does not start
+// until it closes. Status counts the beads no one has planned yet.
+func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
+	const holder = "manual-20261201T000000Z"
+	for _, c := range []struct {
+		name string
+		park func(h *harness, id string)
+	}{
+		{"blocked", func(h *harness, id string) {
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "blocked", Remove: []string{beads.StageImplement}, Add: []string{beads.StageReview, beads.NeedsHuman}}); err != nil {
+				h.t.Fatal(err)
+			}
+		}},
+		{"held", func(h *harness, id string) {
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement}, Add: []string{beads.StageCI}}); err != nil {
+				h.t.Fatal(err)
+			}
+			if err := h.bd.Claim(h.ctx, id, holder); err != nil {
+				h.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 2, false)
+			first := h.bead("UI one", "u1.txt", "1\n", "area:ui")
+			c.park(h, first)
+			second := h.bead("UI two", "u2.txt", "2\n", "area:ui")
+			h.tick()
+			h.tick()
+			if b := h.show(second); b.Stage() != beads.StageImplement || b.Status != "open" || len(h.be.specs) != 0 {
+				t.Fatalf("second ui bead started while the first is %s: %+v, %d runs", c.name, b, len(h.be.specs))
+			}
+			if _, err := h.bd.Create(h.ctx, "eric", "Follow-up", "task", "2", "no stage yet", nil); err != nil {
+				t.Fatal(err)
+			}
+			// An epic never takes a stage, so it is not counted.
+			if _, err := h.bd.Create(h.ctx, "eric", "An epic", "epic", "2", "children take the stages", nil); err != nil {
+				t.Fatal(err)
+			}
+			if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
+				t.Fatalf("status does not count the unplanned bead:\n%s", st)
+			}
+			// The first bead finishes; a held bead is closed by its holder.
+			if err := h.bd.Close(h.ctx, first, holder, "done by hand"); err != nil {
+				t.Fatal(err)
+			}
+			h.until("second started", 5, func() bool { return h.show(second).Stage() != beads.StageImplement })
+		})
+	}
+}
+
 // Changes mode resumes the author's session; when it is gone, the run starts
 // again with a fresh session, still holding the claim.
 func TestE2EResumeFailedStartsFresh(t *testing.T) {
