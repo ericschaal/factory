@@ -1,0 +1,256 @@
+// Package beads drives the bd CLI. Every command and flag used here is in
+// shared/bd.md or `bd <command> --help` at bd v1.3.4.
+package beads
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/runrec"
+	"github.com/ericschaal/factory/internal/sh"
+)
+
+// Stage labels.
+const (
+	StageImplement = "stage:implement"
+	StageCI        = "stage:ci"
+	StageReview    = "stage:review"
+	StageChanges   = "stage:changes"
+	StageMerge     = "stage:merge"
+	NeedsHuman     = "needs-human"
+)
+
+// ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
+// and nothing was written.
+var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
+
+// Bead is the part of `bd show --json` the dispatcher reads.
+type Bead struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Status    string    `json:"status"`
+	Priority  int       `json:"priority"`
+	Type      string    `json:"issue_type"`
+	Assignee  string    `json:"assignee"`
+	Labels    []string  `json:"labels"`
+	Parent    string    `json:"parent"`
+	CreatedAt time.Time `json:"created_at"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// Has reports whether the bead has a label.
+func (b *Bead) Has(label string) bool {
+	for _, l := range b.Labels {
+		if l == label {
+			return true
+		}
+	}
+	return false
+}
+
+// Stage returns the bead's stage label, "" if none.
+func (b *Bead) Stage() string { return b.prefixed("stage:") }
+
+// Area returns the area: label value, "" if none.
+func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "area:") }
+
+// ModelOverride returns the model: label value, "" if none.
+func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
+
+func (b *Bead) prefixed(p string) string {
+	for _, l := range b.Labels {
+		if strings.HasPrefix(l, p) {
+			return l
+		}
+	}
+	return ""
+}
+
+// Client runs bd in one repo.
+type Client struct {
+	Dir string
+	Bin string // default "bd"
+}
+
+func (c *Client) bd(ctx context.Context, args ...string) ([]byte, error) {
+	bin := c.Bin
+	if bin == "" {
+		bin = "bd"
+	}
+	out, err := sh.Run(ctx, c.Dir, nil, bin, args...)
+	if err != nil && sh.Code(err) == 13 {
+		return out, ErrGuard
+	}
+	return out, err
+}
+
+func decode[T any](out []byte, err error) (T, error) {
+	var v T
+	if err != nil {
+		return v, err
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
+		return v, nil
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return v, fmt.Errorf("bd json: %w: %.200s", err, out)
+	}
+	return v, nil
+}
+
+// Show returns one bead.
+func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
+	bs, err := decode[[]Bead](c.bd(ctx, "show", id, "--json"))
+	if err != nil {
+		return nil, err
+	}
+	if len(bs) == 0 {
+		return nil, fmt.Errorf("bd show %s: no bead", id)
+	}
+	return &bs[0], nil
+}
+
+// List returns beads by status (comma-separated, "" for bd's default of not
+// closed) and label.
+func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error) {
+	args := []string{"list", "--json", "--brief", "-n", "0"}
+	if status != "" {
+		args = append(args, "--status", status)
+	}
+	if label != "" {
+		args = append(args, "--label", label)
+	}
+	return decode[[]Bead](c.bd(ctx, args...))
+}
+
+// Ready returns unblocked open beads carrying any of the labels, by priority.
+func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
+	args := []string{"ready", "--json", "--brief", "-n", "0"}
+	if len(anyLabel) > 0 {
+		args = append(args, "--label-any", strings.Join(anyLabel, ","))
+	}
+	return decode[[]Bead](c.bd(ctx, args...))
+}
+
+// Children returns an epic's children.
+func (c *Client) Children(ctx context.Context, id string) ([]Bead, error) {
+	return decode[[]Bead](c.bd(ctx, "children", id, "--json"))
+}
+
+// Comments returns a bead's comments, oldest first.
+func (c *Client) Comments(ctx context.Context, id string) ([]runrec.Comment, error) {
+	return decode[[]runrec.Comment](c.bd(ctx, "comments", id, "--json"))
+}
+
+// History returns the bead's comments with run records parsed.
+func (c *Client) History(ctx context.Context, id string) (*runrec.History, error) {
+	cs, err := c.Comments(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return runrec.NewHistory(cs), nil
+}
+
+// Claim atomically claims the bead for actor.
+func (c *Client) Claim(ctx context.Context, id, actor string) error {
+	_, err := c.bd(ctx, "--actor", actor, "update", id, "--claim")
+	return err
+}
+
+// Heartbeat refreshes the claim's lease.
+func (c *Client) Heartbeat(ctx context.Context, id, actor string) error {
+	_, err := c.bd(ctx, "--actor", actor, "heartbeat", id, "--quiet")
+	return err
+}
+
+// Comment adds a comment, through a file so newlines survive.
+func (c *Client) Comment(ctx context.Context, id, actor, text string) error {
+	f, err := os.CreateTemp("", "factory-comment-*.txt")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(text); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+	args := []string{"comment", id, "--file", f.Name()}
+	if actor != "" {
+		args = append([]string{"--actor", actor}, args...)
+	}
+	_, err = c.bd(ctx, args...)
+	return err
+}
+
+// Update is one guarded `bd update`.
+type Update struct {
+	IfAssignee *string // nil: no guard; "" requires unassigned
+	IfStatus   string
+	Status     string
+	Assignee   *string
+	Add        []string
+	Remove     []string
+}
+
+// Ptr returns &s, for Update's optional fields.
+func Ptr(s string) *string { return &s }
+
+// Update applies u. A guard that does not hold returns ErrGuard.
+func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
+	args := []string{}
+	if actor != "" {
+		args = append(args, "--actor", actor)
+	}
+	args = append(args, "update", id)
+	if u.IfAssignee != nil {
+		args = append(args, "--if-assignee", *u.IfAssignee)
+	}
+	if u.IfStatus != "" {
+		args = append(args, "--if-status", u.IfStatus)
+	}
+	if u.Status != "" {
+		args = append(args, "--status", u.Status)
+	}
+	if u.Assignee != nil {
+		args = append(args, "--assignee", *u.Assignee)
+	}
+	for _, l := range u.Remove {
+		args = append(args, "--remove-label", l)
+	}
+	for _, l := range u.Add {
+		args = append(args, "--add-label", l)
+	}
+	_, err := c.bd(ctx, args...)
+	return err
+}
+
+// Close closes a bead with a reason.
+func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
+	_, err := c.bd(ctx, "--actor", actor, "close", id, "--reason", reason)
+	return err
+}
+
+// Create files a new bead and returns its id.
+func (c *Client) Create(ctx context.Context, actor, title, typ, priority, description string, deps []string) (string, error) {
+	args := []string{"--actor", actor, "create", "--title", title, "--silent"}
+	if typ != "" {
+		args = append(args, "--type", typ)
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(priority), "P")); err == nil {
+		args = append(args, "--priority", priority)
+	}
+	if description != "" {
+		args = append(args, "--description", description)
+	}
+	if len(deps) > 0 {
+		args = append(args, "--deps", strings.Join(deps, ","))
+	}
+	out, err := c.bd(ctx, args...)
+	return strings.TrimSpace(string(out)), err
+}

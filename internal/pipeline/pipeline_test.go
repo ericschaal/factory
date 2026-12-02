@@ -1,0 +1,311 @@
+package pipeline
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/runrec"
+)
+
+var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+func policy() Policy {
+	return Policy{Models: config.DefaultRepo().Models, DefaultBranch: "main", MergeMethods: []string{"merge"}, StuckAfter: 24 * time.Hour}
+}
+
+func bead(id, stage string, labels ...string) *beads.Bead {
+	return &beads.Bead{ID: id, Title: id, Status: "open", Priority: 2, CreatedAt: t0, Labels: append([]string{stage}, labels...)}
+}
+
+func rec(at time.Time, lines ...string) runrec.Comment {
+	return runrec.Comment{Author: "x", Created: at, Text: runrec.Header + "\n" + strings.Join(lines, "\n")}
+}
+
+func hist(cs ...runrec.Comment) *runrec.History { return runrec.NewHistory(cs) }
+
+func pr(head string) *github.PR {
+	return &github.PR{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", HeadRefName: "bead/x", HeadRefOid: head, Mergeable: "MERGEABLE"}
+}
+
+func TestDecideCI(t *testing.T) {
+	cases := []struct {
+		name string
+		v    View
+		want string
+	}{
+		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
+		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Move:stage:changes"},
+		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
+		{"no PR", View{}, "Escalate"},
+		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
+		{"conflict found early", View{PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}, CI: github.CI{State: "pass"}}, "Move:stage:changes"},
+	}
+	for _, c := range cases {
+		c.v.Bead = bead("b", beads.StageCI)
+		c.v.History = hist()
+		if got := describe(Decide(c.v, policy())); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestConflictHandoffAsksForUpdate(t *testing.T) {
+	v := View{Bead: bead("b", beads.StageReview), History: hist(), PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}}
+	m := Decide(v, policy()).(Move)
+	if !strings.HasPrefix(m.Handoff, "update from main") {
+		t.Fatalf("handoff %q", m.Handoff)
+	}
+}
+
+func TestChangesResumesAuthor(t *testing.T) {
+	h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: sonnet", "session: s-1", "pr: https://github.com/o/r/pull/7"))
+	s := Decide(View{Bead: bead("b", beads.StageChanges), History: h}, policy()).(Start)
+	if s.Model != "sonnet" || s.Session != "s-1" || s.Mode != "changes" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestImplementModel(t *testing.T) {
+	m := policy().Models
+	if got := ImplementModel(bead("b", beads.StageImplement), hist(), m); got != "sonnet" {
+		t.Errorf("default: %s", got)
+	}
+	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), hist(), m); got != "opus" {
+		t.Errorf("size:m: %s", got)
+	}
+	crashed := hist(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
+	if got := ImplementModel(bead("b", beads.StageImplement), crashed, m); got != "opus" {
+		t.Errorf("retry: %s", got)
+	}
+	if got := ImplementModel(bead("b", beads.StageImplement, "model:fable"), crashed, m); got != "fable" {
+		t.Errorf("label: %s", got)
+	}
+}
+
+func TestReviewNeverAuthor(t *testing.T) {
+	m := policy().Models // review: opus, fable
+	if ReviewModel(m, "sonnet") != "opus" || ReviewModel(m, "opus") != "fable" {
+		t.Fatal("review model")
+	}
+	m.Review = config.ModelList{"opus"}
+	h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus"))
+	if _, ok := Decide(View{Bead: bead("b", beads.StageReview), History: h, PR: pr("a")}, Policy{Models: m}).(Escalate); !ok {
+		t.Fatal("want escalate when only the author's model can review")
+	}
+}
+
+// line builds a stage:merge view approved at reviewed, first verdict at since.
+func line(id, head, reviewed string, since time.Time, valid bool) View {
+	p := pr(head)
+	p.URL = "https://github.com/o/r/pull/" + id
+	return View{Bead: bead(id, beads.StageMerge), History: hist(), PR: p, CI: github.CI{State: "pass"},
+		Approval: Approval{Reviewed: reviewed, Since: since, Valid: valid}}
+}
+
+// The #120 case: two approved PRs; the first merges, the second falls behind
+// and is updated; CI reruns on the clean update and it merges with no new review.
+func TestMergeLinePR120(t *testing.T) {
+	p := policy()
+	p.AutoMerge = true
+	a := line("a", "a1", "a1", t0, true)
+	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
+	got := MergeLine([]View{b, a}, p)
+	if describe(got["a"]) != "Merge" || describe(got["b"]) != "Wait" {
+		t.Fatalf("tick 1: a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+	// a merged; b is now behind main.
+	a.PR.State = "MERGED"
+	b.Behind = true
+	got = MergeLine([]View{a, b}, p)
+	if describe(got["a"]) != "PostMerge" || describe(got["b"]) != "UpdateBranch" {
+		t.Fatalf("tick 2: a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+	// Updated on GitHub: new head b2, a clean update of b1. CI reruns.
+	b.PR.HeadRefOid, b.Behind, b.CI.State = "b2", false, "pending"
+	got = MergeLine([]View{b}, p)
+	if describe(got["b"]) != "Wait" {
+		t.Fatalf("tick 3: %s", describe(got["b"]))
+	}
+	b.CI.State = "pass"
+	got = MergeLine([]View{b}, p)
+	if m, ok := got["b"].(Merge); !ok || m.Head != "b2" || m.Method != "merge" {
+		t.Fatalf("tick 4: %#v", got["b"])
+	}
+}
+
+func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
+	v := line("a", "a2", "a1", t0, false)
+	if describe(MergeLine([]View{v}, policy())["a"]) != "Move:stage:ci" {
+		t.Fatal("want CI, then a new review")
+	}
+}
+
+func TestMergeLineConflictGoesToAuthor(t *testing.T) {
+	v := line("a", "a1", "a1", t0, true)
+	v.PR.Mergeable = "CONFLICTING"
+	m, ok := MergeLine([]View{v}, policy())["a"].(Move)
+	if !ok || m.To != beads.StageChanges || !strings.HasPrefix(m.Handoff, "update from main") {
+		t.Fatalf("%#v", m)
+	}
+}
+
+// A PR that returns to the line with an earlier place waits while a later
+// PR's clean update is in flight, then goes first.
+func TestMergeLineUpdatingHeadIsNotOvertaken(t *testing.T) {
+	p := policy()
+	p.AutoMerge = true
+	returning := line("early", "e1", "e1", t0, true)
+	updating := line("late", "l2", "l1", t0.Add(time.Hour), true) // l2 is a clean update of l1
+	updating.CI.State = "pending"
+	got := MergeLine([]View{returning, updating}, p)
+	if describe(got["late"]) != "Wait" || !strings.Contains(got["early"].(Wait).Reason, "position 2") {
+		t.Fatalf("early=%#v late=%#v", got["early"], got["late"])
+	}
+	updating.CI.State = "pass"
+	got = MergeLine([]View{returning, updating}, p)
+	if describe(got["late"]) != "Merge" || describe(got["early"]) != "Wait" {
+		t.Fatalf("early=%s late=%s", describe(got["early"]), describe(got["late"]))
+	}
+}
+
+func TestMergeLineAutoMergeOff(t *testing.T) {
+	got := MergeLine([]View{line("a", "a1", "a1", t0, true)}, policy())
+	if describe(got["a"]) != "ReadyToMerge" {
+		t.Fatal(describe(got["a"]))
+	}
+}
+
+func TestMergeLineHeadFailsCI(t *testing.T) {
+	a := line("a", "a2", "a1", t0, true)
+	a.CI = github.CI{State: "fail", Failed: []github.Check{{Name: "e2e"}}}
+	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
+	got := MergeLine([]View{a, b}, policy())
+	if m, ok := got["a"].(Move); !ok || m.To != beads.StageChanges {
+		t.Fatalf("a=%#v", got["a"])
+	}
+	if describe(got["b"]) != "Wait" {
+		t.Fatalf("b moves up next tick, once a has left: %s", describe(got["b"]))
+	}
+}
+
+func TestMergeLineNativeQueue(t *testing.T) {
+	p := policy()
+	p.MergeQueue = true
+	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
+	b.Behind = true
+	got := MergeLine([]View{a, b}, p)
+	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Enqueue" {
+		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+}
+
+func TestStuck(t *testing.T) {
+	v := line("a", "a1", "a1", t0, true)
+	if len(Stuck([]View{v}, policy(), t0.Add(23*time.Hour))) != 0 || len(Stuck([]View{v}, policy(), t0.Add(25*time.Hour))) != 1 {
+		t.Fatal("stuck after 24h")
+	}
+}
+
+func TestReviewApprovalKeepsFirstPlace(t *testing.T) {
+	u := "https://github.com/o/r/pull/7"
+	h := hist(
+		rec(t0, "run: r1", "skill: review-pr", "pr: "+u, "head: a1", "verdict: merge"),
+		rec(t0.Add(time.Hour), "run: d1", "skill: dispatcher", "mode: merge", "pr: "+u),
+		rec(t0.Add(2*time.Hour), "run: r2", "skill: review-pr", "pr: "+u, "head: a1", "verdict: changes"),
+		rec(t0.Add(3*time.Hour), "run: r3", "skill: implement-bead", "pr: "+u, "head: a2"),
+		rec(t0.Add(4*time.Hour), "run: r4", "skill: review-pr", "pr: "+u, "head: a3", "verdict: none"),
+		rec(t0.Add(5*time.Hour), "run: r5", "skill: review-pr", "pr: "+u, "head: a2", "verdict: merge"),
+	)
+	a := ReviewApproval(h, u)
+	if !a.Since.Equal(t0) || a.Reviewed != "a2" {
+		t.Fatalf("%+v", a)
+	}
+	h2 := hist(rec(t0, "run: r1", "skill: review-pr", "pr: "+u, "head: a1", "verdict: merge"),
+		rec(t0.Add(time.Hour), "run: r2", "skill: review-pr", "pr: "+u, "head: a2", "verdict: changes"))
+	if ReviewApproval(h2, u).Reviewed != "" {
+		t.Fatal("a later changes verdict withdraws the approval")
+	}
+}
+
+func TestSchedule(t *testing.T) {
+	impl := func(id, area string, prio int) Candidate {
+		b := bead(id, beads.StageImplement, "area:"+area)
+		b.Priority = prio
+		return Candidate{Bead: b, Start: Start{Mode: "new"}}
+	}
+	rev := Candidate{Bead: bead("r", beads.StageReview, "area:ui"), Start: Start{Mode: "review"}}
+	got := Schedule([]Candidate{impl("i1", "ui", 0), impl("i2", "api", 1), impl("i3", "db", 2), rev}, map[string]bool{"db": true}, Slots{Global: 3, Repo: 3})
+	var ids []string
+	for _, c := range got {
+		ids = append(ids, c.Bead.ID)
+	}
+	// review first; i1 shares the review's area; i3's area is busy.
+	if strings.Join(ids, ",") != "r,i2" {
+		t.Fatalf("got %v", ids)
+	}
+	if len(Schedule([]Candidate{rev}, nil, Slots{Global: 0, Repo: 3})) != 0 {
+		t.Fatal("global cap")
+	}
+}
+
+func TestClassify(t *testing.T) {
+	held := &beads.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
+	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
+	if o := Classify("run-2", held, hist(), Exit{}); o.Kind != Failed || o.Escalate {
+		t.Errorf("first crash: %+v", o)
+	}
+	if o := Classify("run-2", held, crashOnce, Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
+		t.Errorf("second failure: %+v", o)
+	}
+	if o := Classify("run-2", held, crashOnce, Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
+		t.Errorf("limit: %+v", o)
+	}
+	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
+	if o := Classify("run-2", held, limitBetween, Exit{}); !o.Escalate {
+		t.Errorf("an interruption does not reset the failure count: %+v", o)
+	}
+	answered := runrec.NewHistory([]runrec.Comment{crashOnce.Comments[0], {Author: "eric", Text: "Try again, the flaky test is fixed."}})
+	if o := Classify("run-2", held, answered, Exit{}); o.Escalate {
+		t.Errorf("the lead's answer starts a fresh count: %+v", o)
+	}
+	if o := Classify("run-2", held, hist(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
+		t.Errorf("resume: %+v", o)
+	}
+	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}
+	if o := Classify("run-2", blocked, hist(), Exit{}); o.Kind != Escalated {
+		t.Errorf("escalated: %+v", o)
+	}
+	moved := &beads.Bead{ID: "b", Status: "open", Labels: []string{beads.StageCI}}
+	if o := Classify("run-2", moved, hist(), Exit{}); o.Kind != Advanced {
+		t.Errorf("advanced: %+v", o)
+	}
+}
+
+func describe(a Action) string {
+	switch x := a.(type) {
+	case Move:
+		return "Move:" + x.To
+	case Wait:
+		return "Wait"
+	case Start:
+		return "Start"
+	case Escalate:
+		return "Escalate"
+	case PostMerge:
+		return "PostMerge"
+	case UpdateBranch:
+		return "UpdateBranch"
+	case Merge:
+		return "Merge"
+	case Enqueue:
+		return "Enqueue"
+	case ReadyToMerge:
+		return "ReadyToMerge"
+	}
+	return "?"
+}

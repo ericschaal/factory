@@ -26,7 +26,7 @@ Read first, relative to this skill's base directory:
    stage, or a closed bead: stop and write nothing.
 4. Claim by hand, or check the dispatcher's claim (contract, bd usage).
 5. Read `bd comments <id>`: earlier run records (PR link, handoff), and any
-   answer from the lead after the last record. An answer from the lead
+   answer from the lead after the last skill record (dispatcher records do not count). An answer from the lead
    overrides your own reading of the bead.
 6. Read the repo's `CLAUDE.md` / `AGENTS.md` and the docs they point to for
    code, commits and tests. Precedence is in the contract: another
@@ -69,9 +69,12 @@ branch"). In **new** mode with no PR, the branch is `bead/<id>`. In
   repo's conventions.
 - Test the changed behaviour. A bug fix comes with a test that fails without it.
 - Something wrong but outside scope: file a discovered bead (contract) and go on.
-- **changes mode**: work through the review's numbered list (the latest
-  `review-pr` run record and the GitHub review on the PR). Fix each item, or
-  say why not.
+- **changes mode**: work from the newest record, skipping dispatcher records
+  with `mode: crash`, `timeout` or `interrupted` (those only say an earlier
+  run stopped). If it is a `review-pr` record, work through the review's numbered list (that record and the GitHub
+  review on the PR); fix each item, or say why not. If it is a dispatcher
+  record with `mode: ci`, fix the failing checks it names (`gh run view
+  --log-failed`).
 - **changes mode, "update from <default branch>"**: merge
   `origin/<default_branch>` into the branch, resolve the conflicts inside the
   bead's scope (escalate if a conflict needs a decision outside it), run the

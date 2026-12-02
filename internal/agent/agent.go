@@ -1,0 +1,166 @@
+// Package agent starts headless agent runs. The dispatcher only knows the
+// Backend interface: start an agent with this model and prompt in this
+// directory, and say how it exited. Claude Code is the first adapter; Codex
+// would be a second one.
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Spec is one run to start.
+type Spec struct {
+	Dir          string   // working directory
+	Model        string   // model id or alias
+	Prompt       string   // e.g. "/factory:implement-bead prysm-clq"
+	SessionID    string   // the session to create, or to resume
+	Resume       bool     // resume SessionID instead of creating it
+	AddDirs      []string // more directories the agent may use
+	AllowedTools []string
+	PluginDir    string
+	Env          []string // extra KEY=value
+	LogPath      string   // the run's full output
+	PIDPath      string   // where the process id is written while it runs
+}
+
+// Result is how a run ended.
+type Result struct {
+	ExitCode     int
+	SessionID    string
+	Text         string // the agent's final message
+	IsError      bool
+	ResumeFailed bool      // the session to resume was not found
+	Limit        bool      // a usage or rate limit stopped the run
+	LimitReset   time.Time // when the limit resets, zero if unknown
+	LimitLine    string    // the raw line the limit was read from
+	Killed       bool      // stopped by Kill
+}
+
+// Run is a started run.
+type Run interface {
+	Wait() Result // blocks until the run exits
+	Kill()        // stops the run and everything it started
+	PID() int
+}
+
+// Backend starts runs.
+type Backend interface {
+	Start(ctx context.Context, s Spec) (Run, error)
+	// Ask runs a short one-shot prompt with no tools and returns the answer
+	// (the digest and other helper jobs).
+	Ask(ctx context.Context, dir, model, prompt string) (string, error)
+}
+
+// resultLine is the final stream-json line.
+type resultLine struct {
+	Type      string   `json:"type"`
+	Subtype   string   `json:"subtype"`
+	IsError   bool     `json:"is_error"`
+	Result    string   `json:"result"`
+	SessionID string   `json:"session_id"`
+	Errors    []string `json:"errors"`
+}
+
+// ParseLog reads a run's stream-json log and fills in the result fields.
+func ParseLog(path string, r *Result, now time.Time) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	var last *resultLine
+	var plain []string // non-JSON lines (stderr)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		ln := sc.Bytes()
+		if len(ln) > 0 && ln[0] == '{' {
+			var rl resultLine
+			if json.Unmarshal(ln, &rl) == nil && rl.Type == "result" {
+				last = &rl
+			}
+			continue
+		}
+		if s := strings.TrimSpace(string(ln)); s != "" {
+			plain = append(plain, s)
+			if len(plain) > 20 {
+				plain = plain[1:]
+			}
+		}
+	}
+	candidates := plain
+	if last != nil {
+		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
+		candidates = append(candidates, last.Errors...)
+		if last.IsError {
+			candidates = append(candidates, last.Result)
+		}
+		for _, e := range last.Errors {
+			if strings.Contains(e, "No conversation found") {
+				r.ResumeFailed = true
+			}
+		}
+	}
+	for _, c := range candidates {
+		if strings.Contains(c, "No conversation found") {
+			r.ResumeFailed = true
+		}
+		if IsLimit(c) {
+			r.Limit, r.LimitLine = true, c
+			r.LimitReset = LimitReset(c, now)
+		}
+	}
+}
+
+var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your limit|limit reached|limit will reset|out of extra usage)`)
+
+// IsLimit reports whether an error line is a usage or rate limit. The match
+// is loose on purpose: the wording changes, and the raw line is logged.
+func IsLimit(s string) bool { return limitRE.MatchString(s) }
+
+var (
+	unixRE  = regexp.MustCompile(`\|(\d{10})\b`)
+	clockRE = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
+)
+
+// LimitReset reads the reset time from a limit message, zero if none.
+func LimitReset(s string, now time.Time) time.Time {
+	if m := unixRE.FindStringSubmatch(s); m != nil {
+		n, _ := strconv.ParseInt(m[1], 10, 64)
+		return time.Unix(n, 0)
+	}
+	m := clockRE.FindStringSubmatch(s)
+	if m == nil {
+		return time.Time{}
+	}
+	h, _ := strconv.Atoi(m[1])
+	min := 0
+	if m[2] != "" {
+		min, _ = strconv.Atoi(m[2])
+	}
+	switch strings.ToLower(m[3]) {
+	case "pm":
+		if h < 12 {
+			h += 12
+		}
+	case "am":
+		if h == 12 {
+			h = 0
+		}
+	}
+	if h > 23 || min > 59 {
+		return time.Time{}
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day(), h, min, 0, 0, now.Location())
+	if !t.After(now) {
+		t = t.Add(24 * time.Hour)
+	}
+	return t
+}

@@ -1,0 +1,203 @@
+// Package events writes and reads the live event log, .factory/events.jsonl in
+// each repo. Only the dispatcher writes it, one line per transition it sees.
+package events
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Event names, as listed in the design.
+const (
+	BeadFiled      = "bead.filed"
+	RunStarted     = "run.started"
+	RunEnded       = "run.ended"
+	BranchPushed   = "branch.pushed"
+	PROpened       = "pr.opened"
+	CIPassed       = "ci.passed"
+	CIFailed       = "ci.failed"
+	ReviewVerdict  = "review.verdict"
+	PRMerged       = "pr.merged"
+	BeadClosed     = "bead.closed"
+	Escalated      = "escalated"
+	Answered       = "answered"
+	RunRetried     = "run.retried"
+	RunCrashed     = "run.crashed"
+	FactoryPaused  = "factory.paused"
+	FactoryResumed = "factory.resumed"
+	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for Eric
+)
+
+// Event is one line of the log.
+type Event struct {
+	Time   time.Time `json:"time"`
+	Repo   string    `json:"repo"`
+	Bead   string    `json:"bead,omitempty"`
+	Title  string    `json:"title,omitempty"`
+	Event  string    `json:"event"`
+	Detail string    `json:"detail,omitempty"`
+	Link   string    `json:"link,omitempty"`
+	Run    string    `json:"run,omitempty"`
+	Model  string    `json:"model,omitempty"`
+}
+
+// Path is the repo's event log.
+func Path(repo string) string { return filepath.Join(repo, ".factory", "events.jsonl") }
+
+// Log appends events to one repo's log.
+type Log struct {
+	mu   sync.Mutex
+	path string
+	repo string
+	now  func() time.Time
+	// Tee, when set, also receives every event (the dispatcher's stdout).
+	Tee io.Writer
+	// seen indexes bead/event/detail for Once, seeded from the file.
+	seen map[string]bool
+	// First is the time of the oldest event, or when the log was opened.
+	First time.Time
+}
+
+func key(e Event) string { return e.Bead + "\x00" + e.Event + "\x00" + e.Detail }
+
+// Open returns the log for a repo.
+func Open(repoPath, repoName string) *Log {
+	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, First: time.Now()}
+	evs, _ := Read(l.path)
+	for i, e := range evs {
+		if i == 0 {
+			l.First = e.Time
+		}
+		l.seen[key(e)] = true
+	}
+	return l
+}
+
+// Seen reports whether an event with the same bead, name and detail is in the log.
+func (l *Log) Seen(bead, event, detail string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seen[key(Event{Bead: bead, Event: event, Detail: detail})]
+}
+
+// Once adds e unless the log already has the same bead, name and detail. It
+// reports whether e was added: one-shot notices are deduplicated against the
+// log, so a restart does not repeat them.
+func (l *Log) Once(e Event) (bool, error) {
+	if l.Seen(e.Bead, e.Event, e.Detail) {
+		return false, nil
+	}
+	return true, l.Add(e)
+}
+
+// Add appends one event. Errors are returned but callers usually only report
+// them: a lost log line must not stop the factory.
+func (l *Log) Add(e Event) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e.Time.IsZero() {
+		e.Time = l.now()
+	}
+	e.Repo = l.repo
+	l.seen[key(e)] = true
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if l.Tee != nil {
+		fmt.Fprintln(l.Tee, Format(e))
+	}
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(b, '\n'))
+	return err
+}
+
+// Read returns every event in a log file. A missing file is empty.
+func Read(path string) ([]Event, error) {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []Event
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		var e Event
+		if json.Unmarshal(sc.Bytes(), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out, sc.Err()
+}
+
+// Format renders one event for a terminal:
+// 16:42 prysm prysm-a1b2 "Add CSV export"  ci.failed  2 tests → changes
+func Format(e Event) string {
+	var b strings.Builder
+	b.WriteString(e.Time.Local().Format("15:04"))
+	b.WriteString(" " + e.Repo)
+	if e.Bead != "" {
+		b.WriteString(" " + e.Bead)
+	}
+	if e.Title != "" {
+		fmt.Fprintf(&b, " %q", e.Title)
+	}
+	b.WriteString("  " + e.Event)
+	if e.Detail != "" {
+		b.WriteString("  " + e.Detail)
+	}
+	if e.Model != "" {
+		b.WriteString(" (" + e.Model + ")")
+	}
+	if e.Link != "" {
+		b.WriteString("  " + e.Link)
+	}
+	return b.String()
+}
+
+// Filter selects events by bead and event name; empty matches all.
+type Filter struct {
+	Bead, Event string
+}
+
+// Match reports whether e passes the filter. Event matches a prefix, so
+// "ci" selects ci.passed and ci.failed.
+func (f Filter) Match(e Event) bool {
+	if f.Bead != "" && e.Bead != f.Bead {
+		return false
+	}
+	if f.Event != "" && !strings.HasPrefix(e.Event, f.Event) {
+		return false
+	}
+	return true
+}
+
+// Decode parses JSON lines, skipping any that do not parse.
+func Decode(b []byte) []Event {
+	var out []Event
+	for _, ln := range strings.Split(string(b), "\n") {
+		var e Event
+		if strings.TrimSpace(ln) != "" && json.Unmarshal([]byte(ln), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}

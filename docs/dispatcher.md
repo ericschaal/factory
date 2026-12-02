@@ -1,0 +1,119 @@
+# The dispatcher
+
+`factory run` keeps beads moving through implement, CI, review and merge.
+It holds no state of its own: everything it knows comes from beads (stage
+labels, claims, run records), git and GitHub. Kill it at any time, and the
+next start picks up where it left off.
+
+## How a tick works
+
+Every 45 seconds, and once for each repo, the dispatcher runs these steps:
+
+1. **Recover.** Finds claims held by factory runs that are no longer running
+   (left over from a restart or a crash), stops any leftover process, and
+   releases the bead. An interrupted run is not counted as a failure.
+2. **Observe.** Builds one view per pipeline bead: the bead, its run records,
+   its PR, CI on the PR's current head, whether it is behind the default
+   branch, and whether its approval still holds.
+3. **Decide.** Calls pure functions in `internal/pipeline`:
+   - `Decide` gives the next step for a bead at implement, changes, review or
+     ci.
+   - `MergeLine` decides every `stage:merge` bead at once.
+   - `Schedule` picks which runs start, under the caps and the area rule.
+   - `Classify` judges a finished run by the bead's state, never by its exit
+     code.
+4. **Act.** Moves stages, escalates, updates branches, merges and closes out
+   merged beads. Every action can be repeated safely, so a tick that dies
+   halfway is finished by the next one.
+
+Runs are headless `claude -p` processes in their own process group. The
+dispatcher heartbeats their bd claims and counts only awake time toward the
+45-minute timeout, so a laptop that sleeps does not kill its runs.
+
+## Approval is derived, not stored
+
+A PR is approved when both of these hold:
+
+- The latest review of that PR said `merge`.
+- The PR head is the reviewed head, or a **clean update** of it.
+
+A clean update means the head's tree is exactly the reviewed head merged with
+the default branch (`git merge-tree`), with no conflict. This test is exact:
+`git patch-id` would let a whitespace-only push through, and it would flag an
+update whenever main changed lines near the PR's own. Because approval is
+derived, a manual "Update branch" click on GitHub also keeps the review, and
+any other push sends the bead back through CI and review.
+
+## Keeping branches fresh
+
+**Avoid conflicts before they happen.**
+
+- Beads are small (S/M).
+- **Area rule.** A new bead does not start while another bead with the same
+  `area:` label is in flight, meaning a run holds it or its PR has not merged.
+  With auto-merge off, that includes waiting for your merge click.
+- Dependent beads wait for their blocker to merge, so there are no stacked
+  PRs to rebase in cascades.
+
+**Conflicts found early.** A PR at `stage:ci` or `stage:review` that GitHub
+reports as conflicting goes straight back to its author with "update from
+<default branch>". It does not spend a review first.
+
+**Update just in time.** Branches are not updated every time main moves.
+Only the head of the merge line is updated, right before it merges.
+
+**The merge line.**
+
+1. Beads at `stage:merge` line up by the time of their PR's first merge
+   verdict, which comes from the run records.
+2. Only the head of the line is updated and merged. While its CI reruns, the
+   other merges wait.
+3. **A clean update in flight holds the head.** Even a PR with an earlier place
+   cannot overtake it mid-update.
+4. A PR that goes back for changes and is approved again keeps its original
+   place, so a PR that conflicts often is not starved.
+5. After 24 hours in the line, a PR goes to you on Telegram as stuck.
+
+**How a behind PR is updated.** In a repo that requires up-to-date branches,
+the dispatcher runs GitHub's update-branch, which merges main into the PR
+branch with no force push. What happens next depends on the result:
+
+| Result | What follows |
+| --- | --- |
+| Clean update | The review holds. Only CI reruns, then the PR merges. This is the normal case and costs no agent time. |
+| New head that is not a clean update | Back to `stage:ci`, then review. |
+| Conflict | `stage:changes` with "update from main". The original author (same model, resumed session) merges main in and resolves the conflict, then CI runs and the reviewer re-reviews. |
+| Red CI after the update | `stage:changes` with the failing checks. |
+
+**GitHub's merge queue.** If a repo's branch rules have a merge queue, every
+approved, green PR is handed to it instead. This path has not been tested
+against a real merge queue.
+
+## Merging
+
+- **Auto-merge off** (the default): the head of the line is kept up to date
+  and green, then reported as "ready to merge" in `factory status` and on
+  Telegram. When you merge it on GitHub, the dispatcher closes the bead.
+- **Auto-merge on:** the dispatcher merges with `--match-head-commit`, using
+  the first method the branch rules accept. If GitHub refuses the method, it
+  reads the rules again and retries once, then asks you.
+
+After a merge, the dispatcher closes the bead out in this order:
+
+1. Files the reviewer's follow-ups (skipping any that already exist).
+2. Removes the worktree and branch.
+3. Closes the bead.
+4. Closes the epic, if this was its last open child.
+
+## Failures
+
+| Failure | Response |
+| --- | --- |
+| Run ends without the outcome contract | Crash record, retry once on the retry model. The second failure in a row escalates. |
+| Timeout (45 min awake) | Run killed, branch kept, counted like a crash. |
+| Usage limit | Bead released. New runs pause until the reset time, or for an hour when no reset time is given. Not counted as a failure. |
+| The author's session is gone (changes mode) | Restarted with a fresh session, from the bead and branch. |
+| bd, git or GitHub unreachable | That piece is skipped until the next tick. A failed call is never read as a transition. |
+
+The lead's answer to an escalation, given in Telegram or with
+`factory answer`, resets the failure count.

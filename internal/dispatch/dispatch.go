@@ -1,0 +1,246 @@
+// Package dispatch is the dispatcher: one long-running process that keeps
+// beads moving. It holds no state of its own. Each tick it observes the beads,
+// asks package pipeline what to do with each, and carries that out:
+//
+//	tick
+//	 ├─ control   pause, cap, usage-limit resume
+//	 ├─ runs      time out, reap finished runs, heartbeat live ones
+//	 └─ per repo
+//	     ├─ recover  claims held by runs that no longer exist
+//	     ├─ observe  one View per pipeline bead (bd, run records, PR, CI, git)
+//	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
+//	     ├─ act      moves, escalations, branch updates, merges, post-merge
+//	     └─ start    pipeline.Schedule under the caps, then claim and launch
+package dispatch
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/notify"
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// GitHub is what the dispatcher needs from GitHub. *github.Client implements
+// it; tests use a fake.
+type GitHub interface {
+	PR(ctx context.Context, ref string) (*github.PR, error)
+	FindPR(ctx context.Context, branch string) (*github.PR, error)
+	Merge(ctx context.Context, number int, method, head string) error
+	UpdateBranch(ctx context.Context, number int) error
+	BranchRules(ctx context.Context, branch string) (*github.Rules, error)
+}
+
+// Repo is one registered repo.
+type Repo struct {
+	Name      string
+	Path      string
+	Cfg       *config.Repo
+	BD        *beads.Client
+	GH        GitHub
+	Git       *gitx.Repo
+	Log       *events.Log
+	PluginDir string
+
+	rules *github.Rules // read from GitHub at start and after a refused merge
+}
+
+// Tunables. They are constants of the design, not settings.
+const (
+	DefaultInterval = 45 * time.Second
+	DefaultTimeout  = 45 * time.Minute
+	StuckAfter      = 24 * time.Hour
+	LimitProbe      = time.Hour // retry after a usage limit with no reset time
+	actorDispatcher = "factory-dispatcher"
+	runPrefix       = "factory-"
+)
+
+// Dispatcher runs the loop.
+type Dispatcher struct {
+	Global   *config.Global
+	Repos    []*Repo
+	Backend  agent.Backend
+	Notifier notify.Notifier
+	Out      io.Writer // human-readable progress; nil discards
+
+	Interval time.Duration
+	Timeout  time.Duration
+	Now      func() time.Time
+
+	mu       sync.Mutex
+	runs     map[string]*liveRun
+	lastTick time.Time
+	digestAt map[string]time.Time // last digest attempt per repo
+}
+
+// New fills in defaults.
+func New(g *config.Global, repos []*Repo, b agent.Backend, n notify.Notifier, out io.Writer) *Dispatcher {
+	if n == nil {
+		n = notify.Noop{}
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	return &Dispatcher{Global: g, Repos: repos, Backend: b, Notifier: n, Out: out,
+		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now,
+		runs: map[string]*liveRun{}, digestAt: map[string]time.Time{}}
+}
+
+func (d *Dispatcher) logf(format string, a ...any) {
+	fmt.Fprintf(d.Out, "%s %s\n", d.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+}
+
+// Lock takes the single-dispatcher lock. Two dispatchers would race claims and
+// merges; the second one refuses to start.
+func Lock() (*os.File, error) {
+	if err := os.MkdirAll(config.Home(), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(config.Home(), "dispatcher.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another dispatcher is running (%s)", f.Name())
+	}
+	_ = f.Truncate(0)
+	fmt.Fprintf(f, "%d\n", os.Getpid())
+	return f, nil
+}
+
+// Run ticks until ctx ends, then stops every live run and releases its bead.
+func (d *Dispatcher) Run(ctx context.Context) error {
+	for _, r := range d.Repos {
+		d.loadRules(ctx, r)
+	}
+	replies := d.Notifier.Replies(ctx)
+	t := time.NewTicker(d.Interval)
+	defer t.Stop()
+	d.Tick(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			d.Shutdown()
+			return nil
+		case rep, ok := <-replies:
+			if !ok {
+				replies = nil
+				continue
+			}
+			d.HandleReply(ctx, rep)
+		case <-t.C:
+			d.Tick(ctx)
+		}
+	}
+}
+
+func (d *Dispatcher) loadRules(ctx context.Context, r *Repo) {
+	rules, err := r.GH.BranchRules(ctx, r.Cfg.Repo.DefaultBranch)
+	if err != nil {
+		d.logf("%s: could not read branch rules, using config: %v", r.Name, err)
+		return
+	}
+	r.rules = rules
+}
+
+// policy builds the pipeline policy for a repo. Merge methods come from the
+// config (written by factory init from the branch rules), refreshed by the
+// rules read at start, never a hardcoded method.
+func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
+	p := pipeline.Policy{
+		Models:        r.Cfg.Models,
+		DefaultBranch: r.Cfg.Repo.DefaultBranch,
+		AutoMerge:     d.Global.AutoMerge,
+		MergeMethods:  r.Cfg.Repo.MergeMethods,
+		StuckAfter:    StuckAfter,
+	}
+	if r.rules != nil {
+		p.MergeQueue = r.rules.MergeQueue
+		if len(r.rules.MergeMethods) > 0 {
+			p.MergeMethods = r.rules.MergeMethods
+		}
+	}
+	return p
+}
+
+// Tick runs one pass. Every external call can fail (the laptop just woke,
+// the network is down); a failed call skips that piece until the next tick
+// and is never read as a transition.
+func (d *Dispatcher) Tick(ctx context.Context) {
+	ctrl, err := config.LoadControl()
+	if err != nil {
+		d.logf("control state: %v", err)
+		ctrl = &config.Control{Cap: 1}
+	}
+	d.resumeAfterLimit(ctx, ctrl)
+	d.superviseRuns(ctx)
+	for _, r := range d.Repos {
+		if ctx.Err() != nil {
+			return
+		}
+		d.tickRepo(ctx, r, ctrl)
+	}
+	d.maybeDigest(ctx)
+}
+
+func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
+	if c.LimitUntil.IsZero() || d.Now().Before(c.LimitUntil) {
+		return
+	}
+	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil = time.Time{} }); err != nil {
+		d.logf("control state: %v", err)
+		return
+	}
+	c.LimitUntil = time.Time{}
+	for _, r := range d.Repos {
+		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: "usage limit reset"})
+	}
+	d.send(ctx, notify.Message{Text: "Usage limit reset: the factory is starting runs again."})
+}
+
+// paused reports why new runs may not start, "" if they may.
+func (d *Dispatcher) paused(c *config.Control) string {
+	switch {
+	case c.Paused:
+		return "paused"
+	case !c.LimitUntil.IsZero() && d.Now().Before(c.LimitUntil):
+		return "usage limit until " + c.LimitUntil.Local().Format("15:04")
+	}
+	return ""
+}
+
+func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
+	if err := d.Notifier.Send(ctx, m); err != nil {
+		d.logf("notify: %v", err)
+	}
+}
+
+func newID(prefix string, now time.Time) string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return prefix + now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b)
+}
+
+func newSessionID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}

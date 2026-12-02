@@ -30,6 +30,7 @@ plan = "opus"
 implement = "sonnet"
 # On a retry, or for size:m beads.
 implement_retry = "opus"
-review = "opus"
+# A preference list: the first model that did not write the code reviews it.
+review = ["opus", "fable"]
 # Cheap helpers, such as CI log summaries.
 helper = "haiku"
