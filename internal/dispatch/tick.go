@@ -429,7 +429,7 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 			return false
 		}
 		_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "from " + nb.DiscoveredFrom})
-		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nFiled: the author judged a failed check flaky; its jobs are rerun.", notify.Tag(r.Name, id), nb.Title)})
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nFiled: a check the author judged flaky passed on rerun.", notify.Tag(r.Name, id), nb.Title)})
 	}
 	return true
 }
