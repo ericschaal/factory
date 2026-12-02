@@ -86,7 +86,10 @@ func parse(k *kong.Kong, args []string) (*kong.Context, error) {
 type initCmd struct{}
 
 func (initCmd) Run(ctx context.Context) error {
-	wd, _ := os.Getwd()
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
 	return initrepo.Run(ctx, wd, initrepo.IO{In: os.Stdin, Out: os.Stdout})
 }
 
@@ -194,7 +197,10 @@ func (c refineCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	wd, _ := os.Getwd()
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
 	for _, r := range repos {
 		rel, err := filepath.Rel(r.Path, wd)
 		if c.Repo == r.Name || c.Repo == "" && err == nil && !strings.HasPrefix(rel, "..") {
@@ -413,7 +419,10 @@ func readFileOrStdin(f string) ([]byte, error) {
 
 // cwdRepo is the repo of the current directory and its factory config.
 func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
-	wd, _ := os.Getwd()
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", nil, err
+	}
 	out, err := exec.CommandContext(ctx, "git", "-C", wd, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return "", nil, fmt.Errorf("not in a git checkout")
