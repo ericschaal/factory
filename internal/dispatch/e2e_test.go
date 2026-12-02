@@ -530,7 +530,7 @@ func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
 
 // A bead past implement that waits on the lead (blocked) or is held by hand
 // (in progress) still has its PR open: a new bead in its area does not start
-// until it closes.
+// until it closes. Status counts the beads no one has planned yet.
 func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 	const holder = "manual-20261201T000000Z"
 	for _, c := range []struct {
@@ -560,6 +560,12 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 			h.tick()
 			if b := h.show(second); b.Stage() != beads.StageImplement || b.Status != "open" || len(h.be.specs) != 0 {
 				t.Fatalf("second ui bead started while the first is %s: %+v, %d runs", c.name, b, len(h.be.specs))
+			}
+			if _, err := h.bd.Create(h.ctx, "eric", "Follow-up", "task", "2", "no stage yet", nil); err != nil {
+				t.Fatal(err)
+			}
+			if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
+				t.Fatalf("status does not count the unplanned bead:\n%s", st)
 			}
 			// The first bead finishes; a held bead is closed by its holder.
 			if err := h.bd.Close(h.ctx, first, holder, "done by hand"); err != nil {
