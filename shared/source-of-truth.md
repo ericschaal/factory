@@ -28,8 +28,9 @@ instead: a type, validation, an assertion, a typed error or a test. Comments
 explain why (intent, a decision and its reason); doc comments state a
 function's contract.
 
-- **Implement**: when you rely on an assumption, enforce it in code. When you
-  find a comment that states one, verify it against the code before relying
-  on it, and replace it with a check (or delete it if it is false).
+- **Implement**: when you rely on an assumption, enforce it in code. Treat a
+  comment that states one as unverified: check it against the code before
+  relying on it, and in code you change, replace it with a check (or delete
+  it if it is false).
 - **Review**: a comment the PR adds or touches that states a checkable
   assumption is a `rules` change: enforce it in code, or delete it.
