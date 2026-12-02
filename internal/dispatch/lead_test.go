@@ -3,8 +3,10 @@ package dispatch
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 func TestRenderNeedsYou(t *testing.T) {
@@ -43,5 +45,29 @@ func TestStatusWord(t *testing.T) {
 		if got := statusWord(&c.b); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// A needs-human bead is listed with the first line of its question and its PR.
+func TestE2EStatusNeedsYouAnswer(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Asks", "a.txt", "a\n")
+	pr := "https://github.com/o/r/pull/9"
+	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", PR: pr,
+		Started: time.Now(), Ended: time.Now(),
+		Question: "question: Split it?\noptions:\n  A) yes: two PRs\n  B) no: one PR\npick: A, because small"}
+	if err := h.bd.Comment(h.ctx, id, "r1", rec.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "r1", beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	st := Status(h.ctx, h.global, h.d.Repos)
+	want := "Needs you\n  answer " + id
+	if !strings.Contains(st, want) || !strings.Contains(st, ": Split it?  "+pr) || strings.Contains(st, "question:") {
+		t.Fatalf("status = \n%s", st)
+	}
+	if _, rest, _ := strings.Cut(st, "\n\nt\n"); strings.Contains(rest, id) {
+		t.Errorf("bead listed outside the section:\n%s", st)
 	}
 }

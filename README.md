@@ -49,7 +49,7 @@ works, including the merge line and branch freshness, is in
 
 | Command | Does |
 | --- | --- |
-| `factory status` | Every in-flight bead with its stage, who holds it (an agent, you, or nobody) and its PR |
+| `factory status` | Opens with "Needs you" (`answer <bead>` for an escalation, `merge #N` for a PR ready to merge by hand) or "Nothing needs you"; then every in-flight bead with its stage, whether an agent is `working` on it, it is `queued` for an agent slot or `waiting` on CI or the merge line, and its PR |
 | `factory log -f [--bead ID] [--event NAME]` | Follow the event log of every repo |
 | `factory pause` / `resume` | Stop or restart new runs; running agents finish their bead |
 | `factory cap N` | Global cap on concurrent runs |

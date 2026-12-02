@@ -224,11 +224,6 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 	if len(merge) == 0 {
 		return items
 	}
-	if r.rules == nil {
-		if rules, err := r.GH.BranchRules(ctx, r.Cfg.Repo.DefaultBranch); err == nil {
-			r.rules = rules
-		}
-	}
 	acts := pipeline.MergeLine(merge, r.policy(autoMerge))
 	for _, v := range merge {
 		if _, ok := acts[v.Bead.ID].(pipeline.ReadyToMerge); ok {
@@ -241,7 +236,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 
 // Status opens with what needs the lead, then describes live runs and the
 // merge line. It reads beads, GitHub and the control state, so the CLI and the
-// bot share it.
+// bot share it. The caller loads each repo's branch rules first (LoadRules).
 func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 	var b strings.Builder
 	if c, err := config.LoadControl(); err == nil {

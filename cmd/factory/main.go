@@ -93,6 +93,9 @@ func runCmd(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		for _, r := range repos {
+			_ = r.LoadRules(ctx) // without them the repo is read as strict
+		}
 		fmt.Println(dispatch.Status(ctx, g, repos))
 		return nil
 	case "log":
