@@ -130,7 +130,7 @@ func TestE2ERefine(t *testing.T) {
 		t.Errorf("%d moves logged, want 4", n)
 	}
 	msg := h.n.texts()
-	for _, want := range []string{"1 made ready", "1 deferred", "1 closed", "1 new ideas", "1 skipped", "Made ready: Cache the lookup (" + cache + ")", "Consider closing " + mine} {
+	for _, want := range []string{"🧹 Backlog: t", "1 made ready", "1 deferred", "1 closed", "1 new ideas", "1 skipped", "Made ready: Cache the lookup (" + cache + ")", "Consider closing " + mine} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, msg)
 		}

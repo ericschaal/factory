@@ -56,6 +56,7 @@ const (
 	ReadyToMerge                 // the PR waits for the lead's merge
 	Merged                       // a result; nothing to do
 	Digest                       // the daily summary
+	Refined                      // a backlog refinement round's changes
 )
 
 var heads = map[Kind]string{
@@ -64,6 +65,7 @@ var heads = map[Kind]string{
 	ReadyToMerge: "🟢 Ready to merge",
 	Merged:       "✅ Merged",
 	Digest:       "📋 Digest",
+	Refined:      "🧹 Backlog",
 }
 
 // Notice is a message for the lead, read at a glance: what happened and

@@ -163,7 +163,7 @@ func (d *Dispatcher) stopRefines() {
 // another), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) {
 	defer d.refineWG.Done()
-	msg, res, applied := d.refineRound(ctx, r, id, charter, all)
+	notice, failure, res, applied := d.refineRound(ctx, r, id, charter, all)
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
@@ -181,8 +181,12 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 	if res.Limit {
 		d.pauseForLimit(ctx, res)
 	}
-	if msg != "" {
-		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(msg, 1500)})
+	if failure != "" {
+		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
+	}
+	if notice != nil {
+		notice.Title = r.Name
+		d.send(ctx, notice.Message())
 	}
 }
 
@@ -191,22 +195,23 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"}
 
 // refineRound briefs and runs the agent, repairs a rejected result in the
-// same session, and applies a valid one. It returns the lead's message, the
-// run's last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) (string, agent.Result, bool) {
+// same session, and applies a valid one. It returns the lead's notice (nil
+// when the round changed nothing), why the round failed if it did, the run's
+// last result, and whether a result was applied.
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) (*notify.Notice, string, agent.Result, bool) {
 	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.RefinedInFlight(all)}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
-		return "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}, false
+		return nil, "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}, false
 	}
 	for _, b := range append(all, closed...) {
 		in.Titles = append(in.Titles, strings.ToLower(strings.TrimSpace(b.Title)))
 	}
 	if err := os.MkdirAll(runDir(r, id), 0o755); err != nil {
-		return "Backlog refinement failed: " + err.Error(), agent.Result{}, false
+		return nil, "Backlog refinement failed: " + err.Error(), agent.Result{}, false
 	}
 	if err := os.WriteFile(briefPath(r, id), []byte(in.Brief()), 0o644); err != nil {
-		return "Backlog refinement failed: " + err.Error(), agent.Result{}, false
+		return nil, "Backlog refinement failed: " + err.Error(), agent.Result{}, false
 	}
 	spec := agent.Spec{Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:refine-backlog " + briefPath(r, id),
 		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
@@ -214,7 +219,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 	for turn := 0; ; turn++ {
 		run, err := d.Backend.Start(ctx, spec)
 		if err != nil {
-			return "Backlog refinement could not start: " + err.Error(), agent.Result{}, false
+			return nil, "Backlog refinement could not start: " + err.Error(), agent.Result{}, false
 		}
 		d.mu.Lock()
 		if rr := d.refines[r.Name]; rr != nil {
@@ -225,7 +230,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 		res := run.Wait()
 		stop.Stop()
 		if res.Limit {
-			return "", res, false
+			return nil, "", res, false
 		}
 		err = errNoResult
 		var out contract.Refine
@@ -235,13 +240,13 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 			}
 		}
 		if err == nil {
-			return d.applyRefine(ctx, r, id, in, out, spec.Model, res.SessionID), res, true
+			return d.applyRefine(ctx, r, id, in, out, spec.Model, res.SessionID), "", res, true
 		}
 		if res.Killed {
-			return "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
+			return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
 		}
 		if turn == pipeline.MaxRepairs {
-			return "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false
+			return nil, "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false
 		}
 		if errors.Is(err, errNoResult) {
 			err = nil
@@ -253,7 +258,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 // applyRefine applies a checked result: each move in one guarded write that
 // holds only while the bead is as the brief showed it, then the ideas. It
 // returns the lead's message.
-func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in contract.RefineInput, out contract.Refine, model, session string) string {
+func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in contract.RefineInput, out contract.Refine, model, session string) *notify.Notice {
 	brief := map[string]contract.BacklogBead{}
 	for _, b := range in.Backlog {
 		brief[b.ID] = b
@@ -340,10 +345,10 @@ func before(b *beads.Bead) string {
 
 var actionWord = map[string]string{"ready": "Made ready", "update": "Updated", "defer": "Deferred", "close": "Closed", "idea": "New idea"}
 
-// refineMessage is the lead's short report of a round: a count line, one
-// line per bead (at most five), and the agent's notes cut to two lines. A
-// round that changed nothing and has nothing to say sends nothing.
-func refineMessage(done map[string]int, skipped int, lines []string, notes string) string {
+// refineMessage is the lead's short notice of a round: a count line, one
+// line per bead (at most five), and the agent's notes in one line. A round
+// that changed nothing and has nothing to say sends nothing.
+func refineMessage(done map[string]int, skipped int, lines []string, notes string) *notify.Notice {
 	var parts []string
 	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
 		if n := done[k.key]; n > 0 {
@@ -355,26 +360,20 @@ func refineMessage(done map[string]int, skipped int, lines []string, notes strin
 	}
 	notes = strings.TrimSpace(notes)
 	if len(parts) == 0 && notes == "" {
-		return ""
+		return nil
 	}
-	msg := "Backlog refined"
+	n := &notify.Notice{Kind: notify.Refined, Line: "Nothing changed."}
 	if len(parts) > 0 {
-		msg += ": " + strings.Join(parts, ", ") + "."
+		n.Line = strings.Join(parts, ", ") + "."
 	}
 	if len(lines) > 5 {
 		lines = append(lines[:5], fmt.Sprintf("and %d more", len(lines)-5))
 	}
-	for _, l := range lines {
-		msg += "\n" + l
-	}
+	n.Body = lines
 	if notes != "" {
-		ns := strings.Split(notes, "\n")
-		if len(ns) > 2 {
-			ns = ns[:2]
-		}
-		msg += "\n" + oneLine(strings.Join(ns, " "), 300)
+		n.Body = append(n.Body, oneLine(notes, 200))
 	}
-	return msg
+	return n
 }
 
 // RequestRefine asks the dispatcher for a refinement round in r now, skipping
