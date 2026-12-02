@@ -190,20 +190,37 @@ func Decide(v View, p Policy) Action {
 	return Wait{Reason: "no stage the dispatcher acts on"}
 }
 
-// prProblem handles a missing or closed PR at a stage that needs one.
+// prProblem handles a missing or closed PR at a stage that needs one. A
+// missing PR sends the bead back to stage:implement, where a new run opens
+// it; only when that already happened since the lead's latest comment is the
+// lead asked, so the lead's answer sends it back once more.
 func prProblem(v View, stage string) Action {
 	if v.PR == nil {
-		return Escalate{Mode: runrec.ModeCI, Handoff: "no PR found at " + stage,
+		if !sentBackForNoPR(v.History.SinceLead()) {
+			return Move{From: stage, To: beads.StageImplement, Mode: runrec.ModeNoPR,
+				Handoff: "no PR found at " + stage + ": back to implement, so a new run opens it",
+				Event:   "pr.missing", Detail: "no PR at " + stage + " → implement"}
+		}
+		return Escalate{Mode: runrec.ModeNoPR, Handoff: "no PR found at " + stage + " again",
 			Question: question(
-				"The bead is at "+stage+" but has no PR. What should happen?",
-				"A, because the work was never handed over.",
-				"Send it back to stage:implement: a new run opens the PR.")}
+				"The bead is at "+stage+" but has no PR, again after a new implement run. What should happen?",
+				"A, because a PR opened by hand keeps the work.",
+				"Open the PR for the bead's branch by hand, then answer: the bead goes on from "+stage+".",
+				"Answer as it is: the bead goes back to stage:implement once more.")}
 	}
 	if v.PR.State == "CLOSED" {
 		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
 		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
 	}
 	return nil
+}
+
+// sentBackForNoPR reports whether the dispatcher already sent the bead back
+// to implement for a missing PR in h.
+func sentBackForNoPR(h *runrec.History) bool {
+	return h != nil && h.Latest(func(r *runrec.Record) bool {
+		return r.Skill() == runrec.SkillDispatch && r.Mode() == runrec.ModeNoPR && r.Outcome() == beads.StageImplement
+	}) != nil
 }
 
 func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == "CONFLICTING" }
