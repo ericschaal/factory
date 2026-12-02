@@ -2,35 +2,217 @@ package github
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/ericschaal/factory/internal/sh"
 )
 
-// call is one request the fake GitHub received.
-type call struct {
-	Method, Path string
-	Query        string         // GraphQL query text
-	Vars         map[string]any // GraphQL variables
-	Body         map[string]any // REST JSON body
+var ctx = context.Background()
+
+// fakeGH is a gh that answers each command line matching a shell pattern
+// with a testdata file's contents or a literal output, or with "!message" as
+// a failure. It
+// records every command line, and the stdin of the last.
+type fakeGH struct {
+	dir string
 }
 
-// route answers one request: a status and a recorded body.
-type route func(c call) (int, string)
+func newFake(t *testing.T, answers map[string]string) (*Client, *fakeGH) {
+	t.Helper()
+	f := &fakeGH{dir: t.TempDir()}
+	var b strings.Builder
+	fmt.Fprintf(&b, "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\ncat > %q\ncase \"$*\" in\n", f.path("calls"), f.path("stdin"))
+	n := 0
+	for pat, ans := range answers {
+		if msg, ok := strings.CutPrefix(ans, "!"); ok {
+			fmt.Fprintf(&b, "%s) echo %q >&2; exit 1;;\n", pat, msg)
+			continue
+		}
+		// ans names a testdata file, else it is the output itself.
+		src, err := filepath.Abs(filepath.Join("testdata", ans))
+		if _, serr := os.Stat(src); ans == "" || err != nil || serr != nil {
+			n++
+			src = f.path(fmt.Sprintf("answer%d", n))
+			if err := os.WriteFile(src, []byte(ans), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fmt.Fprintf(&b, "%s) cat %q;;\n", pat, src)
+	}
+	b.WriteString("*) echo \"unexpected: gh $*\" >&2; exit 1;;\nesac\n")
+	bin := f.path("gh")
+	if err := os.WriteFile(bin, []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &Client{Dir: f.dir, bin: bin}, f
+}
 
-// toServer sends every request to the test server, whatever host go-gh
-// built the URL for.
+func (f *fakeGH) path(name string) string { return filepath.Join(f.dir, name) }
+
+func (f *fakeGH) calls() []string {
+	b, _ := os.ReadFile(f.path("calls"))
+	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+}
+
+func (f *fakeGH) stdin() string {
+	b, _ := os.ReadFile(f.path("stdin"))
+	return string(b)
+}
+
+func TestPR(t *testing.T) {
+	// testdata/pr_view.json: gh pr view 17 --json <prFields> on this repo.
+	gh, f := newFake(t, map[string]string{"'pr view 17 --json " + prFields + "'": "pr_view.json"})
+	pr, err := gh.PR(ctx, "17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Number != 17 || pr.URL != "https://github.com/ericschaal/factory/pull/17" || pr.Body != "B" || pr.State != "MERGED" ||
+		pr.HeadRefName != "bead/factory-f6n" || pr.BaseRefName != "main" || pr.MergeCommit == nil || pr.MergeCommit.Oid == "" {
+		t.Fatalf("got %+v", pr)
+	}
+	if len(pr.Checks) != 1 || pr.Checks[0].Label() != "go" || pr.Checks[0].RunID() != 46890427903 {
+		t.Fatalf("checks %+v", pr.Checks)
+	}
+	if ci := Evaluate(pr.Checks, []string{"go"}); ci.State != "pass" {
+		t.Fatalf("ci %+v", ci)
+	}
+	if c := f.calls(); len(c) != 1 {
+		t.Fatalf("calls %q", c)
+	}
+}
+
+func TestFindPRIsNewest(t *testing.T) {
+	gh, f := newFake(t, map[string]string{
+		"'pr list --head bead/x --state all --json number --limit 5'": `[{"number":5},{"number":8}]`,
+		"'pr view 8 --json '*": "pr_view.json",
+	})
+	if pr, err := gh.FindPR(ctx, "bead/x"); err != nil || pr == nil {
+		t.Fatalf("got %+v %v", pr, err)
+	}
+	if c := f.calls(); len(c) != 2 || !strings.HasPrefix(c[1], "pr view 8 ") {
+		t.Fatalf("calls %q", c)
+	}
+}
+
+func TestFindPRNone(t *testing.T) {
+	gh, _ := newFake(t, map[string]string{"'pr list '*": `[]`})
+	if pr, err := gh.FindPR(ctx, "bead/x"); err != nil || pr != nil {
+		t.Fatalf("got %+v %v", pr, err)
+	}
+}
+
+func TestActions(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(*Client) error
+		want string
+	}{
+		{"merge", func(gh *Client) error { return gh.Merge(ctx, 7, "squash", "aaa") }, "pr merge 7 --squash --match-head-commit aaa"},
+		{"rerun", func(gh *Client) error { return gh.RerunFailed(ctx, 9) }, "run rerun 9 --failed"},
+		{"update branch", func(gh *Client) error { return gh.UpdateBranch(ctx, 7) }, "pr update-branch 7"},
+	}
+	for _, tc := range cases {
+		gh, _ := newFake(t, map[string]string{"'" + tc.want + "'": ""})
+		if err := tc.call(gh); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	// gh's refusal comes back as the error, with its message.
+	gh, _ := newFake(t, map[string]string{"'pr update-branch 7'": "!X Cannot update PR branch due to conflicts"})
+	if err := gh.UpdateBranch(ctx, 7); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("conflict: %v", err)
+	}
+}
+
+func TestBodiesGoOnStdin(t *testing.T) {
+	body := "verdict: merge\n\n\"quoted\" `code` $HOME"
+	gh, f := newFake(t, map[string]string{
+		"'pr review 7 --comment --body-file -'":                            "",
+		"'pr comment 7 --body-file -'":                                     "",
+		"'pr create --head bead/x --base main --title T --body-file -'":    "https://github.com/ericschaal/factory/pull/17\n",
+		"'pr view https://github.com/ericschaal/factory/pull/17 --json '*": "pr_view.json",
+	})
+	if err := gh.Review(ctx, 7, body); err != nil || f.stdin() != body {
+		t.Fatalf("review: %v %q", err, f.stdin())
+	}
+	if err := gh.Comment(ctx, 7, body); err != nil || f.stdin() != body {
+		t.Fatalf("comment: %v %q", err, f.stdin())
+	}
+	pr, err := gh.CreatePR(ctx, "bead/x", "main", "T", body)
+	if err != nil || pr.Number != 17 {
+		t.Fatalf("create: %+v %v", pr, err)
+	}
+	if c := f.calls(); !strings.HasPrefix(c[2], "pr create ") {
+		t.Fatalf("calls %q", c)
+	}
+}
+
+func TestReviewAndCommentBodies(t *testing.T) {
+	// testdata/pr_reviews.json: gh pr view 17 --json reviews on this repo.
+	gh, _ := newFake(t, map[string]string{
+		"'pr view 7 --json reviews'":  "pr_reviews.json",
+		"'pr view 7 --json comments'": `{"comments":[{"body":"one"},{"body":"two"}]}`,
+	})
+	bodies, err := gh.ReviewBodies(ctx, 7)
+	if err != nil || len(bodies) != 2 || !strings.HasPrefix(bodies[0], "**Factory review: CHANGES** (round 1)") ||
+		!strings.HasPrefix(bodies[1], "**Factory review: MERGE** (round 2)") {
+		t.Fatalf("reviews %q %v", bodies, err)
+	}
+	if bodies, err := gh.CommentBodies(ctx, 7); err != nil || !reflect.DeepEqual(bodies, []string{"one", "two"}) {
+		t.Fatalf("comments %q %v", bodies, err)
+	}
+}
+
+func TestFailedLogKeepsTheEndOfEachJob(t *testing.T) {
+	// testdata/log_failed.txt: gh run view --log-failed on this repo, trimmed,
+	// and a second job.
+	b, _ := os.ReadFile("testdata/log_failed.txt")
+	gh, _ := newFake(t, map[string]string{"'run view 9 --log-failed'": string(b) + "e2e\tRun go test\tFAIL TestX\n"})
+	log, err := gh.FailedLog(ctx, 9, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "== go\n2026-12-02T09:18:55.4904495Z ##[error]fatal: couldn't find remote ref e8b4e88e46a4015ba6d7808e8125666477463a33b44ca3f060bce24b61d11c63\n" +
+		"2026-12-02T09:18:55.4969754Z ##[error]The process '/usr/bin/git' failed with exit code 128\n\n== e2e\nFAIL TestX"
+	if log != want {
+		t.Fatalf("got\n%s", log)
+	}
+}
+
+func TestSlugAndDefaultBranch(t *testing.T) {
+	gh, _ := newFake(t, map[string]string{
+		"'repo view --json nameWithOwner --jq .nameWithOwner'":            "o/r\n",
+		"'repo view --json defaultBranchRef --jq .defaultBranchRef.name'": "main\n",
+	})
+	if s, err := gh.Slug(ctx); err != nil || s != "o/r" {
+		t.Fatalf("slug %q %v", s, err)
+	}
+	if b, err := gh.DefaultBranch(ctx); err != nil || b != "main" {
+		t.Fatalf("default branch %q %v", b, err)
+	}
+}
+
+func TestRecentCheckNames(t *testing.T) {
+	gh, _ := newFake(t, map[string]string{"'pr list --state merged --limit 5 --json statusCheckRollup'": `[
+	  {"statusCheckRollup":[{"__typename":"CheckRun","name":"go"},{"__typename":"StatusContext","context":"ci/legacy"}]},
+	  {"statusCheckRollup":[{"__typename":"CheckRun","name":"go"}]}]`})
+	names, err := gh.RecentCheckNames(ctx)
+	if err != nil || !reflect.DeepEqual(names, []string{"ci/legacy", "go"}) {
+		t.Fatalf("got %v %v", names, err)
+	}
+}
+
+// BranchRules reads the REST API through go-gh: route answers each GET by
+// path, and gh itself only names the repo.
+type route func(path string) (int, string)
+
 type toServer struct{ u *url.URL }
 
 func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -39,153 +221,27 @@ func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// fake starts a GitHub that answers with route, and a Client on a checkout
-// whose origin is github.com/o/r. It returns the calls seen.
-func fake(t *testing.T, answer route) (*Client, *[]call) {
+func fake(t *testing.T, answer route) (*Client, *[]string) {
 	t.Helper()
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
-	t.Setenv("GH_TOKEN", "")
-	var calls []call
+	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c := call{Method: r.Method, Path: r.URL.EscapedPath()}
-		b, _ := io.ReadAll(r.Body)
-		if r.URL.Path == "/graphql" {
-			var gq struct {
-				Query     string         `json:"query"`
-				Variables map[string]any `json:"variables"`
-			}
-			_ = json.Unmarshal(b, &gq)
-			c.Query, c.Vars = gq.Query, gq.Variables
-		} else if len(b) > 0 {
-			_ = json.Unmarshal(b, &c.Body)
-		}
-		calls = append(calls, c)
-		code, body := answer(c)
+		calls = append(calls, r.Method+" "+r.URL.EscapedPath())
+		code, body := answer(r.URL.EscapedPath())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(code)
 		io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
-
-	dir := t.TempDir()
-	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/o/r.git"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	return &Client{Dir: dir, transport: toServer{u}}, &calls
-}
-
-var ctx = context.Background()
-
-// Recorded from api.github.com (statusCheckRollup on a PR head), trimmed.
-const prPage1 = `{"data":{"repository":{"pullRequest":{
-  "number":7,"url":"https://github.com/o/r/pull/7","title":"T","body":"B","state":"OPEN",
-  "headRefName":"bead/x","headRefOid":"aaa","baseRefName":"main",
-  "mergeable":"MERGEABLE","mergeStateStatus":"BEHIND","mergeCommit":null,
-  "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
-    "pageInfo":{"hasNextPage":true,"endCursor":"MQ"},
-    "nodes":[
-      {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/9/job/1"},
-      {"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"https://ci.example/1"}
-    ]}}}}]}}}}}`
-
-const prPage2 = `{"data":{"repository":{"pullRequest":{
-  "number":7,"url":"https://github.com/o/r/pull/7","title":"T","body":"B","state":"OPEN",
-  "headRefName":"bead/x","headRefOid":"aaa","baseRefName":"main",
-  "mergeable":"MERGEABLE","mergeStateStatus":"BEHIND","mergeCommit":null,
-  "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
-    "pageInfo":{"hasNextPage":false,"endCursor":"Mg"},
-    "nodes":[
-      {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/9/job/2"}
-    ]}}}}]}}}}}`
-
-func prByNumberRoute(c call) (int, string) {
-	if c.Vars["after"] == "MQ" {
-		return 200, prPage2
-	}
-	return 200, prPage1
-}
-
-func TestPRReadsAllChecksInOrder(t *testing.T) {
-	for _, ref := range []string{"7", "https://github.com/o/r/pull/7"} {
-		gh, calls := fake(t, prByNumberRoute)
-		pr, err := gh.PR(ctx, ref)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if pr.Number != 7 || pr.URL != "https://github.com/o/r/pull/7" || pr.Title != "T" || pr.Body != "B" || pr.State != "OPEN" || pr.HeadRefName != "bead/x" ||
-			pr.HeadRefOid != "aaa" || pr.BaseRefName != "main" || pr.Mergeable != "MERGEABLE" || pr.MergeStateStatus != "BEHIND" || pr.MergeCommit != nil {
-			t.Fatalf("%s: got %+v", ref, pr)
-		}
-		want := []Check{
-			{Typename: "CheckRun", Name: "go", Status: "COMPLETED", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/9/job/1"},
-			{Typename: "StatusContext", Context: "ci/legacy", State: "SUCCESS", TargetURL: "https://ci.example/1"},
-			{Typename: "CheckRun", Name: "go", Status: "COMPLETED", Conclusion: "SUCCESS", DetailsURL: "https://github.com/o/r/actions/runs/9/job/2"},
-		}
-		if !reflect.DeepEqual(pr.Checks, want) {
-			t.Fatalf("%s: checks %+v", ref, pr.Checks)
-		}
-		// The rerun came later, so it wins.
-		if ci := Evaluate(pr.Checks, nil); ci.State != "pass" {
-			t.Fatalf("%s: ci %+v", ref, ci)
-		}
-		if len(*calls) != 2 || (*calls)[0].Vars["owner"] != "o" || (*calls)[0].Vars["name"] != "r" || (*calls)[0].Vars["number"] != float64(7) {
-			t.Fatalf("%s: calls %+v", ref, *calls)
-		}
-	}
-}
-
-func headRoute(body string) route {
-	return func(c call) (int, string) {
-		if strings.Contains(c.Query, "pullRequests(headRefName") && c.Vars["head"] == "bead/x" {
-			return 200, body
-		}
-		return 404, `{"message":"Not Found"}`
-	}
-}
-
-const twoPRs = `{"data":{"repository":{"pullRequests":{"nodes":[
-  {"number":8,"url":"https://github.com/o/r/pull/8","state":"CLOSED","headRefName":"bead/x","headRefOid":"bbb","baseRefName":"main","mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","mergeCommit":null,"commits":{"nodes":[]}},
-  {"number":5,"url":"https://github.com/o/r/pull/5","state":"OPEN","headRefName":"bead/x","headRefOid":"aaa","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","mergeCommit":null,"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}
-]}}}}`
-
-func TestFindPRIsNewestAndPRByBranchIsOpen(t *testing.T) {
-	gh, _ := fake(t, headRoute(twoPRs))
-	pr, err := gh.FindPR(ctx, "bead/x")
-	if err != nil || pr == nil || pr.Number != 8 || pr.State != "CLOSED" {
-		t.Fatalf("FindPR: %+v %v", pr, err)
-	}
-	pr, err = gh.PR(ctx, "bead/x")
-	if err != nil || pr.Number != 5 || pr.Checks != nil {
-		t.Fatalf("PR(branch): %+v %v", pr, err)
-	}
-}
-
-func TestFindPRNone(t *testing.T) {
-	gh, _ := fake(t, headRoute(`{"data":{"repository":{"pullRequests":{"nodes":[]}}}}`))
-	pr, err := gh.FindPR(ctx, "bead/x")
-	if err != nil || pr != nil {
-		t.Fatalf("got %+v %v", pr, err)
-	}
-}
-
-const mergedPR = `{"data":{"repository":{"pullRequest":{"number":7,"url":"u","state":"MERGED","headRefName":"bead/x","headRefOid":"aaa","baseRefName":"main","mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","mergeCommit":{"oid":"mmm"},"commits":{"nodes":[]}}}}}`
-
-func TestPRMergeCommit(t *testing.T) {
-	gh, _ := fake(t, func(call) (int, string) { return 200, mergedPR })
-	pr, err := gh.PR(ctx, "7")
-	if err != nil || pr.MergeCommit == nil || pr.MergeCommit.Oid != "mmm" {
-		t.Fatalf("got %+v %v", pr, err)
-	}
+	gh, _ := newFake(t, map[string]string{"'repo view --json nameWithOwner '*": "o/r\n"})
+	gh.transport = toServer{u}
+	return gh, &calls
 }
 
 func rulesRoute(protection func() (int, string)) route {
-	return func(c call) (int, string) {
-		switch c.Path {
+	return func(path string) (int, string) {
+		switch path {
 		case "/repos/o/r":
 			return 200, `{"full_name":"o/r","default_branch":"main","allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":false}`
 		case "/repos/o/r/rules/branches/main":
@@ -233,186 +289,6 @@ func TestBranchRulesProtectionErrorFails(t *testing.T) {
 	}))
 	if _, err := gh.BranchRules(ctx, "main"); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("got %v", err)
-	}
-}
-
-func TestSlugAndDefaultBranch(t *testing.T) {
-	gh, _ := fake(t, rulesRoute(nil))
-	if s, err := gh.Slug(ctx); err != nil || s != "o/r" {
-		t.Fatalf("slug %q %v", s, err)
-	}
-	if b, err := gh.DefaultBranch(ctx); err != nil || b != "main" {
-		t.Fatalf("default branch %q %v", b, err)
-	}
-}
-
-func mergeRoute(queue, inQueue bool) route {
-	return func(c call) (int, string) {
-		switch {
-		case strings.Contains(c.Query, "isMergeQueueEnabled"):
-			return 200, `{"data":{"repository":{"pullRequest":{"id":"PR_1","isMergeQueueEnabled":` +
-				strconv.FormatBool(queue) + `,"isInMergeQueue":` + strconv.FormatBool(inQueue) + `}}}}`
-		case strings.Contains(c.Query, "enablePullRequestAutoMerge"):
-			return 200, `{"data":{"enablePullRequestAutoMerge":{"clientMutationId":null}}}`
-		case c.Method == "PUT" && c.Path == "/repos/o/r/pulls/7/merge":
-			if c.Body["sha"] != "aaa" {
-				return 409, `{"message":"Head branch was modified. Review and try the merge again."}`
-			}
-			return 200, `{"sha":"mmm","merged":true,"message":"Pull Request successfully merged"}`
-		}
-		return 404, `{"message":"Not Found"}`
-	}
-}
-
-func TestMergeGuardsTheHead(t *testing.T) {
-	gh, calls := fake(t, mergeRoute(false, false))
-	if err := gh.Merge(ctx, 7, "squash", "aaa"); err != nil {
-		t.Fatal(err)
-	}
-	last := (*calls)[len(*calls)-1]
-	if last.Method != "PUT" || last.Body["merge_method"] != "squash" || last.Body["sha"] != "aaa" {
-		t.Fatalf("got %+v", last)
-	}
-	if err := gh.Merge(ctx, 7, "squash", "old"); err == nil || !strings.Contains(err.Error(), "409") {
-		t.Fatalf("moved head: %v", err)
-	}
-}
-
-func TestMergeOnAMergeQueueEnablesAutoMerge(t *testing.T) {
-	gh, calls := fake(t, mergeRoute(true, false))
-	if err := gh.Merge(ctx, 7, "merge", "aaa"); err != nil {
-		t.Fatal(err)
-	}
-	last := (*calls)[len(*calls)-1]
-	if !strings.Contains(last.Query, "enablePullRequestAutoMerge") || last.Vars["id"] != "PR_1" ||
-		last.Vars["method"] != "MERGE" || last.Vars["head"] != "aaa" {
-		t.Fatalf("got %+v", last)
-	}
-}
-
-func TestMergeAlreadyInQueueIsDone(t *testing.T) {
-	gh, calls := fake(t, mergeRoute(true, true))
-	if err := gh.Merge(ctx, 7, "squash", "aaa"); err != nil || len(*calls) != 1 {
-		t.Fatalf("got %v %+v", err, *calls)
-	}
-}
-
-func TestUpdateBranch(t *testing.T) {
-	cases := []struct {
-		name   string
-		code   int
-		body   string
-		ok     bool
-		substr string
-	}{
-		{"updated", 202, `{"message":"Updating pull request branch.","url":"https://github.com/o/r/pull/7"}`, true, ""},
-		{"up to date", 422, `{"message":"There are no new commits on the base branch."}`, true, ""},
-		{"conflict", 422, `{"message":"merge conflict between base and head"}`, false, "conflict"},
-		{"other", 422, `{"message":"expected head sha didn't match current head ref."}`, false, "422"},
-	}
-	for _, tc := range cases {
-		gh, calls := fake(t, func(c call) (int, string) {
-			if c.Method == "PUT" && c.Path == "/repos/o/r/pulls/7/update-branch" {
-				return tc.code, tc.body
-			}
-			return 404, `{"message":"Not Found"}`
-		})
-		err := gh.UpdateBranch(ctx, 7)
-		if tc.ok != (err == nil) || (err != nil && !strings.Contains(strings.ToLower(err.Error()), tc.substr)) {
-			t.Errorf("%s: got %v", tc.name, err)
-		}
-		if len(*calls) != 1 {
-			t.Errorf("%s: calls %+v", tc.name, *calls)
-		}
-	}
-}
-
-func TestRerunFailed(t *testing.T) {
-	gh, calls := fake(t, func(c call) (int, string) {
-		if c.Method == "POST" && c.Path == "/repos/o/r/actions/runs/9/rerun-failed-jobs" {
-			return 201, `{}`
-		}
-		return 404, `{"message":"Not Found"}`
-	})
-	if err := gh.RerunFailed(ctx, 9); err != nil || len(*calls) != 1 {
-		t.Fatalf("got %v %+v", err, *calls)
-	}
-}
-
-func TestRecentCheckNames(t *testing.T) {
-	gh, _ := fake(t, func(c call) (int, string) {
-		if strings.Contains(c.Query, "states: [MERGED]") {
-			return 200, `{"data":{"repository":{"pullRequests":{"nodes":[
-			  {"number":2,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"go"},{"__typename":"StatusContext","context":"ci/legacy"}]}}}}]}},
-			  {"number":1,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"go"}]}}}}]}}
-			]}}}}`
-		}
-		return 404, `{"message":"Not Found"}`
-	})
-	names, err := gh.RecentCheckNames(ctx)
-	if err != nil || !reflect.DeepEqual(names, []string{"ci/legacy", "go"}) {
-		t.Fatalf("got %v %v", names, err)
-	}
-}
-
-func TestReviewPostsAComment(t *testing.T) {
-	gh, calls := fake(t, func(c call) (int, string) {
-		if c.Method == "POST" && c.Path == "/repos/o/r/pulls/7/reviews" {
-			return 200, `{"id":1,"state":"COMMENTED","body":"ok"}`
-		}
-		return 404, `{"message":"Not Found"}`
-	})
-	if err := gh.Review(ctx, 7, "verdict: merge"); err != nil {
-		t.Fatal(err)
-	}
-	if b := (*calls)[0].Body; b["event"] != "COMMENT" || b["body"] != "verdict: merge" {
-		t.Fatalf("got %+v", b)
-	}
-}
-
-func TestReviewBodiesReadsEveryPage(t *testing.T) {
-	gh, calls := fake(t, func(c call) (int, string) {
-		if c.Vars["after"] == "MQ" {
-			return 200, `{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":"Mg"},"nodes":[{"body":"two"}]}}}}}`
-		}
-		return 200, `{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":true,"endCursor":"MQ"},"nodes":[{"body":"one"}]}}}}}`
-	})
-	bodies, err := gh.ReviewBodies(ctx, 7)
-	if err != nil || !reflect.DeepEqual(bodies, []string{"one", "two"}) || len(*calls) != 2 || (*calls)[0].Vars["number"] != float64(7) {
-		t.Fatalf("got %v %v %+v", bodies, err, *calls)
-	}
-}
-
-func TestConnectRetriesAfterAFailure(t *testing.T) {
-	gh, _ := fake(t, rulesRoute(nil))
-	run := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = gh.Dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	run("remote", "remove", "origin")
-	if _, err := gh.DefaultBranch(ctx); err == nil || !strings.Contains(err.Error(), "origin") {
-		t.Fatalf("no origin: %v", err)
-	}
-	run("remote", "add", "origin", "https://github.com/o/r.git")
-	if b, err := gh.DefaultBranch(ctx); err != nil || b != "main" {
-		t.Fatalf("after adding origin: %q %v", b, err)
-	}
-}
-
-func TestCallsAreBounded(t *testing.T) {
-	old := sh.Timeout
-	sh.Timeout = 50 * time.Millisecond
-	t.Cleanup(func() { sh.Timeout = old })
-	gh, _ := fake(t, func(call) (int, string) {
-		time.Sleep(time.Second)
-		return 200, `{"default_branch":"main"}`
-	})
-	start := time.Now()
-	if _, err := gh.DefaultBranch(ctx); err == nil || time.Since(start) > 500*time.Millisecond {
-		t.Fatalf("got %v after %v", err, time.Since(start))
 	}
 }
 
