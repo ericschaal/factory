@@ -272,7 +272,7 @@ func ReviewModel(m config.Models, author string) string {
 // approved, green PR is handed to the queue, which keeps them fresh.
 //
 // Before a bead can take a place in the line, its own facts must hold:
-// merged PRs are closed out, a changed diff goes back to review, and a
+// merged PRs are closed out, new code goes back through CI and review, and a
 // conflict goes back to the author.
 func MergeLine(views []View, p Policy) map[string]Action {
 	out := map[string]Action{}
@@ -285,9 +285,10 @@ func MergeLine(views []View, p Policy) map[string]Action {
 		case prProblem(v, beads.StageMerge) != nil:
 			out[id] = prProblem(v, beads.StageMerge)
 		case v.Approval.Reviewed == "" || !v.Approval.Valid:
-			out[id] = Move{From: beads.StageMerge, To: beads.StageReview, Mode: runrec.ModeMerge,
+			// New code since the approval: CI first, then a new review.
+			out[id] = Move{From: beads.StageMerge, To: beads.StageCI, Mode: runrec.ModeMerge,
 				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
-				Event:   "review.stale", Detail: "head changed since review → review"}
+				Event:   "review.stale", Detail: "head changed since review → ci"}
 		case conflicting(v.PR):
 			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeMerge, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		default:

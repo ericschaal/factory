@@ -231,11 +231,15 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	case pipeline.ResumeFailed:
 		// The author's session is gone: start fresh from the record and branch,
 		// still holding the claim.
+		// Keep the failed attempt's log apart, so the fresh run's log is
+		// judged on its own.
+		_ = os.Rename(logPath(r, lr.id), strings.TrimSuffix(logPath(r, lr.id), ".log")+".resume-failed.log")
 		lr.start.Session = ""
 		lr.done = make(chan agent.Result, 1)
-		lr.started = d.Now()
+		lr.started, lr.active, lr.timedOut = d.Now(), 0, false
 		if err := d.launch(ctx, lr, h); err != nil {
 			d.finishFailed(ctx, lr, e, "could not restart after the session was not found: "+err.Error())
+			_ = os.Remove(pidPath(r, lr.id))
 			return
 		}
 		d.mu.Lock()
@@ -243,6 +247,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.mu.Unlock()
 		ev.Event, ev.Detail = events.RunRetried, "author session not found, fresh session"
 		_ = r.Log.Add(ev)
+		return // the new process owns the pid file
 	case pipeline.Interrupted:
 		why := "the dispatcher stopped while it ran"
 		if e.Result.Limit {
@@ -392,6 +397,16 @@ func (d *Dispatcher) Shutdown() {
 
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = s[:n] + "…"
+	}
+	return s
+}
+
+// clip shortens a multi-line message to n bytes, keeping its lines
+// (Telegram's limit is 4096).
+func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
 	if len(s) > n {
 		s = s[:n] + "…"
 	}

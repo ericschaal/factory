@@ -140,8 +140,8 @@ func TestMergeLinePR120(t *testing.T) {
 
 func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
 	v := line("a", "a2", "a1", t0, false)
-	if describe(MergeLine([]View{v}, policy())["a"]) != "Move:stage:review" {
-		t.Fatal("want re-review")
+	if describe(MergeLine([]View{v}, policy())["a"]) != "Move:stage:ci" {
+		t.Fatal("want CI, then a new review")
 	}
 }
 

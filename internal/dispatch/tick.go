@@ -89,7 +89,34 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 				notify.Tag(r.Name, v.Bead.ID), v.Bead.Title, v.Approval.Since.Local().Format("Jan 2 15:04"), v.PR.URL)})
 		}
 	}
+	if fetched {
+		d.closeMergedWhileWaiting(ctx, r)
+	}
 	d.startRuns(ctx, r, ctrl, cands, busy)
+}
+
+// closeMergedWhileWaiting closes out a bead that waits on the lead but whose
+// PR was merged by hand meanwhile.
+func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
+	waiting, err := r.BD.List(ctx, "blocked", beads.NeedsHuman)
+	if err != nil {
+		return
+	}
+	for i := range waiting {
+		b := &waiting[i]
+		if s := b.Stage(); s == "" || s == beads.StageImplement {
+			continue
+		}
+		h, err := r.BD.History(ctx, b.ID)
+		if err != nil || h.PR() == "" {
+			continue
+		}
+		pr, err := r.GH.PR(ctx, h.PR())
+		if err != nil || pr.State != "MERGED" {
+			continue
+		}
+		d.postMerge(ctx, r, pipeline.View{Bead: b, History: h, PR: pr})
+	}
 }
 
 func inPipeline(stage string) bool {

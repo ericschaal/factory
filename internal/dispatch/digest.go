@@ -90,5 +90,5 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 		d.logf("%s digest: %v", r.Name, err)
 		return
 	}
-	d.send(ctx, notify.Message{Text: oneLine(text, 4000)})
+	d.send(ctx, notify.Message{Text: clip(text, 4000)})
 }

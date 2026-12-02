@@ -8,7 +8,6 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -40,29 +39,23 @@ func isConflict(err error) bool {
 }
 
 // merge merges the head of the line at the reviewed (or cleanly updated)
-// head. If GitHub refuses the merge method, the rules are read again and the
-// merge retried once; a second refusal goes to the lead.
+// head. A refusal is retried once, whatever GitHub's wording: the first
+// refusal at a head is logged and the branch rules are read again (a
+// refused method is then replaced); the second refusal at the same head
+// goes to the lead. A changed head is a new attempt.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
 	b := v.Bead
 	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
-	if err != nil && github.IsMethodRefusal(err) {
-		d.logf("%s %s: GitHub refused %s; reading the branch rules again", r.Name, b.ID, m.Method)
-		d.loadRules(ctx, r)
-		p := d.policy(r)
-		if len(p.MergeMethods) == 0 {
-			err = fmt.Errorf("the branch rules accept no merge method: %w", err)
-		} else {
-			err = r.GH.Merge(ctx, v.PR.Number, p.MergeMethods[0], m.Head)
-		}
-		if err != nil {
-			d.act(ctx, r, v, pipeline.Escalate{Mode: runrec.ModeMerge, Handoff: "merge refused: " + oneLine(err.Error(), 300),
-				Question: fmt.Sprintf("question: GitHub refused to merge %s twice, even after the branch rules were read again. What should happen?\noptions:\n  A) Fix the branch rules or merge by hand; the dispatcher closes the bead once the PR merges.\n  B) Drop the bead.\npick: A, because the change was reviewed and is green.", v.PR.URL)})
+	if err != nil {
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "merge.refused", Detail: m.Head, Link: v.PR.URL}
+		if !r.Log.Seen(b.ID, ev.Event, ev.Detail) {
+			d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again and retrying once: %v", r.Name, b.ID, m.Method, err)
+			_ = r.Log.Add(ev)
+			d.loadRules(ctx, r)
 			return
 		}
-	}
-	if err != nil {
-		// Head moved, checks changed, or GitHub is busy: the next tick sees the new facts.
-		d.logf("%s %s: merge: %v", r.Name, b.ID, err)
+		d.act(ctx, r, v, pipeline.Escalate{Mode: runrec.ModeMerge, Handoff: "merge refused twice: " + oneLine(err.Error(), 300),
+			Question: fmt.Sprintf("question: GitHub refused to merge %s twice, after the branch rules were read again (%s). What should happen?\noptions:\n  A) Fix the cause or merge by hand, then answer: the bead goes back to the merge line, or is closed if the PR merged.\n  B) Drop the bead.\npick: A, because the change was reviewed and is green.", v.PR.URL, oneLine(err.Error(), 200))})
 		return
 	}
 	pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number))

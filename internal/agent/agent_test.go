@@ -54,3 +54,13 @@ func TestArgsPutPromptLast(t *testing.T) {
 		t.Fatalf("%v", a)
 	}
 }
+
+func TestIsRunRejectsOtherProcesses(t *testing.T) {
+	// The test binary is not a claude process.
+	if isRun(os.Getpid(), time.Now()) {
+		t.Fatal("matched a non-claude process")
+	}
+	if KillStale(filepath.Join(t.TempDir(), "missing.pid")) {
+		t.Fatal("missing pid file")
+	}
+}

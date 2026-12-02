@@ -29,7 +29,7 @@ A bead in the pipeline has exactly one stage label:
 | | dispatcher, when GitHub reports the PR conflicting | `stage:changes` with "update from <default branch>" (also from `stage:review`) |
 | `stage:review` | review-pr | `stage:merge` or `stage:changes` |
 | `stage:changes` | implement-bead, changes mode (same author and session where possible) | `stage:ci` |
-| `stage:merge` | dispatcher: a first-come merge line; only its head is updated from the default branch and merged | closed. A clean update (the new head only merges the default branch into the reviewed head) keeps the approval and waits for CI; any other new head goes back to `stage:review`; a conflict or red CI goes to `stage:changes` |
+| `stage:merge` | dispatcher: a first-come merge line; only its head is updated from the default branch and merged | closed. A clean update (the new head only merges the default branch into the reviewed head) keeps the approval and waits for CI; any other new head goes back to `stage:ci`, then review; a conflict or red CI goes to `stage:changes` |
 
 A bead with no stage label is waiting for planning. Discovered beads are filed
 that way.

@@ -21,7 +21,6 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/runrec"
-	"github.com/ericschaal/factory/internal/sh"
 )
 
 type harness struct {
@@ -44,7 +43,6 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 		t.Skip("bd not installed")
 	}
 	root := t.TempDir()
-	sh.Timeout = 20 * time.Second
 	t.Setenv("FACTORY_HOME", filepath.Join(root, "home"))
 	if err := config.SaveControl(&config.Control{Cap: capN}); err != nil {
 		t.Fatal(err)
@@ -464,4 +462,52 @@ func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
 	h.gh.mergeByHand(t, 1)
 	h.until("second at merge", 20, func() bool { return h.show(second).Stage() == beads.StageMerge })
 	_ = first
+}
+
+// Changes mode resumes the author's session; when it is gone, the run starts
+// again with a fresh session, still holding the claim.
+func TestE2EResumeFailedStartsFresh(t *testing.T) {
+	h := newHarness(t, 1, false)
+	fixed := false
+	h.gh.ci = func(string) string {
+		if fixed {
+			return "pass"
+		}
+		return "fail"
+	}
+	h.be.script = func(s agent.Spec) script {
+		if s.Resume {
+			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+				return agent.Result{ResumeFailed: true, IsError: true}
+			}
+		}
+		if strings.Contains(s.Prompt, "review-pr") {
+			return h.review
+		}
+		return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agent.Result {
+			if h.show(beadOf(s)).Stage() == beads.StageChanges {
+				fixed = true
+			}
+			return h.implement(ctx, s, k)
+		}
+	}
+	id := h.bead("Resume", "r.txt", "r\n")
+	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	var resumed, fresh int
+	for _, s := range h.be.specs {
+		if s.Resume {
+			resumed++
+		} else if strings.Contains(s.Prompt, "implement-bead") {
+			fresh++
+		}
+	}
+	if resumed != 1 || fresh != 2 {
+		t.Fatalf("resumed %d, fresh %d; want 1 and 2", resumed, fresh)
+	}
+	if !h.r.Log.Seen(id, events.RunRetried, "author session not found, fresh session") {
+		t.Fatal("no run.retried event")
+	}
+	if n := count(h.records(id), (*runrec.Record).Failure); n != 0 {
+		t.Fatalf("a gone session counted as %d failures", n)
+	}
 }

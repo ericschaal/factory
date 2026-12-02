@@ -352,15 +352,5 @@ func (c *Client) RecentCheckNames(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// IsMethodRefusal reports whether a merge error is GitHub refusing the merge
-// method, so the rules should be read again.
-func IsMethodRefusal(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "merge method") || strings.Contains(s, "not allowed") && strings.Contains(s, "merge")
-}
-
 // Describe returns "#N" for logs.
 func (p *PR) Describe() string { return fmt.Sprintf("#%d", p.Number) }

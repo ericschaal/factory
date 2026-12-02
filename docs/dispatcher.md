@@ -42,7 +42,7 @@ the default branch (`git merge-tree`), with no conflict. This test is exact:
 `git patch-id` would let a whitespace-only push through, and it would flag an
 update whenever main changed lines near the PR's own. Because approval is
 derived, a manual "Update branch" click on GitHub also keeps the review, and
-any other push sends the bead back to review.
+any other push sends the bead back through CI and review.
 
 ## Keeping branches fresh
 
@@ -81,7 +81,7 @@ branch with no force push. What happens next depends on the result:
 | Result | What follows |
 | --- | --- |
 | Clean update | The review holds. Only CI reruns, then the PR merges. This is the normal case and costs no agent time. |
-| New head that is not a clean update | Back to `stage:review`. |
+| New head that is not a clean update | Back to `stage:ci`, then review. |
 | Conflict | `stage:changes` with "update from main". The original author (same model, resumed session) merges main in and resolves the conflict, then CI runs and the reviewer re-reviews. |
 | Red CI after the update | `stage:changes` with the failing checks. |
 

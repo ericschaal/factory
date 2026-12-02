@@ -62,7 +62,8 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 		reply(d.answer(ctx, d.repo(name), bead, text))
 		return
 	}
-	if text != "" && !strings.HasPrefix(text, "/") {
+	// A new message (not a reply) is a planning request.
+	if text != "" && rep.ReplyTo == "" && !strings.HasPrefix(text, "/") {
 		d.plan(ctx, text)
 	}
 }
@@ -147,7 +148,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		if msg == "" {
 			msg = "Planning ended with no reply. Log: " + logPath(r, id)
 		}
-		d.send(context.Background(), notify.Message{Text: "[" + r.Name + "] " + oneLine(msg, 3500)})
+		d.send(context.Background(), notify.Message{Text: "[" + r.Name + "] " + clip(msg, 3500)})
 	}()
 }
 

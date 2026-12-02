@@ -113,24 +113,15 @@ func (p *proc) Kill() {
 	p.mu.Lock()
 	p.killed = true
 	p.mu.Unlock()
-	KillGroup(p.cmd.Process.Pid)
+	pid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
-		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-	}
-}
-
-// KillGroup stops a process group: SIGTERM, then SIGKILL after a grace period.
-func KillGroup(pid int) {
-	if pid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	go func() {
-		time.Sleep(10 * time.Second)
+		// Still ours: Wait has not reaped it, so the pid cannot be reused yet.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}()
+		<-p.done
+	}
 }
 
 // KillStale stops a run left behind by an earlier dispatcher, from its pid
@@ -140,18 +131,49 @@ func KillStale(pidPath string) bool {
 	if err != nil {
 		return false
 	}
-	_ = os.Remove(pidPath)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 0 {
 		return false
 	}
-	if syscall.Kill(pid, 0) != nil {
+	// After a reboot the pid may belong to something else: only signal it if
+	// it is still that run, a claude process that started when the pid file
+	// was written.
+	st, err := os.Stat(pidPath)
+	if err != nil {
 		return false
 	}
+	written := st.ModTime()
+	if !isRun(pid, written) {
+		return false
+	}
+	_ = os.Remove(pidPath)
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	time.Sleep(2 * time.Second)
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	for i := 0; i < 20 && isRun(pid, written); i++ {
+		time.Sleep(500 * time.Millisecond)
+	}
+	if isRun(pid, written) {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 	return true
+}
+
+// isRun reports whether pid is a live claude process that started within a
+// minute before its pid file was written.
+func isRun(pid int, written time.Time) bool {
+	out, err := exec.Command("ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false
+	}
+	line := strings.TrimSpace(string(out))
+	if len(line) < 24 || !strings.Contains(line[24:], "claude") {
+		return false
+	}
+	started, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(line[:24]), " "), time.Local)
+	if err != nil {
+		return false
+	}
+	d := written.Sub(started)
+	return d > -5*time.Second && d < time.Minute
 }
 
 // Ask runs a one-shot prompt with no tools.
