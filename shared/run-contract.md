@@ -108,8 +108,7 @@ except to file a new one (plan-beads grooming is the one exception).
   It may have any name. Work that started outside the factory keeps its
   branch. With no PR yet, the branch is `bead/<id>`.
 - **Author model**: the `model:` of the latest implement-bead record. If there
-  is none (the work was adopted), the author is unknown, so the reviewer only
-  avoids models named in the PR's commits or body.
+  is none (the work was adopted), the author is unknown.
 
 ## Run record
 

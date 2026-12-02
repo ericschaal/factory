@@ -26,12 +26,11 @@ detached worktree to run tests, then remove the worktree.
 2. Read the config. `bd show <id> --json`. If it is not labelled
    `stage:review`, stop and write nothing. Claim the bead by hand, or check the
    dispatcher's claim.
-3. Read `bd comments <id>`. Find the PR, its branch and the author's model as
-   the contract says ("The bead's PR and branch"). If there is no open PR,
-   escalate.
-4. If your model is the author's model, stop and escalate with the question
-   "who should review this?". A model must not review its own work.
-5. Round = the number of earlier `review-pr` run records for this PR with
+3. Read `bd comments <id>`. Find the PR and its branch as the contract says
+   ("The bead's PR and branch"). If there is no open PR, escalate. You may
+   share the author's model: this fresh session is what keeps the review
+   independent.
+4. Round = the number of earlier `review-pr` run records for this PR with
    `verdict: changes`, plus one. Records with `verdict: none` (a review that
    came too early) and `merge` or `escalate` records do not count, so a
    re-review forced by a conflict fix or a stale head does not spend the

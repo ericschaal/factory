@@ -22,15 +22,15 @@ test = ""
 # Review rounds on one PR before the bead goes to the team lead.
 max_rounds = 3
 
-# Read by the dispatcher (step 2), never by the skills. A reviewer never uses
-# the author's model.
+# Read by the dispatcher (step 2), never by the skills. The reviewer may use
+# the author's model: every review runs in a fresh session.
 [models]
 backend = "claude"
 plan = "opus"
-implement = "sonnet"
+implement = "opus"
 # On a retry, or for size:m beads.
 implement_retry = "opus"
-# A preference list: the first model that did not write the code reviews it.
-review = ["opus", "fable"]
+# Reviews in a fresh session, even when it also wrote the code.
+review = "opus"
 # Cheap helpers, such as CI log summaries.
 helper = "haiku"
