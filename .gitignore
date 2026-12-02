@@ -5,3 +5,8 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# factory
+.factory/events.jsonl
+.factory/digests/
+.factory/runs/
