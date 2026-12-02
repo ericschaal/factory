@@ -83,6 +83,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		default:
 			d.act(ctx, r, v, a)
 		}
+		if pipeline.NoChecks(v, d.Now()) {
+			d.noChecks(ctx, r, v)
+		}
 	}
 	for id, a := range pipeline.MergeLine(merge, p) {
 		for _, v := range merge {
@@ -440,4 +443,15 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 		_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "from " + nb.DiscoveredFrom})
 	}
 	return true
+}
+
+// noChecks tells the lead, once per head, that a PR at stage ci has no
+// checks: the bead keeps waiting, and a push to the branch starts CI again.
+func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
+	b, head := v.Bead, v.PR.HeadRefOid
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "ci.none", Detail: "no checks at " + head, Link: v.PR.URL}); ok {
+		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
+			Line: fmt.Sprintf("No CI check has reported on its PR head for %d minutes, so it waits.", int(pipeline.NoChecksAfter.Minutes())),
+			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}}.Message())
+	}
 }
