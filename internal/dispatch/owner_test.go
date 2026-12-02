@@ -52,6 +52,10 @@ func TestOwnerIsConfined(t *testing.T) {
 
 func TestOwnerSessionWritesOnlyPlans(t *testing.T) {
 	s := OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
+	// dontAsk refuses a tool that is available but not allowed.
+	if !slices.Contains(s.AllowedTools, "AskUserQuestion") {
+		t.Errorf("the session cannot ask the lead: %v", s.AllowedTools)
+	}
 	if !slices.Contains(s.AllowedTools, "Edit(//home/plans/repo/**)") {
 		t.Errorf("plan directory rule: %v", s.AllowedTools)
 	}
