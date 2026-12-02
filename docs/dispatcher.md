@@ -2,7 +2,7 @@
 
 `factory run` keeps beads moving through implement, CI, review and merge.
 It holds no state of its own: everything it knows comes from beads (stage
-labels, claims, run records), git and GitHub. Kill it at any time, and the
+labels, claims, each bead's stored state), git and GitHub. Kill it at any time, and the
 next start picks up where it left off.
 
 ## Beads, stages and records
@@ -30,16 +30,15 @@ stage's actor, `in_progress` is held by a run (the assignee is the run id),
 `blocked` with `needs-human` waits for you (the stage label stays, so the bead
 resumes where it was), `closed` is merged or dropped.
 
-**Run records.** Every run leaves one comment on its bead, written by the
-dispatcher as `factory-run v2`: the header line, then one JSON document with
-the run, skill, mode, model, session, times, outcome, PR and head, a short
-handoff, and the typed parts (the question, the review, the implement result,
-the rerun). Records from before typed results (`factory-run v1`, key: value
-text) are no longer read. The dispatcher's own records say why it
-moved a bead (`mode`): `crash`, `timeout` and `interrupted` for runs that
-stopped, `ci` for failed checks, `update` for a conflict, `rerun` for CI jobs
-it reran, `merge` for a re-review or a merge it could not make, `no-pr` for a
-bead past implement that had no PR.
+**Run records.** Every run, and every step the dispatcher takes on its own,
+is a record (`runrec.Doc`): the run, skill, mode, model, session, times,
+outcome, PR and head, a short handoff, and the typed parts (the question,
+the review, the implement result, the rerun). The dispatcher's own records
+say why it moved a bead (`mode`): `crash`, `timeout` and `interrupted` for
+runs that stopped, `ci` for failed checks, `update` for a conflict, `rerun`
+for CI jobs it reran, `merge` for a re-review or a merge it could not make,
+`no-pr` for a bead past implement that had no PR. Each record is left on its
+bead as a comment in plain words, for people. No code reads comments.
 
 **State.** What the dispatcher decides by is one typed value per bead,
 `pipeline.State`, kept in the bead's metadata under `factory`: the PR,
@@ -48,17 +47,16 @@ items, approved head, place in the merge line), reruns at the head, the
 author's model and session, your latest answer and the latest question.
 `pipeline.Step` computes the next state from each record, and every move
 writes it in the same guarded `bd update` as the stage, status and claim, so
-the stage and the state never disagree. The record comment is written after
-that update, for people; no code reads it. A bead with no state has the
-empty one. Beads from before the state was stored got theirs once from
-`factory migrate-state`, which replays their records (`pipeline.Fold`);
-run it with the dispatcher stopped, after installing this version.
+the stage and the state never disagree. The comment follows that update. A
+bead with no state has the empty one.
 
-The pipeline's writers each have their own guard, so two never overwrite each other: a run's
-release holds on its run id, the tick on an unassigned open bead, your
-answer on a blocked one. A state this dispatcher cannot read (garbled, or a
-newer version) is an error for that bead, never a guess: the dispatcher
-leaves it alone and tells you once, with how to rebuild it.
+Each writer holds its own guard, so two never overwrite each other: a run's
+release holds on its run id, the tick and the planner on an unassigned
+bead (the tick also on an open one), your answer on a blocked one. The
+planner adds a bead's stage label in that same write, so the dispatcher
+never sees a planned or adopted bead before its state. A state this
+dispatcher cannot read (garbled, or a newer version) is an error for that
+bead, never a guess: the dispatcher leaves it alone and tells you once.
 
 **Your answer.** You answer an escalation with `factory answer` or on
 Telegram. It goes into the state in one write guarded on the bead still
@@ -74,7 +72,7 @@ Every 45 seconds, and once for each repo, the dispatcher runs these steps:
 1. **Recover.** Finds claims held by factory runs that are no longer running
    (left over from a restart or a crash), stops any leftover process, and
    releases the bead. An interrupted run is not counted as a failure.
-2. **Observe.** Builds one view per pipeline bead: the bead, its run records,
+2. **Observe.** Builds one view per pipeline bead: the bead, its state,
    its PR, CI on the PR's current head, whether it is behind the default
    branch, and whether its approval still holds. The state comes with the
    bead list, so observing reads no comments.
@@ -128,7 +126,7 @@ Only the head of the merge line is updated, right before it merges.
 **The merge line.**
 
 1. Beads at `stage:merge` line up by the time of their PR's first merge
-   verdict, which comes from the run records.
+   verdict, which the bead's state keeps.
 2. Only the head of the line is updated and merged. While its CI reruns, the
    other merges wait.
 3. **A clean update in flight holds the head.** Even a PR with an earlier place

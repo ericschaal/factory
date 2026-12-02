@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -151,20 +150,6 @@ func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 // Children returns an epic's children.
 func (c *Client) Children(ctx context.Context, id string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, "children", id, "--json"))
-}
-
-// Comments returns a bead's comments, oldest first.
-func (c *Client) Comments(ctx context.Context, id string) ([]runrec.Comment, error) {
-	return decode[[]runrec.Comment](c.bd(ctx, "comments", id, "--json"))
-}
-
-// History returns the bead's comments with run records parsed.
-func (c *Client) History(ctx context.Context, id string) (*runrec.History, error) {
-	cs, err := c.Comments(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return runrec.NewHistory(cs), nil
 }
 
 // Claim atomically claims the bead for actor.

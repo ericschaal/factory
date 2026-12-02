@@ -11,7 +11,7 @@
 //   - Schedule: which Start actions run now, under the caps and the area rule.
 //   - Classify: what a finished run's outcome means for its bead.
 //
-// "Approved" is never stored. It is derived from the run records and git: the
+// "Approved" is never stored. It is derived from the bead's state and git: the
 // latest review of the PR said merge, at a head the PR still has, or at a
 // head that the current one only brings up to date with the base branch.
 package pipeline
@@ -367,7 +367,7 @@ func Stuck(views []View, p Policy, now time.Time) []View {
 	return out
 }
 
-// ReviewApproval reads the approval facts that come from the run records for
+// ReviewApproval reads the approval facts that the bead's state keeps for
 // a PR: the latest review's approved head, and the first merge verdict. Valid
 // is left for the caller, which needs git to decide it.
 func ReviewApproval(s State, prURL string) Approval {
