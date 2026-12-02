@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -122,5 +123,18 @@ func TestIsRunRejectsOtherProcesses(t *testing.T) {
 	}
 	if KillStale(filepath.Join(t.TempDir(), "missing.pid")) {
 		t.Fatal("missing pid file")
+	}
+}
+
+func TestInteractiveArgs(t *testing.T) {
+	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Prompt: "/factory:plan-beads",
+		Confined: true, Tools: []string{"Read", "Bash"}, AllowedTools: []string{"Bash(bd list:*)"}, SystemPrompt: "hi"})
+	want := []string{"--model", "opus", "--plugin-dir", "/p", "--tools", "Read,Bash", "--permission-mode", "dontAsk",
+		"--strict-mcp-config", "--append-system-prompt", "hi", "--allowedTools", "Bash(bd list:*)", "--", "/factory:plan-beads"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p"}); slices.Contains(a, "--tools") || slices.Contains(a, "--permission-mode") {
+		t.Errorf("an unconfined run is confined: %q", a)
 	}
 }

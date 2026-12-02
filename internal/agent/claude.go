@@ -44,14 +44,36 @@ func (c *Claude) Args(s Spec) []string {
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
 	}
+	return append(toolArgs(args, s), "--", s.Prompt)
+}
+
+// InteractiveArgs builds the command line for a session the lead talks to in
+// the terminal, starting with s.Prompt. Only the plugin, model and tools of s
+// apply.
+func (c *Claude) InteractiveArgs(s Spec) []string {
+	args := []string{"--model", s.Model}
+	if s.PluginDir != "" {
+		args = append(args, "--plugin-dir", s.PluginDir)
+	}
+	return append(toolArgs(args, s), "--", s.Prompt)
+}
+
+// toolArgs appends the flags that say what tools s may use. The prompt goes
+// after them and after "--": --allowedTools otherwise swallows it.
+func toolArgs(args []string, s Spec) []string {
+	if s.Confined {
+		args = append(args, "--tools", strings.Join(s.Tools, ","), "--permission-mode", "dontAsk", "--strict-mcp-config")
+	}
+	if s.SystemPrompt != "" {
+		args = append(args, "--append-system-prompt", s.SystemPrompt)
+	}
 	if len(s.DisallowedTools) > 0 {
 		args = append(args, "--disallowedTools", strings.Join(s.DisallowedTools, ","))
 	}
 	if len(s.AllowedTools) > 0 {
 		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
 	}
-	// The prompt goes after "--": --allowedTools otherwise swallows it.
-	return append(args, "--", s.Prompt)
+	return args
 }
 
 // Start launches the run in its own process group, so Kill stops everything it
