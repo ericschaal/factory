@@ -32,7 +32,7 @@ type job interface {
 	// apply carries the checked result out. Every step can run twice. An
 	// error is retried on the next tick, except a failRun, which ends the run
 	// as failed.
-	apply(ctx context.Context, d *Dispatcher, lr *liveRun, h *runrec.History) error
+	apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error
 	// cleanup removes what the run leaves behind once it is over.
 	cleanup(r *Repo)
 }
@@ -63,7 +63,7 @@ type saved struct {
 // prepare builds the run's job and writes its files: the brief, any extra
 // files it names, and the job itself, so a restart can still check and apply
 // the result.
-func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, h *runrec.History) (job, error) {
+func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State) (job, error) {
 	var (
 		j     job
 		files map[string]string
@@ -72,10 +72,10 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, h *runrec.History
 	)
 	switch lr.start.Skill {
 	case runrec.SkillReview:
-		s.Review, files, err = d.prepareReview(ctx, lr, h)
+		s.Review, files, err = d.prepareReview(ctx, lr, st)
 		j = s.Review
 	case runrec.SkillImplement:
-		s.Implement, files, err = d.prepareImplement(ctx, lr, h)
+		s.Implement, files, err = d.prepareImplement(ctx, lr, st)
 		j = s.Implement
 	default:
 		return nil, fmt.Errorf("the dispatcher does not run %s", lr.start.Skill)
@@ -130,14 +130,14 @@ func (d *Dispatcher) spec(lr *liveRun, prompt string, resume bool) agent.Spec {
 // finishJob checks a run's result. A valid one is applied; an invalid or
 // missing one goes back to the same session with the errors, up to
 // pipeline.MaxRepairs times, and then the run counts as failed.
-func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, h *runrec.History, e pipeline.Exit) {
+func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit) {
 	r := lr.repo
 	err := errNoResult
 	if e.Result.Structured != nil {
 		err = lr.job.check(ctx, r, e.Result.Structured)
 	}
 	if err == nil {
-		err = lr.job.apply(ctx, d, lr, h)
+		err = lr.job.apply(ctx, d, lr, s)
 		var fail failRun
 		switch {
 		case err == nil:
@@ -197,9 +197,10 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
-// release frees the run's claim with its outcome: to the next stage, or to
-// the lead. It is guarded by the run id, so it writes nothing once released.
-func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, act pipeline.Action) error {
+// releaseTo frees the run's claim with its outcome and its record w: to the
+// next stage, or to the lead. It is guarded by the run id, so it writes
+// nothing once released.
+func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w runrec.Write) error {
 	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
 	switch a := act.(type) {
 	case pipeline.Move:
@@ -207,7 +208,7 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, act pipeline.Ac
 	case pipeline.Escalate:
 		u.Status, u.Add = "blocked", []string{beads.NeedsHuman}
 	}
-	err := lr.repo.BD.Update(ctx, lr.bead.ID, lr.id, u)
+	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if err == nil || errors.Is(err, beads.ErrGuard) {
 		return nil
 	}
@@ -233,17 +234,8 @@ func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, det
 		_ = r.Log.Add(ev)
 	}
 	if w.Outcome == beads.NeedsHuman {
-		rec, _ := runrec.Parse(w.String())
-		d.escalated(ctx, r, lr.bead, rec)
+		d.escalated(ctx, r, lr.bead, w.Question, w.PR)
 	}
-}
-
-// writeOnce posts the run's own record unless it is already there.
-func (d *Dispatcher) writeOnce(ctx context.Context, lr *liveRun, h *runrec.History, w runrec.Write) error {
-	if h.Latest(func(x *runrec.Record) bool { return x.Run == lr.id && x.Skill == w.Skill }) != nil {
-		return nil
-	}
-	return lr.repo.BD.Comment(ctx, lr.bead.ID, lr.id, w.String())
 }
 
 func eventFiled(id, title, from string) events.Event {

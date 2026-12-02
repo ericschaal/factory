@@ -373,32 +373,32 @@ func TestBusyAreas(t *testing.T) {
 func TestClassify(t *testing.T) {
 	held := &beads.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
 	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
-	if o := Classify("run-2", held, hist(), Exit{}); o.Kind != Failed || o.Escalate {
+	if o := Classify("run-2", held, st(), Exit{}); o.Kind != Failed || o.Escalate {
 		t.Errorf("first crash: %+v", o)
 	}
-	if o := Classify("run-2", held, crashOnce, Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
+	if o := Classify("run-2", held, Fold(crashOnce), Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
 		t.Errorf("second failure: %+v", o)
 	}
-	if o := Classify("run-2", held, crashOnce, Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
+	if o := Classify("run-2", held, Fold(crashOnce), Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
 		t.Errorf("limit: %+v", o)
 	}
 	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
-	if o := Classify("run-2", held, limitBetween, Exit{}); !o.Escalate {
+	if o := Classify("run-2", held, Fold(limitBetween), Exit{}); !o.Escalate {
 		t.Errorf("an interruption does not reset the failure count: %+v", o)
 	}
 	answered := runrec.NewHistory([]runrec.Comment{crashOnce.Comments[0], {Author: "eric", Text: "Try again, the flaky test is fixed."}})
-	if o := Classify("run-2", held, answered, Exit{}); o.Escalate {
+	if o := Classify("run-2", held, Fold(answered), Exit{}); o.Escalate {
 		t.Errorf("the lead's answer starts a fresh count: %+v", o)
 	}
-	if o := Classify("run-2", held, hist(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
+	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)
 	}
 	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}
-	if o := Classify("run-2", blocked, hist(), Exit{}); o.Kind != Escalated {
+	if o := Classify("run-2", blocked, st(), Exit{}); o.Kind != Escalated {
 		t.Errorf("escalated: %+v", o)
 	}
 	moved := &beads.Bead{ID: "b", Status: "open", Labels: []string{beads.StageCI}}
-	if o := Classify("run-2", moved, hist(), Exit{}); o.Kind != Advanced {
+	if o := Classify("run-2", moved, st(), Exit{}); o.Kind != Advanced {
 		t.Errorf("advanced: %+v", o)
 	}
 }

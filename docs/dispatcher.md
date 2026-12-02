@@ -34,20 +34,38 @@ resumes where it was), `closed` is merged or dropped.
 dispatcher as `factory-run v2`: the header line, then one JSON document with
 the run, skill, mode, model, session, times, outcome, PR and head, a short
 handoff, and the typed parts (the question, the review, the implement result,
-the rerun). `pipeline.Fold` replays them, with your answers, into the bead's
-`State`: failures in a row, review rounds and open items, reruns at the head,
-the merge line's order, the author's session. Every decision reads that
-state, one `pipeline.Step` per record, so the records hold everything the
-dispatcher decides by. Records from before typed results (`factory-run v1`,
-key: value text) are no longer read. The dispatcher's own records say why it
+the rerun). Records from before typed results (`factory-run v1`, key: value
+text) are no longer read. The dispatcher's own records say why it
 moved a bead (`mode`): `crash`, `timeout` and `interrupted` for runs that
 stopped, `ci` for failed checks, `update` for a conflict, `rerun` for CI jobs
 it reran, `merge` for a re-review or a merge it could not make, `no-pr` for a
 bead past implement that had no PR.
 
+**State.** What the dispatcher decides by is one typed value per bead,
+`pipeline.State`, kept in the bead's metadata under `factory`: the PR,
+failures in a row, why it is at changes, the review of its PR (rounds, open
+items, approved head, place in the merge line), reruns at the head, the
+author's model and session, your latest answer and the latest question.
+`pipeline.Step` computes the next state from each record, and every move
+writes it in the same guarded `bd update` as the stage, status and claim, so
+the stage and the state never disagree. The record comment is written after
+that update, for people; no code reads it. A bead with no state has the
+empty one. Beads from before the state was stored got theirs once from
+`factory migrate-state`, which replays their records (`pipeline.Fold`);
+run it with the dispatcher stopped, after installing this version.
+
+The pipeline's writers each have their own guard, so two never overwrite each other: a run's
+release holds on its run id, the tick on an unassigned open bead, your
+answer on a blocked one. A state this dispatcher cannot read (garbled, or a
+newer version) is an error for that bead, never a guess: the dispatcher
+leaves it alone and tells you once, with how to rebuild it.
+
 **Your answer.** You answer an escalation with `factory answer` or on
-Telegram: your comment goes on the bead, `needs-human` comes off, and the next
-run's brief carries everything you wrote since the last run.
+Telegram. It goes into the state in one write guarded on the bead still
+being blocked, `needs-human` comes off, and the next run's brief carries
+everything you wrote since the last run. A second press finds the bead open
+and changes nothing. The answer is also left as a comment. A plain
+`bd comment` is a note: the dispatcher does not read it.
 
 ## How a tick works
 
@@ -58,9 +76,8 @@ Every 45 seconds, and once for each repo, the dispatcher runs these steps:
    releases the bead. An interrupted run is not counted as a failure.
 2. **Observe.** Builds one view per pipeline bead: the bead, its run records,
    its PR, CI on the PR's current head, whether it is behind the default
-   branch, and whether its approval still holds. Run records are read from
-   bd only when the bead's comment count has grown since the last read:
-   comments are append-only, so an unchanged count means nothing new.
+   branch, and whether its approval still holds. The state comes with the
+   bead list, so observing reads no comments.
 3. **Decide.** Calls pure functions in `internal/pipeline`:
    - `Decide` gives the next step for a bead at implement, changes, review or
      ci.
@@ -171,7 +188,7 @@ running:
 
 | What failed | What the dispatcher does |
 | --- | --- |
-| Only cancelled, timed-out or never-started jobs (a runner that did not come) | Reruns the failed jobs, up to 2 times at the same head, then asks you. Only reruns since your latest comment count, so your answer reruns them again. |
+| Only cancelled, timed-out or never-started jobs (a runner that did not come) | Reruns the failed jobs, up to 2 times at the same head, then asks you. Only reruns since your latest answer count, so your answer reruns them again. |
 | A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`), with the end of each failed job's log in the brief. The author fixes it, or judges it flaky and unrelated to the change and returns `flaky` with the checks and the evidence, changing nothing. |
 | The author called it flaky at this head | Reruns the failed jobs once. If they fail again, back to the author, with no bead filed. If CI then passes at that head, the flake is confirmed: files a bead "Fix flaky CI check: NAME" with the author's evidence (once; an open bead with the same title is not filed again). |
 | A check from outside GitHub Actions | Cannot be rerun from here: goes back to the author. |
@@ -238,7 +255,7 @@ next), posts the GitHub review, records it and moves the bead.
 | Timeout (45 min awake) | Run killed, branch kept, counted like a crash. |
 | Usage limit | Bead released. New runs pause until the reset time, or for an hour when no reset time is given. Not counted as a failure. |
 | The author's session is gone (changes mode) | Restarted with a fresh session, from the bead and branch. |
-| No PR for a bead at ci, review or merge | Back to `stage:implement` with a `no-pr` record, where a new run opens the PR. If it happens again since your latest comment, you are asked; your answer sends it back once more. |
+| No PR for a bead at ci, review or merge | Back to `stage:implement` with a `no-pr` record, where a new run opens the PR. If it happens again since your latest answer, you are asked; your answer sends it back once more. |
 | PR closed on GitHub without merging | Dropped, with no question (see Drop). To undo it, restore the branch from the closed PR on GitHub, reopen the PR, then `bd reopen`. |
 | bd, git or GitHub unreachable | That piece is skipped until the next tick. A failed call is never read as a transition. |
 

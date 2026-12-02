@@ -69,7 +69,7 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 func TestEscalatedHasDropButton(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Asks", "a.txt", "a\n")
-	h.d.escalated(h.ctx, h.r, h.show(id), nil)
+	h.d.escalated(h.ctx, h.r, h.show(id), nil, "")
 	if len(h.n.sent) != 1 {
 		t.Fatalf("sent %+v", h.n.sent)
 	}

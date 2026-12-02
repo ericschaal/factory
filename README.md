@@ -92,14 +92,11 @@ job), check that CI is green, then run:
 bd update <id> --remove-label stage:ci --add-label stage:review
 ```
 
-To answer an escalation, add your answer as a comment, then reopen the bead:
+To answer an escalation, use `factory answer` (or reply on Telegram). A
+plain `bd comment` is a note: the dispatcher does not read it.
 
 ```bash
-bd comment <id> "Go with A."
-```
-
-```bash
-bd update <id> --status open --remove-label needs-human
+factory answer <id> "Go with A."
 ```
 
 ## What the dispatcher sets for a run
