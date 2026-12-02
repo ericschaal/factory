@@ -63,7 +63,8 @@ type Backend interface {
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
 }
 
-// resultLine is the final stream-json line, or the init line (Model).
+// resultLine is a stream-json line: the final result, the init line (Model),
+// or a rate_limit_event.
 type resultLine struct {
 	Type       string          `json:"type"`
 	Subtype    string          `json:"subtype"`
@@ -73,6 +74,13 @@ type resultLine struct {
 	Errors     []string        `json:"errors"`
 	Structured json.RawMessage `json:"structured_output"`
 	Model      string          `json:"model"`
+	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
+	// the run; the result text is then only a human line whose wording moves.
+	APIErrorType  string `json:"api_error_type"`
+	RateLimitInfo *struct {
+		Status   string `json:"status"`   // "rejected" when the limit was hit
+		ResetsAt int64  `json:"resetsAt"` // unix seconds
+	} `json:"rate_limit_info"`
 }
 
 // ParseLog reads a run's stream-json log and fills in the result fields.
@@ -83,7 +91,8 @@ func ParseLog(path string, r *Result, now time.Time) {
 	}
 	defer f.Close()
 	var last *resultLine
-	var plain []string // non-JSON lines (stderr)
+	var rejectedUntil int64 // reset time of the last rejected rate_limit_event
+	var plain []string      // non-JSON lines (stderr)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -94,8 +103,14 @@ func ParseLog(path string, r *Result, now time.Time) {
 				switch {
 				case rl.Type == "result":
 					last = &rl
-				case rl.Type == "system" && rl.Subtype == "init" && rl.Model != "":
-					r.Model = rl.Model
+				case rl.Type == "system" && rl.Subtype == "init":
+					// A resumed turn appends to the log: judge it on its own.
+					rejectedUntil = 0
+					if rl.Model != "" {
+						r.Model = rl.Model
+					}
+				case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
+					rejectedUntil = rl.RateLimitInfo.ResetsAt
 				}
 			}
 			continue
@@ -134,9 +149,19 @@ func ParseLog(path string, r *Result, now time.Time) {
 			r.LimitReset = LimitReset(c, now)
 		}
 	}
+	// The typed fields are the contract; the wording above is a fallback for
+	// stderr and older CLIs.
+	if last != nil && last.IsError && last.APIErrorType == "rate_limit_error" {
+		r.Limit, r.LimitLine = true, last.Result
+		if rejectedUntil > 0 {
+			r.LimitReset = time.Unix(rejectedUntil, 0)
+		} else if r.LimitReset.IsZero() {
+			r.LimitReset = LimitReset(last.Result, now)
+		}
+	}
 }
 
-var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your limit|limit reached|limit will reset|out of extra usage)`)
+var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your (?:[\w-]+ )?limit|limit reached|limit will reset|out of extra usage)`)
 
 // IsLimit reports whether an error line is a usage or rate limit. The match
 // is loose on purpose: the wording changes, and the raw line is logged.

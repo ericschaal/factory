@@ -35,6 +35,41 @@ func TestParseLog(t *testing.T) {
 	}
 }
 
+// The CLI's 5-hour limit, as it ended factory-eiz's review on 2026-12-02:
+// the wording matched no pattern, so the run read as "no result".
+func TestParseLogUsageLimit(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "run.log")
+	os.WriteFile(p, []byte(`{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400,"rateLimitType":"five_hour"},"session_id":"s"}
+{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)"}]},"error":"rate_limit","session_id":"s"}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"api_error_type":"rate_limit_error","api_error":"usage_limit_reached","result":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)","session_id":"s"}
+`), 0o644)
+	var r Result
+	ParseLog(p, &r, time.Now())
+	if !r.Limit || r.LimitReset.Unix() != 1796225400 {
+		t.Fatalf("%+v", r)
+	}
+	// Typed error with a wording no pattern knows, and no event: still a limit.
+	os.WriteFile(p, []byte(`{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"Quota spent","session_id":"s"}
+`), 0o644)
+	r = Result{}
+	ParseLog(p, &r, time.Now())
+	if !r.Limit {
+		t.Fatalf("%+v", r)
+	}
+	// A limit hit earlier, then a resumed turn that succeeds: not a limit.
+	os.WriteFile(p, []byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400},"session_id":"s"}
+{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"Quota spent","session_id":"s"}
+{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
+`), 0o644)
+	r = Result{}
+	ParseLog(p, &r, time.Now())
+	if r.Limit || r.Structured == nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
 func TestParseLogStructured(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
 	// A run, then a repair turn resumed into the same log: the last result wins.
@@ -64,6 +99,9 @@ func TestLimitReset(t *testing.T) {
 	}
 	if got := LimitReset("limit resets at 9:30am", now); got.Hour() != 9 || got.Minute() != 30 || got.Day() != 2 {
 		t.Errorf("9:30am tomorrow: %v", got)
+	}
+	if !IsLimit("You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)") {
+		t.Error("5-hour limit wording")
 	}
 	if !LimitReset("usage limit reached", now).IsZero() {
 		t.Error("no time given")
