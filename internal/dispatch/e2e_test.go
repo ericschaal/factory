@@ -966,6 +966,10 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 func TestE2EPlanApply(t *testing.T) {
 	h := newHarness(t, 1, true)
 	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	// Deferred: made ready, it must also open, or bd ready never picks it up.
+	if err := h.bd.Update(h.ctx, old, "eric", beads.Update{Status: "deferred"}); err != nil {
+		t.Fatal(err)
+	}
 	// Work done outside the factory, on its own branch.
 	run(t, h.repo, "git", "checkout", "-q", "-b", "outside")
 	writeFile(t, filepath.Join(h.repo, "o.txt"), "o\n")
@@ -1023,7 +1027,7 @@ func TestE2EPlanApply(t *testing.T) {
 	if csv.Parent != e.ID || js.Parent != e.ID || !strings.Contains(csv.AcceptanceCriteria, "- [ ] it works") {
 		t.Errorf("parents or criteria: %+v %+v", csv, js)
 	}
-	if gb := h.show(old); gb.Title != "Groomed idea" || gb.Stage() != beads.StageImplement || !gb.Has("size:s") {
+	if gb := h.show(old); gb.Title != "Groomed idea" || gb.Stage() != beads.StageImplement || !gb.Has("size:s") || gb.Status != "open" {
 		t.Errorf("groomed: %+v", gb)
 	}
 	if n := count(h.records(old), func(r runrec.Doc) bool { return r.Skill == runrec.SkillPlan && r.Mode == "groom" }); n != 1 {

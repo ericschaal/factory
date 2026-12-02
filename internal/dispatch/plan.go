@@ -99,9 +99,11 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 		}
 		ids[pb.Key] = id
 		var s pipeline.State
+		status := ""
 		if mode == "groom" {
 			cur, err := r.BD.Show(ctx, id)
 			if err == nil {
+				status = cur.Status
 				s, err = r.state(ctx, cur)
 			}
 			if err != nil {
@@ -121,6 +123,10 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 		u := beads.Update{IfAssignee: beads.Ptr("")} // not while a run holds it
 		if stage != "none" {
 			u.Add = []string{stage}
+			// bd ready skips a deferred bead: a ready one opens with its stage.
+			if status == "deferred" {
+				u.Status, u.IfStatus = "open", "deferred"
+			}
 		}
 		if err := r.commit(ctx, id, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 			warnings = append(warnings, id+": a run holds it; its stage and the plan's record were not written")
