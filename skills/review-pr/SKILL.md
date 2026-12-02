@@ -31,7 +31,11 @@ detached worktree to run tests, then remove the worktree.
    escalate.
 4. If your model is the author's model, stop and escalate with the question
    "who should review this?". A model must not review its own work.
-5. Round = the number of earlier `review-pr` run records for this PR, plus one.
+5. Round = the number of earlier `review-pr` run records for this PR with
+   `verdict: changes`, plus one. Records with `verdict: none` (a review that
+   came too early) and `merge` or `escalate` records do not count, so a
+   re-review forced by a conflict fix or a stale head does not spend the
+   `max_rounds` budget.
 
 ## 2. Gather
 
@@ -45,6 +49,15 @@ detached worktree to run tests, then remove the worktree.
   and the files around the diff, not just the diff.
 
 ## 3. Review
+
+From round 2, start with the earlier numbered items: read the latest `changes`
+record and its GitHub review, and for each item check at the reviewed head
+whether it is fixed (or answered by the implementer's PR comment). An item
+still open stays in the list under its number. Then raise a new item only if
+it is in code changed since the last reviewed head (`git diff <last reviewed
+head>..<head>`), or it is a bug that breaks behaviour. Say which, in the item
+("new code" or "bug in unchanged code"). Do not raise style, structure or
+scope points about code the earlier round already saw and passed.
 
 Check, in order:
 

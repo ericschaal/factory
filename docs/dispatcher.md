@@ -82,12 +82,18 @@ branch with no force push. What happens next depends on the result:
 | --- | --- |
 | Clean update | The review holds. Only CI reruns, then the PR merges. This is the normal case and costs no agent time. |
 | New head that is not a clean update | Back to `stage:ci`, then review. |
-| Conflict | `stage:changes` with "update from main". The original author (same model, resumed session) merges main in and resolves the conflict, then CI runs and the reviewer re-reviews. |
+| Conflict | `stage:changes` with "update from main". The original author (same model, resumed session) merges main in and resolves the conflict, then CI runs and the reviewer re-reviews. That re-review is not a new round: only `changes` verdicts count toward `review.max_rounds`. |
 | Red CI after the update | `stage:changes` with the failing checks. |
 
 **GitHub's merge queue.** If a repo's branch rules have a merge queue, every
 approved, green PR is handed to it instead. This path has not been tested
 against a real merge queue.
+
+**Review rounds.** The reviewer, not the dispatcher, counts rounds: the number
+of earlier `changes` verdicts on the PR, plus one (`verdict: none` and re-reviews
+that ended in `merge` do not count). From round 2 it first checks each earlier
+numbered item, and raises new items only for code changed since the last
+reviewed head or for bugs that break behaviour.
 
 ## Merging
 

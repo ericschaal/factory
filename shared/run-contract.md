@@ -141,7 +141,9 @@ blocks the merge.
 
 Extra keys by skill:
 
-- review-pr adds `verdict: merge | changes | escalate | none` and `round: <n>`;
+- review-pr adds `verdict: merge | changes | escalate | none` and `round: <n>`
+  (the number of earlier `changes` verdicts on the PR, plus one; `none` and
+  re-reviews that ended in `merge` or `escalate` do not count);
   with follow-ups, it ends with a `followups:` line and one
   `- <title> | <type> | <priority> | <one-line why>` line each.
 - An escalation adds a `question:` block (see below).
