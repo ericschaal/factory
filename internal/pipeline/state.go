@@ -14,7 +14,7 @@ import (
 
 // State is everything the pipeline remembers about one bead between ticks:
 // the facts its decisions read. Step computes it one event at a time, and
-// Fold replays a bead's comments into it. It keeps facts, never conclusions:
+// the dispatcher stores it on the bead with each move. It keeps facts, never conclusions:
 // whether an approval still holds, whether the PR is behind and how CI stands
 // are derived each tick from GitHub and git.
 //
@@ -230,25 +230,6 @@ func joinAnswer(have, add string) string {
 		return add
 	}
 	return have + "\n\n" + add
-}
-
-// Fold replays a bead's comments into its state: every record, and every
-// plain comment from someone who is not a factory run as the lead's answer.
-// A factory run's comment that is not a record (garbled) changes nothing.
-func Fold(h *runrec.History) State {
-	var s State
-	if h == nil {
-		return s
-	}
-	for i, c := range h.Comments {
-		switch r := h.Records[i]; {
-		case r != nil:
-			s = Step(s, Event{At: c.Created, Record: &r.Doc})
-		case r == nil && !strings.HasPrefix(c.Author, runrec.FactoryAuthor):
-			s = Step(s, Event{At: c.Created, Answer: c.Text})
-		}
-	}
-	return s
 }
 
 // ReviewOf is the review history of prURL; empty for another PR.

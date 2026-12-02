@@ -155,28 +155,6 @@ func TestStepNoPRAndQuestion(t *testing.T) {
 	}
 }
 
-// Fold reads every record, takes plain comments from people as answers, and
-// skips a factory run's comment that is not a record.
-func TestFold(t *testing.T) {
-	crash := runrec.Write{Run: "factory-1", Mode: runrec.ModeCrash}.String()
-	h := runrec.NewHistory([]runrec.Comment{
-		{Author: "factory-1", Text: crash},
-		{Author: "factory-2", Text: "factory-run v2\n{garbled"},
-		{Author: "factory-dispatcher", Text: crash},
-	})
-	if s := Fold(h); s.Failures != 2 || s.Answer != "" {
-		t.Errorf("garbled: %+v", s)
-	}
-	h.Comments = append(h.Comments, runrec.Comment{Author: "Eric", Text: "Retry."})
-	h.Records = append(h.Records, nil)
-	if s := Fold(h); s.Failures != 0 || s.Answer != "Retry." {
-		t.Errorf("answered: %+v", s)
-	}
-	if s := Fold(nil); s.PR != "" {
-		t.Error("nil history")
-	}
-}
-
 func TestLoadState(t *testing.T) {
 	b := func(raw string) *beads.Bead {
 		bd := &beads.Bead{ID: "b"}

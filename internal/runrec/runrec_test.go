@@ -8,50 +8,41 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 )
 
-func TestParse(t *testing.T) {
-	if _, ok := Parse("just a comment"); ok {
-		t.Error("plain comment parsed as a record")
-	}
-	if _, ok := Parse("factory-run v1\nrun: x\nskill: review-pr\nverdict: merge"); ok {
-		t.Error("a v1 text record is no longer read")
-	}
-	if _, ok := Parse(HeaderV2 + "\n{not json"); ok {
-		t.Error("a garbled record parsed")
-	}
-	if r, ok := Parse("```\n" + Write{Run: "x"}.String()); !ok || r.Run != "x" {
-		t.Errorf("fenced record: %+v", r)
-	}
-}
-
-func TestWriteRoundTrip(t *testing.T) {
+func TestString(t *testing.T) {
 	now := time.Now()
-	w := Write{Run: "factory-1", Mode: ModeCrash, Outcome: ModeCrash, Started: now, Ended: now, Handoff: "line one\nline two",
-		Question: &contract.Question{Ask: "Retry?", Options: []contract.Option{{Choice: "yes", Consequence: "again"}, {Choice: "no", Consequence: "stop"}}, Pick: "A", Why: "cheap"},
-		Rerun:    &Rerun{Kind: "infra", Checks: []string{"test"}}}
-	r, ok := Parse(w.String())
-	if !ok || r.PR != "" || r.Handoff != "line one\nline two" || r.Ask() != "Retry?" || !strings.Contains(r.Question.Text(), "B) no: stop") ||
-		r.Rerun.Kind != "infra" || r.Skill != SkillDispatch {
-		t.Fatalf("%+v", r)
+	for _, tc := range []struct {
+		name string
+		w    Write
+		want []string
+	}{
+		{"crash escalated", Write{Run: "factory-1", Mode: ModeCrash, Outcome: "needs-human", Started: now, Ended: now, Handoff: "failed twice",
+			Question: &contract.Question{Ask: "Retry?", Options: []contract.Option{{Choice: "yes"}, {Choice: "no"}}, Pick: "A", Why: "cheap"}},
+			[]string{"The run ended without a result → needs-human\n", "\nfailed twice\n", "question: Retry?", "Run factory-1."}},
+		{"review", Write{Run: "factory-2", Skill: SkillReview, Mode: "review", Model: "opus", Outcome: "stage:changes", PR: "https://github.com/o/r/pull/7",
+			Head: "0123456789abcdef", Review: &contract.ReviewRecord{Verdict: "changes", Round: 2}},
+			[]string{"Review, round 2: changes → stage:changes\n", "PR https://github.com/o/r/pull/7 at 0123456789ab. Run factory-2 (opus)."}},
+		{"rerun", Write{Run: "d", Mode: ModeRerun, Outcome: ModeRerun, Rerun: &Rerun{Kind: "infra", Checks: []string{"test", "lint"}}},
+			[]string{"Reran CI jobs (infra): test, lint\n"}},
+	} {
+		got := tc.w.String()
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: %q lacks %q", tc.name, got, w)
+			}
+		}
+		if strings.Contains(got, "{") {
+			t.Errorf("%s: not plain words: %q", tc.name, got)
+		}
 	}
 }
 
-func TestWriteReview(t *testing.T) {
-	rr := &contract.ReviewRecord{Verdict: "changes", Round: 2, Items: []contract.Item{{N: 3, Change: contract.Change{Kind: "bug", Problem: "p", Fix: "f"}}},
-		Followups: []contract.Followup{{Title: "Later", Type: "task", Priority: 3, Why: "w"}}}
-	w := Write{Run: "factory-2", Skill: SkillReview, Mode: "review", PR: "https://github.com/o/r/pull/7", Head: "abc", Review: rr}
-	r, ok := Parse(w.String())
-	if !ok || r.Skill != SkillReview || r.Verdict() != "changes" || r.Review.Round != 2 || r.Review.Items[0].N != 3 || r.Review.Followups[0].Title != "Later" {
-		t.Fatalf("%+v %+v", r, r.Review)
+func TestDoc(t *testing.T) {
+	d := Write{Run: "x", Mode: ModeTimeout}.Doc()
+	if d.Skill != SkillDispatch || !d.Failure() || d.Verdict() != "" {
+		t.Errorf("%+v", d)
 	}
-}
-
-func TestHistory(t *testing.T) {
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	h := NewHistory([]Comment{{Author: "factory-1", Text: Write{Run: "factory-1"}.String(), Created: at}, {Author: "eric", Text: "Go."}})
-	if h.Records[1] != nil || h.Records[0].Author != "factory-1" || !h.Records[0].Created.Equal(at) {
-		t.Fatalf("%+v", h.Records)
-	}
-	if r := h.Latest(func(r *Record) bool { return r.Run == "factory-1" }); r == nil {
-		t.Error("latest")
+	d = Write{Skill: SkillReview, Review: &contract.ReviewRecord{Verdict: "merge"}}.Doc()
+	if d.Failure() || d.Verdict() != "merge" {
+		t.Errorf("%+v", d)
 	}
 }

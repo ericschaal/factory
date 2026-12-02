@@ -108,7 +108,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 // read: the dispatcher leaves the bead alone until it is fixed.
 func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "state.unreadable", Detail: oneLine(err.Error(), 160)}); ok {
-		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nIts stored state cannot be read, so the dispatcher leaves it alone: %s\nTo rebuild it from the bead's comments: bd update %s --unset-metadata %s, then factory migrate-state (with the dispatcher stopped).",
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s %q\nIts stored state cannot be read, so the dispatcher leaves it alone: %s\nTo start it over from an empty state (its failure count, review rounds and PR link are forgotten): bd update %s --unset-metadata %s",
 			notify.Tag(r.Name, b.ID), b.Title, oneLine(err.Error(), 300), b.ID, beads.MetaKey)})
 	}
 }
@@ -146,7 +146,7 @@ func inPipeline(stage string) bool {
 	return false
 }
 
-// observe gathers one bead's View: its run records, and for beads past
+// observe gathers one bead's View: its state, and for beads past
 // implement, its PR, CI on the PR head, whether it is behind, and whether the
 // latest approval still holds for the current head.
 func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR bool) (pipeline.View, error) {
@@ -201,7 +201,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	return v, nil
 }
 
-// findPR is the bead's PR: url, the latest record's, else the open PR of its
+// findPR is the bead's PR: url (the state's), else the open PR of its
 // bead/<id> branch. nil when it has none.
 func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.PR, error) {
 	if u := url; u != "" {
