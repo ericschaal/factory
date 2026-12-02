@@ -65,6 +65,9 @@ type Repo struct {
 	PluginDir string
 
 	rules *github.Rules // read from GitHub at start and after a refused merge
+
+	histMu sync.Mutex
+	hist   map[string]*runrec.History // by bead id; see history
 }
 
 // Tunables. They are constants of the design, not settings.

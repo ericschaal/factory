@@ -108,7 +108,7 @@ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
 		if s := b.Stage(); s == "" || s == beads.StageImplement {
 			continue
 		}
-		h, err := r.BD.History(ctx, b.ID)
+		h, err := r.history(ctx, b)
 		if err != nil || h.PR() == "" {
 			continue
 		}
@@ -141,7 +141,7 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 }
 
 func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipeline.View, error) {
-	h, err := r.BD.History(ctx, b.ID)
+	h, err := r.history(ctx, b)
 	if err != nil {
 		return pipeline.View{}, err
 	}

@@ -798,3 +798,42 @@ func TestE2ETypedImplement(t *testing.T) {
 		}
 	}
 }
+
+// A tick reads a bead's comments only when it has new ones.
+func TestE2EHistoryReadOnlyWhenCommentsChange(t *testing.T) {
+	h := newHarness(t, 0, false) // cap 0: beads are observed, nothing starts
+	id := h.bead("Add a", "a.txt", "a\n")
+	if err := h.bd.Comment(h.ctx, id, "eric", "first"); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(t.TempDir(), "calls")
+	wrapper := filepath.Join(t.TempDir(), "bd")
+	writeFile(t, wrapper, "#!/bin/sh\necho \"$*\" >> "+calls+"\nexec bd \"$@\"\n")
+	if err := os.Chmod(wrapper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.bd.Bin = wrapper
+	reads := func() int {
+		b, _ := os.ReadFile(calls)
+		_ = os.Remove(calls)
+		return strings.Count(string(b), "comments "+id)
+	}
+	for i, want := range []int{1, 0, 0} {
+		h.tick()
+		if n := reads(); n != want {
+			t.Errorf("tick %d: %d comment reads, want %d", i+1, n, want)
+		}
+	}
+	if err := h.bd.Comment(h.ctx, id, "eric", "second"); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if n := reads(); n != 1 {
+		t.Errorf("after a new comment: %d comment reads, want 1", n)
+	}
+	b := h.show(id)
+	hs, err := h.r.history(h.ctx, b)
+	if err != nil || len(hs.Comments) != 2 || reads() != 0 {
+		t.Errorf("cached history: %v %+v", err, hs)
+	}
+}
