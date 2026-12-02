@@ -79,6 +79,25 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 	return out
 }
 
+// BusyAreas are the areas with a PR in flight: those of beads past
+// stage:implement that are not closed, whatever their status. A bead waiting
+// on the lead (blocked) or held by hand (in progress) still has an unmerged PR,
+// so its area stays busy until the bead closes.
+func BusyAreas(bs []beads.Bead) map[string]bool {
+	busy := map[string]bool{}
+	for i := range bs {
+		b := &bs[i]
+		if b.Status == "closed" || b.Area() == "" {
+			continue
+		}
+		switch b.Stage() {
+		case beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge:
+			busy[b.Area()] = true
+		}
+	}
+	return busy
+}
+
 // ---- run outcomes ----
 
 // Exit is how a run's process ended, as the supervisor saw it.

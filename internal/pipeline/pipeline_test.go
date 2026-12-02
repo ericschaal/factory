@@ -342,6 +342,34 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
+func TestBusyAreas(t *testing.T) {
+	mk := func(id, stage, status, area string) beads.Bead {
+		b := bead(id, stage, "area:"+area)
+		b.Status = status
+		return *b
+	}
+	got := BusyAreas([]beads.Bead{
+		mk("open-ci", beads.StageCI, "open", "ci"),
+		mk("blocked-review", beads.StageReview, "blocked", "lead"),
+		mk("held-merge", beads.StageMerge, "in_progress", "held"),
+		mk("blocked-changes", beads.StageChanges, "blocked", "changes"),
+		mk("blocked-implement", beads.StageImplement, "blocked", "noPR"),
+		mk("open-implement", beads.StageImplement, "open", "queued"),
+		mk("closed-merge", beads.StageMerge, "closed", "done"),
+		mk("unstaged", "", "blocked", "unplanned"),
+		{ID: "no-area", Status: "blocked", Labels: []string{beads.StageReview}},
+	})
+	want := map[string]bool{"ci": true, "lead": true, "held": true, "changes": true}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for a := range want {
+		if !got[a] {
+			t.Errorf("%s not busy: %v", a, got)
+		}
+	}
+}
+
 func TestClassify(t *testing.T) {
 	held := &beads.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
 	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
