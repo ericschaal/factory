@@ -48,6 +48,10 @@ the dispatcher does those from your result, after checking it.
   symptom the reviewer or the test pointed at.
 - Test the changed behaviour. A bug fix comes with a test that fails without
   it. Never weaken, skip or delete a test to get green.
+- Docs and comments: follow `../../shared/source-of-truth.md` (relative to
+  this skill's base directory). Correct or delete a doc line your change
+  makes false, never describe in docs what the code does, and check an
+  assumption in code instead of stating it in a comment.
 - Something wrong outside the bead: put it in `discovered` and go on.
 - Commit in the repo's commit style, mentioning the bead id. Several small
   commits are fine. Leave the worktree clean.

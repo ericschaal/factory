@@ -13,10 +13,7 @@ skills it runs (`skills/`, `shared/`). How it fits together is in
   logical change each.
 - Don't change `skills/` or `shared/` unless the bead is about them: they are
   the contract the running factory uses.
-- Docs (`README.md`, `docs/`) hold only intent, architecture and decisions
-  with their reason, linking to the code, which is the source of truth for
-  behaviour. Never restate what code does (steps, fields, tables, flags,
-  failure cases), and never ask for docs to be synced with behaviour, in a
-  bead's criteria or a review. If a change makes a doc line false, correct or
-  delete that line; add to a doc only when intent or architecture changes.
-  Text that restates code is always a `rules` review item: remove it.
+- Docs and comments follow
+  [shared/source-of-truth.md](shared/source-of-truth.md): code is the source
+  of truth; never restate it in docs or assume in a comment what it could
+  check.
