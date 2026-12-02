@@ -767,6 +767,28 @@ func TestE2ECITriage(t *testing.T) {
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
+// Main's checks cannot be read: a red PR waits at ci, and the lead hears once
+// (per error and day), not every tick.
+func TestE2EMainUnreadableTellsTheLead(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.ci = func(string, int) string { return "fail" }
+	h.gh.mainErr = "HTTP 403: Resource not accessible by integration"
+	id := h.bead("unreadable main", "u.txt", "u\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	for i := 0; i < 3; i++ {
+		h.tick()
+	}
+	if s := h.show(id).Stage(); s != beads.StageCI {
+		t.Fatalf("stage %s, want ci while main is unread", s)
+	}
+	if n := strings.Count(h.n.texts(), "cannot be read"); n != 1 {
+		t.Fatalf("want one notice, got %d:\n%s", n, h.n.texts())
+	}
+	if !strings.Contains(h.n.texts(), "HTTP 403") {
+		t.Errorf("notice does not carry the error:\n%s", h.n.texts())
+	}
+}
+
 // Main is red on the same check the PR fails: the bead waits at ci (no move
 // to the author, no rerun), main's checks are read once per tick, and the
 // lead hears once for main's head. When main is green again, the PR, still

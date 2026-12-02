@@ -39,6 +39,7 @@ type fakeGitHub struct {
 	attempt map[string]int                        // reruns per head
 	refused map[string]bool                       // merge methods GitHub refuses despite the rules
 	mainRed bool                                  // check "test" fails at main's head
+	mainErr string                                // Checks fails with this, when set
 	reads   int                                   // Checks calls
 }
 
@@ -269,6 +270,9 @@ func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, erro
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.reads++
+	if g.mainErr != "" {
+		return nil, fmt.Errorf("%s", g.mainErr)
+	}
 	sha, err := g.git("rev-parse", "refs/heads/"+ref)
 	if err != nil {
 		return nil, err
