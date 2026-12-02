@@ -186,7 +186,7 @@ func Decide(v View, p Policy) Action {
 		case "fail":
 			return ciFailed(v, beads.StageCI, p)
 		case "pass":
-			return withFlakes(v, Move{From: beads.StageCI, To: beads.StageReview, Event: "ci.passed", Detail: "→ review"})
+			return Move{From: beads.StageCI, To: beads.StageReview, Event: "ci.passed", Detail: "→ review"}
 		}
 		return Wait{Reason: "CI running"}
 	}
@@ -308,7 +308,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 		}
 		if p.MergeQueue {
 			if v.CI.State == "pass" {
-				out[id] = withFlakes(v, Enqueue{Head: v.PR.HeadRefOid})
+				out[id] = Enqueue{Head: v.PR.HeadRefOid}
 			} else {
 				out[id] = Wait{Reason: "CI running"}
 			}
@@ -324,9 +324,9 @@ func MergeLine(views []View, p Policy) map[string]Action {
 		case v.CI.State != "pass":
 			out[id] = Wait{Reason: "CI running at the head of the merge line"}
 		case p.AutoMerge && len(p.MergeMethods) > 0:
-			out[id] = withFlakes(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid})
+			out[id] = Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}
 		default:
-			out[id] = withFlakes(v, ReadyToMerge{Head: v.PR.HeadRefOid})
+			out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 		}
 	}
 	return out

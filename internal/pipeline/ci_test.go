@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -8,18 +9,26 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
+const macos = "rust (macos-26)"
+
 func failed(conclusion string) github.Check {
-	return github.Check{Typename: "CheckRun", Name: "rust (macos-26)", Status: "COMPLETED", Conclusion: conclusion,
+	return github.Check{Typename: "CheckRun", Name: macos, Status: "COMPLETED", Conclusion: conclusion,
 		DetailsURL: "https://github.com/o/r/actions/runs/46842742683/job/143327200199"}
 }
 
-func ciView(conclusion string, reruns ...string) View {
-	var cs []runrec.Comment
-	for _, kind := range reruns {
-		cs = append(cs, rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h1", "rerun: "+kind, "checks: rust (macos-26)"))
-	}
-	return View{Bead: bead("b", beads.StageCI), History: hist(cs...), PR: pr("h1"),
+// ciView is a red CI at head h1 with the given records before it.
+func ciView(conclusion string, records ...runrec.Comment) View {
+	return View{Bead: bead("b", beads.StageCI), History: hist(records...), PR: pr("h1"),
 		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}}
+}
+
+func rerunRec(kind string) runrec.Comment {
+	return rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h1", "rerun: "+kind, "checks: "+macos)
+}
+
+func authorRec(head string, extra ...string) runrec.Comment {
+	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: sonnet", "head: " + head,
+		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
 }
 
 func TestTriageCI(t *testing.T) {
@@ -30,43 +39,32 @@ func TestTriageCI(t *testing.T) {
 	}{
 		{"cancelled: rerun", ciView("CANCELLED"), "Rerun:infra"},
 		{"timed out: rerun", ciView("TIMED_OUT"), "Rerun:infra"},
-		{"cancelled twice: rerun again", ciView("CANCELLED", "infra"), "Rerun:infra"},
-		{"cancelled after the limit: lead", ciView("CANCELLED", "infra", "infra"), "Escalate"},
-		{"failure: one rerun to verify", ciView("FAILURE"), "Rerun:verify"},
-		{"failure after a cancelled rerun: verify", ciView("FAILURE", "infra"), "Rerun:verify"},
-		{"failed again after verify: author", ciView("FAILURE", "verify"), "Move:stage:changes"},
+		{"cancelled once more: rerun", ciView("CANCELLED", rerunRec("infra")), "Rerun:infra"},
+		{"cancelled after the limit: lead", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra")), "Escalate"},
+		{"a failed check: straight to the author", ciView("FAILURE"), "Move:stage:changes"},
+		{"author called it flaky: bead, then rerun", ciView("FAILURE", authorRec("h1", "flaky: "+macos)), "Followups+Rerun:flaky"},
+		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
+		{"flaky claim for another check: author", ciView("FAILURE", authorRec("h1", "flaky: e2e")), "Move:stage:changes"},
+		{"failed again after the flaky rerun: author", ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), "Move:stage:changes"},
 	}
 	for _, c := range cases {
 		if got := describe(Decide(c.v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
 	}
-	// A new head starts a fresh count.
-	v := ciView("FAILURE", "verify")
-	v.PR.HeadRefOid = "h2"
-	if got := describe(Decide(v, policy())); got != "Rerun:verify" {
-		t.Errorf("new head: %s", got)
-	}
 	// Not an Actions job: cannot be rerun from here.
-	v = ciView("FAILURE")
+	v := ciView("FAILURE", authorRec("h1", "flaky: "+macos))
 	v.CI.Failed[0].DetailsURL = "https://ci.example.com/build/1"
 	if got := describe(Decide(v, policy())); got != "Move:stage:changes" {
 		t.Errorf("external CI: %s", got)
 	}
 }
 
-func TestFlakyFiledWhenRerunPasses(t *testing.T) {
-	v := ciView("FAILURE", "verify")
-	v.CI = github.CI{State: "pass"}
-	a, ok := Decide(v, policy()).(WithFollowups)
-	if !ok || len(a.Beads) != 1 || a.Beads[0].Title != "Fix flaky CI check: rust (macos-26)" || describe(a.Then) != "Move:stage:review" {
-		t.Fatalf("%#v", Decide(v, policy()))
-	}
-	// An infra rerun that passes is not a flake.
-	v = ciView("CANCELLED", "infra")
-	v.CI = github.CI{State: "pass"}
-	if got := describe(Decide(v, policy())); got != "Move:stage:review" {
-		t.Fatalf("infra pass: %s", got)
+func TestFlakyBeadCarriesEvidence(t *testing.T) {
+	a := Decide(ciView("FAILURE", authorRec("h1", "flaky: "+macos)), policy()).(WithFollowups)
+	b := a.Beads[0]
+	if b.Title != "Fix flaky CI check: "+macos || b.DiscoveredFrom != "b" || !strings.Contains(b.Description, "races on a shared port") {
+		t.Fatalf("%+v", b)
 	}
 }
 
