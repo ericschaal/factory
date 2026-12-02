@@ -41,6 +41,7 @@ const (
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
 	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
+	ModeNoPR        = "no-pr"       // a bead past implement had no PR: sent back to implement
 )
 
 // Record is one parsed run record.
@@ -247,6 +248,28 @@ func (h *History) Author() *Record {
 // dispatcher itself.
 const FactoryAuthor = "factory-"
 
+// fromLead reports whether comment i is the lead's: a plain comment (not a
+// run record) by someone other than a factory run. A factory run's comment
+// that is not a valid record (a garbled record) is not the lead's.
+func (h *History) fromLead(i int) bool {
+	return h.Records[i] == nil && !strings.HasPrefix(h.Comments[i].Author, FactoryAuthor)
+}
+
+// SinceLead is the history after the lead's latest comment, or all of it
+// when the lead has not commented. Counts the dispatcher keeps for its own
+// escalations read it, so the lead's answer starts them afresh.
+func (h *History) SinceLead() *History {
+	if h == nil {
+		return nil
+	}
+	for i := len(h.Records) - 1; i >= 0; i-- {
+		if h.fromLead(i) {
+			return &History{Comments: h.Comments[i+1:], Records: h.Records[i+1:]}
+		}
+	}
+	return h
+}
+
 // RecentFailures counts failed runs since the last real progress: newest
 // first, it counts dispatcher crash and timeout records, skips interruptions
 // (a usage limit is not a failure) and stops at anything else, including a
@@ -258,10 +281,10 @@ func (h *History) RecentFailures() int {
 	for i := len(h.Records) - 1; i >= 0; i-- {
 		r := h.Records[i]
 		switch {
-		case r == nil && strings.HasPrefix(h.Comments[i].Author, FactoryAuthor):
-			continue
-		case r == nil:
+		case h.fromLead(i):
 			return n
+		case r == nil:
+			continue
 		case r.Failure():
 			n++
 		case r.Skill() == SkillDispatch && r.Mode() == ModeInterrupted:
