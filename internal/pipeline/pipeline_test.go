@@ -209,6 +209,28 @@ func TestMergeLinePR120(t *testing.T) {
 	}
 }
 
+// Main is red: the head of the line fails the same check, so it waits out of
+// the line, and the PR behind it (a fix for main, green) merges.
+func TestMergeLineNotHeldByRedMain(t *testing.T) {
+	p := policy()
+	p.AutoMerge = true
+	red := []github.Check{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}}
+	a := line("a", "a1", "a1", t0, true)
+	a.CI = github.CI{State: "fail", Failed: red}
+	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
+	a.Main, b.Main = github.CI{State: "fail", Failed: red}, github.CI{State: "fail", Failed: red}
+	got := MergeLine([]View{a, b}, p)
+	if describe(got["a"]) != "Wait" || describe(got["b"]) != "Merge" {
+		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+	// Main is green again: a is the PR's own red, triaged at the head.
+	a.Main, b.Main = github.CI{State: "pass"}, github.CI{State: "pass"}
+	got = MergeLine([]View{a, b}, p)
+	if describe(got["a"]) != "Move:stage:changes" || describe(got["b"]) != "Wait" {
+		t.Fatalf("green main: a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+}
+
 func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
 	v := line("a", "a2", "a1", t0, false)
 	if describe(MergeLine([]View{v}, policy())["a"]) != "Move:stage:ci" {

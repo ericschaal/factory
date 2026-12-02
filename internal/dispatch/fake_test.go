@@ -38,6 +38,8 @@ type fakeGitHub struct {
 	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending"
 	attempt map[string]int                        // reruns per head
 	refused map[string]bool                       // merge methods GitHub refuses despite the rules
+	mainRed bool                                  // check "test" fails at main's head
+	reads   int                                   // Checks calls
 }
 
 func (g *fakeGitHub) git(args ...string) (string, error) {
@@ -261,6 +263,22 @@ func (g *fakeGitHub) CommentBodies(_ context.Context, n int) ([]string, error) {
 
 func (g *fakeGitHub) FailedLog(context.Context, int64, int) (string, error) {
 	return "--- FAIL: TestSomething", nil
+}
+
+func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reads++
+	sha, err := g.git("rev-parse", "refs/heads/"+ref)
+	if err != nil {
+		return nil, err
+	}
+	c := github.Check{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS",
+		DetailsURL: "https://github.com/o/r/actions/runs/1/job/1"}
+	if g.mainRed {
+		c.Conclusion = "FAILURE"
+	}
+	return &github.Commit{Oid: sha, Checks: []github.Check{c}}, nil
 }
 
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {

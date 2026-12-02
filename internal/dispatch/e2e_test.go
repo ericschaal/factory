@@ -702,6 +702,49 @@ func TestE2ECITriage(t *testing.T) {
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
+// Main is red on the same check the PR fails: the bead waits at ci (no move
+// to the author, no rerun), main's checks are read once per tick, and the
+// lead hears once for main's head. When main is green again, the PR's red is
+// its own and goes to the author.
+func TestE2ERedMainWaits(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRed = true
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("red main", "m.txt", "m\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	for i := 0; i < 4; i++ {
+		h.gh.mu.Lock()
+		before := h.gh.reads
+		h.gh.mu.Unlock()
+		h.tick()
+		h.gh.mu.Lock()
+		n := h.gh.reads - before
+		h.gh.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("main's checks read %d times in one tick", n)
+		}
+	}
+	if s := h.show(id).Stage(); s != beads.StageCI {
+		t.Fatalf("stage %s, want ci while main is red", s)
+	}
+	recs := h.records(id)
+	if n := count(recs, func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI || r.Mode() == runrec.ModeRerun }); n != 0 {
+		t.Fatalf("%d ci or rerun records while main is red", n)
+	}
+	if n := strings.Count(h.n.texts(), "main is red at"); n != 1 {
+		t.Fatalf("want one red-main notice, got %d:\n%s", n, h.n.texts())
+	}
+	if !strings.Contains(h.n.texts(), ": test.") {
+		t.Errorf("notice does not name the check:\n%s", h.n.texts())
+	}
+	h.gh.mu.Lock()
+	h.gh.mainRed = false
+	h.gh.mu.Unlock()
+	h.until("sent to the author", 5, func() bool {
+		return count(h.records(id), func(r *runrec.Record) bool { return r.Mode() == runrec.ModeCI }) > 0
+	})
+}
+
 // The review contract end to end: a first result that does not answer every
 // criterion is repaired in the same session; the review asks for changes
 // on a missing test; the re-review checks the earlier item by its number and

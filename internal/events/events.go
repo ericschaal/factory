@@ -33,6 +33,7 @@ const (
 	FactoryPaused  = "factory.paused"
 	FactoryResumed = "factory.resumed"
 	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for Eric
+	MainRed        = "main.red"    // checks fail at the default branch's head; no bead
 )
 
 // Event is one line of the log.

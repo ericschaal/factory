@@ -54,9 +54,10 @@ Every 45 seconds, and once for each repo, the dispatcher runs these steps:
 1. **Recover.** Finds claims held by factory runs that are no longer running
    (left over from a restart or a crash), stops any leftover process, and
    releases the bead. An interrupted run is not counted as a failure.
-2. **Observe.** Builds one view per pipeline bead: the bead, its run records,
-   its PR, CI on the PR's current head, whether it is behind the default
-   branch, and whether its approval still holds. Run records are read from
+2. **Observe.** Reads the checks at the default branch's head (one GitHub
+   call per repo), then builds one view per pipeline bead: the bead, its run
+   records, its PR, CI on the PR's current head, whether it is behind the
+   default branch, and whether its approval still holds. Run records are read from
    bd only when the bead's comment count has grown since the last read:
    comments are append-only, so an unchanged count means nothing new.
 3. **Decide.** Calls pure functions in `internal/pipeline`:
@@ -173,6 +174,10 @@ running:
 | A check failed (`FAILURE`) | Goes straight to the author (`stage:changes`), with the end of each failed job's log in the brief. The author fixes it, or judges it flaky and unrelated to the change and returns `flaky` with the checks and the evidence, changing nothing. |
 | The author called it flaky at this head | Reruns the failed jobs once. If they fail again, back to the author, with no bead filed. If CI then passes at that head, the flake is confirmed: files a bead "Fix flaky CI check: NAME" with the author's evidence (once; an open bead with the same title is not filed again). |
 | A check from outside GitHub Actions | Cannot be rerun from here: goes back to the author. |
+| Every failed check also fails at the default branch's head | Main is red, not the change: the bead waits where it is, with no move, no rerun and no flaky bead. You get one notice per red main head, naming the checks. A PR in the merge line that waits on this leaves the line, so the line keeps running and a fix for main can merge. Once main is green, a PR still red goes to its author as usual. |
+
+Checks match main's by name. The dispatcher does not revert main or hold the
+merge line for it.
 
 Each rerun is a dispatcher record (`mode: rerun`) with the head, so the
 count survives restarts and a new push starts fresh. In the merge line only

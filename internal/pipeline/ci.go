@@ -158,9 +158,31 @@ func flakyClaim(h *runrec.History, head string) *FlakyClaim {
 	return &FlakyClaim{Checks: splitChecks(a.Get("flaky")), Evidence: a.Handoff()}
 }
 
+// FailsOnMain reports whether every check that failed at the PR head also
+// fails at the default branch's head: main is red, and the author cannot fix
+// it. Checks match by name.
+func FailsOnMain(v View) bool {
+	red := map[string]bool{}
+	for _, c := range v.Main.Failed {
+		red[c.Label()] = true
+	}
+	for _, c := range v.CI.Failed {
+		if !red[c.Label()] {
+			return false
+		}
+	}
+	return len(v.CI.Failed) > 0
+}
+
 // TriageCI decides what a failed CI at the PR head means, for a bead at
 // stage from. It is called only when CI has failed and nothing is pending.
+// When every failed check also fails on main, it waits: no move, no rerun,
+// no flaky bead, since the cause is main's (the lead hears once per red
+// main head).
 func TriageCI(v View, from string, p Policy) Action {
+	if FailsOnMain(v) {
+		return Wait{Reason: "the failed checks fail on " + p.DefaultBranch + " too: " + strings.Join(checkNames(v.CI.Failed), ", ")}
+	}
 	head := v.PR.HeadRefOid
 	infra, rerunnable := true, true
 	var code []github.Check // failed by a check, not by infrastructure

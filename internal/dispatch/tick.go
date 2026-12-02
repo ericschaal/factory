@@ -52,6 +52,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		}
 	}
 	p := d.policy(r)
+	mainCI := d.observeMain(ctx, r)
 	var cands []pipeline.Candidate
 	var merge []pipeline.View
 	for i := range open {
@@ -69,6 +70,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
 		}
+		v.Main = mainCI
 		if stage == beads.StageMerge {
 			merge = append(merge, v)
 			continue
@@ -98,6 +100,31 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.closeMergedWhileWaiting(ctx, r)
 	}
 	d.startRuns(ctx, r, ctrl, cands, busy)
+}
+
+// observeMain reads the checks at the default branch's head, one GitHub call
+// per repo per tick, and tells the lead once per red head. A failed read is
+// read as no failures: PR triage then works as if main were green.
+func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) github.CI {
+	branch := r.Cfg.Repo.DefaultBranch
+	c, err := r.GH.Checks(ctx, branch)
+	if err != nil {
+		d.logf("%s: checks on %s: %v", r.Name, branch, err)
+		return github.CI{}
+	}
+	ci := github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks)
+	if len(ci.Failed) == 0 {
+		return ci
+	}
+	var names []string
+	for _, ch := range ci.Failed {
+		names = append(names, ch.Label())
+	}
+	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: c.Oid}); ok {
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("[%s] %s is red at %s: %s.\nPRs whose failed checks fail on %s too wait for it instead of going to their authors. The merge line keeps running, so a fix can merge.",
+			r.Name, branch, c.Oid[:min(12, len(c.Oid))], strings.Join(names, ", "), branch)})
+	}
+	return ci
 }
 
 // closeMergedWhileWaiting closes out a bead that waits on the lead but whose

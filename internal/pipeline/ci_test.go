@@ -22,6 +22,17 @@ func ciView(conclusion string, records ...runrec.Comment) View {
 		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}}
 }
 
+// onMain sets the checks named to fail at the default branch's head.
+func onMain(v View, names ...string) View {
+	for _, n := range names {
+		c := failed("FAILURE")
+		c.Name = n
+		v.Main.Failed = append(v.Main.Failed, c)
+	}
+	v.Main.State = "fail"
+	return v
+}
+
 func rerunRec(kind string) runrec.Comment {
 	return rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h1", "rerun: "+kind, "checks: "+macos)
 }
@@ -54,11 +65,24 @@ func TestTriageCI(t *testing.T) {
 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
 		{"flaky claim for another check: author", ciView("FAILURE", authorRec("h1", "flaky: e2e")), "Move:stage:changes"},
 		{"failed again after the flaky rerun: author", ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), "Move:stage:changes"},
+		{"fails on main too: wait", onMain(ciView("FAILURE"), macos), "Wait"},
+		{"fails on main too, called flaky: wait, no rerun", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos)), macos), "Wait"},
+		{"fails on main too after a flaky rerun: wait", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), macos), "Wait"},
+		{"cancelled, and main fails it: wait, no rerun", onMain(ciView("CANCELLED"), macos), "Wait"},
+		{"main fails another check: author", onMain(ciView("FAILURE"), "e2e"), "Move:stage:changes"},
 	}
 	for _, c := range cases {
 		if got := describe(Decide(c.v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
+	}
+	// Only one of the PR's failed checks fails on main: the other is the PR's.
+	v2 := onMain(ciView("FAILURE"), macos)
+	other := failed("FAILURE")
+	other.Name = "e2e"
+	v2.CI.Failed = append(v2.CI.Failed, other)
+	if got := describe(Decide(v2, policy())); got != "Move:stage:changes" {
+		t.Errorf("one of two fails on main: %s", got)
 	}
 	// Not an Actions job: cannot be rerun from here.
 	v := ciView("FAILURE", authorRec("h1", "flaky: "+macos))
