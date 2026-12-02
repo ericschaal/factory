@@ -295,6 +295,9 @@ type logCmd struct {
 }
 
 func (c logCmd) Run(ctx context.Context) error {
+	if c.N < 0 {
+		return fmt.Errorf("-n must be 0 or more")
+	}
 	g, err := config.LoadGlobal()
 	if err != nil {
 		return err
