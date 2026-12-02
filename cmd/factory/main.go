@@ -4,7 +4,7 @@
 //	factory add <path>        register a repo that already has .factory/config.toml
 //	factory run               run the dispatcher in the foreground
 //	factory status            live runs, the merge line, what waits on you
-//	factory log [-f] [--bead id] [--event name]
+//	factory log [-f] [--bead id] [--event name] [-n N]
 //	factory pause | resume    stop or restart new runs
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
@@ -13,7 +13,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -21,11 +20,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/alecthomas/kong"
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
@@ -38,109 +37,132 @@ import (
 	"github.com/ericschaal/factory/internal/plugin"
 )
 
-const usage = `usage: factory <command>
-
-  init                     onboard the current repo
-  add <path>               register a repo that already has .factory/config.toml
-  run                      run the dispatcher in the foreground
-  status                   live runs, the merge line, what waits on you
-  log [-f] [--bead ID] [--event NAME]
-                           the event log of every registered repo
-  pause | resume           stop or restart new runs (running agents finish)
-  cap N                    global cap on concurrent runs
-  answer ID "TEXT"         answer an escalation; the bead goes back to work
-  plan [GOAL]              talk with the planner (plan-beads) in this repo
-`
+// cli is the command line: one struct per command, each with its own --help.
+type cli struct {
+	Init   initCmd   `cmd:"" help:"Onboard the current repo."`
+	Add    addCmd    `cmd:"" help:"Register a repo that already has .factory/config.toml."`
+	Run    runCmd    `cmd:"" help:"Run the dispatcher in the foreground."`
+	Status statusCmd `cmd:"" help:"Live runs, the merge line, what waits on you."`
+	Log    logCmd    `cmd:"" help:"The event log of every registered repo."`
+	Pause  pauseCmd  `cmd:"" help:"Stop new runs (running agents finish)."`
+	Resume resumeCmd `cmd:"" help:"Restart new runs."`
+	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
+	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
+	Plan   planCmd   `cmd:"" help:"Talk with the planner (plan-beads) in this repo."`
+}
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := runCmd(ctx, os.Args[1], os.Args[2:]); err != nil {
+	var c cli
+	k := kong.Parse(&c,
+		kong.Name("factory"),
+		kong.Description("Runs the dispatcher and its controls."),
+		kong.UsageOnError(),
+		kong.BindTo(ctx, (*context.Context)(nil)))
+	if err := k.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "factory:", err)
 		os.Exit(1)
 	}
 }
 
-func runCmd(ctx context.Context, cmd string, args []string) error {
-	switch cmd {
-	case "init":
-		wd, _ := os.Getwd()
-		return initrepo.Run(ctx, wd, initrepo.IO{In: os.Stdin, Out: os.Stdout})
-	case "add":
-		if len(args) != 1 {
-			return fmt.Errorf("usage: factory add <path>")
-		}
-		p, err := filepath.Abs(args[0])
-		if err != nil {
-			return err
-		}
-		if _, err := config.LoadRepo(p); err != nil {
-			return fmt.Errorf("%s has no usable .factory/config.toml (run factory init there): %w", p, err)
-		}
-		added, err := config.AddRepo(p)
-		if err == nil {
-			fmt.Println(map[bool]string{true: "Registered " + p, false: p + " is already registered"}[added])
-		}
-		return err
-	case "run":
-		return run(ctx)
-	case "status":
-		g, repos, err := load(ctx, false)
-		if err != nil {
-			return err
-		}
-		fmt.Println(dispatch.Status(ctx, g, repos))
-		return nil
-	case "log":
-		return logCmd(ctx, args)
-	case "pause", "resume":
-		_, repos, err := load(ctx, false)
-		if err != nil {
-			return err
-		}
-		fmt.Println(dispatch.Pause(repos, cmd == "pause"))
-		return nil
-	case "cap":
-		if len(args) != 1 {
-			return fmt.Errorf("usage: factory cap N")
-		}
-		n, err := strconv.Atoi(args[0])
-		if err != nil || n < 0 {
-			return fmt.Errorf("cap must be a whole number ≥ 0")
-		}
-		if _, err := config.UpdateControl(func(c *config.Control) { c.Cap = n }); err != nil {
-			return err
-		}
-		fmt.Printf("Global cap set to %d.\n", n)
-		return nil
-	case "answer":
-		if len(args) != 2 {
-			return fmt.Errorf(`usage: factory answer <bead id> "text"`)
-		}
-		_, repos, err := load(ctx, false)
-		if err != nil {
-			return err
-		}
-		r, err := repoFor(repos, args[0])
-		if err != nil {
-			return err
-		}
-		msg, err := dispatch.Answer(ctx, r, args[0], args[1])
-		if err == nil {
-			fmt.Println(msg)
-		}
-		return err
-	case "plan":
-		return plan(ctx, strings.TrimSpace(strings.Join(args, " ")))
-	case "help", "-h", "--help":
-		fmt.Print(usage)
-		return nil
+type initCmd struct{}
+
+func (initCmd) Run(ctx context.Context) error {
+	wd, _ := os.Getwd()
+	return initrepo.Run(ctx, wd, initrepo.IO{In: os.Stdin, Out: os.Stdout})
+}
+
+type addCmd struct {
+	Path string `arg:"" help:"Repo to register." type:"path"`
+}
+
+func (c addCmd) Run() error {
+	p := c.Path
+	if _, err := config.LoadRepo(p); err != nil {
+		return fmt.Errorf("%s has no usable .factory/config.toml (run factory init there): %w", p, err)
 	}
-	return fmt.Errorf("unknown command %q\n%s", cmd, usage)
+	added, err := config.AddRepo(p)
+	if err == nil {
+		fmt.Println(map[bool]string{true: "Registered " + p, false: p + " is already registered"}[added])
+	}
+	return err
+}
+
+type runCmd struct{}
+
+func (runCmd) Run(ctx context.Context) error { return run(ctx) }
+
+type statusCmd struct{}
+
+func (statusCmd) Run(ctx context.Context) error {
+	g, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	fmt.Println(dispatch.Status(ctx, g, repos))
+	return nil
+}
+
+type pauseCmd struct{}
+
+func (pauseCmd) Run(ctx context.Context) error { return setPaused(ctx, true) }
+
+type resumeCmd struct{}
+
+func (resumeCmd) Run(ctx context.Context) error { return setPaused(ctx, false) }
+
+func setPaused(ctx context.Context, paused bool) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	fmt.Println(dispatch.Pause(repos, paused))
+	return nil
+}
+
+type capCmd struct {
+	N int `arg:"" help:"Maximum concurrent runs (0 or more)."`
+}
+
+func (c capCmd) Run() error {
+	if c.N < 0 {
+		return fmt.Errorf("cap must be a whole number ≥ 0")
+	}
+	if _, err := config.UpdateControl(func(ct *config.Control) { ct.Cap = c.N }); err != nil {
+		return err
+	}
+	fmt.Printf("Global cap set to %d.\n", c.N)
+	return nil
+}
+
+type answerCmd struct {
+	ID   string `arg:"" help:"Bead id."`
+	Text string `arg:"" help:"Your answer."`
+}
+
+func (c answerCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	r, err := repoFor(repos, c.ID)
+	if err != nil {
+		return err
+	}
+	msg, err := dispatch.Answer(ctx, r, c.ID, c.Text)
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
+}
+
+type planCmd struct {
+	Goal []string `arg:"" optional:"" help:"What to plan; omit to start an open conversation."`
+}
+
+func (c planCmd) Run(ctx context.Context) error {
+	return plan(ctx, strings.TrimSpace(strings.Join(c.Goal, " ")))
 }
 
 // load reads the global config and every registered repo. withPlugin
@@ -219,20 +241,19 @@ func run(ctx context.Context) error {
 	return d.Run(ctx)
 }
 
-func logCmd(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("log", flag.ContinueOnError)
-	follow := fs.Bool("f", false, "follow")
-	bead := fs.String("bead", "", "only this bead")
-	ev := fs.String("event", "", "only events starting with this name")
-	n := fs.Int("n", 50, "lines of history")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+type logCmd struct {
+	Follow bool   `short:"f" help:"Follow new events."`
+	Bead   string `help:"Only this bead." placeholder:"ID"`
+	Event  string `help:"Only events starting with this name." placeholder:"NAME"`
+	N      int    `short:"n" default:"50" help:"Lines of history."`
+}
+
+func (c logCmd) Run(ctx context.Context) error {
 	g, err := config.LoadGlobal()
 	if err != nil {
 		return err
 	}
-	filter := events.Filter{Bead: *bead, Event: *ev}
+	filter := events.Filter{Bead: c.Bead, Event: c.Event}
 	type src struct {
 		path string
 		off  int64
@@ -257,13 +278,13 @@ func logCmd(ctx context.Context, args []string) error {
 			shown = append(shown, e)
 		}
 	}
-	if len(shown) > *n {
-		shown = shown[len(shown)-*n:]
+	if len(shown) > c.N {
+		shown = shown[len(shown)-c.N:]
 	}
 	for _, e := range shown {
 		fmt.Println(events.Format(e))
 	}
-	if !*follow {
+	if !c.Follow {
 		return nil
 	}
 	t := time.NewTicker(500 * time.Millisecond)
