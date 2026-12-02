@@ -1,15 +1,14 @@
 package notify
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os/exec"
 	"strings"
-	"time"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 )
 
 // KeychainService is the keychain item holding the bot token:
@@ -33,158 +32,121 @@ type Telegram struct {
 	ChatID int64
 	// BaseURL is https://api.telegram.org unless a test overrides it.
 	BaseURL string
-	Client  *http.Client
 	// OnError reports polling errors; nil drops them.
 	OnError func(error)
 }
 
-func (t *Telegram) url(method string) string {
-	base := t.BaseURL
-	if base == "" {
-		base = "https://api.telegram.org"
+func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
+	opts = append([]bot.Option{
+		bot.WithSkipGetMe(),
+		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
+		bot.WithErrorsHandler(func(err error) {
+			if t.OnError != nil {
+				t.OnError(t.scrubbed(err))
+			}
+		}),
+	}, opts...)
+	if t.BaseURL != "" {
+		opts = append(opts, bot.WithServerURL(t.BaseURL))
 	}
-	return fmt.Sprintf("%s/bot%s/%s", base, t.Token, method)
+	b, err := bot.New(t.Token, opts...)
+	if err != nil {
+		return nil, t.scrubbed(err)
+	}
+	return b, nil
 }
 
-func (t *Telegram) call(ctx context.Context, method string, body any, out any) error {
-	b, err := json.Marshal(body)
-	if err != nil {
+// scrubbed keeps the token out of error messages and logs.
+func (t *Telegram) scrubbed(err error) error {
+	if err == nil || t.Token == "" {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url(method), bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c := t.Client
-	if c == nil {
-		c = &http.Client{Timeout: 70 * time.Second}
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return fmt.Errorf("telegram %s: %s", method, scrub(err.Error(), t.Token))
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	var env struct {
-		OK          bool            `json:"ok"`
-		Description string          `json:"description"`
-		Result      json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("telegram %s: %s", method, resp.Status)
-	}
-	if !env.OK {
-		return fmt.Errorf("telegram %s: %s", method, env.Description)
-	}
-	if out != nil {
-		return json.Unmarshal(env.Result, out)
-	}
-	return nil
-}
-
-// scrub keeps the token out of error messages and logs.
-func scrub(s, token string) string {
-	if token == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, token, "<token>")
+	return errors.New(strings.ReplaceAll(err.Error(), t.Token, "<token>"))
 }
 
 // Send posts a message, with one button per option.
 func (t *Telegram) Send(ctx context.Context, m Message) error {
-	body := map[string]any{"chat_id": t.ChatID, "text": m.Text, "disable_web_page_preview": true}
-	if len(m.Options) > 0 {
-		var row []map[string]string
-		for _, o := range m.Options {
-			row = append(row, map[string]string{"text": o.Label, "callback_data": o.Data})
-		}
-		body["reply_markup"] = map[string]any{"inline_keyboard": [][]map[string]string{row}}
+	b, err := t.newBot()
+	if err != nil {
+		return err
 	}
-	return t.call(ctx, "sendMessage", body, nil)
+	p := &bot.SendMessageParams{
+		ChatID:             t.ChatID,
+		Text:               m.Text,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: bot.True()},
+	}
+	if len(m.Options) > 0 {
+		var row []models.InlineKeyboardButton
+		for _, o := range m.Options {
+			row = append(row, models.InlineKeyboardButton{Text: o.Label, CallbackData: o.Data})
+		}
+		p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{row}}
+	}
+	if _, err := b.SendMessage(ctx, p); err != nil {
+		return fmt.Errorf("telegram sendMessage: %w", t.scrubbed(err))
+	}
+	return nil
 }
 
-type update struct {
-	UpdateID int64 `json:"update_id"`
-	Message  *struct {
-		Text string `json:"text"`
-		Chat struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-		ReplyTo *struct {
-			Text string `json:"text"`
-		} `json:"reply_to_message"`
-	} `json:"message"`
-	Callback *struct {
-		ID      string `json:"id"`
-		Data    string `json:"data"`
-		Message *struct {
-			Text string `json:"text"`
-			Chat struct {
-				ID int64 `json:"id"`
-			} `json:"chat"`
-		} `json:"message"`
-	} `json:"callback_query"`
-}
-
-// Replies long-polls getUpdates. Only the configured chat is heard; anything
+// Replies long-polls for updates. Only the configured chat is heard; anything
 // else is dropped.
 func (t *Telegram) Replies(ctx context.Context) <-chan Reply {
 	ch := make(chan Reply)
+	emit := func(r Reply) {
+		select {
+		case ch <- r:
+		case <-ctx.Done():
+		}
+	}
 	go func() {
 		defer close(ch)
-		var offset int64
-		for ctx.Err() == nil {
-			var ups []update
-			err := t.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 50, "allowed_updates": []string{"message", "callback_query"}}, &ups)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
+		b, err := t.newBot(
+			bot.WithNotAsyncHandlers(), // keep replies in order
+			bot.WithDefaultHandler(func(ctx context.Context, b *bot.Bot, u *models.Update) {
+				if r, ok := t.toReply(ctx, b, u); ok {
+					emit(r)
 				}
-				if t.OnError != nil {
-					t.OnError(err)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(15 * time.Second):
-				}
-				continue
+			}),
+		)
+		if err != nil {
+			if t.OnError != nil {
+				t.OnError(err)
 			}
-			for _, u := range ups {
-				offset = u.UpdateID + 1
-				r, ok := t.toReply(ctx, u)
-				if !ok {
-					continue
-				}
-				select {
-				case ch <- r:
-				case <-ctx.Done():
-					return
-				}
-			}
+			return
 		}
+		b.Start(ctx)
 	}()
 	return ch
 }
 
-func (t *Telegram) toReply(ctx context.Context, u update) (Reply, bool) {
+func (t *Telegram) toReply(ctx context.Context, b *bot.Bot, u *models.Update) (Reply, bool) {
 	switch {
 	case u.Message != nil:
 		if u.Message.Chat.ID != t.ChatID {
 			return Reply{}, false
 		}
 		r := Reply{Text: u.Message.Text}
-		if u.Message.ReplyTo != nil {
-			r.ReplyTo = u.Message.ReplyTo.Text
+		if u.Message.ReplyToMessage != nil {
+			r.ReplyTo = u.Message.ReplyToMessage.Text
 		}
 		return r, true
-	case u.Callback != nil:
-		if u.Callback.Message == nil || u.Callback.Message.Chat.ID != t.ChatID {
+	case u.CallbackQuery != nil:
+		cb := u.CallbackQuery
+		// Telegram sends an old or deleted message as inaccessible: it has
+		// a chat but no text.
+		var chat int64
+		var text string
+		switch {
+		case cb.Message.Message != nil:
+			chat, text = cb.Message.Message.Chat.ID, cb.Message.Message.Text
+		case cb.Message.InaccessibleMessage != nil:
+			chat = cb.Message.InaccessibleMessage.Chat.ID
+		}
+		if chat != t.ChatID {
 			return Reply{}, false
 		}
-		_ = t.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": u.Callback.ID}, nil)
-		return Reply{Data: u.Callback.Data, ReplyTo: u.Callback.Message.Text}, true
+		_, _ = b.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: cb.ID})
+		return Reply{Data: cb.Data, ReplyTo: text}, true
 	}
 	return Reply{}, false
 }
