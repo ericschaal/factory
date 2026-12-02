@@ -71,3 +71,22 @@ func TestWriteReview(t *testing.T) {
 		t.Fatalf("%+v %+v", r.Fields, r.Review)
 	}
 }
+
+func TestRecentFailures(t *testing.T) {
+	crash := Write{Run: "factory-1", Mode: ModeCrash, Outcome: ModeCrash}.String()
+	c := func(author, text string) Comment { return Comment{Author: author, Text: text} }
+	for _, tc := range []struct {
+		name string
+		cs   []Comment
+		want int
+	}{
+		{"two crashes", []Comment{c("factory-1", crash), c("factory-2", crash)}, 2},
+		{"lead's answer resets", []Comment{c("factory-1", crash), c("Eric", "Retry."), c("factory-2", crash)}, 1},
+		{"garbled run record does not reset", []Comment{c("factory-1", crash), c("factory-2", "factory-run v2\n{not json"), c("factory-2", crash)}, 2},
+		{"plain comment from a run does not reset", []Comment{c("factory-1", crash), c("factory-2", "done, I think"), c("factory-dispatcher", crash)}, 2},
+	} {
+		if got := NewHistory(tc.cs).RecentFailures(); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
