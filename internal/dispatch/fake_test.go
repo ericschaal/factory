@@ -304,6 +304,8 @@ func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error
 	f.specs = append(f.specs, s)
 	f.mu.Unlock()
 	r := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
+	// Scripts run on this goroutine, not the test's, so they are not marked
+	// t.Helper: a helper's failure would be reported at the next line.
 	go func() {
 		r.res = f.script(s)(ctx, s, r.killed)
 		close(r.done)

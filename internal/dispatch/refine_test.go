@@ -64,7 +64,6 @@ func TestE2ERefine(t *testing.T) {
 			return h.implement // the bead refinement made ready
 		}
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			t.Helper()
 			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) || !slices.Contains(s.DisallowedTools, "Bash") {
 				t.Errorf("tools: %v, refused %v", s.AllowedTools, s.DisallowedTools)
 			}

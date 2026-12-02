@@ -268,7 +268,6 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 // review plays review-pr: it reads its input and returns a typed result,
 // approving everything unless h.verdict says otherwise.
 func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
-	h.t.Helper()
 	in := h.job(s).Review.In
 	if s.Dir != in.Worktree || in.PR.Head == "" {
 		h.t.Errorf("review spec without the PR checkout: %+v", s)
@@ -790,7 +789,6 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
-		t.Helper()
 		switch {
 		case in.Round == 1 && !s.Resume:
 			rev := approve(in)
@@ -1063,7 +1061,6 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	turns := 0
 	h.be.script = func(s agent.Spec) script {
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			t.Helper()
 			if s.JSONSchema != PlanSchema {
 				t.Errorf("planning run without the plan schema")
 			}
