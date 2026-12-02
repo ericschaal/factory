@@ -315,7 +315,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		ev.Event, ev.Detail = events.ReadyToMerge, a.Head
 		if ok, _ := r.Log.Once(ev); ok {
 			d.send(ctx, notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
-				Line: "Reviewed and green. Merge it when you are ready."}.Message())
+				Line: "Reviewed and green; merge when you are ready."}.Message())
 		}
 	}
 }

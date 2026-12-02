@@ -40,7 +40,7 @@ func TestTelegram(t *testing.T) {
 			served = true
 			w.Write([]byte(`{"ok":true,"result":[
 				{"update_id":1,"message":{"message_id":1,"date":1,"text":"intruder","chat":{"id":999}}},
-				{"update_id":2,"message":{"message_id":2,"date":1,"text":"Go with B","chat":{"id":42},"reply_to_message":{"text":"❓ Your call: Retry\nKeep it?\n[prysm] prysm-clq"}}},
+				{"update_id":2,"message":{"message_id":2,"date":1,"text":"Go with B","chat":{"id":42},"reply_to_message":{"text":"❓ Your call Retry\nKeep it?\n[prysm] prysm-clq"}}},
 				{"update_id":3,"callback_query":{"id":"cb","data":"ans|prysm|prysm-clq|A","message":{"message_id":7,"date":1,"text":"[prysm] prysm-clq","chat":{"id":42}}}},
 				{"update_id":4,"callback_query":{"id":"cb2","data":"other","message":{"message_id":8,"date":0,"chat":{"id":999}}}},
 				{"update_id":5,"callback_query":{"id":"cb3","data":"old","message":{"message_id":9,"date":0,"chat":{"id":42}}}}
@@ -52,7 +52,7 @@ func TestTelegram(t *testing.T) {
 	tg := &Telegram{Token: "TOKEN", ChatID: 42, BaseURL: srv.URL}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := tg.Send(ctx, Message{Text: "hi", Options: []Option{{Label: "A", Data: "x"}, {Label: "Open PR", URL: "https://pr"}}}); err != nil {
+	if err := tg.Send(ctx, Message{Text: "<b>hi</b>", HTML: true, Options: []Option{{Label: "A", Data: "x"}}}); err != nil {
 		t.Fatal(err)
 	}
 	ch := tg.Replies(ctx)
@@ -71,8 +71,7 @@ func TestTelegram(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// Reply buttons on the first row, the link on the second.
-	if sent[0]["chat_id"] != "42" || !strings.Contains(sent[0]["reply_markup"], `[[{"text":"A","callback_data":"x"}],[{"text":"Open PR","url":"https://pr"}]]`) {
+	if sent[0]["chat_id"] != "42" || sent[0]["parse_mode"] != "HTML" || !strings.Contains(sent[0]["reply_markup"], `[[{"text":"A","callback_data":"x"}]]`) {
 		t.Fatalf("send: %+v", sent[0])
 	}
 }
