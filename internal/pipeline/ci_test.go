@@ -103,8 +103,13 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 	// The merge line files it too, ahead of what it does with the PR.
 	m := passView(beads.StageMerge, claim, flakyRerun())
 	m.Approval = Approval{Reviewed: "h1", Since: t0, Valid: true}
-	if got := describe(MergeLine([]View{m}, policy())["b"]); got != "Followups+ReadyToMerge" {
-		t.Errorf("merge line: %s", got)
+	got := MergeLine([]View{m}, policy())["b"]
+	if describe(got) != "Followups+ReadyToMerge" {
+		t.Errorf("merge line: %s", describe(got))
+	}
+	// The lead's list still sees the PR as ready to merge.
+	if _, ok := Final(got).(ReadyToMerge); !ok {
+		t.Errorf("final: %#v", Final(got))
 	}
 }
 

@@ -59,6 +59,18 @@ type WithFollowups struct {
 	Then  Action
 }
 
+// Final is the action a ends in: Then for WithFollowups, else a itself. A
+// reader that asks what happens to the bead (not what to file) uses it.
+func Final(a Action) Action {
+	for {
+		f, ok := a.(WithFollowups)
+		if !ok {
+			return a
+		}
+		a = f.Then
+	}
+}
+
 func (Rerun) action()         {}
 func (WithFollowups) action() {}
 
