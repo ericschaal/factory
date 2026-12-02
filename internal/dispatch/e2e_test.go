@@ -268,6 +268,7 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 // review plays review-pr: it reads its input and returns a typed result,
 // approving everything unless h.verdict says otherwise.
 func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+	h.t.Helper()
 	in := h.job(s).Review.In
 	if s.Dir != in.Worktree || in.PR.Head == "" {
 		h.t.Errorf("review spec without the PR checkout: %+v", s)
