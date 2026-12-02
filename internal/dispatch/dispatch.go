@@ -33,6 +33,7 @@ import (
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // GitHub is what the dispatcher needs from GitHub. *github.Client implements
@@ -69,7 +70,7 @@ const (
 	StuckAfter      = 24 * time.Hour
 	LimitProbe      = time.Hour // retry after a usage limit with no reset time
 	actorDispatcher = "factory-dispatcher"
-	runPrefix       = "factory-"
+	runPrefix       = runrec.FactoryAuthor
 )
 
 // Dispatcher runs the loop.
