@@ -47,15 +47,9 @@ func isConflict(err error) bool {
 // refused method is then replaced); the second refusal at the same head
 // goes to the lead. A changed head is a new attempt. A merge GitHub already
 // accepted at this head is not asked for again: the PR is waiting to merge.
-// factory drop writes its request from another process, maybe after this
-// tick listed the bead, so the bead is read again just before the merge; a
-// drop request found then leaves the drop to the next tick.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
 	b := v.Bead
-	if r.Log.Seen(b.ID, events.MergePending, m.Head) {
-		return
-	}
-	if now, err := r.BD.Show(ctx, b.ID); err != nil || now.Has(beads.DropRequested) {
+	if r.Log.Seen(b.ID, events.MergePending, m.Head) || d.dropRequestedNow(ctx, r, b.ID) {
 		return
 	}
 	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
@@ -94,6 +88,33 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	}
 	v.PR = pr
 	d.postMerge(ctx, r, v)
+}
+
+// enqueue hands the head of the line to GitHub's merge queue, once per head.
+func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pipeline.Enqueue) {
+	b := v.Bead
+	if r.Log.Seen(b.ID, events.MergeQueued, q.Head) || d.dropRequestedNow(ctx, r, b.ID) {
+		return
+	}
+	method := "merge"
+	if p := d.policy(r); len(p.MergeMethods) > 0 {
+		method = p.MergeMethods[0]
+	}
+	if err := r.GH.Merge(ctx, v.PR.Number, method, q.Head); err != nil {
+		d.logf("%s %s: merge queue: %v", r.Name, b.ID, err)
+		return
+	}
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeQueued, Detail: q.Head, Link: v.PR.URL})
+}
+
+// dropRequestedNow reads bead id again and says whether it must not be
+// merged: it has a drop request, or cannot be read. factory drop writes its
+// request from another process, maybe after this tick listed the bead, so
+// merge and enqueue ask just before GitHub; the next tick carries out the
+// drop.
+func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) bool {
+	b, err := r.BD.Show(ctx, id)
+	return err != nil || b.Has(beads.DropRequested)
 }
 
 // postMerge closes out a merged bead: files the merge review's follow-ups,

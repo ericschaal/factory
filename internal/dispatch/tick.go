@@ -395,19 +395,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a)
 	case pipeline.Enqueue:
-		if r.Log.Seen(b.ID, events.MergeQueued, a.Head) {
-			return
-		}
-		method := "merge"
-		if p := d.policy(r); len(p.MergeMethods) > 0 {
-			method = p.MergeMethods[0]
-		}
-		if err := r.GH.Merge(ctx, v.PR.Number, method, a.Head); err != nil {
-			d.logf("%s %s: merge queue: %v", r.Name, b.ID, err)
-			return
-		}
-		ev.Event, ev.Detail = events.MergeQueued, a.Head
-		_ = r.Log.Add(ev)
+		d.enqueue(ctx, r, v, a)
 	case pipeline.Rerun:
 		d.rerun(ctx, r, v, a)
 	case pipeline.WithFollowups:
