@@ -16,7 +16,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/filelock"
 )
 
@@ -178,7 +178,7 @@ func (m *Models) check() error {
 			return fmt.Errorf("models.%s: no model", r.key)
 		}
 		for _, id := range *r.list {
-			if p, model := agent.Split(id); p == "" || model == "" {
+			if p, model := agentrun.Split(id); p == "" || model == "" {
 				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
 			}
 		}
@@ -279,13 +279,36 @@ func decodeFile(path string, v any) error {
 type Control struct {
 	Cap    int  `json:"cap"`
 	Paused bool `json:"paused"`
-	// LimitUntil holds, by provider, when its usage limit resets: until then
-	// no run on that provider starts. Its key is new: the old limit_until
-	// held one time for every provider.
-	LimitUntil map[string]time.Time `json:"limits,omitempty"`
+	// Limits are the usage limits, by quota scope (see Limit). The old
+	// limit_until key held one time for every provider and is ignored.
+	Limits map[string]Limit `json:"limits,omitempty"`
 	// Refine lists the repos `factory refine` asked a refinement round for;
 	// the dispatcher clears a repo when it starts the round.
 	Refine []string `json:"refine,omitempty"`
+}
+
+// Limit is a usage limit on one quota scope: a provider ("claude"), or one
+// quota of it ("agy:Gemini Models"). Until it resets, no run on a model the
+// scope covers starts.
+type Limit struct {
+	Until time.Time `json:"until"`
+	// Model is the pinned id of the model that hit the limit: the one that
+	// probes whether it still holds.
+	Model string `json:"model,omitempty"`
+	// Models are the provider's ids of the models the quota covers (see
+	// agentrun.InQuota); none for a scope that is the whole provider.
+	Models []string `json:"models,omitempty"`
+}
+
+// UnmarshalJSON also reads a bare time, as control files written when limits
+// were keyed by provider hold: a limit on the whole provider.
+func (l *Limit) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		*l = Limit{}
+		return json.Unmarshal(b, &l.Until)
+	}
+	type plain Limit
+	return json.Unmarshal(b, (*plain)(l))
 }
 
 // ControlFile is where the control state is kept. The dispatcher takes it as

@@ -9,13 +9,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
 // start launches bin, in its own process group so Kill stops everything it
 // started, with its output in s.LogPath, and writes its pid file. parse reads
 // the log when the run exits.
-func start(bin string, args []string, s Spec, env []string, parse func(path string, r *Result, now time.Time)) (*proc, error) {
+func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time)) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -45,9 +46,9 @@ type proc struct {
 	pgid   int // the run's process group: its leader is cmd
 	log    *os.File
 	spec   Spec
-	parse  func(path string, r *Result, now time.Time)
+	parse  func(path string, r *agentrun.Result, now time.Time)
 	done   chan struct{}
-	res    Result
+	res    agentrun.Result
 	mu     sync.Mutex
 	killed bool
 	reaped bool // cmd.Wait has returned
@@ -66,7 +67,7 @@ func (p *proc) wait() {
 	if p.spec.PIDPath != "" {
 		_ = os.Remove(p.spec.PIDPath)
 	}
-	res := Result{}
+	res := agentrun.Result{}
 	if err != nil {
 		res.ExitCode = -1
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -84,8 +85,8 @@ func (p *proc) wait() {
 	close(p.done)
 }
 
-func (p *proc) Wait() Result { <-p.done; return p.res }
-func (p *proc) PID() int     { return p.cmd.Process.Pid }
+func (p *proc) Wait() agentrun.Result { <-p.done; return p.res }
+func (p *proc) PID() int              { return p.cmd.Process.Pid }
 
 // Kill stops the run's process group: SIGTERM to all of it, then SIGKILL to
 // whatever is left once the main process has exited, or 10 seconds on. A run

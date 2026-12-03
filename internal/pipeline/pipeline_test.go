@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
@@ -215,9 +215,9 @@ func TestImplementModel(t *testing.T) {
 		{"advanced", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), State: st()}, "claude:claude-opus-5-5", true},
 		{"label", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
 		{"label over advanced", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced, "model:claude:claude-fable-5-2"), State: st()}, "claude:claude-fable-5-2", true},
-		{"advanced paused waits", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), Paused: map[string]bool{"claude": true}}, "", false},
-		{"label on a paused provider", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]bool{"claude": true}}, "claude:claude-fable-5-2", true},
-		{"list paused", View{Bead: bead("b", beads.StageImplement), Paused: map[string]bool{"claude": true}}, "", false},
+		{"advanced paused waits", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), Paused: map[string]config.Limit{"claude": {}}}, "", false},
+		{"label on a paused provider", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "claude:claude-fable-5-2", true},
+		{"list paused", View{Bead: bead("b", beads.StageImplement), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
@@ -335,11 +335,14 @@ func TestDecideModelLabel(t *testing.T) {
 
 func TestPickModel(t *testing.T) {
 	const a, b, c = "claude:a", "agy:b", "claude:c"
+	const g, o = "agy:gemini-4-neon-low", "agy:claude-opus-5-5-high"
+	geminiQuota := config.Limit{Model: g, Models: []string{"gemini-4-neon", "gemini-4-carbon"}}
+	opusQuota := config.Limit{Model: o, Models: []string{"claude-opus-5-5", "claude-sonnet-5-5"}}
 	long, recent := t0.Add(-time.Hour), t0
 	for _, tc := range []struct {
 		name      string
 		list      []string
-		paused    map[string]bool
+		paused    map[string]config.Limit
 		lastStart map[string]time.Time
 		avoid     []string
 		want      string
@@ -349,13 +352,18 @@ func TestPickModel(t *testing.T) {
 		{"least recently started", []string{a, b}, nil, map[string]time.Time{a: recent, b: long}, nil, b, true},
 		{"never started before started", []string{a, b}, nil, map[string]time.Time{a: long}, nil, b, true},
 		{"ties in list order", []string{b, a}, nil, map[string]time.Time{a: long, b: long}, nil, b, true},
-		{"paused provider dropped", []string{a, b}, map[string]bool{"agy": true}, map[string]time.Time{a: recent, b: long}, nil, a, true},
-		{"paused drops every model of the provider", []string{a, c, b}, map[string]bool{"claude": true}, map[string]time.Time{b: recent}, nil, b, true},
+		{"paused provider dropped", []string{a, b}, map[string]config.Limit{"agy": {}}, map[string]time.Time{a: recent, b: long}, nil, a, true},
+		{"paused drops every model of the provider", []string{a, c, b}, map[string]config.Limit{"claude": {}}, map[string]time.Time{b: recent}, nil, b, true},
 		{"avoid preferred against", []string{a, b}, nil, map[string]time.Time{a: long, b: recent}, []string{a}, b, true},
-		{"avoid when nothing else is left", []string{a, b}, map[string]bool{"agy": true}, nil, []string{a}, a, true},
+		{"avoid when nothing else is left", []string{a, b}, map[string]config.Limit{"agy": {}}, nil, []string{a}, a, true},
 		{"avoid only list", []string{a}, nil, nil, []string{a}, a, true},
-		{"paused before avoid", []string{a, b, c}, map[string]bool{"agy": true}, map[string]time.Time{a: long, c: recent}, []string{a}, c, true},
-		{"all paused", []string{a, b}, map[string]bool{"claude": true, "agy": true}, nil, nil, "", false},
+		{"paused before avoid", []string{a, b, c}, map[string]config.Limit{"agy": {}}, map[string]time.Time{a: long, c: recent}, []string{a}, c, true},
+		{"all paused", []string{a, b}, map[string]config.Limit{"claude": {}, "agy": {}}, nil, nil, "", false},
+		{"another quota of the provider paused", []string{g, o}, map[string]config.Limit{"agy:Claude and GPT models": opusQuota}, map[string]time.Time{g: recent}, nil, g, true},
+		{"its quota paused", []string{o, g}, map[string]config.Limit{"agy:Gemini Models": geminiQuota}, map[string]time.Time{g: long}, nil, o, true},
+		{"the model that hit a quota paused", []string{"agy:gemini-9", o}, map[string]config.Limit{"agy:Gemini Models": {Model: "agy:gemini-9"}}, nil, nil, o, true},
+		{"a provider-wide limit pauses every quota", []string{g, o}, map[string]config.Limit{"agy": {}}, nil, nil, "", false},
+		{"a quota of another provider", []string{"claude:claude-opus-5-5"}, map[string]config.Limit{"agy:Claude and GPT models": opusQuota}, nil, nil, "claude:claude-opus-5-5", true},
 		{"empty list", nil, nil, nil, nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -376,14 +384,14 @@ func TestReviewModel(t *testing.T) {
 		name   string
 		review config.ModelList
 		h      []Event
-		paused map[string]bool
+		paused map[string]config.Limit
 		want   string
 	}{
 		{"one review model: the author's", config.ModelList{"claude:claude-opus-5-5"}, hist(author), nil, "claude:claude-opus-5-5"},
 		{"two review models: not the author's", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}, hist(author), nil, "claude:claude-fable-5-2"},
 		{"no review models: the default", nil, hist(author), nil, config.DefaultRepo().Models.Review.First()},
 		{"every author avoided", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4", "claude:claude-fable-5-2"}, hist(author, failover), nil, "claude:claude-fable-5-2"},
-		{"the other model paused: the author's", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}, hist(author), map[string]bool{"agy": true}, "claude:claude-opus-5-5"},
+		{"the other model paused: the author's", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}, hist(author), map[string]config.Limit{"agy": {}}, "claude:claude-opus-5-5"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := policy().Models
@@ -399,7 +407,7 @@ func TestReviewModel(t *testing.T) {
 // A run whose models are all paused waits; the review still makes the moves
 // that need no run.
 func TestDecideWaitsWhenAllPaused(t *testing.T) {
-	paused := map[string]bool{"claude": true}
+	paused := map[string]config.Limit{"claude": {}}
 	author := rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7")
 	for _, c := range []struct {
 		name string
@@ -730,7 +738,7 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, fold(crashOnce...), Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
 		t.Errorf("second failure: %+v", o)
 	}
-	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agent.Result{Err: &agent.LimitError{}}}); o.Kind != Interrupted {
+	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agentrun.Result{Err: &agentrun.LimitError{}}}); o.Kind != Interrupted {
 		t.Errorf("limit: %+v", o)
 	}
 	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
@@ -747,7 +755,7 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, st(), Exit{Setup: errors.New("signal: killed"), Lost: true}); o.Kind != Interrupted {
 		t.Errorf("setup stopped by the dispatcher stopping: %+v", o)
 	}
-	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{Err: agent.ErrSessionNotFound}}); o.Kind != ResumeFailed {
+	if o := Classify("run-2", held, st(), Exit{Result: agentrun.Result{Err: agentrun.ErrSessionNotFound}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)
 	}
 	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}
@@ -802,7 +810,7 @@ func TestChangesRun(t *testing.T) {
 	for _, c := range []struct {
 		name           string
 		s              State
-		paused         map[string]bool
+		paused         map[string]config.Limit
 		model, session string
 		ok             bool
 	}{
@@ -811,12 +819,12 @@ func TestChangesRun(t *testing.T) {
 		{"no author", State{}, nil, "claude:claude-opus-5-5", "", true},
 		{"author with no model", author("none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), nil, "claude:claude-opus-5-5", "", true},
-		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true}, "agy:gemini-4", "", true},
-		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
-		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true, "agy": true}, "", "", false},
+		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"claude": {}}, "agy:gemini-4", "", true},
+		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"agy": {}}, "claude:claude-sonnet-5-5", "s-1", true},
+		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"claude": {}, "agy": {}}, "", "", false},
 		{"author's provider has no backend: fallback model, fresh session", author("codex:gpt-5", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"a stopped run resumes before the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, nil, "agy:gemini-4", "s-2", true},
-		{"a stopped run's provider paused: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
+		{"a stopped run's provider paused: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, map[string]config.Limit{"agy": {}}, "claude:claude-sonnet-5-5", "s-1", true},
 		{"a stopped run's provider has no backend: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-2"}}, nil, "claude:claude-sonnet-5-5", "s-1", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -848,7 +856,7 @@ func TestResumeSession(t *testing.T) {
 }
 
 func TestLimited(t *testing.T) {
-	limits := map[string]time.Time{"claude": t0.Add(time.Hour)}
+	limits := map[string]config.Limit{"claude": {Until: t0.Add(time.Hour)}}
 	for _, c := range []struct {
 		name, provider string
 		now            time.Time
@@ -878,13 +886,13 @@ func TestDecideResumesStoppedRun(t *testing.T) {
 		name   string
 		b      *beads.Bead
 		s      State
-		paused map[string]bool
+		paused map[string]config.Limit
 		want   Action
 	}{
 		{"resumes", bead("b", beads.StageImplement), stopped, nil,
 			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},
 		{"nothing stopped", bead("b", beads.StageImplement), State{}, nil, fresh},
-		{"provider paused", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]bool{"agy": true}, fresh},
+		{"provider paused", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]config.Limit{"agy": {}}, fresh},
 		{"unpinned model", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
 		{"provider has no backend", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-1"}}, nil, fresh},
 		{"label names another model", bead("b", beads.StageImplement, "model:claude:claude-opus-5-5"), stopped, nil, fresh},

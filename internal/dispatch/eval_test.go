@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/plugin"
 )
@@ -59,7 +60,7 @@ func evalModels(env string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s named twice", skill)
 		}
 		named[skill] = true
-		provider, id := agent.Split(model)
+		provider, id := agentrun.Split(model)
 		if _, ok := agent.Backends()[provider]; !ok || id == "" {
 			return nil, fmt.Errorf("%s=%s: no eval backend for provider %q", skill, model, provider)
 		}
@@ -164,7 +165,7 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
 	// The provider of the pinned model picks the backend, as in the
 	// dispatcher.
 	pinned := rig.models[c.Skill]
-	provider, model := agent.Split(pinned)
+	provider, model := agentrun.Split(pinned)
 	be, ok := rig.backends[provider]
 	if !ok {
 		t.Fatalf("no eval backend for provider %q of %s", provider, pinned)
@@ -284,8 +285,8 @@ func TestEvalModels(t *testing.T) {
 // grades it whichever provider answered.
 func TestEvalReplaysOnTheModelsBackend(t *testing.T) {
 	replay := &fakeBackend{script: func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Structured: []byte(`{"verdict":"changes"}`)}
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{Structured: []byte(`{"verdict":"changes"}`)}
 		}
 	}}
 	grader := &gradeStub{}

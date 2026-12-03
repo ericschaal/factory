@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 )
@@ -42,7 +42,7 @@ const (
 // ChangesRun is the model and session of a changes run: a stopped run's,
 // when resumable allows it; else the author's model,
 // in the author's session when ResumeSession allows it. When the author's
-// provider is paused or has no backend, its record has no model pinned to
+// model is paused or its provider has no backend, its record has no model pinned to
 // a provider, or the bead was handed up to the advanced models since it
 // wrote, the run starts in a fresh session on ImplementModel's pick; ok is
 // false when that finds every model paused.
@@ -51,7 +51,7 @@ func ChangesRun(v View, p Policy) (model, session string, ok bool) {
 		return st.Model, st.Session, true
 	}
 	if a := v.State.Author; a != nil && !outTiered(v, p, a.Model) {
-		if prov, id := agent.Split(a.Model); prov != "" && id != "" && !v.Paused[prov] && p.Backends[prov] {
+		if prov, id := agentrun.Split(a.Model); prov != "" && id != "" && PausedBy(v.Paused, a.Model) == "" && p.Backends[prov] {
 			return a.Model, ResumeSession(v.State, a.Model), true
 		}
 	}
@@ -66,14 +66,14 @@ func outTiered(v View, p Policy, model string) bool {
 }
 
 // resumable is the stopped implement run the next one resumes, nil for a
-// fresh run: its provider must be up and have a backend, and a model: label
+// fresh run: its model must not be paused, its provider must have a backend, and a model: label
 // the lead set since must not name another model.
 func resumable(v View, backends map[string]bool) *Stopped {
 	st := v.State.Stopped
 	if st == nil {
 		return nil
 	}
-	if p, id := agent.Split(st.Model); p == "" || id == "" || v.Paused[p] || !backends[p] {
+	if p, id := agentrun.Split(st.Model); p == "" || id == "" || PausedBy(v.Paused, st.Model) != "" || !backends[p] {
 		return nil
 	}
 	if o := v.Bead.ModelOverride(); o != "" && o != st.Model {
@@ -91,8 +91,8 @@ func ResumeSession(s State, model string) string {
 	if s.Author == nil {
 		return ""
 	}
-	recorded, _ := agent.Split(s.Author.Model)
-	if p, _ := agent.Split(model); recorded == "" || recorded != p {
+	recorded, _ := agentrun.Split(s.Author.Model)
+	if p, _ := agentrun.Split(model); recorded == "" || recorded != p {
 		return ""
 	}
 	return s.Author.Session

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -65,10 +66,10 @@ func (d *Dispatcher) setUp(ctx context.Context, model string, spec agent.Spec, c
 	return s
 }
 
-func (s *setupRun) Wait() agent.Result {
+func (s *setupRun) Wait() agentrun.Result {
 	<-s.ready
 	if s.agent == nil {
-		return agent.Result{}
+		return agentrun.Result{}
 	}
 	return s.agent.Wait()
 }

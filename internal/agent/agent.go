@@ -5,21 +5,10 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
-)
 
-// Split reads a pinned model id, <provider>:<model> such as
-// "claude:claude-opus-5-5", into its provider and the provider's own model id.
-// An id with no provider gives provider "".
-func Split(id string) (provider, model string) {
-	provider, model, ok := strings.Cut(id, ":")
-	if !ok {
-		return "", id
-	}
-	return provider, model
-}
+	"github.com/ericschaal/factory/internal/agentrun"
+)
 
 // Spec is one run to start.
 type Spec struct {
@@ -46,66 +35,10 @@ type Spec struct {
 	SystemPrompt string // appended to the agent's system prompt
 }
 
-// Result is how a run ended.
-type Result struct {
-	ExitCode  int
-	SessionID string // the run's session, to resume it
-
-	Model      string // the model the run used, from its log
-	Text       string // the agent's final message
-	Structured []byte // the typed result, nil if the run returned none
-	IsError    bool
-	// Err is why the run failed, when the adapter can tell: a *LimitError,
-	// ErrSessionNotFound, or both joined. Callers test it with errors.As and
-	// errors.Is.
-	Err    error
-	Killed bool  // stopped by Kill
-	Usage  Usage // what every turn in the log used
-}
-
-// ErrSessionNotFound: the session to resume does not exist.
-var ErrSessionNotFound = errors.New("the session to resume was not found")
-
-// LimitError is a usage or rate limit that stopped a run or that a probe
-// found.
-type LimitError struct {
-	// Scope is what the limit is on, as far as the provider says: the
-	// model for Claude, the used-up quota groups for agy.
-	Scope string
-	Reset time.Time // when the limit resets, zero if unknown
-	Line  string    // the raw line the limit was read from
-}
-
-func (e *LimitError) Error() string {
-	msg := "usage limit"
-	if e.Scope != "" {
-		msg += " on " + e.Scope
-	}
-	if !e.Reset.IsZero() {
-		msg += " until " + e.Reset.Format(time.RFC3339)
-	}
-	if e.Line != "" {
-		msg += ": " + e.Line
-	}
-	return msg
-}
-
-// Usage is what a run used, summed over every turn in its log.
-type Usage struct {
-	CostUSD    float64 `json:"cost_usd,omitempty"`
-	Input      int64   `json:"input,omitempty"`
-	Output     int64   `json:"output,omitempty"`
-	CacheRead  int64   `json:"cache_read,omitempty"`
-	CacheWrite int64   `json:"cache_write,omitempty"`
-	// Unpriced: a turn was stopped before it reported its cost. CostUSD
-	// leaves it out, and the tokens hold what its messages showed so far.
-	Unpriced bool `json:"unpriced,omitempty"`
-}
-
 // Run is a started run.
 type Run interface {
-	Wait() Result // blocks until the run exits
-	Kill()        // stops the run and everything it started
+	Wait() agentrun.Result // blocks until the run exits
+	Kill()                 // stops the run and everything it started
 	PID() int
 }
 
@@ -114,18 +47,18 @@ type Backend interface {
 	Start(ctx context.Context, s Spec) (Run, error)
 	// Parse reads how a run ended from its log, for a run this process did
 	// not start (left by a restart).
-	Parse(logPath string, now time.Time) Result
+	Parse(logPath string, now time.Time) agentrun.Result
 	// Ask runs a short one-shot prompt with no tools and returns the answer
 	// (the digest and other helper jobs).
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
 	// Probe checks, as cheaply as the provider allows, whether model is at
-	// its usage limit: errors.As finds a *LimitError in Result.Err when it is. An error means the
+	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
 	// check itself failed and says nothing about the limit.
-	Probe(ctx context.Context, model string) (Result, error)
+	Probe(ctx context.Context, model string) (agentrun.Result, error)
 }
 
 // Backends returns a backend for each provider this build supports, keyed by
-// the provider prefix of a pinned model id (see Split). The dispatcher and the
+// the provider prefix of a pinned model id (see agentrun.Split). The dispatcher and the
 // judgment evals both take theirs from here, so a new adapter reaches both.
 func Backends() map[string]Backend {
 	return map[string]Backend{"claude": &Claude{}, "agy": &Agy{}}

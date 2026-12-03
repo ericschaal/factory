@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 // Event names, as listed in the design.
@@ -76,7 +76,7 @@ type Event struct {
 	Run    string    `json:"run,omitempty"`
 	Model  string    `json:"model,omitempty"`
 	// Usage is what the run used, on the one event that ends it.
-	Usage *agent.Usage `json:"usage,omitempty"`
+	Usage *agentrun.Usage `json:"usage,omitempty"`
 }
 
 // Path is the repo's event log.

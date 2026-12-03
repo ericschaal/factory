@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -134,8 +135,8 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 }
 
 // Parse reads a run's stream-json log.
-func (c *Claude) Parse(logPath string, now time.Time) Result {
-	var r Result
+func (c *Claude) Parse(logPath string, now time.Time) agentrun.Result {
+	var r agentrun.Result
 	parseLog(logPath, &r, now)
 	return r
 }
@@ -164,18 +165,18 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 // Probe sends model a one-word prompt from an empty directory with no tools.
 // A request the usage limit rejects costs nothing; one it accepts is a single
 // short turn.
-func (c *Claude) Probe(ctx context.Context, model string) (Result, error) {
+func (c *Claude) Probe(ctx context.Context, model string) (agentrun.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "factory-probe-")
 	if err != nil {
-		return Result{}, err
+		return agentrun.Result{}, err
 	}
 	defer os.RemoveAll(dir)
 	logPath := filepath.Join(dir, "probe.log")
 	f, err := os.Create(logPath)
 	if err != nil {
-		return Result{}, err
+		return agentrun.Result{}, err
 	}
 	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
 		"--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
@@ -183,9 +184,9 @@ func (c *Claude) Probe(ctx context.Context, model string) (Result, error) {
 	cmd.Stdout, cmd.Stderr = f, f
 	runErr := cmd.Run()
 	f.Close()
-	var r Result
+	var r agentrun.Result
 	parseLog(logPath, &r, time.Now())
-	var limit *LimitError
+	var limit *agentrun.LimitError
 	if errors.As(r.Err, &limit) {
 		return r, nil
 	}
@@ -254,7 +255,7 @@ type messageUsage struct {
 }
 
 // parseLog reads a run's stream-json log and fills in the result fields.
-func parseLog(path string, r *Result, now time.Time) {
+func parseLog(path string, r *agentrun.Result, now time.Time) {
 	f, err := os.Open(path)
 	if err != nil {
 		return
@@ -343,7 +344,7 @@ func parseLog(path string, r *Result, now time.Time) {
 	if open {
 		final = nil
 	}
-	var limit *LimitError
+	var limit *agentrun.LimitError
 	if final == nil || final.IsError {
 		candidates := plain
 		if final != nil {
@@ -354,7 +355,7 @@ func parseLog(path string, r *Result, now time.Time) {
 				resumeFailed = true
 			}
 			if isLimit(c) {
-				limit = &LimitError{Line: c, Reset: limitReset(c, now)}
+				limit = &agentrun.LimitError{Line: c, Reset: limitReset(c, now)}
 			}
 		}
 		// The typed fields are the contract; the wording above is a fallback
@@ -369,15 +370,15 @@ func parseLog(path string, r *Result, now time.Time) {
 			} else if reset.IsZero() {
 				reset = limitReset(final.Result, now)
 			}
-			limit = &LimitError{Line: final.Result, Reset: reset}
+			limit = &agentrun.LimitError{Line: final.Result, Reset: reset}
 		}
 	}
 	var errs []error
 	if resumeFailed {
-		errs = append(errs, ErrSessionNotFound)
+		errs = append(errs, agentrun.ErrSessionNotFound)
 	}
 	if limit != nil {
-		limit.Scope = r.Model
+		limit.Model = r.Model
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)

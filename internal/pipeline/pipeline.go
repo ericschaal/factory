@@ -51,9 +51,9 @@ type View struct {
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
 	HeadAt    time.Time
-	// Paused are the providers at their usage limit, and LastStart is when
+	// Paused are the usage limits in force, by scope, and LastStart is when
 	// each model (a pinned id) last started a run: what PickModel reads.
-	Paused    map[string]bool
+	Paused    map[string]config.Limit
 	LastStart map[string]time.Time
 }
 

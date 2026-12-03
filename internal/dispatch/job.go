@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -116,7 +117,7 @@ func loadJob(r *Repo, id string) (job, string) {
 		return nil, ""
 	}
 	model := s.Model
-	if p, _ := agent.Split(model); p == "" {
+	if p, _ := agentrun.Split(model); p == "" {
 		model = "claude:" + model
 	}
 	switch {
@@ -168,7 +169,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 			rerr = nil
 		}
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
-		lr.done = make(chan agent.Result, 1)
+		lr.done = make(chan agentrun.Result, 1)
 		if serr := d.startAgent(ctx, lr, d.spec(lr, pipeline.RepairPrompt(rerr), true), ""); serr == nil {
 			d.mu.Lock()
 			d.runs[lr.id] = lr
@@ -187,12 +188,12 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 
 // retryApply puts a run whose result could not be applied back, to be
 // applied on the next tick.
-func (d *Dispatcher) retryApply(lr *liveRun, res agent.Result, err error) {
+func (d *Dispatcher) retryApply(lr *liveRun, res agentrun.Result, err error) {
 	d.logf("%s %s: could not apply the result, retrying next tick: %v", lr.repo.Name, lr.bead.ID, err)
 	if lr.run == nil {
 		return // rebuilt after a restart: the bead stays claimed, and recover applies the log again
 	}
-	lr.done = make(chan agent.Result, 1)
+	lr.done = make(chan agentrun.Result, 1)
 	lr.done <- res
 	d.mu.Lock()
 	d.runs[lr.id] = lr
