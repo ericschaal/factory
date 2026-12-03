@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,15 @@ const (
 	StageMerge     = "stage:merge"
 	NeedsHuman     = "needs-human"
 )
+
+// Stages are the stages a bead moves through once planned, in pipeline
+// order.
+var Stages = []string{StageImplement, StageCI, StageReview, StageChanges, StageMerge}
+
+// InPipeline reports whether label is one of Stages.
+func InPipeline(label string) bool {
+	return slices.Contains(Stages, label)
+}
 
 // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
 // and nothing was written.
