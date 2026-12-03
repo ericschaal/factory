@@ -3,6 +3,8 @@ package dispatch
 import (
 	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -51,8 +53,26 @@ func TestE2ERefine(t *testing.T) {
 	mine := mk("Lead's idea", "task", "later maybe", false)
 	edited := mk("Lead's other idea", "task", "rough", false)
 
+	// main moves on origin after the lead's checkout was last updated.
+	other := filepath.Join(t.TempDir(), "other")
+	run(t, h.repo, "git", "clone", "-q", h.gh.remote, other)
+	writeFile(t, filepath.Join(other, "new.go"), "package x\n")
+	run(t, other, "git", "add", "new.go")
+	run(t, other, "git", "commit", "-qm", "new code")
+	run(t, other, "git", "push", "-q", "origin", "main")
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", h.repo}, args...)...).Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return string(out)
+	}
+	lead := func() string { return git("symbolic-ref", "HEAD") + git("rev-parse", "HEAD") + git("write-tree") }
+	leadBefore := lead()
+
 	turns := 0
-	var briefs []string
+	var briefs, dirs []string
 	h.be.script = func(s agent.Spec) script {
 		if s.JSONSchema != RefineSchema {
 			return h.implement // the bead refinement made ready
@@ -67,6 +87,10 @@ func TestE2ERefine(t *testing.T) {
 				}
 				b, _ := os.ReadFile(s.Prompt)
 				briefs = append(briefs, string(b))
+				dirs = append(dirs, s.Dir)
+				if _, err := os.Stat(filepath.Join(s.Dir, "new.go")); err != nil {
+					t.Errorf("the round's folder %s lacks origin's latest commit: %v", s.Dir, err)
+				}
 			}
 			turns++
 			spec := &contract.Respec{Title: "Cache the lookup", Description: "it is slow", Criteria: []string{"a test shows one call"},
@@ -105,6 +129,18 @@ func TestE2ERefine(t *testing.T) {
 
 	if turns != 2 {
 		t.Errorf("%d turns, want 2 (one repair)", turns)
+	}
+	if len(dirs) != 1 || dirs[0] == h.repo {
+		t.Errorf("the round ran in %v, not a worktree of origin", dirs)
+	}
+	if _, err := os.Stat(filepath.Join(h.repo, "new.go")); err == nil {
+		t.Error("the round updated the lead's working tree")
+	}
+	if got := lead(); got != leadBefore {
+		t.Errorf("the lead's checkout changed:\n%s\nwas\n%s", got, leadBefore)
+	}
+	if _, err := os.Stat(h.r.Git.RefinePath()); err == nil {
+		t.Error("the round's worktree is left after it")
 	}
 	if c := h.show(cache); c.Status != "open" || c.Stage() != beads.StageImplement || !c.Has(pipeline.Refined) || c.Priority != 2 {
 		t.Errorf("made ready: %+v", c)
