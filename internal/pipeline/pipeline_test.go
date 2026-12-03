@@ -441,13 +441,13 @@ func TestMergeLinePR120(t *testing.T) {
 	}
 	// a merged; b is now behind main.
 	a.PR.State = "MERGED"
-	b.Behind = true
+	b.BaseAhead = true
 	got = MergeLine([]View{a, b}, p, t0)
 	if describe(got["a"]) != "PostMerge" || describe(got["b"]) != "UpdateBranch" {
 		t.Fatalf("tick 2: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 	// Updated on GitHub: new head b2, a clean update of b1. CI reruns.
-	b.PR.HeadRefOid, b.Behind, b.CI.State = "b2", false, "pending"
+	b.PR.HeadRefOid, b.BaseAhead, b.CI.State = "b2", false, "pending"
 	got = MergeLine([]View{b}, p, t0)
 	if describe(got["b"]) != "Wait" {
 		t.Fatalf("tick 3: %s", describe(got["b"]))
@@ -456,6 +456,40 @@ func TestMergeLinePR120(t *testing.T) {
 	got = MergeLine([]View{b}, p, t0)
 	if m, ok := got["b"].(Merge); !ok || m.Head != "b2" || m.Method != "merge" {
 		t.Fatalf("tick 4: %#v", got["b"])
+	}
+}
+
+// The head of the line is updated whenever main has commits it lacks, even
+// green and with auto-merge on, on a repo whose rules do not require PRs to
+// be up to date: its CI must run against the main it merges into. Once up to
+// date, a clean update keeps the review and only CI reruns.
+func TestMergeLineHeadBehindMain(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		head      string // a2 is a clean update of the reviewed a1
+		baseAhead bool
+		ci        string
+		want      string
+	}{
+		{"green and behind is updated, not merged", "a1", true, "pass", "UpdateBranch"},
+		{"pending and behind is updated", "a1", true, "pending", "UpdateBranch"},
+		{"green and up to date merges", "a1", false, "pass", "Merge"},
+		{"after a clean update CI reruns", "a2", false, "pending", "Wait"},
+		{"after a clean update green merges", "a2", false, "pass", "Merge"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := policy()
+			p.AutoMerge = true
+			v := line("a", c.head, "a1", t0, true)
+			v.BaseAhead, v.CI.State = c.baseAhead, c.ci
+			got := MergeLine([]View{v}, p, t0)["a"]
+			if describe(got) != c.want {
+				t.Fatalf("%s (%+v), want %s", describe(got), got, c.want)
+			}
+			if u, ok := got.(UpdateBranch); ok && u.Head != c.head {
+				t.Errorf("update at %s, want %s", u.Head, c.head)
+			}
+		})
 	}
 }
 
@@ -560,7 +594,7 @@ func TestMergeLineNativeQueue(t *testing.T) {
 			p.MergeQueue = true
 			p.AutoMerge = c.autoMerge
 			a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
-			b.Behind = true
+			b.BaseAhead = true
 			got := MergeLine([]View{a, b}, p, t0)
 			if describe(got["a"]) != c.want || describe(got["b"]) != c.want {
 				t.Fatalf("a=%s b=%s, want %s", describe(got["a"]), describe(got["b"]), c.want)
@@ -696,7 +730,7 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, fold(crashOnce...), Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
 		t.Errorf("second failure: %+v", o)
 	}
-	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
+	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agent.Result{Err: &agent.LimitError{}}}); o.Kind != Interrupted {
 		t.Errorf("limit: %+v", o)
 	}
 	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
@@ -713,7 +747,7 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, st(), Exit{Setup: errors.New("signal: killed"), Lost: true}); o.Kind != Interrupted {
 		t.Errorf("setup stopped by the dispatcher stopping: %+v", o)
 	}
-	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
+	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{Err: agent.ErrSessionNotFound}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)
 	}
 	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}

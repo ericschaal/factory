@@ -42,8 +42,11 @@ func TestClaudeProbe(t *testing.T) {
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err = %v, want error %v", err, c.wantErr)
 			}
-			if r.Limit != c.wantLimit || !r.LimitReset.Equal(c.wantReset) {
-				t.Errorf("limit %v until %v, want %v until %v", r.Limit, r.LimitReset, c.wantLimit, c.wantReset)
+			if (limitOf(r) != nil) != c.wantLimit || !resetOf(r).Equal(c.wantReset) {
+				t.Errorf("limit %v until %v, want %v until %v", (limitOf(r) != nil), resetOf(r), c.wantLimit, c.wantReset)
+			}
+			if l := limitOf(r); l != nil && l.Scope != "claude-opus-5-5" {
+				t.Errorf("limit scope %q, want the model", l.Scope)
 			}
 		})
 	}
