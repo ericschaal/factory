@@ -113,8 +113,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 // closed, before anything else is observed, so nothing merges, moves or
 // starts on a bead the lead dropped. A live run holding the bead is stopped,
 // once; its end frees the claim (finish) and a later tick drops the bead.
-// Another claim is waited for. The lead hears once, when a drop is done: a
-// dropped bead is closed and no longer listed.
+// Another claim is waited for. The lead hears once when a drop is done (a
+// dropped bead is closed and no longer listed), and once per distinct error
+// while it fails.
 func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.DropRequested)
 	if err != nil {
@@ -143,12 +144,12 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 		}
 		pr, err := r.findPR(ctx, b, s.PR)
 		if err != nil {
-			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			d.dropFailed(ctx, r, b, err)
 			continue
 		}
 		dropped, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
 		if err != nil {
-			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			d.dropFailed(ctx, r, b, err)
 			continue
 		}
 		if dropped {
@@ -168,6 +169,18 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}}.Message())
+	}
+}
+
+// dropFailed logs a drop that failed and tells the lead once per distinct
+// error: the drop is tried again each tick and the bead waits meanwhile.
+func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
+	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+	detail := oneLine(err.Error(), 160)
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail}); ok {
+		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+			Line: "Your drop failed: " + detail,
+			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}}.Message())
 	}
 }
 

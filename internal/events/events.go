@@ -49,6 +49,7 @@ const (
 	MergeRefused    = "merge.refused"
 	MergeStuck      = "merge.stuck"
 	StateUnreadable = "state.unreadable"
+	DropFailed      = "drop.failed"
 	PlanStarted     = "plan.started"
 	PlanSettled     = "plan.settled" // the lead answered a planning conversation: go or discard
 	RefineStarted   = "refine.started"
