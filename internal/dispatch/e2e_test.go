@@ -183,9 +183,9 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func count(recs []runrec.Doc, match func(runrec.Doc) bool) int {
+func count[T any](xs []T, match func(T) bool) int {
 	n := 0
-	for _, r := range recs {
+	for _, r := range xs {
 		if match(r) {
 			n++
 		}
@@ -1487,6 +1487,13 @@ func TestE2EHandUpKeepsReviewItems(t *testing.T) {
 	if len(changesRuns) != 2 || !changesRuns[0].HandUp || changesRuns[1].HandUp ||
 		changesRuns[1].HandedUp != "the fix spans the lock order" || len(changesRuns[1].Items) != 1 {
 		t.Fatalf("changes runs: %+v", changesRuns)
+	}
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(evs, func(e events.Event) bool { return e.Event == events.HandedUp && e.Bead == id }); n != 1 {
+		t.Errorf("%d hand-up events, want 1", n)
 	}
 }
 

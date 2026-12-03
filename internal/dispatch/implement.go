@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -222,6 +223,9 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		Handoff: handoff, Question: out.Question, Implement: &out}
 	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
 		return err
+	}
+	if out.Outcome == contract.OutcomeAdvanced {
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Advanced, 300)})
 	}
 	d.ended(ctx, lr, w, "")
 	return nil

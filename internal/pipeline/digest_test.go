@@ -41,7 +41,7 @@ func TestBuildDigest(t *testing.T) {
 		{Bead: mk("ci", "stage:ci", "open"), State: digestState(30*time.Hour, ""), PR: ci("build"), Required: []string{"build", "lint"}},
 		{Bead: mk("fresh", "stage:review", "open"), State: digestState(2*time.Hour, "")},
 		{Bead: mk("running", "stage:changes", "in_progress"), State: digestState(40*time.Hour, "")},
-		{Bead: mk("queued", "stage:implement", "open"), State: State{}},
+		{Bead: mk("queued", "stage:implement", "open", beads.TierAdvanced), State: State{}},
 		{Bead: mk("unstaged", "area:x", "open"), State: digestState(90*time.Hour, "")},
 		{Bead: mk("rev", "stage:review", "open"), State: digestState(25*time.Hour, "")},
 	}
@@ -49,7 +49,7 @@ func TestBuildDigest(t *testing.T) {
 	yesterday := today.Add(-24 * time.Hour)
 	evs := []events.Event{
 		{Time: today, Event: events.BeadClosed}, {Time: today, Event: events.RunStarted},
-		{Time: today, Event: events.RunStarted}, {Time: today, Event: events.Escalated},
+		{Time: today, Event: events.RunStarted}, {Time: today, Event: events.Escalated}, {Time: today, Event: events.HandedUp},
 		{Time: yesterday, Event: events.RunStarted},
 	}
 	d := BuildDigest(open, evs, today, digestNow)
@@ -68,11 +68,11 @@ func TestBuildDigest(t *testing.T) {
 	if got := strings.Join(s, ","); got != want {
 		t.Errorf("stuck = %s", got)
 	}
-	if d.Closed != 1 || d.Runs != 2 || d.Escalations != 1 {
-		t.Errorf("counts = %d %d %d", d.Closed, d.Runs, d.Escalations)
+	if d.Closed != 1 || d.Runs != 2 || d.Escalations != 1 || d.HandUps != 1 || d.Advanced != 1 {
+		t.Errorf("counts = %d %d %d %d %d", d.Closed, d.Runs, d.Escalations, d.HandUps, d.Advanced)
 	}
 	md := d.Markdown("## Shipped\nPR #1\n## In flight\nx", digestNow)
-	for _, sub := range []string{"waiting 8d 8h", "which?", "- Runs: 2", "## Shipped\nPR #1", "## In flight\nx"} {
+	for _, sub := range []string{"waiting 8d 8h", "which?", "- Runs: 2", "advanced models: 1 (open beads on them: 1)", "## Shipped\nPR #1", "## In flight\nx"} {
 		if !strings.Contains(md, sub) {
 			t.Errorf("markdown lacks %q:\n%s", sub, md)
 		}
