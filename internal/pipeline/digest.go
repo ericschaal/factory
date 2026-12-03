@@ -92,6 +92,13 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	return d
 }
 
+// Unplanned reports whether b is waiting for planning: an open bead with no
+// stage that does not wait on the lead. An epic never takes a stage (its
+// children do), and an in_progress or blocked bead is someone's work already.
+func Unplanned(b *beads.Bead) bool {
+	return b.Stage() == "" && !b.Has(beads.NeedsHuman) && b.Type != "epic" && b.Status == "open"
+}
+
 func inPipelineStage(s string) bool {
 	switch s {
 	case beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge:

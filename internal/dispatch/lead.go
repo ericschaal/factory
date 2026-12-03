@@ -362,11 +362,8 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		queued, unplanned := 0, 0
 		for _, x := range all {
 			stage := x.Stage()
-			if stage == "" && !x.Has(beads.NeedsHuman) {
-				if x.Type != "epic" { // an epic never takes a stage; its children do
-					unplanned++ // follow-ups, flaky checks, discovered: not planned yet
-				}
-				continue
+			if pipeline.Unplanned(&x) {
+				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 			}
 			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
 				continue // a bead waiting on the lead is in the section above
