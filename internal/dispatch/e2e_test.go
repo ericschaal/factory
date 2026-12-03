@@ -1033,6 +1033,28 @@ func TestE2ERefusalAfterTheLeadsAnswerIsRetried(t *testing.T) {
 	h.until("merged", 5, h.closed(id))
 }
 
+// A merge that fails because GitHub cannot be reached is no refusal: it
+// records nothing, never reaches the lead, and merges once GitHub answers.
+func TestE2ENetworkErrorIsNoRefusal(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.mergeErr = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
+	id := h.bead("Offline", "off.txt", "off\n")
+	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	for range 3 {
+		h.tick()
+	}
+	if b := h.show(id); b.Has(beads.NeedsHuman) || b.Status != "open" {
+		t.Fatalf("network errors escalated: %s %v", b.Status, b.Labels)
+	}
+	if n := h.mergeTries(id); n != 0 {
+		t.Fatalf("%d merge records for network errors, want 0", n)
+	}
+	h.gh.mu.Lock()
+	h.gh.mergeErr = ""
+	h.gh.mu.Unlock()
+	h.until("merged", 5, h.closed(id))
+}
+
 func (h *harness) headOf(id string) string {
 	h.t.Helper()
 	s, _, _ := pipeline.LoadState(h.show(id))

@@ -19,10 +19,9 @@ const MergeDeadline = 30 * time.Minute
 const mergeTries = 2
 
 // NextMerge decides the merge of v, the head of the merge line, with method
-// at now, from the merges already asked at its PR head: the first is asked;
-// one GitHub accepted is waited for until MergeDeadline after it; one that
-// GitHub refused, or that is past the deadline, is asked again once; after
-// that the lead is asked. A new head, or the lead's answer, starts over.
+// at now, from the merges at its PR head that left the PR open: an accepted
+// merge gets MergeDeadline to land, a failed one is asked again once, and
+// then the lead decides. A new head, or the lead's answer, starts over.
 func NextMerge(v View, method string, now time.Time) Action {
 	if v.PR.State == github.PRMerged {
 		return PostMerge{}

@@ -40,13 +40,11 @@ func isConflict(err error) bool {
 	return strings.Contains(s, "conflict")
 }
 
-// merge merges the head of the line at the reviewed (or cleanly updated)
-// head, as pipeline.NextMerge decided. A merge that leaves the PR open is
-// recorded on the bead, which is what NextMerge decides the next one from:
-// GitHub's refusal (the branch rules are then read again, so a refused
-// method is replaced), or GitHub accepting the merge without merging the PR
-// (a merge queue, say). A network or 5xx failure is no answer from GitHub:
-// nothing is recorded and the next tick asks again.
+// merge merges the head of the line as pipeline.NextMerge decided, and
+// records on the bead a merge that left the PR open, for NextMerge to decide
+// the next one from. A transient failure is no answer from GitHub, so it is
+// not recorded. A refusal reads the branch rules again, so a refused method
+// is replaced.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
 	b := v.Bead
 	if d.dropRequestedNow(ctx, r, b.ID) {
