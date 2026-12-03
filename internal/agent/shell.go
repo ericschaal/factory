@@ -45,8 +45,9 @@ func (sh *shellInfo) parse(line string, depth int) {
 		words    []string
 		w        strings.Builder
 		inWord   bool
-		pending  byte     // 'o' output target, 'i' input, 'h' heredoc delimiter
-		heredocs []string // delimiters whose bodies start at the next newline
+		quoted   bool      // the word so far has quoting in it
+		pending  byte      // 'o' output target, 'i' input, 'h' heredoc delimiter
+		heredocs []heredoc // heredocs whose bodies start at the next newline
 	)
 	endWord := func() {
 		if !inWord {
@@ -55,13 +56,15 @@ func (sh *shellInfo) parse(line string, depth int) {
 		word := w.String()
 		w.Reset()
 		inWord = false
+		wasQuoted := quoted
+		quoted = false
 		switch pending {
 		case 'o':
 			if word != "/dev/null" && word != "/dev/stdout" && word != "/dev/stderr" {
 				sh.writes = true
 			}
 		case 'h':
-			heredocs = append(heredocs, strings.Trim(word, `'"`))
+			heredocs = append(heredocs, heredoc{delim: word, quoted: wasQuoted})
 		case 'i':
 		default:
 			words = append(words, word)
@@ -98,8 +101,13 @@ func (sh *shellInfo) parse(line string, depth int) {
 			endWord()
 		case c == '\n':
 			endCmd()
-			for _, d := range heredocs {
-				i = skipHeredoc(line, i, d)
+			for _, h := range heredocs {
+				end := heredocEnd(line, i, h.delim)
+				if !h.quoted {
+					// bash substitutes in the body of an unquoted heredoc.
+					sh.substitutions(line[min(i+1, end):end], depth)
+				}
+				i = end
 			}
 			heredocs = nil
 		case c == '#' && !inWord:
@@ -110,10 +118,11 @@ func (sh *shellInfo) parse(line string, depth int) {
 		case c == '\\':
 			if next != '\n' && next != 0 {
 				w.WriteByte(next)
-				inWord = true
+				inWord, quoted = true, true
 			}
 			i++
 		case c == '\'':
+			quoted = true
 			j := strings.IndexByte(line[i+1:], '\'')
 			if j < 0 {
 				j = len(line) - i - 1
@@ -122,7 +131,7 @@ func (sh *shellInfo) parse(line string, depth int) {
 			inWord = true
 			i += j + 1
 		case c == '"':
-			inWord = true
+			inWord, quoted = true, true
 			for i++; i < len(line) && line[i] != '"'; i++ {
 				switch {
 				case line[i] == '\\' && i+1 < len(line):
@@ -161,8 +170,7 @@ func (sh *shellInfo) parse(line string, depth int) {
 				j++
 			}
 			if j < len(line) && line[j] == '&' {
-				for j++; j < len(line) && (isDigit(line[j]) || line[j] == '-'); j++ {
-				}
+				j = dupTarget(line, j+1, &pending)
 			} else {
 				pending = 'o'
 			}
@@ -170,6 +178,8 @@ func (sh *shellInfo) parse(line string, depth int) {
 		case c == '<':
 			fd()
 			switch {
+			case next == '&':
+				i = dupTarget(line, i+2, &pending) - 1
 			case strings.HasPrefix(line[i:], "<<<"):
 				pending = 'i'
 				i += 2
@@ -202,9 +212,56 @@ func (sh *shellInfo) parse(line string, depth int) {
 	endCmd()
 }
 
-// skipHeredoc returns the index of the newline that ends a heredoc's body,
+// heredoc is a heredoc's delimiter word. A quoted one ('EOF', "EOF", \EOF)
+// makes the body plain text.
+type heredoc struct {
+	delim  string
+	quoted bool
+}
+
+// dupTarget reads what follows >& or <& at j: a file descriptor or "-"
+// duplicates or closes one, and is skipped; anything else is a file, which
+// pending marks as the next word's role. It returns where to go on.
+func dupTarget(line string, j int, pending *byte) int {
+	k := j
+	for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+		k++
+	}
+	end := k
+	for end < len(line) && strings.IndexByte(" \t\n;&|<>()", line[end]) < 0 {
+		end++
+	}
+	if word := line[k:end]; word == "-" || allDigits(word) {
+		return end
+	}
+	*pending = 'o'
+	return j
+}
+
+// substitutions records the commands substituted in text that is like a
+// double-quoted string: a heredoc's body.
+func (sh *shellInfo) substitutions(text string, depth int) {
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] == '\\':
+			i++
+		case text[i] == '`':
+			end := closeTick(text, i)
+			sh.substitutes = true
+			sh.parse(text[i+1:end], depth+1)
+			i = end
+		case (text[i] == '$' || text[i] == '<' || text[i] == '>') && i+1 < len(text) && text[i+1] == '(':
+			end := closeParen(text, i+1)
+			sh.substitutes = true
+			sh.parse(text[i+2:end], depth+1)
+			i = end
+		}
+	}
+}
+
+// heredocEnd returns the index of the newline that ends a heredoc's body,
 // which starts after the newline at i, or the end of line.
-func skipHeredoc(line string, i int, delim string) int {
+func heredocEnd(line string, i int, delim string) int {
 	for i < len(line) {
 		j := strings.IndexByte(line[i+1:], '\n')
 		if j < 0 {
@@ -231,12 +288,32 @@ func closeParen(line string, open int) int {
 			if j := strings.IndexByte(line[i+1:], '\''); j >= 0 {
 				i += j + 1
 			}
+		case '"':
+			i = closeQuote(line, i)
 		case '(':
 			depth++
 		case ')':
 			if depth--; depth == 0 {
 				return i
 			}
+		}
+	}
+	return len(line)
+}
+
+// closeQuote returns the index of the double quote closing the one at open,
+// past any $(…) or `…` inside, or the end of line.
+func closeQuote(line string, open int) int {
+	for i := open + 1; i < len(line); i++ {
+		switch {
+		case line[i] == '\\':
+			i++
+		case line[i] == '$' && i+1 < len(line) && line[i+1] == '(':
+			i = closeParen(line, i+1)
+		case line[i] == '`':
+			i = closeTick(line, i)
+		case line[i] == '"':
+			return i
 		}
 	}
 	return len(line)
@@ -258,11 +335,28 @@ func closeTick(line string, open int) int {
 
 var assignRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
-// wrappers run the command that follows their options.
-var wrappers = map[string]bool{"env": true, "command": true, "builtin": true, "exec": true, "nohup": true,
-	"time": true, "sudo": true, "xargs": true, "timeout": true}
+func set(words ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
 
-var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true}
+// wrappers run the command that follows their options, each with the
+// options that take the next word as their value.
+var wrappers = map[string]map[string]bool{
+	"env": set("-u", "--unset", "-C", "--chdir", "-S", "--split-string"), "command": nil, "builtin": nil,
+	"exec": set("-a"), "nohup": nil, "time": set("-f", "-o"),
+	"sudo": set("-u", "-g", "-h", "-C", "-p", "-U", "-D", "-r", "-t"), "doas": set("-u", "-C"),
+	"xargs": set("-n", "-I", "-L", "-P", "-d", "-s", "-E", "-a"), "timeout": set("-s", "--signal", "-k", "--kill-after"),
+	"nice": set("-n"), "ionice": set("-c", "-n", "-p"), "stdbuf": set("-i", "-o", "-e"),
+}
+
+var shells = set("sh", "bash", "zsh", "dash", "ksh")
+
+// shellValueOptions are a shell's options that take the next word.
+var shellValueOptions = set("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
 
 // gitValueOptions are git's global options that take the next word.
 var gitValueOptions = map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
@@ -279,12 +373,20 @@ func (sh *shellInfo) add(words []string, depth int) {
 			words = words[1:]
 		case assignRE.MatchString(first):
 			words = words[1:]
-		case wrappers[filepath.Base(first)]:
+		case isWrapper(filepath.Base(first)):
+			name := filepath.Base(first)
 			words = words[1:]
 			for len(words) > 0 && (strings.HasPrefix(words[0], "-") || assignRE.MatchString(words[0])) {
-				words = words[1:]
+				if !wrappers[name][words[0]] || len(words) < 2 {
+					words = words[1:]
+					continue
+				}
+				if name == "env" && (words[0] == "-S" || words[0] == "--split-string") {
+					sh.parse(words[1], depth+1) // env runs the split string
+				}
+				words = words[2:]
 			}
-			if filepath.Base(first) == "timeout" && len(words) > 0 {
+			if name == "timeout" && len(words) > 0 {
 				words = words[1:] // the duration
 			}
 		default:
@@ -312,20 +414,30 @@ normalized:
 	default:
 		if shells[words[0]] {
 			sh.opaque = true // until a -c script or a script file shows what it runs
-			for i, a := range words[1:] {
-				if !strings.HasPrefix(a, "-") {
+			for i := 1; i < len(words); i++ {
+				a := words[i]
+				switch {
+				case shellValueOptions[a]:
+					i++
+					continue
+				case !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+"):
 					sh.opaque = false // a script file: the command names it
-					break
-				}
-				if !strings.HasPrefix(a, "--") && strings.Contains(a, "c") && i+2 < len(words) {
-					sh.parse(words[i+2], depth+1)
+				case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") && i+1 < len(words):
+					sh.parse(words[i+1], depth+1)
 					sh.opaque = false
-					break
+				default:
+					continue
 				}
+				break
 			}
 		}
 	}
 	sh.commands = append(sh.commands, strings.Join(words, " "))
+}
+
+func isWrapper(name string) bool {
+	_, ok := wrappers[name]
+	return ok
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
