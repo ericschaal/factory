@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
@@ -92,9 +93,90 @@ func checkNames(cs []github.Check) []string {
 	return out
 }
 
+// MainRedNotice is the checks to name when telling the lead the default
+// branch is red, or nil when there is nothing to tell: main is red once
+// nothing is still running there and a check failed by its code.
+func MainRedNotice(main github.CI) []string {
+	if main.State != "fail" {
+		return nil
+	}
+	return checkNames(mainRed(main))
+}
+
+// mainRed is the checks that fail at the default branch's head by their
+// code: a job cancelled or timed out on main does not make main red.
+func mainRed(main github.CI) []github.Check {
+	var out []github.Check
+	for _, c := range main.Failed {
+		if !c.Infra() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// MainChecksAfter is how long after main's head is committed a check it has
+// not reported may still come. Past it, a check main does not report is taken
+// to run only on PRs, or never on main, so red PRs stop waiting for it.
+const MainChecksAfter = 30 * time.Minute
+
+// waitForMain says why a red PR waits for the default branch instead of
+// going to its author, if it does. It waits when every failed PR check is red
+// on main too, or may still be: running there, or not reported while main's
+// CI is pending and its head is younger than MainChecksAfter (a new head
+// whose checks GitHub has not created yet). It also waits when main's checks
+// were not read this tick: a failed read is never a transition. A check main
+// does not report once its CI has settled, or by MainChecksAfter, is the PR's
+// own: some checks never run on main.
+func waitForMain(v View, base string) (string, bool) {
+	if len(v.CI.Failed) == 0 {
+		return "", false
+	}
+	if v.Main.State == "" {
+		return "the checks on " + base + " were not read", true
+	}
+	const red, running = 1, 2
+	on := map[string]int{}
+	for _, c := range v.Main.Pending {
+		on[c.Label()] = running
+	}
+	for _, c := range mainRed(v.Main) {
+		on[c.Label()] = red
+	}
+	waitRun := false
+	for _, c := range v.CI.Failed {
+		switch on[c.Label()] {
+		case red:
+		case running:
+			waitRun = true
+		default:
+			if v.Main.State != "pending" || v.MainAge > MainChecksAfter {
+				return "", false
+			}
+			waitRun = true
+		}
+	}
+	names := strings.Join(checkNames(v.CI.Failed), ", ")
+	if waitRun {
+		return names + " still running on " + base, true
+	}
+	return names + " fail on " + base + " too", true
+}
+
+func waitsForMain(v View, p Policy) bool {
+	_, ok := waitForMain(v, p.DefaultBranch)
+	return ok
+}
+
 // TriageCI decides what a failed CI at the PR head means, for a bead at
 // stage from. It is called only when CI has failed and nothing is pending.
+// When every failed check also fails on main (see waitForMain), it waits: no
+// move, no rerun, no flaky bead, since the cause is main's (the lead hears
+// once per red main head).
 func TriageCI(v View, from string, p Policy) Action {
+	if why, ok := waitForMain(v, p.DefaultBranch); ok {
+		return Wait{Reason: why}
+	}
 	head := v.PR.HeadRefOid
 	infra, rerunnable := true, true
 	var code []github.Check // failed by a check, not by infrastructure

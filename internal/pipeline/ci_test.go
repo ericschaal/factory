@@ -1,8 +1,10 @@
 package pipeline
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/github"
@@ -19,7 +21,37 @@ func failed(conclusion string) github.Check {
 // ciView is a red CI at head h1 with the given records before it.
 func ciView(conclusion string, records ...Event) View {
 	return View{Bead: bead("b", beads.StageCI), State: st(records...), PR: pr("h1"),
-		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}}
+		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}, Main: github.CI{State: "pass"}}
+}
+
+// onMain sets the checks named to fail at the default branch's head.
+func onMain(v View, names ...string) View {
+	for _, n := range names {
+		c := failed("FAILURE")
+		c.Name = n
+		v.Main.Failed = append(v.Main.Failed, c)
+	}
+	v.Main.State = "fail"
+	return v
+}
+
+func withMain(v View, main github.CI) View { v.Main = main; return v }
+
+func aged(v View, age time.Duration) View { v.MainAge = age; return v }
+
+func unread(v View) View { v.Main = github.CI{}; return v }
+
+// running is main's new head with the check not finished yet.
+func running(v View) View {
+	c := failed("")
+	c.Status = "IN_PROGRESS"
+	v.Main = github.CI{State: "pending", Pending: []github.Check{c}}
+	return v
+}
+
+func cancelledOnMain(v View) View {
+	v.Main = github.CI{State: "fail", Failed: []github.Check{failed("CANCELLED")}}
+	return v
 }
 
 func rerunRec(kind string) Event {
@@ -32,6 +64,26 @@ func leadRec(text string) Event { return answer(text) }
 func authorRec(head string, extra ...string) Event {
 	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: sonnet", "head: " + head,
 		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
+}
+
+func TestMainRedNotice(t *testing.T) {
+	named := func(n, conclusion string) github.Check { c := failed(conclusion); c.Name = n; return c }
+	cases := []struct {
+		name string
+		main github.CI
+		want []string
+	}{
+		{"not read", github.CI{}, nil},
+		{"pass", github.CI{State: "pass"}, nil},
+		{"a failure while others run", github.CI{State: "pending", Failed: []github.Check{named("go", "FAILURE")}}, nil},
+		{"only cancelled or timed out", github.CI{State: "fail", Failed: []github.Check{named("go", "CANCELLED"), named("e2e", "TIMED_OUT")}}, nil},
+		{"failed by code", github.CI{State: "fail", Failed: []github.Check{named("go", "FAILURE"), named("e2e", "CANCELLED"), named("lint", "FAILURE")}}, []string{"go", "lint"}},
+	}
+	for _, c := range cases {
+		if got := MainRedNotice(c.main); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
 }
 
 func TestTriageCI(t *testing.T) {
@@ -51,11 +103,33 @@ func TestTriageCI(t *testing.T) {
 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
 		{"flaky claim for another check: author", ciView("FAILURE", authorRec("h1", "flaky: e2e")), "Move:stage:changes"},
 		{"failed again after the flaky rerun: author", ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), "Move:stage:changes"},
+		{"fails on main too: wait", onMain(ciView("FAILURE"), macos), "Wait"},
+		{"fails on main too, called flaky: wait, no rerun", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos)), macos), "Wait"},
+		{"fails on main too after a flaky rerun: wait", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), macos), "Wait"},
+		{"cancelled, and main fails it: wait, no rerun", onMain(ciView("CANCELLED"), macos), "Wait"},
+		{"main fails another check: author", onMain(ciView("FAILURE"), "e2e"), "Move:stage:changes"},
+		{"main's checks not read: wait", unread(ciView("FAILURE")), "Wait"},
+		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
+		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
+		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
+		{"main pending without the check, young: wait", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter-time.Minute), "Wait"},
+		{"main pending without the check past the limit: author", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter+time.Minute), "Move:stage:changes"},
+		{"still running on main past the limit: wait", aged(running(ciView("FAILURE")), MainChecksAfter+time.Minute), "Wait"},
+		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
+		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}
 	for _, c := range cases {
 		if got := describe(Decide(c.v, policy())); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
+	}
+	// Only one of the PR's failed checks fails on main: the other is the PR's.
+	v2 := onMain(ciView("FAILURE"), macos)
+	other := failed("FAILURE")
+	other.Name = "e2e"
+	v2.CI.Failed = append(v2.CI.Failed, other)
+	if got := describe(Decide(v2, policy())); got != "Move:stage:changes" {
+		t.Errorf("one of two fails on main: %s", got)
 	}
 	// Not an Actions job: cannot be rerun from here.
 	v := ciView("FAILURE", authorRec("h1", "flaky: "+macos))

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 var ctx = context.Background()
@@ -113,6 +114,10 @@ func TestEvaluate(t *testing.T) {
 				t.Errorf("got %+v, want state %q", got, tc.want)
 			}
 		})
+	}
+	ci := Evaluate([]Check{run("go", "COMPLETED", "FAILURE"), run("e2e", "IN_PROGRESS", ""), run("lint", "COMPLETED", "SUCCESS")}, nil)
+	if len(ci.Failed) != 1 || ci.Failed[0].Name != "go" || len(ci.Pending) != 1 || ci.Pending[0].Name != "e2e" {
+		t.Errorf("failed and pending: %+v", ci)
 	}
 }
 
@@ -227,6 +232,35 @@ func TestSlugAndDefaultBranch(t *testing.T) {
 	}
 	if b, err := gh.DefaultBranch(ctx); err != nil || b != "main" {
 		t.Fatalf("default branch %q %v", b, err)
+	}
+}
+
+func TestChecksAtRef(t *testing.T) {
+	gh, f := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":{"oid":"abc","committedDate":"2026-12-02T09:18:55Z","statusCheckRollup":{"contexts":{"nodes":[
+	  {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/5/job/6"},
+	  {"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"https://ci.example.com/1"}]}}}}}}`})
+	c, err := gh.Checks(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 2, 9, 18, 55, 0, time.UTC); !c.CommittedAt.Equal(want) {
+		t.Fatalf("committed at %v, want %v", c.CommittedAt, want)
+	}
+	if c.Oid != "abc" || len(c.Checks) != 2 || c.Checks[0].Label() != "go" || c.Checks[1].Label() != "ci/legacy" {
+		t.Fatalf("got %+v", c)
+	}
+	if ci := Evaluate(c.Checks, nil); ci.State != "fail" || len(ci.Failed) != 1 || ci.Failed[0].RunID() != 5 {
+		t.Fatalf("evaluate: %+v", ci)
+	}
+	if calls := f.calls(); !strings.HasPrefix(calls[0], "api graphql ") || !strings.Contains(calls[0], "-F owner={owner} -F name={repo} -f ref=main") {
+		t.Fatalf("calls: %q", calls)
+	}
+}
+
+func TestChecksAtMissingRef(t *testing.T) {
+	gh, _ := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":null}}}`})
+	if _, err := gh.Checks(ctx, "nope"); err == nil {
+		t.Fatal("a missing ref read as a commit")
 	}
 }
 

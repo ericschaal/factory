@@ -71,7 +71,8 @@ func TestDecideCI(t *testing.T) {
 		want string
 	}{
 		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
-		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Move:stage:changes"},
+		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, Main: github.CI{State: "pass"}}, "Move:stage:changes"},
+		{"fail, main not read", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Wait"},
 		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
 		{"no PR", View{}, "Move:stage:implement"},
 		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
@@ -198,7 +199,7 @@ func TestReviewSameModelFreshSession(t *testing.T) {
 func line(id, head, reviewed string, since time.Time, valid bool) View {
 	p := pr(head)
 	p.URL = "https://github.com/o/r/pull/" + id
-	return View{Bead: bead(id, beads.StageMerge), State: st(), PR: p, CI: github.CI{State: "pass"},
+	return View{Bead: bead(id, beads.StageMerge), State: st(), PR: p, CI: github.CI{State: "pass"}, Main: github.CI{State: "pass"},
 		Approval: Approval{Reviewed: reviewed, Since: since, Valid: valid}}
 }
 
@@ -230,6 +231,28 @@ func TestMergeLinePR120(t *testing.T) {
 	got = MergeLine([]View{b}, p)
 	if m, ok := got["b"].(Merge); !ok || m.Head != "b2" || m.Method != "merge" {
 		t.Fatalf("tick 4: %#v", got["b"])
+	}
+}
+
+// Main is red: the head of the line fails the same check, so it waits out of
+// the line, and the PR behind it (a fix for main, green) merges.
+func TestMergeLineNotHeldByRedMain(t *testing.T) {
+	p := policy()
+	p.AutoMerge = true
+	red := []github.Check{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}}
+	a := line("a", "a1", "a1", t0, true)
+	a.CI = github.CI{State: "fail", Failed: red}
+	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
+	a.Main, b.Main = github.CI{State: "fail", Failed: red}, github.CI{State: "fail", Failed: red}
+	got := MergeLine([]View{a, b}, p)
+	if describe(got["a"]) != "Wait" || describe(got["b"]) != "Merge" {
+		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+	// Main is green again: a is the PR's own red, triaged at the head.
+	a.Main, b.Main = github.CI{State: "pass"}, github.CI{State: "pass"}
+	got = MergeLine([]View{a, b}, p)
+	if describe(got["a"]) != "Move:stage:changes" || describe(got["b"]) != "Wait" {
+		t.Fatalf("green main: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 }
 
