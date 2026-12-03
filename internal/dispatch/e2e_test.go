@@ -659,6 +659,25 @@ func TestE2ESpreadsWithinATick(t *testing.T) {
 	}
 }
 
+// A model that fails to launch still counts as started, so the next pick
+// rotates past it instead of sending every run to it.
+func TestE2EFailedLaunchRotates(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.r.Cfg.Models.Implement = config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"}
+	h.bead("First", "a.txt", "a\n")
+	h.bead("Second", "b.txt", "b\n")
+	// The bead whose launch failed retries on implement_retry; the other
+	// bead's pick rotates to the second model.
+	h.until("a run on the second model", 10, func() bool {
+		return slices.Contains(h.starts("", "implement-bead new"), "claude:claude-sonnet-5-5")
+	})
+	got := h.starts("", "implement-bead new")
+	missing := slices.DeleteFunc(slices.Clone(got), func(m string) bool { return m != "missing:model-x" })
+	if got[0] != "missing:model-x" || len(missing) != 1 {
+		t.Errorf("new implement runs on %v, want one attempt on missing:model-x, first", got)
+	}
+}
+
 // A run whose models are all at their usage limit waits, and starts on the
 // tick after the earliest reset, on the model that reset.
 func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
