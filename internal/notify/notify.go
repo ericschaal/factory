@@ -61,6 +61,7 @@ const (
 	Merged                       // a result; nothing to do
 	Digest                       // the daily summary
 	Refined                      // a backlog refinement round's changes
+	Dropped                      // the lead's drop is done; nothing to do
 )
 
 var heads = map[Kind]string{
@@ -70,6 +71,7 @@ var heads = map[Kind]string{
 	Merged:       "✅ Merged",
 	Digest:       "📋 Digest",
 	Refined:      "🧹 Backlog",
+	Dropped:      "🗑 Dropped",
 }
 
 // Notice is a message for the lead, read at a glance on a phone: the kind

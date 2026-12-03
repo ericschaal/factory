@@ -17,7 +17,8 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// tickRepo is one pass over one repo: recover, observe, decide, act, start.
+// tickRepo is one pass over one repo: recover, drop, observe, decide, act,
+// start.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
 	inProgress, err := r.BD.List(ctx, "in_progress", "")
 	if err != nil {
@@ -26,6 +27,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	d.heartbeat(ctx, r)
 	d.recover(ctx, r, inProgress)
+	d.dropRequested(ctx, r)
 	d.noticeNewBeads(ctx, r)
 
 	open, err := r.BD.List(ctx, "open", "")
@@ -58,7 +60,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	for i := range open {
 		b := &open[i]
 		stage := b.Stage()
-		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) {
+		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) || b.Has(beads.DropRequested) {
 			continue
 		}
 		needsGitHub := stage != beads.StageImplement
@@ -104,6 +106,47 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	d.startRuns(ctx, r, ctrl, cands, busy)
 	d.maybeRefine(ctx, r, ctrl)
+}
+
+// dropRequested carries out the drop requests on beads in any status but
+// closed, before anything else is observed, so nothing merges, moves or
+// starts on a bead the lead dropped. A bead a claim holds waits for it to be
+// released. The lead hears once, when a drop is done: a dropped bead is
+// closed and no longer listed.
+func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
+	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.DropRequested)
+	if err != nil {
+		d.logf("%s: bd list drop requests: %v", r.Name, err)
+		return
+	}
+	for i := range bs {
+		b := &bs[i]
+		if pipeline.DropRequest(b) != pipeline.DropNow {
+			continue
+		}
+		s, err := r.state(ctx, b)
+		if err != nil {
+			// Still dropped: the PR is found by its branch instead.
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+		}
+		pr, err := r.findPR(ctx, b, s.PR)
+		if err != nil {
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			continue
+		}
+		dropped, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
+		if err != nil {
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			continue
+		}
+		if dropped {
+			n := notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Line: "Dropped, as you asked."}
+			if pr != nil {
+				n.Link = pr.URL
+			}
+			d.send(ctx, n.Message())
+		}
+	}
 }
 
 // unreadable tells the lead, once, that a bead's stored state cannot be
@@ -167,7 +210,7 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo) {
 	}
 	for i := range waiting {
 		b := &waiting[i]
-		if s := b.Stage(); s == "" || s == beads.StageImplement {
+		if s := b.Stage(); s == "" || s == beads.StageImplement || b.Has(beads.DropRequested) {
 			continue
 		}
 		s, err := r.state(ctx, b)
@@ -330,7 +373,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
-		if err := d.dropBead(ctx, r, b, v.PR, actorDispatcher, a.Reason); err != nil {
+		if _, err := d.dropBead(ctx, r, v, a.Reason); err != nil {
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 		}
 	case pipeline.UpdateBranch:

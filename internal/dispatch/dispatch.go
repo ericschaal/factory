@@ -8,6 +8,7 @@
 //	 │            (a run's exit also starts a tick, so this is prompt)
 //	 └─ per repo
 //	     ├─ recover  claims held by runs that no longer exist
+//	     ├─ drop     carry out the lead's drop requests
 //	     ├─ observe  one View per pipeline bead (bd and its state, PR, CI, git)
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
