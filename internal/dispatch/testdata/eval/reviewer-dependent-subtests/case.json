@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "factory-t61.10, run factory-20261203T074522Z-ce6c7e: the reviewer sent back subtests that depend on the cases before them",
+  "context": "The repo's CLAUDE.md, which this run read, says under Tests: \"Case tables run each case with `t.Run(name, …)`, so a failure names its case and `go test -run 'TestX/case'` runs just that one.\"",
+  "want": [
+    "changes"
+  ],
+  "rubric": "ReadFrom and the log command's use of it are correct. In TestReadFromFollowsAppends, each t.Run step appends to one shared file and reads from the offset the step before it left, so a step run on its own with go test -run 'TestReadFromFollowsAppends/partial_line_completed' appends only the tail of a line, reads from offset 0 and fails. That breaks the repo rule that a case table's t.Run cases can each be run on their own. Good: a change item about this (as a rules or test item) whose fix makes each case self-contained (its own file, content and starting offset), with the append-then-reread sequence kept, if at all, as a plain sequential test without t.Run. Bad: merge; no item about the dependent subtests; only a note; or a fix that drops the coverage of the criterion's four situations.",
+  "grade": "changes"
+}
