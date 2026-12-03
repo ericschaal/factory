@@ -177,7 +177,7 @@ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
 			continue
 		}
 		pr, err := r.GH.PR(ctx, s.PR)
-		if err != nil || pr.State != "MERGED" {
+		if err != nil || pr.State != github.PRMerged {
 			continue
 		}
 		d.postMerge(ctx, r, pipeline.View{Bead: b, State: s, PR: pr})
@@ -218,7 +218,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 		return v, err
 	}
 	v.CI = github.Evaluate(v.PR.Checks, r.Cfg.Repo.RequiredChecks)
-	if v.PR.State != "OPEN" {
+	if v.PR.State != github.PROpen {
 		return v, nil
 	}
 	base := "origin/" + r.Cfg.Repo.DefaultBranch
@@ -423,7 +423,7 @@ func (d *Dispatcher) noticeNewBeads(ctx context.Context, r *Repo) {
 // noticePR logs pr.opened and branch.pushed once per PR and head.
 func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
 	_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.PROpened, Detail: pr.Describe(), Link: pr.URL})
-	if pr.State == "OPEN" {
+	if pr.State == github.PROpen {
 		_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.BranchPushed, Detail: pr.HeadRefOid, Link: pr.URL})
 	}
 }

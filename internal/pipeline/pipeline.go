@@ -158,7 +158,7 @@ func UpdateHandoff(base string) string {
 // or ci. It is not called for beads a run holds, or for stage:merge.
 func Decide(v View, p Policy) Action {
 	b := v.Bead
-	if v.PR != nil && v.PR.State == "MERGED" {
+	if v.PR != nil && v.PR.State == github.PRMerged {
 		return PostMerge{}
 	}
 	switch b.Stage() {
@@ -179,9 +179,9 @@ func Decide(v View, p Policy) Action {
 		// The review starts on green CI at the current head, so the reviewer
 		// never judges CI: red goes to triage, running goes back to wait.
 		switch v.CI.State {
-		case "fail":
+		case github.CIFail:
 			return ciFailed(v, beads.StageReview, p)
-		case "pending":
+		case github.CIPending:
 			return Move{From: beads.StageReview, To: beads.StageCI, Event: "ci.pending", Detail: "CI running at the head → ci"}
 		}
 		return Start{Skill: runrec.SkillReview, Mode: "review", Model: ReviewModel(p.Models)}
@@ -193,9 +193,9 @@ func Decide(v View, p Policy) Action {
 			return toChanges(beads.StageCI, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		}
 		switch v.CI.State {
-		case "fail":
+		case github.CIFail:
 			return ciFailed(v, beads.StageCI, p)
-		case "pass":
+		case github.CIPass:
 			return withFlakyFollowups(v, Move{From: beads.StageCI, To: beads.StageReview, Event: "ci.passed", Detail: "→ review"})
 		}
 		return Wait{Reason: "CI running"}
@@ -224,14 +224,14 @@ func prProblem(v View, stage string) Action {
 				},
 				Pick: "A", Why: "it needs nothing from you, and a run that opens the PR is the normal path."}}
 	}
-	if v.PR.State == "CLOSED" {
+	if v.PR.State == github.PRClosed {
 		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
 		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
 	}
 	return nil
 }
 
-func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == "CONFLICTING" }
+func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == github.MergeableConflicting }
 
 func toChanges(from, base, mode, handoff, detail string) Move {
 	ev := "ci.failed"
@@ -294,7 +294,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 	for _, v := range views {
 		id := v.Bead.ID
 		switch {
-		case v.PR != nil && v.PR.State == "MERGED":
+		case v.PR != nil && v.PR.State == github.PRMerged:
 			out[id] = PostMerge{}
 		case prProblem(v, beads.StageMerge) != nil:
 			out[id] = prProblem(v, beads.StageMerge)
@@ -305,7 +305,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 				Event:   "review.stale", Detail: "head changed since review → ci"}
 		case conflicting(v.PR):
 			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
-		case v.CI.State == "fail" && waitsForMain(v, p):
+		case v.CI.State == github.CIFail && waitsForMain(v, p):
 			// Red because main is: it waits outside the line, so the line
 			// keeps moving and a fix for main can merge.
 			out[id] = TriageCI(v, beads.StageMerge, p)
@@ -316,7 +316,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 	SortLine(line)
 	for i, v := range line {
 		id := v.Bead.ID
-		if v.CI.State == "fail" {
+		if v.CI.State == github.CIFail {
 			if i == 0 || p.MergeQueue {
 				out[id] = ciFailed(v, beads.StageMerge, p)
 			} else {
@@ -325,7 +325,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 			continue
 		}
 		if p.MergeQueue {
-			if v.CI.State == "pass" {
+			if v.CI.State == github.CIPass {
 				out[id] = Enqueue{Head: v.PR.HeadRefOid}
 			} else {
 				out[id] = Wait{Reason: "CI running"}
@@ -339,7 +339,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 		switch {
 		case v.Behind:
 			out[id] = UpdateBranch{Head: v.PR.HeadRefOid}
-		case v.CI.State != "pass":
+		case v.CI.State != github.CIPass:
 			out[id] = Wait{Reason: "CI running at the head of the merge line"}
 		case p.AutoMerge && len(p.MergeMethods) > 0:
 			out[id] = Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}

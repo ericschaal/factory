@@ -218,7 +218,7 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, b *beads.Bead, pr *g
 	link := ""
 	if pr != nil {
 		branch, link = pr.HeadRefName, pr.URL
-		if pr.State == "OPEN" {
+		if pr.State == github.PROpen {
 			if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped. "+reason+"."); err != nil {
 				return err
 			}
