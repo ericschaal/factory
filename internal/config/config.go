@@ -250,9 +250,10 @@ func LoadRepo(repo string) (*Repo, error) {
 type Control struct {
 	Cap    int  `json:"cap"`
 	Paused bool `json:"paused"`
-	// Limits holds, by provider, when its usage limit resets: until then no
-	// run on that provider starts.
-	Limits map[string]time.Time `json:"limits,omitempty"`
+	// LimitUntil holds, by provider, when its usage limit resets: until then
+	// no run on that provider starts. Its key is new: the old limit_until
+	// held one time for every provider.
+	LimitUntil map[string]time.Time `json:"limits,omitempty"`
 	// Refine lists the repos `factory refine` asked a refinement round for;
 	// the dispatcher clears a repo when it starts the round.
 	Refine []string `json:"refine,omitempty"`

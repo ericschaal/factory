@@ -363,11 +363,11 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, res agent.
 		until = d.Now().Add(LimitProbe)
 	}
 	c, err := config.UpdateControl(func(c *config.Control) {
-		if c.Limits == nil {
-			c.Limits = map[string]time.Time{}
+		if c.LimitUntil == nil {
+			c.LimitUntil = map[string]time.Time{}
 		}
-		if c.Limits[provider].Before(until) {
-			c.Limits[provider] = until
+		if c.LimitUntil[provider].Before(until) {
+			c.LimitUntil[provider] = until
 		}
 	})
 	if err != nil {
@@ -375,7 +375,7 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, res agent.
 		return
 	}
 	for _, r := range d.Repos {
-		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: provider + " usage limit until " + c.Limits[provider].Local().Format("15:04")})
+		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")})
 	}
 }
 

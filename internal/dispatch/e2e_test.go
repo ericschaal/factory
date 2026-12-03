@@ -550,7 +550,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
 	c, _ := config.LoadControl()
-	if c.Limits["claude"].IsZero() {
+	if c.LimitUntil["claude"].IsZero() {
 		t.Fatal("no limit pause")
 	}
 	starts := len(h.be.specs)
@@ -561,7 +561,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	}
 	// The limit resets.
 	limited = false
-	if _, err := config.UpdateControl(func(c *config.Control) { c.Limits["claude"] = time.Now().Add(-time.Second) }); err != nil {
+	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil["claude"] = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
 	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
@@ -589,8 +589,8 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 		return count(h.records(limited), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
 	c, _ := config.LoadControl()
-	if c.Limits["claude"].IsZero() || !c.Limits["other"].IsZero() {
-		t.Fatalf("limits %v, want claude only", c.Limits)
+	if c.LimitUntil["claude"].IsZero() || !c.LimitUntil["other"].IsZero() {
+		t.Fatalf("limits %v, want claude only", c.LimitUntil)
 	}
 	claudeStarts := len(h.be.specs)
 

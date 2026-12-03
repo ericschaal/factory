@@ -399,8 +399,8 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			state = "paused"
 		}
 		var limits []string
-		for p, until := range c.Limits {
-			if pipeline.Limited(c.Limits, p, time.Now()) {
+		for p, until := range c.LimitUntil {
+			if pipeline.Limited(c.LimitUntil, p, time.Now()) {
 				limits = append(limits, p+" usage limit until "+until.Local().Format("Mon 15:04"))
 			}
 		}

@@ -430,9 +430,9 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	provider, model := agent.Split(cfg.Models.Plan.First())
-	if provider != "claude" {
-		return fmt.Errorf("factory plan runs Claude Code, but models.plan is %q; set it to a claude: model", cfg.Models.Plan.First())
+	model, err := claudePlanModel(cfg.Models.Plan.First())
+	if err != nil {
+		return err
 	}
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
@@ -454,6 +454,16 @@ func plan(ctx context.Context, goal string) error {
 		return err
 	}
 	return syscall.Exec(bin, argv, os.Environ())
+}
+
+// claudePlanModel is Claude's own id for models.plan, the pinned id id. The
+// interactive session is Claude Code, so another provider is refused.
+func claudePlanModel(id string) (string, error) {
+	provider, model := agent.Split(id)
+	if provider != "claude" {
+		return "", fmt.Errorf("factory plan runs Claude Code, but models.plan is %q; set it to a claude: model", id)
+	}
+	return model, nil
 }
 
 // planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks

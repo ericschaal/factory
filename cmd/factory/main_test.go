@@ -93,3 +93,17 @@ func TestCwdRepoReportsAMissingWorkingDirectory(t *testing.T) {
 		t.Fatalf("cwdRepo in a deleted directory = %v, want the os.Getwd error", err)
 	}
 }
+
+func TestClaudePlanModel(t *testing.T) {
+	for _, c := range []struct{ id, want string }{
+		{"claude:claude-opus-5-5", "claude-opus-5-5"},
+		{"codex:gpt-5", ""},
+	} {
+		t.Run(c.id, func(t *testing.T) {
+			got, err := claudePlanModel(c.id)
+			if got != c.want || (err == nil) != (c.want != "") {
+				t.Errorf("claudePlanModel(%q) = %q, %v; want %q", c.id, got, err, c.want)
+			}
+		})
+	}
+}

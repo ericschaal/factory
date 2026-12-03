@@ -263,7 +263,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 // resumeAfterLimit clears each provider's usage limit once it has reset.
 func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	var reset []string
-	for p, until := range c.Limits {
+	for p, until := range c.LimitUntil {
 		if !d.Now().Before(until) {
 			reset = append(reset, p)
 		}
@@ -274,14 +274,14 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	sort.Strings(reset)
 	if _, err := config.UpdateControl(func(c *config.Control) {
 		for _, p := range reset {
-			delete(c.Limits, p)
+			delete(c.LimitUntil, p)
 		}
 	}); err != nil {
 		d.logf("control state: %v", err)
 		return
 	}
 	for _, p := range reset {
-		delete(c.Limits, p)
+		delete(c.LimitUntil, p)
 		for _, r := range d.Repos {
 			_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: p + " usage limit reset"})
 		}
@@ -295,8 +295,8 @@ func (d *Dispatcher) paused(c *config.Control, model string) string {
 	switch {
 	case c.Paused:
 		return "paused"
-	case pipeline.Limited(c.Limits, provider, d.Now()):
-		return provider + " usage limit until " + c.Limits[provider].Local().Format("15:04")
+	case pipeline.Limited(c.LimitUntil, provider, d.Now()):
+		return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
 	}
 	return ""
 }

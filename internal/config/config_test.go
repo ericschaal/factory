@@ -82,3 +82,19 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Errorf("the example's models %+v differ from the defaults %+v", r.Models, DefaultRepo().Models)
 	}
 }
+
+// A control file written before limits were per provider still loads, with
+// no limit.
+func TestLoadControlOldLimit(t *testing.T) {
+	t.Setenv("FACTORY_HOME", t.TempDir())
+	if err := os.WriteFile(controlPath(), []byte(`{"cap": 8, "paused": false, "limit_until": "2026-12-03T12:00:00Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Cap != 8 || len(c.LimitUntil) != 0 {
+		t.Errorf("got %+v", c)
+	}
+}
