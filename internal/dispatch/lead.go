@@ -330,6 +330,8 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 	if c, err := config.LoadControl(); err == nil {
 		state := "running"
 		switch {
+		case !Running():
+			state = "stopped (no factory run)"
 		case c.Paused:
 			state = "paused"
 		case !c.LimitUntil.IsZero() && time.Now().Before(c.LimitUntil):

@@ -6,28 +6,26 @@ import (
 )
 
 func TestNoticeMessage(t *testing.T) {
-	drop := Option{Label: "Drop", Data: "d"}
-	pr := Option{Label: "Open PR", URL: "https://github.com/o/r/pull/7"}
+	pr := "https://github.com/o/r/pull/7"
+	ab := []Option{{Label: "A", Data: "a"}, {Label: "B", Data: "b"}}
 	for _, c := range []struct {
 		name string
 		n    Notice
 		want Message
 	}{
-		{"merged is two lines and a link",
-			Notice{Kind: Merged, Repo: "prysm", Bead: "prysm-a1b", Title: "Add CSV export", Link: pr.URL},
-			Message{Text: "✅ Merged: Add CSV export\n[prysm] prysm-a1b", Options: []Option{pr}}},
-		{"a decision keeps its options and buttons, link last",
-			Notice{Kind: Decision, Repo: "prysm", Bead: "prysm-a1b", Title: "Add CSV export", Link: pr.URL,
-				Line: "Keep the v1 endpoint?", Body: []string{"A) Keep it: old clients work", "B) Remove it"},
-				Options: []Option{{Label: "A", Data: "a"}, {Label: "B", Data: "b"}, drop}},
-			Message{Text: "❓ Your call: Add CSV export\nKeep the v1 endpoint?\nA) Keep it: old clients work\nB) Remove it\n[prysm] prysm-a1b",
-				Options: []Option{{Label: "A", Data: "a"}, {Label: "B", Data: "b"}, drop, pr}}},
-		{"line breaks inside a field do not break the layout",
-			Notice{Kind: Failed, Repo: "prysm", Bead: "prysm-a1b", Title: "Add\nCSV export", Line: "It failed\n\ntwice."},
-			Message{Text: "🛑 Stuck: Add CSV export\nIt failed twice.\n[prysm] prysm-a1b"}},
-		{"a notice about no bead has no tag",
-			Notice{Kind: Digest, Title: "prysm", Line: "2 closed today, 0 waiting on you, 0 stuck."},
-			Message{Text: "📋 Digest: prysm\n2 closed today, 0 waiting on you, 0 stuck."}},
+		{"merged is the title linked to the PR, and the tag",
+			Notice{Kind: Merged, Repo: "prysm", Bead: "prysm-a1b", Title: "Add CSV export", Link: pr},
+			Message{HTML: true, Text: `<b>✅ Merged</b> <a href="https://github.com/o/r/pull/7">Add CSV export</a>` + "\n<i>[prysm] prysm-a1b</i>"}},
+		{"a decision keeps its options and buttons",
+			Notice{Kind: Decision, Repo: "prysm", Bead: "prysm-a1b", Title: "Add CSV export",
+				Line: "Keep the v1 endpoint?", Body: []string{"A) Keep it", "B) Remove it"}, Options: ab},
+			Message{HTML: true, Options: ab, Text: "<b>❓ Your call</b> Add CSV export\nKeep the v1 endpoint?\nA) Keep it\nB) Remove it\n<i>[prysm] prysm-a1b</i>"}},
+		{"text is escaped and kept to one line per field",
+			Notice{Kind: Failed, Repo: "prysm", Bead: "prysm-a1b", Title: "Fix <b>\nbold", Line: "a & b\n\nfailed"},
+			Message{HTML: true, Text: "<b>🛑 Stuck</b> Fix &lt;b&gt; bold\na &amp; b failed\n<i>[prysm] prysm-a1b</i>"}},
+		{"a bad link is left out",
+			Notice{Kind: Merged, Title: "X", Link: "javascript:alert(1)"},
+			Message{HTML: true, Text: "<b>✅ Merged</b> X"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := c.n.Message(); !reflect.DeepEqual(got, c.want) {

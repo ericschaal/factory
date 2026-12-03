@@ -306,8 +306,8 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 		_ = r.Log.Add(ev)
 		_ = r.Log.Add(events.Event{Bead: after.ID, Title: after.Title, Event: events.Escalated, Detail: "failed twice"})
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: after.ID, Title: after.Title, Link: s.PR,
-			Line:    "It failed twice in a row. Retry, or reply with what to do differently.",
-			Body:    []string{"Last time " + oneLine(cause, 160) + "."},
+			Line:    "Failed twice; last time " + oneLine(cause, 120) + ".",
+			Body:    []string{"Retry, drop, or reply with what to change."},
 			Options: []notify.Option{{Label: "Retry", Data: answerData(r.Name, after.ID, "retry")}, {Label: "Drop", Data: answerData(r.Name, after.ID, "drop")}},
 		}.Message())
 		return
