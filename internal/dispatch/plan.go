@@ -16,6 +16,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -350,7 +351,7 @@ func Leftover(ctx context.Context, r *Repo, dir string) ([]string, error) {
 	}
 	var out []string
 	for c := range all {
-		if !locked(filepath.Join(dir, c+".lock")) {
+		if !filelock.Held(filepath.Join(dir, c+".lock")) {
 			out = append(out, c)
 		}
 	}

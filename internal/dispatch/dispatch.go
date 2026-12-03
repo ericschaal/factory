@@ -25,13 +25,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/notify"
@@ -146,47 +146,26 @@ func (d *Dispatcher) logf(format string, a ...any) {
 // merges; the second one refuses to start.
 func Lock() (*os.File, error) {
 	f, err := lockFile(filepath.Join(config.Home(), "dispatcher.lock"))
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	if errors.Is(err, filelock.ErrLocked) {
 		return nil, fmt.Errorf("another dispatcher is running (%s)", filepath.Join(config.Home(), "dispatcher.lock"))
 	}
 	return f, err
 }
 
 // Running reports whether a dispatcher holds the lock.
-func Running() bool { return locked(filepath.Join(config.Home(), "dispatcher.lock")) }
+func Running() bool { return filelock.Held(filepath.Join(config.Home(), "dispatcher.lock")) }
 
 // lockFile takes an exclusive lock on path, held while the file stays open,
-// and writes the pid in it. Another holder makes it fail with EWOULDBLOCK.
+// and writes the pid in it. Another holder makes it fail with
+// filelock.ErrLocked.
 func lockFile(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := filelock.TryLock(path)
 	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
 		return nil, err
 	}
 	_ = f.Truncate(0)
 	fmt.Fprintf(f, "%d\n", os.Getpid())
 	return f, nil
-}
-
-// locked reports whether a process holds the lock on path. It only probes:
-// the file and its pid are left as they are.
-func locked(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK)
-	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	return false
 }
 
 // Run ticks every interval, and as soon as a run's process ends, so its
