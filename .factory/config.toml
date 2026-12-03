@@ -10,7 +10,7 @@ required_checks = []
 
 [commands]
 setup = ""
-test = "test -z \"$(gofmt -l .)\" && go vet ./... && go test ./..."
+test = "test -z \"$(gofmt -l .)\" && go vet ./... && go tool staticcheck ./... && go test ./..."
 
 [review]
 max_rounds = 3
