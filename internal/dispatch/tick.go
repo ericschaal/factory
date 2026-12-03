@@ -58,7 +58,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	p := d.policy(r)
 	mainCI, mainAge := d.observeMain(ctx, r)
-	paused := d.limitedProviders(ctrl)
+	paused := pipeline.InForce(ctrl.Limits, d.Now())
 	var cands []pipeline.Candidate
 	views := map[string]pipeline.View{}
 	var merge []pipeline.View
@@ -347,17 +347,6 @@ func (r *Repo) fetch(ctx context.Context) error {
 		return fmt.Errorf("git fetch: %w: %w", pipeline.ErrNetwork, err)
 	}
 	return nil
-}
-
-// limitedProviders are the providers whose usage limit still holds.
-func (d *Dispatcher) limitedProviders(ctrl *config.Control) map[string]bool {
-	out := map[string]bool{}
-	for p := range ctrl.LimitUntil {
-		if pipeline.Limited(ctrl.LimitUntil, p, d.Now()) {
-			out[p] = true
-		}
-	}
-	return out
 }
 
 // lastStarts is when each model last started a run, in any repo's event log:

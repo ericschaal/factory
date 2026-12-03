@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -461,33 +463,40 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	return w.Question
 }
 
-// pauseForLimit stops new runs on model's provider until the limit resets,
-// or for an hour when the reset time is unknown (the next start is the
-// probe). Runs on other providers go on starting.
+// pauseForLimit stops new runs on the models limit's scopes cover (see
+// pipeline.ScopeLimits) until it resets, or for an hour when the reset time
+// is unknown (the next start is the probe). Runs on other scopes go on
+// starting.
 func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *agent.LimitError) {
-	provider, _ := agent.Split(model)
 	until := limit.Reset
 	if until.IsZero() || until.Before(d.Now()) {
 		until = d.Now().Add(LimitProbe)
 	}
+	set := pipeline.ScopeLimits(model, limit, until)
 	c, err := d.Control.Update(func(c *config.Control) {
-		if c.LimitUntil == nil {
-			c.LimitUntil = map[string]time.Time{}
+		if c.Limits == nil {
+			c.Limits = map[string]config.Limit{}
 		}
-		if c.LimitUntil[provider].Before(until) {
-			c.LimitUntil[provider] = until
+		for s, l := range set {
+			if c.Limits[s].Until.Before(until) {
+				c.Limits[s] = l
+			}
 		}
 	})
 	if err != nil {
 		d.logf("control state: %v", err)
 		return
 	}
+	scopes := slices.Sorted(maps.Keys(set))
 	d.mu.Lock()
-	d.limitModel[provider] = model
-	d.probedAt[provider] = d.Now()
+	for _, s := range scopes {
+		d.probedAt[s] = d.Now()
+	}
 	d.mu.Unlock()
-	for _, r := range d.Repos {
-		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")})
+	for _, s := range scopes {
+		for _, r := range d.Repos {
+			_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")})
+		}
 	}
 }
 
