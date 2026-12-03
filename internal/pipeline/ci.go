@@ -54,9 +54,11 @@ type NewBead struct {
 	DiscoveredFrom                     string
 }
 
-// WithFollowups files beads (skipping one whose title is already open), then
-// does Then.
+// WithFollowups files beads, each at most once per Head and skipping one
+// whose title is already open, then does Then whether or not the filing
+// worked: a bead that only records something never holds the bead up.
 type WithFollowups struct {
+	Head  string // the PR head the beads were found at
 	Beads []NewBead
 	Then  Action
 }
@@ -218,8 +220,8 @@ func TriageCI(v View, from string, p Policy) Action {
 // flakyFollowups is the beads to file once CI passes at the PR head after a
 // flaky rerun there: one per check the author called flaky, with the
 // author's evidence. Filing them on the pass, not with the rerun, means a
-// rerun that fails again leaves no bead behind. The dispatcher skips a title
-// that is already open, so asking again on a later tick files nothing new.
+// rerun that fails again leaves no bead behind. The dispatcher files each
+// once per head, so asking again on a later tick files nothing new.
 func flakyFollowups(v View) []NewBead {
 	if v.PR == nil || v.CI.State != github.CIPass {
 		return nil
@@ -255,7 +257,7 @@ func flakyFollowups(v View) []NewBead {
 // withFlakyFollowups files the confirmed flaky-check beads before then.
 func withFlakyFollowups(v View, then Action) Action {
 	if bs := flakyFollowups(v); len(bs) > 0 {
-		return WithFollowups{Beads: bs, Then: then}
+		return WithFollowups{Head: v.PR.HeadRefOid, Beads: bs, Then: then}
 	}
 	return then
 }

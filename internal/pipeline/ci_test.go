@@ -193,6 +193,9 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 func TestFlakyBeadCarriesEvidence(t *testing.T) {
 	a := Decide(passView(beads.StageCI, authorRec("h1", "flaky: "+macos), flakyRerun()), policy()).(WithFollowups)
 	b := a.Beads[0]
+	if a.Head != "h1" {
+		t.Errorf("head %q, want h1", a.Head)
+	}
 	if len(a.Beads) != 1 || b.Title != "Fix flaky CI check: "+macos || b.DiscoveredFrom != "b" ||
 		!strings.Contains(b.Description, "races on a shared port") || !strings.Contains(b.Description, failed("FAILURE").Link()) {
 		t.Fatalf("%+v", a.Beads)
