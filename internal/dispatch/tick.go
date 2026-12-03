@@ -17,8 +17,6 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-var pipelineStages = []string{beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge}
-
 // tickRepo is one pass over one repo: recover, observe, decide, act, start.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
 	inProgress, err := r.BD.List(ctx, "in_progress", "")
@@ -60,7 +58,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	for i := range open {
 		b := &open[i]
 		stage := b.Stage()
-		if !inPipeline(stage) || b.Has(beads.NeedsHuman) {
+		if !pipeline.InPipeline(stage) || b.Has(beads.NeedsHuman) {
 			continue
 		}
 		needsGitHub := stage != beads.StageImplement
@@ -182,15 +180,6 @@ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
 		}
 		d.postMerge(ctx, r, pipeline.View{Bead: b, State: s, PR: pr})
 	}
-}
-
-func inPipeline(stage string) bool {
-	for _, s := range pipelineStages {
-		if s == stage {
-			return true
-		}
-	}
-	return false
 }
 
 // observe gathers one bead's View: its state, and for beads past
