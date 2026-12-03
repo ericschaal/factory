@@ -171,6 +171,9 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beads.StageImplement:
+		if st := resumable(v); st != nil {
+			return Start{Skill: runrec.SkillImplement, Mode: "new", Model: st.Model, Session: st.Session}
+		}
 		model, ok := ImplementModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}
