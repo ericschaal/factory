@@ -191,6 +191,14 @@ func (p *proc) Wait() Result { <-p.done; return p.res }
 func (p *proc) PID() int     { return p.cmd.Process.Pid }
 
 func (p *proc) Kill() {
+	// Signal only while p.done is open: once Wait has reaped the process, its
+	// pid may belong to something else. A run reaped but not yet marked done
+	// can still be signalled.
+	select {
+	case <-p.done:
+		return
+	default:
+	}
 	p.mu.Lock()
 	p.killed = true
 	p.mu.Unlock()
