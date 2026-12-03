@@ -289,11 +289,10 @@ func DryRun(ctx context.Context, repo string, d *Detected, out io.Writer) error 
 		return fmt.Errorf("git fetch: %w", err)
 	}
 	path := filepath.Join(g.WorktreesDir(), "factory-init-check")
-	_, _ = sh.Run(ctx, repo, nil, "git", "worktree", "remove", "--force", path)
-	if _, err := sh.Run(ctx, repo, nil, "git", "worktree", "add", "--detach", path, "origin/"+d.DefaultBranch); err != nil {
+	if err := g.CheckoutDetached(ctx, path, "origin/"+d.DefaultBranch); err != nil {
 		return err
 	}
-	defer sh.Run(context.Background(), repo, nil, "git", "worktree", "remove", "--force", path)
+	defer g.RemoveWorktree(context.Background(), path)
 	for _, c := range []struct{ name, cmd string }{{"setup", d.Setup}, {"test", d.Test}} {
 		if c.cmd == "" {
 			continue

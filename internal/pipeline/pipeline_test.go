@@ -730,7 +730,7 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, fold(crashOnce...), Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
 		t.Errorf("second failure: %+v", o)
 	}
-	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agent.Result{Limit: true}}); o.Kind != Interrupted {
+	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agent.Result{Err: &agent.LimitError{}}}); o.Kind != Interrupted {
 		t.Errorf("limit: %+v", o)
 	}
 	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
@@ -747,7 +747,7 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, st(), Exit{Setup: errors.New("signal: killed"), Lost: true}); o.Kind != Interrupted {
 		t.Errorf("setup stopped by the dispatcher stopping: %+v", o)
 	}
-	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
+	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{Err: agent.ErrSessionNotFound}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)
 	}
 	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}

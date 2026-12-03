@@ -1,0 +1,121 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/ericschaal/factory/internal/sh"
+)
+
+// start launches bin, in its own process group so Kill stops everything it
+// started, with its output in s.LogPath, and writes its pid file. parse reads
+// the log when the run exits.
+func start(bin string, args []string, s Spec, env []string, parse func(path string, r *Result, now time.Time)) (*proc, error) {
+	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
+		return nil, err
+	}
+	logf, err := os.OpenFile(s.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	// Kill stops the run, not a context: this one is never done.
+	cmd := sh.Command(context.Background(), bin, args...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(append(os.Environ(), s.Env...), env...)
+	cmd.Stdout, cmd.Stderr = logf, logf
+	if err := cmd.Start(); err != nil {
+		logf.Close()
+		return nil, err
+	}
+	if s.PIDPath != "" {
+		writePID(s.PIDPath, cmd.Process.Pid, bin)
+	}
+	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, done: make(chan struct{})}
+	go r.wait()
+	return r, nil
+}
+
+type proc struct {
+	cmd    *exec.Cmd
+	pgid   int // the run's process group: its leader is cmd
+	log    *os.File
+	spec   Spec
+	parse  func(path string, r *Result, now time.Time)
+	done   chan struct{}
+	res    Result
+	mu     sync.Mutex
+	killed bool
+	reaped bool // cmd.Wait has returned
+	// leftovers: the group still had members when cmd.Wait returned. An
+	// empty group's id is free for reuse.
+	leftovers bool
+}
+
+func (p *proc) wait() {
+	err := p.cmd.Wait()
+	p.mu.Lock()
+	p.reaped = true
+	p.leftovers = syscall.Kill(-p.pgid, 0) == nil
+	p.mu.Unlock()
+	p.log.Close()
+	if p.spec.PIDPath != "" {
+		_ = os.Remove(p.spec.PIDPath)
+	}
+	res := Result{}
+	if err != nil {
+		res.ExitCode = -1
+		if ee, ok := err.(*exec.ExitError); ok {
+			res.ExitCode = ee.ExitCode()
+		}
+	}
+	p.parse(p.spec.LogPath, &res, time.Now())
+	if res.SessionID == "" {
+		res.SessionID = p.spec.SessionID
+	}
+	p.mu.Lock()
+	res.Killed = p.killed
+	p.mu.Unlock()
+	p.res = res
+	close(p.done)
+}
+
+func (p *proc) Wait() Result { <-p.done; return p.res }
+func (p *proc) PID() int     { return p.cmd.Process.Pid }
+
+// Kill stops the run's process group: SIGTERM to all of it, then SIGKILL to
+// whatever is left once the main process has exited, or 10 seconds on. A run
+// whose main process wait has already reaped is not marked killed; what was
+// left of its group then gets SIGKILL at once. POSIX does not reuse a group's
+// id while it has members, so that signal goes only to a group that still
+// had members at the reap; one that has emptied since is a rare reuse risk
+// this accepts.
+func (p *proc) Kill() {
+	p.mu.Lock()
+	reaped, leftovers := p.reaped, p.leftovers
+	if !reaped {
+		// Under p.mu, so wait marks the run killed only if it was signalled
+		// before the reap.
+		p.killed = true
+		_ = syscall.Kill(-p.pgid, syscall.SIGTERM)
+	}
+	p.mu.Unlock()
+	if reaped {
+		if leftovers {
+			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+		}
+		return
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+	}
+	// wait has reaped the main process, or is about to: the group's id is
+	// still the run's while members remain.
+	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+	<-p.done
+}

@@ -341,7 +341,8 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 			d.logf("limit probe %s: %v", p, err)
 			continue
 		}
-		if res.Limit {
+		var limit *agent.LimitError
+		if errors.As(res.Err, &limit) {
 			continue
 		}
 		probed := c.LimitUntil[p]
