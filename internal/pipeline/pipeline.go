@@ -208,11 +208,14 @@ func prProblem(v View, stage string) Action {
 				Event:   "pr.missing", Detail: "no PR at " + stage + " → implement"}
 		}
 		return Escalate{Mode: runrec.ModeNoPR, Handoff: "no PR found at " + stage + " again",
-			Question: question(
-				"The bead is at "+stage+" but has no PR, again after a new implement run. What should happen?",
-				"A, because a PR opened by hand keeps the work.",
-				"Open the PR for the bead's branch by hand, then answer: the bead goes on from "+stage+".",
-				"Answer as it is: the bead goes back to stage:implement once more.")}
+			Question: &contract.Question{
+				Proposal: "I'll send it back to be built once more, since its pull request is missing a second time.",
+				Ask:      "The bead is at " + stage + " but has no PR, again after a new implement run.",
+				Options: []contract.Option{
+					{Choice: "Send it back to stage:implement once more", Consequence: "a new run opens the PR; the branch's work is kept if it was pushed."},
+					{Choice: "Open the PR for the bead's branch by hand, then answer", Consequence: "the bead goes on from " + stage + "."},
+				},
+				Pick: "A", Why: "it needs nothing from you, and a run that opens the PR is the normal path."}}
 	}
 	if v.PR.State == "CLOSED" {
 		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
@@ -242,12 +245,6 @@ func ciHandoff(ci github.CI) string {
 		parts = append(parts, fmt.Sprintf("%s (%s)", c.Label(), c.Link()))
 	}
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
-}
-
-// question builds a question block. Dropping the bead is never an option:
-// every escalation message has a Drop button.
-func question(q, pick string, options ...string) *contract.Question {
-	return contract.NewQuestion(q, pick, options...)
 }
 
 // ImplementModel picks the implementer: the bead's model: label, else the

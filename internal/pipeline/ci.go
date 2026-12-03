@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -112,11 +113,14 @@ func TriageCI(v View, from string, p Policy) Action {
 			return Rerun{Head: head, Kind: RerunInfra, Checks: v.CI.Failed}
 		}
 		return Escalate{Mode: runrec.ModeCI, Handoff: "CI jobs keep stopping without a result: " + names,
-			Question: question(
-				fmt.Sprintf("CI jobs %s were cancelled or timed out again after %d automatic reruns at %s. What should happen?", names, n, short(head)),
-				"A, because the code was not the cause.",
-				"Fix the runners or CI, then answer: the bead goes back to CI and the jobs are rerun.",
-				"Make the jobs optional for this repo, then answer.")}
+			Question: &contract.Question{
+				Proposal: "I'll rerun the checks once you have looked at why they keep stopping, since the change itself is not the cause.",
+				Ask:      fmt.Sprintf("CI jobs %s were cancelled or timed out again after %d automatic reruns at %s.", names, n, short(head)),
+				Options: []contract.Option{
+					{Choice: "Fix the runners or CI, then OK", Consequence: "the bead goes back to CI and the jobs are rerun."},
+					{Choice: "Make the jobs optional for this repo, then OK", Consequence: "the bead goes back to CI without them required."},
+				},
+				Pick: "A", Why: "the code was not the cause."}}
 	}
 	claim := v.State.FlakyAt(head)
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {

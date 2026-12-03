@@ -205,7 +205,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
 	case "escalate":
 		act = pipeline.Escalate{Question: out.Question}
-		handoff = "escalated: " + out.Question.Ask
+		handoff = "escalated: " + out.Question.Proposal
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,

@@ -16,9 +16,11 @@ plan-beads ─▶ stage:implement ─implement-bead─▶ stage:ci ─green─�
 
 Each tick ([internal/dispatch/tick.go](../internal/dispatch/tick.go))
 observes every pipeline bead, asks pure functions in
-[internal/pipeline](../internal/pipeline) what to do, and acts. Anything that
-a person must decide escalates to the lead (`needs-human`, answered on
-Telegram or with `factory answer`).
+[internal/pipeline](../internal/pipeline) what to do, and acts. Agents decide how to
+build things themselves; only goal, scope or risk decisions escalate to the
+lead ([shared/team-lead.md](../shared/team-lead.md)). An escalation leads
+with the recommended path, and the bead (`needs-human`) waits until the lead
+answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 
 ## Decisions
 

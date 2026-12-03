@@ -79,10 +79,11 @@ target. Unmet criteria and bugs are always fair game.
 - **changes**: at least one open item. Each change is concrete and fixable
   in this PR: `file` and `line` at the head where it applies, the `problem`,
   and the `fix`.
-- **escalate**: the lead must decide (see `../../shared/team-lead.md`,
-  relative to this skill's base directory): you are unsure the change is
-  right, the intent is unclear, or the change is hard to undo or reaches
-  outside the bead. Ask one question with two or three options and your pick.
+- **escalate**: only for a goal, scope or risk decision: the intent is
+  unclear, or the change is hard to undo or reaches outside the bead. How to
+  fix something is yours to decide: pick the fix and send it as a change.
+  Read `../../shared/team-lead.md` (relative to this skill's base directory)
+  for when and how to ask.
 
 **Follow-ups** are what a careful engineer would file a ticket for, named
 only in a merge verdict (any other verdict leaves them empty). The

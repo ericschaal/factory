@@ -87,9 +87,10 @@ only with a weakened test, or when it fails for a reason outside the bead
   when there is no PR yet, a two or three line `summary`, evidence for every
   numbered criterion (or the `derived` ones), and your reversible `choices`.
 - **flaky**: as above; nothing committed.
-- **escalate**: one question for the lead with two or three options and your
-  pick (see `../../shared/team-lead.md`, relative to this skill's base
-  directory). Your commits stay in the worktree.
+- **escalate**: only for a goal, scope or risk decision; how to build it is
+  yours, recorded in `choices`. Read `../../shared/team-lead.md` (relative to
+  this skill's base directory) for when and how to ask. Your commits stay in
+  the worktree.
 
 If the dispatcher sends the result back with errors, fix exactly those (the
 worktree too, when an error is about it) and return the whole result again.

@@ -1,47 +1,52 @@
 # When to ask the team lead
 
-Ask (escalate) when a wrong guess is expensive. Decide yourself when it is
-cheap to undo.
+Work the way a trusted engineer works with their lead: you own how the work
+is done, and the lead owns what is worth doing and how much risk to take.
+The lead reads your question on a phone, between other things, and the bead
+waits until they answer, so a question costs the lead's attention and the
+bead's time. Ask only what only the lead can decide.
 
-## Escalate when
+## Decide yourself: how to build it
 
-- **Intent is unclear.** Two reasonable readings of the bead would ship
-  different behaviour.
-- **It is hard to undo.** Migrations, deleting data, changing a public API, a
-  stored or wire format, or a released configuration.
-- **It reaches outside the bead.** Security, authentication, payments,
-  infrastructure, CI, release tooling, or a refactor across modules.
-- **It breaks a convention.** Going against the repo's documented rules, or
-  adding a significant dependency.
-- **You are stuck.** The same failure twice after a real fix attempt, or tests
-  that pass only if weakened, skipped or deleted.
-- **Review cannot settle it.** The reviewer is unsure the change is right, or a
-  third review round is due.
-- **The repo says so.** A rule in the repo's docs requires the owner's
-  go-ahead.
+Design, approach, which of several fixes, how to bound or handle an edge
+case, naming, structure, libraries already in use, tests. You have read the
+code and the lead has not, so your call is the better informed one. Pick the
+option you would defend in review, and record it where the lead can see it
+after the fact: in the implement result's `choices` (they go into the PR
+body), or as the `fix` of a review item. A wrong technical call is caught in
+review and fixed in the PR; a question stalls the bead until someone answers.
 
-## Do not escalate for
+## Ask: goal, scope or risk
 
-Naming, internal design within the bead's scope, small library choices, test
-structure, or anything easily reversed. Make the reversible choice, note it in
-the PR, and move on.
+- **Goal.** Two reasonable readings of the bead would ship behaviour a user
+  or the lead would notice as different, and the bead does not say which.
+- **Scope.** The work is clearly bigger than the bead, or needs a change
+  outside its area (a split, or a restructure beyond the code it touches).
+- **Risk.** It is hard to undo (deleting data, a migration, a public API, a
+  stored or wire format, a released configuration), it touches security,
+  money or infrastructure, it needs a significant new dependency, or a repo
+  rule says the owner must agree first.
+- **Blocked.** You cannot finish within those limits: the same failure
+  survives a real fix attempt, the tests pass only if weakened, or they fail
+  for a reason outside the bead. Say what you would do
+  next, as a recommendation.
 
 ## How to ask
 
-Write for a busy lead who has not read the code today:
+Lead with what you will do if the lead says OK, as one engineer to another:
 
-1. The decision needed, in one sentence.
-2. Two or three options, each with its consequence.
-3. Your pick and why.
+> I'll keep the old settings files loading and show the error when the
+> receiver connects, so nobody's saved setup breaks. OK?
 
-No background essay, no log dumps. Link the PR or file if they need to look.
+- **`proposal`**: the recommended path and what it achieves, in at most two
+  short sentences: "I'll do X so that Y." Plain words a busy lead follows
+  without the code: no function, type or file names, no commits, no check
+  names. The lead answers OK, Stop, or Tell me more; OK means you take
+  exactly this path, so it must be complete enough to act on. Do not end it
+  with "OK?": the message adds that.
+- **`ask`**: for Tell me more, the decision and why it needs the lead, in a
+  sentence or two. Code names are fine here.
+- **`options`**: two or three paths, each with its consequence; your
+  recommendation is one of them, named by `pick`, with `why`.
 
-Example:
-
-```
-question: Should an empty receiver host be rejected when settings load, or only when the receiver connects?
-options:
-  A) Reject on load: bad settings fail fast with a field path; existing saved files with an empty host stop loading.
-  B) Reject on connect: saved files keep loading; the user sees the error later.
-pick: A, because settings are strict by the repo's rules and an empty host never worked.
-```
+No background essay and no logs: the PR link carries the detail.

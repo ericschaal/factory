@@ -11,16 +11,19 @@ package contract
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
-// Question is an escalation to the team lead: one decision, two or three
-// options, and the agent's pick.
+// Question is an escalation to the team lead, asked as an engineer asks a
+// lead: the path the agent recommends, which the lead takes with one OK, and
+// the decision behind it, for when the lead asks to hear more.
 type Question struct {
-	Ask     string   `json:"ask" min:"1" desc:"The decision needed, in one sentence, for a busy lead who has not read the code today."`
-	Options []Option `json:"options" min:"2" max:"3" desc:"Two or three options, in order; they are lettered A, B, C for you."`
-	Pick    string   `json:"pick" enum:"A,B,C" desc:"The option you recommend."`
-	Why     string   `json:"why" min:"1" desc:"Why you pick it, in one sentence."`
+	Proposal string   `json:"proposal" min:"1" max:"240" desc:"What you will do if the lead says OK, and what it achieves, in at most two short plain sentences: \"I'll do X so that Y.\" No function, type, file or check names and no commits: the lead reads it on a phone without the code. Do not end with \"OK?\"."`
+	Ask      string   `json:"ask" min:"1" desc:"For a lead who asks for more: the decision and why it needs them, in a sentence or two."`
+	Options  []Option `json:"options" min:"2" max:"3" desc:"Two or three paths, in order, one of them the proposal; they are lettered A, B, C for you."`
+	Pick     string   `json:"pick" enum:"A,B,C" desc:"The option the proposal takes."`
+	Why      string   `json:"why" min:"1" desc:"Why you pick it, in one sentence."`
 }
 
 // Option is one answer to a question.
@@ -29,38 +32,64 @@ type Option struct {
 	Consequence string `json:"consequence" min:"1" desc:"What follows from it."`
 }
 
-// Text renders the question in the run contract's question block, which the
-// notifier shows the lead and reads the option letters from.
+// Text renders the whole question in plain text, for a record or a message
+// with no buttons.
 func (q Question) Text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "question: %s\noptions:\n", oneLine(q.Ask))
-	for i, o := range q.Options {
-		if c := oneLine(o.Consequence); c != "" {
-			fmt.Fprintf(&b, "  %c) %s: %s\n", 'A'+i, oneLine(o.Choice), c)
-		} else {
-			fmt.Fprintf(&b, "  %c) %s\n", 'A'+i, oneLine(o.Choice))
+	for _, s := range []string{q.Proposal, q.Ask} {
+		if s = oneLine(s); s != "" {
+			b.WriteString(s + "\n\n")
 		}
 	}
-	fmt.Fprintf(&b, "pick: %s, because %s", q.Pick, oneLine(q.Why))
+	b.WriteString(q.OptionsText())
 	return b.String()
 }
 
-func (q Question) check(path string, errs *[]string) {
-	if len(q.Pick) == 1 && int(q.Pick[0]-'A') >= len(q.Options) {
-		*errs = append(*errs, fmt.Sprintf("%s/pick: %s is not one of the %d options", path, q.Pick, len(q.Options)))
+// OptionsText renders the lettered options and the pick, one per line.
+func (q Question) OptionsText() string {
+	var b strings.Builder
+	for i, o := range q.Options {
+		fmt.Fprintf(&b, "%c) %s", 'A'+i, oneLine(o.Choice))
+		if c := oneLine(o.Consequence); c != "" {
+			fmt.Fprintf(&b, ": %s", c)
+		}
+		b.WriteString("\n")
 	}
+	if q.Pick != "" {
+		fmt.Fprintf(&b, "Recommended: %s, because %s\n", q.Pick, oneLine(q.Why))
+	}
+	return b.String()
 }
 
-// NewQuestion builds a question from the dispatcher's own wording: each
-// option is "choice: consequence", and pick is "A, because why".
-func NewQuestion(ask string, pick string, options ...string) *Question {
-	q := &Question{Ask: ask}
-	for _, o := range options {
-		c, cons, _ := strings.Cut(o, ": ")
-		q.Options = append(q.Options, Option{Choice: c, Consequence: cons})
+// Choice is the option with the given letter, or false.
+func (q Question) Choice(letter string) (Option, bool) {
+	if len(letter) != 1 || letter[0] < 'A' || int(letter[0]-'A') >= len(q.Options) {
+		return Option{}, false
 	}
-	q.Pick, q.Why, _ = strings.Cut(pick, ", because ")
-	return q
+	return q.Options[letter[0]-'A'], true
+}
+
+// codeWords are words a lead without the code would not follow: code
+// spans, file names, function calls, camelCase or snake_case identifiers,
+// and (with hexWord) commit shas.
+var codeWords = regexp.MustCompile("`" + `|\b\w+\.(go|rs|ts|tsx|js|py|md|toml|json|ya?ml|sh)\b|\b\w+\(\)|\b[a-z]+[A-Z]\w*\b|\b[A-Za-z]+_\w+\b`)
+
+// hexWord is a commit sha when it has a digit.
+var hexWord = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
+
+func (q Question) check(path string, errs *[]string) {
+	if _, ok := q.Choice(q.Pick); len(q.Pick) == 1 && !ok {
+		*errs = append(*errs, fmt.Sprintf("%s/pick: %s is not one of the %d options", path, q.Pick, len(q.Options)))
+	}
+	w := codeWords.FindString(q.Proposal)
+	for _, h := range hexWord.FindAllString(q.Proposal, -1) {
+		if w == "" && strings.ContainsAny(h, "0123456789") {
+			w = h
+		}
+	}
+	if w != "" {
+		*errs = append(*errs, fmt.Sprintf("%s/proposal: %q reads as code; say it in plain words and keep code names for ask and options", path, w))
+	}
 }
 
 // Followup is work that does not block the change, named by the merge
