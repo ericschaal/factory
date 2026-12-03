@@ -91,7 +91,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		return nil, nil, err
 	}
 	in.Start = st.Head
-	if pr != nil && pr.State == "OPEN" {
+	if pr != nil && pr.State == github.PROpen {
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
 	}
 	if in.Mode == "changes" {
@@ -173,7 +173,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 			if err != nil {
 				return err
 			}
-			if pr == nil || pr.State != "OPEN" {
+			if pr == nil || pr.State != github.PROpen {
 				if pr, err = r.GH.CreatePR(ctx, in.Branch, in.Base, out.Title, out.PRBody(in, filed)); err != nil {
 					return err
 				}

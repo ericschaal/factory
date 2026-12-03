@@ -161,7 +161,7 @@ func adopt(ctx context.Context, r *Repo, branch, id string, pb contract.PlannedB
 	if err != nil {
 		return nil, err
 	}
-	if pr != nil && pr.State == "OPEN" {
+	if pr != nil && pr.State == github.PROpen {
 		return pr, nil
 	}
 	if pr != nil {

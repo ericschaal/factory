@@ -9,6 +9,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -75,7 +76,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	if err != nil {
 		return // the next tick sees it merged
 	}
-	if pr.State != "MERGED" {
+	if pr.State != github.PRMerged {
 		// Accepted but not merged (a merge queue, say): closing out now would
 		// delete the head branch, which closes the PR. A later tick sees the
 		// merge and closes the bead out then.
