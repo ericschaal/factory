@@ -330,6 +330,54 @@ func TestE2EBehindPRIsUpdatedAndMergedWithoutReReview(t *testing.T) {
 	}
 }
 
+// GitHub dropped the event that starts CI: after NoChecksAfter, a PR the base
+// moved past is updated, which starts CI. The update moved the remote branch,
+// so the author's next run (CI failed on the new head) fast-forwards its
+// worktree first, and its push goes through.
+func TestE2ENoChecksUpdatesTheBranch(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Add a", "a.txt", "a\n")
+	var mu sync.Mutex
+	first := ""
+	h.gh.ci = func(head string, attempt int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case first == "" || head == first:
+			first = head
+			return "none"
+		case attempt == 0 && !strings.HasPrefix(first, "done:"):
+			first = "done:" + first // fail once, on the updated head
+			return "fail"
+		}
+		return "pass"
+	}
+	h.until("PR open", 10, func() bool { return h.show(id).Stage() == beads.StageCI })
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+	h.tick()
+	if h.show(id).Stage() != beads.StageCI {
+		t.Fatalf("moved before NoChecksAfter: %s", h.show(id).Stage())
+	}
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	h.until("merged", 30, h.closed(id))
+	evs, _ := events.Read(events.Path(h.repo))
+	restarts := 0
+	for _, e := range evs {
+		if e.Event == "ci.restart" {
+			restarts++
+		}
+		if e.Event == "ci.none" {
+			t.Errorf("the lead was told: %+v", e)
+		}
+	}
+	if restarts != 1 {
+		t.Errorf("%d CI restarts, want 1:\n%s", restarts, h.out.String())
+	}
+}
+
 // A behind PR that conflicts goes back to its author with "update from main",
 // and is reviewed again after the author resolves it.
 func TestE2EConflictGoesBackToAuthor(t *testing.T) {

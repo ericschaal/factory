@@ -181,6 +181,16 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s is not fetched yet", head)
 	}
+	if b.Stage() == beads.StageCI && len(v.PR.Checks) == 0 {
+		upToDate, err := r.Git.IsAncestor(ctx, base, head)
+		if err != nil {
+			return v, err
+		}
+		v.BaseAhead = !upToDate
+		if v.HeadAt, err = r.Git.CommitTime(ctx, head); err != nil {
+			return v, err
+		}
+	}
 	if b.Stage() == beads.StageMerge {
 		strict := r.rules == nil || r.rules.Strict
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
@@ -288,7 +298,10 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 		}
 	case pipeline.UpdateBranch:
-		d.updateBranch(ctx, r, v)
+		if d.updateBranch(ctx, r, v) {
+			_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "pr.updated",
+				Detail: "merged " + r.Cfg.Repo.DefaultBranch + " into the branch; CI reruns, review holds", Link: v.PR.URL})
+		}
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a)
 	case pipeline.Enqueue:
@@ -445,10 +458,18 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 	return true
 }
 
-// noChecks tells the lead, once per head, that a PR at stage ci has no
-// checks: the bead keeps waiting, and a push to the branch starts CI again.
+// noChecks restarts CI on a PR head with no checks, or tells the lead. It
+// updates the branch from the base once per head (the new head starts CI);
+// when there is nothing to update, or the update failed, the lead hears of
+// it once per head: the bead keeps waiting, and a push starts CI again.
 func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
+	if pipeline.RestartCI(v) {
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "ci.restart", Detail: "merged " + r.Cfg.Repo.DefaultBranch + " into " + head + " to start CI", Link: v.PR.URL}
+		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v) {
+			return
+		}
+	}
 	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "ci.none", Detail: "no checks at " + head, Link: v.PR.URL}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: fmt.Sprintf("No CI check has reported on its PR head for %d minutes, so it waits.", int(pipeline.NoChecksAfter.Minutes())),
