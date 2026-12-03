@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 )
@@ -50,16 +51,43 @@ type Result struct {
 	ExitCode  int
 	SessionID string // the run's session, to resume it
 
-	Model        string // the model the run used, from its log
-	Text         string // the agent's final message
-	Structured   []byte // the typed result, nil if the run returned none
-	IsError      bool
-	ResumeFailed bool      // the session to resume was not found
-	Limit        bool      // a usage or rate limit stopped the run
-	LimitReset   time.Time // when the limit resets, zero if unknown
-	LimitLine    string    // the raw line the limit was read from
-	Killed       bool      // stopped by Kill
-	Usage        Usage     // what every turn in the log used
+	Model      string // the model the run used, from its log
+	Text       string // the agent's final message
+	Structured []byte // the typed result, nil if the run returned none
+	IsError    bool
+	// Err is why the run failed, when the adapter can tell: a *LimitError,
+	// ErrSessionNotFound, or both joined. Callers test it with errors.As and
+	// errors.Is.
+	Err    error
+	Killed bool  // stopped by Kill
+	Usage  Usage // what every turn in the log used
+}
+
+// ErrSessionNotFound: the session to resume does not exist.
+var ErrSessionNotFound = errors.New("the session to resume was not found")
+
+// LimitError is a usage or rate limit that stopped a run or that a probe
+// found.
+type LimitError struct {
+	// Scope is what the limit is on, as far as the provider says: the
+	// model for Claude, the used-up quota groups for agy.
+	Scope string
+	Reset time.Time // when the limit resets, zero if unknown
+	Line  string    // the raw line the limit was read from
+}
+
+func (e *LimitError) Error() string {
+	msg := "usage limit"
+	if e.Scope != "" {
+		msg += " on " + e.Scope
+	}
+	if !e.Reset.IsZero() {
+		msg += " until " + e.Reset.Format(time.RFC3339)
+	}
+	if e.Line != "" {
+		msg += ": " + e.Line
+	}
+	return msg
 }
 
 // Usage is what a run used, summed over every turn in its log.
@@ -91,7 +119,7 @@ type Backend interface {
 	// (the digest and other helper jobs).
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
 	// Probe checks, as cheaply as the provider allows, whether model is at
-	// its usage limit: Result.Limit and LimitReset say. An error means the
+	// its usage limit: Result.Err is a *LimitError when it is. An error means the
 	// check itself failed and says nothing about the limit.
 	Probe(ctx context.Context, model string) (Result, error)
 }

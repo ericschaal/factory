@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,24 +19,24 @@ func TestParseLog(t *testing.T) {
 {"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"abc","errors":["No conversation found with session ID: abc"]}
 `), 0o644)
 	var r Result
-	ParseLog(p, &r, time.Now())
-	if !r.ResumeFailed || !r.IsError || r.Limit {
+	parseLog(p, &r, time.Now())
+	if !errors.Is(r.Err, ErrSessionNotFound) || !r.IsError || (limitOf(r) != nil) {
 		t.Fatalf("%+v", r)
 	}
 	os.WriteFile(p, []byte(`{"type":"assistant"}
 {"type":"result","is_error":true,"result":"Claude AI usage limit reached|1796200000","session_id":"s"}
 `), 0o644)
 	r = Result{}
-	ParseLog(p, &r, time.Now())
-	if !r.Limit || r.LimitReset.Unix() != 1796200000 {
+	parseLog(p, &r, time.Now())
+	if limitOf(r) == nil || resetOf(r).Unix() != 1796200000 {
 		t.Fatalf("%+v", r)
 	}
 	// A limit word in the agent's normal final message is not a limit.
 	os.WriteFile(p, []byte(`{"type":"result","is_error":false,"result":"Added retry for the rate limit response","session_id":"s"}
 `), 0o644)
 	r = Result{}
-	ParseLog(p, &r, time.Now())
-	if r.Limit {
+	parseLog(p, &r, time.Now())
+	if limitOf(r) != nil {
 		t.Fatalf("false limit: %+v", r)
 	}
 }
@@ -50,16 +51,16 @@ func TestParseLogUsageLimit(t *testing.T) {
 {"type":"result","subtype":"success","is_error":true,"api_error_status":429,"api_error_type":"rate_limit_error","api_error":"usage_limit_reached","result":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)","session_id":"s"}
 `), 0o644)
 	var r Result
-	ParseLog(p, &r, time.Now())
-	if !r.Limit || r.LimitReset.Unix() != 1796225400 {
+	parseLog(p, &r, time.Now())
+	if limitOf(r) == nil || resetOf(r).Unix() != 1796225400 {
 		t.Fatalf("%+v", r)
 	}
 	// Typed error with a wording no pattern knows, and no event: still a limit.
 	os.WriteFile(p, []byte(`{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"Quota spent","session_id":"s"}
 `), 0o644)
 	r = Result{}
-	ParseLog(p, &r, time.Now())
-	if !r.Limit {
+	parseLog(p, &r, time.Now())
+	if limitOf(r) == nil {
 		t.Fatalf("%+v", r)
 	}
 	// A limit hit earlier, then a resumed turn that succeeds: not a limit.
@@ -69,8 +70,8 @@ func TestParseLogUsageLimit(t *testing.T) {
 {"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
 `), 0o644)
 	r = Result{}
-	ParseLog(p, &r, time.Now())
-	if r.Limit || r.Structured == nil {
+	parseLog(p, &r, time.Now())
+	if (limitOf(r) != nil) || r.Structured == nil {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -94,12 +95,12 @@ func TestParseLogLastTurn(t *testing.T) {
 	} {
 		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {
 			var r Result
-			ParseLog(filepath.Join("testdata", "claude", c.log), &r, time.Now())
-			if r.Limit != c.wantLimit {
-				t.Fatalf("limit %v (%q), want %v", r.Limit, r.LimitLine, c.wantLimit)
+			parseLog(filepath.Join("testdata", "claude", c.log), &r, time.Now())
+			if (limitOf(r) != nil) != c.wantLimit {
+				t.Fatalf("limit %v (%q), want %v", (limitOf(r) != nil), lineOf(r), c.wantLimit)
 			}
-			if c.wantLimit && r.LimitReset.Unix() != 1796200000 {
-				t.Errorf("reset %v, want 1796200000", r.LimitReset)
+			if c.wantLimit && resetOf(r).Unix() != 1796200000 {
+				t.Errorf("reset %v, want 1796200000", resetOf(r))
 			}
 			if string(r.Structured) != c.wantStructured {
 				t.Errorf("structured %s, want %s", r.Structured, c.wantStructured)
@@ -117,14 +118,14 @@ func TestParseLogStructured(t *testing.T) {
 {"type":"result","subtype":"success","result":"I could not","session_id":"s"}
 `), 0o644)
 	var r Result
-	ParseLog(p, &r, time.Now())
+	parseLog(p, &r, time.Now())
 	if r.Structured != nil || r.Model != "claude-opus-x" {
 		t.Fatalf("%+v", r)
 	}
 	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
 `), 0o644)
 	r = Result{}
-	ParseLog(p, &r, time.Now())
+	parseLog(p, &r, time.Now())
 	if string(r.Structured) != `{"verdict":"merge"}` {
 		t.Fatalf("%s", r.Structured)
 	}
@@ -161,7 +162,7 @@ func TestParseLogUsage(t *testing.T) {
 				t.Fatal(err)
 			}
 			var r Result
-			ParseLog(p, &r, time.Now())
+			parseLog(p, &r, time.Now())
 			if r.Usage != tt.want {
 				t.Errorf("usage %+v, want %+v", r.Usage, tt.want)
 			}
@@ -171,16 +172,16 @@ func TestParseLogUsage(t *testing.T) {
 
 func TestLimitReset(t *testing.T) {
 	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
-	if got := LimitReset("You've hit your limit · resets 5pm", now); got.Hour() != 17 || got.Day() != 1 {
+	if got := limitReset("You've hit your limit · resets 5pm", now); got.Hour() != 17 || got.Day() != 1 {
 		t.Errorf("5pm: %v", got)
 	}
-	if got := LimitReset("limit resets at 9:30am", now); got.Hour() != 9 || got.Minute() != 30 || got.Day() != 2 {
+	if got := limitReset("limit resets at 9:30am", now); got.Hour() != 9 || got.Minute() != 30 || got.Day() != 2 {
 		t.Errorf("9:30am tomorrow: %v", got)
 	}
-	if !IsLimit("You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)") {
+	if !isLimit("You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)") {
 		t.Error("5-hour limit wording")
 	}
-	if !LimitReset("usage limit reached", now).IsZero() {
+	if !limitReset("usage limit reached", now).IsZero() {
 		t.Error("no time given")
 	}
 }

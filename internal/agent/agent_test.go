@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,4 +83,29 @@ func TestBackends(t *testing.T) {
 			}
 		})
 	}
+}
+
+// limitOf is the limit r reports, nil if none.
+func limitOf(r Result) *LimitError {
+	var l *LimitError
+	if errors.As(r.Err, &l) {
+		return l
+	}
+	return nil
+}
+
+// resetOf is when the limit r reports resets, zero if none.
+func resetOf(r Result) time.Time {
+	if l := limitOf(r); l != nil {
+		return l.Reset
+	}
+	return time.Time{}
+}
+
+// lineOf is the line the limit r reports was read from, "" if none.
+func lineOf(r Result) string {
+	if l := limitOf(r); l != nil {
+		return l.Line
+	}
+	return ""
 }

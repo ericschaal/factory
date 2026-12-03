@@ -130,13 +130,13 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
-	return start(c.bin(), c.Args(s), s, nil, ParseLog)
+	return start(c.bin(), c.Args(s), s, nil, parseLog)
 }
 
 // Parse reads a run's stream-json log.
 func (c *Claude) Parse(logPath string, now time.Time) Result {
 	var r Result
-	ParseLog(logPath, &r, now)
+	parseLog(logPath, &r, now)
 	return r
 }
 
@@ -156,7 +156,7 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 		return "", &sh.Error{Cmd: "claude -p (helper)", Err: err, Stderr: msg + string(out)}
 	}
 	s := strings.TrimSpace(string(out))
-	if IsLimit(s) && len(s) < 300 {
+	if isLimit(s) && len(s) < 300 {
 		return "", fmt.Errorf("claude helper: %s", s)
 	}
 	return s, nil
@@ -186,8 +186,9 @@ func (c *Claude) Probe(ctx context.Context, model string) (Result, error) {
 	runErr := cmd.Run()
 	f.Close()
 	var r Result
-	ParseLog(logPath, &r, time.Now())
-	if r.Limit {
+	parseLog(logPath, &r, time.Now())
+	var limit *LimitError
+	if errors.As(r.Err, &limit) {
 		return r, nil
 	}
 	if runErr != nil || r.IsError {
@@ -254,8 +255,8 @@ type messageUsage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
-// ParseLog reads a run's stream-json log and fills in the result fields.
-func ParseLog(path string, r *Result, now time.Time) {
+// parseLog reads a run's stream-json log and fills in the result fields.
+func parseLog(path string, r *Result, now time.Time) {
 	f, err := os.Open(path)
 	if err != nil {
 		return
@@ -323,6 +324,7 @@ func ParseLog(path string, r *Result, now time.Time) {
 		r.Usage.CacheRead += m.CacheReadInputTokens
 		r.Usage.CacheWrite += m.CacheCreationInputTokens
 	}
+	resumeFailed := false
 	if last != nil {
 		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
 		// A resumed run appends to the same log: only the last result counts.
@@ -332,7 +334,7 @@ func ParseLog(path string, r *Result, now time.Time) {
 		}
 		for _, e := range last.Errors {
 			if strings.Contains(e, "No conversation found") {
-				r.ResumeFailed = true
+				resumeFailed = true
 			}
 		}
 	}
@@ -343,47 +345,61 @@ func ParseLog(path string, r *Result, now time.Time) {
 	if open {
 		final = nil
 	}
-	if final != nil && !final.IsError {
-		return
-	}
-	candidates := plain
-	if final != nil {
-		candidates = slices.Concat(before, plain, final.Errors, []string{final.Result})
-	}
-	for _, c := range candidates {
-		if strings.Contains(c, "No conversation found") {
-			r.ResumeFailed = true
+	var limit *LimitError
+	if final == nil || final.IsError {
+		candidates := plain
+		if final != nil {
+			candidates = slices.Concat(before, plain, final.Errors, []string{final.Result})
 		}
-		if IsLimit(c) {
-			r.Limit, r.LimitLine = true, c
-			r.LimitReset = LimitReset(c, now)
+		for _, c := range candidates {
+			if strings.Contains(c, "No conversation found") {
+				resumeFailed = true
+			}
+			if isLimit(c) {
+				limit = &LimitError{Line: c, Reset: limitReset(c, now)}
+			}
+		}
+		// The typed fields are the contract; the wording above is a fallback
+		// for stderr and older CLIs.
+		if final != nil && final.APIErrorType == "rate_limit_error" {
+			reset := time.Time{}
+			if limit != nil {
+				reset = limit.Reset
+			}
+			if rejectedUntil > 0 {
+				reset = time.Unix(rejectedUntil, 0)
+			} else if reset.IsZero() {
+				reset = limitReset(final.Result, now)
+			}
+			limit = &LimitError{Line: final.Result, Reset: reset}
 		}
 	}
-	// The typed fields are the contract; the wording above is a fallback for
-	// stderr and older CLIs.
-	if final != nil && final.APIErrorType == "rate_limit_error" {
-		r.Limit, r.LimitLine = true, final.Result
-		if rejectedUntil > 0 {
-			r.LimitReset = time.Unix(rejectedUntil, 0)
-		} else if r.LimitReset.IsZero() {
-			r.LimitReset = LimitReset(final.Result, now)
-		}
+	var errs []error
+	if resumeFailed {
+		errs = append(errs, ErrSessionNotFound)
 	}
+	if limit != nil {
+		limit.Scope = r.Model
+		errs = append(errs, limit)
+	}
+	r.Err = errors.Join(errs...)
 }
 
 var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your (?:[\w-]+ )?limit|limit reached|limit will reset|out of extra usage)`)
 
-// IsLimit reports whether an error line is a usage or rate limit. The match
-// is loose on purpose: the wording changes, and the raw line is logged.
-func IsLimit(s string) bool { return limitRE.MatchString(s) }
+// isLimit reports whether an error line of Claude Code is a usage or rate
+// limit. The match is loose on purpose: the wording changes, and the raw
+// line is logged.
+func isLimit(s string) bool { return limitRE.MatchString(s) }
 
 var (
 	unixRE  = regexp.MustCompile(`\|(\d{10})\b`)
 	clockRE = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
 )
 
-// LimitReset reads the reset time from a limit message, zero if none.
-func LimitReset(s string, now time.Time) time.Time {
+// limitReset reads the reset time from a limit message of Claude Code, zero
+// if none.
+func limitReset(s string, now time.Time) time.Time {
 	if m := unixRE.FindStringSubmatch(s); m != nil {
 		n, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(n, 0)

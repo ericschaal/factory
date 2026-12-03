@@ -193,10 +193,11 @@ func LaunchFailure(err error) string {
 // the exit code: the outcome contract is a bd write, so bd is the truth.
 func Classify(run string, after *beads.Bead, s State, e Exit) Outcome {
 	if after.Status == "in_progress" && after.Assignee == run {
+		var limit *agent.LimitError
 		switch {
-		case e.Result.ResumeFailed:
+		case errors.Is(e.Result.Err, agent.ErrSessionNotFound):
 			return Outcome{Kind: ResumeFailed}
-		case e.Result.Limit || e.Lost:
+		case errors.As(e.Result.Err, &limit) || e.Lost:
 			return Outcome{Kind: Interrupted, Mode: runrec.ModeInterrupted}
 		}
 		mode := runrec.ModeCrash

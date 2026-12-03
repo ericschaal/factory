@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,10 +121,10 @@ func TestParseAgyLog(t *testing.T) {
 			}
 			defer f.Close()
 			var r Result
-			ParseAgyLog(f, &r, time.Now())
+			parseAgyLog(f, &r)
 			if r.SessionID != c.session || r.Text != c.text || string(r.Structured) != c.typed ||
-				r.IsError != c.isError || r.ResumeFailed != c.resume || r.Limit {
-				t.Fatalf("ParseAgyLog = %+v (structured %s)", r, r.Structured)
+				r.IsError != c.isError || errors.Is(r.Err, ErrSessionNotFound) != c.resume || (limitOf(r) != nil) {
+				t.Fatalf("parseAgyLog = %+v (structured %s)", r, r.Structured)
 			}
 			if c.file != "not-found.jsonl" && r.Model != "gemini-4-neon-low" {
 				t.Fatalf("model %q", r.Model)
@@ -140,7 +141,7 @@ func TestParseAgyLogDeadResume(t *testing.T) {
 	}
 	init, _, _ := strings.Cut(string(b), "\n")
 	var r Result
-	ParseAgyLog(strings.NewReader(string(b)+init+"\n"), &r, time.Now())
+	parseAgyLog(strings.NewReader(string(b)+init+"\n"), &r)
 	if r.Structured != nil || r.Text != "" {
 		t.Fatalf("kept the earlier turn's result: %+v", r)
 	}
@@ -165,21 +166,24 @@ func TestUsageLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			limit, at, line := UsageLimit(raw, c.model)
-			if limit != c.limit || !at.Equal(c.reset) || limit != (line != "") {
-				t.Fatalf("UsageLimit = %v, %v, %q", limit, at, line)
+			limit := UsageLimit(raw, c.model)
+			if (limit != nil) != c.limit {
+				t.Fatalf("UsageLimit = %+v, want a limit %v", limit, c.limit)
+			}
+			if limit != nil && (!limit.Reset.Equal(c.reset) || limit.Line == "" || limit.Scope == "") {
+				t.Fatalf("UsageLimit = %+v, want reset %v with a line and a scope", limit, c.reset)
 			}
 		})
 	}
 	// A remaining share written as 0 is used up too.
 	zero := `{"command":{"data":{"groups":[{"name":"G","description":"Models within this group: Gemini 4 Neon","buckets":[{"name":"5h","remaining_fraction":0,"reset_time":"2026-12-03T14:27:51Z"}]}]}}}`
-	if limit, at, _ := UsageLimit([]byte(zero), "gemini-4-neon-low"); !limit || !at.Equal(reset) {
-		t.Fatalf("UsageLimit = %v, %v", limit, at)
+	if limit := UsageLimit([]byte(zero), "gemini-4-neon-low"); limit == nil || !limit.Reset.Equal(reset) || limit.Scope != "G" {
+		t.Fatalf("UsageLimit = %+v", limit)
 	}
 	// An unknown reset time stays unknown.
 	raw := `{"command":{"data":{"groups":[{"name":"G","description":"Models within this group: Gemini 4 Neon","buckets":[{"name":"Weekly","reset_time":"1970-01-01T00:00:00Z"}]}]}}}`
-	if limit, at, _ := UsageLimit([]byte(raw), "gemini-4-neon-low"); !limit || !at.IsZero() {
-		t.Fatalf("UsageLimit = %v, %v", limit, at)
+	if limit := UsageLimit([]byte(raw), "gemini-4-neon-low"); limit == nil || !limit.Reset.IsZero() {
+		t.Fatalf("UsageLimit = %+v", limit)
 	}
 }
 
@@ -221,7 +225,7 @@ func TestAgyStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := run.Wait()
-	if res.SessionID != "c9" || string(res.Structured) != `{"a":1}` || res.IsError || res.Limit {
+	if res.SessionID != "c9" || string(res.Structured) != `{"a":1}` || res.IsError || (limitOf(res) != nil) {
 		t.Fatalf("result %+v", res)
 	}
 	policy := filepath.Join(dir, "runs", "r1.policy.json")
@@ -277,11 +281,33 @@ func TestAgyFailedRunReadsUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := run.Wait()
-	if res.ExitCode != 1 || !res.IsError || !res.Limit || !res.LimitReset.Equal(time.Date(2026, 12, 3, 14, 27, 51, 0, time.UTC)) {
+	if res.ExitCode != 1 || !res.IsError || limitOf(res) == nil || !resetOf(res).Equal(time.Date(2026, 12, 3, 14, 27, 51, 0, time.UTC)) {
 		t.Fatalf("result %+v", res)
 	}
-	if got := a.Parse(s.LogPath, time.Now()); !got.Limit || got.SessionID != "c9" {
+}
+
+// Parse reads only the log: it runs no agy command, so reading a run left by
+// a restart never waits on agy usage. The fake agy records any call.
+func TestAgyParseRunsNoCommand(t *testing.T) {
+	dir := t.TempDir()
+	called := filepath.Join(dir, "called")
+	bin := filepath.Join(dir, "agy")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\" >> '"+called+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "r.log")
+	failed := `{"event":"init","conversation_id":"c9","init":{"model":"gemini-4-neon-low"}}
+{"event":"result","result":{"conversation_id":"c9","status":"ERROR","error":"the model stopped"}}
+`
+	if err := os.WriteFile(log, []byte(failed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := (&Agy{Bin: bin}).Parse(log, time.Now())
+	if got.SessionID != "c9" || !got.IsError || got.Text != "the model stopped" {
 		t.Fatalf("Parse = %+v", got)
+	}
+	if b, err := os.ReadFile(called); err == nil {
+		t.Fatalf("Parse ran agy: %s", b)
 	}
 }
 

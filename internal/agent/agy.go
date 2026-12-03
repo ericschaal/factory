@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -200,42 +202,52 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	return start(a.bin(), a.Args(s, prompt), s, env, func(path string, r *Result, now time.Time) {
-		a.parse(path, r, now, s.Model)
+	return start(a.bin(), a.Args(s, prompt), s, env, func(path string, r *Result, _ time.Time) {
+		a.exited(path, r, s.Model)
 	})
 }
 
-// Parse reads a run's log.
+// Parse reads a run's log. It runs no command: a limit it cannot read from
+// the log is left to the run's exit, which looks up the quota.
 func (a *Agy) Parse(logPath string, now time.Time) Result {
 	var r Result
-	a.parse(logPath, &r, now, "")
+	if f, err := os.Open(logPath); err == nil {
+		parseAgyLog(f, &r)
+		f.Close()
+	}
 	return r
 }
 
-// parse reads a run's log and, when the run failed, agy's quota for the
-// model (the log's own when model is "").
-func (a *Agy) parse(path string, r *Result, now time.Time, model string) {
+// exited reads a finished run's log and, when the run failed, agy's quota
+// for model: agy's own errors do not say a limit stopped the run.
+func (a *Agy) exited(path string, r *Result, model string) {
 	if f, err := os.Open(path); err == nil {
-		ParseAgyLog(f, r, now)
+		parseAgyLog(f, r)
 		f.Close()
 	}
 	if r.ExitCode == 0 && !r.IsError && (r.Text != "" || r.Structured != nil) {
 		return
 	}
-	if model == "" {
-		model = r.Model
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	out, err := a.usage(ctx)
+	if err != nil {
+		return
+	}
+	if limit := UsageLimit(out, model); limit != nil {
+		r.Err = errors.Join(r.Err, limit)
+	}
+}
+
+// usage runs agy usage --json.
+func (a *Agy) usage(ctx context.Context) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, a.bin(), "usage", "--json")
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
-		return
+		return nil, &sh.Error{Cmd: "agy usage --json", Err: err}
 	}
-	if limit, reset, line := UsageLimit(out, model); limit {
-		r.Limit, r.LimitReset, r.LimitLine = true, reset, line
-	}
+	return out, nil
 }
 
 // agyLine is a stream-json line of agy: the init line, a step, or the
@@ -255,11 +267,10 @@ type agyLine struct {
 	} `json:"result"`
 }
 
-// ParseAgyLog reads an agy stream-json log and fills in the result fields.
+// parseAgyLog reads an agy stream-json log and fills in the result fields.
 // A resumed turn appends to the log, so only the last turn counts.
-func ParseAgyLog(in io.Reader, r *Result, now time.Time) {
+func parseAgyLog(in io.Reader, r *Result) {
 	var last *agyLine
-	var plain []string // non-JSON lines (stderr)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -268,7 +279,7 @@ func ParseAgyLog(in io.Reader, r *Result, now time.Time) {
 		if len(ln) > 0 && ln[0] == '{' && json.Unmarshal(ln, &l) == nil {
 			switch {
 			case l.Event == "init":
-				last, plain = nil, nil
+				last = nil
 				r.SessionID = l.ConversationID
 				if l.Init != nil && l.Init.Model != "" {
 					r.Model = l.Init.Model
@@ -276,16 +287,8 @@ func ParseAgyLog(in io.Reader, r *Result, now time.Time) {
 			case l.Event == "result" && l.Result != nil:
 				last = &l
 			}
-			continue
-		}
-		if s := strings.TrimSpace(string(ln)); s != "" {
-			plain = append(plain, s)
-			if len(plain) > 20 {
-				plain = plain[1:]
-			}
 		}
 	}
-	candidates := plain
 	r.Structured = nil
 	if last != nil {
 		res := last.Result
@@ -300,15 +303,8 @@ func ParseAgyLog(in io.Reader, r *Result, now time.Time) {
 		if len(res.Structured) > 0 && string(res.Structured) != "null" {
 			r.Structured = res.Structured
 		}
-		candidates = append(candidates, res.Error)
 		if r.IsError && strings.Contains(res.Error, "conversation") && strings.Contains(res.Error, "not found") {
-			r.ResumeFailed = true
-		}
-	}
-	for _, c := range candidates {
-		if IsLimit(c) {
-			r.Limit, r.LimitLine = true, c
-			r.LimitReset = LimitReset(c, now)
+			r.Err = ErrSessionNotFound
 		}
 	}
 }
@@ -333,14 +329,14 @@ type agyUsage struct {
 	} `json:"command"`
 }
 
-// UsageLimit reads agy usage --json: whether a quota of model's group is
-// used up, when it resets (the latest reset of the used-up quotas, zero if
-// agy does not say), and a line saying which. A model no group names has
-// no limit: a failure it cannot tie to a quota counts as a failure.
-func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
+// UsageLimit reads agy usage --json: the limit on model when a quota of its
+// group is used up, nil otherwise. It resets at the latest reset of the
+// used-up quotas, zero if agy does not say. A model no group names has no
+// limit: a failure it cannot tie to a quota counts as a failure.
+func UsageLimit(raw []byte, model string) *LimitError {
 	var u agyUsage
 	if json.Unmarshal(raw, &u) != nil {
-		return false, time.Time{}, ""
+		return nil
 	}
 	groups := u.Command.Data.Groups
 	var mine []int
@@ -355,12 +351,12 @@ func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 		}
 	}
 	if len(mine) == 0 {
-		return false, time.Time{}, ""
+		return nil
 	}
 	var (
-		limit bool
-		reset time.Time
-		lines []string
+		reset  time.Time
+		scopes []string
+		lines  []string
 	)
 	for _, i := range mine {
 		g := groups[i]
@@ -368,7 +364,9 @@ func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 			if b.Remaining != nil && *b.Remaining > 0 {
 				continue
 			}
-			limit = true
+			if !slices.Contains(scopes, g.Name) {
+				scopes = append(scopes, g.Name)
+			}
 			line := fmt.Sprintf("agy usage: %s, %s: 0%%", g.Name, b.Name)
 			if t, err := time.Parse(time.RFC3339, b.ResetTime); err == nil && t.Unix() > 0 {
 				line += ", resets " + t.Format(time.RFC3339)
@@ -379,21 +377,24 @@ func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 			lines = append(lines, line)
 		}
 	}
-	return limit, reset, strings.Join(lines, "; ")
+	if len(lines) == 0 {
+		return nil
+	}
+	return &LimitError{Scope: strings.Join(scopes, ", "), Reset: reset, Line: strings.Join(lines, "; ")}
 }
 
 // Probe reads agy's quotas for model; it costs no tokens.
 func (a *Agy) Probe(ctx context.Context, model string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.bin(), "usage", "--json")
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.Output()
+	out, err := a.usage(ctx)
 	if err != nil {
-		return Result{}, &sh.Error{Cmd: "agy usage --json", Err: err}
+		return Result{}, err
 	}
 	var r Result
-	r.Limit, r.LimitReset, r.LimitLine = UsageLimit(out, model)
+	if limit := UsageLimit(out, model); limit != nil {
+		r.Err = limit
+	}
 	return r, nil
 }
 
@@ -419,7 +420,7 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	var r Result
-	ParseAgyLog(bytes.NewReader(out), &r, time.Now())
+	parseAgyLog(bytes.NewReader(out), &r)
 	if err != nil || r.IsError {
 		return "", &sh.Error{Cmd: "agy -p (helper)", Err: fmt.Errorf("%v %s", err, r.Text), Stderr: stderr.String()}
 	}

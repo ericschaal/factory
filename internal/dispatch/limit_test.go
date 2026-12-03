@@ -75,7 +75,7 @@ func TestProbeLimits(t *testing.T) {
 			return func(string) (agent.Result, error) { return agent.Result{}, nil }
 		}, LimitCheck, true, time.Time{}},
 		{"still limited", func(*Dispatcher) func(string) (agent.Result, error) {
-			return func(string) (agent.Result, error) { return agent.Result{Limit: true}, nil }
+			return func(string) (agent.Result, error) { return agent.Result{Err: &agent.LimitError{}}, nil }
 		}, LimitCheck, true, until},
 		{"probe failed", nil, LimitCheck, true, until},
 		{"probed recently", func(*Dispatcher) func(string) (agent.Result, error) {
