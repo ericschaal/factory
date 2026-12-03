@@ -284,6 +284,58 @@ func TestStartReportsSession(t *testing.T) {
 	}
 }
 
+// Kill on a run Wait has already reaped sends no signal: the pid may have
+// been reused. It returns at once and leaves the run not killed.
+func TestKillAfterWaitSendsNothing(t *testing.T) {
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	r, err := (&Claude{Bin: bin}).Start(context.Background(), Spec{Model: "m", Prompt: "p", LogPath: filepath.Join(t.TempDir(), "run.log")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Wait()
+	start := time.Now()
+	r.Kill()
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Kill took %v on a reaped run", d)
+	}
+	if r.Wait().Killed {
+		t.Error("Result.Killed is true for a run reaped before Kill")
+	}
+	p := r.(*proc)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.killed {
+		t.Error("Kill went on to the signal path after the run was reaped")
+	}
+}
+
+// Kill on a live run stops it and marks the result killed.
+func TestKillLiveRun(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("no sleep binary")
+	}
+	// The adapter passes Claude's flags, which sleep rejects; the script ignores them.
+	bin := filepath.Join(t.TempDir(), "agent")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := (&Claude{Bin: bin}).Start(context.Background(), Spec{Model: "m", Prompt: "p", LogPath: filepath.Join(t.TempDir(), "run.log")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r.Kill()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Kill took %v; SIGTERM should have stopped the run", d)
+	}
+	if !r.Wait().Killed {
+		t.Error("Result.Killed is false after Kill on a live run")
+	}
+}
+
 func TestSplit(t *testing.T) {
 	for _, c := range []struct{ id, provider, model string }{
 		{"claude:claude-opus-5-5", "claude", "claude-opus-5-5"},
