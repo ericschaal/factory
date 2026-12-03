@@ -54,10 +54,9 @@ func TestKillWhileParsingSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsing, release := make(chan struct{}), make(chan struct{})
-	p, err := start(bin, nil, Spec{LogPath: filepath.Join(dir, "run.log")}, nil, func(path string, r *Result, now time.Time) {
+	p, err := start(bin, nil, Spec{LogPath: filepath.Join(dir, "run.log")}, nil, func(string, *Result, time.Time) {
 		close(parsing)
 		<-release
-		parseLog(path, r, now)
 	})
 	if err != nil {
 		t.Fatal(err)
