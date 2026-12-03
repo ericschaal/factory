@@ -379,8 +379,16 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		}
 		text = strings.TrimSpace(rest)
 	}
-	id := newID(runPrefix+"plan-", d.Now())
 	model := r.Cfg.Models.Plan.First()
+	// The lead's pause does not hold a plan they ask for; a usage limit does,
+	// as the run would stop at it at once.
+	if c, err := config.LoadControl(); err != nil {
+		d.logf("control state: %v", err)
+	} else if why := d.limited(c, model); why != "" {
+		d.send(ctx, notify.Message{Text: "Not planning: " + why + ". Send it again after that."})
+		return
+	}
+	id := newID(runPrefix+"plan-", d.Now())
 	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
 	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
 	run, err := d.start(ctx, model, spec)
@@ -411,6 +419,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model 
 	for turn := 0; ; turn++ {
 		res := run.Wait()
 		if res.Limit {
+			d.pauseForLimit(ctx, model, res)
 			return "Planning stopped at a usage limit: " + res.LimitLine
 		}
 		err := errNoResult
