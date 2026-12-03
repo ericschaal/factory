@@ -8,6 +8,7 @@
 //	factory pause | resume    stop or restart new runs
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
+//	factory drop <id>         ask the dispatcher to drop a bead
 //	factory plan [goal]       talk with the product owner in this repo
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
@@ -49,6 +50,7 @@ type cli struct {
 	Resume resumeCmd `cmd:"" help:"Restart new runs."`
 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
+	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
 	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
@@ -179,6 +181,26 @@ func (c answerCmd) Run(ctx context.Context) error {
 		return err
 	}
 	msg, err := dispatch.Answer(ctx, r, c.ID, c.Text)
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
+}
+
+type dropCmd struct {
+	ID string `arg:"" help:"Bead id."`
+}
+
+func (c dropCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	r, err := repoFor(ctx, repos, c.ID)
+	if err != nil {
+		return err
+	}
+	msg, err := dispatch.Drop(ctx, r, c.ID)
 	if err == nil {
 		fmt.Println(msg)
 	}

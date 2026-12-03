@@ -33,8 +33,8 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **Decide pure, act idempotent.** Decisions are pure functions with table
   tests; every action can repeat safely, so a tick that dies halfway is
   finished by the next.
-- **A drop is a request on the bead.** `/drop` and Stop only label it; the
-  tick carries the drop out before it decides anything
+- **A drop is a request on the bead.** `/drop`, Stop and `factory drop` only
+  label it; the tick carries the drop out before it decides anything
   ([`dropRequested`](../internal/dispatch/tick.go),
   [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
   that claims and merges, so a drop never races either.

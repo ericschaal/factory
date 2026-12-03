@@ -214,6 +214,26 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	return tag + ": drop under way."
 }
 
+// Drop is factory drop: the lead's drop from the terminal. It writes the
+// same request as /drop, for the dispatcher to carry out. A closed bead is
+// no error: the message says why it cannot be dropped.
+func Drop(ctx context.Context, r *Repo, id string) (string, error) {
+	tag := notify.Tag(r.Name, id)
+	// Only the dispatcher knows its live runs; here only DropClosed matters.
+	b, step, err := requestDrop(ctx, r, id, func(*beads.Bead) bool { return false })
+	if err != nil {
+		return "", err
+	}
+	if step == pipeline.DropClosed {
+		return tooLateToDrop(tag, b), nil
+	}
+	when := "on its next tick"
+	if !Running() {
+		when = "when factory run starts"
+	}
+	return tag + ": drop requested; the dispatcher drops it " + when + ".", nil
+}
+
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
 // request on it in one update. live says whether a claim is a live run of
 // the caller. It returns the bead as read and what DropRequest decided.
@@ -469,6 +489,8 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 	for i := range all {
 		b := &all[i]
 		switch {
+		case b.Has(beads.DropRequested):
+			// listed as dropping: nothing to answer or merge any more
 		case b.Has(beads.NeedsHuman):
 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer " + b.ID}
 			if s, err := r.state(ctx, b); err == nil {
@@ -538,6 +560,13 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
 		}
+		// The tick drops deferred beads too, so they show while dropping.
+		deferred, err := r.BD.List(ctx, "deferred", beads.DropRequested)
+		if err != nil {
+			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
+			continue
+		}
+		all = append(all, deferred...)
 		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
 		rank := map[string]int{}
 		for i, s := range beads.Stages {
@@ -552,10 +581,10 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		queued, unplanned := 0, 0
 		for _, x := range all {
 			stage := x.Stage()
-			if pipeline.Unplanned(&x) {
+			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
 				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 			}
-			if !pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman) {
+			if !x.Has(beads.DropRequested) && (!pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman)) {
 				continue // a bead waiting on the lead is in the section above
 			}
 			state := statusWord(&x)
@@ -584,11 +613,14 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 	return strings.TrimSpace(out)
 }
 
-// statusWord says what a pipeline bead is doing now: an agent is working on
-// it, it waits for an agent slot (queued), or it waits on CI or the merge
-// line (waiting). A bead waiting on the lead is not in the list.
+// statusWord says what a pipeline bead is doing now: the lead asked to drop
+// it (dropping), an agent is working on it, it waits for an agent slot
+// (queued), or it waits on CI or the merge line (waiting). A bead waiting on
+// the lead is not in the list.
 func statusWord(b *beads.Bead) string {
 	switch {
+	case b.Has(beads.DropRequested):
+		return "dropping"
 	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runPrefix):
 		return "working"
 	case b.Status == "in_progress":
