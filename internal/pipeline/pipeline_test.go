@@ -725,6 +725,8 @@ func describe(a Action) string {
 		return "Drop"
 	case UpdateBranch:
 		return "UpdateBranch"
+	case RestartChecks:
+		return "RestartChecks"
 	case Merge:
 		return "Merge"
 	case Enqueue:

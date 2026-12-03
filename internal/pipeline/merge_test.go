@@ -38,6 +38,7 @@ func TestNextMerge(t *testing.T) {
 		{"the lead's answer resets the count", hist(try(0, "h1", no), try(1, "h1", no), answer("OK")), "h1", "", 2, "Merge"},
 		{"one refusal after the answer merges again", hist(try(0, "h1", no), try(1, "h1", no), answer("OK"), try(2, "h1", no)), "h1", "", 2, "Merge"},
 		{"two refusals after the answer escalate", hist(try(0, "h1", no), try(1, "h1", no), answer("OK"), try(2, "h1", no), try(3, "h1", no)), "h1", "", 3, "Escalate"},
+		{"a CI restart is no merge", hist(restart(0, "h1")), "h1", "", 0, "Merge"},
 		{"a merged PR is closed out", hist(try(0, "h1", "")), "h1", "MERGED", 1, "PostMerge"},
 	}
 	for _, c := range cases {

@@ -48,7 +48,8 @@ type View struct {
 	// PRs to be up to date before they merge.
 	Behind   bool
 	Approval Approval
-	// Observed at stage ci only when the PR head has no checks:
+	// Observed at stage merge, and at stage ci when the PR head has no
+	// checks:
 	// BaseAhead: the base branch has commits the PR head lacks.
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
@@ -320,7 +321,8 @@ func ciHandoff(ci github.CI) string {
 // keeps the head until it merges or fails. With GitHub's merge queue, every
 // approved, green PR is handed to the queue, which keeps them fresh, or with
 // auto-merge off waits for the lead. NextMerge decides, at now, when a merge
-// or a hand-off to the queue is asked.
+// or a hand-off to the queue is asked, and waitChecks how long a PR waits on
+// checks with nothing running.
 //
 // Before a bead can take a place in the line, its own facts must hold:
 // merged PRs are closed out, new code goes back through CI and review, and a
@@ -368,7 +370,7 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 		if p.MergeQueue {
 			switch {
 			case v.CI.State != github.CIPass:
-				out[id] = Wait{Reason: "CI running"}
+				out[id] = waitChecks(v, Wait{Reason: "CI running"}, now)
 			case !p.AutoMerge:
 				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 			default:
@@ -384,7 +386,7 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 		case v.Behind:
 			out[id] = UpdateBranch{Head: v.PR.HeadRefOid}
 		case v.CI.State != github.CIPass:
-			out[id] = Wait{Reason: "CI running at the head of the merge line"}
+			out[id] = waitChecks(v, Wait{Reason: "CI running at the head of the merge line"}, now)
 		case p.AutoMerge && len(p.MergeMethods) > 0:
 			out[id] = NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
 		default:

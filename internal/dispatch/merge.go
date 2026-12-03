@@ -23,9 +23,7 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View,
 	b := v.Bead
 	if err := r.GH.UpdateBranch(ctx, v.PR.Number); err != nil {
 		if isConflict(err) {
-			base := r.Cfg.Repo.DefaultBranch
-			d.act(ctx, r, v, pipeline.Move{From: b.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
-				Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
+			d.updateConflicts(ctx, r, v)
 			return true
 		}
 		d.logf("%s %s: update branch: %v", r.Name, b.ID, err)
@@ -33,6 +31,48 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View,
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.PRUpdated, Detail: detail, Link: v.PR.URL})
 	return true
+}
+
+// restartChecks restarts CI on a merge-line PR whose checks stopped
+// reporting, as pipeline.waitChecks decided: it brings the branch up to date
+// with the base, then records the restart at the head the PR has after it, so
+// the restart counts there. A failed update counts too, at the old head, so
+// the next deadline asks the lead instead of trying again; a conflict sends
+// the bead to its author and records nothing.
+func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) {
+	b := v.Bead
+	base := r.Cfg.Repo.DefaultBranch
+	err := r.GH.UpdateBranch(ctx, v.PR.Number)
+	if err != nil && isConflict(err) {
+		d.updateConflicts(ctx, r, v)
+		return
+	}
+	head, handoff := a.Head, "nothing ran at "+a.Head+"; updating the branch from "+base+" to start CI failed: "
+	if err != nil {
+		d.logf("%s %s: update branch to restart CI: %v", r.Name, b.ID, err)
+		handoff += oneLine(err.Error(), 300)
+	} else {
+		handoff = "nothing ran at " + a.Head + "; merged " + base + " into the branch to start CI"
+		if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
+			head = pr.HeadRefOid
+		}
+		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update at " + a.Head, Link: v.PR.URL})
+	}
+	now := d.Now()
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeStalled, Outcome: b.Stage(),
+		PR: v.PR.URL, Head: head, Started: now, Ended: now, Handoff: handoff}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
+		d.logf("%s %s: CI restart record: %v", r.Name, b.ID, err)
+	}
+}
+
+// updateConflicts sends the bead to its author: GitHub could not merge the
+// base into the branch.
+func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.View) {
+	base := r.Cfg.Repo.DefaultBranch
+	d.act(ctx, r, v, pipeline.Move{From: v.Bead.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
+		Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
 }
 
 func isConflict(err error) bool {

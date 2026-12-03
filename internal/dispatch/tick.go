@@ -299,23 +299,17 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s is not fetched yet", head)
 	}
-	if b.Stage() == beads.StageCI && len(v.PR.Checks) == 0 {
+	merge := b.Stage() == beads.StageMerge
+	if merge || (b.Stage() == beads.StageCI && len(v.PR.Checks) == 0) {
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
 		if err != nil {
 			return v, err
 		}
 		v.BaseAhead = !upToDate
+		v.Behind = merge && (r.rules == nil || r.rules.Strict) && !upToDate
 		if v.HeadAt, err = r.Git.CommitTime(ctx, head); err != nil {
 			return v, err
 		}
-	}
-	if b.Stage() == beads.StageMerge {
-		strict := r.rules == nil || r.rules.Strict
-		upToDate, err := r.Git.IsAncestor(ctx, base, head)
-		if err != nil {
-			return v, err
-		}
-		v.Behind = strict && !upToDate
 	}
 	v.Approval = pipeline.ReviewApproval(v.State, v.PR.URL)
 	if v.Approval.Reviewed != "" {
@@ -460,6 +454,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 	case pipeline.UpdateBranch:
 		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
+	case pipeline.RestartChecks:
+		d.restartChecks(ctx, r, v, a)
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a, events.MergePending)
 	case pipeline.Enqueue:

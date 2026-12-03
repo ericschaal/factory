@@ -1161,6 +1161,77 @@ func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 	}
 }
 
+// The head of the merge line waits on a required check that never reports,
+// with nothing running: past the deadline CI is restarted once, by updating
+// the branch the base moved past, then the lead is asked, naming the check.
+// The lead's answer starts the deadline over.
+func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.rules.Strict = false // the base can move past the head without making it behind
+	h.d.loadRules(h.ctx, h.r)
+	h.gh.mergeErr = "error connecting to api.github.com" // holds it at merge, recording nothing
+	id := h.bead("Stalled", "st.txt", "st\n")
+	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	h.r.Cfg.Repo.RequiredChecks = []string{"test", "e2e"} // e2e never reports
+	h.gh.mu.Lock()
+	h.gh.mergeErr = ""
+	h.gh.mu.Unlock()
+	h.tick()
+	if b := h.show(id); b.Stage() != beads.StageMerge || b.Has(beads.NeedsHuman) {
+		t.Fatalf("acted inside the deadline: %s %v", b.Status, b.Labels)
+	}
+	first := h.headOf(id)
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+
+	start := time.Now()
+	h.d.Now = func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) }
+	h.tick()
+	restarted := h.headOf(id)
+	if restarted == first {
+		t.Fatalf("the branch was not updated to restart CI:\n%s", h.out.String())
+	}
+	h.tick()
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("asked the lead inside the restart's deadline: %v", b.Labels)
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
+	if m := s.MergesAt(restarted); m.Restarts != 1 || m.Count != 0 {
+		t.Fatalf("merges at the new head %+v, want one restart and no merge", m)
+	}
+
+	h.d.Now = func() time.Time { return start.Add(2*pipeline.NoChecksAfter + 3*time.Minute) }
+	h.until("asked", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	s, _, _ = pipeline.LoadState(h.show(id))
+	if s.Question == nil || !strings.Contains(s.Question.Ask, "never reported: e2e") {
+		t.Fatalf("question %+v does not name the missing check", s.Question)
+	}
+	if !strings.Contains(h.n.texts(), "once you have started CI") {
+		t.Errorf("the lead was not asked:\n%s", h.n.texts())
+	}
+	h.stateIsRecords(id)
+
+	if _, err := Answer(h.ctx, h.r, id, "OK"); err != nil {
+		t.Fatal(err)
+	}
+	h.d.Now = time.Now
+	h.tick()
+	if b := h.show(id); b.Has(beads.NeedsHuman) || b.Status != "open" {
+		t.Fatalf("asked again inside the deadline the answer started: %s %v", b.Status, b.Labels)
+	}
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	h.until("asked again", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	evs, _ := events.Read(events.Path(h.repo))
+	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 1 {
+		t.Errorf("%d CI restarts, want 1 (nothing to update after the answer)", n)
+	}
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled }); n != 3 {
+		t.Errorf("%d stalled records, want a restart and two questions", n)
+	}
+}
+
 // GitHub refuses the merge twice at one head and the lead is asked; after
 // the lead's OK, one more refusal at the same head is retried, not sent
 // back to the lead at once.
