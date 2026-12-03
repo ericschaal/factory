@@ -191,7 +191,8 @@ func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
-// per repo per tick, and tells the lead once per red head. A failed read
+// per repo per tick, and tells the lead once per head that is red, or whose
+// checks still run past pipeline.MainRunLimit. A failed read
 // leaves State empty, so red PRs wait; the lead hears of it once a day per
 // error. It returns main's checks and the age of its head.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
@@ -209,16 +210,23 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 		return ci, 0
 	}
 	age := d.Now().Sub(head.CommittedAt)
-	names := pipeline.MainRedNotice(ci)
-	if len(names) == 0 {
-		return ci, age
-	}
 	sha := head.Oid
-	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed,
-			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
-			Line:  "Failing: " + strings.Join(names, ", ") + ".",
-			Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+	at := sha[:min(12, len(sha))]
+	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, at),
+				Line:  "Failing: " + strings.Join(names, ", ") + ".",
+				Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+		}
+	}
+	if names := pipeline.MainStalledNotice(ci, age); len(names) > 0 {
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainStalled, Detail: sha}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] checks still run on %s at %s", r.Name, branch, at),
+				Line:  fmt.Sprintf("Still running %s after the commit: %s.", age.Round(time.Minute), strings.Join(names, ", ")),
+				Body:  []string{"PRs failing the same checks no longer wait for them and go to their authors. Look at why the runs hang, or cancel them."}}.Message())
+		}
 	}
 	return ci, age
 }
@@ -291,23 +299,17 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s is not fetched yet", head)
 	}
-	if b.Stage() == beads.StageCI && len(v.PR.Checks) == 0 {
+	merge := b.Stage() == beads.StageMerge
+	if merge || (b.Stage() == beads.StageCI && len(v.PR.Checks) == 0) {
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
 		if err != nil {
 			return v, err
 		}
 		v.BaseAhead = !upToDate
+		v.Behind = merge && (r.rules == nil || r.rules.Strict) && !upToDate
 		if v.HeadAt, err = r.Git.CommitTime(ctx, head); err != nil {
 			return v, err
 		}
-	}
-	if b.Stage() == beads.StageMerge {
-		strict := r.rules == nil || r.rules.Strict
-		upToDate, err := r.Git.IsAncestor(ctx, base, head)
-		if err != nil {
-			return v, err
-		}
-		v.Behind = strict && !upToDate
 	}
 	v.Approval = pipeline.ReviewApproval(v.State, v.PR.URL)
 	if v.Approval.Reviewed != "" {
@@ -454,6 +456,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 	case pipeline.UpdateBranch:
 		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
+	case pipeline.RestartChecks:
+		d.restartChecks(ctx, r, v, a)
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a, events.MergePending)
 	case pipeline.Enqueue:

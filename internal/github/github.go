@@ -119,6 +119,8 @@ type CI struct {
 	State   string  // CIPass, CIFail or CIPending; "" when not read
 	Failed  []Check // the failing checks
 	Pending []Check // the checks reported but not finished
+	// Missing are the required names no check has reported.
+	Missing []string
 }
 
 // Evaluate judges checks against the required names. With no required names,
@@ -150,6 +152,7 @@ func Evaluate(checks []Check, required []string) CI {
 	for _, n := range names {
 		keys, ok := byName[n]
 		if !ok {
+			ci.Missing = append(ci.Missing, n)
 			if ci.State == CIPass {
 				ci.State = CIPending
 			}

@@ -1,11 +1,13 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 func TestNoChecks(t *testing.T) {
@@ -48,5 +50,112 @@ func TestNoChecks(t *testing.T) {
 func TestRestartCI(t *testing.T) {
 	if !RestartCI(View{BaseAhead: true}) || RestartCI(View{}) {
 		t.Error("CI restarts only by updating a branch the base moved past")
+	}
+}
+
+// restart is the dispatcher's record of a CI restart at minute m that left
+// the PR at head.
+func restart(m int, head string) Event {
+	at := t0.Add(time.Duration(m) * time.Minute)
+	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeStalled, Outcome: beads.StageMerge, Head: head, Started: at, Ended: at})
+}
+
+// stalled is the record of the question asked at minute m about head.
+func stalled(m int, head string) Event {
+	at := t0.Add(time.Duration(m) * time.Minute)
+	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeStalled, Outcome: beads.NeedsHuman, Head: head, Started: at, Ended: at})
+}
+
+func answerAt(m int) Event {
+	return Event{At: t0.Add(time.Duration(m) * time.Minute), Answer: "OK"}
+}
+
+// The head of the merge line waits on checks with nothing running: after
+// NoChecksAfter, CI is restarted once, then the lead is asked; the lead's
+// answer starts it over.
+func TestMergeLineStalledChecks(t *testing.T) {
+	deadline := int(NoChecksAfter / time.Minute)
+	cases := []struct {
+		name      string
+		es        []Event
+		head      string
+		headAt    int // minutes after t0
+		ci        github.CI
+		baseAhead bool
+		at        int
+		want      string
+	}{
+		{"inside the deadline waits", nil, "h1", 0, github.CI{State: "pending"}, true, deadline, "Wait"},
+		{"past the deadline restarts CI", nil, "h1", 0, github.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
+		{"a check running waits", nil, "h1", 0, github.CI{State: "pending", Pending: []github.Check{{Name: "go", Status: "IN_PROGRESS"}}}, true, deadline + 1, "Wait"},
+		{"a required check missing restarts CI", nil, "h1", 0, github.CI{State: "pending", Missing: []string{"e2e"}}, true, deadline + 1, "RestartChecks"},
+		{"nothing to update asks the lead", nil, "h1", 0, github.CI{State: "pending"}, false, deadline + 1, "Escalate"},
+		{"no commit time waits", nil, "h1", -1, github.CI{State: "pending"}, true, deadline + 1, "Wait"},
+		{"the restart gets its own deadline", hist(restart(deadline+1, "h2")), "h2", 0, github.CI{State: "pending"}, true, 2*deadline + 1, "Wait"},
+		{"quiet after the restart asks the lead", hist(restart(deadline+1, "h2")), "h2", 0, github.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
+		{"a failed restart at the same head asks the lead", hist(restart(deadline+1, "h1")), "h1", 0, github.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
+		{"the lead's answer starts the deadline over", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, github.CI{State: "pending"}, true, 100 + deadline, "Wait"},
+		{"after the answer CI is restarted again", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, github.CI{State: "pending"}, true, 100 + deadline + 1, "RestartChecks"},
+		{"a restart at another head counts nothing", hist(restart(deadline+1, "h0")), "h1", 0, github.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
+		{"green merges", nil, "h1", 0, github.CI{State: "pass"}, true, deadline + 1, "Merge"},
+	}
+	p := policy()
+	p.AutoMerge = true
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			v := line("a", c.head, c.head, t0, true)
+			v.State, v.CI, v.BaseAhead = fold(c.es...), c.ci, c.baseAhead
+			if c.headAt >= 0 {
+				v.HeadAt = t0.Add(time.Duration(c.headAt) * time.Minute)
+			}
+			got := MergeLine([]View{v}, p, t0.Add(time.Duration(c.at)*time.Minute))["a"]
+			if describe(got) != c.want {
+				t.Fatalf("%s (%+v), want %s", describe(got), got, c.want)
+			}
+			if r, ok := got.(RestartChecks); ok && r.Head != c.head {
+				t.Errorf("restart at %s, want %s", r.Head, c.head)
+			}
+		})
+	}
+}
+
+// The question names the required checks that never reported.
+func TestMergeLineStalledChecksQuestion(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		missing []string
+		want    string
+		options int // the second names required_checks only when a check is missing
+	}{
+		{"required checks missing", []string{"e2e", "lint"}, "never reported: e2e, lint", 3},
+		{"no check at all", nil, "no check has reported", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := line("a", "h1", "h1", t0, true)
+			v.CI, v.HeadAt = github.CI{State: "pending", Missing: c.missing}, t0
+			e, ok := MergeLine([]View{v}, policy(), t0.Add(NoChecksAfter+time.Minute))["a"].(Escalate)
+			if !ok || e.Question == nil || e.Mode != runrec.ModeStalled {
+				t.Fatalf("%+v, want an escalation with a question", e)
+			}
+			if !strings.Contains(e.Question.Ask, c.want) || !strings.Contains(e.Handoff, c.want) {
+				t.Errorf("ask %q, handoff %q lack %q", e.Question.Ask, e.Handoff, c.want)
+			}
+			if n := len(e.Question.Options); n != c.options || strings.Contains(e.Question.Options[1].Choice, "required_checks") != (c.options == 3) {
+				t.Errorf("options %+v, want %d", e.Question.Options, c.options)
+			}
+		})
+	}
+}
+
+// With a merge queue, a PR anywhere in the line waits on stalled checks the
+// same way.
+func TestMergeQueueStalledChecks(t *testing.T) {
+	p := policy()
+	p.MergeQueue, p.AutoMerge = true, true
+	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
+	b.CI, b.HeadAt = github.CI{State: "pending", Missing: []string{"e2e"}}, t0
+	got := MergeLine([]View{a, b}, p, t0.Add(NoChecksAfter+time.Minute))
+	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Escalate" {
+		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 }

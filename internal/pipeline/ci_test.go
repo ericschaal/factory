@@ -88,6 +88,28 @@ func TestMainRedNotice(t *testing.T) {
 	}
 }
 
+func TestMainStalledNotice(t *testing.T) {
+	stuck := running(View{}).Main
+	cases := []struct {
+		name string
+		main github.CI
+		age  time.Duration
+		want []string
+	}{
+		{"running inside the limit", stuck, MainRunLimit, nil},
+		{"running past the limit", stuck, MainRunLimit + time.Minute, []string{macos}},
+		{"nothing running past the limit", github.CI{State: "pass"}, MainRunLimit + time.Minute, nil},
+		{"not read", github.CI{}, MainRunLimit + time.Minute, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := MainStalledNotice(c.main, c.age); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestTriageCI(t *testing.T) {
 	cases := []struct {
 		name string
@@ -116,7 +138,8 @@ func TestTriageCI(t *testing.T) {
 		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
 		{"main pending without the check, young: wait", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter-time.Minute), "Wait"},
 		{"main pending without the check past the limit: author", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter+time.Minute), "Move:stage:changes"},
-		{"still running on main past the limit: wait", aged(running(ciView("FAILURE")), MainChecksAfter+time.Minute), "Wait"},
+		{"still running on main inside its limit: wait", aged(running(ciView("FAILURE")), MainRunLimit), "Wait"},
+		{"still running on main past its limit: author", aged(running(ciView("FAILURE")), MainRunLimit+time.Minute), "Move:stage:changes"},
 		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}
