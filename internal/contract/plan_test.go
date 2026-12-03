@@ -27,6 +27,9 @@ func TestPlanCheck(t *testing.T) {
 		"d-2": {ID: "d-2", Title: "Groomed here", Status: "open", DraftOf: "c1"},
 		"d-3": {ID: "d-3", Title: "Filed elsewhere", Status: "open", DraftOf: "c2", Filed: true},
 		"d-4": {ID: "d-4", Title: "Closed here", Status: "closed", DraftOf: "c1", Filed: true},
+		"d-5": {ID: "d-5", Title: "Needed here", Status: "open", DraftOf: "c1", Filed: true},
+		"d-6": {ID: "d-6", Title: "Needs d-5", Status: "open", DraftOf: "c1", Filed: true, Links: []string{"d-5"}},
+		"d-7": {ID: "d-7", Title: "Done, needed d-1", Status: "closed", Links: []string{"d-1"}},
 	}
 	byTitle := map[string]Existing{"old one": byID["b-1"]}
 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
@@ -72,6 +75,9 @@ func TestPlanCheck(t *testing.T) {
 		{"withdraw unknown", "c1", withdraw("b-9"), "no bead b-9"},
 		{"withdraw twice", "c1", withdraw("d-1", "d-1"), "d-1 is withdrawn twice"},
 		{"withdraw a closed draft", "c1", withdraw("d-4"), "d-4 is closed"},
+		{"withdraw what an earlier draft depends on", "c1", withdraw("d-5"), "d-5 is a dep of d-6; withdraw or regroom it too"},
+		{"withdraw it with what depends on it", "c1", withdraw("d-5", "d-6"), ""},
+		{"withdraw it and regroom what depends on it", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-6"; b.Title = "Needs d-5" })}, Withdraw: []string{"d-5"}}, ""},
 		{"withdraw and depend on it", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"d-1"} })}, Withdraw: []string{"d-1"}}, "withdrawn and used"},
 		{"groom own draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-2"; b.Title = "Groomed here" })}}, ""},
 		{"groom another conversation's draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-3"; b.Title = "Filed elsewhere" })}}, "draft of another planning conversation"},

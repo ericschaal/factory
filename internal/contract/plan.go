@@ -52,6 +52,8 @@ type Existing struct {
 	// Filed: that conversation filed it, rather than groomed a bead that
 	// existed before.
 	Filed bool
+	// Links are the beads it depends on or sits under.
+	Links []string
 }
 
 // Check holds a structurally valid plan against the beads that exist: every
@@ -150,9 +152,28 @@ func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[s
 		}
 	}
 	used := map[string]bool{}
+	groomed := map[string]bool{} // their links are the plan's from now on
 	for _, b := range p.Beads {
+		groomed[b.ID] = true
 		for _, ref := range append([]string{b.ID, b.Parent}, b.Deps...) {
 			used[ref] = true
+		}
+	}
+	// linkedBy names, for each bead, an open bead the plan leaves alone that
+	// depends on it or sits under it: withdrawing it would drop that link.
+	leaving := map[string]bool{}
+	for _, id := range p.Withdraw {
+		leaving[id] = true
+	}
+	linkedBy := map[string]string{}
+	for _, e := range byID {
+		if e.Status == "closed" || leaving[e.ID] || groomed[e.ID] {
+			continue
+		}
+		for _, l := range e.Links {
+			if cur, ok := linkedBy[l]; !ok || e.ID < cur {
+				linkedBy[l] = e.ID
+			}
 		}
 	}
 	withdrawn := map[string]bool{}
@@ -176,6 +197,8 @@ func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[s
 			add("%s: %s is held by %s", at, id, e.Assignee)
 		case used[id]:
 			add("%s: %s is withdrawn and used in this plan", at, id)
+		case linkedBy[id] != "":
+			add("%s: %s is a dep of %s; withdraw or regroom it too", at, id, linkedBy[id])
 		}
 		withdrawn[id] = true
 	}

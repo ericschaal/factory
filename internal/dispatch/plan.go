@@ -54,6 +54,14 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte, conv string) (contract.
 	for _, b := range all {
 		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type,
 			Assignee: b.Assignee, DraftOf: b.DraftConversation(), Filed: b.Has(beads.DraftFiled)}
+		if b.Parent != "" {
+			e.Links = append(e.Links, b.Parent)
+		}
+		for _, d := range b.Dependencies {
+			if d.Type == "blocks" || d.Type == "parent-child" {
+				e.Links = append(e.Links, d.DependsOn)
+			}
+		}
 		byID[b.ID] = e
 		if b.Status != "closed" {
 			byTitle[strings.ToLower(strings.TrimSpace(b.Title))] = e

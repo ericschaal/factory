@@ -167,6 +167,26 @@ func TestE2EPlanWithdraw(t *testing.T) {
 	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{ids["New A"]}}); err != nil || !h.gone(ids["New A"]) {
 		t.Errorf("withdraw: %v", err)
 	}
+
+	// An earlier apply filed beads that depend on, or sit under, the one the
+	// lead rejects: withdrawing it alone would drop those links.
+	epic := contract.PlannedBead{Key: "e", Title: "Epic", Type: "epic", Description: "d", Criteria: []string{"c"}, Size: "none", Priority: 2, Deps: []string{}}
+	child := readyBead("c", "Child")
+	child.Parent = "e"
+	needs := readyBead("n", "Needs base")
+	needs.Deps = []string{"b"}
+	ids, err = h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{epic, child, readyBead("b", "Base"), needs}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{ids["Base"], ids["Epic"]} {
+		if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{id}}); err == nil || !strings.Contains(err.Error(), "is a dep of") || h.gone(id) {
+			t.Errorf("withdrew %s, which an earlier draft needs: %v", id, err)
+		}
+	}
+	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{ids["Base"], ids["Needs base"]}}); err != nil {
+		t.Errorf("withdraw with its dependent: %v", err)
+	}
 }
 
 // When the conversation ends, the lead sees its drafts and answers once; no
