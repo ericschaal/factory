@@ -137,9 +137,8 @@ type Models struct {
 	Plan           ModelList `toml:"plan"`
 	Implement      ModelList `toml:"implement"`
 	ImplementRetry ModelList `toml:"implement_retry"`
-	// Review reviews with its first entry.
-	Review ModelList `toml:"review"`
-	Helper ModelList `toml:"helper"`
+	Review         ModelList `toml:"review"`
+	Helper         ModelList `toml:"helper"`
 }
 
 // roles are the models keys with their field, for the defaults and the checks.
@@ -198,7 +197,7 @@ func (m *ModelList) UnmarshalTOML(v any) error {
 	return nil
 }
 
-// First is the model the role runs with.
+// First is the model of a role that runs one model (plan, helper).
 func (m ModelList) First() string {
 	if len(m) == 0 {
 		return ""
