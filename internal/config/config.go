@@ -135,12 +135,12 @@ type Repo struct {
 // Models maps roles to pinned model ids, <provider>:<model> such as
 // "claude:claude-opus-5-5"; the provider picks the agent backend.
 type Models struct {
-	Backend        string    `toml:"backend"`
-	Plan           ModelList `toml:"plan"`
-	Implement      ModelList `toml:"implement"`
-	ImplementRetry ModelList `toml:"implement_retry"`
-	Review         ModelList `toml:"review"`
-	Helper         ModelList `toml:"helper"`
+	Backend           string    `toml:"backend"`
+	Plan              ModelList `toml:"plan"`
+	Implement         ModelList `toml:"implement"`
+	ImplementAdvanced ModelList `toml:"implement_advanced"`
+	Review            ModelList `toml:"review"`
+	Helper            ModelList `toml:"helper"`
 }
 
 // roles are the models keys with their field, for the defaults and the checks.
@@ -152,7 +152,7 @@ func (m *Models) roles() []struct {
 		key  string
 		list *ModelList
 	}{
-		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_retry", &m.ImplementRetry},
+		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_advanced", &m.ImplementAdvanced},
 		{"review", &m.Review}, {"helper", &m.Helper},
 	}
 }
@@ -224,12 +224,12 @@ func DefaultRepo() *Repo {
 	r.Repo.DefaultBranch = "main"
 	r.Review.MaxRounds = 3
 	r.Models = Models{
-		Backend:        "claude",
-		Plan:           ModelList{"claude:claude-opus-5-5"},
-		Implement:      ModelList{"claude:claude-opus-5-5"},
-		ImplementRetry: ModelList{"claude:claude-opus-5-5"},
-		Review:         ModelList{"claude:claude-opus-5-5"},
-		Helper:         ModelList{"claude:claude-haiku-5-5"},
+		Backend:           "claude",
+		Plan:              ModelList{"claude:claude-opus-5-5"},
+		Implement:         ModelList{"claude:claude-opus-5-5"},
+		ImplementAdvanced: ModelList{"claude:claude-opus-5-5"},
+		Review:            ModelList{"claude:claude-opus-5-5"},
+		Helper:            ModelList{"claude:claude-haiku-5-5"},
 	}
 	return r
 }
@@ -243,9 +243,14 @@ func RepoConfigPath(repo string) string {
 // the dispatcher only works on repos that went through `factory init`.
 func LoadRepo(repo string) (*Repo, error) {
 	r := DefaultRepo()
-	_, err := toml.DecodeFile(RepoConfigPath(repo), r)
+	md, err := toml.DecodeFile(RepoConfigPath(repo), r)
 	if err != nil {
 		return nil, err
+	}
+	// The decoder drops unknown keys, so a renamed key would stop applying
+	// without a word.
+	if md.IsDefined("models", "implement_retry") {
+		return nil, fmt.Errorf("%s: models.implement_retry is now models.implement_advanced: the models of beads labelled tier:advanced", RepoConfigPath(repo))
 	}
 	if err := r.Models.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", RepoConfigPath(repo), err)

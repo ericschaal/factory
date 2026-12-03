@@ -27,6 +27,10 @@ const (
 	// DropRequested asks the dispatcher to drop the bead; its tick carries
 	// the drop out, so nothing else races its claims.
 	DropRequested = "drop-requested"
+	// TierAdvanced runs the bead's implement runs on the advanced models.
+	// The planner sets it on a bead it judges hard; an implementer sets it,
+	// once, by handing the bead up.
+	TierAdvanced = "tier:advanced"
 )
 
 // Stages are the stages a bead moves through once planned, in pipeline

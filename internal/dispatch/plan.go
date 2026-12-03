@@ -127,7 +127,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		} else {
 			mode = "groom"
 			var stale []string // labels the plan replaces
-			for _, l := range []string{"size:s", "size:m"} {
+			for _, l := range []string{"size:s", "size:m", beads.TierAdvanced} {
 				if !slices.Contains(spec.Labels, l) {
 					stale = append(stale, l)
 				}

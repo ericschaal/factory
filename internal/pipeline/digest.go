@@ -44,7 +44,10 @@ type Digest struct {
 	Waiting                   []Waiting   // oldest first
 	Stuck                     []StuckBead // oldest first
 	Closed, Runs, Escalations int
-	Spend                     Spend
+	// HandUps are the day's hand-ups to the advanced models; Advanced counts
+	// the open beads labelled tier:advanced.
+	HandUps, Advanced int
+	Spend             Spend
 }
 
 // Spend is what the day's runs used, from the usage on the events that end
@@ -146,6 +149,9 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	var d Digest
 	for _, db := range open {
 		b := db.Bead
+		if b.Has(beads.TierAdvanced) {
+			d.Advanced++
+		}
 		since, hasRecord := lastActivity(b, db.State)
 		switch {
 		case b.Has(beads.NeedsHuman):
@@ -173,6 +179,8 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 			d.Runs++
 		case events.Escalated:
 			d.Escalations++
+		case events.HandedUp:
+			d.HandUps++
 		}
 	}
 	return d
@@ -249,7 +257,8 @@ func (d Digest) StuckMarkdown(now time.Time) string {
 
 // NumbersMarkdown is the body of "Numbers".
 func (d Digest) NumbersMarkdown() string {
-	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d\n- Token cost: %s", d.Closed, d.Runs, d.Escalations, d.Spend.Line())
+	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %d)\n- Token cost: %s",
+		d.Closed, d.Runs, d.Escalations, d.HandUps, d.Advanced, d.Spend.Line())
 }
 
 // Line is the spend in one line: the total at API prices, by kind of run,

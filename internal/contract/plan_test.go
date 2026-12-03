@@ -53,6 +53,12 @@ func TestPlanCheck(t *testing.T) {
 		{"groom past planning", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "past planning"},
 		{"ready without criteria", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
 		{"ready without out of scope", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
+		{"advanced", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
+			b.Advanced, b.Design = true, "x.go.\n  advanced: the lock order spans packages.\nOut of scope: y."
+		})}}, ""},
+		{"advanced without a reason", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Advanced = true })}}, "starting 'Advanced:'"},
+		{"advanced in the middle of a line", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Advanced, b.Design = true, "x.go. Advanced: hard. Out of scope: y." })}}, "starting 'Advanced:'"},
+		{"advanced epic", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Advanced, b.Design = true, "Advanced: hard" })}}, "an epic never runs"},
 		{"bug without steps", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Type = "bug" })}}, "Steps to Reproduce"},
 		{"epic sized", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Size = "m" })}}, "an epic has size none"},
 		{"epic ready", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Ready = true })}}, "never takes a stage"},
@@ -112,6 +118,10 @@ func TestPlanOrderAndLabels(t *testing.T) {
 	}
 	if l := p.Beads[1].Labels(); strings.Join(l, ",") != "size:s,area:ui" {
 		t.Errorf("labels %v", l)
+	}
+	adv := bead("a", func(b *PlannedBead) { b.Advanced = true })
+	if l := adv.Labels(); strings.Join(l, ",") != "size:s,tier:advanced" {
+		t.Errorf("advanced labels %v", l)
 	}
 	if l := p.Beads[2].Labels(); len(l) != 0 {
 		t.Errorf("epic labels %v", l)

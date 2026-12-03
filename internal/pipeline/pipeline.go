@@ -121,6 +121,10 @@ type Escalate struct {
 	Handoff  string
 }
 
+// HandUp: label the bead tier:advanced and leave it at Stage, so its next
+// implement run starts on the advanced models.
+type HandUp struct{ Stage string }
+
 // PostMerge: the PR merged; close the bead and clean up.
 type PostMerge struct{}
 
@@ -148,6 +152,7 @@ func (Wait) action()         {}
 func (Start) action()        {}
 func (Move) action()         {}
 func (Escalate) action()     {}
+func (HandUp) action()       {}
 func (PostMerge) action()    {}
 func (Drop) action()         {}
 func (UpdateBranch) action() {}

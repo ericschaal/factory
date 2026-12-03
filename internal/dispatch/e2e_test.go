@@ -76,7 +76,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
 	initBeads(t, repo)
 	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n"+
-		"[models]\nimplement = \"claude:claude-sonnet-5-5\"\nimplement_retry = \"claude:claude-opus-5-5\"\n")
+		"[models]\nimplement = \"claude:claude-sonnet-5-5\"\nimplement_advanced = \"claude:claude-opus-5-5\"\n")
 	cfg, err := config.LoadRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -183,9 +183,9 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func count(recs []runrec.Doc, match func(runrec.Doc) bool) int {
+func count[T any](xs []T, match func(T) bool) int {
 	n := 0
-	for _, r := range recs {
+	for _, r := range xs {
 		if match(r) {
 			n++
 		}
@@ -484,7 +484,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 		t.Errorf("the question offers Drop as an option: %s", recs[len(recs)-1].Question.Text())
 	}
 	// Each run got its repair turns, in its own session; then the retry was
-	// a fresh run on the retry model.
+	// a fresh run on the same tier's model.
 	var fresh []agent.Spec
 	session := ""
 	for i, s := range h.be.specs {
@@ -494,8 +494,8 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 			t.Errorf("turn %d resumed %q, want %s, the session its run started in", i+1, s.SessionID, session)
 		}
 	}
-	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "claude-opus-5-5" {
-		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, claude-opus-5-5", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
+	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "claude-sonnet-5-5" {
+		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, claude-sonnet-5-5", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
 	}
 	// The state is on the bead, and a hand comment is not an answer.
 	if err := h.r.BD.Comment(h.ctx, id, "eric", "a note, not an answer"); err != nil {
@@ -685,8 +685,8 @@ func TestE2EFailedLaunchRotates(t *testing.T) {
 	h.r.Cfg.Models.Implement = config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"}
 	h.bead("First", "a.txt", "a\n")
 	h.bead("Second", "b.txt", "b\n")
-	// The bead whose launch failed retries on implement_retry; the other
-	// bead's pick rotates to the second model.
+	// The bead whose launch failed retries on the same list, and the next
+	// pick rotates to the second model.
 	h.until("a run on the second model", 10, func() bool {
 		return slices.Contains(h.starts("", "implement-bead new"), "claude:claude-sonnet-5-5")
 	})
@@ -1449,6 +1449,51 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 	if len(changesRuns) != 2 || len(changesRuns[1].Items) != 1 || changesRuns[1].Answer != "It is met; hand it on." ||
 		changesRuns[1].Start != changesRuns[0].Start {
 		t.Fatalf("changes runs: %+v", changesRuns)
+	}
+}
+
+// An author who hands a bead up in changes mode leaves it at its stage with
+// tier:advanced: the next run starts fresh on the advanced model with the
+// reason and the review items, and may not hand it up again.
+func TestE2EHandUpKeepsReviewItems(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.alreadyFixed = true
+	id := h.bead("Hard one", "h.txt", "h\n")
+	var changesRuns []contract.ImplementInput
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode != "changes" {
+			return
+		}
+		changesRuns = append(changesRuns, in)
+		if len(changesRuns) == 1 {
+			out.Outcome, out.Advanced, out.Tested = contract.OutcomeAdvanced, "the fix spans the lock order", ""
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "h.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	h.until("merged", 30, h.closed(id))
+	if !h.show(id).Has(beads.TierAdvanced) {
+		t.Errorf("labels %v, want %s", h.show(id).Labels, beads.TierAdvanced)
+	}
+	if got := h.starts(id, "implement-bead changes"); !slices.Equal(got, []string{"claude:claude-sonnet-5-5", "claude:claude-opus-5-5"}) {
+		t.Errorf("changes runs on %v, want the default model then the advanced one", got)
+	}
+	if len(changesRuns) != 2 || !changesRuns[0].HandUp || changesRuns[1].HandUp ||
+		changesRuns[1].HandedUp != "the fix spans the lock order" || len(changesRuns[1].Items) != 1 {
+		t.Fatalf("changes runs: %+v", changesRuns)
+	}
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(evs, func(e events.Event) bool { return e.Event == events.HandedUp && e.Bead == id }); n != 1 {
+		t.Errorf("%d hand-up events, want 1", n)
 	}
 }
 

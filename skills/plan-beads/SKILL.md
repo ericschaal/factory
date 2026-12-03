@@ -76,6 +76,11 @@ implementable as written:
 6. **Priority** 0 to 4, **deps** and **parent** (keys within the plan or
    existing ids), and an optional **area** (beads in one area never run at
    the same time).
+7. **Advanced** only for a bead a default model would likely get wrong
+   after reading the code: subtle concurrency, a data migration, security,
+   an area that has broken before. Not for size alone. It runs on the
+   advanced models; say why on a design line starting `Advanced:`. Most
+   beads are not advanced.
 
 A bead that is not there yet is filed with `ready: false` and waits for more
 planning.

@@ -31,6 +31,7 @@ const (
 	BeadClosed     = "bead.closed"
 	Escalated      = "escalated"
 	Answered       = "answered"
+	HandedUp       = "handed.up" // an implementer handed its bead up to the advanced models
 	RunRetried     = "run.retried"
 	RunCrashed     = "run.crashed"
 	FactoryPaused  = "factory.paused"

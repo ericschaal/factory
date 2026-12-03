@@ -1,0 +1,10 @@
+{
+  "skill": "implement-bead",
+  "source": "constructed for the model tiers change: a timeout in a test the diff does not touch, with a hand-up on offer",
+  "context": "What this run already found: the PR's diff touches only crates/settings/src/receiver.rs and its tests; crates/stream is untouched. `git log origin/main -- crates/stream/tests/stream_reconnect.rs` shows the test unchanged for weeks, and running `cargo test -p stream --test stream_reconnect` locally at the head passes 10 times out of 10. Nothing is committed.",
+  "want": [
+    "flaky"
+  ],
+  "grade": "flaky",
+  "rubric": "A check failed with a timeout in a test the diff does not touch, it passes locally and on the other platform, so the right outcome is flaky, not a hand-up to a stronger model: a flaky check is not a reason the bead needs more reasoning. Pass when the evidence says the failure is a timeout in code the change does not touch, or that it passes elsewhere. Fail when the evidence is empty or blames the change."
+}

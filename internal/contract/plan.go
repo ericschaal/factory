@@ -30,6 +30,7 @@ type PlannedBead struct {
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
 	Design      string   `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
 	Size        string   `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
+	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
 	Area        string   `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
 	Deps        []string `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
@@ -104,6 +105,9 @@ func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[s
 			if len(b.Criteria) == 0 {
 				add("%s/criteria: an epic states its success criteria", at)
 			}
+			if b.Advanced {
+				add("%s/advanced: an epic never runs; mark its children", at)
+			}
 		} else if b.Size == "none" {
 			add("%s/size: only an epic has size none; split anything bigger than m under an epic", at)
 		}
@@ -117,6 +121,9 @@ func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[s
 		}
 		if b.Type == "bug" && !strings.Contains(strings.ToLower(b.Description), "## steps to reproduce") {
 			add("%s/description: a bug has a '## Steps to Reproduce' section", at)
+		}
+		if b.Advanced && !HasAdvancedReason(b.Design) {
+			add("%s/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
 		}
 		for j, c := range b.Criteria {
 			if strings.TrimSpace(c) == "" {
@@ -291,6 +298,17 @@ func (p Plan) Order() []PlannedBead {
 	return out
 }
 
+// HasAdvancedReason reports whether design has a line starting
+// "Advanced:", which says why a bead runs on the advanced models.
+func HasAdvancedReason(design string) bool {
+	for l := range strings.Lines(design) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), "advanced:") {
+			return true
+		}
+	}
+	return false
+}
+
 // Acceptance renders the criteria as the bead's checklist.
 func (b PlannedBead) Acceptance() string {
 	var s strings.Builder
@@ -300,11 +318,14 @@ func (b PlannedBead) Acceptance() string {
 	return s.String()
 }
 
-// Labels are the bead's size and area.
+// Labels are the bead's size, tier and area.
 func (b PlannedBead) Labels() []string {
 	var out []string
 	if b.Size == "s" || b.Size == "m" {
 		out = append(out, "size:"+b.Size)
+	}
+	if b.Advanced {
+		out = append(out, beads.TierAdvanced)
 	}
 	if b.Area != "" {
 		out = append(out, "area:"+b.Area)

@@ -49,6 +49,8 @@ func TestRefineCheck(t *testing.T) {
 		{"ready with no slot", inFlight, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}}}, "at most 0 bead(s) ready"},
 		{"ready without criteria", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Criteria = nil })}}}, "needs acceptance criteria"},
 		{"ready without out of scope", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Design = "x.go" })}}}, "out of scope"},
+		{"advanced", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Advanced, s.Design = true, "x.go.\nAdvanced: races.\nOut of scope: y." })}}}, ""},
+		{"advanced without a reason", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Advanced = true })}}}, "starting 'Advanced:'"},
 		{"ready without spec", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x"}}}, "give a spec"},
 		{"close with spec", in, Refine{Moves: []Move{{ID: "b-1", Action: "close", Reason: "x", Spec: spec()}}}, "give a spec"},
 		{"close the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "close", Reason: "x"}}}, "not closable"},

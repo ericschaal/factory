@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -85,6 +86,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: wt,
 		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
+		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
 	}
 	if fresh && in.Setup != "" {
 		if out, err := runSetup(ctx, wt, in.Setup); err != nil {
@@ -158,7 +160,8 @@ func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
 // apply hands the work on. done: push, open the PR or rewrite its body and
 // answer the review on it, file the discovered beads, record, and on to CI. flaky: record the
 // claim (the CI triage reruns the jobs), and on to CI. escalate: record and
-// ask the lead; the work stays in the worktree.
+// ask the lead; the work stays in the worktree. advanced: record and label
+// the bead tier:advanced at its stage; the work stays in the worktree.
 func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
 	r, in, out := lr.repo, j.In, j.out
 	filed, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered)
@@ -211,12 +214,18 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	case "escalate":
 		act = pipeline.Escalate{Question: out.Question}
 		handoff = "escalated: " + out.Question.Proposal
+	case contract.OutcomeAdvanced:
+		act = pipeline.HandUp{Stage: lr.bead.Stage()}
+		handoff = "handed up to the advanced models: " + out.Advanced
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: out.Question, Implement: &out}
 	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
 		return err
+	}
+	if out.Outcome == contract.OutcomeAdvanced {
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Advanced, 300)})
 	}
 	d.ended(ctx, lr, w, "")
 	return nil

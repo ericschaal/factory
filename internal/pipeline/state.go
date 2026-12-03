@@ -51,6 +51,9 @@ type State struct {
 	// NoPR: the dispatcher sent the bead back to implement for a missing PR
 	// since the lead's latest answer.
 	NoPR bool `json:"no_pr,omitempty"`
+	// HandedUp is why the latest implement run handed the bead up to the
+	// advanced models, for the next run's brief; "" when it did not.
+	HandedUp string `json:"handed_up,omitempty"`
 	// Answer is what the lead wrote since the last skill run, for its brief.
 	Answer string `json:"answer,omitempty"`
 	// Question is the latest question asked of the lead.
@@ -168,15 +171,22 @@ func Step(s State, e Event) State {
 	default:
 		s.Failures = 0
 	}
-	if !dispatcher {
+	// A hand-up hands nothing on either: the next run still owes the
+	// lead's answer.
+	handedUp := d.Implement != nil && d.Implement.Outcome == contract.OutcomeAdvanced
+	if !dispatcher && !handedUp {
 		s.Answer = ""
 	}
 	switch d.Skill {
 	case runrec.SkillImplement:
-		// An escalation hands nothing on: the run after the answer still
+		// An escalation or a hand-up hands nothing on: the next run still
 		// owes the review items, CI failures or update.
-		if d.Outcome != beads.NeedsHuman {
+		if d.Outcome != beads.NeedsHuman && !handedUp {
 			s.Changes = ""
+		}
+		s.HandedUp = ""
+		if handedUp {
+			s.HandedUp = d.Implement.Advanced
 		}
 		a := &Author{Model: d.Model, Head: d.Head}
 		if d.Implement != nil {

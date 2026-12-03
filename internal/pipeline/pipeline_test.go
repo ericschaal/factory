@@ -200,7 +200,7 @@ func TestChangesReason(t *testing.T) {
 
 func TestImplementModel(t *testing.T) {
 	m := policy().Models
-	m.Implement, m.ImplementRetry = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+	m.Implement, m.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
 	crashed := fold(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
 	for _, c := range []struct {
 		name   string
@@ -209,15 +209,73 @@ func TestImplementModel(t *testing.T) {
 		wantOK bool
 	}{
 		{"default", View{Bead: bead("b", beads.StageImplement), State: st()}, "claude:claude-sonnet-5-5", true},
-		{"size:m", View{Bead: bead("b", beads.StageImplement, "size:m"), State: st()}, "claude:claude-opus-5-5", true},
-		{"retry", View{Bead: bead("b", beads.StageImplement), State: crashed}, "claude:claude-opus-5-5", true},
+		{"size:m stays default", View{Bead: bead("b", beads.StageImplement, "size:m"), State: st()}, "claude:claude-sonnet-5-5", true},
+		{"retry stays default", View{Bead: bead("b", beads.StageImplement), State: crashed}, "claude:claude-sonnet-5-5", true},
+		{"advanced", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), State: st()}, "claude:claude-opus-5-5", true},
 		{"label", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
+		{"label over advanced", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced, "model:claude:claude-fable-5-2"), State: st()}, "claude:claude-fable-5-2", true},
+		{"advanced paused waits", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), Paused: map[string]bool{"claude": true}}, "", false},
 		{"label on a paused provider", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]bool{"claude": true}}, "claude:claude-fable-5-2", true},
 		{"list paused", View{Bead: bead("b", beads.StageImplement), Paused: map[string]bool{"claude": true}}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
 				t.Errorf("ImplementModel = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
+			}
+		})
+	}
+}
+
+func TestCanHandUp(t *testing.T) {
+	two := policy().Models
+	two.Implement, two.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+	same := two
+	same.ImplementAdvanced = two.Implement
+	overlap := two
+	overlap.Implement = config.ModelList{"claude:claude-sonnet-5-5", "claude:claude-opus-5-5"}
+	const sonnet, opus = "claude:claude-sonnet-5-5", "claude:claude-opus-5-5"
+	for _, c := range []struct {
+		name  string
+		b     *beads.Bead
+		m     config.Models
+		model string
+		want  bool
+	}{
+		{"default bead", bead("b", beads.StageImplement), two, sonnet, true},
+		{"already advanced", bead("b", beads.StageImplement, beads.TierAdvanced), two, sonnet, false},
+		{"pinned", bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), two, sonnet, false},
+		{"same lists", bead("b", beads.StageImplement), same, sonnet, false},
+		{"overlapping lists, default model", bead("b", beads.StageImplement), overlap, sonnet, true},
+		{"overlapping lists, advanced model", bead("b", beads.StageImplement), overlap, opus, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := CanHandUp(c.b, c.m, c.model); got != c.want {
+				t.Errorf("CanHandUp = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A changes run on a bead handed up since its author wrote starts fresh on
+// the advanced models instead of resuming the author's default-model session.
+func TestChangesRunHandedUp(t *testing.T) {
+	p := policy()
+	p.Models.Implement, p.Models.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+	author := State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
+	for _, c := range []struct {
+		name        string
+		labels      []string
+		model, sess string
+	}{
+		{"default bead resumes", nil, "claude:claude-sonnet-5-5", "s-1"},
+		{"handed up starts fresh", []string{beads.TierAdvanced}, "claude:claude-opus-5-5", ""},
+		{"pinned keeps the author", []string{beads.TierAdvanced, "model:claude:claude-sonnet-5-5"}, "claude:claude-sonnet-5-5", "s-1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := View{Bead: bead("b", beads.StageChanges, c.labels...), State: author}
+			model, sess, ok := ChangesRun(v, p)
+			if !ok || model != c.model || sess != c.sess {
+				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, true", model, sess, ok, c.model, c.sess)
 			}
 		})
 	}
