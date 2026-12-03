@@ -1526,6 +1526,61 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	}
 }
 
+// A merged bead whose follow-ups cannot be checked for duplicates, because
+// bd list fails, stays open with a reason in the output; once bd lists
+// again, the follow-up is filed and the bead closed.
+func TestE2EFollowupListFailureIsLogged(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Follow me", "f.txt", "f\n")
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		rev.Followups = []contract.Followup{{Title: "Trim the input", Type: "bug", Priority: 2, Why: "f.txt keeps trailing spaces"}}
+		return rev
+	}
+	// The wrapper fails only the list of every status, which postMerge reads
+	// for duplicates, and only while the flag file is there.
+	flag := filepath.Join(t.TempDir(), "fail")
+	writeFile(t, flag, "")
+	wrapper := filepath.Join(t.TempDir(), "bd")
+	writeFile(t, wrapper, "#!/bin/sh\nif [ -e "+flag+" ] && [ \"$1\" = list ]; then\n"+
+		"  case \"$*\" in *deferred,closed*) echo 'bd list: database locked' >&2; exit 1;; esac\nfi\nexec bd \"$@\"\n")
+	if err := os.Chmod(wrapper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.bd.Bin = wrapper
+	want := "t " + id + ": follow-ups: list beads: "
+	logged := func() bool {
+		for _, l := range strings.Split(h.out.String(), "\n") {
+			if strings.Contains(l, want) && strings.Contains(l, "database locked") {
+				return true
+			}
+		}
+		return false
+	}
+	h.until("the list failure logged", 30, logged)
+	if b := h.show(id); b.Status == "closed" {
+		t.Fatalf("closed although follow-ups could not be checked")
+	}
+	if _, err := os.Stat(h.r.Git.WorktreePath(id)); err != nil {
+		t.Errorf("worktree removed although follow-ups could not be checked: %v", err)
+	}
+
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	h.until("closed", 5, h.closed(id))
+	all, _ := h.bd.List(h.ctx, "open", "")
+	n := 0
+	for _, b := range all {
+		if b.Title == "Trim the input" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("follow-up filed %d times, want once\n--- dispatcher output\n%s", n, h.out.String())
+	}
+}
+
 // The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
 // branch adopted, which the pipeline then reviews and merges.
