@@ -48,9 +48,11 @@ func TestParseTag(t *testing.T) {
 		{"Planned:\n[prysm] prysm-a1b Add CSV export", "", "", false},
 		{"Done\n[prysm] prysm-a1b answered; back to work.", "", "", false},
 	} {
-		repo, bead, ok := ParseTag(c.in)
-		if repo != c.repo || bead != c.bead || ok != c.ok {
-			t.Errorf("ParseTag(%q) = %q %q %v", c.in, repo, bead, ok)
-		}
+		t.Run(c.in, func(t *testing.T) {
+			repo, bead, ok := ParseTag(c.in)
+			if repo != c.repo || bead != c.bead || ok != c.ok {
+				t.Errorf("ParseTag(%q) = %q %q %v, want %q %q %v", c.in, repo, bead, ok, c.repo, c.bead, c.ok)
+			}
+		})
 	}
 }
