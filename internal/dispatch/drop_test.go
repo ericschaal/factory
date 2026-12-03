@@ -512,16 +512,17 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 // An escalation leads with the proposal and offers OK, Stop and Tell me
 // more; without a recorded question only Stop is left.
 func TestEscalatedButtons(t *testing.T) {
-	q := &contract.Question{Proposal: "I'll keep it small.", Ask: "Which?",
+	q := &contract.Question{ID: "1", Proposal: "I'll keep it small.", Ask: "Which?",
 		Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 	cases := []struct {
 		name   string
 		q      *contract.Question
+		qid    string
 		line   string
 		labels []string
 	}{
-		{"question", q, "I'll keep it small. OK?", []string{"OK", "Stop", "Tell me more"}},
-		{"no question", nil, "no question was recorded", []string{"Stop"}},
+		{"question", q, "1", "I'll keep it small. OK?", []string{"OK", "Stop", "Tell me more"}},
+		{"no question", nil, "", "no question was recorded", []string{"Stop"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -534,7 +535,7 @@ func TestEscalatedButtons(t *testing.T) {
 			var labels []string
 			for _, o := range h.n.sent[0].Options {
 				labels = append(labels, o.Label)
-				if o.Label == "Stop" && o.Data != answerData("t", id, "stop") {
+				if o.Label == "Stop" && o.Data != answerData("t", id, c.qid, "stop") {
 					t.Errorf("Stop sends %q", o.Data)
 				}
 			}
@@ -605,7 +606,7 @@ func TestE2EStatusDroppingInsteadOfNeedsYou(t *testing.T) {
 	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", Started: time.Now(), Ended: time.Now(),
 		Question: &contract.Question{Proposal: "Split it.", Ask: "Split it?",
 			Options: []contract.Option{{Choice: "yes", Consequence: "two"}, {Choice: "no", Consequence: "one"}}, Pick: "A", Why: "small"}}
-	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Drop(h.ctx, h.r, id); err != nil {

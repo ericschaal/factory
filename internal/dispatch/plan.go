@@ -171,7 +171,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		if strings.HasPrefix(outcome, "stage:") && status == "deferred" {
 			u.Status, u.IfStatus = "open", "deferred"
 		}
-		if err := r.commit(ctx, id, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+		if err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 			warnings = append(warnings, id+": a run holds it; its stage and the plan's record were not written")
 		} else if err != nil {
 			return b.String(), err
@@ -322,7 +322,7 @@ func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (stri
 		if err != nil {
 			return out.String(), err
 		}
-		if err := r.commit(ctx, b.ID, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+		if err := r.commit(ctx, b.ID, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 			did = "is held by a run; left as it is"
 		} else if err != nil {
 			return out.String(), err

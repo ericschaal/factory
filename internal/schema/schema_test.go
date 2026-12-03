@@ -12,12 +12,13 @@ type sub struct {
 }
 
 type doc struct {
-	Kind  string `json:"kind" enum:"a,b"`
-	Prio  int    `json:"prio" min:"0" max:"4"`
-	Code  string `json:"code" pattern:"^[A-Z]+$"`
-	Items []sub  `json:"items" min:"1" max:"2"`
-	Opt   *sub   `json:"opt,omitempty"`
-	Flag  bool   `json:"flag"`
+	Kind   string `json:"kind" enum:"a,b"`
+	Prio   int    `json:"prio" min:"0" max:"4"`
+	Code   string `json:"code" pattern:"^[A-Z]+$"`
+	Items  []sub  `json:"items" min:"1" max:"2"`
+	Opt    *sub   `json:"opt,omitempty"`
+	Flag   bool   `json:"flag"`
+	Hidden string `json:"hidden,omitempty" schema:"-"`
 }
 
 func TestForIsClosedAndRequired(t *testing.T) {
@@ -33,6 +34,9 @@ func TestForIsClosedAndRequired(t *testing.T) {
 		t.Errorf("required %v, want every field but opt", req)
 	}
 	props := s["properties"].(map[string]any)
+	if _, ok := props["hidden"]; ok {
+		t.Errorf("schema:\"-\" field exposed in schema: %v", props)
+	}
 	if items := props["items"].(map[string]any); items["minItems"] != 1.0 || items["maxItems"] != 2.0 {
 		t.Errorf("items constraints: %v", items)
 	}
@@ -49,6 +53,7 @@ func TestDecode(t *testing.T) {
 	}{
 		{"valid", ok, nil},
 		{"optional present", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"opt":{"n":2,"note":"y"}}`, nil},
+		{"schema-omitted field rejected", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"hidden":"x"}`, []string{`unknown field "hidden"`}},
 		{"every violation at once", `{"kind":"c","prio":7,"code":"ab","items":[],"extra":1}`,
 			[]string{`/kind: must be one of a, b, got "c"`, "/prio: must be at most 4", "/code: must match", "/items: needs at least 1 items", `unknown field "extra"`, `missing required field "flag"`}},
 		{"nested", `{"kind":"a","prio":0,"code":"A","items":[{"n":0,"note":"  "}],"flag":false}`,

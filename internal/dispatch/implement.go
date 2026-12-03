@@ -221,7 +221,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: out.Question, Implement: &out}
-	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
+	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
 		return err
 	}
 	if out.Outcome == contract.OutcomeAdvanced {

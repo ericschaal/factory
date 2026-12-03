@@ -415,7 +415,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{a.From}, Add: []string{a.To}}
 		var err error
 		if a.Handoff != "" {
-			err = d.commit(ctx, r, b.ID, actorDispatcher, v.State, d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil), u)
+			w := d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil)
+			err = d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u)
 		} else {
 			err = r.BD.Update(ctx, b.ID, actorDispatcher, u)
 		}
@@ -430,7 +431,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Escalate:
 		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
 		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "blocked", Add: []string{beads.NeedsHuman}}
-		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
+		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
 		}
@@ -482,17 +483,20 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 
 // escalated logs an escalation and asks the lead the way an engineer asks
 // a lead: the recommended path, with OK, Stop and Tell me more. Nothing
-// moves on silence; the bead waits for the answer.
+// moves on silence; the bead waits for the answer. Without a question q, Stop
+// is bound to the bead's latest question in b's state, which an escalation
+// without one leaves as it is.
 func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
+	s, _ := r.state(ctx, b)
 	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
-		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, "stop")}}}
+		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
 	if q != nil {
 		n.Line = q.Proposal + " OK?"
 		n.Options = []notify.Option{
-			{Label: "OK", Data: answerData(r.Name, b.ID, "ok")},
-			n.Options[0],
-			{Label: "Tell me more", Data: answerData(r.Name, b.ID, "more")},
+			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
+			{Label: "Stop", Data: answerData(r.Name, b.ID, q.ID, "stop")},
+			{Label: "Tell me more", Data: answerData(r.Name, b.ID, q.ID, "more")},
 		}
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(n.Line, 160), Link: pr})
@@ -551,7 +555,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		Handoff: "reran " + strings.Join(names, ", ") + ": " + why,
 		Rerun:   pipeline.RerunFacts(a)}
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
-	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
+	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})

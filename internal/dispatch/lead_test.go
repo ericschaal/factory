@@ -61,7 +61,7 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 		Started: time.Now(), Ended: time.Now(),
 		Question: &contract.Question{Proposal: "I'll split it in two.", Ask: "Split it?",
 			Options: []contract.Option{{Choice: "yes", Consequence: "two PRs"}, {Choice: "no", Consequence: "one PR"}}, Pick: "A", Why: "small"}}
-	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
 		t.Fatal(err)
 	}
 	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
@@ -77,8 +77,190 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 		t.Errorf("bead listed outside the section:\n%s", st)
 	}
 	// The lead picks the other option from Tell me more; the answer spells it out.
-	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "B")})
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, rec.Question.ID, "B")})
 	if s, _, _ := pipeline.LoadState(h.show(id)); s.Answer != "Go with B: no." || h.show(id).Status != "open" {
 		t.Errorf("after B: status %s, answer %q", h.show(id).Status, s.Answer)
+	}
+}
+
+func TestAnswerDataLimit(t *testing.T) {
+	cases := []struct {
+		name, repo, bead, qid, choice string
+	}{
+		{"typical", "factory", "factory-tpu.8", "1", "ok"},
+		{"tell me more", "factory", "factory-tpu.8", "12", "more"},
+		{"long repo name", strings.Repeat("long-repository-name-", 3), "long-repository-name-abc.12", "99", "stop"},
+		{"option letter", "my-very-long-service-repository-name", "my-very-long-service-repository-name-xy.4", "100", "B"},
+		{"no question stop", "factory", "factory-tpu.8", "", "stop"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := answerData(c.repo, c.bead, c.qid, c.choice)
+			if len(got) > 64 {
+				t.Errorf("len(%q) = %d, exceeds Telegram's 64-byte limit", got, len(got))
+			}
+			parts := strings.Split(got, "|")
+			if len(parts) != 5 || parts[0] != "ans" || parts[2] != c.bead || parts[3] != c.qid || parts[4] != c.choice {
+				t.Fatalf("answerData = %q (parts %q)", got, parts)
+			}
+			d := &Dispatcher{Repos: []*Repo{{Name: c.repo}}}
+			if r := d.repoByKey(parts[1]); r == nil || r.Name != c.repo {
+				t.Errorf("repoByKey(%q) = %v, want %q", parts[1], r, c.repo)
+			}
+		})
+	}
+}
+
+// A button from an earlier question on the same bead changes nothing when a
+// newer question is open, and tells the lead that question was already
+// answered; buttons of the open question work as before.
+func TestE2EStaleQuestionButton(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Two questions", "a.txt", "a\n")
+
+	q1 := &contract.Question{
+		Proposal: "I'll keep the v1 endpoint.",
+		Ask:      "Keep v1?",
+		Options: []contract.Option{
+			{Choice: "Keep v1", Consequence: "old clients keep working"},
+			{Choice: "Drop v1", Consequence: "smaller API"},
+		},
+		Pick: "A", Why: "old clients use it.",
+	}
+	rec1 := runrec.Write{Run: "r1", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q1}
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec1, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec1.Question, "")
+	m1 := h.n.messages()[len(h.n.messages())-1]
+
+	// Open "Tell me more" on Q1 so we also hold Q1's lettered buttons.
+	h.tap(m1, "Tell me more")
+	m1More := h.n.messages()[len(h.n.messages())-1]
+
+	// Answer Q1 in text (unchanged path), reopening the bead.
+	if _, err := Answer(h.ctx, h.r, id, "Keep v1 for now."); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != "open" || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after text answer: status %s, labels %v", b.Status, b.Labels)
+	}
+	// OK on the answered question, before another is asked, changes nothing.
+	h.tap(m1, "OK")
+	if st, _, _ := pipeline.LoadState(h.show(id)); h.show(id).Status != "open" || st.Answer != "Keep v1 for now." {
+		t.Fatalf("OK after the text answer: status %s, answer %q", h.show(id).Status, st.Answer)
+	}
+
+	// Later, the bead escalates Q2.
+	cur, _, err := pipeline.LoadState(h.show(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2 := &contract.Question{
+		Proposal: "I'll drop the legacy cache.",
+		Ask:      "Drop the legacy cache?",
+		Options: []contract.Option{
+			{Choice: "Drop cache", Consequence: "simpler code"},
+			{Choice: "Keep cache", Consequence: "faster cold start"},
+		},
+		Pick: "A", Why: "unused.",
+	}
+	rec2 := runrec.Write{Run: "r2", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q2}
+	if err := h.d.commit(h.ctx, h.r, id, "r2", cur, &rec2, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	if rec1.Question.ID == "" || rec2.Question.ID == "" || rec1.Question.ID == rec2.Question.ID {
+		t.Fatalf("question ids: q1=%q q2=%q, want distinct non-empty ids", rec1.Question.ID, rec2.Question.ID)
+	}
+	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec2.Question, "")
+	m2 := h.n.messages()[len(h.n.messages())-1]
+
+	stale := []struct {
+		name  string
+		msg   notify.Message
+		label string
+	}{
+		{"old OK", m1, "OK"},
+		{"old Tell me more", m1, "Tell me more"},
+		{"old Stop", m1, "Stop"},
+		{"old option A", m1More, "A"},
+		{"old option B", m1More, "B"},
+	}
+	for _, c := range stale {
+		t.Run(c.name, func(t *testing.T) {
+			reply := h.tap(c.msg, c.label)
+			if !strings.Contains(reply, "already answered") {
+				t.Errorf("reply = %q, want it to say that question was already answered", reply)
+			}
+			b := h.show(id)
+			if b.Status != "blocked" || !b.Has(beads.NeedsHuman) || b.Has(beads.DropRequested) {
+				t.Errorf("bead changed after stale %s: status %s, labels %v", c.name, b.Status, b.Labels)
+			}
+			st, _, _ := pipeline.LoadState(b)
+			if st.Question == nil || st.Question.ID != rec2.Question.ID || st.Answer != "Keep v1 for now." {
+				t.Errorf("state changed after stale %s: question %+v, answer %q", c.name, st.Question, st.Answer)
+			}
+		})
+	}
+
+	// A button sent before questions had ids changes nothing either.
+	if reply := h.tap(notify.Message{Options: []notify.Option{{Label: "OK", Data: "ans|t|" + id + "|ok"}}}, "OK"); !strings.Contains(reply, "older message") {
+		t.Errorf("legacy button: reply %q", reply)
+	}
+	if b := h.show(id); b.Status != "blocked" {
+		t.Errorf("legacy button moved the bead: status %s", b.Status)
+	}
+
+	// Pressing Q2's own button answers Q2 as before.
+	h.tap(m2, "OK")
+	b := h.show(id)
+	st, _, _ := pipeline.LoadState(b)
+	if b.Status != "open" || b.Has(beads.NeedsHuman) || !strings.Contains(st.Answer, "OK: "+q2.Proposal) {
+		t.Errorf("after Q2 OK: status %s, labels %v, answer %q", b.Status, b.Labels, st.Answer)
+	}
+}
+
+// The Stop of an escalation without a question is bound to the bead's latest
+// question too: pressed while the bead is back at work, or after a newer
+// question, it changes nothing; the Stop of the escalation now open drops.
+func TestE2EStaleNoQuestionStop(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("No question", "a.txt", "a\n")
+	blocked := beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}
+	escalate := func(run string, q *contract.Question) notify.Message {
+		t.Helper()
+		cur, _, err := pipeline.LoadState(h.show(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := runrec.Write{Run: run, Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q}
+		if err := h.d.commit(h.ctx, h.r, id, run, cur, &rec, blocked); err != nil {
+			t.Fatal(err)
+		}
+		h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec.Question, "")
+		return h.n.messages()[len(h.n.messages())-1]
+	}
+	unchanged := func(what, reply, want, status string) {
+		t.Helper()
+		if !strings.Contains(reply, want) {
+			t.Errorf("%s: reply %q, want %q", what, reply, want)
+		}
+		if b := h.show(id); b.Status != status || b.Has(beads.DropRequested) {
+			t.Errorf("%s: status %s, labels %v", what, b.Status, b.Labels)
+		}
+	}
+
+	m0 := escalate("r1", nil)
+	if _, err := Answer(h.ctx, h.r, id, "Carry on."); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("Stop while back at work", h.tap(m0, "Stop"), "not waiting on you", "open")
+
+	escalate("r2", &contract.Question{Proposal: "I'll split it.", Ask: "Split?",
+		Options: []contract.Option{{Choice: "yes", Consequence: "two"}, {Choice: "no", Consequence: "one"}}, Pick: "A", Why: "small"})
+	unchanged("Stop after a newer question", h.tap(m0, "Stop"), "already answered", "blocked")
+
+	if reply := h.tap(escalate("r3", nil), "Stop"); !strings.Contains(reply, "drop under way") || !h.show(id).Has(beads.DropRequested) {
+		t.Errorf("Stop of the open escalation: reply %q, labels %v", reply, h.show(id).Labels)
 	}
 }

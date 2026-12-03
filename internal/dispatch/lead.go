@@ -3,6 +3,8 @@ package dispatch
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,7 +22,17 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-func answerData(repo, bead, choice string) string { return "ans|" + repo + "|" + bead + "|" + choice }
+// answerData is a Telegram button's callback data for a question on bead in
+// repo. It identifies the repo by an 8-byte hex key so the data stays inside
+// Telegram's 64-byte limit whatever the repo is called.
+func answerData(repo, bead, qid, choice string) string {
+	return "ans|" + repoKey(repo) + "|" + bead + "|" + qid + "|" + choice
+}
+
+func repoKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:4])
+}
 
 // planData is a Go or Discard button on a headless plan's reply. It names
 // the plan by its run id alone, which settlePlan finds in a repo's log, so
@@ -47,20 +59,26 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 			}
 			return
 		}
-		if len(p) != 4 || p[0] != "ans" {
+		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
+			// A button sent before questions had ids: which one it answers is unknown.
+			about(d.repo(p[1]), p[2], notify.Tag(p[1], p[2])+": that button is from an older message; reply to this one with what to do.")
 			return
 		}
-		r := d.repo(p[1])
+		if len(p) != 5 || p[0] != "ans" {
+			return
+		}
+		r := d.repoByKey(p[1])
 		if r == nil {
 			return
 		}
-		switch p[3] {
+		id, qid, choice := p[2], p[3], p[4]
+		switch choice {
 		case "stop":
-			about(r, p[2], d.drop(ctx, r, p[2]))
+			about(r, id, d.stop(ctx, r, id, qid))
 		case "more":
-			d.more(ctx, r, p[2])
+			d.more(ctx, r, id, qid)
 		default: // "ok", or an option's letter from Tell me more
-			about(r, p[2], d.choose(ctx, r, p[2], p[3]))
+			about(r, id, d.choose(ctx, r, id, qid, choice))
 		}
 		return
 	}
@@ -103,11 +121,20 @@ func (d *Dispatcher) repo(name string) *Repo {
 	return nil
 }
 
+func (d *Dispatcher) repoByKey(key string) *Repo {
+	for _, r := range d.Repos {
+		if repoKey(r.Name) == key {
+			return r
+		}
+	}
+	return nil
+}
+
 // choose answers the bead's question with the option the lead pressed: "ok"
 // for the recommended one, or a letter. The answer spells the option out,
 // so the next run's brief needs nothing else.
-func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, choice string) string {
-	_, q, err := r.question(ctx, id)
+func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string) string {
+	_, q, err := r.question(ctx, id, qid)
 	if err != nil {
 		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
 	}
@@ -122,10 +149,19 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, choice string) str
 	return d.answer(ctx, r, id, text)
 }
 
+// stop drops the bead from a Stop button, once it has checked that the bead
+// still waits on the lead and the button is not stale.
+func (d *Dispatcher) stop(ctx context.Context, r *Repo, id, qid string) string {
+	if _, _, err := r.waiting(ctx, id, qid); err != nil {
+		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
+	}
+	return d.drop(ctx, r, id)
+}
+
 // more is Tell me more: the question in full, with a button for each
 // option. It changes nothing; the bead keeps waiting.
-func (d *Dispatcher) more(ctx context.Context, r *Repo, id string) {
-	b, q, err := r.question(ctx, id)
+func (d *Dispatcher) more(ctx context.Context, r *Repo, id, qid string) {
+	b, q, err := r.question(ctx, id, qid)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err), Thread: notify.Tag(r.Name, id)})
 		return
@@ -134,22 +170,37 @@ func (d *Dispatcher) more(ctx context.Context, r *Repo, id string) {
 		Body: strings.Split(strings.TrimSpace(q.OptionsText()), "\n")}
 	for i := range q.Options {
 		l := string(rune('A' + i))
-		n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, id, l)})
+		n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, id, q.ID, l)})
 	}
-	n.Options = append(n.Options, notify.Option{Label: "Stop", Data: answerData(r.Name, id, "stop")})
+	n.Options = append(n.Options, notify.Option{Label: "Stop", Data: answerData(r.Name, id, q.ID, "stop")})
 	d.send(ctx, n.Message())
 }
 
-// question is a bead waiting on the lead, and the question it was asked.
-func (r *Repo) question(ctx context.Context, id string) (*beads.Bead, *contract.Question, error) {
+// waiting is a bead waiting on the lead and its state, provided qid, a
+// button's question id, is the id of the bead's latest question: a button
+// sent with another question is stale.
+func (r *Repo) waiting(ctx context.Context, id, qid string) (*beads.Bead, pipeline.State, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
-		return nil, nil, err
-	}
-	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
-		return nil, nil, fmt.Errorf("not waiting on you (status %s)", b.Status)
+		return nil, pipeline.State{}, err
 	}
 	s, err := r.state(ctx, b)
+	if err != nil {
+		return nil, pipeline.State{}, err
+	}
+	if s.QuestionID() != qid {
+		return nil, pipeline.State{}, errors.New("that question was already answered")
+	}
+	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
+		return nil, pipeline.State{}, fmt.Errorf("not waiting on you (status %s)", b.Status)
+	}
+	return b, s, nil
+}
+
+// question is a bead waiting on the lead, and the question it was asked,
+// provided qid matches that question's id.
+func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, *contract.Question, error) {
+	b, s, err := r.waiting(ctx, id, qid)
 	if err != nil {
 		return nil, nil, err
 	}

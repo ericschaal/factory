@@ -13,6 +13,7 @@
 //	max:"4"        int maximum, or maximum items
 //	pattern:"^x"   string must match the regular expression
 //	desc:"..."     description shown to the agent
+//	schema:"-"     field is kept in JSON, omitted from the agent schema
 package schema
 
 import (
@@ -76,6 +77,9 @@ func fields(t reflect.Type) []field {
 	for i := 0; i < t.NumField(); i++ {
 		sf := t.Field(i)
 		if !sf.IsExported() {
+			continue
+		}
+		if sf.Tag.Get("schema") == "-" {
 			continue
 		}
 		name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")

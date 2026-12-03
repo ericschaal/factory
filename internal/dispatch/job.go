@@ -208,7 +208,7 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 // releaseTo frees the run's claim with its outcome and its record w: to the
 // next stage, or to the lead. It is guarded by the run id, so it writes
 // nothing once released.
-func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w runrec.Write) error {
+func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) error {
 	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
 	switch a := act.(type) {
 	case pipeline.Move:
