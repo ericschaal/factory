@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -118,6 +119,90 @@ func TestTokenNotInOnError(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no polling error reported")
+	}
+}
+
+// TestUpdateNotInOnError serves two updates that do not decode, one without an
+// id and one with, each carrying a marker from another chat.
+func TestUpdateNotInOnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			w.Write([]byte(`{"ok":true,"result":{}}`))
+			return
+		}
+		w.Write([]byte(`{"ok":true,"result":[
+			{"message":"secret from another chat"},
+			{"update_id":7,"message":"secret from another chat"}
+		]}`))
+	}))
+	defer srv.Close()
+	errs := make(chan error, 100)
+	tg := &Telegram{Token: "TOKEN", ChatID: 42, BaseURL: srv.URL,
+		OnError: func(err error) {
+			select {
+			case errs <- err:
+			default:
+			}
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tg.Replies(ctx)
+	want := map[string]bool{
+		"error decode update, json: cannot unmarshal":            false,
+		"error decode update 7, skipped, json: cannot unmarshal": false,
+	}
+	timeout := time.After(5 * time.Second)
+	for seen := 0; seen < len(want); {
+		select {
+		case err := <-errs:
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("update leaked: %v", err)
+			}
+			var typeErr *json.UnmarshalTypeError
+			if !errors.As(err, &typeErr) {
+				t.Errorf("%v does not unwrap to the decode error", err)
+			}
+			for prefix, ok := range want {
+				if !ok && strings.HasPrefix(err.Error(), prefix) {
+					want[prefix] = true
+					seen++
+				}
+			}
+		case <-timeout:
+			t.Fatalf("decode errors not all reported: %v", want)
+		}
+	}
+}
+
+func TestWithoutUpdate(t *testing.T) {
+	errDecode := errors.New("json: bad field")
+	tests := map[string]struct {
+		err     error
+		wantMsg string
+	}{
+		"no id": {
+			err:     fmt.Errorf("error decode update, %s, %w", `{"text":"secret"}`, errDecode),
+			wantMsg: "error decode update, json: bad field",
+		},
+		"with id": {
+			err:     fmt.Errorf("error decode update %d, skipped, %s, %w", 12, `{"text":"secret"}`, errDecode),
+			wantMsg: "error decode update 12, skipped, json: bad field",
+		},
+		"request error": {
+			err:     fmt.Errorf("error get updates, %w", errDecode),
+			wantMsg: "error get updates, json: bad field",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := withoutUpdate(tc.err)
+			if got.Error() != tc.wantMsg {
+				t.Errorf("Error() = %q, want %q", got.Error(), tc.wantMsg)
+			}
+			if !errors.Is(got, errDecode) {
+				t.Errorf("errors.Is(%v, %v) = false", got, errDecode)
+			}
+		})
 	}
 }
 
