@@ -264,8 +264,8 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []bea
 }
 
 // observe gathers one bead's View: its state, and for beads past
-// implement, its PR, CI on the PR head, whether it is behind, and whether the
-// latest approval still holds for the current head.
+// implement, its PR, CI on the PR head, whether the base is ahead of it, and
+// whether the latest approval still holds for the current head.
 func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR bool) (pipeline.View, error) {
 	v, err := r.observe(ctx, b, withPR)
 	if v.PR != nil {
@@ -303,7 +303,6 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 			return v, err
 		}
 		v.BaseAhead = !upToDate
-		v.Behind = merge && (r.rules == nil || r.rules.Strict) && !upToDate
 		if v.HeadAt, err = r.Git.CommitTime(ctx, head); err != nil {
 			return v, err
 		}
