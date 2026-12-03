@@ -169,7 +169,11 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 			fp = pipeline.Fingerprint(now, slots)
 		}
 	}
-	d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: id, Detail: fp})
+	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp}
+	if res.Usage != (agent.Usage{}) {
+		ev.Usage = &res.Usage
+	}
+	d.noteRefine(r, ev)
 	d.mu.Lock()
 	delete(d.refines, r.Name)
 	d.mu.Unlock()

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
 )
 
 // openAt opens repo's log with its clock fixed at now.
@@ -110,6 +112,26 @@ func TestFilterMatch(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := c.filter.Match(failed); got != c.want {
 				t.Errorf("%+v.Match(%+v) = %v; want %v", c.filter, failed, got, c.want)
+			}
+		})
+	}
+}
+
+func TestFormatShowsCost(t *testing.T) {
+	at := time.Date(2026, 12, 3, 9, 30, 0, 0, time.Local)
+	for _, tt := range []struct {
+		name string
+		u    *agent.Usage
+		want string
+	}{
+		{"cost", &agent.Usage{CostUSD: 0.4249, CacheRead: 9}, "09:30 factory f-1  run.ended  stage:ci (claude:m) $0.42"},
+		{"unpriced", &agent.Usage{CacheRead: 9, Unpriced: true}, "09:30 factory f-1  run.ended  stage:ci (claude:m)"},
+		{"none", nil, "09:30 factory f-1  run.ended  stage:ci (claude:m)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := Event{Time: at, Repo: "factory", Bead: "f-1", Event: RunEnded, Detail: "stage:ci", Model: "claude:m", Usage: tt.u}
+			if got := Format(e); got != tt.want {
+				t.Errorf("Format = %q, want %q", got, tt.want)
 			}
 		})
 	}
