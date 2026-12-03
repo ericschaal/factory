@@ -122,7 +122,7 @@ func runEval(t *testing.T, src, pluginDir string) {
 		t.Fatal(err)
 	}
 	res := run.Wait()
-	t.Logf("%s: %s, $%.2f", c.Source, sk.model, res.CostUSD)
+	t.Logf("%s: %s, $%.2f", c.Source, sk.model, res.Usage.CostUSD)
 	if res.Structured == nil {
 		t.Fatalf("no result (exit %d): %.500s", res.ExitCode, res.Text)
 	}
