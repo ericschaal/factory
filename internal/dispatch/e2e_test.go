@@ -1581,6 +1581,40 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	}
 }
 
+// A plan run that stops at a usage limit records it for its provider, and a
+// plan sent while the limit holds starts no run and says until when.
+func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
+	h := newHarness(t, 0, true)
+	reset := time.Now().Add(time.Hour)
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: reset}
+		}
+	}
+	h.d.plan(h.ctx, "add CSV export")
+	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Planning stopped at a usage limit") })
+	c, err := config.LoadControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.LimitUntil["claude"].Equal(reset) {
+		t.Fatalf("limits %v, want claude until %v", c.LimitUntil, reset)
+	}
+
+	starts, before := len(h.be.specs), len(h.n.messages())
+	h.d.plan(h.ctx, "add JSON export")
+	ms := h.n.messages()
+	if len(ms) != before+1 {
+		t.Fatalf("%d replies to a plan during the limit, want 1", len(ms)-before)
+	}
+	if want := "claude usage limit until " + reset.Local().Format("15:04"); !strings.Contains(ms[before].Text, want) {
+		t.Errorf("replied %q, want it to say %q", ms[before].Text, want)
+	}
+	if len(h.be.specs) != starts {
+		t.Errorf("a plan started during the limit")
+	}
+}
+
 // headlessPlan has the dispatcher plan from a Telegram message whose run
 // returns p, and returns the reply listing the plan's beads.
 func (h *harness) headlessPlan(p contract.Plan) notify.Message {
