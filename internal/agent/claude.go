@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -120,8 +122,13 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 }
 
 // Start launches the run in its own process group, so Kill stops everything it
-// started, and writes its pid file.
+// started, and writes its pid file. A new run gets a session id chosen here
+// unless s names one, so the result has it even when the run dies before
+// its log does.
 func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
+	if !s.Resume && s.SessionID == "" {
+		s.SessionID = newSessionID()
+	}
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -170,6 +177,9 @@ func (p *proc) wait() {
 		}
 	}
 	ParseLog(p.spec.LogPath, &res, time.Now())
+	if res.SessionID == "" {
+		res.SessionID = p.spec.SessionID
+	}
 	p.mu.Lock()
 	res.Killed = p.killed
 	p.mu.Unlock()
@@ -267,4 +277,14 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 		return "", fmt.Errorf("claude helper: %s", s)
 	}
 	return s, nil
+}
+
+// newSessionID is a random UUID, the form Claude Code takes for a session id.
+func newSessionID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }

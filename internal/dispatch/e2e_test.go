@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -465,9 +466,12 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	// Each run got its repair turns, in its own session; then the retry was
 	// a fresh run on the retry model.
 	var fresh []agent.Spec
-	for _, s := range h.be.specs {
+	session := ""
+	for i, s := range h.be.specs {
 		if !s.Resume {
-			fresh = append(fresh, s)
+			fresh, session = append(fresh, s), fmt.Sprintf("session-%d", i+1) // as fakeBackend names it
+		} else if s.SessionID != session {
+			t.Errorf("turn %d resumed %q, want %s, the session its run started in", i+1, s.SessionID, session)
 		}
 	}
 	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "opus" {

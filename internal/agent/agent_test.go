@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -222,5 +223,31 @@ func TestRefuseAsks(t *testing.T) {
 	}
 	if h := reply.HookSpecificOutput; h.HookEventName != "PermissionRequest" || h.Decision.Behavior != "deny" || h.Decision.Message == "" {
 		t.Errorf("hook output: %+v", h)
+	}
+}
+
+// A run that dies before its log names a session still reports one: the
+// one it was started in, chosen by the adapter for a new run.
+func TestStartReportsSession(t *testing.T) {
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	c := &Claude{Bin: bin}
+	start := func(s Spec) Result {
+		t.Helper()
+		s.LogPath = filepath.Join(t.TempDir(), "run.log")
+		r, err := c.Start(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Wait()
+	}
+	a, b := start(Spec{Model: "m", Prompt: "p"}), start(Spec{Model: "m", Prompt: "p"})
+	if len(a.SessionID) != 36 || a.SessionID == b.SessionID {
+		t.Errorf("new sessions %q and %q", a.SessionID, b.SessionID)
+	}
+	if got := start(Spec{Model: "m", Prompt: "p", SessionID: "s-1", Resume: true}).SessionID; got != "s-1" {
+		t.Errorf("resumed session %q, want s-1", got)
 	}
 }

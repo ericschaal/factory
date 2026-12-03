@@ -209,7 +209,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 		return nil, "Backlog refinement failed: " + err.Error(), agent.Result{}, false
 	}
 	spec := agent.Spec{Dir: r.Path, Model: r.Cfg.Models.Plan, Skill: "refine-backlog", Prompt: briefPath(r, id),
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
+		AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	for turn := 0; ; turn++ {
 		run, err := d.Backend.Start(ctx, spec)
@@ -246,7 +246,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 		if errors.Is(err, errNoResult) {
 			err = nil
 		}
-		spec.Resume, spec.Skill, spec.Prompt = true, "", pipeline.RepairPrompt(err)
+		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
 	}
 }
 

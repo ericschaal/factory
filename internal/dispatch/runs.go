@@ -24,7 +24,7 @@ type liveRun struct {
 	repo     *Repo
 	bead     *beads.Bead
 	start    pipeline.Start
-	session  string
+	session  string // the session it resumes, else the one its last ended turn reported
 	run      agent.Run
 	started  time.Time
 	active   time.Duration // time awake: sleep does not count toward the timeout
@@ -162,8 +162,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 }
 
 // launch prepares the run's input and working directory, writes its brief,
-// and starts the agent. A changes run resumes the author's session when it
-// has a typed one.
+// and starts the agent: in the session the start names, else a new one.
 func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) error {
 	j, err := d.prepare(ctx, lr, s)
 	if err != nil {
@@ -172,9 +171,6 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) 
 	lr.job = j
 	lr.session = lr.start.Session
 	resume := lr.session != ""
-	if !resume {
-		lr.session = newSessionID()
-	}
 	spec := d.spec(lr, briefPath(lr.repo, lr.id), resume)
 	spec.Skill = j.skill()
 	return d.startAgent(ctx, lr, spec)
@@ -213,6 +209,9 @@ func (d *Dispatcher) endRun(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 // cannot be read, the run is put back to be judged on the next tick.
 func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	r := lr.repo
+	if e.Result.SessionID != "" {
+		lr.session = e.Result.SessionID
+	}
 	after, err := r.BD.Show(ctx, lr.bead.ID)
 	var s pipeline.State
 	if err == nil {

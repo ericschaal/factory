@@ -246,7 +246,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	}
 	id := newID(runPrefix+"plan-", d.Now())
 	spec := ownerSpec(r.Path, r.Cfg.Models.Plan, r.PluginDir, "plan "+text)
-	spec.SessionID, spec.JSONSchema, spec.LogPath, spec.PIDPath = newSessionID(), PlanSchema, logPath(r, id), pidPath(r, id)
+	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
 	run, err := d.Backend.Start(ctx, spec)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
@@ -290,7 +290,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 		if errors.Is(err, errNoResult) {
 			err = nil
 		}
-		spec.Resume, spec.Skill, spec.Prompt = true, "", pipeline.RepairPrompt(err)
+		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
 		if run, err = d.Backend.Start(ctx, spec); err != nil {
 			return "Planning failed: " + err.Error()
 		}

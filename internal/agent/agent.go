@@ -21,7 +21,7 @@ type Spec struct {
 	Model        string   // the provider's model id, without the provider prefix
 	Skill        string   // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
 	Prompt       string   // the skill's arguments, or the whole prompt when Skill is ""
-	SessionID    string   // the session to create, or to resume
+	SessionID    string   // the session to resume; for a new one the adapter may take it or pick its own
 	Resume       bool     // resume SessionID instead of creating it
 	AddDirs      []string // more directories the agent may use
 	AllowedTools []string
@@ -42,8 +42,9 @@ type Spec struct {
 
 // Result is how a run ended.
 type Result struct {
-	ExitCode     int
-	SessionID    string
+	ExitCode  int
+	SessionID string // the run's session, to resume it
+
 	Model        string // the model the run used, from its log
 	Text         string // the agent's final message
 	Structured   []byte // the typed result, nil if the run returned none

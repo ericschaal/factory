@@ -344,6 +344,11 @@ type fakeRun struct {
 func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error) {
 	f.mu.Lock()
 	f.specs = append(f.specs, s)
+	// Like the Claude adapter, a new run gets its session here.
+	session := s.SessionID
+	if !s.Resume {
+		session = fmt.Sprintf("session-%d", len(f.specs))
+	}
 	f.mu.Unlock()
 	r := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
 	// Scripts run on this goroutine, not the test's, so they are not marked
@@ -353,6 +358,9 @@ func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error
 	go func() {
 		defer close(r.done)
 		r.res = f.script(s)(ctx, s, r.killed)
+		if r.res.SessionID == "" {
+			r.res.SessionID = session
+		}
 	}()
 	return r, nil
 }
