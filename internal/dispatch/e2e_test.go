@@ -615,6 +615,51 @@ func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
 	h.until("merged", 20, h.closed(id))
 }
 
+// GitHub accepts the merge but queues the PR, which stays open: the bead,
+// its branch and its PR are left alone until the PR merges, and a later
+// tick closes the bead out.
+func TestE2EQueuedMergeWaitsForMerged(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.queued = true
+	id := h.bead("Queued", "q.txt", "q\n")
+	queues := func() int {
+		h.gh.mu.Lock()
+		defer h.gh.mu.Unlock()
+		return h.gh.queues
+	}
+	h.until("merge accepted", 20, func() bool { return queues() > 0 })
+	h.tick()
+	h.tick()
+
+	if b := h.show(id); b.Status == "closed" {
+		t.Fatalf("bead closed while its PR is queued: %+v", b)
+	}
+	pr, err := h.gh.PR(h.ctx, "1")
+	if err != nil {
+		t.Fatalf("PR unreadable while queued (head branch deleted?): %v", err)
+	}
+	if pr.State != "OPEN" {
+		t.Fatalf("PR state %s while queued, want OPEN", pr.State)
+	}
+	run(t, h.gh.remote, "git", "rev-parse", "--verify", "refs/heads/"+pr.HeadRefName)
+	if _, err := os.Stat(h.r.Git.WorktreePath(id)); err != nil {
+		t.Errorf("worktree removed while queued: %v", err)
+	}
+	evs, _ := events.Read(events.Path(h.repo))
+	for _, e := range evs {
+		if e.Bead == id && e.Event == events.PRMerged {
+			t.Fatalf("pr.merged logged while queued: %+v", e)
+		}
+	}
+
+	// The queue merges the PR; the next tick closes the bead out.
+	h.gh.mu.Lock()
+	h.gh.queued = false
+	h.gh.mu.Unlock()
+	h.gh.mergeByHand(t, 1)
+	h.until("closed after the queue merged", 5, h.closed(id))
+}
+
 func (h *harness) headOf(id string) string {
 	h.t.Helper()
 	s, _, _ := pipeline.LoadState(h.show(id))
