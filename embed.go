@@ -7,5 +7,5 @@ import "embed"
 // Plugin holds the Claude Code plugin: its manifest, the skills and the shared
 // rules the skills read.
 //
-//go:embed .claude-plugin skills shared
+//go:embed .claude-plugin all:skills shared
 var Plugin embed.FS
