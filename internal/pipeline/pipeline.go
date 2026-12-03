@@ -176,6 +176,9 @@ func Decide(v View, p Policy) Action {
 		if a := labelWithoutBackend(v, p.Backends); a != nil {
 			return a
 		}
+		if st := resumable(v, p.Backends); st != nil {
+			return Start{Skill: runrec.SkillImplement, Mode: "new", Model: st.Model, Session: st.Session}
+		}
 		model, ok := ImplementModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}

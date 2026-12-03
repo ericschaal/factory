@@ -298,6 +298,11 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		if e.Result.Limit {
 			why = "usage limit: " + e.Result.LimitLine
 		}
+		// The record's session is what the next run resumes: only an
+		// implement run's, whose work is in the bead's worktree.
+		if lr.start.Skill != runrec.SkillImplement {
+			lr.session = ""
+		}
 		d.releaseRun(ctx, lr, s, "open", runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil)
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why
 		_ = r.Log.Add(ev)

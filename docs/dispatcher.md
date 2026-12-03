@@ -74,6 +74,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   review by another model than the author's is a second opinion. That is a
   preference, not a rule: with no other model up, the author's reviews in a
   fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
+- **A stopped implement run is resumed, not redone.** When a restart or a
+  usage limit stops one, the next run picks up its session on its model, in
+  the worktree it left, instead of the model pick; a crash, a timeout or a
+  missing worktree starts fresh, and reviews always do
+  ([`pipeline.Step`](../internal/pipeline/state.go)).
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs

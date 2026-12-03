@@ -209,3 +209,31 @@ func TestLoadState(t *testing.T) {
 		t.Error("a garbled state is an error")
 	}
 }
+
+// Stopped is the latest record's stopped implement run: any other record
+// clears it, so a crash or timeout makes the next run fresh. The lead's
+// answer keeps it.
+func TestStepStopped(t *testing.T) {
+	stop := ev(1, runrec.Doc{Mode: runrec.ModeInterrupted, Model: "claude:m", Session: "s-1"})
+	want := &Stopped{Model: "claude:m", Session: "s-1"}
+	for _, c := range []struct {
+		name string
+		s    State
+		want *Stopped
+	}{
+		{"stopped", fold(stop), want},
+		{"the lead's answer keeps it", fold(stop, answer("Go on.")), want},
+		{"stopped with no session", fold(ev(1, runrec.Doc{Mode: runrec.ModeInterrupted, Model: "claude:m"})), nil},
+		{"a crash clears it", fold(stop, ev(2, runrec.Doc{Mode: runrec.ModeCrash})), nil},
+		{"a timeout clears it", fold(stop, ev(2, runrec.Doc{Mode: runrec.ModeTimeout})), nil},
+		{"an implement run clears it", fold(stop, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageCI})), nil},
+		{"a plan run clears it", fold(stop, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), nil},
+		{"a later stop replaces it", fold(stop, ev(2, runrec.Doc{Mode: runrec.ModeInterrupted, Model: "claude:m", Session: "s-2"})), &Stopped{Model: "claude:m", Session: "s-2"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if (c.s.Stopped == nil) != (c.want == nil) || c.s.Stopped != nil && *c.s.Stopped != *c.want {
+				t.Errorf("Stopped = %+v, want %+v", c.s.Stopped, c.want)
+			}
+		})
+	}
+}

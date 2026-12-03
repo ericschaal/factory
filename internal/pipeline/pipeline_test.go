@@ -685,6 +685,9 @@ func TestChangesRun(t *testing.T) {
 		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
 		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true, "agy": true}, "", "", false},
 		{"author's provider has no backend: fallback model, fresh session", author("codex:gpt-5", "s-1"), nil, "claude:claude-opus-5-5", "", true},
+		{"a stopped run resumes before the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, nil, "agy:gemini-4", "s-2", true},
+		{"a stopped run's provider paused: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
+		{"a stopped run's provider has no backend: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-2"}}, nil, "claude:claude-sonnet-5-5", "s-1", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", beads.StageChanges), State: c.s, Paused: c.paused}
@@ -728,6 +731,39 @@ func TestLimited(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Limited(limits, c.provider, c.now); got != c.want {
 				t.Errorf("Limited = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A new implement run resumes the run a restart or a usage limit stopped,
+// on its model, unless that model's provider is paused or has no backend, the stopped run is
+// unpinned, or the lead's model: label names another model.
+func TestDecideResumesStoppedRun(t *testing.T) {
+	p := policy()
+	p.Models.Implement = config.ModelList{"claude:claude-opus-5-5"}
+	stopped := State{Stopped: &Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
+	fresh := Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-opus-5-5"}
+	for _, c := range []struct {
+		name   string
+		b      *beads.Bead
+		s      State
+		paused map[string]bool
+		want   Action
+	}{
+		{"resumes", bead("b", beads.StageImplement), stopped, nil,
+			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},
+		{"nothing stopped", bead("b", beads.StageImplement), State{}, nil, fresh},
+		{"provider paused", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]bool{"agy": true}, fresh},
+		{"unpinned model", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
+		{"provider has no backend", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-1"}}, nil, fresh},
+		{"label names another model", bead("b", beads.StageImplement, "model:claude:claude-opus-5-5"), stopped, nil, fresh},
+		{"label names the same model", bead("b", beads.StageImplement, "model:claude:claude-sonnet-5-5"), stopped, nil,
+			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Decide(View{Bead: c.b, State: c.s, Paused: c.paused}, p); got != c.want {
+				t.Errorf("Decide = %+v, want %+v", got, c.want)
 			}
 		})
 	}
