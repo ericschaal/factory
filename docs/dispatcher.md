@@ -62,6 +62,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   head ([`waitForMain`](../internal/pipeline/ci.go),
   [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
   people.
+- **Runs spread over a stage's models, across providers.** So one
+  provider's usage limit slows the factory instead of stopping it, and a
+  review by another model than the author's is a second opinion. That is a
+  preference, not a rule: with no other model up, the author's reviews in a
+  fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs

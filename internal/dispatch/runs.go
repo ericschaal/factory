@@ -164,6 +164,10 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 		return
 	}
 	lr := &liveRun{id: id, repo: r, bead: b, start: s, started: d.Now(), done: make(chan agent.Result, 1)}
+	// Logged before the launch, so a launch that fails still counts as the
+	// model's latest start and the next pick rotates past it.
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.RunStarted, Run: id, Model: s.Model,
+		Detail: fmt.Sprintf("%s %s", s.Skill, s.Mode), Link: logPath(r, id)})
 	if err := d.launch(ctx, lr, st); err != nil {
 		d.logf("%s %s: could not start: %v", r.Name, b.ID, err)
 		d.finishFailed(ctx, lr, pipeline.Exit{}, "the dispatcher could not start the run: "+err.Error())
@@ -173,8 +177,6 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	d.mu.Lock()
 	d.runs[id] = lr
 	d.mu.Unlock()
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.RunStarted, Run: id, Model: s.Model,
-		Detail: fmt.Sprintf("%s %s", s.Skill, s.Mode), Link: logPath(r, id)})
 }
 
 // launch prepares the run's input and working directory, writes its brief,
