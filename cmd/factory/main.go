@@ -265,7 +265,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer func() { lock.Close(); os.Remove(lock.Name()) }()
+	defer lock.Close()
 	g, repos, err := load(ctx, true)
 	if err != nil {
 		return err
