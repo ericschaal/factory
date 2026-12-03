@@ -1642,6 +1642,25 @@ func TestE2ECITriage(t *testing.T) {
 			if msgs := h.n.texts(); strings.Contains(msgs, "Fix flaky CI check") {
 				h.t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
 			}
+			// The flake is found once: closing its bead while the PR stays
+			// at the same head files nothing again.
+			for _, b := range all {
+				if b.Title == "Fix flaky CI check: test" {
+					if err := h.bd.Close(h.ctx, b.ID, "eric", "looked at it"); err != nil {
+						h.t.Fatal(err)
+					}
+				}
+			}
+			h.tick()
+			h.tick()
+			if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeFound }); n != 1 {
+				h.t.Errorf("flake found %d times, want once", n)
+			}
+			all, _ = h.bd.List(h.ctx, "open,closed", "")
+			if n := count(all, func(b beads.Bead) bool { return b.Title == "Fix flaky CI check: test" }); n != 1 {
+				h.t.Errorf("filed again after it was closed: %d beads", n)
+			}
+			h.stateIsRecords(id)
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
 			h.t.Helper()
