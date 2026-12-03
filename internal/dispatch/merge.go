@@ -147,7 +147,9 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 				existing[x.Title] = true
 			}
 		} else {
-			return // cannot check for duplicates; try again next tick
+			// Cannot check for duplicates; try again next tick.
+			d.logf("%s %s: follow-ups: list beads: %v", r.Name, b.ID, err)
+			return
 		}
 		for _, f := range followups {
 			if existing[f.Title] {
