@@ -38,6 +38,7 @@ func (h *harness) refineEvents(name string) []events.Event {
 func TestE2ERefine(t *testing.T) {
 	h := newHarness(t, 2, false)
 	mk := func(title, typ, desc string, followUp bool) string {
+		h.t.Helper()
 		var deps []string
 		if followUp {
 			deps = []string{"discovered-from:" + h.source()}
@@ -191,6 +192,7 @@ func refineResult(r contract.Refine) agent.Result {
 
 // source is a closed bead a follow-up was discovered from.
 func (h *harness) source() string {
+	h.t.Helper()
 	id, err := h.bd.Create(h.ctx, "eric", "Shipped work", "task", "2", "done", nil)
 	if err != nil {
 		h.t.Fatal(err)

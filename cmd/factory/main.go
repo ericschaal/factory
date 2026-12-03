@@ -275,7 +275,8 @@ func run(ctx context.Context) error {
 			fmt.Fprintln(os.Stderr, "Telegram off:", err)
 		} else {
 			n = &notify.Telegram{Token: token, ChatID: g.Telegram.ChatID,
-				OnError: func(e error) { fmt.Fprintln(os.Stderr, "telegram:", e) }}
+				ThreadsPath: filepath.Join(config.Home(), "telegram-threads.json"),
+				OnError:     func(e error) { fmt.Fprintln(os.Stderr, "telegram:", e) }}
 		}
 	}
 	for _, r := range repos {

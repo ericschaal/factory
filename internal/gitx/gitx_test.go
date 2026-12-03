@@ -1,0 +1,209 @@
+package gitx
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// needGit skips the test when git is not on PATH, and keeps the user's own
+// git config (signing, hooks, default branch) out of the test.
+func needGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+// run runs git in dir and returns its trimmed output, failing the test on error.
+func run(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// configure sets the identity commits in dir are made with.
+func configure(t *testing.T, dir string) {
+	t.Helper()
+	run(t, dir, "config", "user.name", "Test")
+	run(t, dir, "config", "user.email", "test@example.com")
+}
+
+// newRepo creates a repo on branch main in a fresh temporary directory.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "init", "--quiet", "-b", "main")
+	configure(t, dir)
+	return dir
+}
+
+// commit writes files (name to content) in dir, commits them and returns the
+// new commit's sha.
+func commit(t *testing.T, dir, msg string, files map[string]string) string {
+	t.Helper()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", name)
+	}
+	run(t, dir, "commit", "--quiet", "-m", msg)
+	return run(t, dir, "rev-parse", "HEAD")
+}
+
+func TestCleanUpdate(t *testing.T) {
+	needGit(t)
+	dir := newRepo(t)
+	commit(t, dir, "start", map[string]string{"a.txt": "a\n", "shared.txt": "one\n"})
+
+	// A feature branch, reviewed, then brought up to date with a newer main.
+	run(t, dir, "checkout", "--quiet", "-b", "feature")
+	reviewed := commit(t, dir, "feature", map[string]string{"f.txt": "f\n"})
+	run(t, dir, "checkout", "--quiet", "main")
+	commit(t, dir, "main moves", map[string]string{"shared.txt": "two\n"})
+	run(t, dir, "checkout", "--quiet", "feature")
+	run(t, dir, "merge", "--quiet", "--no-edit", "main")
+	merged := run(t, dir, "rev-parse", "HEAD")
+	extra := commit(t, dir, "more after review", map[string]string{"f.txt": "f2\n"})
+
+	// A branch whose reviewed change conflicts with main, resolved by hand.
+	run(t, dir, "checkout", "--quiet", "-b", "clash", reviewed+"~1")
+	clashReviewed := commit(t, dir, "clash", map[string]string{"shared.txt": "three\n"})
+	if out, err := exec.Command("git", "-C", dir, "merge", "--no-edit", "main").CombinedOutput(); err == nil {
+		t.Fatalf("merging main into clash should conflict:\n%s", out)
+	}
+	clashHead := commit(t, dir, "resolve", map[string]string{"shared.txt": "two and three\n"})
+
+	r := &Repo{Dir: dir}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name           string
+		reviewed, head string
+		want           bool
+	}{
+		{"reviewed is head", reviewed, reviewed, true},
+		{"clean merge of newer base", reviewed, merged, true},
+		{"commit on top of the merge", reviewed, extra, false},
+		{"merging base conflicts", clashReviewed, clashHead, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := r.CleanUpdate(ctx, tc.reviewed, tc.head, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("CleanUpdate = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsAncestor(t *testing.T) {
+	needGit(t)
+	dir := newRepo(t)
+	first := commit(t, dir, "first", map[string]string{"a.txt": "a\n"})
+	second := commit(t, dir, "second", map[string]string{"a.txt": "b\n"})
+
+	r := &Repo{Dir: dir}
+	for _, tc := range []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"older is ancestor of newer", first, second, true},
+		{"newer is not ancestor of older", second, first, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := r.IsAncestor(context.Background(), tc.a, tc.b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("IsAncestor = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExists(t *testing.T) {
+	needGit(t)
+	dir := newRepo(t)
+	sha := commit(t, dir, "first", map[string]string{"a.txt": "a\n"})
+
+	r := &Repo{Dir: dir}
+	for _, tc := range []struct {
+		name string
+		sha  string
+		want bool
+	}{
+		{"existing commit", sha, true},
+		{"unknown sha", strings.Repeat("0", 39) + "1", false},
+		{"empty", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := r.Exists(context.Background(), tc.sha); got != tc.want {
+				t.Errorf("Exists(%q) = %v, want %v", tc.sha, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareWorktree(t *testing.T) {
+	needGit(t)
+	// Resolve symlinks (macOS's /var is /private/var) so paths git reports
+	// compare equal to the ones the test builds.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(root, "seed")
+	remote := filepath.Join(root, "remote.git")
+	dir := filepath.Join(root, "repo")
+	if err := os.Mkdir(seed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, seed, "init", "--quiet", "-b", "main")
+	configure(t, seed)
+	baseSHA := commit(t, seed, "start", map[string]string{"a.txt": "a\n"})
+	run(t, root, "clone", "--quiet", "--bare", seed, remote)
+	run(t, root, "clone", "--quiet", remote, dir)
+	configure(t, dir)
+
+	r := &Repo{Dir: dir}
+	ctx := context.Background()
+	path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := r.WorktreePath("bead-1"); path != want {
+		t.Errorf("path = %q, want %q", path, want)
+	}
+	if got := run(t, path, "rev-parse", "--abbrev-ref", "HEAD"); got != "bead/bead-1" {
+		t.Errorf("worktree branch = %q, want bead/bead-1", got)
+	}
+	if got := run(t, path, "rev-parse", "HEAD"); got != baseSHA {
+		t.Errorf("worktree HEAD = %s, want origin/main %s", got, baseSHA)
+	}
+
+	again, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != path {
+		t.Errorf("second call path = %q, want %q", again, path)
+	}
+}
