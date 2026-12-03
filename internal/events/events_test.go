@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// openAt opens the log for a fresh repo under t.TempDir() with a fixed clock.
+// openAt opens repo's log with its clock fixed at now.
 func openAt(t *testing.T, repo string, now time.Time) *Log {
 	t.Helper()
 	l := Open(repo, "demo")
