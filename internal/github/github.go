@@ -241,6 +241,12 @@ func (c *Client) CreatePR(ctx context.Context, branch, base, title, body string)
 	return c.PR(ctx, f[len(f)-1])
 }
 
+// EditBody replaces a PR's body.
+func (c *Client) EditBody(ctx context.Context, number int, body string) error {
+	_, err := c.gh(ctx, []byte(body), "pr", "edit", strconv.Itoa(number), "--body-file", "-")
+	return err
+}
+
 // Comment posts a PR comment.
 func (c *Client) Comment(ctx context.Context, number int, body string) error {
 	_, err := c.gh(ctx, []byte(body), "pr", "comment", strconv.Itoa(number), "--body-file", "-")

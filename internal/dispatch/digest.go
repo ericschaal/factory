@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -21,14 +22,16 @@ func DigestPath(r *Repo, day time.Time) string {
 }
 
 // maybeDigest writes today's digest for each repo once the digest time has
-// passed and the file does not exist yet. The file is the only marker, so a
-// restart neither skips nor repeats a digest. A failed attempt waits an hour.
+// passed and the file does not exist yet, then sends the lead one notice for
+// all the repos written. The file is the only marker, so a restart neither
+// skips nor repeats a digest. A failed attempt waits an hour.
 func (d *Dispatcher) maybeDigest(ctx context.Context) {
 	now := d.Now()
 	at, ok := d.Global.DigestTime(now.Local())
 	if !ok || now.Before(at) {
 		return
 	}
+	var due []*Repo
 	for _, r := range d.Repos {
 		if _, err := os.Stat(DigestPath(r, now.Local())); err == nil {
 			continue
@@ -37,8 +40,29 @@ func (d *Dispatcher) maybeDigest(ctx context.Context) {
 			continue
 		}
 		d.digestAt[r.Name] = now
-		go d.writeDigest(ctx, r, now.Local())
+		due = append(due, r)
 	}
+	if len(due) == 0 {
+		return
+	}
+	go func() {
+		got := make([]*pipeline.Digest, len(due))
+		var wg sync.WaitGroup
+		for i, r := range due {
+			wg.Add(1)
+			go func() { defer wg.Done(); got[i] = d.writeDigest(ctx, r, now.Local()) }()
+		}
+		wg.Wait()
+		var ds []repoDigest
+		for i, r := range due {
+			if got[i] != nil {
+				ds = append(ds, repoDigest{r.Name, *got[i]})
+			}
+		}
+		if len(ds) > 0 {
+			d.send(ctx, digestNotice(ds, d.Now()).Message())
+		}
+	}()
 }
 
 const digestPrompt = `You write the prose of the factory's daily digest for %s, from its event log for %s only.
@@ -90,16 +114,18 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.Diges
 	return out, nil
 }
 
-func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
+// writeDigest writes a repo's digest file and returns the digest, or nil if
+// it could not.
+func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *pipeline.Digest {
 	evs, err := events.Read(events.Path(r.Path))
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
-		return
+		return nil
 	}
 	open, err := d.digestBeads(ctx, r)
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
-		return
+		return nil
 	}
 	var lines []string
 	for _, e := range evs {
@@ -115,7 +141,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 		fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")))
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
-		return
+		return nil
 	}
 	dg := pipeline.BuildDigest(open, evs, day, d.Now())
 	text := dg.Markdown(prose, d.Now())
@@ -123,31 +149,48 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) {
 	p := DigestPath(r, day)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		d.logf("%s digest: %v", r.Name, err)
-		return
+		return nil
 	}
 	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
 		d.logf("%s digest: %v", r.Name, err)
-		return
+		return nil
 	}
-	d.send(ctx, digestNotice(r.Name, dg, d.Now()).Message())
+	return &dg
 }
 
 // digestListed is how many waiting or stuck beads the digest notice names.
-const digestListed = 5
+const digestListed = 3
 
-// digestNotice is the digest in a few lines: the counts, then what waits on
-// the lead and what is stuck. The full digest stays in its file.
-func digestNotice(repo string, dg pipeline.Digest, now time.Time) notify.Notice {
-	n := notify.Notice{Kind: notify.Digest, Title: repo,
-		Line: fmt.Sprintf("%d closed today, %d waiting on you, %d stuck.", dg.Closed, len(dg.Waiting), len(dg.Stuck))}
-	for _, w := range dg.Waiting {
-		n.Body = append(n.Body, fmt.Sprintf("Waiting on you %s: %s (%s)", pipeline.Age(now.Sub(w.Since)), w.Title, w.ID))
+type repoDigest struct {
+	repo string
+	pipeline.Digest
+}
+
+// digestNotice is the day in a few lines: a count line per repo, then the
+// first few beads that wait on the lead or are stuck. The full digests stay in
+// their files.
+func digestNotice(ds []repoDigest, now time.Time) notify.Notice {
+	n := notify.Notice{Kind: notify.Digest}
+	var items []string
+	for _, d := range ds {
+		line := fmt.Sprintf("%s: %d closed", d.repo, d.Closed)
+		if w := len(d.Waiting); w > 0 {
+			line += fmt.Sprintf(", %d waiting on you", w)
+		}
+		if s := len(d.Stuck); s > 0 {
+			line += fmt.Sprintf(", %d stuck", s)
+		}
+		n.Body = append(n.Body, line)
+		for _, w := range d.Waiting {
+			items = append(items, fmt.Sprintf("Waiting on you %s: %s (%s)", pipeline.Age(now.Sub(w.Since)), w.Title, w.ID))
+		}
+		for _, s := range d.Stuck {
+			items = append(items, fmt.Sprintf("Stuck %s: %s (%s)", pipeline.Age(now.Sub(s.Since)), s.Title, s.ID))
+		}
 	}
-	for _, s := range dg.Stuck {
-		n.Body = append(n.Body, fmt.Sprintf("Stuck %s: %s (%s)", pipeline.Age(now.Sub(s.Since)), s.Title, s.ID))
+	if more := len(items) - digestListed; more > 0 {
+		items = append(items[:digestListed], fmt.Sprintf("and %d more", more))
 	}
-	if more := len(n.Body) - digestListed; more > 0 {
-		n.Body = append(n.Body[:digestListed], fmt.Sprintf("and %d more", more))
-	}
+	n.Body = append(n.Body, items...)
 	return n
 }

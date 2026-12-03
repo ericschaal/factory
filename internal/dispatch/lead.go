@@ -190,11 +190,8 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		text = strings.TrimSpace(rest)
 	}
 	id := newID(runPrefix+"plan-", d.Now())
-	spec := agent.Spec{
-		Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:plan-beads plan " + text,
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob", "Bash"}, DisallowedTools: ownerForbidden,
-		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id),
-	}
+	spec := ownerSpec(r.Path, r.Cfg.Models.Plan, r.PluginDir, "/factory:plan-beads plan "+text)
+	spec.SessionID, spec.JSONSchema, spec.LogPath, spec.PIDPath = newSessionID(), PlanSchema, logPath(r, id), pidPath(r, id)
 	run, err := d.Backend.Start(ctx, spec)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
@@ -206,10 +203,6 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
 	}()
 }
-
-// The headless product owner reads bd but writes nothing: its plan is applied here.
-var ownerForbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)",
-	"Bash(bd create:*)", "Bash(bd update:*)", "Bash(bd close:*)", "Bash(bd comment:*)", "Bash(bd dep:*)", "Bash(bd delete:*)"}
 
 // planned waits for a headless planning run, repairs a rejected plan in the
 // same session up to pipeline.MaxRepairs times, applies it, and says what
@@ -337,6 +330,8 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 	if c, err := config.LoadControl(); err == nil {
 		state := "running"
 		switch {
+		case !Running():
+			state = "stopped (no factory run)"
 		case c.Paused:
 			state = "paused"
 		case !c.LimitUntil.IsZero() && time.Now().Before(c.LimitUntil):

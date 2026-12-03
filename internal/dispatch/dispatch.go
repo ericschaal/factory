@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -49,6 +50,7 @@ type GitHub interface {
 	Review(ctx context.Context, number int, body string) error
 	ReviewBodies(ctx context.Context, number int) ([]string, error)
 	CreatePR(ctx context.Context, branch, base, title, body string) (*github.PR, error)
+	EditBody(ctx context.Context, number int, body string) error
 	Comment(ctx context.Context, number int, body string) error
 	CommentBodies(ctx context.Context, number int) ([]string, error)
 	FailedLog(ctx context.Context, runID int64, lines int) (string, error)
@@ -138,6 +140,21 @@ func Lock() (*os.File, error) {
 	_ = f.Truncate(0)
 	fmt.Fprintf(f, "%d\n", os.Getpid())
 	return f, nil
+}
+
+// Running reports whether a dispatcher holds the lock. It only probes: the
+// lock file and its pid are left as they are.
+func Running() bool {
+	f, err := os.Open(filepath.Join(config.Home(), "dispatcher.lock"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 // Run ticks until ctx ends, then stops every live run and releases its bead.

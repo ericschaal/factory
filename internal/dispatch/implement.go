@@ -92,7 +92,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	}
 	in.Start = st.Head
 	if pr != nil && pr.State == "OPEN" {
-		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Base: base, Head: pr.HeadRefOid}
+		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
 	}
 	if in.Mode == "changes" {
 		switch s.Changes {
@@ -150,8 +150,8 @@ func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
 	return nil
 }
 
-// apply hands the work on. done: push, open the PR or answer the review on
-// it, file the discovered beads, record, and on to CI. flaky: record the
+// apply hands the work on. done: push, open the PR or rewrite its body and
+// answer the review on it, file the discovered beads, record, and on to CI. flaky: record the
 // claim (the CI triage reruns the jobs), and on to CI. escalate: record and
 // ask the lead; the work stays in the worktree.
 func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
@@ -179,7 +179,13 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 				}
 			}
 			prURL = pr.URL
-		} else if len(in.Items) > 0 {
+		} else {
+			// The reviewer reads the body, and the author cannot edit it.
+			if err := r.GH.EditBody(ctx, in.PR.Number, out.PRBody(in, filed)); err != nil {
+				return err
+			}
+		}
+		if in.PR != nil && len(in.Items) > 0 {
 			marker := "<!-- factory-run: " + lr.id + " -->"
 			bodies, err := r.GH.CommentBodies(ctx, in.PR.Number)
 			if err != nil {

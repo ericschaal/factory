@@ -110,8 +110,11 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		if wt.Ahead == 0 {
 			add("/outcome: done, but the branch has no commits beyond %s", in.Base)
 		}
-		if in.Mode == "changes" && wt.Head == in.Start {
-			add("/outcome: done in changes mode, but nothing was committed since %s; fix the items, or escalate", short(in.Start))
+		// A review item may already be met at the start head (the reviewer
+		// misread it, or only the PR body was off, which the result rewrites),
+		// so review items need no commit; a CI failure or a conflict does.
+		if in.Mode == "changes" && wt.Head == in.Start && len(in.Items) == 0 {
+			add("/outcome: done in changes mode, but nothing was committed since %s; fix it, or escalate", short(in.Start))
 		}
 		if r.Tested != wt.Head {
 			add("/tested: %q is not the head %s; run the tests at the head you hand over and give that sha", r.Tested, wt.Head)
@@ -171,7 +174,8 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	return nil
 }
 
-// PRBody renders the body of the PR a new run opens. The reviewer reads the
+// PRBody renders the PR body from a done result: a new run opens the PR with
+// it, and a later run replaces the body with its own. The reviewer reads the
 // "Derived acceptance criteria" section when the bead had none.
 func (r Implement) PRBody(in ImplementInput, filed []string) string {
 	var b strings.Builder
@@ -197,6 +201,15 @@ func (r Implement) PRBody(in ImplementInput, filed []string) string {
 		for _, c := range r.Choices {
 			fmt.Fprintf(&b, "- %s\n", oneLine(c))
 		}
+	}
+	if in.PR != nil { // the body is rewritten: keep the beads earlier runs filed
+		var earlier []string
+		for _, id := range strings.Split(Section(in.PR.Body, "Filed"), ",") {
+			if id = strings.TrimSpace(id); id != "" && !slices.Contains(filed, id) {
+				earlier = append(earlier, id)
+			}
+		}
+		filed = append(earlier, filed...)
 	}
 	if len(filed) > 0 {
 		fmt.Fprintf(&b, "\n## Filed\n%s\n", strings.Join(filed, ", "))
@@ -241,7 +254,7 @@ func (in ImplementInput) Brief() string {
 	fmt.Fprintf(&b, "- Mode: %s.\n", in.Mode)
 	fmt.Fprintf(&b, "- Worktree: %s, on branch %s (base %s), at %s. Work only there.\n", in.Worktree, in.Branch, in.Base, in.Start)
 	if in.PR != nil {
-		fmt.Fprintf(&b, "- PR #%d: %s\n", in.PR.Number, in.PR.URL)
+		fmt.Fprintf(&b, "- PR #%d: %s. A done result replaces its body: describe the whole PR as it stands at the head you hand over.\n", in.PR.Number, in.PR.URL)
 	} else {
 		b.WriteString("- No PR yet: the dispatcher opens it from your result.\n")
 	}
@@ -266,7 +279,7 @@ func (in ImplementInput) Brief() string {
 		}
 	}
 	if len(in.Items) > 0 {
-		b.WriteString("\n## Review items to answer\n\n")
+		b.WriteString("\n## Review items to answer\n\nAn item already met at the start head needs no commit: answer it fixed and say where.\n\n")
 		for _, it := range in.Items {
 			w := ""
 			if it.Where() != "" {

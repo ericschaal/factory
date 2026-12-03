@@ -41,7 +41,11 @@ func TestImplementCheck(t *testing.T) {
 		{"changes done", "changes", moved, func(*ImplementInput, *Implement) {}, ""},
 		{"dirty", "new", Worktree{Head: "h1", Ahead: 1}, func(*ImplementInput, *Implement) {}, "uncommitted changes"},
 		{"nothing on the branch", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) { r.Tested = "s0" }, "no commits beyond main"},
-		{"changes with no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(_ *ImplementInput, r *Implement) { r.Tested = "s0" }, "nothing was committed since"},
+		{"review items already met, no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(_ *ImplementInput, r *Implement) { r.Tested = "s0" }, ""},
+		{"CI failure with no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers, r.Tested = nil, nil, "s0"
+			in.Failed = []CIFailed{{Check: "test"}}
+		}, "nothing was committed since"},
 		{"tested elsewhere", "new", moved, func(_ *ImplementInput, r *Implement) { r.Tested = "old" }, `"old" is not the head h1`},
 		{"no title for a new PR", "new", moved, func(_ *ImplementInput, r *Implement) { r.Title = " " }, "give its title"},
 		{"criterion missing", "new", moved, func(_ *ImplementInput, r *Implement) { r.Criteria = r.Criteria[1:] }, "criterion 1 is not answered"},
@@ -108,7 +112,12 @@ func TestPRBodyAndReply(t *testing.T) {
 	if got := ParseCriteria(Section(r.PRBody(in, nil), "Derived acceptance criteria")); len(got) != 1 || !strings.HasPrefix(got[0].Text, "x works") {
 		t.Errorf("derived round trip: %+v", got)
 	}
+	// A later run's body keeps what earlier runs filed.
 	ch := implementInput("changes")
+	ch.PR.Body = body
+	if got := Section(done(ch, "h1").PRBody(ch, []string{"b-10", "b-9"}), "Filed"); got != "b-10, b-9" {
+		t.Errorf("filed after a rewrite: %q", got)
+	}
 	reply := done(ch, "h1").Reply(ch, "<!-- m -->")
 	if !strings.Contains(reply, "4. fixed — fixed") || !strings.Contains(reply, "<!-- m -->") {
 		t.Errorf("reply:\n%s", reply)
