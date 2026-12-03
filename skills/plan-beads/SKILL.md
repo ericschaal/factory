@@ -113,8 +113,8 @@ yours: write it into the bead's design.
    touches. If the branch does more than one thing, or you cannot tell what
    it is for, say so and ask rather than guess.
 3. Put `adopt: {branch, key}` in the plan. Applying it keeps the branch's open
-   PR or opens one, and the bead goes to `stage:ci` (with the lead, once they
-   say go); the pipeline reviews it from there. The branch itself is never pushed to, rebased or renamed.
+   PR or opens one, and the bead goes to `stage:ci` (with the lead, both
+   once they say go); the pipeline reviews it from there. The branch itself is never pushed to, rebased or renamed.
 
 ## Finish
 

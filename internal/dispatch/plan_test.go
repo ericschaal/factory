@@ -3,12 +3,14 @@ package dispatch
 import (
 	"bufio"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 func readyBead(key, title string) contract.PlannedBead {
@@ -195,5 +197,61 @@ func TestE2EAskGo(t *testing.T) {
 	}
 	if !h.gone(ids["New B"]) {
 		t.Errorf("anything but go discards:\n%s", out.String())
+	}
+}
+
+// A plan that adopts a branch in a conversation opens no PR before the
+// lead's go: a discarded plan leaves GitHub untouched, and go adopts the
+// branch as it queues the draft.
+func TestE2EPlanAdoptDraft(t *testing.T) {
+	h := newHarness(t, 0, true)
+	for _, branch := range []string{"no-thanks", "outside"} {
+		run(t, h.repo, "git", "checkout", "-q", "-b", branch)
+		writeFile(t, filepath.Join(h.repo, branch+".txt"), "o\n")
+		run(t, h.repo, "git", "add", branch+".txt")
+		run(t, h.repo, "git", "commit", "-qm", "feat: "+branch)
+		run(t, h.repo, "git", "push", "-q", "origin", branch)
+		run(t, h.repo, "git", "checkout", "-q", "main")
+	}
+	noPR := func(branch string) bool {
+		t.Helper()
+		pr, err := h.gh.FindPR(h.ctx, branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pr == nil
+	}
+
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("n", "Not this")},
+		Adopt: &contract.Adopt{Branch: "no-thanks", Key: "n"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := h.show(ids["Not this"])
+	if n.Stage() != "" || n.DraftStage() != beads.StageCI || n.DraftBranch() != "no-thanks" || !noPR("no-thanks") {
+		t.Errorf("adopted before go: %v", n.Labels)
+	}
+	if _, err := SettleDrafts(h.ctx, h.r, "c1", false); err != nil {
+		t.Fatal(err)
+	}
+	if !h.gone(n.ID) || !noPR("no-thanks") {
+		t.Error("discard left the bead or a PR")
+	}
+
+	ids, err = h.applyIn("c2", contract.Plan{Beads: []contract.PlannedBead{readyBead("o", "Adopt it")},
+		Adopt: &contract.Adopt{Branch: "outside", Key: "o"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleDrafts(h.ctx, h.r, "c2", true); err != nil {
+		t.Fatal(err)
+	}
+	o := h.show(ids["Adopt it"])
+	pr, _ := h.gh.FindPR(h.ctx, "outside")
+	if o.Stage() != beads.StageCI || len(o.DraftLabels()) != 0 || pr == nil || !strings.Contains(pr.Body, "Bead: "+o.ID) {
+		t.Fatalf("go: %v, PR %+v", o.Labels, pr)
+	}
+	if c := count(h.records(o.ID), func(r runrec.Doc) bool { return r.Mode == "adopt" && r.PR == pr.URL && r.Head == pr.HeadRefOid }); c != 1 {
+		t.Errorf("%d adopt records with the PR, want 1", c)
 	}
 }

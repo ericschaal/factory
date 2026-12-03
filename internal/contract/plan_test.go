@@ -129,21 +129,21 @@ func TestPlanGate(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		b       PlannedBead
-		adopted bool
+		adopt   string
 		draftOf string
 		filed   bool
 		want    []string
 	}{
-		{"by hand", ready, false, "", true, []string{beads.StageImplement}},
-		{"adopted by hand", ready, true, "", true, []string{beads.StageCI}},
-		{"filed in a conversation", ready, false, "c1", true, draft(beads.StageImplement, true)},
-		{"groomed in a conversation", ready, false, "c1", false, draft(beads.StageImplement, false)},
-		{"adopted in a conversation", ready, true, "c1", true, draft(beads.StageCI, true)},
-		{"not ready by hand", notReady, false, "", true, nil},
-		{"not ready in a conversation", notReady, false, "c1", true, nil},
+		{"by hand", ready, "", "", true, []string{beads.StageImplement}},
+		{"adopted by hand", ready, "x", "", true, []string{beads.StageCI}},
+		{"filed in a conversation", ready, "", "c1", true, draft(beads.StageImplement, true)},
+		{"groomed in a conversation", ready, "", "c1", false, draft(beads.StageImplement, false)},
+		{"adopted in a conversation", ready, "x", "c1", true, append(draft(beads.StageCI, true), beads.DraftBranch("x"))},
+		{"not ready by hand", notReady, "", "", true, nil},
+		{"not ready in a conversation", notReady, "", "c1", true, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tt.b.Gate(tt.adopted, tt.draftOf, tt.filed)
+			got := tt.b.Gate(tt.adopt, tt.draftOf, tt.filed)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("Gate = %v, want %v", got, tt.want)
 			}

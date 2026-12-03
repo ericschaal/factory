@@ -84,7 +84,10 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tstage")
 	var warnings []string
 	for _, pb := range p.Order() {
-		adopted := p.Adopt != nil && p.Adopt.Key == pb.Key
+		branch := "" // the branch this bead adopts
+		if p.Adopt != nil && p.Adopt.Key == pb.Key {
+			branch = p.Adopt.Branch
+		}
 		spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Description,
 			Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(), Parent: ref(pb.Parent)}
 		for _, d := range pb.Deps {
@@ -102,9 +105,10 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		// The gate (the stage, or the draft labels) comes last, with the
 		// bead's state and record, in one write: until then the dispatcher
 		// does not see the bead, so an adopted bead is never observed without
-		// its PR.
+		// its PR. A draft adopts its branch only on the lead's go
+		// (SettleDrafts), so a discarded plan leaves GitHub untouched.
 		draftOf, filed := pipeline.DraftGate(conv, cur)
-		gate := pb.Gate(adopted, draftOf, filed)
+		gate := pb.Gate(branch, draftOf, filed)
 		if id == "" {
 			var err error
 			if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
@@ -143,13 +147,13 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		outcome := gateWord(gate)
 		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Mode: mode, Model: model, Session: session,
 			Started: time.Now(), Ended: time.Now(), Outcome: outcome, Handoff: strings.TrimSpace(p.Notes)}
-		if adopted {
-			pr, err := adopt(ctx, r, p.Adopt.Branch, id, pb)
+		if branch != "" && draftOf == "" {
+			pr, err := adopt(ctx, r, branch, id, pb.Title, pb.Description, pb.Acceptance())
 			if err != nil {
 				return b.String(), err
 			}
 			w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
-			w.Handoff = strings.TrimSpace("adopted branch " + p.Adopt.Branch + ". " + w.Handoff)
+			w.Handoff = strings.TrimSpace("adopted branch " + branch + ". " + w.Handoff)
 		}
 		u.Add = gate
 		// bd ready skips a deferred bead: a ready one opens with its stage (a
@@ -188,9 +192,9 @@ func gateWord(gate []string) string {
 	return "none"
 }
 
-// adopt finds the branch's open PR, or opens one with the bead's criteria
-// marked as inferred. The branch itself is left as it is.
-func adopt(ctx context.Context, r *Repo, branch, id string, pb contract.PlannedBead) (*github.PR, error) {
+// adopt finds the branch's open PR, or opens one for bead id with its
+// acceptance criteria marked as inferred. The branch itself is left as it is.
+func adopt(ctx context.Context, r *Repo, branch, id, title, description, acceptance string) (*github.PR, error) {
 	pr, err := r.GH.FindPR(ctx, branch)
 	if err != nil {
 		return nil, err
@@ -201,9 +205,9 @@ func adopt(ctx context.Context, r *Repo, branch, id string, pb contract.PlannedB
 	if pr != nil {
 		return nil, fmt.Errorf("branch %s's PR #%d is %s; adopt only open work", branch, pr.Number, strings.ToLower(pr.State))
 	}
-	body := fmt.Sprintf("Bead: %s — %s\n\n%s\n\n## Acceptance criteria (inferred from the branch)\n%s", id, pb.Title,
-		strings.TrimSpace(pb.Description), pb.Acceptance())
-	return r.GH.CreatePR(ctx, branch, r.Cfg.Repo.DefaultBranch, pb.Title, body)
+	body := fmt.Sprintf("Bead: %s — %s\n\n%s\n\n## Acceptance criteria (inferred from the branch)\n%s", id, title,
+		strings.TrimSpace(description), acceptance)
+	return r.GH.CreatePR(ctx, branch, r.Cfg.Repo.DefaultBranch, title, body)
 }
 
 // withdraw deletes the drafts the lead rejected mid-conversation. Check has
@@ -272,6 +276,15 @@ func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (stri
 			// Open, as bd ready skips a deferred bead.
 			u.Status, u.Add = "open", []string{b.DraftStage()}
 			did = "queued at " + b.DraftStage()
+			if branch := b.DraftBranch(); branch != "" {
+				pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
+				if err != nil {
+					fmt.Fprintf(&out, "%s could not adopt %s, left a draft: %v\n", b.ID, branch, err)
+					continue
+				}
+				w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
+				w.Handoff = "the lead said go; adopted branch " + branch
+			}
 		case pipeline.SettleUnmark:
 			w.Mode, w.Outcome, w.Handoff = "discard", "none", "the lead did not say go; not ready"
 			did = "is not ready any more"

@@ -290,14 +290,15 @@ func (b PlannedBead) Labels() []string {
 }
 
 // Gate are the labels that take a ready bead into the pipeline: its stage
-// (stage:ci when it is adopted). In a planning conversation (draftOf) they
-// are the draft labels instead, which hold it until the lead's go gives it
-// that stage; filed says the conversation created the bead. A bead that is
-// not ready gets none.
-func (b PlannedBead) Gate(adopted bool, draftOf string, filed bool) []string {
+// (stage:ci when it adopts branch adopt, "" for none). In a planning
+// conversation (draftOf) they are the draft labels instead, which hold it,
+// and the branch, until the lead's go adopts the branch and gives it that
+// stage; filed says the conversation created the bead. A bead that is not
+// ready gets none.
+func (b PlannedBead) Gate(adopt, draftOf string, filed bool) []string {
 	stage := beads.StageImplement
 	switch {
-	case adopted:
+	case adopt != "":
 		stage = beads.StageCI
 	case !b.Ready:
 		return nil
@@ -308,6 +309,9 @@ func (b PlannedBead) Gate(adopted bool, draftOf string, filed bool) []string {
 	out := []string{beads.Draft, beads.DraftOf(draftOf), beads.DraftTo(stage)}
 	if filed {
 		out = append(out, beads.DraftFiled)
+	}
+	if adopt != "" {
+		out = append(out, beads.DraftBranch(adopt))
 	}
 	return out
 }

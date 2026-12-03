@@ -27,12 +27,14 @@ const (
 // Draft labels a ready bead that a factory plan conversation filed or
 // groomed: it stays out of the pipeline until the lead's go queues it. A
 // draft also carries DraftOf(its conversation), DraftTo(the stage go gives
-// it) and, when the conversation created it, DraftFiled.
+// it), when the conversation created it DraftFiled, and when go adopts a
+// branch DraftBranch(the branch).
 const (
-	Draft      = "draft"
-	DraftFiled = "draft-filed"
-	draftOf    = "draft-of:"
-	draftTo    = "draft-to:"
+	Draft       = "draft"
+	DraftFiled  = "draft-filed"
+	draftOf     = "draft-of:"
+	draftTo     = "draft-to:"
+	draftBranch = "draft-branch:"
 )
 
 // DraftOf is the label naming a draft's conversation.
@@ -40,6 +42,9 @@ func DraftOf(conversation string) string { return draftOf + conversation }
 
 // DraftTo is the label naming the stage a draft is queued to.
 func DraftTo(stage string) string { return draftTo + stage }
+
+// DraftBranch is the label naming the branch a draft adopts on go.
+func DraftBranch(branch string) string { return draftBranch + branch }
 
 // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
 // and nothing was written.
@@ -111,11 +116,17 @@ func (b *Bead) DraftConversation() string {
 // DraftStage is the stage the lead's go gives the draft.
 func (b *Bead) DraftStage() string { return strings.TrimPrefix(b.prefixed(draftTo), draftTo) }
 
+// DraftBranch is the branch the lead's go adopts for the draft, "" for none.
+func (b *Bead) DraftBranch() string {
+	return strings.TrimPrefix(b.prefixed(draftBranch), draftBranch)
+}
+
 // DraftLabels are the bead's labels that make it a draft.
 func (b *Bead) DraftLabels() []string {
 	var out []string
 	for _, l := range b.Labels {
-		if l == Draft || l == DraftFiled || strings.HasPrefix(l, draftOf) || strings.HasPrefix(l, draftTo) {
+		if l == Draft || l == DraftFiled || strings.HasPrefix(l, draftOf) || strings.HasPrefix(l, draftTo) ||
+			strings.HasPrefix(l, draftBranch) {
 			out = append(out, l)
 		}
 	}
