@@ -1,10 +1,34 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestLaunchFailure(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"fetch failed", fmt.Errorf("git fetch: %w: %w", ErrNetwork, errors.New("exit status 128")), Interrupted},
+		{"network, wrapped twice", fmt.Errorf("prepare: %w", fmt.Errorf("find PR: %w", ErrNetwork)), Interrupted},
+		{"dispatcher stopping", fmt.Errorf("git fetch: %w", context.Canceled), Interrupted},
+		{"setup failed", errors.New(`setup "make" failed: exit status 2`), Failed},
+		{"unknown provider", errors.New(`unknown provider "missing"`), Failed},
+		{"deadline is no network mark", context.DeadlineExceeded, Failed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := LaunchFailure(c.err); got != c.want {
+				t.Errorf("LaunchFailure(%v) = %s, want %s", c.err, got, c.want)
+			}
+		})
+	}
+}
 
 func TestExpiredLimits(t *testing.T) {
 	for _, c := range []struct {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -132,7 +133,15 @@ func TestTickRepoBusyAreasListsBlockedOnly(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if _, err := exec.LookPath("git"); err != nil {
+				t.Skip("git not installed")
+			}
 			dir := t.TempDir()
+			// Runs start only after the tick's fetch works.
+			remote := filepath.Join(t.TempDir(), "remote.git")
+			run(t, dir, "git", "init", "-q", "--bare", remote)
+			run(t, dir, "git", "init", "-q")
+			run(t, dir, "git", "remote", "add", "origin", remote)
 			writeJSON := func(name string, bs []beads.Bead) {
 				t.Helper()
 				if bs == nil {
