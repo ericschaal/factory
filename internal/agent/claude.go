@@ -377,6 +377,7 @@ func parseLog(path string, r *Result, now time.Time) {
 		errs = append(errs, ErrSessionNotFound)
 	}
 	if limit != nil {
+		limit.Model = r.Model
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)

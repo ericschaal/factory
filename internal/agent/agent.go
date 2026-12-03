@@ -71,10 +71,13 @@ var ErrSessionNotFound = errors.New("the session to resume was not found")
 // found.
 type LimitError struct {
 	// Quotas are the used-up quotas the limit is on; none when it is on
-	// the whole provider, as Claude's are.
+	// the whole provider.
 	Quotas []Quota
-	Reset  time.Time // when the limit resets, zero if unknown
-	Line   string    // the raw line the limit was read from
+	// Model is the model the provider reported the limit for, when it
+	// names one, as Claude does; it does not narrow what the limit stops.
+	Model string
+	Reset time.Time // when the limit resets, zero if unknown
+	Line  string    // the raw line the limit was read from
 }
 
 // Quota is one of a provider's usage quotas, shared by some of its models.
@@ -99,6 +102,8 @@ func (e *LimitError) Error() string {
 			names[i] = q.Name
 		}
 		msg += " on " + strings.Join(names, ", ")
+	} else if e.Model != "" {
+		msg += " on " + e.Model
 	}
 	if !e.Reset.IsZero() {
 		msg += " until " + e.Reset.Format(time.RFC3339)

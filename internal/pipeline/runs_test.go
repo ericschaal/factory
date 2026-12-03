@@ -55,6 +55,8 @@ func TestScopeLimits(t *testing.T) {
 	}{
 		{"no quota: the provider", "claude:claude-opus-5-5", agent.LimitError{},
 			map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}},
+		{"a reported model: still the provider", "claude:claude-opus-5-5", agent.LimitError{Model: "claude-opus-5-5"},
+			map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}},
 		{"one quota", "agy:gemini-4-neon-low", agent.LimitError{Quotas: []agent.Quota{{Name: "Gemini Models", Models: []string{"gemini-4-neon"}}}},
 			map[string]config.Limit{"agy:Gemini Models": {Until: until, Model: "agy:gemini-4-neon-low", Models: []string{"gemini-4-neon"}}}},
 		{"two quotas", "agy:m", agent.LimitError{Quotas: []agent.Quota{{Name: "A", Models: []string{"m"}}, {Name: "B", Models: []string{"m", "n"}}}},
