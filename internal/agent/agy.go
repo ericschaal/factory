@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -335,35 +334,28 @@ func UsageLimit(raw []byte, model string) *LimitError {
 	if json.Unmarshal(raw, &u) != nil {
 		return nil
 	}
-	groups := u.Command.Data.Groups
-	var mine []int
-	for i, g := range groups {
-		_, list, _ := strings.Cut(g.Description, ":")
-		for _, name := range strings.Split(list, ",") {
-			id := strings.NewReplacer(" ", "-", ".", "-").Replace(strings.ToLower(strings.TrimSpace(name)))
-			if id != "" && model != "" && (model == id || strings.HasPrefix(model, id+"-")) {
-				mine = append(mine, i)
-				break
-			}
-		}
-	}
-	if len(mine) == 0 {
-		return nil
-	}
 	var (
 		reset  time.Time
-		scopes []string
+		quotas []Quota
 		lines  []string
 	)
-	for _, i := range mine {
-		g := groups[i]
+	for _, g := range u.Command.Data.Groups {
+		_, list, _ := strings.Cut(g.Description, ":")
+		var ids []string
+		for _, name := range strings.Split(list, ",") {
+			if id := strings.NewReplacer(" ", "-", ".", "-").Replace(strings.ToLower(strings.TrimSpace(name))); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if !InQuota(model, ids) {
+			continue
+		}
+		used := false
 		for _, b := range g.Buckets {
 			if b.Remaining != nil && *b.Remaining > 0 {
 				continue
 			}
-			if !slices.Contains(scopes, g.Name) {
-				scopes = append(scopes, g.Name)
-			}
+			used = true
 			line := fmt.Sprintf("agy usage: %s, %s: 0%%", g.Name, b.Name)
 			if t, err := time.Parse(time.RFC3339, b.ResetTime); err == nil && t.Unix() > 0 {
 				line += ", resets " + t.Format(time.RFC3339)
@@ -373,11 +365,14 @@ func UsageLimit(raw []byte, model string) *LimitError {
 			}
 			lines = append(lines, line)
 		}
+		if used {
+			quotas = append(quotas, Quota{Name: g.Name, Models: ids})
+		}
 	}
 	if len(lines) == 0 {
 		return nil
 	}
-	return &LimitError{Scope: strings.Join(scopes, ", "), Reset: reset, Line: strings.Join(lines, "; ")}
+	return &LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
 }
 
 // Probe reads agy's quotas for model; it costs no tokens.

@@ -703,7 +703,7 @@ func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
 	if _, err := ctrl.Update(func(c *config.Control) {
 		c.Paused = on
 		if !on {
-			c.LimitUntil = nil // the lead knows the limit was reset
+			c.Limits = nil // the lead knows the limit was reset
 		}
 	}); err != nil {
 		return err.Error()
@@ -811,10 +811,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			state = "paused"
 		}
 		var limits []string
-		for p, until := range c.LimitUntil {
-			if pipeline.Limited(c.LimitUntil, p, time.Now()) {
-				limits = append(limits, p+" usage limit until "+until.Local().Format("Mon 15:04"))
-			}
+		for s, l := range pipeline.InForce(c.Limits, time.Now()) {
+			limits = append(limits, s+" usage limit until "+l.Until.Local().Format("Mon 15:04"))
 		}
 		slices.Sort(limits)
 		if len(limits) > 0 {

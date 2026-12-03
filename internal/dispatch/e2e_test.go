@@ -755,7 +755,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
 	c, _ := h.d.Control.Load()
-	if c.LimitUntil["claude"].IsZero() {
+	if c.Limits["claude"].Until.IsZero() {
 		t.Fatal("no limit pause")
 	}
 	starts := len(h.be.specs)
@@ -766,7 +766,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	}
 	// The limit resets.
 	limited = false
-	if _, err := h.d.Control.Update(func(c *config.Control) { c.LimitUntil["claude"] = time.Now().Add(-time.Second) }); err != nil {
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.Limits["claude"] = config.Limit{Until: time.Now().Add(-time.Second)} }); err != nil {
 		t.Fatal(err)
 	}
 	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
@@ -794,8 +794,8 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 		return count(h.records(limited), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
 	c, _ := h.d.Control.Load()
-	if c.LimitUntil["claude"].IsZero() || !c.LimitUntil["other"].IsZero() {
-		t.Fatalf("limits %v, want claude only", c.LimitUntil)
+	if c.Limits["claude"].Until.IsZero() || !c.Limits["other"].Until.IsZero() {
+		t.Fatalf("limits %v, want claude only", c.Limits)
 	}
 	claudeStarts := len(h.be.specs)
 
@@ -806,6 +806,36 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 	}
 	if len(h.be.specs) != claudeStarts || h.show(limited).Status != "open" {
 		t.Errorf("the limited provider started %d more runs; bead status %s", len(h.be.specs)-claudeStarts, h.show(limited).Status)
+	}
+}
+
+// A usage limit on one quota of a provider pauses only the models that quota
+// covers: the bead whose run hit it goes on, on the same provider's model
+// in another quota.
+func TestE2EUsageLimitPausesOnlyItsQuota(t *testing.T) {
+	h := newHarness(t, 1, true)
+	other := &fakeBackend{}
+	other.script = func(s agent.Spec) script {
+		if s.Model == "model-a" {
+			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+				return agent.Result{Err: &agent.LimitError{Quotas: []agent.Quota{{Name: "A", Models: []string{"model-a"}}}, Reset: time.Now().Add(time.Hour)}}
+			}
+		}
+		return h.implement
+	}
+	h.d.Backends["other"] = other
+	h.r.Cfg.Models.Implement = config.ModelList{"other:model-a", "other:model-b"}
+	id := h.bead("Quota", "q.txt", "q\n")
+	h.until("moved to ci", 10, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	if got := h.starts(id, "implement-bead new"); len(got) != 2 || got[0] != "other:model-a" || got[1] != "other:model-b" {
+		t.Errorf("implement runs on %v, want other:model-a, then other:model-b", got)
+	}
+	c, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := c.Limits["other:A"]; !ok || l.Model != "other:model-a" || len(c.Limits) != 1 {
+		t.Errorf("limits %+v, want only other:A, hit by other:model-a", c.Limits)
 	}
 }
 
@@ -889,7 +919,7 @@ func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
 	h := newHarness(t, 1, true)
 	other := h.twoProviders()
 	if _, err := h.d.Control.Update(func(c *config.Control) {
-		c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(2 * time.Hour), "other": time.Now().Add(time.Hour)}
+		c.Limits = map[string]config.Limit{"claude": {Until: time.Now().Add(2 * time.Hour)}, "other": {Until: time.Now().Add(time.Hour)}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -899,7 +929,7 @@ func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
 	if len(h.be.specs) != 0 || len(other.specs) != 0 || h.show(id).Status != "open" {
 		t.Fatalf("started while every model was paused: %d + %d runs", len(h.be.specs), len(other.specs))
 	}
-	if _, err := h.d.Control.Update(func(c *config.Control) { c.LimitUntil["other"] = time.Now().Add(-time.Second) }); err != nil {
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.Limits["other"] = config.Limit{Until: time.Now().Add(-time.Second)} }); err != nil {
 		t.Fatal(err)
 	}
 	h.tick()
@@ -920,7 +950,7 @@ func TestE2EChangesFailsOverFromPausedAuthor(t *testing.T) {
 			rev.Changes = []contract.Change{{Kind: "tests", File: "f.txt", Problem: "untested", Fix: "test it"}}
 			// The author's provider runs out while the review runs.
 			if _, err := h.d.Control.Update(func(c *config.Control) {
-				c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(time.Hour)}
+				c.Limits = map[string]config.Limit{"claude": {Until: time.Now().Add(time.Hour)}}
 			}); err != nil {
 				t.Error(err)
 			}
@@ -2174,8 +2204,8 @@ func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.LimitUntil["claude"].Equal(reset) {
-		t.Fatalf("limits %v, want claude until %v", c.LimitUntil, reset)
+	if !c.Limits["claude"].Until.Equal(reset) {
+		t.Fatalf("limits %v, want claude until %v", c.Limits, reset)
 	}
 
 	starts, before := len(h.be.specs), len(h.n.messages())

@@ -13,17 +13,14 @@ import (
 )
 
 // allPaused is why a run waits when every model it may use is paused.
-const allPaused = "every model for this run is at its provider's usage limit"
+const allPaused = "every model for this run is at a usage limit"
 
 // PickModel picks the model a run starts on from list (pinned ids). It drops
-// the models whose provider is paused, then those in avoid unless that would
+// the models a limit in paused stops (see PausedBy), then those in avoid unless that would
 // leave none, then takes the least recently started by lastStart: one never
 // started first, ties in list order. ok is false when every model is paused.
-func PickModel(list []string, paused map[string]bool, lastStart map[string]time.Time, avoid []string) (model string, ok bool) {
-	up := slices.DeleteFunc(slices.Clone(list), func(m string) bool {
-		p, _ := agent.Split(m)
-		return paused[p]
-	})
+func PickModel(list []string, paused map[string]config.Limit, lastStart map[string]time.Time, avoid []string) (model string, ok bool) {
+	up := slices.DeleteFunc(slices.Clone(list), func(m string) bool { return PausedBy(paused, m) != "" })
 	if len(up) == 0 {
 		return "", false
 	}

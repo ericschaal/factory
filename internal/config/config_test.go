@@ -145,8 +145,44 @@ func TestLoadControlOldLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Cap != 8 || len(c.LimitUntil) != 0 {
+	if c.Cap != 8 || len(c.Limits) != 0 {
 		t.Errorf("got %+v", c)
+	}
+}
+
+// A control file written when limits were keyed by provider still loads:
+// each is a limit on the whole provider, with no model.
+func TestLoadControlProviderLimits(t *testing.T) {
+	p := ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	if err := os.WriteFile(string(p), []byte(`{"cap": 2, "paused": false, "limits": {"claude": "2026-12-03T12:00:00Z", "agy": "2026-12-03T13:00:00Z"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := p.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Limit{
+		"claude": {Until: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)},
+		"agy":    {Until: time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)},
+	}
+	if !reflect.DeepEqual(c.Limits, want) {
+		t.Errorf("limits %+v, want %+v", c.Limits, want)
+	}
+}
+
+// A limit keeps its scope, reset, model and quota's models through the file.
+func TestControlLimitRoundTrip(t *testing.T) {
+	p := ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	want := map[string]Limit{"agy:Gemini Models": {Until: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Model: "agy:gemini-4-neon-low", Models: []string{"gemini-4-neon", "gemini-4-carbon"}}}
+	if _, err := p.Update(func(c *Control) { c.Limits = want }); err != nil {
+		t.Fatal(err)
+	}
+	c, err := p.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.Limits, want) {
+		t.Errorf("limits %+v, want %+v", c.Limits, want)
 	}
 }
 
