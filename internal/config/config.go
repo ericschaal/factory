@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,6 +153,17 @@ func (m *Models) roles() []struct {
 	}{
 		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_retry", &m.ImplementRetry},
 		{"review", &m.Review}, {"helper", &m.Helper},
+	}
+}
+
+// Roles yields each models key with its pinned ids.
+func (m *Models) Roles() iter.Seq2[string, ModelList] {
+	return func(yield func(string, ModelList) bool) {
+		for _, r := range m.roles() {
+			if !yield(r.key, *r.list) {
+				return
+			}
+		}
 	}
 }
 
