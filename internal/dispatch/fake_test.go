@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -413,6 +414,12 @@ func (n *fakeNotifier) Send(_ context.Context, m notify.Message) error {
 
 func (n *fakeNotifier) Replies(ctx context.Context) <-chan notify.Reply {
 	return notify.Noop{}.Replies(ctx)
+}
+
+func (n *fakeNotifier) messages() []notify.Message {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.sent)
 }
 
 func (n *fakeNotifier) texts() string {
