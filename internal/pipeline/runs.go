@@ -36,7 +36,8 @@ type Slots struct {
 // does not start while another bead with the same area: label is in flight
 // (a run holds it, or it has a PR that has not merged): overlapping work
 // waits for the first PR to merge, then starts from the new base branch.
-// busyAreas are the areas in flight before this tick.
+// busyAreas are the areas in flight before this tick. A bead with a drop
+// request never starts.
 func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate {
 	free := s.Global
 	if s.Repo < free {
@@ -80,6 +81,9 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 	for _, c := range cands {
 		if len(out) == free {
 			break
+		}
+		if c.Bead.Has(beads.DropRequested) {
+			continue
 		}
 		if refined(c) && othersWait && refinedRuns >= 1 {
 			continue

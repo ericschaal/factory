@@ -118,8 +118,8 @@ type Escalate struct {
 // PostMerge: the PR merged; close the bead and clean up.
 type PostMerge struct{}
 
-// Drop: the PR was closed without merging, so the bead is dropped: the same
-// drop as the lead's /drop. To undo, restore the branch, reopen the PR, then bd reopen.
+// Drop: drop the bead for Reason: the PR was closed without merging, or the
+// lead asked for it. To undo, restore the branch, reopen the PR, then bd reopen.
 type Drop struct{ Reason string }
 
 // UpdateBranch: bring the PR up to date with the base branch on GitHub.
@@ -159,6 +159,9 @@ func UpdateHandoff(base string) string {
 // or ci. It is not called for beads a run holds, or for stage:merge.
 func Decide(v View, p Policy) Action {
 	b := v.Bead
+	if b.Has(beads.DropRequested) {
+		return dropWait
+	}
 	if v.PR != nil && v.PR.State == github.PRMerged {
 		return PostMerge{}
 	}
@@ -250,6 +253,10 @@ func closedDrop(pr *github.PR) Drop {
 	return Drop{Reason: "PR " + pr.URL + " was closed without merging"}
 }
 
+// dropWait is a drop-requested bead outside the drop step: the step left
+// it (a failed call), so nothing else acts on it until a tick drops it.
+var dropWait = Wait{Reason: "drop requested"}
+
 func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == github.MergeableConflicting }
 
 func toChanges(from, base, mode, handoff, detail string) Move {
@@ -313,6 +320,8 @@ func MergeLine(views []View, p Policy) map[string]Action {
 	for _, v := range views {
 		id := v.Bead.ID
 		switch {
+		case v.Bead.Has(beads.DropRequested):
+			out[id] = dropWait
 		case v.PR != nil && v.PR.State == github.PRMerged:
 			out[id] = PostMerge{}
 		case prProblem(v, beads.StageMerge) != nil:
