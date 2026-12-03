@@ -16,9 +16,14 @@ type DropStep int
 const (
 	// DropNow: nothing holds the bead; drop it this tick.
 	DropNow DropStep = iota
-	// DropWaitRun: a claim holds the bead (a run, or someone by hand); the
-	// drop waits until it is released, so no branch is deleted under it.
+	// DropWaitRun: a claim no live run of this dispatcher holds (someone by
+	// hand, or a run recover has not freed yet); the drop waits until it is
+	// released, so no branch is deleted under it.
 	DropWaitRun
+	// DropStopRun: a live run of this dispatcher holds the bead; stop it.
+	// Its end frees the claim without applying anything, and a later tick
+	// drops the bead.
+	DropStopRun
 	// DropClosed: the bead is closed already, dropped, merged or otherwise.
 	DropClosed
 )
@@ -27,11 +32,13 @@ const (
 const LeadDrop = "the lead asked for it"
 
 // DropRequest decides a bead with a drop request, from the bead as listed
-// just now.
-func DropRequest(b *beads.Bead) DropStep {
+// just now; live says whether its claim is a live run of this dispatcher.
+func DropRequest(b *beads.Bead, live bool) DropStep {
 	switch {
 	case b.Status == "closed":
 		return DropClosed
+	case live:
+		return DropStopRun
 	case b.Status == "in_progress" || b.Assignee != "":
 		return DropWaitRun
 	}

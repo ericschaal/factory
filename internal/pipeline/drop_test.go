@@ -10,20 +10,22 @@ import (
 func TestDropRequest(t *testing.T) {
 	cases := []struct {
 		name, status, assignee string
+		live                   bool
 		want                   DropStep
 	}{
-		{"open", "open", "", DropNow},
-		{"blocked on the lead", "blocked", "", DropNow},
-		{"deferred", "deferred", "", DropNow},
-		{"a run holds it", "in_progress", "factory-run-1", DropWaitRun},
-		{"held by hand", "in_progress", "eric", DropWaitRun},
-		{"closed", "closed", "", DropClosed},
+		{"open", "open", "", false, DropNow},
+		{"blocked on the lead", "blocked", "", false, DropNow},
+		{"deferred", "deferred", "", false, DropNow},
+		{"a live run holds it", "in_progress", "factory-run-1", true, DropStopRun},
+		{"a dead run holds it", "in_progress", "factory-run-1", false, DropWaitRun},
+		{"held by hand", "in_progress", "eric", false, DropWaitRun},
+		{"closed", "closed", "", false, DropClosed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			b := bead("b", beads.StageMerge, beads.DropRequested)
 			b.Status, b.Assignee = c.status, c.assignee
-			if got := DropRequest(b); got != c.want {
+			if got := DropRequest(b, c.live); got != c.want {
 				t.Errorf("got %d, want %d", got, c.want)
 			}
 		})

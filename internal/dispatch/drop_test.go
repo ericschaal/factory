@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
@@ -297,28 +298,152 @@ func TestE2EDropRequestedBeforeStart(t *testing.T) {
 	}
 }
 
-// A bead a live run holds is left alone; it is dropped once the run ends.
-func TestE2EDropWaitsForRun(t *testing.T) {
+// assertDroppedUnpushed checks a drop of a bead whose work never reached
+// GitHub: no PR, no branch anywhere, no worktree, the bead closed as dropped.
+func (h *harness) assertDroppedUnpushed(id string) {
+	h.t.Helper()
+	if b := h.show(id); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+		h.t.Fatalf("bead %s, closed %q; want dropped\n%s", b.Status, b.CloseReason, h.out.String())
+	}
+	h.gh.mu.Lock()
+	prs := len(h.gh.prs)
+	h.gh.mu.Unlock()
+	if prs != 0 {
+		h.t.Errorf("%d PRs opened", prs)
+	}
+	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+		h.t.Errorf("worktree %s still exists", wt)
+	}
+	if out := run(h.t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
+		h.t.Errorf("local branch still exists: %s", out)
+	}
+	if out := run(h.t, h.repo, "git", "ls-remote", "--heads", "origin", "bead/"+id); out != "" {
+		h.t.Errorf("remote branch still exists: %s", out)
+	}
+}
+
+// A drop request on a bead a live run holds stops the run, once, however
+// many ticks see it. The run's end applies nothing, counts no failure and
+// tells the lead nothing: it only frees the claim and removes the worktree.
+// The tick after drops the bead.
+func TestE2EDropStopsLiveRun(t *testing.T) {
 	h := newHarness(t, 1, false)
 	release := make(chan struct{})
 	h.be.script = func(agent.Spec) script {
 		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+			<-killed
 			<-release
+			// A run that finishes its work as it is stopped still returns it.
 			return h.implement(ctx, s, killed)
 		}
 	}
 	id := h.bead("Held", "h.txt", "h\n")
 	h.d.Tick(h.ctx)
-	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "waits for") {
+	h.be.mu.Lock()
+	runs := slices.Clone(h.be.runs)
+	h.be.mu.Unlock()
+	if len(runs) != 1 {
+		t.Fatalf("%d runs started, want 1", len(runs))
+	}
+	fr := runs[0]
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "stopping its run") {
 		t.Fatalf("drop said %q", msg)
 	}
+	sent := len(h.n.messages())
 	h.d.Tick(h.ctx)
-	if b := h.show(id); b.Status != "in_progress" {
-		t.Fatalf("bead %s under a live run, want in_progress", b.Status)
+	h.d.Tick(h.ctx)
+	for deadline := time.Now().Add(5 * time.Second); fr.kills.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
 	}
+	if n := fr.kills.Load(); n != 1 {
+		t.Fatalf("Kill called %d times over two ticks, want 1", n)
+	}
+	if b := h.show(id); b.Status != "in_progress" {
+		t.Fatalf("bead %s while its run lives, want in_progress", b.Status)
+	}
+
 	close(release)
-	h.until("dropped", 5, h.closed(id))
+	lr := h.d.liveRuns()[0]
+	for deadline := time.Now().Add(5 * time.Second); len(lr.done) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.d.reapRuns(h.ctx)
+	b := h.show(id)
+	if b.Status != "open" || b.Assignee != "" || b.Stage() != beads.StageImplement {
+		t.Fatalf("after the stopped run: status %s, assignee %q, stage %s; want the claim freed and nothing applied", b.Status, b.Assignee, b.Stage())
+	}
+	if recs := h.records(id); len(recs) != 0 {
+		t.Errorf("records written for the stopped run: %+v", recs)
+	}
+	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+		t.Errorf("worktree %s kept after the stopped run", wt)
+	}
+	if n := len(h.n.messages()); n != sent {
+		t.Errorf("the lead heard of the stopped run:\n%s", h.n.texts())
+	}
+
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if n := fr.kills.Load(); n != 1 {
+		t.Errorf("Kill called %d times in all, want 1", n)
+	}
+	if len(h.be.specs) != 1 {
+		t.Errorf("%d runs started, want 1", len(h.be.specs))
+	}
+	if h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 1 {
+		t.Errorf("events %d, notices %d; want one of each", h.closedEvents(id, "dropped"), h.dropNotices())
+	}
+}
+
+// A run whose end finds the claim gone to another holder writes nothing:
+// the release is guarded on the run still holding it.
+func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Taken", "t.txt", "t\n")
+	const other = "factory-20261201T000000Z-other0"
+	if err := h.bd.Claim(h.ctx, id, other); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	lr := &liveRun{id: "factory-20261201T000000Z-mine00", repo: h.r, bead: h.show(id)}
+	h.d.finish(h.ctx, lr, pipeline.Exit{})
+	if b := h.show(id); b.Status != "in_progress" || b.Assignee != other {
+		t.Fatalf("status %s, assignee %q; want the other claim untouched", b.Status, b.Assignee)
+	}
+}
+
+// A run whose result was applied just before the drop request leaves a PR;
+// the drop closes it.
+func TestE2EDropAfterRunFinished(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Finished", "f.txt", "f\n")
+	h.tick() // starts the run and lets it end
+	h.d.reapRuns(h.ctx)
+	if b := h.show(id); b.Stage() == beads.StageImplement || h.gh.find("1") == nil {
+		t.Fatalf("the run's result was not applied: stage %s", b.Stage())
+	}
+	h.request(id)
+	h.tick()
 	h.assertDropped(id)
+}
+
+// A claim left by a dispatcher that died holds a drop-requested bead:
+// recover frees it, applying nothing, and the same tick drops the bead.
+func TestE2EDropDeadClaim(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Orphan", "o.txt", "o\n")
+	if err := h.bd.Claim(h.ctx, id, "factory-20261201T000000Z-dead00"); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if recs := h.records(id); len(recs) != 0 {
+		t.Errorf("records written for the dead run: %+v", recs)
+	}
+	if len(h.be.specs) != 0 {
+		t.Errorf("%d runs started", len(h.be.specs))
+	}
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
