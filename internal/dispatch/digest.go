@@ -124,6 +124,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	var lines []string
 	for _, e := range evs {
 		if e.Time.Local().Format("2006-01-02") == day.Format("2006-01-02") {
+			e.Usage = nil // numbers are code's: the prose never states them
 			b, _ := json.Marshal(e)
 			lines = append(lines, string(b))
 		}
@@ -171,6 +172,9 @@ func digestNotice(ds []repoDigest, now time.Time) notify.Notice {
 	var items []string
 	for _, d := range ds {
 		line := fmt.Sprintf("%s: %d closed", d.repo, d.Closed)
+		if usd := d.Spend.USD; usd > 0 {
+			line += fmt.Sprintf(", $%.2f in tokens", usd)
+		}
 		if w := len(d.Waiting); w > 0 {
 			line += fmt.Sprintf(", %d waiting on you", w)
 		}

@@ -1,10 +1,12 @@
 package pipeline
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
@@ -145,6 +147,54 @@ func TestUnplanned(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Unplanned(&c.bead); got != c.counts {
 				t.Errorf("Unplanned = %v, want %v", got, c.counts)
+			}
+		})
+	}
+}
+
+func TestBuildSpend(t *testing.T) {
+	today := digestNow.Local()
+	date := today.Format("2006-01-02")
+	yesterday := today.Add(-24 * time.Hour)
+	usd := func(v float64) *agent.Usage { return &agent.Usage{CostUSD: v, CacheRead: 1} }
+	start := func(run, detail string, at time.Time) events.Event {
+		return events.Event{Time: at, Event: events.RunStarted, Run: run, Detail: detail}
+	}
+	end := func(run, bead, detail string, u *agent.Usage) events.Event {
+		return events.Event{Time: today, Event: events.RunEnded, Run: run, Bead: bead, Title: "T " + bead, Detail: detail, Usage: u}
+	}
+	for _, tt := range []struct {
+		name string
+		evs  []events.Event
+		want Spend
+		line string
+	}{
+		{"nothing", nil, Spend{}, "none reported"},
+		{"by kind and bead", []events.Event{
+			start("r1", "implement-bead new", yesterday), end("r1", "a", "stage:ci after 9m", usd(1)),
+			start("r2", "review-pr review", today), end("r2", "a", "stage:changes after 3m", usd(2)),
+			start("r3", "implement-bead changes", today), end("r3", "b", "stage:ci after 2m", usd(0.5)),
+			{Time: today, Event: events.RefineEnded, Run: "x", Usage: usd(0.25)},
+			// A repair turn's event carries no usage, and yesterday's spend is another day's.
+			{Time: today, Event: events.RunRetried, Run: "r3", Bead: "b"},
+			{Time: yesterday, Event: events.RunEnded, Run: "r0", Bead: "b", Usage: usd(9)},
+		}, Spend{USD: 3.75,
+			ByKind: []Share{{"reviews", 2}, {"new work", 1}, {"fixes", 0.5}, {"refinement", 0.25}},
+			Top:    Share{`a "T a"`, 3}},
+			`$3.75 at API prices (reviews $2.00, new work $1.00, fixes $0.50, refinement $0.25). Most on a "T a", $3.00`},
+		{"stopped runs", []events.Event{
+			start("r1", "implement-bead new", today), end("r1", "a", "interrupted: the dispatcher stopped while it ran", usd(0.5)),
+			start("r2", "implement-bead new", today), end("r2", "b", "interrupted: the dispatcher stopped while it ran", &agent.Usage{CacheRead: 9, Unpriced: true}),
+		}, Spend{USD: 0.5, ByKind: []Share{{"new work", 0.5}}, Top: Share{`a "T a"`, 0.5}, Stopped: 0.5, Unpriced: 1},
+			`$0.50 at API prices (new work $0.50). Most on a "T a", $0.50. $0.50 on runs that were stopped. 1 stopped run reported no cost`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildSpend(tt.evs, date)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("buildSpend = %+v, want %+v", got, tt.want)
+			}
+			if l := got.Line(); l != tt.line {
+				t.Errorf("Line = %q, want %q", l, tt.line)
 			}
 		})
 	}
