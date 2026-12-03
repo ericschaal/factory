@@ -26,13 +26,13 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View,
 		if isConflict(err) {
 			base := r.Cfg.Repo.DefaultBranch
 			d.act(ctx, r, v, pipeline.Move{From: b.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
-				Handoff: pipeline.UpdateHandoff(base), Event: "pr.conflict", Detail: "conflicts with " + base + " → changes"})
+				Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
 			return true
 		}
 		d.logf("%s %s: update branch: %v", r.Name, b.ID, err)
 		return false
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "pr.updated", Detail: detail, Link: v.PR.URL})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.PRUpdated, Detail: detail, Link: v.PR.URL})
 	return true
 }
 
@@ -49,12 +49,12 @@ func isConflict(err error) bool {
 // accepted at this head is not asked for again: the PR is waiting to merge.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
 	b := v.Bead
-	if r.Log.Seen(b.ID, "merge.pending", m.Head) {
+	if r.Log.Seen(b.ID, events.MergePending, m.Head) {
 		return
 	}
 	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
 	if err != nil {
-		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "merge.refused", Detail: m.Head, Link: v.PR.URL}
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeRefused, Detail: m.Head, Link: v.PR.URL}
 		if !r.Log.Seen(b.ID, ev.Event, ev.Detail) {
 			d.logf("%s %s: GitHub refused the merge (%s); reading the branch rules again and retrying once: %v", r.Name, b.ID, m.Method, err)
 			_ = r.Log.Add(ev)
@@ -80,7 +80,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 		// Accepted but not merged (a merge queue, say): closing out now would
 		// delete the head branch, which closes the PR. A later tick sees the
 		// merge and closes the bead out then.
-		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "merge.pending", Detail: m.Head, Link: pr.URL}
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.MergePending, Detail: m.Head, Link: pr.URL}
 		if ok, _ := r.Log.Once(ev); ok {
 			d.logf("%s %s: GitHub accepted the merge but the PR is %s; waiting for it to merge", r.Name, b.ID, pr.State)
 		}

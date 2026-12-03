@@ -97,7 +97,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	for _, v := range pipeline.Stuck(merge, p, d.Now()) {
 		day := d.Now().Format("2006-01-02")
-		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: "merge.stuck", Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
+		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
 	}
 	if fetched {
 		d.closeMergedWhileWaiting(ctx, r)
@@ -109,7 +109,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 // unreadable tells the lead, once, that a bead's stored state cannot be
 // read: the dispatcher leaves the bead alone until it is fixed.
 func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "state.unreadable", Detail: oneLine(err.Error(), 160)}); ok {
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: oneLine(err.Error(), 160)}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}}.Message())
@@ -336,7 +336,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a)
 	case pipeline.Enqueue:
-		if r.Log.Seen(b.ID, "merge.queued", a.Head) {
+		if r.Log.Seen(b.ID, events.MergeQueued, a.Head) {
 			return
 		}
 		method := "merge"
@@ -347,7 +347,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			d.logf("%s %s: merge queue: %v", r.Name, b.ID, err)
 			return
 		}
-		ev.Event, ev.Detail = "merge.queued", a.Head
+		ev.Event, ev.Detail = events.MergeQueued, a.Head
 		_ = r.Log.Add(ev)
 	case pipeline.Rerun:
 		d.rerun(ctx, r, v, a)
@@ -451,7 +451,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
 		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "ci.rerun", Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
 
 // fileBeads files the beads not already open under the same title. It
@@ -490,12 +490,12 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
 	if pipeline.RestartCI(v) {
-		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "ci.restart", Detail: "update tried at " + head, Link: v.PR.URL}
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update tried at " + head, Link: v.PR.URL}
 		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI, which never started") {
 			return
 		}
 	}
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "ci.none", Detail: "no checks at " + head, Link: v.PR.URL}); ok {
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: fmt.Sprintf("No CI check has reported on its PR head for %d minutes, so it waits.", int(pipeline.NoChecksAfter.Minutes())),
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}}.Message())
