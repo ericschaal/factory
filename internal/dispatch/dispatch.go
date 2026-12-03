@@ -73,6 +73,14 @@ type Repo struct {
 	onRecord func(id string, d runrec.Doc)
 }
 
+// NewRepo is the repo at path, named after its directory, with its clients.
+func NewRepo(path string, cfg *config.Repo) *Repo {
+	name := filepath.Base(path)
+	return &Repo{Name: name, Path: path, Cfg: cfg,
+		BD: &beads.Client{Dir: path}, GH: &github.Client{Dir: path},
+		Git: &gitx.Repo{Dir: path}, Log: events.Open(path, name)}
+}
+
 // Tunables. They are constants of the design, not settings.
 const (
 	DefaultInterval = 45 * time.Second

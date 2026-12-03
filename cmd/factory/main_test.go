@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 )
@@ -42,5 +43,21 @@ func TestLogRejectsNegativeN(t *testing.T) {
 	err := (logCmd{N: -1}).Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "-n") {
 		t.Fatalf("logCmd{N: -1}.Run = %v, want an error naming -n", err)
+	}
+}
+
+func TestCwdRepoReportsAMissingWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PWD", "")
+	if _, err := os.Getwd(); err == nil {
+		t.Skip("os.Getwd succeeds in a deleted directory on this platform")
+	}
+	_, _, err := cwdRepo(context.Background())
+	if err == nil || strings.Contains(err.Error(), "not in a git checkout") {
+		t.Fatalf("cwdRepo in a deleted directory = %v, want the os.Getwd error", err)
 	}
 }
