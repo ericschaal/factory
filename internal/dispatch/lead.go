@@ -497,7 +497,12 @@ func settledWord(evs []events.Event, run string) string {
 
 // Pause sets or clears the pause switch. Running agents finish their bead.
 func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
-	if _, err := ctrl.Update(func(c *config.Control) { c.Paused = on }); err != nil {
+	if _, err := ctrl.Update(func(c *config.Control) {
+		c.Paused = on
+		if !on {
+			c.LimitUntil = nil // the lead knows the limit was reset
+		}
+	}); err != nil {
 		return err.Error()
 	}
 	ev, msg := events.FactoryResumed, "Resumed: new runs start again."

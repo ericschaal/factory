@@ -106,6 +106,14 @@ func TestEval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// agy's hook runs the factory binary, which os.Executable would make
+	// this test binary.
+	factoryBin := filepath.Join(t.TempDir(), "factory")
+	if out, err := exec.Command("go", "build", "-o", factoryBin, "github.com/ericschaal/factory/cmd/factory").CombinedOutput(); err != nil {
+		t.Fatalf("building factory: %v\n%s", err, out)
+	}
+	backends := agent.Backends()
+	backends["agy"] = &agent.Agy{Factory: factoryBin}
 	dirs, err := filepath.Glob(filepath.Join("testdata", "eval", "*", "case.json"))
 	if err != nil || len(dirs) == 0 {
 		t.Fatalf("no cases: %v", err)
@@ -115,7 +123,7 @@ func TestEval(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			// The grader is the same Claude model whichever provider answered.
-			runEval(t, filepath.Dir(p), pluginDir, evalRig{models, agent.Backends(), &agent.Claude{}})
+			runEval(t, filepath.Dir(p), pluginDir, evalRig{models, backends, &agent.Claude{}})
 		})
 	}
 }

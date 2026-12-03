@@ -325,6 +325,21 @@ func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 	return limit, reset, strings.Join(lines, "; ")
 }
 
+// Probe reads agy's quotas for model; it costs no tokens.
+func (a *Agy) Probe(ctx context.Context, model string) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.bin(), "usage", "--json")
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return Result{}, &sh.Error{Cmd: "agy usage --json", Err: err}
+	}
+	var r Result
+	r.Limit, r.LimitReset, r.LimitLine = UsageLimit(out, model)
+	return r, nil
+}
+
 // Ask runs a one-shot prompt under a confined policy with no tools.
 func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
