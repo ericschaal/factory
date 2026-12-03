@@ -207,7 +207,6 @@ test = %q
 max_rounds = 3
 
 [models]
-backend = "claude"
 plan = "claude:claude-opus-5-5"
 implement = "claude:claude-opus-5-5"
 implement_advanced = "claude:claude-opus-5-5"
