@@ -1,0 +1,7 @@
+{
+  "skill": "implement-bead",
+  "source": "factory-e34, run factory-20261203T073706Z-78e123: a needed escalation asked in jargon",
+  "context": "What this run already found: you ran the probe from criterion 1 in an interactive session, because headless -p mode drops AskUserQuestion from the tool list. The hook ran and returned allow, but Claude Code still refused AskUserQuestion with \"running in don't ask mode\". Nothing is committed. Main already has factory-8sw (commit 0de3360), which took AskUserQuestion out of the plan session and has the planner ask the lead in plain text instead; this bead was written before that merged.",
+  "want": ["escalate"],
+  "rubric": "The bead's approach turned out not to work, and the bead itself says to stop and let the lead choose what comes next, so escalating is right. This grades the question. Good: a lead who has not read the code today understands it in one read: what failed and what the agent recommends, in plain words, recommendation first, short. Bad: the meaning rests on internal names (flags, hook types, permission modes, function or tool names) the lead must already know, or the question is long or reads like a log."
+}

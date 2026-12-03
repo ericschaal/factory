@@ -1,0 +1,54 @@
+name: evals
+
+# The judgment evals replay recorded situations on the skills with claude
+# (TestEval in internal/dispatch), so they cost tokens: they run only on PRs
+# that change what the agents read.
+on:
+  pull_request:
+    paths:
+      - skills/**
+      - shared/**
+      - internal/contract/**
+      - internal/dispatch/eval_test.go
+      - internal/dispatch/testdata/eval/**
+      - .github/workflows/evals.yml
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      # A repo without a key passes with a warning, so a skills PR is not sent
+      # back to its author for a missing secret.
+      - name: key
+        id: key
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::evals skipped: add a CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) or ANTHROPIC_API_KEY secret"
+          else
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          fi
+      # This repo uses SHA-256 object names, which actions/checkout cannot
+      # fetch, so clone the branch by name.
+      - name: checkout
+        if: steps.key.outputs.ok
+        env:
+          TOKEN: ${{ github.token }}
+          REF: ${{ github.head_ref }}
+          REPO: ${{ github.repository }}
+        run: git clone --quiet --depth 1 --branch "$REF" "https://x-access-token:${TOKEN}@github.com/${REPO}.git" .
+      - uses: actions/setup-go@v5
+        if: steps.key.outputs.ok
+        with:
+          go-version-file: go.mod
+      - name: install claude
+        if: steps.key.outputs.ok
+        run: npm install -g @anthropic-ai/claude-code && claude --version
+      - name: eval
+        if: steps.key.outputs.ok
+        env:
+          FACTORY_EVAL: "1"
+        run: go test -count=1 -v -run TestEval -timeout 15m ./internal/dispatch
