@@ -214,7 +214,9 @@ func TestRunOwnerForwardsSIGTERM(t *testing.T) {
 	}
 	dir := t.TempDir()
 	ready, got := filepath.Join(dir, "ready"), filepath.Join(dir, "got")
-	cmd := exec.Command("sh", "-c", `trap 'echo term > "$1"; exit 0' TERM; touch "$2"; while :; do sleep 0.1; done`, "sh", got, ready)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // a child that never gets ready
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", `trap 'echo term > "$1"; exit 0' TERM; touch "$2"; while :; do sleep 0.1; done`, "sh", got, ready)
 	go func() {
 		for i := 0; i < 200; i++ {
 			if _, err := os.Stat(ready); err == nil {
