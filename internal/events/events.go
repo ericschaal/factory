@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +52,7 @@ const (
 	MergeRefused    = "merge.refused"
 	MergeStuck      = "merge.stuck"
 	StateUnreadable = "state.unreadable"
+	DropFailed      = "drop.failed"
 	PlanStarted     = "plan.started"
 	PlanSettled     = "plan.settled" // the lead answered a planning conversation: go or discard
 	RefineStarted   = "refine.started"
@@ -87,6 +89,9 @@ type Log struct {
 	Tee io.Writer
 	// seen indexes bead/event/detail for Once, seeded from the file.
 	seen map[string]bool
+	// starts is the time of each model's latest run.started, seeded from
+	// the file.
+	starts map[string]time.Time
 	// First is the time of the oldest event, or when the log was opened.
 	First time.Time
 }
@@ -95,15 +100,31 @@ func key(e Event) string { return e.Bead + "\x00" + e.Event + "\x00" + e.Detail 
 
 // Open returns the log for a repo.
 func Open(repoPath, repoName string) *Log {
-	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, First: time.Now()}
+	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
 	evs, _ := Read(l.path)
 	for i, e := range evs {
 		if i == 0 {
 			l.First = e.Time
 		}
-		l.seen[key(e)] = true
+		l.index(e)
 	}
 	return l
+}
+
+// index records e in the in-memory indexes. l.mu is held, or l is not
+// shared yet.
+func (l *Log) index(e Event) {
+	l.seen[key(e)] = true
+	if e.Event == RunStarted && e.Model != "" && e.Time.After(l.starts[e.Model]) {
+		l.starts[e.Model] = e.Time
+	}
+}
+
+// LastStarts is, by model, the time of its latest run.started in the log.
+func (l *Log) LastStarts() map[string]time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.starts)
 }
 
 // Seen reports whether an event with the same bead, name and detail is in the log.
@@ -132,7 +153,7 @@ func (l *Log) Add(e Event) error {
 		e.Time = l.now()
 	}
 	e.Repo = l.repo
-	l.seen[key(e)] = true
+	l.index(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err

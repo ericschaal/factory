@@ -56,7 +56,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	p := d.policy(r)
 	mainCI, mainAge := d.observeMain(ctx, r)
+	paused := d.limitedProviders(ctrl)
 	var cands []pipeline.Candidate
+	views := map[string]pipeline.View{}
 	var merge []pipeline.View
 	for i := range open {
 		b := &open[i]
@@ -77,6 +79,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
+		v.Paused, v.LastStart = paused, d.lastStarts()
 		if stage == beads.StageMerge {
 			merge = append(merge, v)
 			continue
@@ -84,6 +87,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		switch a := pipeline.Decide(v, p).(type) {
 		case pipeline.Start:
 			cands = append(cands, pipeline.Candidate{Bead: b, Start: a})
+			views[b.ID] = v
 		default:
 			d.act(ctx, r, v, a)
 		}
@@ -105,7 +109,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	if fetched {
 		d.closeOutWaiting(ctx, r)
 	}
-	d.startRuns(ctx, r, ctrl, cands, busy)
+	d.startRuns(ctx, r, ctrl, cands, views, busy)
 	d.maybeRefine(ctx, r, ctrl)
 }
 
@@ -113,8 +117,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 // closed, before anything else is observed, so nothing merges, moves or
 // starts on a bead the lead dropped. A live run holding the bead is stopped,
 // once; its end frees the claim (finish) and a later tick drops the bead.
-// Another claim is waited for. The lead hears once, when a drop is done: a
-// dropped bead is closed and no longer listed.
+// Another claim is waited for. The lead hears once when a drop is done (a
+// dropped bead is closed and no longer listed), and once per distinct error
+// while it fails.
 func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.DropRequested)
 	if err != nil {
@@ -143,12 +148,12 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 		}
 		pr, err := r.findPR(ctx, b, s.PR)
 		if err != nil {
-			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			d.dropFailed(ctx, r, b, err)
 			continue
 		}
 		dropped, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
 		if err != nil {
-			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			d.dropFailed(ctx, r, b, err)
 			continue
 		}
 		if dropped {
@@ -168,6 +173,18 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}}.Message())
+	}
+}
+
+// dropFailed logs a drop that failed and tells the lead once per distinct
+// error: the drop is tried again each tick and the bead waits meanwhile.
+func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
+	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+	detail := oneLine(err.Error(), 160)
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail}); ok {
+		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+			Line: "Your drop failed: " + detail,
+			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}}.Message())
 	}
 }
 
@@ -313,9 +330,36 @@ func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.P
 	return r.GH.FindPR(ctx, "bead/"+b.ID)
 }
 
+// limitedProviders are the providers whose usage limit still holds.
+func (d *Dispatcher) limitedProviders(ctrl *config.Control) map[string]bool {
+	out := map[string]bool{}
+	for p := range ctrl.LimitUntil {
+		if pipeline.Limited(ctrl.LimitUntil, p, d.Now()) {
+			out[p] = true
+		}
+	}
+	return out
+}
+
+// lastStarts is when each model last started a run, in any repo's event log:
+// a provider's usage is shared by every repo.
+func (d *Dispatcher) lastStarts() map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, r := range d.Repos {
+		for m, t := range r.Log.LastStarts() {
+			if t.After(out[m]) {
+				out[m] = t
+			}
+		}
+	}
+	return out
+}
+
 // startRuns starts what Schedule picks, unless the factory is paused. A
-// candidate whose provider is at its usage limit waits.
-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, busy map[string]bool) {
+// candidate whose provider is at its usage limit waits. Each start is decided
+// again from its view with the starts made since, so the runs started in one
+// tick spread over a stage's models too.
+func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]bool) {
 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
 	if len(cands) == 0 {
 		return
@@ -341,12 +385,19 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 			slots.Refined++
 		}
 	}
+	p := d.policy(r)
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
 		s, err := r.state(ctx, c.Bead)
 		if err != nil {
 			continue
 		}
-		d.startRun(ctx, r, c.Bead, c.Start, s)
+		v := views[c.Bead.ID]
+		v.LastStart = d.lastStarts()
+		start, ok := pipeline.Decide(v, p).(pipeline.Start)
+		if !ok {
+			continue
+		}
+		d.startRun(ctx, r, c.Bead, start, s)
 	}
 }
 

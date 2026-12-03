@@ -38,9 +38,6 @@ var evalSkills = map[string]struct{ schema, decision, model string }{
 	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First()},
 }
 
-// evalBackends replay the cases, by provider, the prefix of a pinned model id.
-var evalBackends = map[string]agent.Backend{"claude": &agent.Claude{}}
-
 // evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs
 // such as "review-pr=agy:gemini-4-neon-xhigh", into the pinned model each
 // skill's cases run on. A skill it does not name keeps its default.
@@ -63,7 +60,7 @@ func evalModels(env string) (map[string]string, error) {
 		}
 		named[skill] = true
 		provider, id := agent.Split(model)
-		if _, ok := evalBackends[provider]; !ok || id == "" {
+		if _, ok := agent.Backends()[provider]; !ok || id == "" {
 			return nil, fmt.Errorf("%s=%s: no eval backend for provider %q", skill, model, provider)
 		}
 		models[skill] = model
@@ -118,7 +115,7 @@ func TestEval(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			// The grader is the same Claude model whichever provider answered.
-			runEval(t, filepath.Dir(p), pluginDir, evalRig{models, evalBackends, &agent.Claude{}})
+			runEval(t, filepath.Dir(p), pluginDir, evalRig{models, agent.Backends(), &agent.Claude{}})
 		})
 	}
 }

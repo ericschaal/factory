@@ -1,6 +1,9 @@
 package pipeline
 
-import "github.com/ericschaal/factory/internal/agent"
+import (
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/config"
+)
 
 // Why a bead is at stage:changes, read from the record that sent it there.
 const (
@@ -10,19 +13,18 @@ const (
 )
 
 // ChangesRun is the model and session of a changes run: the author's model,
-// in the author's session when ResumeSession allows it. A record with no
-// model, or one written before models were pinned to a provider, gives
-// fallback in a fresh session.
-func ChangesRun(s State, fallback string) (model, session string) {
-	a := s.Author
-	if a == nil || a.Model == "" || a.Model == "none" {
-		return fallback, ""
+// in the author's session when ResumeSession allows it. When the author's
+// provider is paused, or its record has no model pinned to a provider, the
+// run starts in a fresh session on ImplementModel's pick; ok is false when
+// that finds every model paused.
+func ChangesRun(v View, m config.Models) (model, session string, ok bool) {
+	if a := v.State.Author; a != nil {
+		if p, id := agent.Split(a.Model); p != "" && id != "" && !v.Paused[p] {
+			return a.Model, ResumeSession(v.State, a.Model), true
+		}
 	}
-	model = a.Model
-	if p, id := agent.Split(model); p == "" || id == "" {
-		model = fallback
-	}
-	return model, ResumeSession(s, model)
+	model, ok = ImplementModel(v, m)
+	return model, "", ok
 }
 
 // ResumeSession is the author's session a changes run on model resumes, ""

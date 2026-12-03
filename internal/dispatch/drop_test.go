@@ -188,7 +188,8 @@ func TestE2EDropTwice(t *testing.T) {
 }
 
 // A bead at the head of the merge line, approved and green, with a drop
-// request, is never merged by the dispatcher, even while the drop fails.
+// request, is never merged by the dispatcher, even while the drop fails. The
+// lead hears of the failure once, with the error, however many ticks it lasts.
 func TestE2EDropBeatsMerge(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.readyToMerge("Race")
@@ -199,14 +200,27 @@ func TestE2EDropBeatsMerge(t *testing.T) {
 	h.gh.closeErr = "GitHub is down"
 	h.gh.mu.Unlock()
 	h.tick()
+	h.tick()
 	if st := h.gh.find("1").state; st != "OPEN" {
 		t.Fatalf("PR state %s while the drop fails, want OPEN", st)
+	}
+	var failed []string
+	for _, m := range strings.Split(h.n.texts(), "\n---\n") {
+		if strings.Contains(m, "🛑 Stuck") && strings.Contains(m, id) {
+			failed = append(failed, m)
+		}
+	}
+	if len(failed) != 1 || !strings.Contains(failed[0], "GitHub is down") {
+		t.Fatalf("failure notices for %s: %q, want one naming the error", id, failed)
 	}
 	h.gh.mu.Lock()
 	h.gh.closeErr = ""
 	h.gh.mu.Unlock()
 	h.tick()
 	h.assertDropped(id)
+	if n := h.dropNotices(); n != 1 {
+		t.Errorf("%d drop notices, want 1:\n%s", n, h.n.texts())
+	}
 	if now, _ := h.gh.git("rev-parse", "main"); now != main {
 		t.Errorf("main moved from %s to %s", main, now)
 	}

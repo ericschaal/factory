@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,9 +138,8 @@ type Models struct {
 	Plan           ModelList `toml:"plan"`
 	Implement      ModelList `toml:"implement"`
 	ImplementRetry ModelList `toml:"implement_retry"`
-	// Review reviews with its first entry.
-	Review ModelList `toml:"review"`
-	Helper ModelList `toml:"helper"`
+	Review         ModelList `toml:"review"`
+	Helper         ModelList `toml:"helper"`
 }
 
 // roles are the models keys with their field, for the defaults and the checks.
@@ -153,6 +153,17 @@ func (m *Models) roles() []struct {
 	}{
 		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_retry", &m.ImplementRetry},
 		{"review", &m.Review}, {"helper", &m.Helper},
+	}
+}
+
+// Roles yields each models key with its pinned ids.
+func (m *Models) Roles() iter.Seq2[string, ModelList] {
+	return func(yield func(string, ModelList) bool) {
+		for _, r := range m.roles() {
+			if !yield(r.key, *r.list) {
+				return
+			}
+		}
 	}
 }
 
@@ -198,7 +209,7 @@ func (m *ModelList) UnmarshalTOML(v any) error {
 	return nil
 }
 
-// First is the model the role runs with.
+// First is the model of a role that runs one model (plan, helper).
 func (m ModelList) First() string {
 	if len(m) == 0 {
 		return ""
