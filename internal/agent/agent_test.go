@@ -77,6 +77,35 @@ func TestParseLogUsageLimit(t *testing.T) {
 	}
 }
 
+// The run is judged on its last turn: stderr cannot turn a turn that
+// succeeded into a limit, nor an earlier turn's limit outlive a resume.
+func TestParseLogLastTurn(t *testing.T) {
+	for _, c := range []struct {
+		log       string
+		wantLimit bool
+	}{
+		{"success-stderr-limit.jsonl", false},
+		{"success-trailing-stderr.jsonl", false},
+		{"resumed-success.jsonl", false},
+		{"resumed-open-limit.jsonl", true},
+		{"failed-stderr-limit.jsonl", true},
+	} {
+		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {
+			var r Result
+			ParseLog(filepath.Join("testdata", "claude", c.log), &r, time.Now())
+			if r.Limit != c.wantLimit {
+				t.Fatalf("limit %v (%q), want %v", r.Limit, r.LimitLine, c.wantLimit)
+			}
+			if c.wantLimit && r.LimitReset.Unix() != 1796200000 {
+				t.Errorf("reset %v, want 1796200000", r.LimitReset)
+			}
+			if !c.wantLimit && string(r.Structured) != `{"outcome":"done"}` {
+				t.Errorf("structured %s, want the last result's", r.Structured)
+			}
+		})
+	}
+}
+
 func TestParseLogStructured(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
 	// A run, then a repair turn resumed into the same log: the last result wins.
