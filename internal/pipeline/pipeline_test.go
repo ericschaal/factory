@@ -320,6 +320,13 @@ func TestDecideModelLabel(t *testing.T) {
 				if n := len(e.Question.Options); n < 2 {
 					t.Errorf("question has %d options, want at least 2", n)
 				}
+				// The label is fixed by hand before the bead can run, so no option
+				// (OK included) reopens it on its own.
+				for i, o := range e.Question.Options {
+					if o.Lead != contract.LeadActs {
+						t.Errorf("option %c %q does not ask the lead to act first", 'A'+i, o.Choice)
+					}
+				}
 			})
 		}
 	}

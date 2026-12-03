@@ -31,7 +31,18 @@ type Question struct {
 type Option struct {
 	Choice      string `json:"choice" min:"1" desc:"What to do, without a letter."`
 	Consequence string `json:"consequence" min:"1" desc:"What follows from it."`
+	// Lead is what the option asks the lead to do before the bead can go on:
+	// "" for none (the choice is the whole answer), LeadActs or LeadTakes.
+	Lead string `json:"lead,omitempty" schema:"-"`
 }
+
+// What an option asks of the lead (Option.Lead).
+const (
+	// LeadActs: the lead does something first, then answers again.
+	LeadActs = "acts"
+	// LeadTakes: the lead takes the bead over and moves it on by hand.
+	LeadTakes = "takes"
+)
 
 // Text renders the whole question in plain text, for a record or a message
 // with no buttons.

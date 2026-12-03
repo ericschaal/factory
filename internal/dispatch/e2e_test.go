@@ -539,6 +539,133 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	}
 }
 
+// press presses choice ("ok", a letter) on the bead's latest question and
+// returns the reply.
+func (h *harness) press(id, choice string) string {
+	h.t.Helper()
+	s, _, err := pipeline.LoadState(h.show(id))
+	if err != nil || s.Question == nil {
+		h.t.Fatalf("%s: no question to press %s on: %v", id, choice, err)
+	}
+	before := len(h.n.messages())
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, s.Question.ID, choice)})
+	ms := h.n.messages()
+	if len(ms) != before+1 {
+		h.t.Fatalf("%d replies to %s, want 1", len(ms)-before, choice)
+	}
+	return ms[before].Text
+}
+
+// startsNone ticks n times and fails if a run starts.
+func (h *harness) startsNone(n int) {
+	h.t.Helper()
+	h.be.mu.Lock()
+	before := len(h.be.specs)
+	h.be.mu.Unlock()
+	for range n {
+		h.tick()
+	}
+	h.be.mu.Lock()
+	defer h.be.mu.Unlock()
+	if len(h.be.specs) != before {
+		h.t.Errorf("%d runs started over %d ticks, want none: %+v", len(h.be.specs)-before, n, h.be.specs[before:])
+	}
+}
+
+// An option that asks the lead to act first records the choice and starts
+// nothing: the bead waits until the lead answers again, and the next run
+// gets the choice with the answer.
+func TestE2EActFirstWaitsForTheLead(t *testing.T) {
+	h := newHarness(t, 1, true)
+	var mu sync.Mutex
+	var answers []string // each run's answer from the lead, in its brief
+	runs := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(answers)
+	}
+	h.be.script = func(s agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			if !s.Resume {
+				mu.Lock()
+				answers = append(answers, h.job(s).Implement.In.Answer)
+				mu.Unlock()
+			}
+			return agent.Result{Text: "oops"}
+		}
+	}
+	id := h.bead("Crashy", "c.txt", "c\n")
+	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	chose := "Go with B: Read the run log, then reply with what to change."
+	if got := h.press(id, "B"); !strings.Contains(got, "noted") {
+		t.Errorf("B replied %q", got)
+	}
+	waits := func() {
+		t.Helper()
+		b := h.show(id)
+		s, _, _ := pipeline.LoadState(b)
+		if b.Status != "blocked" || !b.Has(beads.NeedsHuman) || s.Answer != chose {
+			t.Fatalf("after B: status %s, labels %v, answer %q", b.Status, b.Labels, s.Answer)
+		}
+	}
+	waits()
+	h.startsNone(3)
+	waits()
+	again := h.press(id, "B")
+	if !strings.Contains(again, "noted already") {
+		t.Errorf("a second B replied %q", again)
+	}
+	waits()
+
+	// The lead answers again by replying to that message.
+	n := len(runs())
+	h.d.HandleReply(h.ctx, notify.Reply{Text: "Use the other API.", ReplyTo: again})
+	if b := h.show(id); b.Status != "open" || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after the reply: status %s, labels %v", b.Status, b.Labels)
+	}
+	h.until("ran again", 5, func() bool { return len(runs()) > n })
+	if got, want := runs()[n], chose+"\n\nUse the other API."; got != want {
+		t.Errorf("the run after the answer got %q, want %q", got, want)
+	}
+}
+
+// Take it over hands the bead to the lead: blocked without needs-human, and
+// no run starts on it.
+func TestE2ETakeItOverHoldsTheBead(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.r.Cfg.Review.MaxRounds = 1
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		rev.Verdict = "changes"
+		rev.Changes = []contract.Change{{Kind: "tests", File: "o.txt", Problem: "untested", Fix: "test it"}}
+		return rev
+	}
+	id := h.bead("Over to you", "o.txt", "o\n")
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if s, _, _ := pipeline.LoadState(h.show(id)); !strings.Contains(s.Question.OptionsText(), "B) Take it over") {
+		t.Fatalf("not the review rounds question:\n%s", s.Question.Text())
+	}
+	if got := h.press(id, "B"); !strings.Contains(got, "is yours") {
+		t.Errorf("B replied %q", got)
+	}
+	held := func() {
+		t.Helper()
+		if b := h.show(id); b.Status != "blocked" || b.Has(beads.NeedsHuman) || b.Stage() != beads.StageReview {
+			t.Fatalf("after Take it over: status %s, labels %v", b.Status, b.Labels)
+		}
+	}
+	held()
+	h.startsNone(3)
+	held()
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, fmt.Sprintf("%-9s %s", "held", id)) {
+		t.Errorf("status does not list it as held:\n%s", st)
+	}
+	if got := h.press(id, "A"); !strings.Contains(got, "not waiting on you") {
+		t.Errorf("a press after Take it over replied %q", got)
+	}
+	held()
+}
+
 func TestE2ETimeout(t *testing.T) {
 	h := newHarness(t, 1, true)
 	h.d.Timeout = time.Nanosecond

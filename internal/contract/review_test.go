@@ -32,7 +32,7 @@ func merge(in ReviewInput) Review {
 
 func TestReviewCheck(t *testing.T) {
 	exists := func(f string) bool { return f == "new.go" || f == "old.go" }
-	q := &Question{Ask: "?", Options: []Option{{"x", "y"}, {"z", "w"}}, Pick: "B", Why: "w"}
+	q := &Question{Ask: "?", Options: []Option{{Choice: "x", Consequence: "y"}, {Choice: "z", Consequence: "w"}}, Pick: "B", Why: "w"}
 	cases := []struct {
 		name  string
 		round int
@@ -181,7 +181,7 @@ func TestBodyAndHandoff(t *testing.T) {
 
 func TestQuestionText(t *testing.T) {
 	q := Question{Proposal: "I'll keep it.", Ask: "Which?",
-		Options: []Option{{"Keep", "nothing changes"}, {"Drop", ""}}, Pick: "A", Why: "cheaper"}
+		Options: []Option{{Choice: "Keep", Consequence: "nothing changes"}, {Choice: "Drop", Consequence: ""}}, Pick: "A", Why: "cheaper"}
 	want := "I'll keep it.\n\nWhich?\n\nA) Keep: nothing changes\nB) Drop\nRecommended: A, because cheaper\n"
 	if got := q.Text(); got != want {
 		t.Errorf("%q", got)
@@ -205,7 +205,7 @@ func TestQuestionCheck(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{"a", "x"}, {"b", "y"}}, Pick: c.pick, Why: "w"}
+			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: c.pick, Why: "w"}
 			var errs []string
 			q.check("/question", &errs)
 			got := strings.Join(errs, "; ")
