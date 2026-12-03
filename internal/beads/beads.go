@@ -24,6 +24,23 @@ const (
 	NeedsHuman     = "needs-human"
 )
 
+// Draft labels a ready bead that a factory plan conversation filed or
+// groomed: it stays out of the pipeline until the lead's go queues it. A
+// draft also carries DraftOf(its conversation), DraftTo(the stage go gives
+// it) and, when the conversation created it, DraftFiled.
+const (
+	Draft      = "draft"
+	DraftFiled = "draft-filed"
+	draftOf    = "draft-of:"
+	draftTo    = "draft-to:"
+)
+
+// DraftOf is the label naming a draft's conversation.
+func DraftOf(conversation string) string { return draftOf + conversation }
+
+// DraftTo is the label naming the stage a draft is queued to.
+func DraftTo(stage string) string { return draftTo + stage }
+
 // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
 // and nothing was written.
 var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
@@ -81,6 +98,29 @@ func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "a
 
 // ModelOverride returns the model: label value, "" if none.
 func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
+
+// DraftConversation is the conversation whose draft the bead is, "" when it
+// is not a draft.
+func (b *Bead) DraftConversation() string {
+	if !b.Has(Draft) {
+		return ""
+	}
+	return strings.TrimPrefix(b.prefixed(draftOf), draftOf)
+}
+
+// DraftStage is the stage the lead's go gives the draft.
+func (b *Bead) DraftStage() string { return strings.TrimPrefix(b.prefixed(draftTo), draftTo) }
+
+// DraftLabels are the bead's labels that make it a draft.
+func (b *Bead) DraftLabels() []string {
+	var out []string
+	for _, l := range b.Labels {
+		if l == Draft || l == DraftFiled || strings.HasPrefix(l, draftOf) || strings.HasPrefix(l, draftTo) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
 
 func (b *Bead) prefixed(p string) string {
 	for _, l := range b.Labels {
@@ -266,6 +306,13 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 // Close closes a bead with a reason.
 func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
 	_, err := c.bd(ctx, "--actor", actor, "close", id, "--reason", reason)
+	return err
+}
+
+// Delete deletes beads for good. bd has no guard on it: check the beads just
+// before.
+func (c *Client) Delete(ctx context.Context, actor string, ids ...string) error {
+	_, err := c.bd(ctx, append([]string{"--actor", actor, "delete"}, append(ids, "--force")...)...)
 	return err
 }
 

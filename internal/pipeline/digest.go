@@ -69,7 +69,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 				q = db.State.Question.Proposal
 			}
 			d.Waiting = append(d.Waiting, Waiting{ID: b.ID, Title: b.Title, Stage: b.Stage(), Question: q, Since: since})
-		case inPipelineStage(b.Stage()) && b.Status != "in_progress" && hasRecord && now.Sub(since) > DigestStuckAfter:
+		case InPipeline(&b) && b.Status != "in_progress" && hasRecord && now.Sub(since) > DigestStuckAfter:
 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
 		}
 	}
@@ -93,18 +93,11 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 }
 
 // Unplanned reports whether b is waiting for planning: an open bead with no
-// stage that does not wait on the lead. An epic never takes a stage (its
-// children do), and an in_progress or blocked bead is someone's work already.
+// stage that does not wait on the lead or, as a draft, on its go. An epic
+// never takes a stage (its children do), and an in_progress or blocked bead
+// is someone's work already.
 func Unplanned(b *beads.Bead) bool {
-	return b.Stage() == "" && !b.Has(beads.NeedsHuman) && b.Type != "epic" && b.Status == "open"
-}
-
-func inPipelineStage(s string) bool {
-	switch s {
-	case beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge:
-		return true
-	}
-	return false
+	return b.Stage() == "" && !b.Has(beads.NeedsHuman) && !b.Has(beads.Draft) && b.Type != "epic" && b.Status == "open"
 }
 
 func stuckReason(db DigestBead) string {

@@ -417,7 +417,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		}
 		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
 		rank := map[string]int{}
-		for i, s := range pipelineStages {
+		for i, s := range pipeline.Stages {
 			rank[s] = i // sorted high first: merge first, implement last
 		}
 		sort.SliceStable(all, func(i, j int) bool {
@@ -432,7 +432,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			if pipeline.Unplanned(&x) {
 				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 			}
-			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
+			if !pipeline.InPipeline(&x) || x.Has(beads.NeedsHuman) {
 				continue // a bead waiting on the lead is in the section above
 			}
 			state := statusWord(&x)
