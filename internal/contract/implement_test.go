@@ -116,22 +116,35 @@ func TestImplementCheck(t *testing.T) {
 }
 
 func TestImplementBriefUnpushedCommits(t *testing.T) {
-	const line = "The worktree has commits the PR (at p0) lacks, from an earlier round"
+	const line = "The worktree has commits the PR"
 	cases := []struct {
 		name string
 		edit func(*ImplementInput)
-		want bool
+		want []string // the line's parts, in order; none: no such line
 	}{
-		{"start is the PR head", func(*ImplementInput) {}, false},
-		{"start is ahead of the PR", func(in *ImplementInput) { in.PR.Head = "p0" }, true},
-		{"no PR", func(in *ImplementInput) { in.PR = nil }, false},
+		{"start is the PR head", func(*ImplementInput) {}, nil},
+		{"start is ahead of the PR", func(in *ImplementInput) { in.PR.Head = "p0" },
+			[]string{line + " (at p0) lacks, from an earlier round", "A done result pushes them"}},
+		{"no PR", func(in *ImplementInput) { in.PR = nil }, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			in := implementInput("changes")
 			c.edit(&in)
-			if got := strings.Contains(in.Brief(), line); got != c.want {
-				t.Errorf("brief has the unpushed line: %v, want %v\n%s", got, c.want, in.Brief())
+			brief := in.Brief()
+			if c.want == nil {
+				if strings.Contains(brief, line) {
+					t.Errorf("brief says the worktree is ahead of the PR:\n%s", brief)
+				}
+				return
+			}
+			rest := brief
+			for _, w := range c.want {
+				i := strings.Index(rest, w)
+				if i < 0 {
+					t.Fatalf("brief lacks %q after the earlier parts:\n%s", w, brief)
+				}
+				rest = rest[i+len(w):]
 			}
 		})
 	}
