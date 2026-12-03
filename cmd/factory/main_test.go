@@ -170,7 +170,8 @@ func TestFindRepo(t *testing.T) {
 		{"cwd repo lacks it, another has it", "/src/a", []*dispatch.Repo{b}, b, ""},
 		{"no repo has it", "/src/a", nil, nil, "B-123"},
 		{"cwd outside every repo", "/elsewhere", []*dispatch.Repo{c}, c, ""},
-		{"sibling directory sharing a prefix is outside", "/src/a..x", []*dispatch.Repo{b}, b, ""},
+		{"sibling directory sharing a prefix is outside", "/src/a..x", []*dispatch.Repo{a, b}, nil, "a, b"},
+		{"subdirectory named like .. is inside", "/src/a/..x", []*dispatch.Repo{a, b}, a, ""},
 		{"two other repos have it", "/elsewhere", []*dispatch.Repo{a, b}, nil, "a, b"},
 	}
 	for _, tt := range tests {
