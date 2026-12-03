@@ -265,6 +265,12 @@ func (r *Repo) ReviewPath(bead string) string {
 	return filepath.Join(r.WorktreesDir(), "review-"+bead)
 }
 
+// RefinePath is where a refinement round sees the default branch, detached.
+// A repo has one round at a time, so it has one path.
+func (r *Repo) RefinePath() string {
+	return filepath.Join(r.WorktreesDir(), "refine")
+}
+
 // CheckoutDetached puts a fresh detached worktree of sha at path, replacing
 // any left there.
 func (r *Repo) CheckoutDetached(ctx context.Context, path, sha string) error {
