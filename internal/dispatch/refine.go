@@ -177,8 +177,9 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 	d.mu.Lock()
 	delete(d.refines, r.Name)
 	d.mu.Unlock()
-	if res.Limit {
-		d.pauseForLimit(ctx, r.Cfg.Models.Plan.First(), res)
+	var limit *agent.LimitError
+	if errors.As(res.Err, &limit) {
+		d.pauseForLimit(ctx, r.Cfg.Models.Plan.First(), limit)
 	}
 	if failure != "" {
 		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
@@ -229,7 +230,8 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 		stop := time.AfterFunc(d.Timeout, run.Kill)
 		res := run.Wait()
 		stop.Stop()
-		if res.Limit {
+		var limit *agent.LimitError
+		if errors.As(res.Err, &limit) {
 			return nil, "", res, false
 		}
 		err = errNoResult

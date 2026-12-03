@@ -733,7 +733,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	h.be.script = func(s agent.Spec) script {
 		if limited {
 			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: time.Now().Add(time.Hour)}
+				return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
 			}
 		}
 		return h.implement
@@ -774,7 +774,7 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 	h.d.Backends["other"] = other
 	h.be.script = func(agent.Spec) script {
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: time.Now().Add(time.Hour)}
+			return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
 		}
 	}
 	limited := h.bead("On Claude", "c.txt", "c\n")
@@ -1485,7 +1485,7 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	h.be.script = func(s agent.Spec) script {
 		if s.Resume {
 			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{ResumeFailed: true, IsError: true}
+				return agent.Result{Err: agent.ErrSessionNotFound, IsError: true}
 			}
 		}
 		if s.JSONSchema == reviewSchema {
@@ -2155,7 +2155,7 @@ func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
 	reset := time.Now().Add(time.Hour)
 	h.be.script = func(agent.Spec) script {
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: reset}
+			return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: reset}}
 		}
 	}
 	h.d.plan(h.ctx, "add CSV export")

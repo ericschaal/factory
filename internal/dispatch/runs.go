@@ -274,8 +274,10 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.finishDropped(ctx, lr)
 		return
 	}
+	var limit *agent.LimitError
+	isLimit := errors.As(e.Result.Err, &limit)
 	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id && e.Setup == nil &&
-		!e.TimedOut && !e.Lost && !e.Result.Limit && !e.Result.ResumeFailed {
+		!e.TimedOut && !e.Lost && !isLimit && !errors.Is(e.Result.Err, agent.ErrSessionNotFound) {
 		d.finishJob(ctx, lr, s, e)
 		return
 	}
@@ -308,8 +310,8 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		return // the new process owns the pid file
 	case pipeline.Interrupted:
 		why := "the dispatcher stopped while it ran"
-		if e.Result.Limit {
-			why = "usage limit: " + e.Result.LimitLine
+		if isLimit {
+			why = "usage limit: " + limit.Line
 		}
 		// The record's session is what the next run resumes: only an
 		// implement run's, whose work is in the bead's worktree.
@@ -319,8 +321,8 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.releaseRun(ctx, lr, s, "open", runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil)
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why
 		_ = r.Log.Add(ev)
-		if e.Result.Limit {
-			d.pauseForLimit(ctx, lr.start.Model, e.Result)
+		if isLimit {
+			d.pauseForLimit(ctx, lr.start.Model, limit)
 		}
 	case pipeline.Failed:
 		d.finishFailed(ctx, lr, e, "")
@@ -462,9 +464,9 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 // pauseForLimit stops new runs on model's provider until the limit resets,
 // or for an hour when the reset time is unknown (the next start is the
 // probe). Runs on other providers go on starting.
-func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, res agent.Result) {
+func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *agent.LimitError) {
 	provider, _ := agent.Split(model)
-	until := res.LimitReset
+	until := limit.Reset
 	if until.IsZero() || until.Before(d.Now()) {
 		until = d.Now().Add(LimitProbe)
 	}

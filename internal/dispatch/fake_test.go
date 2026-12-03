@@ -401,9 +401,7 @@ func (f *fakeBackend) Parse(logPath string, now time.Time) agent.Result {
 	f.mu.Lock()
 	f.parsed = append(f.parsed, logPath)
 	f.mu.Unlock()
-	var r agent.Result
-	agent.ParseLog(logPath, &r, now)
-	return r
+	return (&agent.Claude{}).Parse(logPath, now)
 }
 
 func (f *fakeBackend) Ask(context.Context, string, string, string) (string, error) {
