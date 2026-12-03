@@ -15,6 +15,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // assertDropped checks everything one drop leaves behind: the PR closed, the
@@ -494,6 +495,147 @@ func TestEscalatedButtons(t *testing.T) {
 			if !slices.Equal(labels, c.labels) {
 				t.Fatalf("buttons %v, want %v", labels, c.labels)
 			}
+		})
+	}
+}
+
+// factory drop writes the same request as /drop and says when the
+// dispatcher carries it out; status shows the bead as dropping until it
+// closes, and a second factory drop says it is already dropped.
+func TestE2EFactoryDrop(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Dropped")
+	msg, err := Drop(h.ctx, h.r, id)
+	if err != nil || !strings.Contains(msg, "drops it when factory run starts") {
+		t.Fatalf("Drop = %q, %v", msg, err)
+	}
+	if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) {
+		t.Fatalf("Drop did more or less than write the request: %+v", b)
+	}
+	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
+		t.Errorf("status does not show the bead dropping:\n%s", st)
+	}
+	f, err := Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err = Drop(h.ctx, h.r, id)
+	f.Close()
+	if err != nil || !strings.Contains(msg, "drops it on its next tick") {
+		t.Fatalf("Drop with the dispatcher running = %q, %v", msg, err)
+	}
+	h.tick()
+	h.assertDropped(id)
+	if st := Status(h.ctx, h.global, h.d.Repos); strings.Contains(st, id) {
+		t.Errorf("status still lists the dropped bead:\n%s", st)
+	}
+	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already dropped") {
+		t.Fatalf("Drop after the drop = %q, %v", msg, err)
+	}
+}
+
+// factory drop on a merged bead writes nothing, says it is too late and is
+// no error; only a bead it cannot read is.
+func TestE2EFactoryDropClosed(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Merged", "m.txt", "m\n")
+	h.until("merged", 20, h.closed(id))
+	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already merged: too late") {
+		t.Fatalf("Drop = %q, %v", msg, err)
+	}
+	if b := h.show(id); b.Has(beads.DropRequested) {
+		t.Errorf("Drop wrote a request on a closed bead: %v", b.Labels)
+	}
+	if msg, err := Drop(h.ctx, h.r, id+"-missing"); err == nil {
+		t.Errorf("Drop of a missing bead = %q, want an error", msg)
+	}
+}
+
+// A bead waiting on the lead that the lead asked to drop is listed as
+// dropping, not as a question to answer.
+func TestE2EStatusDroppingInsteadOfNeedsYou(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Asks", "a.txt", "a\n")
+	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", Started: time.Now(), Ended: time.Now(),
+		Question: &contract.Question{Proposal: "Split it.", Ask: "Split it?",
+			Options: []contract.Option{{Choice: "yes", Consequence: "two"}, {Choice: "no", Consequence: "one"}}, Pick: "A", Why: "small"}}
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Drop(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	st := Status(h.ctx, h.global, h.d.Repos)
+	if strings.Contains(st, "answer "+id) || !strings.Contains(st, "dropping  "+id) {
+		t.Errorf("status = \n%s", st)
+	}
+}
+
+// A deferred bead the lead asked to drop shows as dropping too: the tick
+// drops it, though status lists no other deferred bead.
+func TestE2EStatusDroppingDeferred(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Later", "l.txt", "l\n")
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "deferred"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := Status(h.ctx, h.global, h.d.Repos); strings.Contains(st, id) {
+		t.Fatalf("status lists a deferred bead with no drop request:\n%s", st)
+	}
+	if _, err := Drop(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
+		t.Errorf("status = \n%s", st)
+	}
+}
+
+// factory drop can write its request after a tick listed the bead; a
+// merge, or a merge queue's enqueue, reads the bead again and leaves the PR
+// to the drop.
+func TestMergeSkipsDropRequestedAfterSnapshot(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		queued bool
+		act    func(h *harness, v pipeline.View)
+	}{
+		{"merge", false, func(h *harness, v pipeline.View) {
+			h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid})
+		}},
+		{"enqueue", true, func(h *harness, v pipeline.View) {
+			h.d.enqueue(h.ctx, h.r, v, pipeline.Enqueue{Head: v.PR.HeadRefOid})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.readyToMerge("Late request")
+			v, err := h.r.observe(h.ctx, h.show(id), true)
+			if err != nil || v.PR == nil {
+				t.Fatalf("observe: %v, PR %v", err, v.PR)
+			}
+			h.request(id)
+			if v.Bead.Has(beads.DropRequested) {
+				t.Fatal("the snapshot already has the request")
+			}
+			main, _ := h.gh.git("rev-parse", "main")
+			h.gh.mu.Lock()
+			h.gh.queued = c.queued
+			h.gh.mu.Unlock()
+			c.act(h, v)
+			h.gh.mu.Lock()
+			queues := h.gh.queues
+			h.gh.mu.Unlock()
+			if queues != 0 {
+				t.Errorf("GitHub asked to queue the merge %d times", queues)
+			}
+			if st := h.gh.find("1").state; st != "OPEN" {
+				t.Fatalf("PR state %s, want OPEN", st)
+			}
+			if now, _ := h.gh.git("rev-parse", "main"); now != main {
+				t.Errorf("main moved from %s to %s", main, now)
+			}
+			h.tick()
+			h.assertDropped(id)
 		})
 	}
 }
