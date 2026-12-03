@@ -128,15 +128,14 @@ func (r *Repo) prepareWorktree(ctx context.Context, bead, branch, base string) (
 	} else if p != "" {
 		return p, nil
 	}
+	// Drop registrations whose folder is gone: they would keep the branch
+	// checked out and the path taken, so `worktree add` would refuse both.
+	if _, err := r.git(ctx, "worktree", "prune"); err != nil {
+		return "", err
+	}
 	path := r.WorktreePath(bead)
-	if _, err := os.Stat(path); err == nil {
-		// A leftover folder that git no longer tracks as a worktree.
-		if _, err := r.git(ctx, "worktree", "prune"); err != nil {
-			return "", err
-		}
-		if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
-			return "", fmt.Errorf("%s exists and is not a worktree of %s", path, branch)
-		}
+	if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
+		return "", fmt.Errorf("%s exists and is not a worktree of %s", path, branch)
 	}
 	if err := os.MkdirAll(r.WorktreesDir(), 0o755); err != nil {
 		return "", err
@@ -175,7 +174,8 @@ func (r *Repo) hasRef(ctx context.Context, ref string) bool {
 }
 
 // worktreeFor returns the path of the worktree that has branch checked out,
-// with symlinks resolved.
+// with symlinks resolved. A worktree whose folder is gone does not count:
+// git still lists it until `worktree prune`.
 func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 	out, err := r.git(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -191,6 +191,9 @@ func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 			if wt == resolved(r.Dir) {
 				return "", fmt.Errorf("branch %s is checked out in the main checkout", branch)
 			}
+			if !dirExists(wt) {
+				return "", nil
+			}
 			return wt, nil
 		}
 	}
@@ -201,6 +204,11 @@ func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 // step tolerates the thing already being gone, so it can run twice.
 func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
 	var errs []error
+	// A registration whose folder is gone would keep the branch from being
+	// deleted, and worktreeFor skips it.
+	if _, err := r.git(ctx, "worktree", "prune"); err != nil {
+		errs = append(errs, err)
+	}
 	if p, err := r.worktreeFor(ctx, branch); err == nil && p != "" {
 		if _, err := r.git(ctx, "worktree", "remove", "--force", p); err != nil {
 			errs = append(errs, err)
