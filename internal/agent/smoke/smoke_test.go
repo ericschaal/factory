@@ -92,8 +92,10 @@ func TestAgySmoke(t *testing.T) {
 	if os.Getenv("FACTORY_SMOKE") == "" {
 		t.Skip("set FACTORY_SMOKE=1 to run real agy runs")
 	}
-	if _, err := exec.LookPath("agy"); err != nil {
-		t.Skip("agy is not on PATH")
+	for _, tool := range []string{"agy", "git", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " is not on PATH")
+		}
 	}
 	model := "gemini-4-neon-low"
 	root, err := filepath.EvalSymlinks(t.TempDir())

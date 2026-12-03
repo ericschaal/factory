@@ -268,8 +268,8 @@ type agyUsage struct {
 				Description string `json:"description"`
 				Buckets     []struct {
 					Name string `json:"name"`
-					// Remaining is omitted at 0: agy writes protojson, which
-					// leaves out zero values.
+					// A bucket without it counts as used up, so a 0 left out
+					// of the JSON still stops runs.
 					Remaining *float64 `json:"remaining_fraction"`
 					ResetTime string   `json:"reset_time"`
 				} `json:"buckets"`

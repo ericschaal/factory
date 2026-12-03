@@ -74,8 +74,8 @@ var (
 )
 
 // agyTools maps the tool names agy's PreToolUse hook sees (its step types)
-// to the Claude Code tools whose rules govern them. agy has no search tool
-// of its own: searches run through run_command, so they need Bash.
+// to the Claude Code tools whose rules govern them. A search agy runs
+// through run_command is a command, so it needs Bash.
 var agyTools = map[string]family{
 	"read_file": readFamily, "view_file": readFamily, "list_dir": readFamily,
 	"grep_search": readFamily, "find_by_name": readFamily,

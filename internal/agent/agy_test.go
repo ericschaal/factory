@@ -135,6 +135,11 @@ func TestUsageLimit(t *testing.T) {
 			}
 		})
 	}
+	// A remaining share written as 0 is used up too.
+	zero := `{"command":{"data":{"groups":[{"name":"G","description":"Models within this group: Gemini 4 Neon","buckets":[{"name":"5h","remaining_fraction":0,"reset_time":"2026-12-03T14:27:51Z"}]}]}}}`
+	if limit, at, _ := UsageLimit([]byte(zero), "gemini-4-neon-low"); !limit || !at.Equal(reset) {
+		t.Fatalf("UsageLimit = %v, %v", limit, at)
+	}
 	// An unknown reset time stays unknown.
 	raw := `{"command":{"data":{"groups":[{"name":"G","description":"Models within this group: Gemini 4 Neon","buckets":[{"name":"Weekly","reset_time":"1970-01-01T00:00:00Z"}]}]}}}`
 	if limit, at, _ := UsageLimit([]byte(raw), "gemini-4-neon-low"); !limit || !at.IsZero() {
@@ -142,24 +147,45 @@ func TestUsageLimit(t *testing.T) {
 	}
 }
 
+// fakeAgy writes an agy that prints its environment's policy and binary on
+// stderr and then a result: a typed one, or with FAKE_AGY=fail an error
+// and exit 1. agy usage --json prints the used-up fixture.
+func fakeAgy(t *testing.T) string {
+	t.Helper()
+	usage, err := filepath.Abs(filepath.Join("testdata", "agy", "usage-exhausted.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agy")
+	script := `#!/bin/sh
+if [ "$1" = usage ]; then cat '` + usage + `'; exit 0; fi
+echo "$FACTORY_POLICY $FACTORY_BIN" >&2
+echo '{"event":"init","conversation_id":"c9","init":{"model":"gemini-4-neon-low"}}'
+if [ "$FAKE_AGY" = fail ]; then
+  echo '{"event":"result","result":{"conversation_id":"c9","status":"ERROR","error":"the model stopped"}}'
+  exit 1
+fi
+echo '{"event":"result","result":{"conversation_id":"c9","status":"SUCCESS","response":"ok","structured_output":{"a":1}}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
 // Start writes the run's policy and installs the hook; the run's environment
 // names both to the hook.
 func TestAgyStart(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "agy")
-	// A fake agy that prints its environment's policy and a result line.
-	os.WriteFile(bin, []byte("#!/bin/sh\necho \"$FACTORY_POLICY $FACTORY_BIN\" >&2\n"+
-		`echo '{"event":"init","conversation_id":"c9","init":{"model":"m"}}'`+"\n"+
-		`echo '{"event":"result","result":{"conversation_id":"c9","status":"SUCCESS","response":"ok","structured_output":{"a":1}}}'`+"\n"), 0o755)
-	a := &Agy{Bin: bin, Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
-	s := Spec{Dir: dir, Model: "m", Prompt: "go", SessionID: "ignored", AllowedTools: []string{"Read"},
+	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
+	s := Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", SessionID: "ignored", AllowedTools: []string{"Read"},
 		DisallowedTools: []string{"Bash(git push:*)"}, LogPath: filepath.Join(dir, "runs", "r1.log"), PIDPath: filepath.Join(dir, "r1.pid")}
 	run, err := a.Start(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res := run.Wait()
-	if res.SessionID != "c9" || string(res.Structured) != `{"a":1}` || res.IsError {
+	if res.SessionID != "c9" || string(res.Structured) != `{"a":1}` || res.IsError || res.Limit {
 		t.Fatalf("result %+v", res)
 	}
 	policy := filepath.Join(dir, "runs", "r1.policy.json")
@@ -179,5 +205,36 @@ func TestAgyStart(t *testing.T) {
 	}
 	if b, err := os.ReadFile(a.HooksFile); err != nil || !strings.Contains(string(b), "hook pretool") {
 		t.Fatalf("hook not installed: %s %v", b, err)
+	}
+}
+
+// A failed run reads agy usage: a used-up quota of its model's group is a
+// limit, until the quota resets.
+func TestAgyFailedRunReadsUsage(t *testing.T) {
+	dir := t.TempDir()
+	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
+	s := Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", Env: []string{"FAKE_AGY=fail"}, LogPath: filepath.Join(dir, "r2.log")}
+	run, err := a.Start(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := run.Wait()
+	if res.ExitCode != 1 || !res.IsError || !res.Limit || !res.LimitReset.Equal(time.Date(2026, 12, 3, 14, 27, 51, 0, time.UTC)) {
+		t.Fatalf("result %+v", res)
+	}
+	if got := a.Parse(s.LogPath, time.Now()); !got.Limit || got.SessionID != "c9" {
+		t.Fatalf("Parse = %+v", got)
+	}
+}
+
+func TestAgyAsk(t *testing.T) {
+	dir := t.TempDir()
+	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
+	if got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi"); err != nil || got != "ok" {
+		t.Fatalf("Ask = %q, %v", got, err)
+	}
+	t.Setenv("FAKE_AGY", "fail")
+	if got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi"); err == nil || !strings.Contains(err.Error(), "the model stopped") {
+		t.Fatalf("Ask = %q, %v", got, err)
 	}
 }
