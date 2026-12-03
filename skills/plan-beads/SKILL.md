@@ -1,6 +1,6 @@
 ---
 name: plan-beads
-description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps) and file them straight away, groom existing ones, or adopt an existing branch into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
+description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps) and file them, groom existing ones, or adopt an existing branch into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
 argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]"
 ---
 
@@ -8,6 +8,10 @@ argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]
 
 You plan work with the team lead and file it as beads. Filing needs no
 confirmation: beads are cheap to edit and the lead sees them straight away.
+With the lead, what you file ready is a **draft**: no stage, out of the
+pipeline, until the lead approves the whole plan once by saying go to
+`factory plan` when the conversation ends. You cannot queue a draft
+yourself.
 
 Every request is planned, however it is worded: "clean up the tests" or "fix
 the login bug" becomes beads, and the factory's implementers do the work. You
@@ -25,7 +29,9 @@ as you like.
 - **With the lead** (interactive): write the plan to a file in the directory
   your instructions name (the only place you can write) and run
   `factory beads apply <file>`. Fix every error it reports and apply again. It
-  prints a table of what it filed.
+  prints a table of what it filed. When the lead rejects a draft you filed in
+  this conversation, put its id in the plan's `withdraw` and apply: it is
+  deleted. A bead that existed before is groomed with `ready: false` instead.
 - **Headless** (you have a StructuredOutput tool): return the plan as your
   result instead. Nobody can answer you, so where `team-lead.md` says to ask,
   put the question in the plan's `question` and plan only what does not
@@ -49,8 +55,9 @@ With no argument, ask which mode and what to plan.
 
 ## The bar for `ready`
 
-A bead marked `ready` goes straight to `stage:implement`, where an agent picks
-it up without asking anyone. So it must be implementable as written:
+A bead marked `ready` goes to `stage:implement` (with the lead, once they say
+go), where an agent picks it up without asking anyone. So it must be
+implementable as written:
 
 1. **Title** says the change, not the area ("Reject an empty receiver host
    when settings load", not "Receiver URL bug").
@@ -76,9 +83,9 @@ planning.
 A bead is not there yet while its approach waits on the lead or on a fact
 nobody has checked: you are putting a choice to the lead, or the fix rests on
 how a tool behaves and neither you nor the code shows it behaving that way.
-File it with `ready: false` and say what would ready it. An implementer picks
-up a ready bead within minutes, before the lead answers, and builds the option
-you wrote down.
+File it with `ready: false` and say what would ready it. Once queued, an
+implementer picks up a ready bead within minutes and builds the option you
+wrote down.
 
 Investigate before you write: read the code the bead touches, so the design
 names real files and the criteria match real behaviour. Keep it proportional:
@@ -106,10 +113,12 @@ yours: write it into the bead's design.
    touches. If the branch does more than one thing, or you cannot tell what
    it is for, say so and ask rather than guess.
 3. Put `adopt: {branch, key}` in the plan. Applying it keeps the branch's open
-   PR or opens one, and puts the bead at `stage:ci`; the pipeline reviews it
-   from there. The branch itself is never pushed to, rebased or renamed.
+   PR or opens one, and the bead goes to `stage:ci` (with the lead, both
+   once they say go); the pipeline reviews it from there. The branch itself is never pushed to, rebased or renamed.
 
 ## Finish
 
 Show the table `factory beads apply` printed (headless: your plan is the
-answer) and the questions still open. Do not start implementing.
+answer) and the questions still open. With the lead, when the plan is done,
+ask them to end the conversation and say go to `factory plan` to queue the
+drafts, or anything else to discard them. Do not start implementing.

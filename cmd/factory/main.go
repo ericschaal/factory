@@ -14,7 +14,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -366,7 +368,9 @@ type applyCmd struct {
 }
 
 // Run checks the whole plan against the repo's beads first, so a rejected
-// plan writes nothing; the errors say what to fix.
+// plan writes nothing; the errors say what to fix. Run inside a factory plan
+// conversation, it files ready beads as drafts for the lead's go; run by the
+// lead, it queues them, as running it is the lead's approval.
 func (c applyCmd) Run(ctx context.Context) error {
 	if c.Schema {
 		fmt.Println(dispatch.PlanSchema)
@@ -384,12 +388,16 @@ func (c applyCmd) Run(ctx context.Context) error {
 		return err
 	}
 	r := dispatch.NewRepo(repo, cfg)
-	p, err := dispatch.CheckPlan(ctx, r, raw)
+	conv := os.Getenv(dispatch.ConversationEnv)
+	p, err := dispatch.CheckPlan(ctx, r, raw, conv)
 	if err != nil {
 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
 	}
-	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive")
+	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive", conv)
 	fmt.Print(table)
+	if conv != "" && strings.Contains(table, "draft") {
+		fmt.Println("\nReady beads are drafts until the lead says go to factory plan, when this conversation ends.")
+	}
 	if p.Question != nil {
 		fmt.Println("\n" + p.Question.Text())
 	}
@@ -423,13 +431,19 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 
 // plan opens an interactive product owner in the current repo: plan-beads
 // with the repo's plan model, confined to planning (dispatch.OwnerSession).
-// With no goal the skill asks what to plan. It replaces this process, so the
-// terminal is Claude's.
+// With no goal the skill asks what to plan. Claude runs as a child with the
+// terminal; what it files ready is a draft, and when it ends the lead says
+// go to queue the drafts or anything else to discard them. Drafts of an
+// earlier conversation nobody answered for are asked about first.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
 		return err
 	}
+	r := dispatch.NewRepo(repo, cfg)
+	in := bufio.NewReader(os.Stdin)
+	// Ctrl-C at a go question ends factory and leaves the drafts for next time.
+	signal.Reset(os.Interrupt, syscall.SIGTERM)
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
 	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
@@ -441,15 +455,37 @@ func plan(ctx context.Context, goal string) error {
 		return err
 	}
 	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
-	if err := os.MkdirAll(plans, 0o755); err != nil {
+	conv := dispatch.NewConversation()
+	lock, err := dispatch.LockConversation(plans, conv)
+	if err != nil {
 		return err
 	}
-	argv := append([]string{"claude"}, (&agent.Claude{}).InteractiveArgs(
+	defer func() { lock.Close(); os.Remove(lock.Name()) }()
+	left, err := dispatch.Leftover(ctx, r, plans)
+	if err != nil {
+		return err
+	}
+	for _, c := range left {
+		if err := dispatch.AskGo(ctx, r, c, in, os.Stdout); err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command(bin, (&agent.Claude{}).InteractiveArgs(
 		dispatch.OwnerSession(repo, cfg.Models.Plan, dir, planPrompt(goal), plans))...)
-	if err := os.Chdir(repo); err != nil {
-		return err
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), dispatch.ConversationEnv+"="+conv)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Ctrl-C belongs to Claude while it runs: caught here, so it does not end
+	// factory, and handled (not ignored), so Claude still gets it.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	err = cmd.Run()
+	signal.Stop(sigs)
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("claude did not run: %w", err)
 	}
-	return syscall.Exec(bin, argv, os.Environ())
+	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
 }
 
 // planPrompt starts plan-beads on the goal, or with no mode so it asks for

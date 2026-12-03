@@ -58,7 +58,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	for i := range open {
 		b := &open[i]
 		stage := b.Stage()
-		if !beads.InPipeline(stage) || b.Has(beads.NeedsHuman) {
+		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) {
 			continue
 		}
 		needsGitHub := stage != beads.StageImplement
