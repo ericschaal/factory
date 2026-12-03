@@ -36,13 +36,13 @@ func ExpiredLimits(limits map[string]time.Time, now time.Time) []string {
 }
 
 // ProbesDue lists, sorted, the providers in limits whose usage limit still
-// holds at now and that were last probed (probed, by provider; zero if never)
-// at least every ago: a limit can end before its reset time, as when the
-// account's limit is reset by hand.
-func ProbesDue(limits, probed map[string]time.Time, now time.Time, every time.Duration) []string {
+// holds at now, that have no probe running (probing) and that were last
+// probed (probed, by provider; zero if never) at least every ago: a limit can
+// end before its reset time, as when the account's limit is reset by hand.
+func ProbesDue(limits, probed map[string]time.Time, probing map[string]bool, now time.Time, every time.Duration) []string {
 	var out []string
 	for p := range limits {
-		if Limited(limits, p, now) && now.Sub(probed[p]) >= every {
+		if Limited(limits, p, now) && !probing[p] && now.Sub(probed[p]) >= every {
 			out = append(out, p)
 		}
 	}

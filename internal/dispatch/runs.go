@@ -492,8 +492,9 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *age
 }
 
 // Shutdown applies the results of runs that already ended, then stops every
-// live run and puts its bead back. Interrupted runs are not failures. Plans
-// and refinement rounds going are stopped too, and each ends itself.
+// live run and puts its bead back. Interrupted runs are not failures. Plans,
+// refinement rounds and usage-limit probes going are stopped too, and each
+// ends itself.
 func (d *Dispatcher) Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -517,6 +518,7 @@ func (d *Dispatcher) Shutdown() {
 	}
 	d.stopRefines()
 	d.stopPlans()
+	d.stopProbes()
 }
 
 func oneLine(s string, n int) string {
