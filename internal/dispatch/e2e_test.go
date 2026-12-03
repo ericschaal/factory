@@ -1014,7 +1014,8 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	if strings.Count(h.n.texts(), "Ready to merge") != 1 {
 		t.Fatalf("ready notice not sent exactly once: %s", h.n.texts())
 	}
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "Needs you\n  merge #1") || !strings.Contains(st, h.gh.url(1)) {
+	want := "Needs you\n  merge #1 " + id + ` "Hand"  ` + h.gh.url(1)
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, want) {
 		t.Fatalf("status does not open with the PR to merge:\n%s", st)
 	}
 	// Someone pushes new code after the review.
