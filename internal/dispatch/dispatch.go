@@ -342,11 +342,23 @@ func (d *Dispatcher) paused(c *config.Control, model string) string {
 // for it.
 func (d *Dispatcher) backend(model string) (agent.Backend, string, error) {
 	provider, id := agent.Split(model)
-	b, ok := d.Backends[provider]
-	if !ok {
-		return nil, "", fmt.Errorf("model %q: no agent backend for provider %q", model, provider)
+	b, err := d.providerBackend(provider)
+	if err != nil {
+		return nil, "", fmt.Errorf("model %q: %w", model, err)
+	}
+	if id == "" {
+		return nil, "", fmt.Errorf("model %q: no model id", model)
 	}
 	return b, id, nil
+}
+
+// providerBackend is the backend of provider.
+func (d *Dispatcher) providerBackend(provider string) (agent.Backend, error) {
+	b, ok := d.Backends[provider]
+	if !ok {
+		return nil, fmt.Errorf("no agent backend for provider %q", provider)
+	}
+	return b, nil
 }
 
 // start starts spec on the backend of model, a pinned id.
