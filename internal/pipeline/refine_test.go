@@ -121,7 +121,7 @@ func TestRefineDue(t *testing.T) {
 	recent := LastRefine{Started: now.Add(-30 * time.Minute), Ended: now.Add(-29 * time.Minute), Fingerprint: "old"}
 	live := LastRefine{Started: now.Add(-10 * time.Minute), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	lost := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
-	base := RefineNow{Charter: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
+	base := RefineNow{Charter: true, Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
 	cases := []struct {
 		name string
 		edit func(*RefineNow)
@@ -136,6 +136,8 @@ func TestRefineDue(t *testing.T) {
 		{"forced within the hour", func(r *RefineNow) { r.Last, r.Forced = recent, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
 		{"no charter", func(r *RefineNow) { r.Charter, r.Forced = false, true }, false},
+		{"fetch failed", func(r *RefineNow) { r.Fetched, r.ReadySlots = false, 1 }, false},
+		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
 		{"paused", func(r *RefineNow) { r.Paused, r.Forced = true, true }, false},
 		{"no free slot", func(r *RefineNow) { r.FreeSlot, r.Forced = false, true }, false},
 		{"one is going", func(r *RefineNow) { r.Last, r.Forced = live, true }, false},

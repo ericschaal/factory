@@ -56,6 +56,7 @@ const (
 	StateUnreadable = "state.unreadable"
 	DropFailed      = "drop.failed"
 	PlanStarted     = "plan.started"
+	PlanEnded       = "plan.ended"   // a headless plan run ended: its reply went to the lead, or it was lost to a restart
 	PlanSettled     = "plan.settled" // the lead answered a planning conversation: go or discard
 	RefineStarted   = "refine.started"
 	RefineMove      = "refine.move"
