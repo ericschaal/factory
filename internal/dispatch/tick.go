@@ -151,13 +151,13 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 			d.dropFailed(ctx, r, b, err)
 			continue
 		}
-		dropped, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
+		dropped, dependents, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
 		if err != nil {
 			d.dropFailed(ctx, r, b, err)
 			continue
 		}
 		if dropped {
-			n := notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Line: "Dropped, as you asked."}
+			n := notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Line: "Dropped, as you asked.", Body: dependents}
 			if pr != nil {
 				n.Link = pr.URL
 			}
@@ -438,8 +438,14 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
-		if _, err := d.dropBead(ctx, r, v, a.Reason); err != nil {
+		dropped, dependents, err := d.dropBead(ctx, r, v, a.Reason)
+		if err != nil {
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+		}
+		// Such a drop is no news, unless beads built on it need the lead.
+		if dropped && len(dependents) > 0 {
+			d.send(ctx, notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: ev.Link,
+				Line: oneLine(a.Reason, 160) + ".", Body: dependents}.Message())
 		}
 	case pipeline.UpdateBranch:
 		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
