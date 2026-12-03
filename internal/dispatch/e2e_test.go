@@ -1983,3 +1983,70 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 		})
 	}
 }
+
+// A fix round that committed its CI fix and was stopped before handing it
+// over leaves a commit the PR lacks; the next round finds the fix there,
+// returns done without a new commit, and the dispatcher pushes it.
+func TestE2EStoppedFixRoundIsPushedByTheNext(t *testing.T) {
+	h := newHarness(t, 1, false)
+	var mu sync.Mutex
+	first := ""
+	h.gh.ci = func(head string, _ int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if first == "" {
+			first = head
+		}
+		if head == first {
+			return "fail"
+		}
+		return "pass"
+	}
+	var rounds atomic.Int32
+	fix := make(chan string, 1)
+	var next contract.ImplementInput
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema == reviewSchema {
+			return h.review
+		}
+		if h.job(s).Implement.In.Mode != "changes" {
+			return h.implement
+		}
+		switch rounds.Add(1) {
+		case 1: // commits the fix, then is stopped
+			return func(_ context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+				run(h.t, s.Dir, "git", "commit", "-q", "--allow-empty", "-m", "fix: CI")
+				fix <- run(h.t, s.Dir, "git", "rev-parse", "HEAD")
+				<-killed
+				return agent.Result{Killed: true}
+			}
+		default: // finds the fix there and commits nothing
+			return func(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+				in := h.job(s).Implement.In
+				mu.Lock()
+				next = in
+				mu.Unlock()
+				out := contract.Implement{Outcome: "done", Summary: "the earlier round's fix", Tested: run(h.t, s.Dir, "git", "rev-parse", "HEAD"),
+					Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
+				for _, c := range in.Criteria {
+					out.Criteria = append(out.Criteria, contract.Evidence{N: c.N, Evidence: "fake test"})
+				}
+				return result(out)
+			}
+		}
+	}
+	id := h.bead("Stopped fix", "f.txt", "f\n")
+	h.until("the fix round started", 40, func() bool { return rounds.Load() == 1 && len(fix) == 1 })
+	h.d.Shutdown()
+	sha := <-fix
+	h.until("the fix pushed", 20, func() bool { return h.headOf(id) == sha })
+	if h.show(id).Has(beads.NeedsHuman) {
+		t.Errorf("the next round escalated:\n%s", h.out.String())
+	}
+	mu.Lock()
+	in := next
+	mu.Unlock()
+	if in.Start != sha || in.PR == nil || in.PR.Head == sha || !strings.Contains(in.Brief(), "The worktree has commits the PR") {
+		t.Errorf("next round's input: start %s, PR %+v, want start %s ahead of the PR, said in the brief", in.Start, in.PR, sha)
+	}
+}
