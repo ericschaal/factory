@@ -5,6 +5,7 @@ package beads
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -184,16 +185,32 @@ func decode[T any](out []byte, err error) (T, error) {
 	return v, nil
 }
 
+// ErrNotFound is Show's error when bd has no bead with the id.
+var ErrNotFound = errors.New("no such bead")
+
 // Show returns one bead.
 func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
-	bs, err := decode[[]Bead](c.bd(ctx, "show", id, "--json"))
+	out, err := c.bd(ctx, "show", id, "--json")
+	if err != nil && showNotFound(out) {
+		return nil, fmt.Errorf("bd show %s: %w", id, ErrNotFound)
+	}
+	bs, err := decode[[]Bead](out, err)
 	if err != nil {
 		return nil, err
 	}
 	if len(bs) == 0 {
-		return nil, fmt.Errorf("bd show %s: no bead", id)
+		return nil, fmt.Errorf("bd show %s: %w", id, ErrNotFound)
 	}
 	return &bs[0], nil
+}
+
+// showNotFound reports whether out, the stdout of a failed `bd show --json`,
+// is bd's answer that no bead has the id.
+func showNotFound(out []byte) bool {
+	var v struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(out, &v) == nil && v.Error == "no issues found matching the provided IDs"
 }
 
 // List returns beads by status (comma-separated, "" for bd's default of not
