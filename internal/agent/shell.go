@@ -413,7 +413,7 @@ normalized:
 		words = append([]string{"git"}, rest...)
 	default:
 		if shells[words[0]] {
-			sh.opaque = true // until a -c script or a script file shows what it runs
+			opaque := true // until a -c script or a script file shows what it runs
 			for i := 1; i < len(words); i++ {
 				a := words[i]
 				switch {
@@ -421,15 +421,19 @@ normalized:
 					i++
 					continue
 				case !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+"):
-					sh.opaque = false // a script file: the command names it
+					// A script file the command names, unless it is the
+					// shell's input or a substitution's output.
+					opaque = a == "/dev/stdin" || strings.HasPrefix(a, "/dev/fd/") || strings.Contains(a, substituted)
 				case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") && i+1 < len(words):
 					sh.parse(words[i+1], depth+1)
-					sh.opaque = false
+					opaque = false
 				default:
 					continue
 				}
 				break
 			}
+			// Only ever set: a later command must not clear an earlier one's.
+			sh.opaque = sh.opaque || opaque
 		}
 	}
 	sh.commands = append(sh.commands, strings.Join(words, " "))
