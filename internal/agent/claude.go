@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -49,11 +51,23 @@ func (c *Claude) Args(s Spec) []string {
 		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
 	}
 	// Nobody can answer a prompt, so a confined run refuses instead of asking.
-	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", s.Prompt)
+	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", prompt(s))
+}
+
+// prompt is what Claude Code is started with: the skill as a slash command
+// of the factory plugin, followed by its arguments.
+func prompt(s Spec) string {
+	if s.Skill == "" {
+		return s.Prompt
+	}
+	if s.Prompt == "" {
+		return "/factory:" + s.Skill
+	}
+	return "/factory:" + s.Skill + " " + s.Prompt
 }
 
 // InteractiveArgs builds the command line for a session the lead talks to in
-// the terminal, starting with s.Prompt. Only the plugin, model and tools of s
+// the terminal, starting with s's skill and prompt. Only the plugin, model and tools of s
 // apply.
 func (c *Claude) InteractiveArgs(s Spec) []string {
 	args := []string{"--model", s.Model}
@@ -63,7 +77,7 @@ func (c *Claude) InteractiveArgs(s Spec) []string {
 	// dontAsk would refuse the AskUserQuestion dialog too, whatever allows it.
 	// The default mode keeps the dialog, and refuseAsks turns down every
 	// other prompt, so a confined session still refuses rather than asks.
-	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", s.Prompt)
+	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", prompt(s))
 }
 
 // refuseAsks is Claude Code settings with a PermissionRequest hook that
@@ -108,8 +122,13 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 }
 
 // Start launches the run in its own process group, so Kill stops everything it
-// started, and writes its pid file.
+// started, and writes its pid file. A new run gets a session id chosen here
+// unless s names one, so the result has it even when the run dies before
+// its log does.
 func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
+	if !s.Resume && s.SessionID == "" {
+		s.SessionID = newSessionID()
+	}
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -127,7 +146,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		return nil, err
 	}
 	if s.PIDPath != "" {
-		_ = os.WriteFile(s.PIDPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+		writePID(s.PIDPath, cmd.Process.Pid, c.bin())
 	}
 	r := &proc{cmd: cmd, log: logf, spec: s, done: make(chan struct{})}
 	go r.wait()
@@ -158,6 +177,9 @@ func (p *proc) wait() {
 		}
 	}
 	ParseLog(p.spec.LogPath, &res, time.Now())
+	if res.SessionID == "" {
+		res.SessionID = p.spec.SessionID
+	}
 	p.mu.Lock()
 	res.Killed = p.killed
 	p.mu.Unlock()
@@ -183,56 +205,11 @@ func (p *proc) Kill() {
 	}
 }
 
-// KillStale stops a run left behind by an earlier dispatcher, from its pid
-// file. It reports whether a process was found.
-func KillStale(pidPath string) bool {
-	b, err := os.ReadFile(pidPath)
-	if err != nil {
-		return false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
-		return false
-	}
-	// After a reboot the pid may belong to something else: only signal it if
-	// it is still that run, a claude process that started when the pid file
-	// was written.
-	st, err := os.Stat(pidPath)
-	if err != nil {
-		return false
-	}
-	written := st.ModTime()
-	if !isRun(pid, written) {
-		return false
-	}
-	_ = os.Remove(pidPath)
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	for i := 0; i < 20 && isRun(pid, written); i++ {
-		time.Sleep(500 * time.Millisecond)
-	}
-	if isRun(pid, written) {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
-	return true
-}
-
-// isRun reports whether pid is a live claude process that started within a
-// minute before its pid file was written.
-func isRun(pid int, written time.Time) bool {
-	out, err := exec.Command("ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return false
-	}
-	line := strings.TrimSpace(string(out))
-	if len(line) < 24 || !strings.Contains(line[24:], "claude") {
-		return false
-	}
-	started, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(line[:24]), " "), time.Local)
-	if err != nil {
-		return false
-	}
-	d := written.Sub(started)
-	return d > -5*time.Second && d < time.Minute
+// Parse reads a run's stream-json log.
+func (c *Claude) Parse(logPath string, now time.Time) Result {
+	var r Result
+	ParseLog(logPath, &r, now)
+	return r
 }
 
 // Ask runs a one-shot prompt with no tools.
@@ -255,4 +232,14 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 		return "", fmt.Errorf("claude helper: %s", s)
 	}
 	return s, nil
+}
+
+// newSessionID is a random UUID, the form Claude Code takes for a session id.
+func newSessionID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }

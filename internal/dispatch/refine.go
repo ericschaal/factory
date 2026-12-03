@@ -105,7 +105,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	n := pipeline.RefineNow{
 		Charter:  strings.TrimSpace(string(charter)) != "",
-		Paused:   d.paused(ctrl) != "",
+		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
 		FreeSlot: ctrl.Cap-len(d.liveRuns())-d.refining(nil) > 0 && d.Global.RepoCap-len(d.liveIn(r))-d.refining(r) > 0,
 		Forced:   slices.Contains(ctrl.Refine, r.Name),
 		Last:     last, Now: now, Timeout: d.Timeout,
@@ -174,7 +174,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 	delete(d.refines, r.Name)
 	d.mu.Unlock()
 	if res.Limit {
-		d.pauseForLimit(ctx, res)
+		d.pauseForLimit(ctx, r.Cfg.Models.Plan.First(), res)
 	}
 	if failure != "" {
 		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
@@ -208,11 +208,12 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 	if err := os.WriteFile(briefPath(r, id), []byte(in.Brief()), 0o644); err != nil {
 		return nil, "Backlog refinement failed: " + err.Error(), agent.Result{}, false
 	}
-	spec := agent.Spec{Dir: r.Path, Model: r.Cfg.Models.Plan, Prompt: "/factory:refine-backlog " + briefPath(r, id),
-		SessionID: newSessionID(), AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
+	model := r.Cfg.Models.Plan.First()
+	spec := agent.Spec{Dir: r.Path, Skill: "refine-backlog", Prompt: briefPath(r, id),
+		AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	for turn := 0; ; turn++ {
-		run, err := d.Backend.Start(ctx, spec)
+		run, err := d.start(ctx, model, spec)
 		if err != nil {
 			return nil, "Backlog refinement could not start: " + err.Error(), agent.Result{}, false
 		}
@@ -235,7 +236,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 			}
 		}
 		if err == nil {
-			return d.applyRefine(ctx, r, id, in, out, spec.Model, res.SessionID), "", res, true
+			return d.applyRefine(ctx, r, id, in, out, model, res.SessionID), "", res, true
 		}
 		if res.Killed {
 			return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
@@ -246,7 +247,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter strin
 		if errors.Is(err, errNoResult) {
 			err = nil
 		}
-		spec.Resume, spec.Prompt = true, pipeline.RepairPrompt(err)
+		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
 	}
 }
 

@@ -166,10 +166,8 @@ func Decide(v View, p Policy) Action {
 	case beads.StageImplement:
 		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.State, p.Models)}
 	case beads.StageChanges:
-		if a := v.State.Author; a != nil && a.Model != "" && a.Model != "none" {
-			return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: a.Model, Session: ResumeSession(v.State)}
-		}
-		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: ImplementModel(b, v.State, p.Models)}
+		model, session := ChangesRun(v.State, ImplementModel(b, v.State, p.Models))
+		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
 	case beads.StageReview:
 		if a := prProblem(v, beads.StageReview); a != nil {
 			return a
@@ -282,18 +280,18 @@ func ImplementModel(b *beads.Bead, s State, m config.Models) string {
 		return o
 	}
 	if b.Has("size:m") || s.Failures > 0 {
-		return m.ImplementRetry
+		return m.ImplementRetry.First()
 	}
-	return m.Implement
+	return m.Implement.First()
 }
 
 // ReviewModel is the first review model. It may be the author's model: the
 // review always runs in a fresh session, which is what keeps it independent.
 func ReviewModel(m config.Models) string {
 	if len(m.Review) == 0 {
-		return config.DefaultRepo().Models.Review[0]
+		return config.DefaultRepo().Models.Review.First()
 	}
-	return m.Review[0]
+	return m.Review.First()
 }
 
 // ---- merge line ----

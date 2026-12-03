@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -97,7 +98,7 @@ const (
 type Dispatcher struct {
 	Global   *config.Global
 	Repos    []*Repo
-	Backend  agent.Backend
+	Backends map[string]agent.Backend // by provider, the prefix of a pinned model id
 	Notifier notify.Notifier
 	Out      io.Writer // human-readable progress; nil discards
 
@@ -117,14 +118,14 @@ type Dispatcher struct {
 }
 
 // New fills in defaults.
-func New(g *config.Global, repos []*Repo, b agent.Backend, n notify.Notifier, out io.Writer) *Dispatcher {
+func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n notify.Notifier, out io.Writer) *Dispatcher {
 	if n == nil {
 		n = notify.Noop{}
 	}
 	if out == nil {
 		out = io.Discard
 	}
-	return &Dispatcher{Global: g, Repos: repos, Backend: b, Notifier: n, Out: out,
+	return &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now,
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}}
@@ -272,29 +273,66 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.maybeDigest(ctx)
 }
 
+// resumeAfterLimit clears each provider's usage limit once it has reset.
 func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
-	if c.LimitUntil.IsZero() || d.Now().Before(c.LimitUntil) {
+	var reset []string
+	for p, until := range c.LimitUntil {
+		if !d.Now().Before(until) {
+			reset = append(reset, p)
+		}
+	}
+	if len(reset) == 0 {
 		return
 	}
-	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil = time.Time{} }); err != nil {
+	sort.Strings(reset)
+	if _, err := config.UpdateControl(func(c *config.Control) {
+		for _, p := range reset {
+			delete(c.LimitUntil, p)
+		}
+	}); err != nil {
 		d.logf("control state: %v", err)
 		return
 	}
-	c.LimitUntil = time.Time{}
-	for _, r := range d.Repos {
-		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: "usage limit reset"})
+	for _, p := range reset {
+		delete(c.LimitUntil, p)
+		for _, r := range d.Repos {
+			_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: p + " usage limit reset"})
+		}
 	}
 }
 
-// paused reports why new runs may not start, "" if they may.
-func (d *Dispatcher) paused(c *config.Control) string {
+// paused reports why new runs of model, a pinned id, may not start, "" if
+// they may.
+func (d *Dispatcher) paused(c *config.Control, model string) string {
+	provider, _ := agent.Split(model)
 	switch {
 	case c.Paused:
 		return "paused"
-	case !c.LimitUntil.IsZero() && d.Now().Before(c.LimitUntil):
-		return "usage limit until " + c.LimitUntil.Local().Format("15:04")
+	case pipeline.Limited(c.LimitUntil, provider, d.Now()):
+		return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
 	}
 	return ""
+}
+
+// backend is the backend of model, a pinned id, and the provider's own id
+// for it.
+func (d *Dispatcher) backend(model string) (agent.Backend, string, error) {
+	provider, id := agent.Split(model)
+	b, ok := d.Backends[provider]
+	if !ok {
+		return nil, "", fmt.Errorf("model %q: no agent backend for provider %q", model, provider)
+	}
+	return b, id, nil
+}
+
+// start starts spec on the backend of model, a pinned id.
+func (d *Dispatcher) start(ctx context.Context, model string, spec agent.Spec) (agent.Run, error) {
+	b, id, err := d.backend(model)
+	if err != nil {
+		return nil, err
+	}
+	spec.Model = id
+	return b.Start(ctx, spec)
 }
 
 func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
@@ -307,13 +345,4 @@ func newID(prefix string, now time.Time) string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
 	return prefix + now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b)
-}
-
-func newSessionID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	h := hex.EncodeToString(b)
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }

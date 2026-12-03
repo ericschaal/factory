@@ -62,7 +62,7 @@ func rerunRec(kind string) Event {
 func leadRec(text string) Event { return answer(text) }
 
 func authorRec(head string, extra ...string) Event {
-	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: sonnet", "head: " + head,
+	return rec(t0, append([]string{"run: r", "skill: implement-bead", "mode: changes", "model: claude:claude-sonnet-5-5", "head: " + head,
 		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
 }
 

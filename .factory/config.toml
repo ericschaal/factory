@@ -17,9 +17,9 @@ max_rounds = 3
 
 [models]
 backend = "claude"
-plan = "opus"
-implement = "opus"
-implement_retry = "opus"
+plan = "claude:claude-opus-5-5"
+implement = "claude:claude-opus-5-5"
+implement_retry = "claude:claude-opus-5-5"
 # Reviews in a fresh session, even when it also wrote the code.
-review = "opus"
-helper = "haiku"
+review = "claude:claude-opus-5-5"
+helper = "claude:claude-haiku-5-5"

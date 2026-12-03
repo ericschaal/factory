@@ -43,7 +43,7 @@ func TestClaudeSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &agent.Claude{}
-	spec := agent.Spec{Dir: repo, Model: "haiku", Prompt: "/factory:review-pr " + id,
+	spec := agent.Spec{Dir: repo, Model: "haiku", Skill: "review-pr", Prompt: id,
 		SessionID: "6f1d6b5e-1111-4a6b-9a5e-0c2b3d4e5f60", AllowedTools: []string{"Read", "Grep", "Glob", "Bash"},
 		PluginDir: dir, Env: []string{"FACTORY_RUN_ID=factory-smoke", "FACTORY_MODEL=haiku", "FACTORY_SESSION_ID=6f1d6b5e-1111-4a6b-9a5e-0c2b3d4e5f60"},
 		LogPath: filepath.Join(root, "run.log"), PIDPath: filepath.Join(root, "run.pid")}
@@ -65,7 +65,7 @@ func TestClaudeSmoke(t *testing.T) {
 
 	// Kill stops a run promptly.
 	spec.SessionID = "6f1d6b5e-2222-4a6b-9a5e-0c2b3d4e5f60"
-	spec.Prompt = "Count slowly from 1 to 500, one number per line."
+	spec.Skill, spec.Prompt = "", "Count slowly from 1 to 500, one number per line."
 	spec.LogPath = filepath.Join(root, "kill.log")
 	run, err = c.Start(context.Background(), spec)
 	if err != nil {

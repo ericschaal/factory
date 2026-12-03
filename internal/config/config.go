@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/ericschaal/factory/internal/agent"
 )
 
 // Home is the factory's own folder: global config, control state, the lock.
@@ -128,21 +130,54 @@ type Repo struct {
 	Models Models `toml:"models"`
 }
 
-// Models maps roles to model ids.
+// Models maps roles to pinned model ids, <provider>:<model> such as
+// "claude:claude-opus-5-5"; the provider picks the agent backend.
 type Models struct {
-	Backend        string `toml:"backend"`
-	Plan           string `toml:"plan"`
-	Implement      string `toml:"implement"`
-	ImplementRetry string `toml:"implement_retry"`
-	// Review is a list for older configs; the first entry reviews.
+	Backend        string    `toml:"backend"`
+	Plan           ModelList `toml:"plan"`
+	Implement      ModelList `toml:"implement"`
+	ImplementRetry ModelList `toml:"implement_retry"`
+	// Review reviews with its first entry.
 	Review ModelList `toml:"review"`
-	Helper string    `toml:"helper"`
+	Helper ModelList `toml:"helper"`
+}
+
+// roles are the models keys with their field, for the defaults and the checks.
+func (m *Models) roles() []struct {
+	key  string
+	list *ModelList
+} {
+	return []struct {
+		key  string
+		list *ModelList
+	}{
+		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_retry", &m.ImplementRetry},
+		{"review", &m.Review}, {"helper", &m.Helper},
+	}
+}
+
+// check rejects a backend other than claude and a model with no provider.
+func (m *Models) check() error {
+	if m.Backend != "claude" {
+		return fmt.Errorf("models.backend: %q is not supported; the provider now comes from each model's prefix, so use \"claude\" or drop the key", m.Backend)
+	}
+	for _, r := range m.roles() {
+		if len(*r.list) == 0 {
+			return fmt.Errorf("models.%s: no model", r.key)
+		}
+		for _, id := range *r.list {
+			if p, model := agent.Split(id); p == "" || model == "" {
+				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
+			}
+		}
+	}
+	return nil
 }
 
 // ModelList decodes from a single string or a list of strings.
 type ModelList []string
 
-// UnmarshalTOML accepts "opus" or ["opus", "fable"].
+// UnmarshalTOML accepts "claude:claude-opus-5-5" or a list of such ids.
 func (m *ModelList) UnmarshalTOML(v any) error {
 	switch x := v.(type) {
 	case string:
@@ -152,15 +187,23 @@ func (m *ModelList) UnmarshalTOML(v any) error {
 		for _, e := range x {
 			s, ok := e.(string)
 			if !ok {
-				return fmt.Errorf("models.review: want strings, got %T", e)
+				return fmt.Errorf("want model ids, got %T", e)
 			}
 			out = append(out, s)
 		}
 		*m = out
 	default:
-		return fmt.Errorf("models.review: want a string or a list, got %T", v)
+		return fmt.Errorf("want a model id or a list of them, got %T", v)
 	}
 	return nil
+}
+
+// First is the model the role runs with.
+func (m ModelList) First() string {
+	if len(m) == 0 {
+		return ""
+	}
+	return m[0]
 }
 
 // DefaultRepo returns the defaults documented in config.example.toml.
@@ -170,11 +213,11 @@ func DefaultRepo() *Repo {
 	r.Review.MaxRounds = 3
 	r.Models = Models{
 		Backend:        "claude",
-		Plan:           "opus",
-		Implement:      "opus",
-		ImplementRetry: "opus",
-		Review:         ModelList{"opus"},
-		Helper:         "haiku",
+		Plan:           ModelList{"claude:claude-opus-5-5"},
+		Implement:      ModelList{"claude:claude-opus-5-5"},
+		ImplementRetry: ModelList{"claude:claude-opus-5-5"},
+		Review:         ModelList{"claude:claude-opus-5-5"},
+		Helper:         ModelList{"claude:claude-haiku-5-5"},
 	}
 	return r
 }
@@ -188,12 +231,12 @@ func RepoConfigPath(repo string) string {
 // the dispatcher only works on repos that went through `factory init`.
 func LoadRepo(repo string) (*Repo, error) {
 	r := DefaultRepo()
-	md, err := toml.DecodeFile(RepoConfigPath(repo), r)
+	_, err := toml.DecodeFile(RepoConfigPath(repo), r)
 	if err != nil {
 		return nil, err
 	}
-	if !md.IsDefined("models", "review") {
-		r.Models.Review = DefaultRepo().Models.Review
+	if err := r.Models.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", RepoConfigPath(repo), err)
 	}
 	if r.Review.MaxRounds < 1 {
 		r.Review.MaxRounds = 3
@@ -202,12 +245,15 @@ func LoadRepo(repo string) (*Repo, error) {
 }
 
 // Control is the dispatcher's control state: what `factory pause`, `resume`
-// and `cap` set, and the usage-limit pause. It is the only state the factory
+// and `cap` set, and the usage-limit pauses. It is the only state the factory
 // keeps outside beads and git, and it is a switch, not a record of work.
 type Control struct {
-	Cap        int       `json:"cap"`
-	Paused     bool      `json:"paused"`
-	LimitUntil time.Time `json:"limit_until,omitempty"`
+	Cap    int  `json:"cap"`
+	Paused bool `json:"paused"`
+	// LimitUntil holds, by provider, when its usage limit resets: until then
+	// no run on that provider starts. Its key is new: the old limit_until
+	// held one time for every provider.
+	LimitUntil map[string]time.Time `json:"limits,omitempty"`
 	// Refine lists the repos `factory refine` asked a refinement round for;
 	// the dispatcher clears a repo when it starts the round.
 	Refine []string `json:"refine,omitempty"`

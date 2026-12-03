@@ -24,7 +24,7 @@ type liveRun struct {
 	repo     *Repo
 	bead     *beads.Bead
 	start    pipeline.Start
-	session  string
+	session  string // the session it resumes, else the one its last ended turn reported
 	run      agent.Run
 	started  time.Time
 	active   time.Duration // time awake: sleep does not count toward the timeout
@@ -126,13 +126,17 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		lr := &liveRun{id: b.Assignee, repo: r, bead: b, started: b.StartedAt}
 		e := pipeline.Exit{Lost: true}
 		// A run that ended before the restart left its result in its log:
-		// apply it rather than throw the work away.
-		if j := loadJob(r, b.Assignee); j != nil && !killed {
-			var res agent.Result
-			agent.ParseLog(logPath(r, b.Assignee), &res, d.Now())
-			if res.Structured != nil {
+		// apply it rather than throw the work away. Its provider's backend
+		// reads the log.
+		if j, model := loadJob(r, b.Assignee); j != nil && !killed {
+			if be, _, err := d.backend(model); err != nil {
+				d.logf("%s %s: cannot read the log of run %s: %v", r.Name, b.ID, b.Assignee, err)
+			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); res.Structured != nil {
+				if _, id := agent.Split(model); id == "" { // a job saved before models were pinned
+					model += res.Model
+				}
 				lr.job, lr.session = j, res.SessionID
-				lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: res.Model}
+				lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: model}
 				e = pipeline.Exit{Result: res}
 			}
 		}
@@ -162,8 +166,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 }
 
 // launch prepares the run's input and working directory, writes its brief,
-// and starts the agent. A changes run resumes the author's session when it
-// has a typed one.
+// and starts the agent: in the session the start names, else a new one.
 func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) error {
 	j, err := d.prepare(ctx, lr, s)
 	if err != nil {
@@ -172,10 +175,9 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) 
 	lr.job = j
 	lr.session = lr.start.Session
 	resume := lr.session != ""
-	if !resume {
-		lr.session = newSessionID()
-	}
-	return d.startAgent(ctx, lr, d.spec(lr, "/factory:"+j.skill()+" "+briefPath(lr.repo, lr.id), resume))
+	spec := d.spec(lr, briefPath(lr.repo, lr.id), resume)
+	spec.Skill = j.skill()
+	return d.startAgent(ctx, lr, spec)
 }
 
 // startAgent starts the run's agent process.
@@ -183,7 +185,7 @@ func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spe
 	if err := os.MkdirAll(lr.repo.Git.WorktreesDir(), 0o755); err != nil {
 		return err
 	}
-	run, err := d.Backend.Start(ctx, spec)
+	run, err := d.start(ctx, lr.start.Model, spec)
 	if err != nil {
 		return err
 	}
@@ -211,6 +213,9 @@ func (d *Dispatcher) endRun(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 // cannot be read, the run is put back to be judged on the next tick.
 func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	r := lr.repo
+	if e.Result.SessionID != "" {
+		lr.session = e.Result.SessionID
+	}
 	after, err := r.BD.Show(ctx, lr.bead.ID)
 	var s pipeline.State
 	if err == nil {
@@ -266,7 +271,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why
 		_ = r.Log.Add(ev)
 		if e.Result.Limit {
-			d.pauseForLimit(ctx, e.Result)
+			d.pauseForLimit(ctx, lr.start.Model, e.Result)
 		}
 	case pipeline.Failed:
 		d.finishFailed(ctx, lr, e, "")
@@ -348,16 +353,21 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	}
 }
 
-// pauseForLimit stops new runs until the limit resets, or for an hour when
-// the reset time is unknown (the next start is the probe).
-func (d *Dispatcher) pauseForLimit(ctx context.Context, res agent.Result) {
+// pauseForLimit stops new runs on model's provider until the limit resets,
+// or for an hour when the reset time is unknown (the next start is the
+// probe). Runs on other providers go on starting.
+func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, res agent.Result) {
+	provider, _ := agent.Split(model)
 	until := res.LimitReset
 	if until.IsZero() || until.Before(d.Now()) {
 		until = d.Now().Add(LimitProbe)
 	}
 	c, err := config.UpdateControl(func(c *config.Control) {
-		if c.LimitUntil.Before(until) {
-			c.LimitUntil = until
+		if c.LimitUntil == nil {
+			c.LimitUntil = map[string]time.Time{}
+		}
+		if c.LimitUntil[provider].Before(until) {
+			c.LimitUntil[provider] = until
 		}
 	})
 	if err != nil {
@@ -365,7 +375,7 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, res agent.Result) {
 		return
 	}
 	for _, r := range d.Repos {
-		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: "usage limit until " + c.LimitUntil.Local().Format("15:04")})
+		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")})
 	}
 }
 

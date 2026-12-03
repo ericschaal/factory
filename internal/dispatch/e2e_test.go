@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,7 +79,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
 	initBeads(t, repo)
 	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n"+
-		"[models]\nimplement = \"sonnet\"\nimplement_retry = \"opus\"\n")
+		"[models]\nimplement = \"claude:claude-sonnet-5-5\"\nimplement_retry = \"claude:claude-opus-5-5\"\n")
 	cfg, err := config.LoadRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +102,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 		h.recMu.Unlock()
 	}
 	h.global = &config.Global{RepoCap: capN, AutoMerge: autoMerge}
-	h.d = New(h.global, []*Repo{h.r}, h.be, h.n, &h.out)
+	h.d = New(h.global, []*Repo{h.r}, map[string]agent.Backend{"claude": h.be}, h.n, &h.out)
 	// Cleanups run last in, first out: this one ends the runs a tick left
 	// going before the repo and TempDir under them are removed.
 	t.Cleanup(h.d.Shutdown)
@@ -466,13 +467,16 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	// Each run got its repair turns, in its own session; then the retry was
 	// a fresh run on the retry model.
 	var fresh []agent.Spec
-	for _, s := range h.be.specs {
+	session := ""
+	for i, s := range h.be.specs {
 		if !s.Resume {
-			fresh = append(fresh, s)
+			fresh, session = append(fresh, s), fmt.Sprintf("session-%d", i+1) // as fakeBackend names it
+		} else if s.SessionID != session {
+			t.Errorf("turn %d resumed %q, want %s, the session its run started in", i+1, s.SessionID, session)
 		}
 	}
-	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "opus" {
-		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, opus", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
+	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "claude-opus-5-5" {
+		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, claude-opus-5-5", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
 	}
 	// The state is on the bead, and a hand comment is not an answer.
 	if err := h.r.BD.Comment(h.ctx, id, "eric", "a note, not an answer"); err != nil {
@@ -546,7 +550,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
 	c, _ := config.LoadControl()
-	if c.LimitUntil.IsZero() {
+	if c.LimitUntil["claude"].IsZero() {
 		t.Fatal("no limit pause")
 	}
 	starts := len(h.be.specs)
@@ -557,15 +561,46 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	}
 	// The limit resets.
 	limited = false
-	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil = time.Now().Add(-time.Second) }); err != nil {
+	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil["claude"] = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
 	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
 	if n := count(h.records(id), runrec.Doc.Failure); n != 0 {
 		t.Errorf("limit counted as %d failures", n)
 	}
-	if h.be.specs[len(h.be.specs)-1].Model != "sonnet" {
+	if h.be.specs[len(h.be.specs)-1].Model != "claude-sonnet-5-5" {
 		t.Errorf("an interruption must not switch to the retry model")
+	}
+}
+
+// A usage limit pauses only its provider: a bead pinned to another provider
+// still starts, on that provider's backend, while the limited one waits.
+func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
+	h := newHarness(t, 1, true)
+	other := &fakeBackend{script: func(agent.Spec) script { return h.implement }}
+	h.d.Backends["other"] = other
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: time.Now().Add(time.Hour)}
+		}
+	}
+	limited := h.bead("On Claude", "c.txt", "c\n")
+	h.until("interrupted", 5, func() bool {
+		return count(h.records(limited), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
+	})
+	c, _ := config.LoadControl()
+	if c.LimitUntil["claude"].IsZero() || !c.LimitUntil["other"].IsZero() {
+		t.Fatalf("limits %v, want claude only", c.LimitUntil)
+	}
+	claudeStarts := len(h.be.specs)
+
+	id := h.bead("On the other provider", "o.txt", "o\n", "model:other:model-x")
+	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	if len(other.specs) == 0 || other.specs[0].Model != "model-x" {
+		t.Errorf("other provider's runs %+v, want one on model-x", other.specs)
+	}
+	if len(h.be.specs) != claudeStarts || h.show(limited).Status != "open" {
+		t.Errorf("the limited provider started %d more runs; bead status %s", len(h.be.specs)-claudeStarts, h.show(limited).Status)
 	}
 }
 
@@ -590,6 +625,37 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	h.tick()
 	if b := h.show(other); b.Assignee != "manual-20261201T000000Z" {
 		t.Fatalf("manual claim touched: %+v", b)
+	}
+}
+
+// A run left by a restart is read back through the backend of the provider
+// its job was saved with; a job saved before models were pinned is Claude's.
+func TestE2ERecoverReadsTheRunsProvider(t *testing.T) {
+	for _, c := range []struct{ name, job, provider string }{
+		{"pinned", `{"skill":"implement-bead","model":"other:model-x","implement":{}}`, "other"},
+		{"saved before pinning", `{"skill":"implement-bead","implement":{}}`, "claude"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			other := &fakeBackend{script: func(agent.Spec) script { return h.implement }}
+			h.d.Backends["other"] = other
+			id := h.bead("Left", "l.txt", "l\n")
+			const run = "factory-20261201T000000Z-left00"
+			if err := h.bd.Claim(h.ctx, id, run); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, jobPath(h.r, run), c.job)
+			h.tick()
+			want := map[string]*fakeBackend{"claude": h.be, "other": other}
+			for p, be := range want {
+				be.mu.Lock()
+				got := slices.Contains(be.parsed, logPath(h.r, run))
+				be.mu.Unlock()
+				if got != (p == c.provider) {
+					t.Errorf("%s backend read the log: %v, want %v", p, got, p == c.provider)
+				}
+			}
+		})
 	}
 }
 
@@ -863,7 +929,7 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	for _, s := range h.be.specs {
 		if s.Resume {
 			resumed++
-		} else if strings.Contains(s.Prompt, "implement-bead") {
+		} else if s.Skill == "implement-bead" {
 			fresh++
 		}
 	}
@@ -1315,7 +1381,7 @@ func TestE2EPlanApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive", "")
+	table, err := ApplyPlan(h.ctx, h.r, p, "claude:claude-opus-5-5", "interactive", "")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, table)
 	}

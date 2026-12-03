@@ -287,7 +287,7 @@ func run(ctx context.Context) error {
 	for _, r := range repos {
 		r.Log.Tee = os.Stdout
 	}
-	d := dispatch.New(g, repos, &agent.Claude{}, n, os.Stdout)
+	d := dispatch.New(g, repos, map[string]agent.Backend{"claude": &agent.Claude{}}, n, os.Stdout)
 	c, _ := config.LoadControl()
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
 	return d.Run(ctx)
@@ -393,7 +393,7 @@ func (c applyCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
 	}
-	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive", conv)
+	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan.First(), "interactive", conv)
 	fmt.Print(table)
 	if conv != "" && strings.Contains(table, "draft") {
 		fmt.Println("\nReady beads are drafts until the lead says go to factory plan, when this conversation ends.")
@@ -435,8 +435,13 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 // terminal; what it files ready is a draft, and when it ends the lead says
 // go to queue the drafts or anything else to discard them. Drafts of an
 // earlier conversation nobody answered for are asked about first.
+// models.plan must be a Claude model.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
+	if err != nil {
+		return err
+	}
+	model, err := claudePlanModel(cfg.Models.Plan.First())
 	if err != nil {
 		return err
 	}
@@ -471,7 +476,7 @@ func plan(ctx context.Context, goal string) error {
 		}
 	}
 	cmd := exec.Command(bin, (&agent.Claude{}).InteractiveArgs(
-		dispatch.OwnerSession(repo, cfg.Models.Plan, dir, planPrompt(goal), plans))...)
+		dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans))...)
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), dispatch.ConversationEnv+"="+conv)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -488,11 +493,21 @@ func plan(ctx context.Context, goal string) error {
 	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
 }
 
-// planPrompt starts plan-beads on the goal, or with no mode so it asks for
-// one.
+// claudePlanModel is Claude's own id for models.plan, the pinned id id. The
+// interactive session is Claude Code, so another provider is refused.
+func claudePlanModel(id string) (string, error) {
+	provider, model := agent.Split(id)
+	if provider != "claude" {
+		return "", fmt.Errorf("factory plan runs Claude Code, but models.plan is %q; set it to a claude: model", id)
+	}
+	return model, nil
+}
+
+// planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks
+// for one.
 func planPrompt(goal string) string {
 	if goal == "" {
-		return "/factory:plan-beads"
+		return ""
 	}
-	return "/factory:plan-beads plan " + goal
+	return "plan " + goal
 }

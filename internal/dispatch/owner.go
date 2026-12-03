@@ -22,18 +22,19 @@ var (
 	ownerWrites = []string{"Bash(bd comments add:*)"}
 )
 
-// ownerSpec is a headless product owner: it returns its plan as its result,
-// and the dispatcher applies it.
-func ownerSpec(dir, model, pluginDir, prompt string) agent.Spec {
-	return agent.Spec{Dir: dir, Model: model, PluginDir: pluginDir, Prompt: prompt,
+// ownerSpec is a headless product owner: plan-beads with the arguments in
+// prompt. It returns its plan as its result, and the dispatcher applies it.
+func ownerSpec(dir, pluginDir, prompt string) agent.Spec {
+	return agent.Spec{Dir: dir, PluginDir: pluginDir, Skill: "plan-beads", Prompt: prompt,
 		Confined: true, Tools: ownerTools, AllowedTools: ownerReads, DisallowedTools: ownerWrites}
 }
 
 // OwnerSession is the product owner the lead talks to in the terminal. It
 // also asks the lead questions, writes its plans in planDir and files them
-// with factory beads apply.
+// with factory beads apply. model is the provider's own id.
 func OwnerSession(dir, model, pluginDir, prompt, planDir string) agent.Spec {
-	s := ownerSpec(dir, model, pluginDir, prompt)
+	s := ownerSpec(dir, pluginDir, prompt)
+	s.Model = model
 	s.Tools = append([]string{"AskUserQuestion", "Write"}, ownerTools...)
 	// "//" makes the path absolute in a permission rule.
 	s.AllowedTools = append([]string{"Edit(/" + filepath.Join(planDir, "**") + ")", "Bash(factory beads apply:*)"}, ownerReads...)

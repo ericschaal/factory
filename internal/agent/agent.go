@@ -15,12 +15,24 @@ import (
 	"time"
 )
 
+// Split reads a pinned model id, <provider>:<model> such as
+// "claude:claude-opus-5-5", into its provider and the provider's own model id.
+// An id with no provider gives provider "".
+func Split(id string) (provider, model string) {
+	provider, model, ok := strings.Cut(id, ":")
+	if !ok {
+		return "", id
+	}
+	return provider, model
+}
+
 // Spec is one run to start.
 type Spec struct {
 	Dir          string   // working directory
-	Model        string   // model id or alias
-	Prompt       string   // e.g. "/factory:implement-bead prysm-clq"
-	SessionID    string   // the session to create, or to resume
+	Model        string   // the provider's model id, without the provider prefix
+	Skill        string   // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
+	Prompt       string   // the skill's arguments, or the whole prompt when Skill is ""
+	SessionID    string   // the session to resume; for a new one the adapter may take it or pick its own
 	Resume       bool     // resume SessionID instead of creating it
 	AddDirs      []string // more directories the agent may use
 	AllowedTools []string
@@ -41,8 +53,9 @@ type Spec struct {
 
 // Result is how a run ended.
 type Result struct {
-	ExitCode     int
-	SessionID    string
+	ExitCode  int
+	SessionID string // the run's session, to resume it
+
 	Model        string // the model the run used, from its log
 	Text         string // the agent's final message
 	Structured   []byte // the typed result, nil if the run returned none
@@ -62,9 +75,12 @@ type Run interface {
 	PID() int
 }
 
-// Backend starts runs.
+// Backend starts runs of one provider.
 type Backend interface {
 	Start(ctx context.Context, s Spec) (Run, error)
+	// Parse reads how a run ended from its log, for a run this process did
+	// not start (left by a restart).
+	Parse(logPath string, now time.Time) Result
 	// Ask runs a short one-shot prompt with no tools and returns the answer
 	// (the digest and other helper jobs).
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)

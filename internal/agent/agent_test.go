@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -112,9 +115,44 @@ func TestLimitReset(t *testing.T) {
 }
 
 func TestArgsPutPromptLast(t *testing.T) {
-	a := (&Claude{}).Args(Spec{Model: "sonnet", Prompt: "/factory:implement-bead x", SessionID: "s", Resume: true, AllowedTools: []string{"Read", "Bash"}})
+	a := (&Claude{}).Args(Spec{Model: "sonnet", Skill: "implement-bead", Prompt: "x", SessionID: "s", Resume: true, AllowedTools: []string{"Read", "Bash"}})
 	if a[len(a)-2] != "--" || a[len(a)-1] != "/factory:implement-bead x" {
 		t.Fatalf("%v", a)
+	}
+}
+
+// The command line of each run the factory starts, as it was when the
+// dispatcher wrote the slash command into the prompt itself.
+func TestArgs(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		spec Spec
+		want []string
+	}{
+		{"job", Spec{Model: "claude-opus-5-5", Skill: "implement-bead", Prompt: "/r/brief.md", SessionID: "s-1", JSONSchema: "{}",
+			AddDirs: []string{"/r", "/w"}, AllowedTools: []string{"Read"}, DisallowedTools: []string{"Bash(bd:*)"}, PluginDir: "/p"},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-1", "--plugin-dir", "/p",
+				"--add-dir", "/r", "--add-dir", "/w", "--json-schema", "{}", "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Read", "--", "/factory:implement-bead /r/brief.md"}},
+		{"repair turn", Spec{Model: "claude-opus-5-5", Prompt: "Your result was rejected.", SessionID: "s-1", Resume: true, JSONSchema: "{}"},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--resume", "s-1", "--json-schema", "{}", "--", "Your result was rejected."}},
+		{"headless owner", Spec{Model: "claude-opus-5-5", Skill: "plan-beads", Prompt: "plan x", SessionID: "s-2", PluginDir: "/p",
+			Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"}},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-2", "--plugin-dir", "/p",
+				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", "Read", "--", "/factory:plan-beads plan x"}},
+		{"eval", Spec{Model: "claude-opus-5-5", Skill: "review-pr", Prompt: "/e/brief.md", MaxTurns: 20, Confined: true, Tools: []string{"Read"}, SystemPrompt: "sys"},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--max-turns", "20",
+				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--append-system-prompt", "sys", "--", "/factory:review-pr /e/brief.md"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := (&Claude{}).Args(c.spec); !slices.Equal(got, c.want) {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+	// A skill with no arguments is the bare slash command.
+	got := (&Claude{}).InteractiveArgs(Spec{Model: "claude-opus-5-5", Skill: "plan-beads", PluginDir: "/p"})
+	if want := []string{"--model", "claude-opus-5-5", "--plugin-dir", "/p", "--", "/factory:plan-beads"}; !slices.Equal(got, want) {
+		t.Errorf("interactive: got %q, want %q", got, want)
 	}
 }
 
@@ -130,7 +168,7 @@ func TestArgsMaxTurns(t *testing.T) {
 
 func TestIsRunRejectsOtherProcesses(t *testing.T) {
 	// The test binary is not a claude process.
-	if isRun(os.Getpid(), time.Now()) {
+	if isRun(os.Getpid(), "claude", time.Now()) {
 		t.Fatal("matched a non-claude process")
 	}
 	if KillStale(filepath.Join(t.TempDir(), "missing.pid")) {
@@ -138,8 +176,38 @@ func TestIsRunRejectsOtherProcesses(t *testing.T) {
 	}
 }
 
+// KillStale stops a leftover run of whichever binary its adapter started.
+func TestKillStaleAnyAdapter(t *testing.T) {
+	bin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep binary")
+	}
+	cmd := exec.Command(bin, "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	pidFile := filepath.Join(t.TempDir(), "run.pid")
+
+	if os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); KillStale(pidFile) {
+		t.Fatal("a pid file with no binary is Claude's, and sleep is not claude")
+	}
+	writePID(pidFile, cmd.Process.Pid, bin)
+	if !KillStale(pidFile) {
+		t.Fatal("did not find the sleep run")
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the run is still alive")
+	}
+}
+
 func TestInteractiveArgs(t *testing.T) {
-	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Prompt: "/factory:plan-beads",
+	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Skill: "plan-beads",
 		Confined: true, Tools: []string{"Read", "Bash"}, AllowedTools: []string{"Bash(bd list:*)"}, SystemPrompt: "hi"})
 	want := []string{"--model", "opus", "--plugin-dir", "/p", "--tools", "Read,Bash", "--permission-mode", "default",
 		"--settings", refuseAsks, "--strict-mcp-config", "--append-system-prompt", "hi", "--allowedTools", "Bash(bd list:*)", "--", "/factory:plan-beads"}
@@ -187,5 +255,46 @@ func TestRefuseAsks(t *testing.T) {
 	}
 	if h := reply.HookSpecificOutput; h.HookEventName != "PermissionRequest" || h.Decision.Behavior != "deny" || h.Decision.Message == "" {
 		t.Errorf("hook output: %+v", h)
+	}
+}
+
+// A run that dies before its log names a session still reports one: the
+// one it was started in, chosen by the adapter for a new run.
+func TestStartReportsSession(t *testing.T) {
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	c := &Claude{Bin: bin}
+	start := func(s Spec) Result {
+		t.Helper()
+		s.LogPath = filepath.Join(t.TempDir(), "run.log")
+		r, err := c.Start(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Wait()
+	}
+	a, b := start(Spec{Model: "m", Prompt: "p"}), start(Spec{Model: "m", Prompt: "p"})
+	if len(a.SessionID) != 36 || a.SessionID == b.SessionID {
+		t.Errorf("new sessions %q and %q", a.SessionID, b.SessionID)
+	}
+	if got := start(Spec{Model: "m", Prompt: "p", SessionID: "s-1", Resume: true}).SessionID; got != "s-1" {
+		t.Errorf("resumed session %q, want s-1", got)
+	}
+}
+
+func TestSplit(t *testing.T) {
+	for _, c := range []struct{ id, provider, model string }{
+		{"claude:claude-opus-5-5", "claude", "claude-opus-5-5"},
+		{"codex:gpt-5:high", "codex", "gpt-5:high"},
+		{"opus", "", "opus"},
+		{"", "", ""},
+	} {
+		t.Run(c.id, func(t *testing.T) {
+			if p, m := Split(c.id); p != c.provider || m != c.model {
+				t.Errorf("Split(%q) = %q, %q; want %q, %q", c.id, p, m, c.provider, c.model)
+			}
+		})
 	}
 }
