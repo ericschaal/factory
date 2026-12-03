@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/github"
@@ -406,5 +405,3 @@ func writeFile(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
-
-func now() string { return time.Now().UTC().Format(time.RFC3339) }
