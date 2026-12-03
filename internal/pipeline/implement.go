@@ -2,10 +2,35 @@ package pipeline
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
 )
+
+// DecideImplement turns a checked implement result at stage into the action
+// to take on the bead and the handoff line for its run record.
+func DecideImplement(stage string, out contract.Implement) (Action, string) {
+	switch out.Outcome {
+	case "flaky":
+		handoff := "flaky"
+		if out.Flaky != nil {
+			handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
+		}
+		return Move{From: stage, To: beads.StageCI}, handoff
+	case "escalate":
+		handoff := "escalated"
+		if out.Question != nil {
+			handoff = "escalated: " + out.Question.Proposal
+		}
+		return Escalate{Question: out.Question}, handoff
+	case contract.OutcomeAdvanced:
+		return HandUp{Stage: stage}, "handed up to the advanced models: " + out.Advanced
+	default:
+		return Move{From: stage, To: beads.StageCI}, strings.TrimSpace(out.Summary)
+	}
+}
 
 // Why a bead is at stage:changes, read from the record that sent it there.
 const (
