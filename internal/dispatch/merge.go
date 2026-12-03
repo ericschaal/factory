@@ -44,9 +44,13 @@ func isConflict(err error) bool {
 // head. A refusal is retried once, whatever GitHub's wording: the first
 // refusal at a head is logged and the branch rules are read again (a
 // refused method is then replaced); the second refusal at the same head
-// goes to the lead. A changed head is a new attempt.
+// goes to the lead. A changed head is a new attempt. A merge GitHub already
+// accepted at this head is not asked for again: the PR is waiting to merge.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
 	b := v.Bead
+	if r.Log.Seen(b.ID, "merge.pending", m.Head) {
+		return
+	}
 	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
 	if err != nil {
 		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "merge.refused", Detail: m.Head, Link: v.PR.URL}

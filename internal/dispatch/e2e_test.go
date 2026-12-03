@@ -633,6 +633,9 @@ func TestE2EQueuedMergeWaitsForMerged(t *testing.T) {
 	h.until("merge accepted", 20, func() bool { return queues() > 0 })
 	h.tick()
 	h.tick()
+	if n := queues(); n != 1 {
+		t.Errorf("GitHub asked to merge %d times while the PR was queued, want 1", n)
+	}
 
 	if b := h.show(id); b.Status == "closed" {
 		t.Fatalf("bead closed while its PR is queued: %+v", b)
