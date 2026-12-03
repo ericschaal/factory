@@ -301,6 +301,31 @@ func (c *Client) Merge(ctx context.Context, number int, method, head string) err
 	return err
 }
 
+// transientRE matches gh's words for a request GitHub never answered, or
+// failed on its side.
+var transientRE = regexp.MustCompile(`error connecting to|dial tcp|no such host|connection refused|connection reset|` +
+	`i/o timeout|tls handshake timeout|timeout awaiting response headers|client\.timeout exceeded|unexpected eof|` +
+	`network is unreachable|something went wrong while executing your query|` +
+	`\bhttp 5\d\d\b|\b5\d\d (?:internal server error|bad gateway|service unavailable|gateway timeout)\b`)
+
+// Transient reports whether err, from a gh command, says nothing about the
+// request: gh never ran to an answer (killed at the timeout, or not
+// started), the network failed, or GitHub failed on its side (a 5xx). Any
+// other error is GitHub's answer.
+func Transient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var se *sh.Error
+	if errors.As(err, &se) && se.Code == -1 {
+		return true
+	}
+	return transientRE.MatchString(strings.ToLower(err.Error()))
+}
+
 // Review posts a comment review. The reviewer may share the author's GitHub
 // account, and GitHub refuses an approval of one's own PR, so the verdict is
 // in the body, not the review state.

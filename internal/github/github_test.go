@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 var ctx = context.Background()
@@ -381,4 +384,45 @@ func TestLive(t *testing.T) {
 		}
 		t.Logf("%+v", pr)
 	}
+}
+
+func TestTransient(t *testing.T) {
+	for _, tc := range []struct {
+		name, stderr string
+		want         bool
+	}{
+		{"offline", "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", true},
+		{"dns", `Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host`, true},
+		{"reset", `Post "https://api.github.com/graphql": read tcp 10.0.0.2:5123->140.82.121.6:443: read: connection reset by peer`, true},
+		{"timeout", `Post "https://api.github.com/graphql": net/http: TLS handshake timeout`, true},
+		{"bad gateway", "HTTP 502: Bad Gateway (https://api.github.com/graphql)", true},
+		{"unavailable", "non-200 OK status code: 503 Service Unavailable body: \"\"", true},
+		{"graphql timeout", "GraphQL: Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug.", true},
+		{"method", "GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)", false},
+		{"head moved", "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", false},
+		{"rules", "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge.", false},
+		{"forbidden", "HTTP 403: Resource not accessible by integration (https://api.github.com/graphql)", false},
+		{"unknown", "something new", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newFake(t, map[string]string{"pr merge*": "!" + tc.stderr})
+			err := c.Merge(ctx, 7, "squash", "abc")
+			if err == nil {
+				t.Fatal("merge did not fail")
+			}
+			if got := Transient(err); got != tc.want {
+				t.Errorf("Transient(%v) = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+	t.Run("killed", func(t *testing.T) {
+		if !Transient(&sh.Error{Cmd: "gh pr merge", Code: -1, Err: errors.New("signal: killed")}) {
+			t.Error("a gh killed at the timeout counts as GitHub's answer")
+		}
+	})
+	t.Run("deadline", func(t *testing.T) {
+		if !Transient(fmt.Errorf("merge: %w", context.DeadlineExceeded)) {
+			t.Error("a deadline counts as GitHub's answer")
+		}
+	})
 }
