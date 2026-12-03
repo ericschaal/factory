@@ -78,7 +78,7 @@ func TestPR(t *testing.T) {
 		pr.HeadRefName != "bead/factory-f6n" || pr.BaseRefName != "main" || pr.MergeCommit == nil || pr.MergeCommit.Oid == "" {
 		t.Fatalf("got %+v", pr)
 	}
-	if len(pr.Checks) != 1 || pr.Checks[0].Label() != "go" || pr.Checks[0].RunID() != 46890427903 {
+	if len(pr.Checks) != 1 || pr.Checks[0].Label() != "go" || pr.Checks[0].WorkflowName != "ci" || pr.Checks[0].RunID() != 46890427903 {
 		t.Fatalf("checks %+v", pr.Checks)
 	}
 	if ci := Evaluate(pr.Checks, []string{"go"}); ci.State != "pass" {
@@ -94,6 +94,7 @@ func TestEvaluate(t *testing.T) {
 		return Check{Typename: "CheckRun", Name: name, Status: status, Conclusion: conclusion}
 	}
 	status := func(name, state string) Check { return Check{Typename: "StatusContext", Context: name, State: state} }
+	in := func(workflow string, c Check) Check { c.WorkflowName = workflow; return c }
 	cases := []struct {
 		name     string
 		checks   []Check
@@ -102,6 +103,11 @@ func TestEvaluate(t *testing.T) {
 	}{
 		{"no checks", nil, nil, "pending"},
 		{"a rerun later in the rollup wins", []Check{run("go", "COMPLETED", "FAILURE"), run("go", "COMPLETED", "SUCCESS")}, nil, "pass"},
+		{"a rerun of the same job wins", []Check{in("ci", run("build", "COMPLETED", "FAILURE")), in("ci", run("build", "COMPLETED", "SUCCESS"))}, nil, "pass"},
+		{"same name in two workflows, red then green", []Check{in("ci", run("build", "COMPLETED", "FAILURE")), in("release", run("build", "COMPLETED", "SUCCESS"))}, nil, "fail"},
+		{"same name in two workflows, green then red", []Check{in("ci", run("build", "COMPLETED", "SUCCESS")), in("release", run("build", "COMPLETED", "FAILURE"))}, nil, "fail"},
+		{"required name red in another workflow", []Check{in("ci", run("build", "COMPLETED", "SUCCESS")), in("release", run("build", "COMPLETED", "FAILURE"))}, []string{"build"}, "fail"},
+		{"required name pending in another workflow", []Check{in("ci", run("build", "COMPLETED", "SUCCESS")), in("release", run("build", "IN_PROGRESS", ""))}, []string{"build"}, "pending"},
 		{"status context", []Check{run("go", "COMPLETED", "SUCCESS"), status("ci/legacy", "ERROR")}, nil, "fail"},
 		{"status context pending", []Check{status("ci/legacy", "PENDING")}, nil, "pending"},
 		{"failure waits for pending", []Check{run("go", "COMPLETED", "FAILURE"), run("e2e", "IN_PROGRESS", "")}, nil, "pending"},
@@ -237,7 +243,7 @@ func TestSlugAndDefaultBranch(t *testing.T) {
 
 func TestChecksAtRef(t *testing.T) {
 	gh, f := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":{"oid":"abc","committedDate":"2026-12-02T09:18:55Z","statusCheckRollup":{"contexts":{"nodes":[
-	  {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/5/job/6"},
+	  {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/5/job/6","checkSuite":{"workflowRun":{"workflow":{"name":"ci"}}}},
 	  {"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"https://ci.example.com/1"}]}}}}}}`})
 	c, err := gh.Checks(ctx, "main")
 	if err != nil {
@@ -246,7 +252,7 @@ func TestChecksAtRef(t *testing.T) {
 	if want := time.Date(2026, 12, 2, 9, 18, 55, 0, time.UTC); !c.CommittedAt.Equal(want) {
 		t.Fatalf("committed at %v, want %v", c.CommittedAt, want)
 	}
-	if c.Oid != "abc" || len(c.Checks) != 2 || c.Checks[0].Label() != "go" || c.Checks[1].Label() != "ci/legacy" {
+	if c.Oid != "abc" || len(c.Checks) != 2 || c.Checks[0].Label() != "go" || c.Checks[0].WorkflowName != "ci" || c.Checks[1].Label() != "ci/legacy" {
 		t.Fatalf("got %+v", c)
 	}
 	if ci := Evaluate(c.Checks, nil); ci.State != "fail" || len(ci.Failed) != 1 || ci.Failed[0].RunID() != 5 {
