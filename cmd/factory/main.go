@@ -569,17 +569,43 @@ func plan(ctx context.Context, goal string) error {
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), dispatch.ConversationEnv+"="+conv)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	// Ctrl-C belongs to Claude while it runs: caught here, so it does not end
-	// factory, and handled (not ignored), so Claude still gets it.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt)
-	err = cmd.Run()
-	signal.Stop(sigs)
+	terminated, err := runOwner(cmd)
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return fmt.Errorf("claude did not run: %w", err)
 	}
+	if terminated {
+		return errors.New("stopped by SIGTERM; the next factory plan asks about this conversation's drafts")
+	}
 	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
+}
+
+// runOwner runs the interactive Claude child and waits for it. The child
+// stays in factory's process group, the terminal's foreground one, so it can
+// read the terminal and gets Ctrl-C from it: factory catches Ctrl-C too, so
+// it does not end factory, and handles it (not ignores it), so Claude still
+// gets it. A SIGTERM sent to factory alone is passed on to the child, which
+// would otherwise outlive it. It reports whether factory got one.
+func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	for {
+		select {
+		case s := <-sigs:
+			if s == syscall.SIGTERM {
+				terminated = true
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+			}
+		case err := <-done:
+			return terminated, err
+		}
+	}
 }
 
 // claudePlanModel is Claude's own id for models.plan, the pinned id id. The
