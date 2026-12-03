@@ -200,30 +200,47 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 // (dropRequested), in the goroutine that claims, so it never races a claim.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	tag := notify.Tag(r.Name, id)
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
+	b, step, err := requestDrop(ctx, r, id, func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
+	switch {
+	case err != nil:
 		return tag + ": " + err.Error()
-	}
-	step := pipeline.DropRequest(b, d.runOf(r, b) != nil)
-	if step == pipeline.DropClosed {
-		switch pipeline.ClosedAs(b.CloseReason) {
-		case pipeline.ClosedMerged:
-			return tag + " already merged: too late to drop it."
-		case pipeline.ClosedDropped:
-			return tag + " is already dropped."
-		}
-		return tag + " is already closed: " + oneLine(b.CloseReason, 160)
-	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
-		return tag + ": " + err.Error()
-	}
-	switch step {
-	case pipeline.DropStopRun:
+	case step == pipeline.DropClosed:
+		return tooLateToDrop(tag, b)
+	case step == pipeline.DropStopRun:
 		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
-	case pipeline.DropWaitRun:
+	case step == pipeline.DropWaitRun:
 		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
 	}
 	return tag + ": drop under way."
+}
+
+// requestDrop reads bead id and, unless it is closed, writes the lead's drop
+// request on it in one update. live says whether a claim is a live run of
+// the caller. It returns the bead as read and what DropRequest decided.
+func requestDrop(ctx context.Context, r *Repo, id string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	step := pipeline.DropRequest(b, live(b))
+	if step == pipeline.DropClosed {
+		return b, step, nil
+	}
+	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
+		return nil, 0, err
+	}
+	return b, step, nil
+}
+
+// tooLateToDrop says why closed bead b, tagged tag, cannot be dropped.
+func tooLateToDrop(tag string, b *beads.Bead) string {
+	switch pipeline.ClosedAs(b.CloseReason) {
+	case pipeline.ClosedMerged:
+		return tag + " already merged: too late to drop it."
+	case pipeline.ClosedDropped:
+		return tag + " is already dropped."
+	}
+	return tag + " is already closed: " + oneLine(b.CloseReason, 160)
 }
 
 // dropBead is the one drop step: close the bead's PR with a comment if it
