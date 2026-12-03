@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,6 +88,29 @@ func TestStepAuthor(t *testing.T) {
 	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Session: "unknown", Head: "h2", Implement: &contract.Implement{Outcome: "done"}}))
 	if ResumeSession(s, s.Author.Model) != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
 		t.Fatalf("%+v", s.Author)
+	}
+}
+
+// AuthorModels are every implement run's model, once each; a state stored
+// before Authors was kept still names its latest author.
+func TestAuthorModels(t *testing.T) {
+	impl := func(m int, model string) Event { return ev(m, runrec.Doc{Skill: runrec.SkillImplement, Model: model}) }
+	for _, c := range []struct {
+		name string
+		s    State
+		want []string
+	}{
+		{"none", fold(), nil},
+		{"one run", fold(impl(1, "claude:a")), []string{"claude:a"}},
+		{"failover and back", fold(impl(1, "claude:a"), impl(2, "agy:b"), impl(3, "claude:a")), []string{"claude:a", "agy:b"}},
+		{"no model recorded", fold(impl(1, "none"), ev(2, runrec.Doc{Mode: runrec.ModeCrash, Model: "claude:c"})), nil},
+		{"stored before Authors", State{Author: &Author{Model: "claude:a"}}, []string{"claude:a"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.s.AuthorModels(); !slices.Equal(got, c.want) {
+				t.Errorf("AuthorModels = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 

@@ -200,38 +200,110 @@ func TestChangesReason(t *testing.T) {
 func TestImplementModel(t *testing.T) {
 	m := policy().Models
 	m.Implement, m.ImplementRetry = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
-	if got := ImplementModel(bead("b", beads.StageImplement), st(), m); got != "claude:claude-sonnet-5-5" {
-		t.Errorf("default: %s", got)
-	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), st(), m); got != "claude:claude-opus-5-5" {
-		t.Errorf("size:m: %s", got)
-	}
-	crashed := hist(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
-	if got := ImplementModel(bead("b", beads.StageImplement), fold(crashed...), m); got != "claude:claude-opus-5-5" {
-		t.Errorf("retry: %s", got)
-	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), fold(crashed...), m); got != "claude:claude-fable-5-2" {
-		t.Errorf("label: %s", got)
+	crashed := fold(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
+	for _, c := range []struct {
+		name   string
+		v      View
+		want   string
+		wantOK bool
+	}{
+		{"default", View{Bead: bead("b", beads.StageImplement), State: st()}, "claude:claude-sonnet-5-5", true},
+		{"size:m", View{Bead: bead("b", beads.StageImplement, "size:m"), State: st()}, "claude:claude-opus-5-5", true},
+		{"retry", View{Bead: bead("b", beads.StageImplement), State: crashed}, "claude:claude-opus-5-5", true},
+		{"label", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
+		{"label on a paused provider", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]bool{"claude": true}}, "claude:claude-fable-5-2", true},
+		{"list paused", View{Bead: bead("b", beads.StageImplement), Paused: map[string]bool{"claude": true}}, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
+				t.Errorf("ImplementModel = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
+			}
+		})
 	}
 }
 
-// The author's model reviews its own PR, but always in a fresh session.
-func TestReviewSameModelFreshSession(t *testing.T) {
+func TestPickModel(t *testing.T) {
+	const a, b, c = "claude:a", "agy:b", "claude:c"
+	long, recent := t0.Add(-time.Hour), t0
+	for _, tc := range []struct {
+		name      string
+		list      []string
+		paused    map[string]bool
+		lastStart map[string]time.Time
+		avoid     []string
+		want      string
+		wantOK    bool
+	}{
+		{"never started: list order", []string{a, b}, nil, nil, nil, a, true},
+		{"least recently started", []string{a, b}, nil, map[string]time.Time{a: recent, b: long}, nil, b, true},
+		{"never started before started", []string{a, b}, nil, map[string]time.Time{a: long}, nil, b, true},
+		{"ties in list order", []string{b, a}, nil, map[string]time.Time{a: long, b: long}, nil, b, true},
+		{"paused provider dropped", []string{a, b}, map[string]bool{"agy": true}, map[string]time.Time{a: recent, b: long}, nil, a, true},
+		{"paused drops every model of the provider", []string{a, c, b}, map[string]bool{"claude": true}, map[string]time.Time{b: recent}, nil, b, true},
+		{"avoid preferred against", []string{a, b}, nil, map[string]time.Time{a: long, b: recent}, []string{a}, b, true},
+		{"avoid when nothing else is left", []string{a, b}, map[string]bool{"agy": true}, nil, []string{a}, a, true},
+		{"avoid only list", []string{a}, nil, nil, []string{a}, a, true},
+		{"paused before avoid", []string{a, b, c}, map[string]bool{"agy": true}, map[string]time.Time{a: long, c: recent}, []string{a}, c, true},
+		{"all paused", []string{a, b}, map[string]bool{"claude": true, "agy": true}, nil, nil, "", false},
+		{"empty list", nil, nil, nil, nil, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := PickModel(tc.list, tc.paused, tc.lastStart, tc.avoid)
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("PickModel = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+// The review prefers a model that wrote none of the bead's code, and falls
+// back to the author's model, always in a fresh session.
+func TestReviewModel(t *testing.T) {
+	author := rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7")
+	failover := rec(t0, "run: r2", "skill: implement-bead", "model: agy:gemini-4", "pr: https://github.com/o/r/pull/7")
 	for _, c := range []struct {
 		name   string
 		review config.ModelList
+		h      []Event
+		paused map[string]bool
+		want   string
 	}{
-		{"one review model", config.ModelList{"claude:claude-opus-5-5"}},
-		{"two review models", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}},
-		{"no review models", nil},
+		{"one review model: the author's", config.ModelList{"claude:claude-opus-5-5"}, hist(author), nil, "claude:claude-opus-5-5"},
+		{"two review models: not the author's", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}, hist(author), nil, "claude:claude-fable-5-2"},
+		{"no review models: the default", nil, hist(author), nil, config.DefaultRepo().Models.Review.First()},
+		{"every author avoided", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4", "claude:claude-fable-5-2"}, hist(author, failover), nil, "claude:claude-fable-5-2"},
+		{"the other model paused: the author's", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}, hist(author), map[string]bool{"agy": true}, "claude:claude-opus-5-5"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := policy().Models
 			m.Review = c.review
-			h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7"))
-			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(h...), PR: pr("a")}, Policy{Models: m}).(Start)
-			if !ok || s.Skill != runrec.SkillReview || s.Model != "claude:claude-opus-5-5" || s.Session != "" {
-				t.Errorf("%+v", s)
+			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(c.h...), PR: pr("a"), Paused: c.paused}, Policy{Models: m}).(Start)
+			if !ok || s.Skill != runrec.SkillReview || s.Model != c.want || s.Session != "" {
+				t.Errorf("%+v, want a fresh review on %s", s, c.want)
+			}
+		})
+	}
+}
+
+// A run whose models are all paused waits; the review still makes the moves
+// that need no run.
+func TestDecideWaitsWhenAllPaused(t *testing.T) {
+	paused := map[string]bool{"claude": true}
+	author := rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7")
+	for _, c := range []struct {
+		name string
+		v    View
+		want string
+	}{
+		{"implement", View{Bead: bead("b", beads.StageImplement)}, "Wait"},
+		{"changes, author paused", View{Bead: bead("b", beads.StageChanges), State: fold(author)}, "Wait"},
+		{"review", View{Bead: bead("b", beads.StageReview), State: fold(author), PR: pr("a")}, "Wait"},
+		{"review, CI running: still moves", View{Bead: bead("b", beads.StageReview), State: fold(author), PR: pr("a"), CI: github.CI{State: "pending"}}, "Move:stage:ci"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.v.Paused = paused
+			if got := describe(Decide(c.v, policy())); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
 			}
 		})
 	}
@@ -545,24 +617,32 @@ func describe(a Action) string {
 	return "?"
 }
 
-// A changes run resumes the author's session only on the author's provider.
+// A changes run resumes the author's session only on the author's provider,
+// and starts fresh on another model when the author's provider is paused.
 func TestChangesRun(t *testing.T) {
-	const fallback = "claude:claude-opus-5-5"
+	m := policy().Models
+	m.Implement = config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}
 	author := func(model, session string) State { return State{Author: &Author{Model: model, Session: session}} }
 	for _, c := range []struct {
 		name           string
 		s              State
+		paused         map[string]bool
 		model, session string
+		ok             bool
 	}{
-		{"same provider resumes", author("claude:claude-sonnet-5-5", "s-1"), "claude:claude-sonnet-5-5", "s-1"},
-		{"no session to resume", author("claude:claude-sonnet-5-5", ""), "claude:claude-sonnet-5-5", ""},
-		{"no author", State{}, fallback, ""},
-		{"author with no model", author("none", "s-1"), fallback, ""},
-		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), fallback, ""},
+		{"same provider resumes", author("claude:claude-sonnet-5-5", "s-1"), nil, "claude:claude-sonnet-5-5", "s-1", true},
+		{"no session to resume", author("claude:claude-sonnet-5-5", ""), nil, "claude:claude-sonnet-5-5", "", true},
+		{"no author", State{}, nil, "claude:claude-opus-5-5", "", true},
+		{"author with no model", author("none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
+		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), nil, "claude:claude-opus-5-5", "", true},
+		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true}, "agy:gemini-4", "", true},
+		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
+		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true, "agy": true}, "", "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if m, s := ChangesRun(c.s, fallback); m != c.model || s != c.session {
-				t.Errorf("ChangesRun = %q, %q; want %q, %q", m, s, c.model, c.session)
+			v := View{Bead: bead("b", beads.StageChanges), State: c.s, Paused: c.paused}
+			if mod, s, ok := ChangesRun(v, m); mod != c.model || s != c.session || ok != c.ok {
+				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, %v", mod, s, ok, c.model, c.session, c.ok)
 			}
 		})
 	}

@@ -52,6 +52,10 @@ type View struct {
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
 	HeadAt    time.Time
+	// Paused are the providers at their usage limit, and LastStart is when
+	// each model (a pinned id) last started a run: what PickModel reads.
+	Paused    map[string]bool
+	LastStart map[string]time.Time
 }
 
 // Approval is the review state of the bead's current PR.
@@ -164,9 +168,16 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beads.StageImplement:
-		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.State, p.Models)}
+		model, ok := ImplementModel(v, p.Models)
+		if !ok {
+			return Wait{Reason: allPaused}
+		}
+		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: model}
 	case beads.StageChanges:
-		model, session := ChangesRun(v.State, ImplementModel(b, v.State, p.Models))
+		model, session, ok := ChangesRun(v, p.Models)
+		if !ok {
+			return Wait{Reason: allPaused}
+		}
 		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
 	case beads.StageReview:
 		if a := prProblem(v, beads.StageReview); a != nil {
@@ -183,7 +194,11 @@ func Decide(v View, p Policy) Action {
 		case github.CIPending:
 			return Move{From: beads.StageReview, To: beads.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
 		}
-		return Start{Skill: runrec.SkillReview, Mode: "review", Model: ReviewModel(p.Models)}
+		model, ok := ReviewModel(v, p.Models)
+		if !ok {
+			return Wait{Reason: allPaused}
+		}
+		return Start{Skill: runrec.SkillReview, Mode: "review", Model: model}
 	case beads.StageCI:
 		if a := prProblem(v, beads.StageCI); a != nil {
 			return a
@@ -271,27 +286,6 @@ func ciHandoff(ci github.CI) string {
 		parts = append(parts, fmt.Sprintf("%s (%s)", c.Label(), c.Link()))
 	}
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
-}
-
-// ImplementModel picks the implementer: the bead's model: label, else the
-// retry model after a failed run or for a size:m bead, else the default.
-func ImplementModel(b *beads.Bead, s State, m config.Models) string {
-	if o := b.ModelOverride(); o != "" {
-		return o
-	}
-	if b.Has("size:m") || s.Failures > 0 {
-		return m.ImplementRetry.First()
-	}
-	return m.Implement.First()
-}
-
-// ReviewModel is the first review model. It may be the author's model: the
-// review always runs in a fresh session, which is what keeps it independent.
-func ReviewModel(m config.Models) string {
-	if len(m.Review) == 0 {
-		return config.DefaultRepo().Models.Review.First()
-	}
-	return m.Review.First()
 }
 
 // ---- merge line ----
