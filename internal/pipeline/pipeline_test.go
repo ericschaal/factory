@@ -122,7 +122,7 @@ func TestWaitingPR(t *testing.T) {
 func TestNoPR(t *testing.T) {
 	sentBack := rec(t0, "run: d", "skill: dispatcher", "mode: no-pr", "outcome: stage:implement")
 	asked := rec(t0, "run: d", "skill: dispatcher", "mode: no-pr", "outcome: needs-human")
-	author := rec(t0, "run: r", "skill: implement-bead", "mode: new", "model: opus")
+	author := rec(t0, "run: r", "skill: implement-bead", "mode: new", "model: claude:claude-opus-5-5")
 	cases := []struct {
 		name  string
 		stage string
@@ -164,11 +164,11 @@ func TestConflictHandoffAsksForUpdate(t *testing.T) {
 }
 
 func TestChangesResumesAuthor(t *testing.T) {
-	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "sonnet", Session: "s-1", PR: "https://github.com/o/r/pull/7",
+	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1", PR: "https://github.com/o/r/pull/7",
 		Implement: &contract.Implement{Outcome: "done"}}
 	h := hist(recW(t0, w))
 	s := Decide(View{Bead: bead("b", beads.StageChanges), State: fold(h...)}, policy()).(Start)
-	if s.Model != "sonnet" || s.Session != "s-1" || s.Mode != "changes" {
+	if s.Model != "claude:claude-sonnet-5-5" || s.Session != "s-1" || s.Mode != "changes" {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -199,17 +199,18 @@ func TestChangesReason(t *testing.T) {
 
 func TestImplementModel(t *testing.T) {
 	m := policy().Models
-	if got := ImplementModel(bead("b", beads.StageImplement), st(), m); got != "opus" {
+	m.Implement, m.ImplementRetry = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+	if got := ImplementModel(bead("b", beads.StageImplement), st(), m); got != "claude:claude-sonnet-5-5" {
 		t.Errorf("default: %s", got)
 	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), st(), m); got != "opus" {
+	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), st(), m); got != "claude:claude-opus-5-5" {
 		t.Errorf("size:m: %s", got)
 	}
 	crashed := hist(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
-	if got := ImplementModel(bead("b", beads.StageImplement), fold(crashed...), m); got != "opus" {
+	if got := ImplementModel(bead("b", beads.StageImplement), fold(crashed...), m); got != "claude:claude-opus-5-5" {
 		t.Errorf("retry: %s", got)
 	}
-	if got := ImplementModel(bead("b", beads.StageImplement, "model:fable"), fold(crashed...), m); got != "fable" {
+	if got := ImplementModel(bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), fold(crashed...), m); got != "claude:claude-fable-5-2" {
 		t.Errorf("label: %s", got)
 	}
 }
@@ -220,16 +221,16 @@ func TestReviewSameModelFreshSession(t *testing.T) {
 		name   string
 		review config.ModelList
 	}{
-		{"one review model", config.ModelList{"opus"}},
-		{"two review models", config.ModelList{"opus", "fable"}},
+		{"one review model", config.ModelList{"claude:claude-opus-5-5"}},
+		{"two review models", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}},
 		{"no review models", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := policy().Models
 			m.Review = c.review
-			h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus", "session: s-1", "pr: https://github.com/o/r/pull/7"))
+			h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7"))
 			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(h...), PR: pr("a")}, Policy{Models: m}).(Start)
-			if !ok || s.Skill != runrec.SkillReview || s.Model != "opus" || s.Session != "" {
+			if !ok || s.Skill != runrec.SkillReview || s.Model != "claude:claude-opus-5-5" || s.Session != "" {
 				t.Errorf("%+v", s)
 			}
 		})
@@ -542,4 +543,65 @@ func describe(a Action) string {
 		return "Followups+" + describe(x.Then)
 	}
 	return "?"
+}
+
+// A changes run resumes the author's session only on the author's provider.
+func TestChangesRun(t *testing.T) {
+	const fallback = "claude:claude-opus-5-5"
+	author := func(model, session string) State { return State{Author: &Author{Model: model, Session: session}} }
+	for _, c := range []struct {
+		name           string
+		s              State
+		model, session string
+	}{
+		{"same provider resumes", author("claude:claude-sonnet-5-5", "s-1"), "claude:claude-sonnet-5-5", "s-1"},
+		{"no session to resume", author("claude:claude-sonnet-5-5", ""), "claude:claude-sonnet-5-5", ""},
+		{"no author", State{}, fallback, ""},
+		{"author with no model", author("none", "s-1"), fallback, ""},
+		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), fallback, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if m, s := ChangesRun(c.s, fallback); m != c.model || s != c.session {
+				t.Errorf("ChangesRun = %q, %q; want %q, %q", m, s, c.model, c.session)
+			}
+		})
+	}
+}
+
+func TestResumeSession(t *testing.T) {
+	for _, c := range []struct{ name, recorded, model, want string }{
+		{"same provider", "claude:claude-sonnet-5-5", "claude:claude-opus-5-5", "s-1"},
+		{"other provider", "codex:gpt-5", "claude:claude-opus-5-5", ""},
+		{"unpinned record", "sonnet", "claude:claude-sonnet-5-5", ""},
+		{"unpinned model", "claude:claude-sonnet-5-5", "sonnet", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := State{Author: &Author{Model: c.recorded, Session: "s-1"}}
+			if got := ResumeSession(s, c.model); got != c.want {
+				t.Errorf("ResumeSession = %q, want %q", got, c.want)
+			}
+		})
+	}
+	if got := ResumeSession(State{}, "claude:claude-opus-5-5"); got != "" {
+		t.Errorf("no author: %q", got)
+	}
+}
+
+func TestLimited(t *testing.T) {
+	limits := map[string]time.Time{"claude": t0.Add(time.Hour)}
+	for _, c := range []struct {
+		name, provider string
+		now            time.Time
+		want           bool
+	}{
+		{"before the reset", "claude", t0, true},
+		{"at the reset", "claude", t0.Add(time.Hour), false},
+		{"another provider", "codex", t0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Limited(limits, c.provider, c.now); got != c.want {
+				t.Errorf("Limited = %v, want %v", got, c.want)
+			}
+		})
+	}
 }

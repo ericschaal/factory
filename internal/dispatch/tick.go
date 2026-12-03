@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -258,9 +259,11 @@ func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.P
 	return r.GH.FindPR(ctx, "bead/"+b.ID)
 }
 
-// startRuns starts what Schedule picks, unless the factory is paused.
+// startRuns starts what Schedule picks, unless the factory is paused. A
+// candidate whose provider is at its usage limit waits.
 func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, busy map[string]bool) {
-	if len(cands) == 0 || d.paused(ctrl) != "" {
+	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
+	if len(cands) == 0 {
 		return
 	}
 	ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})

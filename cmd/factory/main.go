@@ -285,7 +285,7 @@ func run(ctx context.Context) error {
 	for _, r := range repos {
 		r.Log.Tee = os.Stdout
 	}
-	d := dispatch.New(g, repos, &agent.Claude{}, n, os.Stdout)
+	d := dispatch.New(g, repos, map[string]agent.Backend{"claude": &agent.Claude{}}, n, os.Stdout)
 	c, _ := config.LoadControl()
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
 	return d.Run(ctx)
@@ -388,7 +388,7 @@ func (c applyCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
 	}
-	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive")
+	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan.First(), "interactive")
 	fmt.Print(table)
 	if p.Question != nil {
 		fmt.Println("\n" + p.Question.Text())
@@ -424,11 +424,15 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 // plan opens an interactive product owner in the current repo: plan-beads
 // with the repo's plan model, confined to planning (dispatch.OwnerSession).
 // With no goal the skill asks what to plan. It replaces this process, so the
-// terminal is Claude's.
+// terminal is Claude's, and models.plan must be a Claude model.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
 		return err
+	}
+	provider, model := agent.Split(cfg.Models.Plan.First())
+	if provider != "claude" {
+		return fmt.Errorf("factory plan runs Claude Code, but models.plan is %q; set it to a claude: model", cfg.Models.Plan.First())
 	}
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
@@ -445,7 +449,7 @@ func plan(ctx context.Context, goal string) error {
 		return err
 	}
 	argv := append([]string{"claude"}, (&agent.Claude{}).InteractiveArgs(
-		dispatch.OwnerSession(repo, cfg.Models.Plan, dir, planPrompt(goal), plans))...)
+		dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans))...)
 	if err := os.Chdir(repo); err != nil {
 		return err
 	}

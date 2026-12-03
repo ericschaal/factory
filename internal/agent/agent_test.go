@@ -283,3 +283,18 @@ func TestStartReportsSession(t *testing.T) {
 		t.Errorf("resumed session %q, want s-1", got)
 	}
 }
+
+func TestSplit(t *testing.T) {
+	for _, c := range []struct{ id, provider, model string }{
+		{"claude:claude-opus-5-5", "claude", "claude-opus-5-5"},
+		{"codex:gpt-5:high", "codex", "gpt-5:high"},
+		{"opus", "", "opus"},
+		{"", "", ""},
+	} {
+		t.Run(c.id, func(t *testing.T) {
+			if p, m := Split(c.id); p != c.provider || m != c.model {
+				t.Errorf("Split(%q) = %q, %q; want %q, %q", c.id, p, m, c.provider, c.model)
+			}
+		})
+	}
+}

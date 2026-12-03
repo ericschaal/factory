@@ -205,6 +205,13 @@ func (p *proc) Kill() {
 	}
 }
 
+// Parse reads a run's stream-json log.
+func (c *Claude) Parse(logPath string, now time.Time) Result {
+	var r Result
+	ParseLog(logPath, &r, now)
+	return r
+}
+
 // Ask runs a one-shot prompt with no tools.
 func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)

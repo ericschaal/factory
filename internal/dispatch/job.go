@@ -57,6 +57,7 @@ func jobPath(r *Repo, id string) string   { return filepath.Join(runDir(r, id), 
 // saved is a job as written next to its log.
 type saved struct {
 	Skill     string        `json:"skill"`
+	Model     string        `json:"model,omitempty"` // the pinned id the run started with
 	Review    *reviewJob    `json:"review,omitempty"`
 	Implement *implementJob `json:"implement,omitempty"`
 }
@@ -69,7 +70,7 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State
 		j     job
 		files map[string]string
 		err   error
-		s     = saved{Skill: lr.start.Skill}
+		s     = saved{Skill: lr.start.Skill, Model: lr.start.Model}
 	)
 	switch lr.start.Skill {
 	case runrec.SkillReview:
@@ -100,30 +101,35 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State
 	return j, nil
 }
 
-// loadJob reads a run's saved job, nil if it has none.
-func loadJob(r *Repo, id string) job {
+// loadJob reads a run's saved job and the pinned model it ran on; nil if it
+// has none. A job saved before models were pinned ran on Claude.
+func loadJob(r *Repo, id string) (job, string) {
 	b, err := os.ReadFile(jobPath(r, id))
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	var s saved
 	if json.Unmarshal(b, &s) != nil {
-		return nil
+		return nil, ""
+	}
+	model := s.Model
+	if p, _ := agent.Split(model); p == "" {
+		model = "claude:" + model
 	}
 	switch {
 	case s.Review != nil:
-		return s.Review
+		return s.Review, model
 	case s.Implement != nil:
-		return s.Implement
+		return s.Implement, model
 	}
-	return nil
+	return nil, ""
 }
 
 // spec is the agent run for a job, sent prompt: a new session, or a resumed
-// one.
+// one. startAgent fills in the model.
 func (d *Dispatcher) spec(lr *liveRun, prompt string, resume bool) agent.Spec {
 	r, j := lr.repo, lr.job
-	return agent.Spec{Dir: j.workdir(), Model: lr.start.Model, Prompt: prompt,
+	return agent.Spec{Dir: j.workdir(), Prompt: prompt,
 		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(),
 		AddDirs: []string{r.Path, r.Git.WorktreesDir()}, AllowedTools: j.tools(), DisallowedTools: forbidden,
 		PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}

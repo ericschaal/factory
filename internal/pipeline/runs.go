@@ -3,6 +3,7 @@ package pipeline
 import (
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
@@ -10,6 +11,12 @@ import (
 )
 
 // ---- scheduling ----
+
+// Limited reports whether provider's usage limit, from limits (reset time by
+// provider), still holds at now.
+func Limited(limits map[string]time.Time, provider string, now time.Time) bool {
+	return now.Before(limits[provider])
+}
 
 // Candidate is a bead that Decide wants to start a run for.
 type Candidate struct {

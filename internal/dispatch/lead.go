@@ -245,9 +245,10 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		text = strings.TrimSpace(rest)
 	}
 	id := newID(runPrefix+"plan-", d.Now())
-	spec := ownerSpec(r.Path, r.Cfg.Models.Plan, r.PluginDir, "plan "+text)
+	model := r.Cfg.Models.Plan.First()
+	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
 	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
-	run, err := d.Backend.Start(ctx, spec)
+	run, err := d.start(ctx, model, spec)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
@@ -255,14 +256,14 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	_ = r.Log.Add(events.Event{Run: id, Event: events.PlanStarted, Detail: oneLine(text, 160)})
 	go func() {
 		ctx := context.Background()
-		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
+		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, model, spec), 3500)})
 	}()
 }
 
-// planned waits for a headless planning run, repairs a rejected plan in the
-// same session up to pipeline.MaxRepairs times, applies it, and says what
-// happened.
-func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec agent.Spec) string {
+// planned waits for a headless planning run on model, a pinned id, repairs
+// a rejected plan in the same session up to pipeline.MaxRepairs times,
+// applies it, and says what happened.
+func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model string, spec agent.Spec) string {
 	for turn := 0; ; turn++ {
 		res := run.Wait()
 		if res.Limit {
@@ -274,7 +275,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 			p, err = CheckPlan(ctx, r, res.Structured)
 		}
 		if err == nil {
-			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID)
+			table, err := ApplyPlan(ctx, r, p, model, res.SessionID)
 			msg := table
 			if err != nil {
 				msg += "\nStopped: " + err.Error()
@@ -291,7 +292,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 			err = nil
 		}
 		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
-		if run, err = d.Backend.Start(ctx, spec); err != nil {
+		if run, err = d.start(ctx, model, spec); err != nil {
 			return "Planning failed: " + err.Error()
 		}
 	}
@@ -396,8 +397,16 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			state = "stopped (no factory run)"
 		case c.Paused:
 			state = "paused"
-		case !c.LimitUntil.IsZero() && time.Now().Before(c.LimitUntil):
-			state = "usage limit until " + c.LimitUntil.Local().Format("Mon 15:04")
+		}
+		var limits []string
+		for p, until := range c.Limits {
+			if pipeline.Limited(c.Limits, p, time.Now()) {
+				limits = append(limits, p+" usage limit until "+until.Local().Format("Mon 15:04"))
+			}
+		}
+		sort.Strings(limits)
+		if len(limits) > 0 {
+			state += "; " + strings.Join(limits, ", ")
 		}
 		fmt.Fprintf(&b, "factory: %s, cap %d, auto-merge %v\n", state, c.Cap, g.AutoMerge)
 	}

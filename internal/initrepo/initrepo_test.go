@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/github"
 )
 
@@ -42,6 +43,17 @@ func TestWriteConfigKeepsEdits(t *testing.T) {
 	s := string(b)
 	if !strings.Contains(s, `test = "cargo xtask check"`) || !strings.Contains(s, `merge_methods = ["squash", "merge"]`) {
 		t.Fatalf("got:\n%s", s)
+	}
+}
+
+// What factory init writes is a config the dispatcher loads.
+func TestWrittenConfigLoads(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeConfig(dir, &Detected{DefaultBranch: "main", MergeMethods: []string{"merge"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadRepo(dir); err != nil {
+		t.Fatal(err)
 	}
 }
 

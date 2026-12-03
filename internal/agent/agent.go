@@ -15,6 +15,17 @@ import (
 	"time"
 )
 
+// Split reads a pinned model id, <provider>:<model> such as
+// "claude:claude-opus-5-5", into its provider and the provider's own model id.
+// An id with no provider gives provider "".
+func Split(id string) (provider, model string) {
+	provider, model, ok := strings.Cut(id, ":")
+	if !ok {
+		return "", id
+	}
+	return provider, model
+}
+
 // Spec is one run to start.
 type Spec struct {
 	Dir          string   // working directory
@@ -64,9 +75,12 @@ type Run interface {
 	PID() int
 }
 
-// Backend starts runs.
+// Backend starts runs of one provider.
 type Backend interface {
 	Start(ctx context.Context, s Spec) (Run, error)
+	// Parse reads how a run ended from its log, for a run this process did
+	// not start (left by a restart).
+	Parse(logPath string, now time.Time) Result
 	// Ask runs a short one-shot prompt with no tools and returns the answer
 	// (the digest and other helper jobs).
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)

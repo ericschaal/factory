@@ -17,7 +17,7 @@ func TestOwnerIsConfined(t *testing.T) {
 		argv []string
 		mode string // dontAsk refuses; the interactive session refuses with its --settings hook
 	}{
-		{"headless", c.Args(ownerSpec("/repo", "opus", "/plugin", "plan x")), "dontAsk"},
+		{"headless", c.Args(ownerSpec("/repo", "/plugin", "plan x")), "dontAsk"},
 		{"interactive", c.InteractiveArgs(OwnerSession("/repo", "opus", "/plugin", "", "/home/plans/repo")), "default"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -65,7 +65,7 @@ func TestOwnerSessionWritesOnlyPlans(t *testing.T) {
 	if !strings.Contains(s.SystemPrompt, "/home/plans/repo") {
 		t.Errorf("the session is not told where to write: %q", s.SystemPrompt)
 	}
-	if slices.Contains(ownerSpec("/repo", "opus", "/plugin", "x").AllowedTools, "Bash(factory beads apply:*)") {
+	if slices.Contains(ownerSpec("/repo", "/plugin", "x").AllowedTools, "Bash(factory beads apply:*)") {
 		t.Error("a headless owner can apply its own plan; the dispatcher applies it")
 	}
 }

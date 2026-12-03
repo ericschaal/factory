@@ -33,8 +33,8 @@ type evalCase struct {
 // evalSkills is what each skill under eval returns: its schema and the field
 // that holds its decision.
 var evalSkills = map[string]struct{ schema, decision, model string }{
-	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement},
-	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review[0]},
+	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First()},
+	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First()},
 }
 
 // The replay has only the brief and the files next to it, and reads them:
@@ -106,7 +106,13 @@ func runEval(t *testing.T, src, pluginDir string) {
 		sys += "\n\n" + c.Context
 	}
 	tools := []string{"Read", "Grep", "Glob"}
-	spec := agent.Spec{Dir: dir, Model: sk.model, Skill: c.Skill, Prompt: filepath.Join(dir, "brief.md"),
+	// The provider of the pinned model picks the backend, as in the
+	// dispatcher; Claude is the only one so far.
+	provider, model := agent.Split(sk.model)
+	if provider != "claude" {
+		t.Fatalf("no eval backend for provider %q of %s", provider, sk.model)
+	}
+	spec := agent.Spec{Dir: dir, Model: model, Skill: c.Skill, Prompt: filepath.Join(dir, "brief.md"),
 		JSONSchema: sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{pluginDir}, PluginDir: pluginDir,
 		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: sys,
 		LogPath: filepath.Join(t.TempDir(), "run.log")}
