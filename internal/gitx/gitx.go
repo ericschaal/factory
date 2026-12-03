@@ -105,10 +105,18 @@ func (r *Repo) PrepareWorktree(ctx context.Context, bead, branch, base string) (
 	}
 	// GitHub may have moved the branch (an update from the base), and a run
 	// that builds on a stale branch has its push refused.
-	if r.hasRef(ctx, "refs/remotes/origin/"+branch) {
-		if _, err := (&Repo{Dir: path}).git(ctx, "merge", "--ff-only", "--quiet", "origin/"+branch); err != nil {
-			return "", fmt.Errorf("%s cannot fast-forward to origin/%s: %v", path, branch, err)
-		}
+	// Skipped when the branch already has it, so a worktree left mid-merge
+	// by an interrupted run is kept as it is.
+	remote := "origin/" + branch
+	if !r.hasRef(ctx, "refs/remotes/"+remote) {
+		return path, nil
+	}
+	wt := &Repo{Dir: path}
+	if has, err := wt.IsAncestor(ctx, remote, "HEAD"); err != nil || has {
+		return path, err
+	}
+	if _, err := wt.git(ctx, "merge", "--ff-only", "--quiet", remote); err != nil {
+		return "", fmt.Errorf("%s cannot fast-forward to %s: %v", path, remote, err)
 	}
 	return path, nil
 }

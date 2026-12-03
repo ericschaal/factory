@@ -15,10 +15,11 @@ import (
 )
 
 // updateBranch brings a PR up to date with the base branch on GitHub (base
-// merged into the PR branch, no force push), and reports whether it did. A
-// clean update of the reviewed head keeps the approval, so only CI runs
-// again. If GitHub cannot merge the base in, the author resolves it.
-func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View) bool {
+// merged into the PR branch, no force push) and logs why (detail). A clean
+// update of the reviewed head keeps the approval, so only CI runs again. If
+// GitHub cannot merge the base in, the author resolves it. It reports
+// whether the bead was handled: updated, or sent to its author.
+func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View, detail string) bool {
 	b := v.Bead
 	if err := r.GH.UpdateBranch(ctx, v.PR.Number); err != nil {
 		if isConflict(err) {
@@ -30,6 +31,7 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View)
 		d.logf("%s %s: update branch: %v", r.Name, b.ID, err)
 		return false
 	}
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "pr.updated", Detail: detail, Link: v.PR.URL})
 	return true
 }
 

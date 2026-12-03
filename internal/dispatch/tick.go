@@ -298,10 +298,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 		}
 	case pipeline.UpdateBranch:
-		if d.updateBranch(ctx, r, v) {
-			_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "pr.updated",
-				Detail: "merged " + r.Cfg.Repo.DefaultBranch + " into the branch; CI reruns, review holds", Link: v.PR.URL})
-		}
+		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a)
 	case pipeline.Enqueue:
@@ -465,8 +462,8 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
 	if pipeline.RestartCI(v) {
-		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "ci.restart", Detail: "merged " + r.Cfg.Repo.DefaultBranch + " into " + head + " to start CI", Link: v.PR.URL}
-		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v) {
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "ci.restart", Detail: "update tried at " + head, Link: v.PR.URL}
+		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI, which never started") {
 			return
 		}
 	}
