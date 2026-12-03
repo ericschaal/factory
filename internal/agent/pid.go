@@ -1,14 +1,16 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 // writePID writes a run's pid file: its pid, then the binary the adapter
@@ -58,7 +60,7 @@ func KillStale(pidPath string) bool {
 // isRun reports whether pid is a live process whose command names bin and
 // that started within a minute before its pid file was written.
 func isRun(pid int, bin string, written time.Time) bool {
-	cmd := exec.Command("ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid))
+	cmd := sh.Command(context.Background(), "ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C") // lstart in the layout parsed below, whatever the locale
 	out, err := cmd.Output()
 	if err != nil {

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -300,7 +299,7 @@ func DryRun(ctx context.Context, repo string, d *Detected, out io.Writer) error 
 		}
 		fmt.Fprintf(out, "  %s: %s\n", c.name, c.cmd)
 		start := time.Now()
-		cmd := exec.CommandContext(ctx, "sh", "-c", c.cmd)
+		cmd := sh.Command(ctx, "sh", "-c", c.cmd)
 		cmd.Dir = path
 		b, err := cmd.CombinedOutput()
 		if err != nil {
