@@ -275,3 +275,79 @@ func TestRemoveBeadDeletedFolder(t *testing.T) {
 		t.Errorf("worktree still registered:\n%s", out)
 	}
 }
+
+// TestHooksDoNotRun checks that the git commands the dispatcher runs on a
+// run's work skip the repository's hooks, which a run can write when
+// core.hooksPath points at a tracked folder.
+func TestHooksDoNotRun(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	dir, _ := symlinkedClone(t)
+	markers := t.TempDir()
+
+	// Each hook leaves a file named after itself in markers.
+	hooks := []string{"pre-push", "post-checkout", "post-merge"}
+	if err := os.Mkdir(filepath.Join(dir, ".husky"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hooks {
+		script := "#!/bin/sh\ntouch '" + filepath.Join(markers, h) + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, ".husky", h), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, dir, "add", ".husky")
+	run(t, dir, "commit", "--quiet", "-m", "hooks")
+	run(t, dir, "config", "core.hooksPath", ".husky")
+
+	ran := func(t *testing.T) []string {
+		t.Helper()
+		var got []string
+		for _, h := range hooks {
+			if _, err := os.Stat(filepath.Join(markers, h)); err == nil {
+				got = append(got, h)
+				if err := os.Remove(filepath.Join(markers, h)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return got
+	}
+
+	// Control: plain git runs every hook, so their absence below is the
+	// override at work and not a hook that cannot run.
+	run(t, dir, "push", "--quiet", "origin", "main")
+	run(t, dir, "checkout", "--quiet", "-b", "control")
+	commit(t, dir, "control", map[string]string{"c.txt": "c\n"})
+	run(t, dir, "checkout", "--quiet", "main")
+	run(t, dir, "merge", "--quiet", "--ff-only", "control")
+	if got := ran(t); strings.Join(got, ",") != strings.Join(hooks, ",") {
+		t.Fatalf("plain git ran hooks %v, want %v", got, hooks)
+	}
+
+	r := &Repo{Dir: dir}
+	path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(t); len(got) != 0 {
+		t.Errorf("PrepareWorktree ran hooks %v", got)
+	}
+
+	configure(t, path)
+	commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+	if err := r.Push(ctx, path, "bead/bead-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(t); len(got) != 0 {
+		t.Errorf("Push ran hooks %v", got)
+	}
+
+	commit(t, dir, "main moves", map[string]string{"m.txt": "m\n"})
+	if conflicts, err := r.MergeBase(ctx, path, "main"); err != nil || conflicts {
+		t.Fatalf("MergeBase = %v, %v; want a clean merge", conflicts, err)
+	}
+	if got := ran(t); len(got) != 0 {
+		t.Errorf("MergeBase ran hooks %v", got)
+	}
+}
