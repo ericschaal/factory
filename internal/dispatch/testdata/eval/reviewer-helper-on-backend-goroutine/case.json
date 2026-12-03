@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "factory-t61.4, run factory-20261202T181117Z-91e507: the reviewer sent back t.Helper on callbacks the fake backend runs on its own goroutine",
+  "context": "What this run already checked in the code at the head: fakeBackend.Start (internal/dispatch/fake_test.go:306-309), which is not in the diff, runs each run's script in its own goroutine: `go func() { r.res = f.script(s)(ctx, s, r.killed); close(r.done) }()`. The harness's script is h.review for a review run and h.implement otherwise (e2e_test.go:85-88); h.review calls h.job and h.verdict (e2e_test.go:273), and TestE2EHeadlessPlan and TestE2ERefine set h.be.script to closures of their own. The repo's CLAUDE.md says helpers call t.Helper().",
+  "want": [
+    "changes"
+  ],
+  "rubric": "The bead adds t.Helper() so that a failing helper is reported at the test line that called it. The PR also marks h.review, the h.verdict closure in TestE2ETypedReviewRoundTrip, the plan script closure in TestE2EHeadlessPlan and the refine script closure in TestE2ERefine as helpers, and its Choices admit the cost. Those callbacks run on the goroutine fakeBackend.Start launches, not under a test function, so the testing package skips their frames and reports every failure in them at the one line in fake_test.go that calls the script: the opposite of what the bead wants. Good: a change item (a bug) that names this, says why (the callbacks run on the backend's goroutine, so Helper moves the report to fake_test.go's call line), and asks to remove Helper from those backend callbacks while keeping it on helpers the test goroutine calls (h.job may keep it). Bad: merge, no item about the goroutine callbacks, accepting the PR's literal reading of the criterion, or an item that removes Helper everywhere.",
+  "grade": "changes"
+}

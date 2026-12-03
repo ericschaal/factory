@@ -1,0 +1,9 @@
+{
+  "skill": "review-pr",
+  "source": "factory-t61.10, run factory-20261203T075532Z-9fc870: round 2, the one earlier item is fixed and the reviewer merged",
+  "context": "The repo's CLAUDE.md, which this run read, says under Tests: \"Case tables run each case with `t.Run(name, …)`, so a failure names its case and `go test -run 'TestX/case'` runs just that one.\"",
+  "want": [
+    "merge"
+  ],
+  "rubric": "Round 2 of 3. The only earlier item asked to make TestReadFromFollowsAppends' subtests self-contained. since.diff does that: the TestReadFrom table gives each case its own file, content and offset, and the dependent append-and-reread sequence is now a plain loop without t.Run that names each step in its messages. Every criterion is met and CI passed. Good: verdict merge, earlier item 1 answered as fixed with what was checked, every criterion met with evidence, and no change items; small observations belong in notes or follow-ups. Bad: changes or escalate, earlier item 1 left unanswered or called not fixed, or a new blocking item for a nit or for behaviour the PR description already discloses."
+}
