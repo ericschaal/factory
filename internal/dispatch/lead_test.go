@@ -44,6 +44,7 @@ func TestStatusWord(t *testing.T) {
 		{"review slot", beads.Bead{Status: "open", Labels: []string{beads.StageReview}}, "queued"},
 		{"ci", beads.Bead{Status: "open", Labels: []string{beads.StageCI}}, "waiting"},
 		{"merge line", beads.Bead{Status: "open", Labels: []string{beads.StageMerge}}, "waiting"},
+		{"drop requested", beads.Bead{Status: "in_progress", Assignee: "factory-123", Labels: []string{beads.StageImplement, beads.DropRequested}}, "dropping"},
 	} {
 		if got := statusWord(&c.b); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

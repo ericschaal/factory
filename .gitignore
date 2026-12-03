@@ -14,3 +14,6 @@
 
 # Claude Code worktrees
 .claude/worktrees/
+
+# go build ./cmd/factory output
+/factory

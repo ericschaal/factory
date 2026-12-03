@@ -41,7 +41,7 @@ with its own copy in `.factory/skills/<name>/`.
 factory run
 ```
 
-`factory --help` lists the controls (`status`, `answer`, `pause`, `cap`,
+`factory --help` lists the controls (`status`, `answer`, `drop`, `pause`, `cap`,
 `plan`, `refine`, …).
 
 **Telegram** (optional): fill in `[telegram]` in `~/.factory/config.toml`;
