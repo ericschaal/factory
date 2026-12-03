@@ -484,7 +484,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 		t.Errorf("the question offers Drop as an option: %s", recs[len(recs)-1].Question.Text())
 	}
 	// Each run got its repair turns, in its own session; then the retry was
-	// a fresh run on the retry model.
+	// a fresh run on the same tier's model.
 	var fresh []agent.Spec
 	session := ""
 	for i, s := range h.be.specs {
@@ -494,8 +494,8 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 			t.Errorf("turn %d resumed %q, want %s, the session its run started in", i+1, s.SessionID, session)
 		}
 	}
-	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "claude-opus-5-5" {
-		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, claude-opus-5-5", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
+	if len(fresh) != 2 || len(h.be.specs) != 2*(1+pipeline.MaxRepairs) || fresh[1].Model != "claude-sonnet-5-5" {
+		t.Errorf("%d runs, %d turns, retry model %s; want 2, %d, claude-sonnet-5-5", len(fresh), len(h.be.specs), fresh[len(fresh)-1].Model, 2*(1+pipeline.MaxRepairs))
 	}
 	// The state is on the bead, and a hand comment is not an answer.
 	if err := h.r.BD.Comment(h.ctx, id, "eric", "a note, not an answer"); err != nil {
