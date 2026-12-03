@@ -546,23 +546,13 @@ func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
 	}
 }
 
-// rerun reruns the failed jobs of each workflow run behind the failed
-// checks, then records it: the record is what counts reruns per head.
+// rerun records the rerun on the bead, then reruns the failed jobs of each
+// workflow run behind the failed checks. The record counts reruns per head
+// (pipeline.TriageCI), so it comes first: a rerun GitHub refuses still
+// counts, and a run refused every time ends with the lead asked. Without the
+// record nothing is rerun; the next tick decides again.
 func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Rerun) {
 	b := v.Bead
-	done := map[int64]bool{}
-	for _, c := range a.Checks {
-		id := c.RunID()
-		if id == 0 || done[id] {
-			continue
-		}
-		if err := r.GH.RerunFailed(ctx, id); err != nil {
-			// Usually the run has jobs still going; the next tick tries again.
-			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
-			return
-		}
-		done[id] = true
-	}
 	names := make([]string, 0, len(a.Checks))
 	for _, c := range a.Checks {
 		names = append(names, c.Label())
@@ -578,7 +568,19 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		Rerun:   pipeline.RerunFacts(a)}
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
-		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
+		d.logf("%s %s: rerun record, nothing rerun: %v", r.Name, b.ID, err)
+		return
+	}
+	done := map[int64]bool{}
+	for _, c := range a.Checks {
+		id := c.RunID()
+		if id == 0 || done[id] {
+			continue
+		}
+		done[id] = true
+		if err := r.GH.RerunFailed(ctx, id); err != nil {
+			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
+		}
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }

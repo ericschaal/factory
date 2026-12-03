@@ -1608,6 +1608,34 @@ func TestE2ECITriage(t *testing.T) {
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
+// Cancelled jobs in two workflow runs, one of whose reruns GitHub refuses
+// every time: each rerun still counts, so the lead is asked after
+// MaxInfraReruns instead of the other run being rerun forever.
+func TestE2ERefusedRerunCounts(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.lint = true
+	h.gh.ci = func(string, int) string { return "cancelled" }
+	id := h.bead("Two workflows", "w.txt", "w\n")
+	h.until("rerun once", 15, func() bool {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }) > 0
+	})
+	s, _, err := pipeline.LoadState(h.show(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reruns.Infra != 1 {
+		t.Errorf("after a rerun GitHub partly refused, %d reruns counted, want 1", s.Reruns.Infra)
+	}
+	if !strings.Contains(h.out.String(), "the workflow is disabled") {
+		t.Errorf("the refused rerun was not logged:\n%s", h.out.String())
+	}
+	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }); n != pipeline.MaxInfraReruns {
+		t.Errorf("%d reruns before asking, want %d", n, pipeline.MaxInfraReruns)
+	}
+	h.stateIsRecords(id)
+}
+
 // Main's checks cannot be read: a red PR waits at ci, and the lead hears once
 // (per error and day), not every tick.
 func TestE2EMainUnreadableTellsTheLead(t *testing.T) {

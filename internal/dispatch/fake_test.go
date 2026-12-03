@@ -49,6 +49,9 @@ type fakeGitHub struct {
 	queued   bool                                  // Merge accepts without merging, as a merge queue does
 	queues   int                                   // merges accepted while queued
 	mergeErr string                                // Merge fails with this, when set
+	// lint adds check "lint", in a second workflow run that ends as "test"
+	// does and whose rerun GitHub refuses.
+	lint bool
 	// closeErr, when set, makes ClosePR fail with it; closeMerges makes the
 	// PR merge just before ClosePR reaches it.
 	closeErr    string
@@ -120,6 +123,11 @@ func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
 		return pr, nil
 	}
 	pr.Checks = []github.Check{c}
+	if g.lint {
+		l := c
+		l.Name, l.DetailsURL = "lint", fmt.Sprintf("https://github.com/o/r/actions/runs/%d/job/1", 2000+p.number)
+		pr.Checks = append(pr.Checks, l)
+	}
 	return pr, nil
 }
 
@@ -238,7 +246,7 @@ func (g *fakeGitHub) RerunFailed(_ context.Context, runID int64) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no run %d", runID)
+	return fmt.Errorf("workflow run %d: the workflow is disabled", runID)
 }
 
 func (g *fakeGitHub) Review(_ context.Context, n int, body string) error {
