@@ -25,10 +25,13 @@ type Error struct {
 
 func (e *Error) Error() string {
 	msg := strings.TrimSpace(e.Stderr)
+	if msg == "" {
+		return fmt.Sprintf("%s: %v", e.Cmd, e.Err)
+	}
 	if len(msg) > 600 {
 		msg = msg[:600] + "…"
 	}
-	return fmt.Sprintf("%s: %v: %s", e.Cmd, e.Err, msg)
+	return fmt.Sprintf("%s (%s: %v)", msg, e.Cmd, e.Err)
 }
 
 // Run runs name args in dir and returns stdout.
