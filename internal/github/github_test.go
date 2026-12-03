@@ -411,10 +411,10 @@ func TestTransient(t *testing.T) {
 		{"unknown", "something new", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := newFake(t, map[string]string{"pr merge*": "!" + tc.stderr})
+			c, _ := newFake(t, map[string]string{"'pr merge '*": "!" + tc.stderr})
 			err := c.Merge(ctx, 7, "squash", "abc")
-			if err == nil {
-				t.Fatal("merge did not fail")
+			if err == nil || !strings.Contains(err.Error(), strings.SplitN(tc.stderr, "\n", 2)[0]) {
+				t.Fatalf("merge error %v, want gh's stderr %q", err, tc.stderr)
 			}
 			if got := Transient(err); got != tc.want {
 				t.Errorf("Transient(%v) = %v, want %v", err, got, tc.want)
