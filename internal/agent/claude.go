@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,10 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/ericschaal/factory/internal/sh"
@@ -132,106 +133,6 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	return start(c.bin(), c.Args(s), s, nil, ParseLog)
 }
 
-// start launches bin in its own process group, so Kill stops everything it
-// started, with its output in s.LogPath, and writes its pid file. parse reads
-// the log when the run exits.
-func start(bin string, args []string, s Spec, env []string, parse func(path string, r *Result, now time.Time)) (*proc, error) {
-	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
-		return nil, err
-	}
-	logf, err := os.OpenFile(s.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(bin, args...)
-	cmd.Dir = s.Dir
-	cmd.Env = append(append(os.Environ(), s.Env...), env...)
-	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		logf.Close()
-		return nil, err
-	}
-	if s.PIDPath != "" {
-		writePID(s.PIDPath, cmd.Process.Pid, bin)
-	}
-	r := &proc{cmd: cmd, log: logf, spec: s, parse: parse, done: make(chan struct{})}
-	go r.wait()
-	return r, nil
-}
-
-type proc struct {
-	cmd    *exec.Cmd
-	log    *os.File
-	spec   Spec
-	parse  func(path string, r *Result, now time.Time)
-	done   chan struct{}
-	res    Result
-	mu     sync.Mutex
-	killed bool
-	reaped bool // cmd.Wait has returned: the pid may belong to another process
-}
-
-func (p *proc) wait() {
-	err := p.cmd.Wait()
-	p.mu.Lock()
-	p.reaped = true
-	p.mu.Unlock()
-	p.log.Close()
-	if p.spec.PIDPath != "" {
-		_ = os.Remove(p.spec.PIDPath)
-	}
-	res := Result{}
-	if err != nil {
-		res.ExitCode = -1
-		if ee, ok := err.(*exec.ExitError); ok {
-			res.ExitCode = ee.ExitCode()
-		}
-	}
-	p.parse(p.spec.LogPath, &res, time.Now())
-	if res.SessionID == "" {
-		res.SessionID = p.spec.SessionID
-	}
-	p.mu.Lock()
-	res.Killed = p.killed
-	p.mu.Unlock()
-	p.res = res
-	close(p.done)
-}
-
-func (p *proc) Wait() Result { <-p.done; return p.res }
-func (p *proc) PID() int     { return p.cmd.Process.Pid }
-
-// Kill signals the run's process group only while wait has not marked it
-// reaped, holding p.mu so wait cannot mark it in between. Once reaped, the
-// pid may belong to something else, so Kill sends nothing and leaves the
-// result not killed.
-func (p *proc) Kill() {
-	if !p.signal(syscall.SIGTERM) {
-		return
-	}
-	select {
-	case <-p.done:
-	case <-time.After(10 * time.Second):
-		// Sent only if wait has not reaped the run in the meantime.
-		p.signal(syscall.SIGKILL)
-		<-p.done
-	}
-}
-
-// signal sends sig to the run's process group and marks it killed, unless
-// wait has marked it reaped. It reports whether it sent sig.
-func (p *proc) signal(sig syscall.Signal) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.reaped {
-		return false
-	}
-	p.killed = true
-	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
-	return true
-}
-
 // Parse reads a run's stream-json log.
 func (c *Claude) Parse(logPath string, now time.Time) Result {
 	var r Result
@@ -307,4 +208,211 @@ func newSessionID() string {
 	b[8] = b[8]&0x3f | 0x80
 	h := hex.EncodeToString(b)
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+// resultLine is a stream-json line: the final result, the init line (Model),
+// or a rate_limit_event.
+type resultLine struct {
+	Type       string          `json:"type"`
+	Subtype    string          `json:"subtype"`
+	IsError    bool            `json:"is_error"`
+	Result     string          `json:"result"`
+	SessionID  string          `json:"session_id"`
+	Errors     []string        `json:"errors"`
+	Structured json.RawMessage `json:"structured_output"`
+	Model      string          `json:"model"`
+	// Since is what the session used since its previous result, by model.
+	// total_cost_usd is not used: it keeps counting across a resume, so it
+	// holds the earlier runs of the session too.
+	Since map[string]modelUsage `json:"model_usage_since_last_result"`
+	// Message is an assistant line's message: its id and token usage.
+	Message *struct {
+		ID    string       `json:"id"`
+		Usage messageUsage `json:"usage"`
+	} `json:"message"`
+	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
+	// the run; the result text is then only a human line whose wording moves.
+	APIErrorType  string `json:"api_error_type"`
+	RateLimitInfo *struct {
+		Status   string `json:"status"`   // "rejected" when the limit was hit
+		ResetsAt int64  `json:"resetsAt"` // unix seconds
+	} `json:"rate_limit_info"`
+}
+
+type modelUsage struct {
+	InputTokens              int64   `json:"inputTokens"`
+	OutputTokens             int64   `json:"outputTokens"`
+	CacheReadInputTokens     int64   `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens int64   `json:"cacheCreationInputTokens"`
+	CostUSD                  float64 `json:"costUSD"`
+}
+
+type messageUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+}
+
+// ParseLog reads a run's stream-json log and fills in the result fields.
+func ParseLog(path string, r *Result, now time.Time) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	var last *resultLine
+	var rejectedUntil int64 // reset time of the last rejected rate_limit_event
+	// Non-JSON lines (stderr): the turn that ended in the last result's, and
+	// those since, from the start of a resumed turn when one has started.
+	var before, plain []string
+	// A resumed turn has started since the last result and not ended.
+	open := false
+	// The assistant messages since the last result, by id: a turn that was
+	// stopped leaves only these.
+	unreported := map[string]messageUsage{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		ln := sc.Bytes()
+		if len(ln) > 0 && ln[0] == '{' {
+			var rl resultLine
+			if json.Unmarshal(ln, &rl) == nil {
+				switch {
+				case rl.Type == "result":
+					last, open = &rl, false
+					before, plain = plain, nil
+					for _, m := range rl.Since {
+						r.Usage.CostUSD += m.CostUSD
+						r.Usage.Input += m.InputTokens
+						r.Usage.Output += m.OutputTokens
+						r.Usage.CacheRead += m.CacheReadInputTokens
+						r.Usage.CacheWrite += m.CacheCreationInputTokens
+					}
+					clear(unreported)
+				case rl.Type == "assistant" && rl.Message != nil:
+					unreported[rl.Message.ID] = rl.Message.Usage
+				case rl.Type == "system" && rl.Subtype == "init":
+					// A resumed turn appends to the log: judge it on its own.
+					rejectedUntil = 0
+					// Its stderr starts here: what came after the last result
+					// was the previous turn's.
+					if last != nil {
+						open, plain = true, nil
+					}
+					if rl.Model != "" {
+						r.Model = rl.Model
+					}
+				case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
+					rejectedUntil = rl.RateLimitInfo.ResetsAt
+				}
+			}
+			continue
+		}
+		if s := strings.TrimSpace(string(ln)); s != "" {
+			plain = append(plain, s)
+			if len(plain) > 20 {
+				plain = plain[1:]
+			}
+		}
+	}
+	for _, m := range unreported {
+		r.Usage.Unpriced = true
+		r.Usage.Input += m.InputTokens
+		r.Usage.Output += m.OutputTokens
+		r.Usage.CacheRead += m.CacheReadInputTokens
+		r.Usage.CacheWrite += m.CacheCreationInputTokens
+	}
+	if last != nil {
+		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
+		// A resumed run appends to the same log: only the last result counts.
+		r.Structured = nil
+		if len(last.Structured) > 0 && string(last.Structured) != "null" {
+			r.Structured = last.Structured
+		}
+		for _, e := range last.Errors {
+			if strings.Contains(e, "No conversation found") {
+				r.ResumeFailed = true
+			}
+		}
+	}
+	// The run is judged on its last turn: one still open after the last
+	// result, or the one that ended in it. A turn that succeeded is never a
+	// limit, whatever a hook or a tool printed.
+	final := last
+	if open {
+		final = nil
+	}
+	if final != nil && !final.IsError {
+		return
+	}
+	candidates := plain
+	if final != nil {
+		candidates = slices.Concat(before, plain, final.Errors, []string{final.Result})
+	}
+	for _, c := range candidates {
+		if strings.Contains(c, "No conversation found") {
+			r.ResumeFailed = true
+		}
+		if IsLimit(c) {
+			r.Limit, r.LimitLine = true, c
+			r.LimitReset = LimitReset(c, now)
+		}
+	}
+	// The typed fields are the contract; the wording above is a fallback for
+	// stderr and older CLIs.
+	if final != nil && final.APIErrorType == "rate_limit_error" {
+		r.Limit, r.LimitLine = true, final.Result
+		if rejectedUntil > 0 {
+			r.LimitReset = time.Unix(rejectedUntil, 0)
+		} else if r.LimitReset.IsZero() {
+			r.LimitReset = LimitReset(final.Result, now)
+		}
+	}
+}
+
+var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your (?:[\w-]+ )?limit|limit reached|limit will reset|out of extra usage)`)
+
+// IsLimit reports whether an error line is a usage or rate limit. The match
+// is loose on purpose: the wording changes, and the raw line is logged.
+func IsLimit(s string) bool { return limitRE.MatchString(s) }
+
+var (
+	unixRE  = regexp.MustCompile(`\|(\d{10})\b`)
+	clockRE = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
+)
+
+// LimitReset reads the reset time from a limit message, zero if none.
+func LimitReset(s string, now time.Time) time.Time {
+	if m := unixRE.FindStringSubmatch(s); m != nil {
+		n, _ := strconv.ParseInt(m[1], 10, 64)
+		return time.Unix(n, 0)
+	}
+	m := clockRE.FindStringSubmatch(s)
+	if m == nil {
+		return time.Time{}
+	}
+	h, _ := strconv.Atoi(m[1])
+	min := 0
+	if m[2] != "" {
+		min, _ = strconv.Atoi(m[2])
+	}
+	switch strings.ToLower(m[3]) {
+	case "pm":
+		if h < 12 {
+			h += 12
+		}
+	case "am":
+		if h == 12 {
+			h = 0
+		}
+	}
+	if h > 23 || min > 59 {
+		return time.Time{}
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day(), h, min, 0, 0, now.Location())
+	if !t.After(now) {
+		t = t.Add(24 * time.Hour)
+	}
+	return t
 }
