@@ -1,11 +1,11 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -608,7 +608,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 				limits = append(limits, p+" usage limit until "+until.Local().Format("Mon 15:04"))
 			}
 		}
-		sort.Strings(limits)
+		slices.Sort(limits)
 		if len(limits) > 0 {
 			state += "; " + strings.Join(limits, ", ")
 		}
@@ -635,11 +635,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		for i, s := range beads.Stages {
 			rank[s] = i // sorted high first: merge first, implement last
 		}
-		sort.SliceStable(all, func(i, j int) bool {
-			if rank[all[i].Stage()] != rank[all[j].Stage()] {
-				return rank[all[i].Stage()] > rank[all[j].Stage()]
-			}
-			return all[i].ID < all[j].ID
+		slices.SortStableFunc(all, func(a, b beads.Bead) int {
+			return cmp.Or(cmp.Compare(rank[b.Stage()], rank[a.Stage()]), strings.Compare(a.ID, b.ID))
 		})
 		queued, unplanned := 0, 0
 		for _, x := range all {

@@ -3,14 +3,16 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -244,8 +246,8 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
 	if len(ps) == 0 {
 		return nil, nil
 	}
-	sort.Slice(ps, func(i, j int) bool { return ps[i].Number > ps[j].Number })
-	return c.PR(ctx, strconv.Itoa(ps[0].Number))
+	newest := slices.MaxFunc(ps, func(a, b struct{ Number int }) int { return cmp.Compare(a.Number, b.Number) })
+	return c.PR(ctx, strconv.Itoa(newest.Number))
 }
 
 // Commit is a commit and the checks reported on it.
@@ -588,10 +590,7 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 			r.MergeMethods = append(r.MergeMethods, m)
 		}
 	}
-	for ch := range checks {
-		r.RequiredChecks = append(r.RequiredChecks, ch)
-	}
-	sort.Strings(r.RequiredChecks)
+	r.RequiredChecks = slices.Sorted(maps.Keys(checks))
 	return r, nil
 }
 
@@ -612,7 +611,7 @@ func (c *Client) RecentCheckNames(ctx context.Context) ([]string, error) {
 			}
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, nil
 }
 

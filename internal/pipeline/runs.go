@@ -1,8 +1,9 @@
 package pipeline
 
 import (
+	"cmp"
 	"slices"
-	"sort"
+	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -27,7 +28,7 @@ func ExpiredLimits(limits map[string]time.Time, now time.Time) []string {
 			out = append(out, p)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -42,7 +43,7 @@ func ProbesDue(limits, probed map[string]time.Time, now time.Time, every time.Du
 			out = append(out, p)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -83,18 +84,13 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 		}
 		return 2
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		a, b := cands[i], cands[j]
-		if rank(a) != rank(b) {
-			return rank(a) < rank(b)
-		}
-		if a.Bead.Priority != b.Bead.Priority {
-			return a.Bead.Priority < b.Bead.Priority
-		}
-		if !a.Bead.CreatedAt.Equal(b.Bead.CreatedAt) {
-			return a.Bead.CreatedAt.Before(b.Bead.CreatedAt)
-		}
-		return a.Bead.ID < b.Bead.ID
+	slices.SortStableFunc(cands, func(a, b Candidate) int {
+		return cmp.Or(
+			cmp.Compare(rank(a), rank(b)),
+			cmp.Compare(a.Bead.Priority, b.Bead.Priority),
+			a.Bead.CreatedAt.Compare(b.Bead.CreatedAt),
+			strings.Compare(a.Bead.ID, b.Bead.ID),
+		)
 	})
 	busy := map[string]bool{}
 	for a := range busyAreas {

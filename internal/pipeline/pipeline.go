@@ -17,8 +17,9 @@
 package pipeline
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -395,16 +396,15 @@ func MergeLine(views []View, p Policy) map[string]Action {
 // SortLine orders the line: a PR with a clean update in flight first, then by
 // first merge verdict, then by bead id for a stable order.
 func SortLine(line []View) {
-	sort.SliceStable(line, func(i, j int) bool {
-		ui, uj := line[i].Approval.Updating(line[i].PR), line[j].Approval.Updating(line[j].PR)
-		if ui != uj {
-			return ui
+	slices.SortStableFunc(line, func(a, b View) int {
+		ua, ub := a.Approval.Updating(a.PR), b.Approval.Updating(b.PR)
+		if ua != ub {
+			if ua {
+				return -1
+			}
+			return 1
 		}
-		si, sj := line[i].Approval.Since, line[j].Approval.Since
-		if !si.Equal(sj) {
-			return si.Before(sj)
-		}
-		return line[i].Bead.ID < line[j].Bead.ID
+		return cmp.Or(a.Approval.Since.Compare(b.Approval.Since), strings.Compare(a.Bead.ID, b.Bead.ID))
 	})
 }
 
