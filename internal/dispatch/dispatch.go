@@ -328,14 +328,20 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 // paused reports why new runs of model, a pinned id, may not start, "" if
 // they may.
 func (d *Dispatcher) paused(c *config.Control, model string) string {
-	provider, _ := agent.Split(model)
-	switch {
-	case c.Paused:
+	if c.Paused {
 		return "paused"
-	case pipeline.Limited(c.LimitUntil, provider, d.Now()):
-		return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
 	}
-	return ""
+	return d.limited(c, model)
+}
+
+// limited reports the usage limit that holds for model's provider, "" if
+// none does.
+func (d *Dispatcher) limited(c *config.Control, model string) string {
+	provider, _ := agent.Split(model)
+	if !pipeline.Limited(c.LimitUntil, provider, d.Now()) {
+		return ""
+	}
+	return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
 }
 
 // backend is the backend of model, a pinned id, and the provider's own id
