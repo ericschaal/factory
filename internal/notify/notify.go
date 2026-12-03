@@ -21,6 +21,9 @@ type Message struct {
 	Text    string
 	HTML    bool // Text is Telegram HTML: <b>, <i>, <a href>, and escaped text
 	Options []Option
+	// Thread groups messages about one thing, such as a bead's tag: an
+	// adapter that can thread posts each one under the thread's first.
+	Thread string
 }
 
 // Reply is one incoming message or button press from the lead.
@@ -99,10 +102,12 @@ func (n Notice) Message() Message {
 	for _, l := range n.Body {
 		lines = append(lines, html.EscapeString(oneLine(l)))
 	}
+	var thread string
 	if n.Bead != "" {
-		lines = append(lines, "<i>"+html.EscapeString(Tag(n.Repo, n.Bead))+"</i>")
+		thread = Tag(n.Repo, n.Bead)
+		lines = append(lines, "<i>"+html.EscapeString(thread)+"</i>")
 	}
-	return Message{Text: strings.Join(lines, "\n"), HTML: true, Options: n.Options}
+	return Message{Text: strings.Join(lines, "\n"), HTML: true, Options: n.Options, Thread: thread}
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
