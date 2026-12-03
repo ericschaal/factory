@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"github.com/ericschaal/factory/internal/dispatch"
@@ -199,5 +203,35 @@ func TestFindRepo(t *testing.T) {
 				t.Errorf("findRepo error = %v, want one containing %q", err, tt.err)
 			}
 		})
+	}
+}
+
+// A SIGTERM sent to factory plan reaches its Claude child, and runOwner
+// returns once the child has ended.
+func TestRunOwnerForwardsSIGTERM(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	dir := t.TempDir()
+	ready, got := filepath.Join(dir, "ready"), filepath.Join(dir, "got")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // a child that never gets ready
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", `trap 'echo term > "$1"; exit 0' TERM; touch "$2"; while :; do sleep 0.1; done`, "sh", got, ready)
+	go func() {
+		for i := 0; i < 200; i++ {
+			if _, err := os.Stat(ready); err == nil {
+				// The child is running, so runOwner catches SIGTERM by now.
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	terminated, err := runOwner(cmd)
+	if err != nil || !terminated {
+		t.Fatalf("runOwner = %v, %v; want true, nil", terminated, err)
+	}
+	if b, err := os.ReadFile(got); err != nil || strings.TrimSpace(string(b)) != "term" {
+		t.Errorf("the child did not get SIGTERM: %q, %v", b, err)
 	}
 }

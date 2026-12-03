@@ -2192,6 +2192,83 @@ func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
 	}
 }
 
+// hangingPlan makes every run hang until it is killed.
+func (h *harness) hangingPlan() {
+	h.be.script = func(agent.Spec) script {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+			<-killed
+			return agent.Result{Killed: true}
+		}
+	}
+}
+
+// checkPlanStopped checks that the one plan run was killed, started no
+// repair turn, ended in the event log, and told the lead why.
+func (h *harness) checkPlanStopped(why string) {
+	h.t.Helper()
+	if n := len(h.be.specs); n != 1 {
+		h.t.Errorf("%d turns, want 1: a stopped plan starts no repair turn", n)
+	}
+	if len(h.be.runs) == 0 || h.be.runs[0].kills.Load() == 0 {
+		h.t.Error("the plan run was not killed")
+	}
+	if !strings.Contains(h.n.texts(), "Planning stopped: "+why) {
+		h.t.Errorf("the lead was not told %q:\n%s", why, h.n.texts())
+	}
+	if n := len(h.refineEvents(events.PlanEnded)); n != 1 {
+		h.t.Errorf("%d plan.ended events, want 1", n)
+	}
+	h.d.mu.Lock()
+	defer h.d.mu.Unlock()
+	if len(h.d.plans) != 0 {
+		h.t.Errorf("plans still tracked: %v", h.d.plans)
+	}
+}
+
+// Shutdown kills a plan run going, and the lead hears it stopped.
+func TestE2EHeadlessPlanShutdown(t *testing.T) {
+	h := newHarness(t, 0, true)
+	h.hangingPlan()
+	h.d.plan(h.ctx, "add CSV export")
+	h.d.Shutdown()
+	h.checkPlanStopped("the dispatcher stopped while it ran")
+}
+
+// A plan run past the timeout is killed, and the lead hears why.
+func TestE2EHeadlessPlanTimeout(t *testing.T) {
+	h := newHarness(t, 0, true)
+	h.d.Timeout = 50 * time.Millisecond
+	h.hangingPlan()
+	h.d.plan(h.ctx, "add CSV export")
+	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Planning stopped") })
+	h.until("ended", 20, func() bool { return len(h.refineEvents(events.PlanEnded)) == 1 })
+	h.checkPlanStopped("it ran past the 50ms time limit")
+}
+
+// A plan run a dispatcher left without Shutdown (its pid file is still
+// there) is reported to the lead as interrupted once, after the restart. An
+// old plan with no end and no pid file is not.
+func TestE2EHeadlessPlanLostToRestart(t *testing.T) {
+	h := newHarness(t, 0, true)
+	lost, old := runrec.RunPrefix+"plan-20261203T100000Z-aaaaaa", runrec.RunPrefix+"plan-20261101T100000Z-bbbbbb"
+	_ = h.r.Log.Add(events.Event{Run: old, Event: events.PlanStarted, Detail: "add JSON export"})
+	_ = h.r.Log.Add(events.Event{Run: lost, Event: events.PlanStarted, Detail: "add CSV export"})
+	writeFile(t, pidPath(h.r, lost), "999999\nclaude\n") // its process is gone
+	h.d.recoverPlans(h.ctx)
+	h.d.recoverPlans(h.ctx) // a second start reports nothing more
+	ms := h.n.messages()
+	if len(ms) != 1 || !strings.Contains(ms[0].Text, `"add CSV export" was interrupted`) {
+		t.Fatalf("told the lead:\n%s\nwant one message that the CSV plan was interrupted", h.n.texts())
+	}
+	if _, err := os.Stat(pidPath(h.r, lost)); !os.IsNotExist(err) {
+		t.Errorf("pid file left: %v", err)
+	}
+	ended := h.refineEvents(events.PlanEnded)
+	if len(ended) != 1 || ended[0].Run != lost {
+		t.Errorf("plan.ended %+v, want one for %s", ended, lost)
+	}
+}
+
 // headlessPlan has the dispatcher plan from a Telegram message whose run
 // returns p, and returns the reply listing the plan's beads.
 func (h *harness) headlessPlan(p contract.Plan) notify.Message {
