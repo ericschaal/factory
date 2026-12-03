@@ -132,7 +132,7 @@ func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, 
 		PR: v.PR.URL, Head: m.Head, Started: now, Ended: now, Handoff: handoff,
 		MergeTry: &runrec.MergeTry{Method: m.Method, Refused: refused}}
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
-	if err := d.commit(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, u); err != nil {
+	if err := d.commit(ctx, r, v.Bead.ID, actorDispatcher, v.State, w, u); err != nil {
 		d.logf("%s %s: merge record: %v", r.Name, v.Bead.ID, err)
 	}
 }
