@@ -21,8 +21,18 @@ type Repo struct {
 }
 
 func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
-	out, err := sh.Run(ctx, r.Dir, nil, "git", args...)
-	return strings.TrimSpace(string(out)), err
+	out, err := r.gitRaw(ctx, args...)
+	return strings.TrimSpace(out), err
+}
+
+// gitRaw runs git in r.Dir with the repository's hooks turned off, and returns
+// its output untrimmed. Every git command in this package goes through it:
+// the dispatcher runs them unsandboxed with the lead's credentials, and a
+// repo whose core.hooksPath points at a tracked folder lets a run write the
+// hooks they would otherwise execute (pre-push, post-merge, post-checkout).
+func (r *Repo) gitRaw(ctx context.Context, args ...string) (string, error) {
+	out, err := sh.Run(ctx, r.Dir, nil, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
+	return string(out), err
 }
 
 // WorktreesDir is where bead worktrees live: ../<repo>.worktrees, next to the
@@ -301,8 +311,7 @@ func (r *Repo) Since(ctx context.Context, reviewed, head, base string) (string, 
 
 // Diff is the patch from a commit or tree to another.
 func (r *Repo) Diff(ctx context.Context, from, to string) (string, error) {
-	out, err := sh.Run(ctx, r.Dir, nil, "git", "diff", "--no-color", from, to)
-	return string(out), err
+	return r.gitRaw(ctx, "diff", "--no-color", from, to)
 }
 
 // Changed lists the files that differ between two commits or trees.
