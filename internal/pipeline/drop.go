@@ -55,6 +55,37 @@ func DropPR(pr *github.PR, why string) Action {
 	return Drop{Reason: why}
 }
 
+// DependentStep is what a drop does with a bead the dropped bead blocks:
+// closing the dropped bead satisfies the dependency in bd, so a dependent
+// queued for implement would be built on work that never landed.
+type DependentStep int
+
+const (
+	// DependentSkip: closed, or unclaimed with no stage; nothing will build
+	// it, so nothing to do or say.
+	DependentSkip DependentStep = iota
+	// DependentUnready: open, unclaimed, at stage:implement; the stage comes
+	// off, so it is not ready until the lead re-plans it.
+	DependentUnready
+	// DependentLeave: claimed, waiting, or past stage:implement; it is left
+	// as it is and named to the lead.
+	DependentLeave
+)
+
+// DropDependent decides a bead that a dropped bead blocks, from the bead as
+// read just now.
+func DropDependent(b *beads.Bead) DependentStep {
+	switch {
+	case b.Status == "closed":
+		return DependentSkip
+	case b.Status == "open" && b.Assignee == "" && b.Stage() == beads.StageImplement:
+		return DependentUnready
+	case b.Assignee == "" && b.Stage() == "":
+		return DependentSkip
+	}
+	return DependentLeave
+}
+
 // The close reasons the dispatcher writes, and how a closed bead was closed.
 const (
 	ClosedMerged  = "merged"

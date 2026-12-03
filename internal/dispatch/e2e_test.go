@@ -1600,6 +1600,40 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	}
 }
 
+// A plan run that stops at a usage limit records it for its provider, and a
+// plan sent while the limit holds starts no run and says until when.
+func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
+	h := newHarness(t, 0, true)
+	reset := time.Now().Add(time.Hour)
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: reset}
+		}
+	}
+	h.d.plan(h.ctx, "add CSV export")
+	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Planning stopped at a usage limit") })
+	c, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.LimitUntil["claude"].Equal(reset) {
+		t.Fatalf("limits %v, want claude until %v", c.LimitUntil, reset)
+	}
+
+	starts, before := len(h.be.specs), len(h.n.messages())
+	h.d.plan(h.ctx, "add JSON export")
+	ms := h.n.messages()
+	if len(ms) != before+1 {
+		t.Fatalf("%d replies to a plan during the limit, want 1", len(ms)-before)
+	}
+	if want := "claude usage limit until " + reset.Local().Format("15:04"); !strings.Contains(ms[before].Text, want) {
+		t.Errorf("replied %q, want it to say %q", ms[before].Text, want)
+	}
+	if len(h.be.specs) != starts {
+		t.Errorf("a plan started during the limit")
+	}
+}
+
 // headlessPlan has the dispatcher plan from a Telegram message whose run
 // returns p, and returns the reply listing the plan's beads.
 func (h *harness) headlessPlan(p contract.Plan) notify.Message {
@@ -1769,5 +1803,83 @@ func TestE2EUsageOnRunEnd(t *testing.T) {
 	}
 	if ended != 2 || repairs != 1 {
 		t.Errorf("%d run.ended and %d repair turns, want 2 and 1", ended, repairs)
+	}
+}
+
+// An implement run the dispatcher stopped is resumed in its session and
+// worktree by the next run; a stopped review starts fresh, and so does a
+// stopped implement run whose worktree is gone.
+func TestE2EResumeStoppedRun(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		stop       string // the run to stop: "new", "changes" or "review"
+		dropTree   bool   // remove the worktree before the next run
+		wantResume bool
+	}{
+		{"new run resumes", "new", false, true},
+		{"new run, worktree gone: fresh", "new", true, false},
+		{"fix round resumes", "changes", false, true},
+		{"fix round, worktree gone: fresh", "changes", true, false},
+		{"review: fresh", "review", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+				rev := approve(in)
+				if in.Round == 1 { // one fix round
+					rev.Verdict = "changes"
+					rev.Changes = []contract.Change{{Kind: "tests", File: "s.txt", Line: 1, Problem: "no test", Fix: "add one"}}
+				}
+				return rev
+			}
+			var stops atomic.Int32
+			h.be.script = func(s agent.Spec) script {
+				mode := "review"
+				if s.JSONSchema != reviewSchema {
+					mode = h.job(s).Implement.In.Mode
+				}
+				if mode == c.stop && stops.Add(1) == 1 {
+					return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+						<-killed
+						return agent.Result{Killed: true}
+					}
+				}
+				if mode == "review" {
+					return h.review
+				}
+				return h.implement
+			}
+			id := h.bead("Stopped", "s.txt", "s\n")
+			h.until("the run to stop started", 40, func() bool { return stops.Load() == 1 && h.show(id).Status == "in_progress" })
+			h.d.Shutdown()
+			if c.dropTree {
+				h.r.Git.RemoveWorktree(h.ctx, h.r.Git.WorktreePath(id))
+			}
+			h.be.mu.Lock()
+			n, stopped := len(h.be.specs), h.be.specs[len(h.be.specs)-1]
+			h.be.mu.Unlock()
+			h.d.Tick(h.ctx)
+			h.until("the next run started", 20, func() bool {
+				h.be.mu.Lock()
+				defer h.be.mu.Unlock()
+				return len(h.be.specs) > n
+			})
+			h.be.mu.Lock()
+			next := h.be.specs[n]
+			h.be.mu.Unlock()
+			var session string
+			for _, r := range h.records(id) {
+				if r.Mode == runrec.ModeInterrupted {
+					session = r.Session
+				}
+			}
+			if c.stop == "review" && session != "" {
+				t.Errorf("a stopped review recorded session %q", session)
+			}
+			resumed := next.Resume && session != "" && next.SessionID == session
+			if resumed != c.wantResume || c.wantResume && next.Dir != stopped.Dir {
+				t.Errorf("next run %+v resumed=%v, want %v (stopped run in %s)", next, resumed, c.wantResume, stopped.Dir)
+			}
+		})
 	}
 }

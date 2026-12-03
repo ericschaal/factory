@@ -86,6 +86,8 @@ type Policy struct {
 	MergeQueue    bool     // the branch has GitHub's merge queue
 	MergeMethods  []string // accepted methods, preferred first
 	StuckAfter    time.Duration
+	// Backends are the providers the dispatcher has an agent backend for.
+	Backends map[string]bool
 }
 
 // Action is what to do with one bead. The concrete types are below.
@@ -171,13 +173,22 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beads.StageImplement:
+		if a := labelWithoutBackend(v, p.Backends); a != nil {
+			return a
+		}
+		if st := resumable(v, p.Backends); st != nil {
+			return Start{Skill: runrec.SkillImplement, Mode: "new", Model: st.Model, Session: st.Session}
+		}
 		model, ok := ImplementModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
 		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: model}
 	case beads.StageChanges:
-		model, session, ok := ChangesRun(v, p.Models)
+		if a := labelWithoutBackend(v, p.Backends); a != nil {
+			return a
+		}
+		model, session, ok := ChangesRun(v, p)
 		if !ok {
 			return Wait{Reason: allPaused}
 		}

@@ -24,7 +24,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -255,7 +254,14 @@ func (r *Repo) LoadRules(ctx context.Context) error {
 // policy builds the pipeline policy for a repo. Merge methods come from the
 // config (written by factory init from the branch rules), refreshed by the
 // rules read at start, never a hardcoded method.
-func (d *Dispatcher) policy(r *Repo) pipeline.Policy { return r.policy(d.Global.AutoMerge) }
+func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
+	p := r.policy(d.Global.AutoMerge)
+	p.Backends = make(map[string]bool, len(d.Backends))
+	for provider := range d.Backends {
+		p.Backends[provider] = true
+	}
+	return p
+}
 
 func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	p := pipeline.Policy{
@@ -294,19 +300,17 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.maybeDigest(ctx)
 }
 
-// resumeAfterLimit clears each provider's usage limit once it has reset.
+// resumeAfterLimit clears each provider's usage limit once it has reset. The
+// snapshot c only says whether to look: a run may have set a later limit
+// since, so the limits to clear are chosen again from the state being
+// updated.
 func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
-	var reset []string
-	for p, until := range c.LimitUntil {
-		if !d.Now().Before(until) {
-			reset = append(reset, p)
-		}
-	}
-	if len(reset) == 0 {
+	if len(pipeline.ExpiredLimits(c.LimitUntil, d.Now())) == 0 {
 		return
 	}
-	sort.Strings(reset)
+	var reset []string
 	if _, err := d.Control.Update(func(c *config.Control) {
+		reset = pipeline.ExpiredLimits(c.LimitUntil, d.Now())
 		for _, p := range reset {
 			delete(c.LimitUntil, p)
 		}
@@ -325,25 +329,43 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 // paused reports why new runs of model, a pinned id, may not start, "" if
 // they may.
 func (d *Dispatcher) paused(c *config.Control, model string) string {
-	provider, _ := agent.Split(model)
-	switch {
-	case c.Paused:
+	if c.Paused {
 		return "paused"
-	case pipeline.Limited(c.LimitUntil, provider, d.Now()):
-		return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
 	}
-	return ""
+	return d.limited(c, model)
+}
+
+// limited reports the usage limit that holds for model's provider, "" if
+// none does.
+func (d *Dispatcher) limited(c *config.Control, model string) string {
+	provider, _ := agent.Split(model)
+	if !pipeline.Limited(c.LimitUntil, provider, d.Now()) {
+		return ""
+	}
+	return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
 }
 
 // backend is the backend of model, a pinned id, and the provider's own id
 // for it.
 func (d *Dispatcher) backend(model string) (agent.Backend, string, error) {
 	provider, id := agent.Split(model)
-	b, ok := d.Backends[provider]
-	if !ok {
-		return nil, "", fmt.Errorf("model %q: no agent backend for provider %q", model, provider)
+	b, err := d.providerBackend(provider)
+	if err != nil {
+		return nil, "", fmt.Errorf("model %q: %w", model, err)
+	}
+	if id == "" {
+		return nil, "", fmt.Errorf("model %q: no model id", model)
 	}
 	return b, id, nil
+}
+
+// providerBackend is the backend of provider.
+func (d *Dispatcher) providerBackend(provider string) (agent.Backend, error) {
+	b, ok := d.Backends[provider]
+	if !ok {
+		return nil, fmt.Errorf("no agent backend for provider %q", provider)
+	}
+	return b, nil
 }
 
 // start starts spec on the backend of model, a pinned id.

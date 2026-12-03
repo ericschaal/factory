@@ -31,6 +31,10 @@ type State struct {
 	Author *Author `json:"author,omitempty"`
 	// Authors are the models of the bead's implement runs, first run first.
 	Authors []string `json:"authors,omitempty"`
+	// Stopped is the implement run a restart or a usage limit stopped, for
+	// the next implement run to resume. Any later record clears it, a crash
+	// or timeout included: that run starts fresh.
+	Stopped *Stopped `json:"stopped,omitempty"`
 	// Failures counts failed runs (crash, timeout) since the last progress.
 	// An interruption leaves it as it is; anything else, the lead's answer
 	// included, starts it over.
@@ -55,6 +59,12 @@ type State struct {
 	Updated time.Time `json:"updated"`
 }
 
+// Stopped is a stopped implement run's model and session.
+type Stopped struct {
+	Model   string `json:"model"`
+	Session string `json:"session"`
+}
+
 // Author is the latest implement run: who wrote the branch, and what it said
 // about the head it left.
 type Author struct {
@@ -77,6 +87,9 @@ type Review struct {
 	Items []contract.Item `json:"items,omitempty"`
 	// LastItem is the highest item number used, so numbers are never reused.
 	LastItem int `json:"last_item,omitempty"`
+	// Answered is Changes when the lead last answered: the round budget
+	// starts over there, so open items reach the lead once a budget.
+	Answered int `json:"answered,omitempty"`
 	// Since is the time of the first merge verdict: the PR's place in the
 	// merge line, kept when it goes back for changes and is approved again.
 	Since time.Time `json:"since"`
@@ -132,6 +145,7 @@ func Step(s State, e Event) State {
 			s.Answer = joinAnswer(s.Answer, a)
 		}
 		s.Failures, s.NoPR, s.Reruns.Infra = 0, false, 0
+		s.Review.Answered = s.Review.Changes
 		return s
 	}
 	d := e.Record
@@ -143,6 +157,10 @@ func Step(s State, e Event) State {
 		s.Question = d.Question
 	}
 	dispatcher := d.Skill == runrec.SkillDispatch
+	s.Stopped = nil
+	if dispatcher && d.Mode == runrec.ModeInterrupted && d.Session != "" && d.Model != "" {
+		s.Stopped = &Stopped{Model: d.Model, Session: d.Session}
+	}
 	switch {
 	case dispatcher && (d.Mode == runrec.ModeCrash || d.Mode == runrec.ModeTimeout):
 		s.Failures++
@@ -180,6 +198,8 @@ func Step(s State, e Event) State {
 	case runrec.SkillDispatch:
 		switch d.Mode {
 		case runrec.ModeCrash, runrec.ModeTimeout, runrec.ModeInterrupted:
+		case runrec.ModeModel:
+			// Asked before any run: the run after the answer still owes them.
 		case runrec.ModeRerun:
 			s.Reruns = stepRerun(s.Reruns, d)
 		case runrec.ModeCI:

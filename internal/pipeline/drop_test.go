@@ -32,6 +32,32 @@ func TestDropRequest(t *testing.T) {
 	}
 }
 
+func TestDropDependent(t *testing.T) {
+	cases := []struct {
+		name, status, assignee, stage string
+		want                          DependentStep
+	}{
+		{"queued", "open", "", beads.StageImplement, DependentUnready},
+		{"claimed", "in_progress", "factory-run-1", beads.StageImplement, DependentLeave},
+		{"held by hand", "in_progress", "eric", beads.StageImplement, DependentLeave},
+		{"waiting on the lead", "blocked", "", beads.StageImplement, DependentLeave},
+		{"deferred at implement", "deferred", "", beads.StageImplement, DependentLeave},
+		{"in review", "open", "", beads.StageReview, DependentLeave},
+		{"no stage", "open", "", "", DependentSkip},
+		{"no stage, held by hand", "in_progress", "eric", "", DependentLeave},
+		{"closed", "closed", "", beads.StageImplement, DependentSkip},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := bead("b", c.stage)
+			b.Status, b.Assignee = c.status, c.assignee
+			if got := DropDependent(b); got != c.want {
+				t.Errorf("got %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
 func TestDropPR(t *testing.T) {
 	cases := []struct {
 		name  string

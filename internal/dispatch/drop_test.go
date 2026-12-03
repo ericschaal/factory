@@ -461,6 +461,52 @@ func TestE2EDropDeadClaim(t *testing.T) {
 	}
 }
 
+// A drop takes stage:implement off the beads it blocks that nothing has
+// started, so closing it does not make them ready on work that never landed,
+// and leaves a started one as it is; the drop notice names both.
+func TestE2EDropUnreadiesDependents(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Base", "b.txt", "b\n")
+	dependent := func(title string) string {
+		t.Helper()
+		dep, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", []string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement}}); err != nil {
+			t.Fatal(err)
+		}
+		return dep
+	}
+	queued, started := dependent("Queued"), dependent("Started")
+	if err := h.bd.Update(h.ctx, started, "eric", beads.Update{Status: "in_progress", Assignee: beads.Ptr("eric")}); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if b := h.show(queued); b.Status != "open" || b.Stage() != "" {
+		t.Errorf("unstarted dependent: status %s, stage %q; want open with no stage", b.Status, b.Stage())
+	}
+	if b := h.show(started); b.Status != "in_progress" || b.Assignee != "eric" || b.Stage() != beads.StageImplement {
+		t.Errorf("started dependent: status %s, assignee %q, stage %q; want it left as it was", b.Status, b.Assignee, b.Stage())
+	}
+	if len(h.be.specs) != 0 {
+		t.Errorf("%d runs started", len(h.be.specs))
+	}
+	var notice string
+	for _, m := range strings.Split(h.n.texts(), "\n---\n") {
+		if strings.Contains(m, "🗑 Dropped") {
+			notice = html.UnescapeString(m)
+		}
+	}
+	for _, want := range []string{"Not ready any more, as it builds on this: " + queued, "Left as it is (implement in_progress, held by eric): " + started} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("drop notice lacks %q:\n%s", want, notice)
+		}
+	}
+}
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // An escalation leads with the proposal and offers OK, Stop and Tell me

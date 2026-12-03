@@ -12,11 +12,13 @@
 //	factory plan [goal]       talk with the product owner in this repo
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
+//	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
 package main
 
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +57,7 @@ type cli struct {
 	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
+	Hook   hookCmd   `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
 }
 
 func main() {
@@ -431,6 +434,17 @@ func (c logCmd) Run(ctx context.Context) error {
 
 func sortEvents(evs []events.Event) {
 	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Time.Before(evs[j].Time) })
+}
+
+type hookCmd struct {
+	Pretool pretoolCmd `cmd:"" help:"Judge the tool call on stdin against the policy file named in FACTORY_POLICY; allow everything without one."`
+}
+
+type pretoolCmd struct{}
+
+// Run always prints a reply and exits 0: the reply is the decision.
+func (pretoolCmd) Run() error {
+	return json.NewEncoder(os.Stdout).Encode(agent.PreToolUse(os.Getenv(agent.PolicyEnv), os.Stdin))
 }
 
 type beadsCmd struct {

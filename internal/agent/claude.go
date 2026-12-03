@@ -121,14 +121,20 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 	return args
 }
 
-// Start launches the run in its own process group, so Kill stops everything it
-// started, and writes its pid file. A new run gets a session id chosen here
-// unless s names one, so the result has it even when the run dies before
-// its log does.
+// Start launches the run and writes its pid file. A new run gets a session
+// id chosen here unless s names one, so the result has it even when the run
+// dies before its log does.
 func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
+	return start(c.bin(), c.Args(s), s, nil, ParseLog)
+}
+
+// start launches bin in its own process group, so Kill stops everything it
+// started, with its output in s.LogPath, and writes its pid file. parse reads
+// the log when the run exits.
+func start(bin string, args []string, s Spec, env []string, parse func(path string, r *Result, now time.Time)) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -136,9 +142,9 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(c.bin(), c.Args(s)...)
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Env = append(append(os.Environ(), s.Env...), env...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -146,9 +152,9 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		return nil, err
 	}
 	if s.PIDPath != "" {
-		writePID(s.PIDPath, cmd.Process.Pid, c.bin())
+		writePID(s.PIDPath, cmd.Process.Pid, bin)
 	}
-	r := &proc{cmd: cmd, log: logf, spec: s, done: make(chan struct{})}
+	r := &proc{cmd: cmd, log: logf, spec: s, parse: parse, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
@@ -157,14 +163,19 @@ type proc struct {
 	cmd    *exec.Cmd
 	log    *os.File
 	spec   Spec
+	parse  func(path string, r *Result, now time.Time)
 	done   chan struct{}
 	res    Result
 	mu     sync.Mutex
 	killed bool
+	reaped bool // cmd.Wait has returned: the pid may belong to another process
 }
 
 func (p *proc) wait() {
 	err := p.cmd.Wait()
+	p.mu.Lock()
+	p.reaped = true
+	p.mu.Unlock()
 	p.log.Close()
 	if p.spec.PIDPath != "" {
 		_ = os.Remove(p.spec.PIDPath)
@@ -176,7 +187,7 @@ func (p *proc) wait() {
 			res.ExitCode = ee.ExitCode()
 		}
 	}
-	ParseLog(p.spec.LogPath, &res, time.Now())
+	p.parse(p.spec.LogPath, &res, time.Now())
 	if res.SessionID == "" {
 		res.SessionID = p.spec.SessionID
 	}
@@ -190,19 +201,34 @@ func (p *proc) wait() {
 func (p *proc) Wait() Result { <-p.done; return p.res }
 func (p *proc) PID() int     { return p.cmd.Process.Pid }
 
+// Kill signals the run's process group only while wait has not marked it
+// reaped, holding p.mu so wait cannot mark it in between. Once reaped, the
+// pid may belong to something else, so Kill sends nothing and leaves the
+// result not killed.
 func (p *proc) Kill() {
-	p.mu.Lock()
-	p.killed = true
-	p.mu.Unlock()
-	pid := p.cmd.Process.Pid
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	if !p.signal(syscall.SIGTERM) {
+		return
+	}
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
-		// Still ours: Wait has not reaped it, so the pid cannot be reused yet.
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		// Sent only if wait has not reaped the run in the meantime.
+		p.signal(syscall.SIGKILL)
 		<-p.done
 	}
+}
+
+// signal sends sig to the run's process group and marks it killed, unless
+// wait has marked it reaped. It reports whether it sent sig.
+func (p *proc) signal(sig syscall.Signal) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reaped {
+		return false
+	}
+	p.killed = true
+	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
+	return true
 }
 
 // Parse reads a run's stream-json log.

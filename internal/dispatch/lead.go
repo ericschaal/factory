@@ -264,11 +264,13 @@ func tooLateToDrop(tag string, b *beads.Bead) string {
 }
 
 // dropBead is the one drop step: close the bead's PR with a comment if it
-// is open, remove the worktree and branches, close the bead as dropped for
-// why. A PR that merged first is closed out as merged instead, and dropped
-// is false. Each step can run twice, and the bead closes last, so a drop that
-// stopped halfway is finished by the next one.
-func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why string) (dropped bool, err error) {
+// is open, remove the worktree and branches, take the beads it blocks out of
+// the queue (unreadyDependents), close the bead as dropped for why. A PR that
+// merged first is closed out as merged instead, and dropped is false. Each
+// step can run twice, and the bead closes last, so a drop that stopped
+// halfway is finished by the next one. dependents are the lines for the
+// lead's notice about the beads it blocks, none when it blocks nothing open.
+func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why string) (dropped bool, dependents []string, err error) {
 	b, pr := v.Bead, v.PR
 	if pr != nil && pr.State == github.PROpen {
 		if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped ("+why+")."); err != nil {
@@ -276,12 +278,12 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why
 			if pr, err2 := r.GH.PR(ctx, pr.URL); err2 == nil && pr.State == github.PRMerged {
 				v.PR = pr
 			} else {
-				return false, err
+				return false, nil, err
 			}
 		}
 	}
 	if _, ok := pipeline.DropPR(v.PR, why).(pipeline.PostMerge); ok {
-		return false, d.mergedFirst(ctx, r, v)
+		return false, nil, d.mergedFirst(ctx, r, v)
 	}
 	branch, link := "bead/"+b.ID, ""
 	if pr != nil {
@@ -290,11 +292,58 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why
 	if err := r.Git.RemoveBead(ctx, b.ID, branch); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}
+	dependents, err = d.unreadyDependents(ctx, r, b)
+	if err != nil {
+		return false, nil, err
+	}
 	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
-	return true, nil
+	return true, dependents, nil
+}
+
+// unreadyDependents takes stage:implement off each bead that b blocks and
+// nothing has started (pipeline.DropDependent), in a write guarded on it
+// still being open and unassigned, while b is still open and so still blocks
+// them. A dependent claimed in between is left as it is. It returns a line
+// for each bead put back and each left, for the lead to re-plan or drop.
+func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Bead) ([]string, error) {
+	blocked, err := r.BD.Blocks(ctx, b.ID)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, x := range blocked {
+		dep, err := r.BD.Show(ctx, x.ID)
+		if err != nil {
+			return nil, err
+		}
+		step := pipeline.DropDependent(dep)
+		if step == pipeline.DependentUnready {
+			// bd's guards need a field to write: the status, unchanged.
+			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{beads.StageImplement}}
+			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
+			case errors.Is(err, beads.ErrGuard):
+				step = pipeline.DependentLeave // claimed since it was read
+			case err != nil:
+				return nil, err
+			default:
+				lines = append(lines, fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title))
+			}
+		}
+		if step == pipeline.DependentLeave {
+			where := strings.TrimSpace(strings.TrimPrefix(dep.Stage(), "stage:") + " " + dep.Status)
+			if dep.Assignee != "" {
+				where += ", held by " + dep.Assignee
+			}
+			lines = append(lines, fmt.Sprintf("Left as it is (%s): %s %q", where, dep.ID, dep.Title))
+		}
+	}
+	if len(lines) > 0 {
+		lines = append(lines, "Re-plan or drop them.")
+	}
+	return lines, nil
 }
 
 // mergedFirst closes out a bead whose PR merged before its drop: the drop
@@ -330,8 +379,16 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		}
 		text = strings.TrimSpace(rest)
 	}
-	id := newID(runPrefix+"plan-", d.Now())
 	model := r.Cfg.Models.Plan.First()
+	// The lead's pause does not hold a plan they ask for; a usage limit does,
+	// as the run would stop at it at once.
+	if c, err := d.Control.Load(); err != nil {
+		d.logf("control state: %v", err)
+	} else if why := d.limited(c, model); why != "" {
+		d.send(ctx, notify.Message{Text: "Not planning: " + why + ". Send it again after that."})
+		return
+	}
+	id := newID(runPrefix+"plan-", d.Now())
 	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
 	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
 	run, err := d.start(ctx, model, spec)
@@ -362,6 +419,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model 
 	for turn := 0; ; turn++ {
 		res := run.Wait()
 		if res.Limit {
+			d.pauseForLimit(ctx, model, res)
 			return "Planning stopped at a usage limit: " + res.LimitLine
 		}
 		err := errNoResult

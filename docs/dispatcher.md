@@ -41,6 +41,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   writes from another process, mid-tick too, so a merge or a merge-queue
   entry reads the bead again before it asks GitHub
   ([`dropRequestedNow`](../internal/dispatch/merge.go)).
+  Closing a bead satisfies its blocking deps in bd, so before it closes the
+  drop takes the queued beads it blocks out of the pipeline and names them to
+  the lead to re-plan
+  ([`pipeline.DropDependent`](../internal/pipeline/drop.go)).
 - **Agents judge and write code; the dispatcher does the rest.** A run gets a
   brief and returns a result typed by [internal/contract](../internal/contract),
   checked before it is applied. Agents may not push, write to PRs or run bd,
@@ -70,6 +74,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   review by another model than the author's is a second opinion. That is a
   preference, not a rule: with no other model up, the author's reviews in a
   fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
+- **A stopped implement run is resumed, not redone.** When a restart or a
+  usage limit stops one, the next run picks up its session on its model, in
+  the worktree it left, instead of the model pick; a crash, a timeout or a
+  missing worktree starts fresh, and reviews always do
+  ([`pipeline.Step`](../internal/pipeline/state.go)).
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs

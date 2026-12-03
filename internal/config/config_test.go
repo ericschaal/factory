@@ -2,10 +2,14 @@ package config
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // writeRepo writes body as a repo's .factory/config.toml and returns the repo.
@@ -96,5 +100,139 @@ func TestLoadControlOldLimit(t *testing.T) {
 	}
 	if c.Cap != 8 || len(c.LimitUntil) != 0 {
 		t.Errorf("got %+v", c)
+	}
+}
+
+// Concurrent updates from goroutines lose no write.
+func TestUpdateControlConcurrent(t *testing.T) {
+	t.Setenv("FACTORY_HOME", t.TempDir())
+	if err := SaveControl(&Control{}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 50
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := UpdateControl(func(c *Control) { c.Cap++ })
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	c, err := LoadControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Cap != n {
+		t.Errorf("cap %d after %d updates", c.Cap, n)
+	}
+}
+
+// An update whose change panics or whose save fails releases the lock, so the
+// next update does not block.
+func TestUpdateControlReleasesLock(t *testing.T) {
+	cases := map[string]func(t *testing.T){
+		"panic": func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("no panic")
+				}
+			}()
+			_, _ = UpdateControl(func(*Control) { panic("boom") })
+		},
+		"save fails": func(t *testing.T) {
+			// A directory in the temp file's place makes writing it fail.
+			tmp := string(DefaultControl()) + ".tmp"
+			if err := os.MkdirAll(tmp, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, err := UpdateControl(func(*Control) {})
+			if err == nil || !strings.Contains(err.Error(), tmp) {
+				t.Errorf("got %v, want an error writing %s", err, tmp)
+			}
+			if err := os.Remove(tmp); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("FACTORY_HOME", t.TempDir())
+			fail(t)
+			done := make(chan error, 1)
+			go func() {
+				_, err := UpdateControl(func(c *Control) { c.Cap = 3 })
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("next update still waits for the lock")
+			}
+		})
+	}
+}
+
+// updateChildEnv makes TestUpdateControlChild run, as a child of
+// TestUpdateControlProcesses.
+const updateChildEnv = "FACTORY_TEST_UPDATE_CHILD"
+
+// Updates from other processes and from this one, on the same file, lose no
+// write.
+func TestUpdateControlProcesses(t *testing.T) {
+	t.Setenv("FACTORY_HOME", t.TempDir())
+	if err := SaveControl(&Control{}); err != nil {
+		t.Fatal(err)
+	}
+	const procs, each = 3, 20
+	var wg sync.WaitGroup
+	for range procs {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestUpdateControlChild$")
+		cmd.Env = append(os.Environ(), updateChildEnv+"="+strconv.Itoa(each))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("child: %v\n%s", err, out)
+			}
+		}()
+	}
+	for range each {
+		if _, err := UpdateControl(func(c *Control) { c.Cap++ }); err != nil {
+			t.Error(err)
+		}
+	}
+	wg.Wait()
+	c, err := LoadControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (procs + 1) * each; c.Cap != want {
+		t.Errorf("cap %d after %d updates", c.Cap, want)
+	}
+}
+
+// TestUpdateControlChild increments the cap $FACTORY_TEST_UPDATE_CHILD times
+// when TestUpdateControlProcesses starts it; otherwise it skips.
+func TestUpdateControlChild(t *testing.T) {
+	n, err := strconv.Atoi(os.Getenv(updateChildEnv))
+	if err != nil {
+		t.Skip("run by TestUpdateControlProcesses")
+	}
+	for range n {
+		if _, err := UpdateControl(func(c *Control) { c.Cap++ }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
