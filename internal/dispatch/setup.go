@@ -93,6 +93,20 @@ func (s *setupRun) PID() int {
 	return s.agent.PID()
 }
 
+// settingUp reports whether run is still in its setup.
+func settingUp(run agent.Run) bool {
+	s, ok := run.(*setupRun)
+	if !ok {
+		return false
+	}
+	select {
+	case <-s.ready:
+		return false
+	default:
+		return true
+	}
+}
+
 // setupErr is why run, set up first, started no agent, once Wait has
 // returned; nil for a run without setup or whose agent started.
 func setupErr(run agent.Run) error {

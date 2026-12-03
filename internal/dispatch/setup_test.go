@@ -118,6 +118,29 @@ func TestE2ESetupRunsOffTheTick(t *testing.T) {
 	}
 }
 
+// Time in setup does not count toward the run timeout: setup has its own.
+func TestE2ESetupTimeDoesNotCountTowardTheRunTimeout(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.d.Timeout = time.Nanosecond
+	release, _ := h.setupUntil()
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+	id := h.bead("Slow setup", "t.txt", "t\n")
+	for range 3 {
+		h.tickWithin(30 * time.Second)
+		time.Sleep(5 * time.Millisecond)
+	}
+	live := h.d.liveRuns()
+	if len(live) != 1 {
+		t.Fatalf("%d live runs during setup, want 1", len(live))
+	}
+	if live[0].timedOut || live[0].active != 0 {
+		t.Errorf("run during setup: timed out %v, %v counted, want neither", live[0].timedOut, live[0].active)
+	}
+	if n := count(h.records(id), failed); n != 0 {
+		t.Errorf("%d failures recorded during setup", n)
+	}
+}
+
 // A setup that fails counts as a failed run, with its output, and the next
 // run gets a new worktree and runs setup again.
 func TestE2ESetupFailureRetriesInANewWorktree(t *testing.T) {
