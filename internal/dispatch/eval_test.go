@@ -27,6 +27,7 @@ type evalCase struct {
 	Context string   `json:"context"` // what the run had already found, if the replay starts midway
 	Want    []string `json:"want"`    // the outcomes (author) or verdicts (reviewer) that pass
 	Rubric  string   `json:"rubric"`  // for the grader: the situation and what good looks like
+	Grade   string   `json:"grade"`   // the result field the grader sees; "" for the whole result
 }
 
 // evalSkills is what each skill under eval returns: its schema and the field
@@ -39,6 +40,10 @@ var evalSkills = map[string]struct{ schema, decision, model string }{
 // The replay has only the brief and the files next to it, and reads them:
 // no worktree, git, tests or network, so a case costs one short run.
 const (
+	// The grader sees only the rubric and a short JSON. Sonnet graded the
+	// seed cases' known good and bad answers right every time; haiku once
+	// passed a question it called jargon.
+	evalGrader   = "sonnet"
 	evalMaxTurns = 20
 	evalPrompt   = "This run replays a recorded situation to evaluate your judgment. " +
 		"Only the brief and the files next to it are here, and you have only Read, Grep and Glob: " +
@@ -48,8 +53,8 @@ const (
 )
 
 // TestEval replays each case on the embedded skills with the model the
-// dispatcher uses for that skill, checks the decision, and has the helper
-// model grade the result against the case's rubric. It costs real tokens, so
+// dispatcher uses for that skill, checks the decision, and has a fresh model
+// grade the result against the case's rubric. It costs real tokens, so
 // it runs only with FACTORY_EVAL=1; CI sets it when skills change.
 func TestEval(t *testing.T) {
 	if os.Getenv("FACTORY_EVAL") == "" {
@@ -123,13 +128,18 @@ func runEval(t *testing.T, src, pluginDir string) {
 		t.Errorf("%s %q, want one of %q\n%s", sk.decision, d, c.Want, res.Structured)
 		return // a wrong decision fails the case; no need to grade it
 	}
-	grader := config.DefaultRepo().Models.Helper
-	verdict, err := cl.Ask(context.Background(), dir, grader, gradePrompt(c.Rubric, res.Structured))
+	graded := res.Structured
+	if c.Grade != "" {
+		if graded, err = json.Marshal(got[c.Grade]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verdict, err := cl.Ask(context.Background(), dir, evalGrader, gradePrompt(c.Rubric, graded))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !readGrade(verdict) {
-		t.Errorf("the %s grader failed it: %s\n%s", grader, verdict, res.Structured)
+		t.Errorf("the grader failed it: %s\n%s", verdict, res.Structured)
 	}
 }
 
@@ -138,7 +148,7 @@ func gradePrompt(rubric string, result []byte) string {
 
 %s
 
-The agent's result, as JSON:
+What the agent returned, as JSON:
 
 %s
 
