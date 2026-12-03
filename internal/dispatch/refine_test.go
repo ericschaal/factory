@@ -199,3 +199,28 @@ func (h *harness) source() string {
 	}
 	return id
 }
+
+// A refinement spec sets or clears tier:advanced along with the size.
+func TestRefineUpdateTier(t *testing.T) {
+	spec := func(adv bool) *contract.Respec {
+		return &contract.Respec{Title: "t", Description: "d", Design: "Advanced: x", Size: "s", Advanced: adv}
+	}
+	for _, c := range []struct {
+		name        string
+		labels      []string
+		advanced    bool
+		add, remove []string
+	}{
+		{"marks it", nil, true, []string{"size:s", beads.TierAdvanced}, nil},
+		{"clears it", []string{"size:m", beads.TierAdvanced}, false, []string{"size:s"}, []string{"size:m", beads.TierAdvanced}},
+		{"leaves an unmarked bead", nil, false, []string{"size:s"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
+			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.advanced)})
+			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
+				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
+			}
+		})
+	}
+}

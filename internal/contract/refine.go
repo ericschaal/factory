@@ -67,6 +67,7 @@ type Respec struct {
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no, including the test that proves the change."`
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and an 'Out of scope:' line."`
 	Size        string   `json:"size" enum:"s,m"`
+	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
 }
 
@@ -106,6 +107,9 @@ func (r Refine) Check(in RefineInput) error {
 		needsSpec := m.Action == "ready" || m.Action == "update"
 		if needsSpec != (m.Spec != nil) {
 			add("%s/spec: give a spec with ready and update, and only then", at)
+		}
+		if m.Spec != nil && m.Spec.Advanced && !HasAdvancedReason(m.Spec.Design) {
+			add("%s/spec/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
 		}
 		switch m.Action {
 		case "ready":
