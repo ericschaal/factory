@@ -76,7 +76,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
 	initBeads(t, repo)
 	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n"+
-		"[models]\nimplement = \"claude:claude-sonnet-5-5\"\nimplement_retry = \"claude:claude-opus-5-5\"\n")
+		"[models]\nimplement = \"claude:claude-sonnet-5-5\"\nimplement_advanced = \"claude:claude-opus-5-5\"\n")
 	cfg, err := config.LoadRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -685,7 +685,7 @@ func TestE2EFailedLaunchRotates(t *testing.T) {
 	h.r.Cfg.Models.Implement = config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"}
 	h.bead("First", "a.txt", "a\n")
 	h.bead("Second", "b.txt", "b\n")
-	// The bead whose launch failed retries on implement_retry; the other
+	// The bead whose launch failed retries on implement_advanced; the other
 	// bead's pick rotates to the second model.
 	h.until("a run on the second model", 10, func() bool {
 		return slices.Contains(h.starts("", "implement-bead new"), "claude:claude-sonnet-5-5")

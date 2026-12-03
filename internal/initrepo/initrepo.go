@@ -210,7 +210,7 @@ max_rounds = 3
 backend = "claude"
 plan = "claude:claude-opus-5-5"
 implement = "claude:claude-opus-5-5"
-implement_retry = "claude:claude-opus-5-5"
+implement_advanced = "claude:claude-opus-5-5"
 # Reviews in a fresh session, even when it also wrote the code.
 review = "claude:claude-opus-5-5"
 helper = "claude:claude-haiku-5-5"

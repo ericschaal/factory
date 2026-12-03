@@ -215,6 +215,8 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 		u.Remove, u.Add = []string{a.From}, []string{a.To}
 	case pipeline.Escalate:
 		u.Status, u.Add = "blocked", []string{beads.NeedsHuman}
+	case pipeline.HandUp:
+		u.Add = []string{beads.TierAdvanced}
 	}
 	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if err == nil || errors.Is(err, beads.ErrGuard) {
@@ -225,8 +227,11 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 
 // outcome is the label a run's record names for where the bead went.
 func outcome(act pipeline.Action) string {
-	if m, ok := act.(pipeline.Move); ok {
-		return m.To
+	switch a := act.(type) {
+	case pipeline.Move:
+		return a.To
+	case pipeline.HandUp:
+		return a.Stage
 	}
 	return beads.NeedsHuman
 }

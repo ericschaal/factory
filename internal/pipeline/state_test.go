@@ -68,6 +68,8 @@ func TestStepChangesAndAnswer(t *testing.T) {
 			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a model label escalation leaves it for the run after the answer",
 			fold(review, ev(2, runrec.Doc{Mode: runrec.ModeModel, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
+		{"a hand-up leaves it for the advanced run",
+			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, ""},
 		{"a plan run leaves it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), ChangesReview, ""},
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}
@@ -235,5 +237,19 @@ func TestStepStopped(t *testing.T) {
 				t.Errorf("Stopped = %+v, want %+v", c.s.Stopped, c.want)
 			}
 		})
+	}
+}
+
+// A hand-up's reason reaches the next implement run's brief, and only that one.
+func TestStepHandedUp(t *testing.T) {
+	up := ev(1, runrec.Doc{Skill: runrec.SkillImplement, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})
+	if s := fold(up); s.HandedUp != "races" {
+		t.Fatalf("after the hand-up: %q", s.HandedUp)
+	}
+	if s := fold(up, ev(2, runrec.Doc{Mode: runrec.ModeInterrupted})); s.HandedUp != "races" {
+		t.Errorf("an interruption dropped it: %q", s.HandedUp)
+	}
+	if s := fold(up, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Implement: &contract.Implement{Outcome: "done"}})); s.HandedUp != "" {
+		t.Errorf("the next implement run kept it: %q", s.HandedUp)
 	}
 }

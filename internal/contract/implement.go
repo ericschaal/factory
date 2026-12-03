@@ -28,7 +28,15 @@ type ImplementInput struct {
 	Test   string     `json:"test"`  // the repo's test command
 	Setup  string     `json:"setup"` // run once in a new worktree
 	Rules  string     `json:"rules,omitempty"`
+	// HandUp: the run may hand the bead up to the advanced models.
+	HandUp bool `json:"hand_up,omitempty"`
+	// HandedUp is why the run before handed the bead up to this run's models.
+	HandedUp string `json:"handed_up,omitempty"`
 }
+
+// OutcomeAdvanced is the implement outcome that hands a bead up to the
+// advanced models.
+const OutcomeAdvanced = "advanced"
 
 // CIFailed is one failed check at the PR head.
 type CIFailed struct {
@@ -39,7 +47,7 @@ type CIFailed struct {
 
 // Implement is an implement run's result.
 type Implement struct {
-	Outcome    string         `json:"outcome" enum:"done,flaky,escalate" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required)."`
+	Outcome    string         `json:"outcome" enum:"done,flaky,escalate,advanced" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required)."`
 	Title      string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
 	Summary    string         `json:"summary" desc:"Two or three lines: what changed and why."`
 	Criteria   []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
@@ -49,6 +57,7 @@ type Implement struct {
 	Tested     string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
 	Flaky      *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
 	Question   *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
+	Advanced   string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
 	Discovered []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
 	Notes      string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
 }
@@ -102,6 +111,9 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	if r.Question != nil {
 		r.Question.check("/question", &errs)
 	}
+	if (r.Outcome == OutcomeAdvanced) != (strings.TrimSpace(r.Advanced) != "") {
+		add("/advanced: give the reason with outcome advanced, and only then")
+	}
 	switch r.Outcome {
 	case "done":
 		if !wt.Clean {
@@ -141,6 +153,13 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 			items[i] = it.N
 		}
 		coverage("/answers", "review item", items, r.Answers, func(c EarlierCheck) int { return c.N }, &errs)
+	case OutcomeAdvanced:
+		if !in.HandUp {
+			add("/outcome: the brief does not allow a hand-up; finish the bead, or escalate")
+		}
+		if !wt.Clean {
+			add("/outcome: advanced, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
+		}
 	case "flaky":
 		if len(in.Failed) == 0 {
 			add("/outcome: flaky, but no check failed; only a CI failure can be flaky")
@@ -302,6 +321,12 @@ func (in ImplementInput) Brief() string {
 		fmt.Fprintf(&b, "\n## Update from %s\n\nThe branch conflicted with %s on GitHub. The dispatcher merged origin/%s into it here without conflicts: run the tests, fix what the merge broke, and commit.\n", in.Base, in.Base, in.Base)
 	case "conflicts":
 		fmt.Fprintf(&b, "\n## Update from %s\n\nThe dispatcher started merging origin/%s into the branch; it stopped on conflicts (`git status`). Resolve them inside the bead's scope, commit the merge, and run the tests. No rebase, no force.\n", in.Base, in.Base)
+	}
+	if h := strings.TrimSpace(in.HandedUp); h != "" {
+		fmt.Fprintf(&b, "\n## Handed up\n\nThe run before you, on a default model, handed this bead up to the advanced models: %s\n", h)
+	}
+	if in.HandUp {
+		b.WriteString("\n## Hand-up\n\nYou run on a default model. If the bead needs more reasoning than you can give it, return `advanced` once with the difficulty you found, as soon as it is clear; the next run starts on an advanced model in this worktree, with your commits.\n")
 	}
 	if a := strings.TrimSpace(in.Answer); a != "" {
 		fmt.Fprintf(&b, "\n## The lead's answer\n\nIt overrides your own reading of the bead.\n\n%s\n", a)

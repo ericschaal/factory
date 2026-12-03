@@ -77,6 +77,22 @@ func TestImplementCheck(t *testing.T) {
 			*r = Implement{Outcome: "escalate", Question: q}
 		}, ""},
 		{"escalate without question", "new", moved, func(_ *ImplementInput, r *Implement) { *r = Implement{Outcome: "escalate"} }, "give a question"},
+		{"hand-up", "changes", Worktree{Head: "s1", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
+			in.HandUp = true
+			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "the lock order spans three packages"}
+		}, ""},
+		{"hand-up not allowed", "new", moved, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "hard"}
+		}, "does not allow a hand-up"},
+		{"hand-up without a reason", "new", moved, func(in *ImplementInput, r *Implement) {
+			in.HandUp = true
+			*r = Implement{Outcome: OutcomeAdvanced}
+		}, "give the reason"},
+		{"hand-up with uncommitted work", "new", Worktree{Head: "s0", Clean: false}, func(in *ImplementInput, r *Implement) {
+			in.HandUp = true
+			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "hard"}
+		}, "commit or discard"},
+		{"reason on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Advanced = "hard" }, "give the reason with outcome advanced"},
 		{"duplicate discovered", "new", moved, func(_ *ImplementInput, r *Implement) {
 			r.Discovered = []BeadSpec{{Title: "Fix X"}, {Title: "fix x"}}
 		}, "listed twice"},

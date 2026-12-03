@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -39,17 +40,29 @@ func PickModel(list []string, paused map[string]bool, lastStart map[string]time.
 }
 
 // ImplementModel picks the implementer: the bead's model: label, else from
-// implement_retry after a failed run or for a size:m bead, else from
-// implement. ok is false when every model of the list is paused.
+// its tier's list. ok is false when every model of the list is paused.
 func ImplementModel(v View, m config.Models) (model string, ok bool) {
 	if o := v.Bead.ModelOverride(); o != "" {
 		return o, true
 	}
-	list := m.Implement
-	if v.Bead.Has("size:m") || v.State.Failures > 0 {
-		list = m.ImplementRetry
+	return PickModel(tierModels(v.Bead, m), v.Paused, v.LastStart, nil)
+}
+
+// tierModels are the implement models of b's tier: implement_advanced for a
+// bead labelled tier:advanced, else implement.
+func tierModels(b *beads.Bead, m config.Models) []string {
+	if b.Has(beads.TierAdvanced) {
+		return m.ImplementAdvanced
 	}
-	return PickModel(list, v.Paused, v.LastStart, nil)
+	return m.Implement
+}
+
+// CanHandUp reports whether an implement run on b may hand it up to the
+// advanced models: only when that changes the models it runs on. Not for a
+// bead already advanced or pinned by a model: label, nor when the two lists
+// are the same.
+func CanHandUp(b *beads.Bead, m config.Models) bool {
+	return !b.Has(beads.TierAdvanced) && b.ModelOverride() == "" && !slices.Equal(m.Implement, m.ImplementAdvanced)
 }
 
 // ReviewModel picks the reviewer from the review models, preferring one that
