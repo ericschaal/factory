@@ -10,7 +10,7 @@ func implementInput(mode string) ImplementInput {
 		Bead:     Bead{ID: "b-1", Title: "Do it"},
 		Criteria: []Criterion{{1, "a"}, {2, "b"}}}
 	if mode == "changes" {
-		in.PR = &PR{Number: 7}
+		in.PR = &PR{Number: 7, Head: "s0"}
 		in.Items = []Item{{N: 4, Change: Change{Kind: "bug", Problem: "p", Fix: "f"}}}
 	}
 	return in
@@ -45,7 +45,25 @@ func TestImplementCheck(t *testing.T) {
 		{"CI failure with no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(in *ImplementInput, r *Implement) {
 			in.Items, r.Answers, r.Tested = nil, nil, "s0"
 			in.Failed = []CIFailed{{Check: "test"}}
-		}, "nothing was committed since"},
+		}, "nothing was committed since s0"},
+		{"CI fix an earlier round committed, not yet on the PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers, r.Tested = nil, nil, "s0"
+			in.Failed = []CIFailed{{Check: "test"}}
+			in.PR.Head = "p0"
+		}, ""},
+		{"reset to the PR head", "changes", Worktree{Head: "p0", Clean: true, Ahead: 2}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers = nil, nil
+			in.Failed = []CIFailed{{Check: "test"}}
+			in.PR.Head = "p0"
+		}, "nothing was committed since p0"},
+		{"no PR, no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 3}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers, r.Tested = nil, nil, "s0"
+			in.PR = nil
+		}, "nothing was committed since s0"},
+		{"no PR, new commit", "changes", moved, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers = nil, nil
+			in.PR = nil
+		}, ""},
 		{"tested elsewhere", "new", moved, func(_ *ImplementInput, r *Implement) { r.Tested = "old" }, `"old" is not the head h1`},
 		{"no title for a new PR", "new", moved, func(_ *ImplementInput, r *Implement) { r.Title = " " }, "give its title"},
 		{"criterion missing", "new", moved, func(_ *ImplementInput, r *Implement) { r.Criteria = r.Criteria[1:] }, "criterion 1 is not answered"},
@@ -92,6 +110,28 @@ func TestImplementCheck(t *testing.T) {
 				t.Errorf("got %v, want no error", err)
 			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
 				t.Errorf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestImplementBriefUnpushedCommits(t *testing.T) {
+	const line = "The worktree has commits the PR (at p0) lacks, from an earlier round"
+	cases := []struct {
+		name string
+		edit func(*ImplementInput)
+		want bool
+	}{
+		{"start is the PR head", func(*ImplementInput) {}, false},
+		{"start is ahead of the PR", func(in *ImplementInput) { in.PR.Head = "p0" }, true},
+		{"no PR", func(in *ImplementInput) { in.PR = nil }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := implementInput("changes")
+			c.edit(&in)
+			if got := strings.Contains(in.Brief(), line); got != c.want {
+				t.Errorf("brief has the unpushed line: %v, want %v\n%s", got, c.want, in.Brief())
 			}
 		})
 	}

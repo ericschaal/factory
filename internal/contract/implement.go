@@ -112,9 +112,11 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		}
 		// A review item may already be met at the start head (the reviewer
 		// misread it, or only the PR body was off, which the result rewrites),
-		// so review items need no commit; a CI failure or a conflict does.
-		if in.Mode == "changes" && wt.Head == in.Start && len(in.Items) == 0 {
-			add("/outcome: done in changes mode, but nothing was committed since %s; fix it, or escalate", short(in.Start))
+		// so review items need no commit; a CI failure or a conflict does. A
+		// commit the PR lacks counts, though an earlier round made it: done
+		// pushes it.
+		if since := in.handedOver(); in.Mode == "changes" && wt.Head == since && len(in.Items) == 0 {
+			add("/outcome: done in changes mode, but nothing was committed since %s; fix it, or escalate", short(since))
 		}
 		if r.Tested != wt.Head {
 			add("/tested: %q is not the head %s; run the tests at the head you hand over and give that sha", r.Tested, wt.Head)
@@ -247,6 +249,15 @@ func (r Implement) Reply(in ImplementInput, marker string) string {
 	return b.String()
 }
 
+// handedOver is the last head the dispatcher handed on: the PR's head, or
+// before there is a PR, the head the run started at.
+func (in ImplementInput) handedOver() string {
+	if in.PR != nil {
+		return in.PR.Head
+	}
+	return in.Start
+}
+
 // Brief renders the input as the implement run reads it.
 func (in ImplementInput) Brief() string {
 	var b strings.Builder
@@ -255,6 +266,9 @@ func (in ImplementInput) Brief() string {
 	fmt.Fprintf(&b, "- Worktree: %s, on branch %s (base %s), at %s. Work only there.\n", in.Worktree, in.Branch, in.Base, in.Start)
 	if in.PR != nil {
 		fmt.Fprintf(&b, "- PR #%d: %s. A done result replaces its body: describe the whole PR as it stands at the head you hand over.\n", in.PR.Number, in.PR.URL)
+		if in.Start != in.PR.Head {
+			fmt.Fprintf(&b, "- The worktree has commits the PR (at %s) lacks, from an earlier round that stopped before handing them over. A done result pushes them: check them rather than redo them.\n", short(in.PR.Head))
+		}
 	} else {
 		b.WriteString("- No PR yet: the dispatcher opens it from your result.\n")
 	}
