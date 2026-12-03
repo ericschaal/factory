@@ -52,7 +52,11 @@ reads the reasons in the report, so make them say why.
   - acceptance criteria, each checkable yes or no, including the test that
     proves it;
   - a design naming the files and an `Out of scope:` line;
-  - size `s` or `m`, and a priority.
+  - size `s` or `m`, and a priority;
+  - `advanced` only for a bead a default model would likely get wrong
+    (subtle concurrency, a data migration, security, an area that has
+    broken before), never for size alone, with a design line starting
+    `Advanced:` saying why.
 
   Make no more ready than the brief allows. While the lead has other work
   going, that is one at a time, so small work keeps moving without crowding

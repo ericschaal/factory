@@ -91,6 +91,14 @@ only with a weakened test, or when it fails for a reason outside the bead
   yours, recorded in `choices`. Read `../../shared/team-lead.md` (relative to
   this skill's base directory) for when and how to ask. Your commits stay in
   the worktree.
+- **advanced**: only when the brief has a Hand-up section. Return it once
+  you have read the code and found a difficulty that needs more reasoning
+  than you can give (subtle concurrency, a change whose correctness you
+  cannot convince yourself of), naming it and what you tried in `advanced`.
+  Return it as soon as that is clear, not after spending the run on it. A
+  vague bead, a scope question, a failing or flaky check and a conflict are
+  not reasons: they have their own outcomes. Commit or discard your work
+  first; the next run continues from your commits.
 
 If the dispatcher sends the result back with errors, fix exactly those (the
 worktree too, when an error is about it) and return the whole result again.
