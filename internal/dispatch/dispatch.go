@@ -8,6 +8,7 @@
 //	 │            (a run's exit also starts a tick, so this is prompt)
 //	 └─ per repo
 //	     ├─ recover  claims held by runs that no longer exist
+//	     ├─ drop     carry out the lead's drop requests
 //	     ├─ observe  one View per pipeline bead (bd and its state, PR, CI, git)
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
@@ -186,6 +187,9 @@ func locked(path string) bool {
 // result is applied and the next run starts without waiting. When ctx ends it
 // stops every live run and releases its bead.
 func (d *Dispatcher) Run(ctx context.Context) error {
+	if err := d.checkBackends(); err != nil {
+		return err
+	}
 	for _, r := range d.Repos {
 		d.loadRules(ctx, r)
 	}
@@ -212,6 +216,22 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// checkBackends refuses a configured model whose provider has no backend:
+// every model of a list takes runs, so one the dispatcher cannot start would
+// fail every run sent to it.
+func (d *Dispatcher) checkBackends() error {
+	for _, r := range d.Repos {
+		for key, list := range r.Cfg.Models.Roles() {
+			for _, m := range list {
+				if _, _, err := d.backend(m); err != nil {
+					return fmt.Errorf("%s: models.%s: %w", r.Name, key, err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (d *Dispatcher) loadRules(ctx context.Context, r *Repo) {

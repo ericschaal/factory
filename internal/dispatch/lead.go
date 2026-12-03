@@ -195,54 +195,84 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	return notify.Tag(r.Name, id) + " answered; back to work.", nil
 }
 
-// drop is the lead's drop: /drop, an escalation's Stop button.
+// drop is the lead's drop: /drop, an escalation's Stop button. It only
+// writes the request on the bead, in one update; the tick carries it out
+// (dropRequested), in the goroutine that claims, so it never races a claim.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
+	tag := notify.Tag(r.Name, id)
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
-		return err.Error()
+		return tag + ": " + err.Error()
 	}
-	if b.Status == "closed" {
-		// A second tap on Drop: the first one finished the job.
-		return notify.Tag(r.Name, id) + " is already closed."
+	step := pipeline.DropRequest(b, d.runOf(r, b) != nil)
+	if step == pipeline.DropClosed {
+		switch pipeline.ClosedAs(b.CloseReason) {
+		case pipeline.ClosedMerged:
+			return tag + " already merged: too late to drop it."
+		case pipeline.ClosedDropped:
+			return tag + " is already dropped."
+		}
+		return tag + " is already closed: " + oneLine(b.CloseReason, 160)
 	}
-	if b.Status == "in_progress" {
-		return fmt.Sprintf("%s: a run holds the bead (%s); not dropped. Try again when it ends.", notify.Tag(r.Name, id), b.Assignee)
+	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
+		return tag + ": " + err.Error()
 	}
-	s, err := r.state(ctx, b)
-	if err != nil {
-		return err.Error()
+	switch step {
+	case pipeline.DropStopRun:
+		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
+	case pipeline.DropWaitRun:
+		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
 	}
-	pr, err := r.findPR(ctx, b, s.PR)
-	if err != nil {
-		return err.Error()
-	}
-	if err := d.dropBead(ctx, r, b, pr, "", "Dropped by the lead"); err != nil {
-		return notify.Tag(r.Name, id) + ": " + err.Error()
-	}
-	return notify.Tag(r.Name, id) + " dropped."
+	return tag + ": drop under way."
 }
 
-// dropBead is the one drop: comment on the bead's PR and close it if it is
-// open, remove the worktree and branches, close the bead. Each step can run
-// twice, and the bead closes last, so a failed drop is finished by the next one.
-func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, b *beads.Bead, pr *github.PR, actor, reason string) error {
-	branch := "bead/" + b.ID
-	link := ""
-	if pr != nil {
-		branch, link = pr.HeadRefName, pr.URL
-		if pr.State == github.PROpen {
-			if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped. "+reason+"."); err != nil {
-				return err
+// dropBead is the one drop step: close the bead's PR with a comment if it
+// is open, remove the worktree and branches, close the bead as dropped for
+// why. A PR that merged first is closed out as merged instead, and dropped
+// is false. Each step can run twice, and the bead closes last, so a drop that
+// stopped halfway is finished by the next one.
+func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why string) (dropped bool, err error) {
+	b, pr := v.Bead, v.PR
+	if pr != nil && pr.State == github.PROpen {
+		if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped ("+why+")."); err != nil {
+			// It may have merged under us: read it again.
+			if pr, err2 := r.GH.PR(ctx, pr.URL); err2 == nil && pr.State == github.PRMerged {
+				v.PR = pr
+			} else {
+				return false, err
 			}
 		}
+	}
+	if _, ok := pipeline.DropPR(v.PR, why).(pipeline.PostMerge); ok {
+		return false, d.mergedFirst(ctx, r, v)
+	}
+	branch, link := "bead/"+b.ID, ""
+	if pr != nil {
+		branch, link = pr.HeadRefName, pr.URL
 	}
 	if err := r.Git.RemoveBead(ctx, b.ID, branch); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}
-	if err := r.BD.Close(ctx, b.ID, actor, reason); err != nil {
-		return err
+	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
+		return false, err
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
+	return true, nil
+}
+
+// mergedFirst closes out a bead whose PR merged before its drop: the drop
+// request goes, and the lead hears why on that write, so once; then
+// postMerge, which a later tick finishes if it stops halfway.
+func (d *Dispatcher) mergedFirst(ctx context.Context, r *Repo, v pipeline.View) error {
+	b := v.Bead
+	if b.Has(beads.DropRequested) {
+		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: []string{beads.DropRequested}}); err != nil {
+			return err
+		}
+		d.send(ctx, notify.Message{Thread: notify.Tag(r.Name, b.ID),
+			Text: notify.Tag(r.Name, b.ID) + " merged before the drop could close its PR " + v.PR.URL + ", so it was not dropped."})
+	}
+	d.postMerge(ctx, r, v)
 	return nil
 }
 

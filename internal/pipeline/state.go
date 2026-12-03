@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ type State struct {
 	PR string `json:"pr,omitempty"`
 	// Author is the latest implement run.
 	Author *Author `json:"author,omitempty"`
+	// Authors are the models of the bead's implement runs, first run first.
+	Authors []string `json:"authors,omitempty"`
 	// Failures counts failed runs (crash, timeout) since the last progress.
 	// An interruption leaves it as it is; anything else, the lead's answer
 	// included, starts it over.
@@ -165,6 +168,9 @@ func Step(s State, e Event) State {
 			}
 		}
 		s.Author = a
+		if d.Model != "" && d.Model != "none" && !slices.Contains(s.Authors, d.Model) {
+			s.Authors = append(s.Authors, d.Model)
+		}
 	case runrec.SkillReview:
 		s.Changes = ChangesReview
 		s.Review = stepReview(s.Review, d, e.At)
@@ -234,6 +240,16 @@ func joinAnswer(have, add string) string {
 		return add
 	}
 	return have + "\n\n" + add
+}
+
+// AuthorModels are the models that wrote implement runs on the bead. A
+// state stored before Authors was kept names only the latest author.
+func (s State) AuthorModels() []string {
+	out := slices.Clone(s.Authors)
+	if s.Author != nil && s.Author.Model != "" && s.Author.Model != "none" && !slices.Contains(out, s.Author.Model) {
+		out = append(out, s.Author.Model)
+	}
+	return out
 }
 
 // ReviewOf is the review history of prURL; empty for another PR.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,10 +32,40 @@ type evalCase struct {
 }
 
 // evalSkills is what each skill under eval returns: its schema and the field
-// that holds its decision.
+// that holds its decision, and the pinned model it runs on by default.
 var evalSkills = map[string]struct{ schema, decision, model string }{
 	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First()},
 	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First()},
+}
+
+// evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs
+// such as "review-pr=agy:gemini-4-neon-xhigh", into the pinned model each
+// skill's cases run on. A skill it does not name keeps its default.
+func evalModels(env string) (map[string]string, error) {
+	models := map[string]string{}
+	for skill, sk := range evalSkills {
+		models[skill] = sk.model
+	}
+	named := map[string]bool{}
+	for pair := range strings.SplitSeq(env, ",") {
+		if strings.TrimSpace(pair) == "" {
+			continue
+		}
+		skill, model, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if _, known := evalSkills[skill]; !ok || !known {
+			return nil, fmt.Errorf("%q: want skill=provider:model with a skill in %v", pair, slices.Sorted(maps.Keys(evalSkills)))
+		}
+		if named[skill] {
+			return nil, fmt.Errorf("%s named twice", skill)
+		}
+		named[skill] = true
+		provider, id := agent.Split(model)
+		if _, ok := agent.Backends()[provider]; !ok || id == "" {
+			return nil, fmt.Errorf("%s=%s: no eval backend for provider %q", skill, model, provider)
+		}
+		models[skill] = model
+	}
+	return models, nil
 }
 
 // The replay has only the brief and the files next to it, and reads them:
@@ -53,15 +84,21 @@ const (
 )
 
 // TestEval replays each case on the embedded skills with the model the
-// dispatcher uses for that skill, checks the decision, and has a fresh model
-// grade the result against the case's rubric. It costs real tokens, so
-// it runs only with FACTORY_EVAL=1; CI sets it when skills change.
+// dispatcher uses for that skill, or the one FACTORY_EVAL_MODELS names,
+// through that model's provider's backend. It checks the decision, and has a
+// fresh Claude model grade the result against the case's rubric, whichever
+// provider answered. It costs real tokens, so it runs only with
+// FACTORY_EVAL=1; CI sets it when skills change.
 func TestEval(t *testing.T) {
 	if os.Getenv("FACTORY_EVAL") == "" {
 		t.Skip("set FACTORY_EVAL=1 to replay the judgment evals with claude")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude not installed")
+	}
+	models, err := evalModels(os.Getenv("FACTORY_EVAL_MODELS"))
+	if err != nil {
+		t.Fatalf("FACTORY_EVAL_MODELS: %v", err)
 	}
 	t.Setenv("FACTORY_HOME", t.TempDir())
 	// An empty repo path: no repo's .factory/skills overrides the embedded skills.
@@ -77,12 +114,22 @@ func TestEval(t *testing.T) {
 		name := filepath.Base(filepath.Dir(p))
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			runEval(t, filepath.Dir(p), pluginDir)
+			// The grader is the same Claude model whichever provider answered.
+			runEval(t, filepath.Dir(p), pluginDir, evalRig{models, agent.Backends(), &agent.Claude{}})
 		})
 	}
 }
 
-func runEval(t *testing.T, src, pluginDir string) {
+// evalRig is what replays and grades a case: the pinned model each skill
+// runs on, the backends by provider, and the backend whose Ask grades with
+// evalGrader.
+type evalRig struct {
+	models   map[string]string
+	backends map[string]agent.Backend
+	grader   agent.Backend
+}
+
+func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
 	t.Helper()
 	var c evalCase
 	b, err := os.ReadFile(filepath.Join(src, "case.json"))
@@ -107,22 +154,23 @@ func runEval(t *testing.T, src, pluginDir string) {
 	}
 	tools := []string{"Read", "Grep", "Glob"}
 	// The provider of the pinned model picks the backend, as in the
-	// dispatcher; Claude is the only one so far.
-	provider, model := agent.Split(sk.model)
-	if provider != "claude" {
-		t.Fatalf("no eval backend for provider %q of %s", provider, sk.model)
+	// dispatcher.
+	pinned := rig.models[c.Skill]
+	provider, model := agent.Split(pinned)
+	be, ok := rig.backends[provider]
+	if !ok {
+		t.Fatalf("no eval backend for provider %q of %s", provider, pinned)
 	}
 	spec := agent.Spec{Dir: dir, Model: model, Skill: c.Skill, Prompt: filepath.Join(dir, "brief.md"),
 		JSONSchema: sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{pluginDir}, PluginDir: pluginDir,
 		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: sys,
 		LogPath: filepath.Join(t.TempDir(), "run.log")}
-	cl := &agent.Claude{}
-	run, err := cl.Start(context.Background(), spec)
+	run, err := be.Start(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res := run.Wait()
-	t.Logf("%s: %s, $%.2f", c.Source, sk.model, res.CostUSD)
+	t.Logf("%s: %s, $%.2f", c.Source, pinned, res.CostUSD)
 	if res.Structured == nil {
 		t.Fatalf("no result (exit %d): %.500s", res.ExitCode, res.Text)
 	}
@@ -140,7 +188,7 @@ func runEval(t *testing.T, src, pluginDir string) {
 			t.Fatal(err)
 		}
 	}
-	verdict, err := cl.Ask(context.Background(), dir, evalGrader, gradePrompt(c.Rubric, graded))
+	verdict, err := rig.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(c.Rubric, graded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,4 +233,72 @@ func TestReadGrade(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEvalModels(t *testing.T) {
+	review := evalSkills["review-pr"].model
+	implement := evalSkills["implement-bead"].model
+	for _, tt := range []struct {
+		name, env string
+		want      map[string]string // nil for an error
+	}{
+		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review}},
+		{"one skill", "review-pr=claude:claude-sonnet-5-5",
+			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5"}},
+		{"both skills, spaced", " review-pr=claude:claude-sonnet-5-5 , implement-bead=claude:claude-haiku-5-5 ",
+			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5"}},
+		{"provider with no backend", "review-pr=agy:gemini-4-neon-xhigh", nil},
+		{"no provider", "review-pr=claude-sonnet-5-5", nil},
+		{"no model", "review-pr=claude:", nil},
+		{"unknown skill", "plan-beads=claude:claude-sonnet-5-5", nil},
+		{"no skill", "claude:claude-sonnet-5-5", nil},
+		{"skill twice", "review-pr=claude:claude-sonnet-5-5,review-pr=claude:claude-haiku-5-5", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := evalModels(tt.env)
+			if tt.want == nil {
+				if err == nil {
+					t.Errorf("evalModels(%q) = %v, want an error", tt.env, got)
+				}
+				return
+			}
+			if err != nil || !maps.Equal(got, tt.want) {
+				t.Errorf("evalModels(%q) = %v, %v; want %v", tt.env, got, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestEvalReplaysOnTheModelsBackend: a case runs on the backend of its
+// skill's pinned model, with the provider's own model id, and the grader
+// grades it whichever provider answered.
+func TestEvalReplaysOnTheModelsBackend(t *testing.T) {
+	replay := &fakeBackend{script: func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+			return agent.Result{Structured: []byte(`{"verdict":"changes"}`)}
+		}
+	}}
+	grader := &gradeStub{}
+	runEval(t, filepath.Join("testdata", "eval", "reviewer-decides-how"), t.TempDir(), evalRig{
+		models:   map[string]string{"review-pr": "agy:gemini-4-neon-xhigh"},
+		backends: map[string]agent.Backend{"claude": &fakeBackend{}, "agy": replay},
+		grader:   grader,
+	})
+	if len(replay.specs) != 1 || replay.specs[0].Model != "gemini-4-neon-xhigh" || replay.specs[0].Skill != "review-pr" {
+		t.Errorf("agy backend started %+v, want one review-pr run of gemini-4-neon-xhigh", replay.specs)
+	}
+	if !slices.Equal(grader.models, []string{evalGrader}) {
+		t.Errorf("graded with %q, want %q", grader.models, evalGrader)
+	}
+}
+
+// gradeStub passes every result it is asked to grade.
+type gradeStub struct {
+	fakeBackend
+	models []string
+}
+
+func (g *gradeStub) Ask(_ context.Context, _, model, _ string) (string, error) {
+	g.models = append(g.models, model)
+	return "PASS", nil
 }

@@ -52,6 +52,10 @@ type View struct {
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
 	HeadAt    time.Time
+	// Paused are the providers at their usage limit, and LastStart is when
+	// each model (a pinned id) last started a run: what PickModel reads.
+	Paused    map[string]bool
+	LastStart map[string]time.Time
 }
 
 // Approval is the review state of the bead's current PR.
@@ -118,8 +122,8 @@ type Escalate struct {
 // PostMerge: the PR merged; close the bead and clean up.
 type PostMerge struct{}
 
-// Drop: the PR was closed without merging, so the bead is dropped: the same
-// drop as the lead's /drop. To undo, restore the branch, reopen the PR, then bd reopen.
+// Drop: drop the bead for Reason: the PR was closed without merging, or the
+// lead asked for it. To undo, restore the branch, reopen the PR, then bd reopen.
 type Drop struct{ Reason string }
 
 // UpdateBranch: bring the PR up to date with the base branch on GitHub.
@@ -159,14 +163,24 @@ func UpdateHandoff(base string) string {
 // or ci. It is not called for beads a run holds, or for stage:merge.
 func Decide(v View, p Policy) Action {
 	b := v.Bead
+	if b.Has(beads.DropRequested) {
+		return dropWait
+	}
 	if v.PR != nil && v.PR.State == github.PRMerged {
 		return PostMerge{}
 	}
 	switch b.Stage() {
 	case beads.StageImplement:
-		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.State, p.Models)}
+		model, ok := ImplementModel(v, p.Models)
+		if !ok {
+			return Wait{Reason: allPaused}
+		}
+		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: model}
 	case beads.StageChanges:
-		model, session := ChangesRun(v.State, ImplementModel(b, v.State, p.Models))
+		model, session, ok := ChangesRun(v, p.Models)
+		if !ok {
+			return Wait{Reason: allPaused}
+		}
 		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
 	case beads.StageReview:
 		if a := prProblem(v, beads.StageReview); a != nil {
@@ -183,7 +197,11 @@ func Decide(v View, p Policy) Action {
 		case github.CIPending:
 			return Move{From: beads.StageReview, To: beads.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
 		}
-		return Start{Skill: runrec.SkillReview, Mode: "review", Model: ReviewModel(p.Models)}
+		model, ok := ReviewModel(v, p.Models)
+		if !ok {
+			return Wait{Reason: allPaused}
+		}
+		return Start{Skill: runrec.SkillReview, Mode: "review", Model: model}
 	case beads.StageCI:
 		if a := prProblem(v, beads.StageCI); a != nil {
 			return a
@@ -250,6 +268,10 @@ func closedDrop(pr *github.PR) Drop {
 	return Drop{Reason: "PR " + pr.URL + " was closed without merging"}
 }
 
+// dropWait is a drop-requested bead outside the drop step: the step left
+// it (a failed call), so nothing else acts on it until a tick drops it.
+var dropWait = Wait{Reason: "drop requested"}
+
 func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == github.MergeableConflicting }
 
 func toChanges(from, base, mode, handoff, detail string) Move {
@@ -273,27 +295,6 @@ func ciHandoff(ci github.CI) string {
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
 }
 
-// ImplementModel picks the implementer: the bead's model: label, else the
-// retry model after a failed run or for a size:m bead, else the default.
-func ImplementModel(b *beads.Bead, s State, m config.Models) string {
-	if o := b.ModelOverride(); o != "" {
-		return o
-	}
-	if b.Has("size:m") || s.Failures > 0 {
-		return m.ImplementRetry.First()
-	}
-	return m.Implement.First()
-}
-
-// ReviewModel is the first review model. It may be the author's model: the
-// review always runs in a fresh session, which is what keeps it independent.
-func ReviewModel(m config.Models) string {
-	if len(m.Review) == 0 {
-		return config.DefaultRepo().Models.Review.First()
-	}
-	return m.Review.First()
-}
-
 // ---- merge line ----
 
 // MergeLine decides every stage:merge bead at once. The beads form a line
@@ -313,6 +314,8 @@ func MergeLine(views []View, p Policy) map[string]Action {
 	for _, v := range views {
 		id := v.Bead.ID
 		switch {
+		case v.Bead.Has(beads.DropRequested):
+			out[id] = dropWait
 		case v.PR != nil && v.PR.State == github.PRMerged:
 			out[id] = PostMerge{}
 		case prProblem(v, beads.StageMerge) != nil:

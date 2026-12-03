@@ -604,6 +604,137 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 	}
 }
 
+// twoProviders lists a second provider's model after claude's for implement,
+// with its own fake backend.
+func (h *harness) twoProviders() *fakeBackend {
+	h.t.Helper()
+	other := &fakeBackend{script: func(agent.Spec) script { return h.implement }}
+	h.d.Backends["other"] = other
+	h.r.Cfg.Models.Implement = config.ModelList{"claude:claude-sonnet-5-5", "other:model-x"}
+	return other
+}
+
+// starts are the models of the run.started events whose detail is skill and
+// mode, oldest first.
+func (h *harness) starts(id, detail string) []string {
+	h.t.Helper()
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range evs {
+		if e.Event == events.RunStarted && (id == "" || e.Bead == id) && e.Detail == detail {
+			out = append(out, e.Model)
+		}
+	}
+	return out
+}
+
+// With a cap of 1, consecutive implement runs take turns on a stage's models.
+func TestE2ESpreadsImplementAcrossModels(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.twoProviders()
+	a := h.bead("First", "a.txt", "a\n")
+	b := h.bead("Second", "b.txt", "b\n")
+	h.until("both implemented", 30, func() bool { return len(h.starts("", "implement-bead new")) >= 2 })
+	got := h.starts("", "implement-bead new")
+	if got[0] == got[1] {
+		t.Errorf("implement runs on %v, want two different models", got)
+	}
+	if ma, mb := h.starts(a, "implement-bead new"), h.starts(b, "implement-bead new"); len(ma) != 1 || len(mb) != 1 {
+		t.Errorf("starts per bead: %v, %v", ma, mb)
+	}
+}
+
+// Runs started in the same tick spread over the models too.
+func TestE2ESpreadsWithinATick(t *testing.T) {
+	h := newHarness(t, 2, true)
+	h.twoProviders()
+	h.bead("First", "a.txt", "a\n")
+	h.bead("Second", "b.txt", "b\n")
+	h.tick()
+	if got := h.starts("", "implement-bead new"); len(got) != 2 || got[0] == got[1] {
+		t.Errorf("implement runs in one tick on %v, want two different models", got)
+	}
+}
+
+// A model that fails to launch still counts as started, so the next pick
+// rotates past it instead of sending every run to it.
+func TestE2EFailedLaunchRotates(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.r.Cfg.Models.Implement = config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"}
+	h.bead("First", "a.txt", "a\n")
+	h.bead("Second", "b.txt", "b\n")
+	// The bead whose launch failed retries on implement_retry; the other
+	// bead's pick rotates to the second model.
+	h.until("a run on the second model", 10, func() bool {
+		return slices.Contains(h.starts("", "implement-bead new"), "claude:claude-sonnet-5-5")
+	})
+	got := h.starts("", "implement-bead new")
+	missing := slices.DeleteFunc(slices.Clone(got), func(m string) bool { return m != "missing:model-x" })
+	if got[0] != "missing:model-x" || len(missing) != 1 {
+		t.Errorf("new implement runs on %v, want one attempt on missing:model-x, first", got)
+	}
+}
+
+// A run whose models are all at their usage limit waits, and starts on the
+// tick after the earliest reset, on the model that reset.
+func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
+	h := newHarness(t, 1, true)
+	other := h.twoProviders()
+	if _, err := config.UpdateControl(func(c *config.Control) {
+		c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(2 * time.Hour), "other": time.Now().Add(time.Hour)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := h.bead("Paused", "p.txt", "p\n")
+	h.tick()
+	h.tick()
+	if len(h.be.specs) != 0 || len(other.specs) != 0 || h.show(id).Status != "open" {
+		t.Fatalf("started while every model was paused: %d + %d runs", len(h.be.specs), len(other.specs))
+	}
+	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil["other"] = time.Now().Add(-time.Second) }); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if got := h.starts(id, "implement-bead new"); len(got) != 1 || got[0] != "other:model-x" || len(h.be.specs) != 0 {
+		t.Errorf("starts after the reset %v, claude runs %d; want one on other:model-x", got, len(h.be.specs))
+	}
+}
+
+// A changes run whose author's provider hit its usage limit starts a fresh
+// session on another model instead of waiting for the author.
+func TestE2EChangesFailsOverFromPausedAuthor(t *testing.T) {
+	h := newHarness(t, 1, true)
+	other := h.twoProviders()
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 && !s.Resume {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "f.txt", Problem: "untested", Fix: "test it"}}
+			// The author's provider runs out while the review runs.
+			if _, err := config.UpdateControl(func(c *config.Control) {
+				c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(time.Hour)}
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+		return rev
+	}
+	id := h.bead("Fail over", "f.txt", "f\n")
+	h.until("changes started", 30, func() bool { return len(h.starts(id, "implement-bead changes")) > 0 })
+	if got := h.starts(id, "implement-bead new"); len(got) != 1 || got[0] != "claude:claude-sonnet-5-5" {
+		t.Fatalf("authored on %v, want claude:claude-sonnet-5-5", got)
+	}
+	if got := h.starts(id, "implement-bead changes"); got[0] != "other:model-x" {
+		t.Errorf("changes run on %v, want other:model-x", got)
+	}
+	if len(other.specs) == 0 || other.specs[0].Resume {
+		t.Errorf("other provider's runs %+v, want a fresh session", other.specs)
+	}
+}
+
 // A claim left by a dispatcher that died is reaped and the bead runs again.
 func TestE2ERecoverAfterRestart(t *testing.T) {
 	h := newHarness(t, 1, false)

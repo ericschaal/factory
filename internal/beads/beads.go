@@ -23,6 +23,9 @@ const (
 	StageChanges   = "stage:changes"
 	StageMerge     = "stage:merge"
 	NeedsHuman     = "needs-human"
+	// DropRequested asks the dispatcher to drop the bead; its tick carries
+	// the drop out, so nothing else races its claims.
+	DropRequested = "drop-requested"
 )
 
 // Stages are the stages a bead moves through once planned, in pipeline
@@ -79,6 +82,7 @@ type Bead struct {
 	CreatedBy          string    `json:"created_by"`
 	UpdatedAt          time.Time `json:"updated_at"`
 	StartedAt          time.Time `json:"started_at"`
+	CloseReason        string    `json:"close_reason"`
 	Dependencies       []Dep     `json:"dependencies"`
 	DependentCount     int       `json:"dependent_count"`
 	CommentCount       int       `json:"comment_count"`

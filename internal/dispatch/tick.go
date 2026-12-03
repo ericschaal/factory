@@ -18,7 +18,8 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// tickRepo is one pass over one repo: recover, observe, decide, act, start.
+// tickRepo is one pass over one repo: recover, drop, observe, decide, act,
+// start.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
 	inProgress, err := r.BD.List(ctx, "in_progress", "")
 	if err != nil {
@@ -27,6 +28,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	d.heartbeat(ctx, r)
 	d.recover(ctx, r, inProgress)
+	d.dropRequested(ctx, r)
 	d.noticeNewBeads(ctx, r)
 
 	open, err := r.BD.List(ctx, "open", "")
@@ -54,12 +56,14 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	p := d.policy(r)
 	mainCI, mainAge := d.observeMain(ctx, r)
+	paused := d.limitedProviders(ctrl)
 	var cands []pipeline.Candidate
+	views := map[string]pipeline.View{}
 	var merge []pipeline.View
 	for i := range open {
 		b := &open[i]
 		stage := b.Stage()
-		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) {
+		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) || b.Has(beads.DropRequested) {
 			continue
 		}
 		needsGitHub := stage != beads.StageImplement
@@ -75,6 +79,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
+		v.Paused, v.LastStart = paused, d.lastStarts()
 		if stage == beads.StageMerge {
 			merge = append(merge, v)
 			continue
@@ -82,6 +87,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		switch a := pipeline.Decide(v, p).(type) {
 		case pipeline.Start:
 			cands = append(cands, pipeline.Candidate{Bead: b, Start: a})
+			views[b.ID] = v
 		default:
 			d.act(ctx, r, v, a)
 		}
@@ -103,8 +109,60 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	if fetched {
 		d.closeOutWaiting(ctx, r)
 	}
-	d.startRuns(ctx, r, ctrl, cands, busy)
+	d.startRuns(ctx, r, ctrl, cands, views, busy)
 	d.maybeRefine(ctx, r, ctrl)
+}
+
+// dropRequested carries out the drop requests on beads in any status but
+// closed, before anything else is observed, so nothing merges, moves or
+// starts on a bead the lead dropped. A live run holding the bead is stopped,
+// once; its end frees the claim (finish) and a later tick drops the bead.
+// Another claim is waited for. The lead hears once, when a drop is done: a
+// dropped bead is closed and no longer listed.
+func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
+	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.DropRequested)
+	if err != nil {
+		d.logf("%s: bd list drop requests: %v", r.Name, err)
+		return
+	}
+	for i := range bs {
+		b := &bs[i]
+		lr := d.runOf(r, b)
+		switch pipeline.DropRequest(b, lr != nil) {
+		case pipeline.DropNow:
+		case pipeline.DropStopRun:
+			if !lr.dropped {
+				lr.dropped = true
+				d.logf("%s %s: drop requested, stopping run %s", r.Name, b.ID, lr.id)
+				go lr.run.Kill()
+			}
+			continue
+		default:
+			continue
+		}
+		s, err := r.state(ctx, b)
+		if err != nil {
+			// Still dropped: the PR is found by its branch instead.
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+		}
+		pr, err := r.findPR(ctx, b, s.PR)
+		if err != nil {
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			continue
+		}
+		dropped, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
+		if err != nil {
+			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			continue
+		}
+		if dropped {
+			n := notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Line: "Dropped, as you asked."}
+			if pr != nil {
+				n.Link = pr.URL
+			}
+			d.send(ctx, n.Message())
+		}
+	}
 }
 
 // unreadable tells the lead, once, that a bead's stored state cannot be
@@ -168,7 +226,7 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo) {
 	}
 	for i := range waiting {
 		b := &waiting[i]
-		if s := b.Stage(); s == "" || s == beads.StageImplement {
+		if s := b.Stage(); s == "" || s == beads.StageImplement || b.Has(beads.DropRequested) {
 			continue
 		}
 		s, err := r.state(ctx, b)
@@ -259,9 +317,36 @@ func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.P
 	return r.GH.FindPR(ctx, "bead/"+b.ID)
 }
 
+// limitedProviders are the providers whose usage limit still holds.
+func (d *Dispatcher) limitedProviders(ctrl *config.Control) map[string]bool {
+	out := map[string]bool{}
+	for p := range ctrl.LimitUntil {
+		if pipeline.Limited(ctrl.LimitUntil, p, d.Now()) {
+			out[p] = true
+		}
+	}
+	return out
+}
+
+// lastStarts is when each model last started a run, in any repo's event log:
+// a provider's usage is shared by every repo.
+func (d *Dispatcher) lastStarts() map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, r := range d.Repos {
+		for m, t := range r.Log.LastStarts() {
+			if t.After(out[m]) {
+				out[m] = t
+			}
+		}
+	}
+	return out
+}
+
 // startRuns starts what Schedule picks, unless the factory is paused. A
-// candidate whose provider is at its usage limit waits.
-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, busy map[string]bool) {
+// candidate whose provider is at its usage limit waits. Each start is decided
+// again from its view with the starts made since, so the runs started in one
+// tick spread over a stage's models too.
+func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]bool) {
 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
 	if len(cands) == 0 {
 		return
@@ -287,12 +372,19 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 			slots.Refined++
 		}
 	}
+	p := d.policy(r)
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
 		s, err := r.state(ctx, c.Bead)
 		if err != nil {
 			continue
 		}
-		d.startRun(ctx, r, c.Bead, c.Start, s)
+		v := views[c.Bead.ID]
+		v.LastStart = d.lastStarts()
+		start, ok := pipeline.Decide(v, p).(pipeline.Start)
+		if !ok {
+			continue
+		}
+		d.startRun(ctx, r, c.Bead, start, s)
 	}
 }
 
@@ -333,7 +425,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
-		if err := d.dropBead(ctx, r, b, v.PR, actorDispatcher, a.Reason); err != nil {
+		if _, err := d.dropBead(ctx, r, v, a.Reason); err != nil {
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 		}
 	case pipeline.UpdateBranch:

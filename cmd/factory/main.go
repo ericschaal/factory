@@ -177,7 +177,7 @@ func (c answerCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r, err := repoFor(repos, c.ID)
+	r, err := repoFor(ctx, repos, c.ID)
 	if err != nil {
 		return err
 	}
@@ -210,8 +210,7 @@ func (c refineCmd) Run(ctx context.Context) error {
 		return err
 	}
 	for _, r := range repos {
-		rel, err := filepath.Rel(r.Path, wd)
-		if c.Repo == r.Name || c.Repo == "" && err == nil && !strings.HasPrefix(rel, "..") {
+		if c.Repo == r.Name || c.Repo == "" && contains(r, wd) {
 			msg, err := dispatch.RequestRefine(r)
 			if err == nil {
 				fmt.Println(msg)
@@ -249,21 +248,59 @@ func load(ctx context.Context, withPlugin bool) (*config.Global, []*dispatch.Rep
 	return g, repos, nil
 }
 
-// repoFor finds the repo a bead belongs to: the current directory's repo if
-// registered, else the only repo whose bd knows the bead.
-func repoFor(repos []*dispatch.Repo, bead string) (*dispatch.Repo, error) {
-	wd, _ := os.Getwd()
+// repoFor finds the registered repo whose bd knows bead, trying the current
+// directory's repo first.
+func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatch.Repo, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) bool {
+		_, err := r.BD.Show(ctx, bead)
+		return err == nil
+	})
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return r, err
+}
+
+// findRepo picks the repo that has bead: the one containing wd if it does,
+// else the only other one that does.
+func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) bool) (*dispatch.Repo, error) {
+	var here *dispatch.Repo
 	for _, r := range repos {
-		if rel, err := filepath.Rel(r.Path, wd); err == nil && !strings.HasPrefix(rel, "..") {
-			return r, nil
+		if contains(r, wd) {
+			here = r
+			break
 		}
 	}
+	if here != nil && has(here) {
+		return here, nil
+	}
+	var found []*dispatch.Repo
 	for _, r := range repos {
-		if _, err := r.BD.Show(context.Background(), bead); err == nil {
-			return r, nil
+		if r != here && has(r) {
+			found = append(found, r)
 		}
 	}
-	return nil, fmt.Errorf("no registered repo has bead %s", bead)
+	switch len(found) {
+	case 0:
+		return nil, fmt.Errorf("no registered repo has bead %s", bead)
+	case 1:
+		return found[0], nil
+	}
+	var names []string
+	for _, r := range found {
+		names = append(names, r.Name)
+	}
+	return nil, fmt.Errorf("bead %s is in several registered repos (%s); run it inside the one you mean", bead, strings.Join(names, ", "))
+}
+
+// contains reports whether path is r's directory or inside it.
+func contains(r *dispatch.Repo, path string) bool {
+	rel, err := filepath.Rel(r.Path, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func run(ctx context.Context) error {
@@ -290,7 +327,7 @@ func run(ctx context.Context) error {
 	for _, r := range repos {
 		r.Log.Tee = os.Stdout
 	}
-	d := dispatch.New(g, repos, map[string]agent.Backend{"claude": &agent.Claude{}, "agy": &agent.Agy{}}, n, os.Stdout)
+	d := dispatch.New(g, repos, agent.Backends(), n, os.Stdout)
 	c, _ := config.LoadControl()
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
 	return d.Run(ctx)

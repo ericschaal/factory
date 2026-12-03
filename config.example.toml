@@ -24,8 +24,10 @@ max_rounds = 3
 
 # Read by the dispatcher (step 2), never by the skills. Each model is pinned
 # as <provider>:<exact model id>; the provider picks the agent backend (only
-# claude so far). Each key takes one id or a list of them; the first one runs.
-# The reviewer may use the author's model: every review runs in a fresh session.
+# claude so far). Each key takes one id or a list of them. implement,
+# implement_retry and review spread their runs over the list and skip a
+# provider at its usage limit; the review prefers a model that did not write
+# the code. plan and helper run the first.
 [models]
 plan = "claude:claude-opus-5-5"
 implement = "claude:claude-opus-5-5"

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ type liveRun struct {
 	started  time.Time
 	active   time.Duration // time awake: sleep does not count toward the timeout
 	timedOut bool
+	dropped  bool // stopped for a drop request
 	done     chan agent.Result
 	job      job // the run's input, and how its result is checked and applied
 	repairs  int // repair turns so far
@@ -81,6 +83,16 @@ func (d *Dispatcher) liveRuns() []*liveRun {
 		out = append(out, lr)
 	}
 	return out
+}
+
+// runOf is the live run that holds b's claim, or nil.
+func (d *Dispatcher) runOf(r *Repo, b *beads.Bead) *liveRun {
+	for _, lr := range d.liveIn(r) {
+		if lr.bead.ID == b.ID && lr.id == b.Assignee {
+			return lr
+		}
+	}
+	return nil
 }
 
 func (d *Dispatcher) liveIn(r *Repo) []*liveRun {
@@ -152,6 +164,10 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 		return
 	}
 	lr := &liveRun{id: id, repo: r, bead: b, start: s, started: d.Now(), done: make(chan agent.Result, 1)}
+	// Logged before the launch, so a launch that fails still counts as the
+	// model's latest start and the next pick rotates past it.
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.RunStarted, Run: id, Model: s.Model,
+		Detail: fmt.Sprintf("%s %s", s.Skill, s.Mode), Link: logPath(r, id)})
 	if err := d.launch(ctx, lr, st); err != nil {
 		d.logf("%s %s: could not start: %v", r.Name, b.ID, err)
 		d.finishFailed(ctx, lr, pipeline.Exit{}, "the dispatcher could not start the run: "+err.Error())
@@ -161,8 +177,6 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	d.mu.Lock()
 	d.runs[id] = lr
 	d.mu.Unlock()
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.RunStarted, Run: id, Model: s.Model,
-		Detail: fmt.Sprintf("%s %s", s.Skill, s.Mode), Link: logPath(r, id)})
 }
 
 // launch prepares the run's input and working directory, writes its brief,
@@ -233,6 +247,10 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		}
 		return
 	}
+	if after.Has(beads.DropRequested) {
+		d.finishDropped(ctx, lr)
+		return
+	}
 	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Result.Limit && !e.Result.ResumeFailed {
 		d.finishJob(ctx, lr, s, e)
@@ -284,6 +302,28 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		_ = r.Log.Add(ev)
 	}
 	d.cleanupRun(lr)
+}
+
+// finishDropped ends a run on a bead the lead asked to drop: nothing it did
+// is applied, no failure is counted and the lead hears nothing. Its claim is
+// freed, guarded on the run still holding it, and its worktree removed, so
+// the next tick drops the bead. A claim bd could not free is left for recover
+// to end the same way.
+func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
+	r := lr.repo
+	defer d.cleanupRun(lr)
+	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
+	err := r.BD.Update(ctx, lr.bead.ID, lr.id, u)
+	if errors.Is(err, beads.ErrGuard) {
+		return // the claim is not this run's: the worktree is not either
+	}
+	if err != nil {
+		d.logf("%s %s: release dropped run %s, recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
+		return
+	}
+	r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
+	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
+		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id)})
 }
 
 // finishFailed records a crash or timeout and retries once; the second

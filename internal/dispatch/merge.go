@@ -138,11 +138,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	if err := r.Git.RemoveBead(ctx, b.ID, pr.HeadRefName); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}
-	reason := "Merged in " + pr.URL
-	if sha != "" {
-		reason += " as " + sha
-	}
-	if err := r.BD.Close(ctx, b.ID, actorDispatcher, reason); err != nil {
+	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.MergedReason(pr.URL, sha)); err != nil {
 		d.logf("%s %s: close: %v", r.Name, b.ID, err)
 		return
 	}

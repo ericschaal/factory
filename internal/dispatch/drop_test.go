@@ -1,16 +1,20 @@
 package dispatch
 
 import (
+	"context"
 	"html"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // assertDropped checks everything one drop leaves behind: the PR closed, the
@@ -89,21 +93,356 @@ func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
 	}
 }
 
-// The lead's /drop closes the open PR with a comment and cleans up.
+// request is a drop request written on the bead directly, as /drop does.
+func (h *harness) request(id string) {
+	h.t.Helper()
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// closedEvents counts the bead.closed events logged for the bead with detail.
+func (h *harness) closedEvents(id, detail string) int {
+	h.t.Helper()
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Bead == id && e.Event == events.BeadClosed && e.Detail == detail {
+			n++
+		}
+	}
+	return n
+}
+
+// dropNotices counts the notices that a drop is done.
+func (h *harness) dropNotices() int {
+	return strings.Count(h.n.texts(), "🗑 Dropped")
+}
+
+// readyToMerge runs a bead to the head of the merge line, approved and green.
+func (h *harness) readyToMerge(title string) string {
+	h.t.Helper()
+	id := h.bead(title, strings.ToLower(title)+".txt", title+"\n")
+	h.until("ready to merge", 20, func() bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) })
+	return id
+}
+
+// The lead's /drop only writes the request; the next tick closes the open PR
+// with a comment and cleans up, and a later /drop says it is done.
 func TestE2ELeadDropClosesPR(t *testing.T) {
 	h := newHarness(t, 1, false)
-	id := h.bead("Dropped", "d.txt", "d\n")
-	h.until("ready to merge", 20, func() bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) })
-	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "dropped") {
+	id := h.readyToMerge("Dropped")
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "drop under way") {
 		t.Fatalf("drop said %q", msg)
 	}
+	if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) {
+		t.Fatalf("drop did more than write the request: %+v", b)
+	}
+	h.tick()
 	h.assertDropped(id)
+	if b := h.show(id); pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+		t.Errorf("close reason %q", b.CloseReason)
+	}
 	if c := h.gh.find("1").comments; len(c) != 1 || !strings.Contains(c[0], id) {
 		t.Errorf("PR comments %q", c)
 	}
-	// A second tap on Drop does nothing and says so.
-	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "already closed") {
-		t.Fatalf("second drop said %q", msg)
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "already dropped") {
+		t.Fatalf("drop after the drop said %q", msg)
+	}
+}
+
+// /drop on a merged bead writes nothing and says it is too late.
+func TestE2ELeadDropAfterMerge(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Merged", "m.txt", "m\n")
+	h.until("merged", 20, h.closed(id))
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "already merged: too late") {
+		t.Fatalf("drop said %q", msg)
+	}
+	if b := h.show(id); b.Has(beads.DropRequested) {
+		t.Errorf("drop wrote a request on a closed bead: %v", b.Labels)
+	}
+}
+
+// Two requests for the same bead end in one drop, one event and one notice.
+func TestE2EDropTwice(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Twice")
+	for i := 0; i < 2; i++ {
+		if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "drop under way") {
+			t.Fatalf("drop %d said %q", i+1, msg)
+		}
+	}
+	h.tick()
+	h.tick()
+	h.assertDropped(id)
+	if n := h.closedEvents(id, "dropped"); n != 1 {
+		t.Errorf("%d dropped events, want 1", n)
+	}
+	if n := h.dropNotices(); n != 1 {
+		t.Errorf("%d drop notices, want 1:\n%s", n, h.n.texts())
+	}
+}
+
+// A bead at the head of the merge line, approved and green, with a drop
+// request, is never merged by the dispatcher, even while the drop fails.
+func TestE2EDropBeatsMerge(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Race")
+	main, _ := h.gh.git("rev-parse", "main")
+	h.global.AutoMerge = true
+	h.request(id)
+	h.gh.mu.Lock()
+	h.gh.closeErr = "GitHub is down"
+	h.gh.mu.Unlock()
+	h.tick()
+	if st := h.gh.find("1").state; st != "OPEN" {
+		t.Fatalf("PR state %s while the drop fails, want OPEN", st)
+	}
+	h.gh.mu.Lock()
+	h.gh.closeErr = ""
+	h.gh.mu.Unlock()
+	h.tick()
+	h.assertDropped(id)
+	if now, _ := h.gh.git("rev-parse", "main"); now != main {
+		t.Errorf("main moved from %s to %s", main, now)
+	}
+}
+
+// A PR that merged before the drop, found when the drop reads it or when it
+// closes it, closes the bead out as merged; the lead is told the merge came
+// first.
+func TestE2EDropFindsMerged(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		merge func(h *harness)
+	}{
+		{"read", func(h *harness) { h.gh.mergeByHand(h.t, 1) }},
+		{"close", func(h *harness) { h.gh.closeMerges = true }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.readyToMerge("Late")
+			h.request(id)
+			c.merge(h)
+			h.tick()
+			b := h.show(id)
+			if b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedMerged {
+				t.Fatalf("bead %s, closed %q; want closed as merged\n%s", b.Status, b.CloseReason, h.out.String())
+			}
+			if b.Has(beads.DropRequested) {
+				t.Errorf("the drop request is still on the bead")
+			}
+			if h.closedEvents(id, "merged") != 1 || h.closedEvents(id, "dropped") != 0 {
+				t.Errorf("events: merged %d, dropped %d", h.closedEvents(id, "merged"), h.closedEvents(id, "dropped"))
+			}
+			if !strings.Contains(h.n.texts(), "merged before the drop") || h.dropNotices() != 0 {
+				t.Errorf("notices:\n%s", h.n.texts())
+			}
+		})
+	}
+}
+
+// Killed mid-drop: the PR is closed, the bead still open with its request;
+// the next tick finishes the drop.
+func TestE2EDropFinishedAfterKill(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Killed")
+	h.request(id)
+	h.gh.mu.Lock()
+	h.gh.find("1").state = "CLOSED"
+	h.gh.mu.Unlock()
+	h.tick()
+	h.assertDropped(id)
+	if h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 1 {
+		t.Errorf("events %d, notices %d; want one of each", h.closedEvents(id, "dropped"), h.dropNotices())
+	}
+}
+
+// A request written while the dispatcher is down is carried out on its first
+// tick, in any status but closed, with or without a stage, before any run.
+func TestE2EDropRequestedBeforeStart(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status string
+		labels []string // replacing stage:implement; nil keeps it
+	}{
+		{"queued", "open", nil},
+		{"no stage, deferred", "deferred", []string{}},
+		{"waiting on the lead", "blocked", []string{beads.StageReview, beads.NeedsHuman}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.bead("Early", "e.txt", "e\n")
+			u := beads.Update{Status: c.status, Add: []string{beads.DropRequested}}
+			if c.labels != nil {
+				u.Remove, u.Add = []string{beads.StageImplement}, append(u.Add, c.labels...)
+			}
+			if err := h.bd.Update(h.ctx, id, "eric", u); err != nil {
+				t.Fatal(err)
+			}
+			h.tick()
+			if b := h.show(id); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+				t.Fatalf("bead %s, closed %q; want dropped\n%s", b.Status, b.CloseReason, h.out.String())
+			}
+			if len(h.be.specs) != 0 {
+				t.Errorf("%d runs started", len(h.be.specs))
+			}
+			if h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 1 {
+				t.Errorf("events %d, notices %d; want one of each", h.closedEvents(id, "dropped"), h.dropNotices())
+			}
+		})
+	}
+}
+
+// assertDroppedUnpushed checks a drop of a bead whose work never reached
+// GitHub: no PR, no branch anywhere, no worktree, the bead closed as dropped.
+func (h *harness) assertDroppedUnpushed(id string) {
+	h.t.Helper()
+	if b := h.show(id); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+		h.t.Fatalf("bead %s, closed %q; want dropped\n%s", b.Status, b.CloseReason, h.out.String())
+	}
+	h.gh.mu.Lock()
+	prs := len(h.gh.prs)
+	h.gh.mu.Unlock()
+	if prs != 0 {
+		h.t.Errorf("%d PRs opened", prs)
+	}
+	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+		h.t.Errorf("worktree %s still exists", wt)
+	}
+	if out := run(h.t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
+		h.t.Errorf("local branch still exists: %s", out)
+	}
+	if out := run(h.t, h.repo, "git", "ls-remote", "--heads", "origin", "bead/"+id); out != "" {
+		h.t.Errorf("remote branch still exists: %s", out)
+	}
+}
+
+// A drop request on a bead a live run holds stops the run, once, however
+// many ticks see it. The run's end applies nothing, counts no failure and
+// tells the lead nothing: it only frees the claim and removes the worktree.
+// The tick after drops the bead.
+func TestE2EDropStopsLiveRun(t *testing.T) {
+	h := newHarness(t, 1, false)
+	release := make(chan struct{})
+	h.be.script = func(agent.Spec) script {
+		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+			<-killed
+			<-release
+			// A run that finishes its work as it is stopped still returns it.
+			return h.implement(ctx, s, killed)
+		}
+	}
+	id := h.bead("Held", "h.txt", "h\n")
+	h.d.Tick(h.ctx)
+	h.be.mu.Lock()
+	runs := slices.Clone(h.be.runs)
+	h.be.mu.Unlock()
+	if len(runs) != 1 {
+		t.Fatalf("%d runs started, want 1", len(runs))
+	}
+	fr := runs[0]
+	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "stopping its run") {
+		t.Fatalf("drop said %q", msg)
+	}
+	sent := len(h.n.messages())
+	h.d.Tick(h.ctx)
+	h.d.Tick(h.ctx)
+	for deadline := time.Now().Add(5 * time.Second); fr.kills.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := fr.kills.Load(); n != 1 {
+		t.Fatalf("Kill called %d times over two ticks, want 1", n)
+	}
+	if b := h.show(id); b.Status != "in_progress" {
+		t.Fatalf("bead %s while its run lives, want in_progress", b.Status)
+	}
+
+	close(release)
+	lr := h.d.liveRuns()[0]
+	for deadline := time.Now().Add(5 * time.Second); len(lr.done) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.d.reapRuns(h.ctx)
+	b := h.show(id)
+	if b.Status != "open" || b.Assignee != "" || b.Stage() != beads.StageImplement {
+		t.Fatalf("after the stopped run: status %s, assignee %q, stage %s; want the claim freed and nothing applied", b.Status, b.Assignee, b.Stage())
+	}
+	if recs := h.records(id); len(recs) != 0 {
+		t.Errorf("records written for the stopped run: %+v", recs)
+	}
+	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+		t.Errorf("worktree %s kept after the stopped run", wt)
+	}
+	if n := len(h.n.messages()); n != sent {
+		t.Errorf("the lead heard of the stopped run:\n%s", h.n.texts())
+	}
+
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if n := fr.kills.Load(); n != 1 {
+		t.Errorf("Kill called %d times in all, want 1", n)
+	}
+	if len(h.be.specs) != 1 {
+		t.Errorf("%d runs started, want 1", len(h.be.specs))
+	}
+	if h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 1 {
+		t.Errorf("events %d, notices %d; want one of each", h.closedEvents(id, "dropped"), h.dropNotices())
+	}
+}
+
+// A run whose end finds the claim gone to another holder writes nothing:
+// the release is guarded on the run still holding it.
+func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Taken", "t.txt", "t\n")
+	const other = "factory-20261201T000000Z-other0"
+	if err := h.bd.Claim(h.ctx, id, other); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	lr := &liveRun{id: "factory-20261201T000000Z-mine00", repo: h.r, bead: h.show(id)}
+	h.d.finish(h.ctx, lr, pipeline.Exit{})
+	if b := h.show(id); b.Status != "in_progress" || b.Assignee != other {
+		t.Fatalf("status %s, assignee %q; want the other claim untouched", b.Status, b.Assignee)
+	}
+}
+
+// A run whose result was applied just before the drop request leaves a PR;
+// the drop closes it.
+func TestE2EDropAfterRunFinished(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Finished", "f.txt", "f\n")
+	h.tick() // starts the run and lets it end
+	h.d.reapRuns(h.ctx)
+	if b := h.show(id); b.Stage() == beads.StageImplement || h.gh.find("1") == nil {
+		t.Fatalf("the run's result was not applied: stage %s", b.Stage())
+	}
+	h.request(id)
+	h.tick()
+	h.assertDropped(id)
+}
+
+// A claim left by a dispatcher that died holds a drop-requested bead:
+// recover frees it, applying nothing, and the same tick drops the bead.
+func TestE2EDropDeadClaim(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Orphan", "o.txt", "o\n")
+	if err := h.bd.Claim(h.ctx, id, "factory-20261201T000000Z-dead00"); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if recs := h.records(id); len(recs) != 0 {
+		t.Errorf("records written for the dead run: %+v", recs)
+	}
+	if len(h.be.specs) != 0 {
+		t.Errorf("%d runs started", len(h.be.specs))
 	}
 }
 

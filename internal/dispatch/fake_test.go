@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,10 @@ type fakeGitHub struct {
 	reads   int                                   // Checks calls
 	queued  bool                                  // Merge accepts without merging, as a merge queue does
 	queues  int                                   // merges accepted while queued
+	// closeErr, when set, makes ClosePR fail with it; closeMerges makes the
+	// PR merge just before ClosePR reaches it.
+	closeErr    string
+	closeMerges bool
 }
 
 func (g *fakeGitHub) git(args ...string) (string, error) {
@@ -195,7 +200,16 @@ func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
 
 func (g *fakeGitHub) ClosePR(_ context.Context, n int, comment string) error {
 	g.mu.Lock()
+	merges := g.closeMerges
+	g.mu.Unlock()
+	if merges {
+		g.mergeByHand(g.t, n)
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closeErr != "" {
+		return fmt.Errorf("%s", g.closeErr)
+	}
 	p := g.find(strconv.Itoa(n))
 	if p == nil || p.state != "OPEN" {
 		return fmt.Errorf("PR %d is not open", n)
@@ -333,6 +347,7 @@ type fakeBackend struct {
 	mu     sync.Mutex
 	script func(s agent.Spec) script
 	specs  []agent.Spec
+	runs   []*fakeRun
 	parsed []string // the logs Parse read
 }
 
@@ -341,6 +356,7 @@ type fakeRun struct {
 	res    agent.Result
 	killed chan struct{}
 	once   sync.Once
+	kills  atomic.Int32 // Kill calls
 }
 
 func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error) {
@@ -353,6 +369,9 @@ func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error
 	}
 	f.mu.Unlock()
 	r := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
+	f.mu.Lock()
+	f.runs = append(f.runs, r)
+	f.mu.Unlock()
 	// Scripts run on this goroutine, not the test's, so they are not marked
 	// t.Helper: a helper's failure would be reported at the next line.
 	// t.Fatal there ends the goroutine with runtime.Goexit, so done is closed
@@ -383,6 +402,7 @@ func (f *fakeBackend) Ask(context.Context, string, string, string) (string, erro
 func (r *fakeRun) Wait() agent.Result { <-r.done; return r.res }
 func (r *fakeRun) PID() int           { return 0 }
 func (r *fakeRun) Kill() {
+	r.kills.Add(1)
 	r.once.Do(func() { close(r.killed) })
 	<-r.done
 }

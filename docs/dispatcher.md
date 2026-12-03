@@ -33,6 +33,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **Decide pure, act idempotent.** Decisions are pure functions with table
   tests; every action can repeat safely, so a tick that dies halfway is
   finished by the next.
+- **A drop is a request on the bead.** `/drop` and Stop only label it; the
+  tick carries the drop out before it decides anything
+  ([`dropRequested`](../internal/dispatch/tick.go),
+  [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
+  that claims and merges, so a drop never races either.
 - **Agents judge and write code; the dispatcher does the rest.** A run gets a
   brief and returns a result typed by [internal/contract](../internal/contract),
   checked before it is applied. Agents may not push, write to PRs or run bd,
@@ -57,6 +62,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   head ([`waitForMain`](../internal/pipeline/ci.go),
   [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
   people.
+- **Runs spread over a stage's models, across providers.** So one
+  provider's usage limit slows the factory instead of stopping it, and a
+  review by another model than the author's is a second opinion. That is a
+  preference, not a rule: with no other model up, the author's reviews in a
+  fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs
