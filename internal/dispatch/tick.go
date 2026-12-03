@@ -456,9 +456,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Rerun:
 		d.rerun(ctx, r, v, a)
 	case pipeline.WithFollowups:
-		if d.fileBeads(ctx, r, a.Beads) {
-			d.act(ctx, r, v, a.Then)
-		}
+		d.fileBeads(ctx, r, b, a.Head, a.Beads)
+		d.act(ctx, r, v, a.Then)
 	case pipeline.ReadyToMerge:
 		ev.Event, ev.Detail = events.ReadyToMerge, a.Head
 		if ok, _ := r.Log.Once(ev); ok {
@@ -558,18 +557,34 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
 
-// fileBeads files the beads not already open under the same title. It
-// reports whether every bead is filed, so the action after it runs once they are.
-func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBead) bool {
+// fileBeads files the beads found on bead b at PR head, each at most once
+// per head (the event log remembers it, so closing the filed bead does not
+// file it again) and not while one is open under the same title. A failure
+// is logged and leaves the bead to the next tick.
+func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, b *beads.Bead, head string, bs []pipeline.NewBead) {
+	filed := func(nb pipeline.NewBead) events.Event {
+		return events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: "follow-up at " + head + ": " + nb.Title}
+	}
+	var todo []pipeline.NewBead
+	for _, nb := range bs {
+		ev := filed(nb)
+		if !r.Log.Seen(ev.Bead, ev.Event, ev.Detail) {
+			todo = append(todo, nb)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
 	open, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
-		return false
+		d.logf("%s %s: list beads to file follow-ups: %v", r.Name, b.ID, err)
+		return
 	}
 	have := map[string]bool{}
 	for _, x := range open {
 		have[x.Title] = true
 	}
-	for _, nb := range bs {
+	for _, nb := range todo {
 		if have[nb.Title] {
 			continue
 		}
@@ -577,14 +592,12 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 		if nb.DiscoveredFrom != "" {
 			deps = []string{"discovered-from:" + nb.DiscoveredFrom}
 		}
-		id, err := r.BD.Create(ctx, actorDispatcher, nb.Title, nb.Type, nb.Priority, nb.Description, deps)
-		if err != nil {
-			d.logf("%s: file %q: %v", r.Name, nb.Title, err)
-			return false
+		if _, err := r.BD.Create(ctx, actorDispatcher, nb.Title, nb.Type, nb.Priority, nb.Description, deps); err != nil {
+			d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
+			continue
 		}
-		_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "from " + nb.DiscoveredFrom})
+		_ = r.Log.Add(filed(nb))
 	}
-	return true
 }
 
 // noChecks restarts CI on a PR head with no checks, or tells the lead. It
