@@ -83,7 +83,7 @@ func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, 
 	if refused != "" {
 		handoff = "GitHub refused the merge at " + m.Head + ": " + refused
 	}
-	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: runrec.ModeMergeTry, Outcome: v.Bead.Stage(),
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeMergeTry, Outcome: v.Bead.Stage(),
 		PR: v.PR.URL, Head: m.Head, Started: now, Ended: now, Handoff: handoff,
 		MergeTry: &runrec.MergeTry{Method: m.Method, Refused: refused}}
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}

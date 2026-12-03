@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"done"},"session_id":"s"}
+{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+Claude AI usage limit reached|1796200000

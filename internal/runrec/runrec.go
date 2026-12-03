@@ -70,19 +70,6 @@ type MergeTry struct {
 	Refused string `json:"refused,omitempty"`
 }
 
-// Verdict is a review record's verdict, "" for any other record.
-func (d Doc) Verdict() string {
-	if d.Review == nil {
-		return ""
-	}
-	return d.Review.Verdict
-}
-
-// Failure reports whether this is a dispatcher record of a failed run.
-func (d Doc) Failure() bool {
-	return d.Skill == SkillDispatch && (d.Mode == ModeCrash || d.Mode == ModeTimeout)
-}
-
 // RunPrefix starts the id of every factory run, and the bd actor of every
 // factory run and of the dispatcher itself.
 const RunPrefix = "factory-"

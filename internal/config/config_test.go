@@ -153,7 +153,7 @@ func TestLoadControlOldLimit(t *testing.T) {
 // Concurrent updates from goroutines lose no write.
 func TestUpdateControlConcurrent(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
-	if err := SaveControl(&Control{}); err != nil {
+	if _, err := UpdateControl(func(c *Control) { *c = Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	const n = 50
@@ -239,7 +239,7 @@ const updateChildEnv = "FACTORY_TEST_UPDATE_CHILD"
 // write.
 func TestUpdateControlProcesses(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
-	if err := SaveControl(&Control{}); err != nil {
+	if _, err := UpdateControl(func(c *Control) { *c = Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	const procs, each = 3, 20

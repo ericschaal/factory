@@ -470,7 +470,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 // dispatcherRecord is the dispatcher's record of a move or escalation.
 func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff string, question *contract.Question) runrec.Write {
 	now := d.Now()
-	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: mode, Outcome: outcome,
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: mode, Outcome: outcome,
 		Started: now, Ended: now, Handoff: handoff, Question: question}
 	if v.PR != nil {
 		w.PR, w.Head = v.PR.URL, v.PR.HeadRefOid
@@ -546,7 +546,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		why = "the author judged the failure flaky and unrelated to the change"
 	}
 	now := d.Now()
-	w := runrec.Write{Run: newID(runPrefix+"dispatch-", now), Mode: runrec.ModeRerun, Outcome: b.Stage(),
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeRerun, Outcome: b.Stage(),
 		PR: v.PR.URL, Head: a.Head, Started: now, Ended: now,
 		Handoff: "reran " + strings.Join(names, ", ") + ": " + why,
 		Rerun:   pipeline.RerunFacts(a)}
