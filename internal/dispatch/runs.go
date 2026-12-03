@@ -421,7 +421,7 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, res agent.
 	if until.IsZero() || until.Before(d.Now()) {
 		until = d.Now().Add(LimitProbe)
 	}
-	c, err := config.UpdateControl(func(c *config.Control) {
+	c, err := d.Control.Update(func(c *config.Control) {
 		if c.LimitUntil == nil {
 			c.LimitUntil = map[string]time.Time{}
 		}

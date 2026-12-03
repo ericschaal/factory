@@ -124,7 +124,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	if n.Forced {
-		_, _ = config.UpdateControl(func(c *config.Control) {
+		_, _ = d.Control.Update(func(c *config.Control) {
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
 		})
 	}
@@ -379,11 +379,11 @@ func refineMessage(done map[string]int, ready []string) *notify.Notice {
 // RequestRefine asks the dispatcher for a refinement round in r now, skipping
 // the backlog-changed and hourly checks. The round still waits for a free
 // slot, and for a pause or usage limit to end.
-func RequestRefine(r *Repo) (string, error) {
+func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
 	if b, err := os.ReadFile(CharterPath(r.Path)); err != nil || strings.TrimSpace(string(b)) == "" {
 		return "", fmt.Errorf("%s has no %s, so refinement is off there", r.Name, filepath.Join(".factory", "charter.md"))
 	}
-	if _, err := config.UpdateControl(func(c *config.Control) {
+	if _, err := ctrl.Update(func(c *config.Control) {
 		if !slices.Contains(c.Refine, r.Name) {
 			c.Refine = append(c.Refine, r.Name)
 		}

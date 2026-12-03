@@ -23,7 +23,16 @@ var bdTemplate struct {
 }
 
 func TestMain(m *testing.M) {
+	// The end-to-end tests run in parallel, so each keeps its control state
+	// in Dispatcher.Control rather than under $FACTORY_HOME. Anything still
+	// reading the home finds an empty one, never the live factory's.
+	home, err := os.MkdirTemp("", "factory-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("FACTORY_HOME", home)
 	code := m.Run()
+	os.RemoveAll(home)
 	if bdTemplate.dir != "" {
 		os.RemoveAll(bdTemplate.dir)
 	}
@@ -76,7 +85,10 @@ type templateErr struct {
 func (e *templateErr) Error() string { return e.cmd + ": " + e.err.Error() + "\n" + string(e.out) }
 
 // copyBeads copies a stopped beads workspace, leaving out the server's
-// runtime files (pids, locks, secret, logs).
+// runtime files (pids, locks, secret, logs) and its dolt config, which holds
+// the port bd chose for the template: copies sharing it would race for it,
+// and a bd could reach another test's server. Without it, bd picks a port
+// for each copy.
 func copyBeads(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -88,7 +100,8 @@ func copyBeads(src, dst string) error {
 			return os.MkdirAll(out, 0o755)
 		}
 		name := d.Name()
-		if strings.HasSuffix(name, ".pid") || strings.HasSuffix(name, ".lock") || strings.HasSuffix(name, ".log") || name == "proxy.secret" {
+		if strings.HasSuffix(name, ".pid") || strings.HasSuffix(name, ".lock") || strings.HasSuffix(name, ".log") || name == "proxy.secret" ||
+			rel == filepath.Join("dolt", "config.yaml") {
 			return nil
 		}
 		info, err := d.Info()

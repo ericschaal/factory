@@ -6,24 +6,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // waitRefine waits for the refinement round going in the background to end.
+// A round that never ends is caught by the test timeout.
 func (h *harness) waitRefine() {
-	h.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); h.d.refining(nil) > 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			h.t.Fatalf("refinement never ended\n%s", h.out.String())
-		}
-	}
+	h.d.refineWG.Wait()
 }
 
 func (h *harness) refineEvents(name string) []events.Event {
@@ -102,7 +96,7 @@ func TestE2ERefine(t *testing.T) {
 	if h.d.refining(nil) != 0 || len(h.refineEvents(events.RefineStarted)) != 0 {
 		t.Fatal("refined without a charter")
 	}
-	if _, err := RequestRefine(h.r); err == nil {
+	if _, err := RequestRefine(h.d.Control, h.r); err == nil {
 		t.Error("factory refine accepted a repo with no charter")
 	}
 	writeFile(t, CharterPath(h.repo), "1. Prune dead code.\n")
@@ -150,12 +144,12 @@ func TestE2ERefine(t *testing.T) {
 	}
 
 	// The lead asks for one: it starts, and the request is cleared.
-	if _, err := RequestRefine(h.r); err != nil {
+	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
 		t.Fatal(err)
 	}
 	h.until("a forced round", 5, func() bool { return len(h.refineEvents(events.RefineStarted)) == 2 })
 	h.waitRefine()
-	if c, _ := config.LoadControl(); len(c.Refine) != 0 {
+	if c, _ := h.d.Control.Load(); len(c.Refine) != 0 {
 		t.Errorf("request not cleared: %v", c.Refine)
 	}
 	// Nothing else is going: the first round may fill both slots, the second

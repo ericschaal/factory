@@ -134,7 +134,7 @@ func (statusCmd) Run(ctx context.Context) error {
 	for _, r := range repos {
 		_ = r.LoadRules(ctx) // without them the repo is read as strict
 	}
-	fmt.Println(dispatch.Status(ctx, g, repos))
+	fmt.Println(dispatch.Status(ctx, g, config.DefaultControl(), repos))
 	return nil
 }
 
@@ -151,7 +151,7 @@ func setPaused(ctx context.Context, paused bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(dispatch.Pause(repos, paused))
+	fmt.Println(dispatch.Pause(config.DefaultControl(), repos, paused))
 	return nil
 }
 
@@ -234,7 +234,7 @@ func (c refineCmd) Run(ctx context.Context) error {
 	}
 	for _, r := range repos {
 		if c.Repo == r.Name || c.Repo == "" && contains(r, wd) {
-			msg, err := dispatch.RequestRefine(r)
+			msg, err := dispatch.RequestRefine(config.DefaultControl(), r)
 			if err == nil {
 				fmt.Println(msg)
 			}

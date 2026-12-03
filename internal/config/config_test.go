@@ -90,11 +90,11 @@ func TestExampleConfigLoads(t *testing.T) {
 // A control file written before limits were per provider still loads, with
 // no limit.
 func TestLoadControlOldLimit(t *testing.T) {
-	t.Setenv("FACTORY_HOME", t.TempDir())
-	if err := os.WriteFile(controlPath(), []byte(`{"cap": 8, "paused": false, "limit_until": "2026-12-03T12:00:00Z"}`), 0o644); err != nil {
+	p := ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	if err := os.WriteFile(string(p), []byte(`{"cap": 8, "paused": false, "limit_until": "2026-12-03T12:00:00Z"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c, err := LoadControl()
+	c, err := p.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestUpdateControlReleasesLock(t *testing.T) {
 		},
 		"save fails": func(t *testing.T) {
 			// A directory in the temp file's place makes writing it fail.
-			tmp := controlPath() + ".tmp"
+			tmp := string(DefaultControl()) + ".tmp"
 			if err := os.MkdirAll(tmp, 0o755); err != nil {
 				t.Fatal(err)
 			}

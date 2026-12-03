@@ -271,12 +271,26 @@ type Control struct {
 	Refine []string `json:"refine,omitempty"`
 }
 
-func controlPath() string { return filepath.Join(Home(), "state.json") }
+// ControlFile is where the control state is kept. The dispatcher takes it as
+// a value so that tests can each keep their own.
+type ControlFile string
 
-// LoadControl reads the control state. Missing: cap 1, running.
-func LoadControl() (*Control, error) {
+// DefaultControl is state.json in Home.
+func DefaultControl() ControlFile { return ControlFile(filepath.Join(Home(), "state.json")) }
+
+// LoadControl reads the control state from DefaultControl.
+func LoadControl() (*Control, error) { return DefaultControl().Load() }
+
+// SaveControl writes the control state to DefaultControl.
+func SaveControl(c *Control) error { return DefaultControl().Save(c) }
+
+// UpdateControl changes the control state in DefaultControl.
+func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl().Update(f) }
+
+// Load reads the control state. Missing: cap 1, running.
+func (p ControlFile) Load() (*Control, error) {
 	c := &Control{Cap: 1}
-	b, err := os.ReadFile(controlPath())
+	b, err := os.ReadFile(string(p))
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
@@ -284,7 +298,7 @@ func LoadControl() (*Control, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(b, c); err != nil {
-		return nil, fmt.Errorf("%s: %w", controlPath(), err)
+		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	if c.Cap < 0 {
 		c.Cap = 0
@@ -292,14 +306,14 @@ func LoadControl() (*Control, error) {
 	return c, nil
 }
 
-// lockControl takes the exclusive lock that serializes writes to the control
-// state, across goroutines and processes: each call opens its own descriptor,
-// and flock locks conflict between descriptors even within one process.
-func lockControl() (unlock func(), err error) {
-	if err := os.MkdirAll(Home(), 0o755); err != nil {
+// lock takes the exclusive lock that serializes writes to the control state,
+// across goroutines and processes: each call opens its own descriptor, and
+// flock locks conflict between descriptors even within one process.
+func (p ControlFile) lock() (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(string(p)), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(controlPath()+".lock", os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(string(p)+".lock", os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -316,43 +330,43 @@ func lockControl() (unlock func(), err error) {
 	return func() { f.Close() }, nil
 }
 
-// SaveControl writes the control state atomically, under the control lock.
-func SaveControl(c *Control) error {
-	unlock, err := lockControl()
+// Save writes the control state atomically, under the control lock.
+func (p ControlFile) Save(c *Control) error {
+	unlock, err := p.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return saveControl(c)
+	return p.save(c)
 }
 
-// saveControl writes the control state; the caller holds the control lock.
-func saveControl(c *Control) error {
+// save writes the control state; the caller holds the control lock.
+func (p ControlFile) save(c *Control) error {
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := controlPath() + ".tmp"
+	tmp := string(p) + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, controlPath())
+	return os.Rename(tmp, string(p))
 }
 
-// UpdateControl loads, changes and saves the control state under the control
-// lock, so concurrent updates from this or another process lose nothing.
-func UpdateControl(f func(*Control)) (*Control, error) {
-	unlock, err := lockControl()
+// Update loads, changes and saves the control state under the control lock,
+// so concurrent updates from this or another process lose nothing.
+func (p ControlFile) Update(f func(*Control)) (*Control, error) {
+	unlock, err := p.lock()
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	c, err := LoadControl()
+	c, err := p.Load()
 	if err != nil {
 		return nil, err
 	}
 	f(c)
-	return c, saveControl(c)
+	return c, p.save(c)
 }
 
 // DigestTime parses digest_at for the given day in local time.

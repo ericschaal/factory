@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,16 +14,15 @@ import (
 // A limit a run extended in the control file after the tick's snapshot
 // survives resumeAfterLimit; a limit that has reset in the file is cleared.
 func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
-	t.Setenv("FACTORY_HOME", t.TempDir())
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	repo := t.TempDir()
-	d := &Dispatcher{Now: func() time.Time { return now }, Out: io.Discard,
+	d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Now: func() time.Time { return now }, Out: io.Discard,
 		Repos: []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}}}
 
 	snapshot := &config.Control{Cap: 1, LimitUntil: map[string]time.Time{
 		"claude": now.Add(-time.Minute), "other": now.Add(-time.Minute)}}
 	// After the snapshot, a run hit claude's limit again.
-	if _, err := config.UpdateControl(func(c *config.Control) {
+	if _, err := d.Control.Update(func(c *config.Control) {
 		c.LimitUntil = map[string]time.Time{"claude": now.Add(time.Hour), "other": now.Add(-time.Minute)}
 	}); err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 
 	d.resumeAfterLimit(context.Background(), snapshot)
 
-	c, err := config.LoadControl()
+	c, err := d.Control.Load()
 	if err != nil {
 		t.Fatal(err)
 	}

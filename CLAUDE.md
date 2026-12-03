@@ -6,8 +6,8 @@ skills it runs (`skills/`, `shared/`). How it fits together is in
 
 - Check: `gofmt -l .` prints nothing, `go vet ./...`,
   `go tool staticcheck ./...` and `go test ./...` pass.
-  The end-to-end tests in `internal/dispatch` need `bd` on PATH and take a few
-  minutes.
+  The end-to-end tests in `internal/dispatch` need `bd` on PATH, run in
+  parallel and take a minute or two.
 - Judgment evals: `FACTORY_EVAL=1 go test -run TestEval ./internal/dispatch`
   replays recorded situations on the skills with `claude`, so it costs tokens;
   CI runs it only on PRs that touch what the agents read. A case is a run's
