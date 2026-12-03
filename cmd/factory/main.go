@@ -30,6 +30,7 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
@@ -252,9 +253,12 @@ func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatc
 	if err != nil {
 		return nil, err
 	}
-	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) bool {
+	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) (bool, error) {
 		_, err := r.BD.Show(ctx, bead)
-		return err == nil
+		if errors.Is(err, beads.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
 	})
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -263,8 +267,17 @@ func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatc
 }
 
 // findRepo picks the repo that has bead: the one containing wd if it does,
-// else the only other one that does.
-func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) bool) (*dispatch.Repo, error) {
+// else the only other one that does. has errs when it cannot tell; with no
+// match, the first such error is returned, as the likelier cause.
+func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) (bool, error)) (*dispatch.Repo, error) {
+	var lookupErr error
+	check := func(r *dispatch.Repo) bool {
+		ok, err := has(r)
+		if err != nil && lookupErr == nil {
+			lookupErr = fmt.Errorf("looking for bead %s in repo %s: %w", bead, r.Name, err)
+		}
+		return err == nil && ok
+	}
 	var here *dispatch.Repo
 	for _, r := range repos {
 		if contains(r, wd) {
@@ -272,17 +285,20 @@ func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch
 			break
 		}
 	}
-	if here != nil && has(here) {
+	if here != nil && check(here) {
 		return here, nil
 	}
 	var found []*dispatch.Repo
 	for _, r := range repos {
-		if r != here && has(r) {
+		if r != here && check(r) {
 			found = append(found, r)
 		}
 	}
 	switch len(found) {
 	case 0:
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
 		return nil, fmt.Errorf("no registered repo has bead %s", bead)
 	case 1:
 		return found[0], nil
