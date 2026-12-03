@@ -51,7 +51,7 @@ type harness struct {
 	tweak func(in contract.ImplementInput, s agent.Spec, out *contract.Implement)
 	// verdict decides a review from its input; nil approves everything.
 	verdict func(in contract.ReviewInput, s agent.Spec) contract.Review
-	out     bytes.Buffer
+	out     lockedBuffer // the dispatcher logs from its runs' goroutines too
 	global  *config.Global
 	recMu   sync.Mutex
 	recs    map[string][]runrec.Doc // records committed, by bead
@@ -62,6 +62,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	if _, err := exec.LookPath("bd"); err != nil {
 		t.Skip("bd not installed")
 	}
+	t.Parallel()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
 	repo := filepath.Join(root, "repo")
@@ -162,6 +163,24 @@ func (h *harness) stateIsRecords(id string) {
 	if string(a) != string(b) {
 		h.t.Errorf("%s: stored state\n%s\nis not the replayed one\n%s", id, a, b)
 	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for concurrent writes and reads.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func count(recs []runrec.Doc, match func(runrec.Doc) bool) int {

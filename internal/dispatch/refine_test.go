@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
@@ -16,13 +15,9 @@ import (
 )
 
 // waitRefine waits for the refinement round going in the background to end.
+// A round that never ends is caught by the test timeout.
 func (h *harness) waitRefine() {
-	h.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); h.d.refining(nil) > 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			h.t.Fatalf("refinement never ended\n%s", h.out.String())
-		}
-	}
+	h.d.refineWG.Wait()
 }
 
 func (h *harness) refineEvents(name string) []events.Event {
