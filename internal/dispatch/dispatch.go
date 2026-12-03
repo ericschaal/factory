@@ -24,7 +24,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -300,19 +299,17 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.maybeDigest(ctx)
 }
 
-// resumeAfterLimit clears each provider's usage limit once it has reset.
+// resumeAfterLimit clears each provider's usage limit once it has reset. The
+// snapshot c only says whether to look: a run may have set a later limit
+// since, so the limits to clear are chosen again from the state being
+// updated.
 func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
-	var reset []string
-	for p, until := range c.LimitUntil {
-		if !d.Now().Before(until) {
-			reset = append(reset, p)
-		}
-	}
-	if len(reset) == 0 {
+	if len(pipeline.ExpiredLimits(c.LimitUntil, d.Now())) == 0 {
 		return
 	}
-	sort.Strings(reset)
+	var reset []string
 	if _, err := config.UpdateControl(func(c *config.Control) {
+		reset = pipeline.ExpiredLimits(c.LimitUntil, d.Now())
 		for _, p := range reset {
 			delete(c.LimitUntil, p)
 		}
