@@ -40,6 +40,7 @@ func TestStatusWord(t *testing.T) {
 	}{
 		{"agent", beads.Bead{Status: "in_progress", Assignee: "factory-123", Labels: []string{beads.StageImplement}}, "working"},
 		{"hand claim", beads.Bead{Status: "in_progress", Assignee: "eric", Labels: []string{beads.StageImplement}}, "held:eric"},
+		{"taken over", beads.Bead{Status: "blocked", Labels: []string{beads.StageReview}}, "held"},
 		{"unstarted", beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}, "queued"},
 		{"review slot", beads.Bead{Status: "open", Labels: []string{beads.StageReview}}, "queued"},
 		{"ci", beads.Bead{Status: "open", Labels: []string{beads.StageCI}}, "waiting"},

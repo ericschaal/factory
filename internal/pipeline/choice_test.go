@@ -1,0 +1,50 @@
+package pipeline
+
+import (
+	"testing"
+
+	"github.com/ericschaal/factory/internal/contract"
+)
+
+func TestChoose(t *testing.T) {
+	q := func(pick string, leads ...string) *contract.Question {
+		cq := &contract.Question{Proposal: "I'll do it.", Pick: pick}
+		for i, l := range leads {
+			cq.Options = append(cq.Options, contract.Option{Choice: string(rune('a' + i)), Lead: l})
+		}
+		return cq
+	}
+	for _, c := range []struct {
+		name   string
+		s      State
+		choice string
+		want   Choice
+		ok     bool
+	}{
+		{"ok on a decision", State{Question: q("A", "", contract.LeadTakes)}, "ok",
+			Choice{Text: "OK: I'll do it.", Step: ChoiceAnswer}, true},
+		{"letter on a decision", State{Question: q("A", "", contract.LeadTakes)}, "A",
+			Choice{Text: "Go with A: a.", Step: ChoiceAnswer}, true},
+		{"take it over", State{Question: q("A", "", contract.LeadTakes)}, "B",
+			Choice{Text: "Go with B: b.", Step: ChoiceHold}, true},
+		{"act first", State{Question: q("A", "", contract.LeadActs)}, "B",
+			Choice{Text: "Go with B: b.", Step: ChoiceNote}, true},
+		{"ok on a pick that acts first", State{Question: q("A", contract.LeadActs, contract.LeadActs)}, "ok",
+			Choice{Text: "OK: I'll do it.", Step: ChoiceNote}, true},
+		{"pressed again", State{Question: q("A", "", contract.LeadActs), Answer: "Go with B: b."}, "B",
+			Choice{Text: "Go with B: b.", Step: ChoiceNoted}, true},
+		{"the reply after a note", State{Question: q("A", "", contract.LeadActs), Answer: "Go with B: b."}, "A",
+			Choice{Text: "Go with A: a.", Step: ChoiceAnswer}, true},
+		{"ok with no pick", State{Question: q("", contract.LeadActs, "")}, "ok",
+			Choice{Text: "OK: I'll do it.", Step: ChoiceAnswer}, true},
+		{"no such option", State{Question: q("A", "", "")}, "C", Choice{}, false},
+		{"no question", State{}, "ok", Choice{}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := Choose(c.s, c.choice)
+			if got != c.want || ok != c.ok {
+				t.Errorf("Choose(%q) = %+v, %v; want %+v, %v", c.choice, got, ok, c.want, c.ok)
+			}
+		})
+	}
+}

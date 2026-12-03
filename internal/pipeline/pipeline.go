@@ -254,7 +254,7 @@ func prProblem(v View, stage string) Action {
 				Ask:      "The bead is at " + stage + " but has no PR, again after a new implement run.",
 				Options: []contract.Option{
 					{Choice: "Send it back to stage:implement once more", Consequence: "a new run opens the PR; the branch's work is kept if it was pushed."},
-					{Choice: "Open the PR for the bead's branch by hand, then answer", Consequence: "the bead goes on from " + stage + "."},
+					{Choice: "Open the PR for the bead's branch by hand, then answer", Consequence: "the bead goes on from " + stage + ".", Lead: contract.LeadActs},
 				},
 				Pick: "A", Why: "it needs nothing from you, and a run that opens the PR is the normal path."}}
 	}

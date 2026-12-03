@@ -131,22 +131,51 @@ func (d *Dispatcher) repoByKey(key string) *Repo {
 }
 
 // choose answers the bead's question with the option the lead pressed: "ok"
-// for the recommended one, or a letter. The answer spells the option out,
-// so the next run's brief needs nothing else.
+// for the recommended one, or a letter. An option that asks the lead to act
+// first does not reopen the bead (pipeline.Choose).
 func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string) string {
-	_, q, err := r.question(ctx, id, qid)
+	tag := notify.Tag(r.Name, id)
+	b, s, err := r.question(ctx, id, qid)
 	if err != nil {
-		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
+		return fmt.Sprintf("%s: %v", tag, err)
 	}
-	text := "OK: " + q.Proposal
-	if choice != "ok" {
-		o, ok := q.Choice(choice)
-		if !ok {
-			return fmt.Sprintf("%s: the question has no option %s any more; reply with what to do.", notify.Tag(r.Name, id), choice)
+	c, ok := pipeline.Choose(s, choice)
+	if !ok {
+		return fmt.Sprintf("%s: the question has no option %s any more; reply with what to do.", tag, choice)
+	}
+	again := " Once you have, reply to this message, and the bead goes back to work with your words."
+	switch c.Step {
+	case pipeline.ChoiceNoted:
+		return tag + ": noted already." + again
+	case pipeline.ChoiceNote:
+		u := beads.Update{IfStatus: "blocked", Status: "blocked", State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
+		if err := d.chosen(ctx, r, b, u, c.Text); err != nil {
+			return tag + ": " + err.Error()
 		}
-		text = "Go with " + choice + ": " + o.Choice + "."
+		return tag + ": noted; it waits for you." + again
+	case pipeline.ChoiceHold:
+		u := beads.Update{IfStatus: "blocked", Status: "blocked", Remove: []string{beads.NeedsHuman}}
+		if err := d.chosen(ctx, r, b, u, c.Text); err != nil {
+			return tag + ": " + err.Error()
+		}
+		return fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
+			tag, id, strings.TrimPrefix(b.Stage(), "stage:"))
 	}
-	return d.answer(ctx, r, id, text)
+	return d.answer(ctx, r, id, c.Text)
+}
+
+// chosen writes u, the lead's choice text that does not reopen bead b, in a
+// write guarded on b still being blocked, then leaves the choice as a comment.
+func (d *Dispatcher) chosen(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
+	if err := r.BD.Update(ctx, b.ID, "", u); err != nil {
+		if errors.Is(err, beads.ErrGuard) {
+			return errors.New("not waiting on you any more: answered already?")
+		}
+		return err
+	}
+	_ = r.BD.Comment(ctx, b.ID, "", text)
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
+	return nil
 }
 
 // stop drops the bead from a Stop button, once it has checked that the bead
@@ -161,11 +190,12 @@ func (d *Dispatcher) stop(ctx context.Context, r *Repo, id, qid string) string {
 // more is Tell me more: the question in full, with a button for each
 // option. It changes nothing; the bead keeps waiting.
 func (d *Dispatcher) more(ctx context.Context, r *Repo, id, qid string) {
-	b, q, err := r.question(ctx, id, qid)
+	b, s, err := r.question(ctx, id, qid)
 	if err != nil {
 		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err), Thread: notify.Tag(r.Name, id)})
 		return
 	}
+	q := s.Question
 	n := notify.Notice{Kind: notify.Decision, Repo: r.Name, Bead: id, Title: b.Title, Line: q.Ask,
 		Body: strings.Split(strings.TrimSpace(q.OptionsText()), "\n")}
 	for i := range q.Options {
@@ -197,17 +227,17 @@ func (r *Repo) waiting(ctx context.Context, id, qid string) (*beads.Bead, pipeli
 	return b, s, nil
 }
 
-// question is a bead waiting on the lead, and the question it was asked,
-// provided qid matches that question's id.
-func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, *contract.Question, error) {
+// question is waiting, provided a question was recorded on the bead: its
+// state's Question is then set.
+func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, pipeline.State, error) {
 	b, s, err := r.waiting(ctx, id, qid)
 	if err != nil {
-		return nil, nil, err
+		return nil, s, err
 	}
 	if s.Question == nil || s.Question.Proposal == "" {
-		return nil, nil, errors.New("no question was recorded; reply with what to do")
+		return nil, s, errors.New("no question was recorded; reply with what to do")
 	}
-	return b, s.Question, nil
+	return b, s, nil
 }
 
 func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) string {
@@ -726,7 +756,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 }
 
 // statusWord says what a pipeline bead is doing now: the lead asked to drop
-// it (dropping), an agent is working on it, it waits for an agent slot
+// it (dropping), an agent is working on it, someone holds it by hand (a
+// claim, or blocked without a question), it waits for an agent slot
 // (queued), or it waits on CI or the merge line (waiting). A bead waiting on
 // the lead is not in the list.
 func statusWord(b *beads.Bead) string {
@@ -737,6 +768,8 @@ func statusWord(b *beads.Bead) string {
 		return "working"
 	case b.Status == "in_progress":
 		return "held:" + b.Assignee
+	case b.Status == "blocked":
+		return "held"
 	}
 	switch b.Stage() {
 	case beads.StageImplement, beads.StageChanges, beads.StageReview:

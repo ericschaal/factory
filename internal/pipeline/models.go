@@ -98,8 +98,8 @@ func labelWithoutBackend(v View, backends map[string]bool) Action {
 			Proposal: "I'll run it on the repo's usual implement models once you remove its model label.",
 			Ask:      "The bead asks for " + label + ", but " + why + ", so no run can start.",
 			Options: []contract.Option{
-				{Choice: "Remove the " + label + " label, then answer", Consequence: "the bead runs on the repo's implement models."},
-				{Choice: "Change the label to a model whose provider has a backend, then answer", Consequence: "the bead runs on that model."},
+				{Choice: "Remove the " + label + " label, then answer", Consequence: "the bead runs on the repo's implement models.", Lead: contract.LeadActs},
+				{Choice: "Change the label to a model whose provider has a backend, then answer", Consequence: "the bead runs on that model.", Lead: contract.LeadActs},
 			},
 			Pick: "A", Why: "the configured models are known to start; the label is the only thing in the way."}}
 }

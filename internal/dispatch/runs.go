@@ -379,7 +379,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 			Ask:      fmt.Sprintf("%s failed twice in a row at %s: %s. The run log is %s.", lr.start.Skill, after.Stage(), oneLine(why, 300), logPath(r, lr.id)),
 			Options: []contract.Option{
 				{Choice: "Try again in a fresh run", Consequence: "the bead goes back to work as it is."},
-				{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words."},
+				{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words.", Lead: contract.LeadActs},
 			},
 			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
 		}

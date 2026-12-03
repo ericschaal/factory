@@ -29,7 +29,7 @@ func done(in ImplementInput, head string) Implement {
 
 func TestImplementCheck(t *testing.T) {
 	moved := Worktree{Head: "h1", Clean: true, Ahead: 2}
-	q := &Question{Ask: "?", Options: []Option{{"a", "x"}, {"b", "y"}}, Pick: "A", Why: "w"}
+	q := &Question{Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 	cases := []struct {
 		name string
 		mode string
