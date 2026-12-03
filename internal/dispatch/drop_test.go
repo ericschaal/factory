@@ -261,6 +261,61 @@ func TestE2EDropFindsMerged(t *testing.T) {
 	}
 }
 
+// A PR that merged before the drop of a bead whose state cannot be read does
+// not close the bead out on a state it never read: the bead stays open with
+// its request, and the lead hears once that its state cannot be read.
+func TestE2EDropFindsMergedStateUnreadable(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		merge func(h *harness)
+	}{
+		{"read", func(h *harness) { h.gh.mergeByHand(h.t, 1) }},
+		{"close", func(h *harness) { h.gh.closeMerges = true }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.readyToMerge("Unread")
+			newer := map[string]int{"v": pipeline.StateVersion + 1}
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: newer, Add: []string{beads.DropRequested}}); err != nil {
+				t.Fatal(err)
+			}
+			c.merge(h)
+			h.tick()
+			h.tick()
+			b := h.show(id)
+			if b.Status == "closed" || !b.Has(beads.DropRequested) {
+				t.Fatalf("bead %s, closed %q, labels %v; want open with its drop request\n%s", b.Status, b.CloseReason, b.Labels, h.out.String())
+			}
+			if h.closedEvents(id, "merged") != 0 || h.closedEvents(id, "dropped") != 0 {
+				t.Errorf("events: merged %d, dropped %d", h.closedEvents(id, "merged"), h.closedEvents(id, "dropped"))
+			}
+			texts := h.n.texts()
+			if n := strings.Count(texts, "saved progress cannot be read"); n != 1 {
+				t.Errorf("%d unreadable notices, want 1:\n%s", n, texts)
+			}
+			if strings.Contains(texts, "merged before the drop") || h.dropNotices() != 0 {
+				t.Errorf("notices:\n%s", texts)
+			}
+		})
+	}
+}
+
+// A drop whose state cannot be read and whose PR is open still drops: the PR
+// is found by its branch.
+func TestE2EDropStateUnreadable(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Unread")
+	newer := map[string]int{"v": pipeline.StateVersion + 1}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: newer, Add: []string{beads.DropRequested}}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	h.assertDropped(id)
+	if h.dropNotices() != 1 {
+		t.Errorf("notices:\n%s", h.n.texts())
+	}
+}
+
 // Killed mid-drop: the PR is closed, the bead still open with its request;
 // the next tick finishes the drop.
 func TestE2EDropFinishedAfterKill(t *testing.T) {

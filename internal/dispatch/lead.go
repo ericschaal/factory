@@ -267,11 +267,14 @@ func tooLateToDrop(tag string, b *beads.Bead) string {
 // dropBead is the one drop step: close the bead's PR with a comment if it
 // is open, remove the worktree and branches, take the beads it blocks out of
 // the queue (unreadyDependents), close the bead as dropped for why. A PR that
-// merged first is closed out as merged instead, and dropped is false. Each
-// step can run twice, and the bead closes last, so a drop that stopped
-// halfway is finished by the next one. dependents are the lines for the
-// lead's notice about the beads it blocks, none when it blocks nothing open.
-func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why string) (dropped bool, dependents []string, err error) {
+// merged first is closed out as merged instead, and dropped is false; unless
+// stateErr says v.State was not read, as the close-out would file none of its
+// follow-ups: then the bead is left alone, request and all, and the lead told
+// (unreadable). Each step can run twice, and the bead closes last, so a drop
+// that stopped halfway is finished by the next one. dependents are the lines
+// for the lead's notice about the beads it blocks, none when it blocks
+// nothing open.
+func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, stateErr error, why string) (dropped bool, dependents []string, err error) {
 	b, pr := v.Bead, v.PR
 	if pr != nil && pr.State == github.PROpen {
 		if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped ("+why+")."); err != nil {
@@ -284,6 +287,10 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, why
 		}
 	}
 	if _, ok := pipeline.DropPR(v.PR, why).(pipeline.PostMerge); ok {
+		if stateErr != nil {
+			d.unreadable(ctx, r, b, stateErr)
+			return false, nil, nil
+		}
 		return false, nil, d.mergedFirst(ctx, r, v)
 	}
 	branch, link := "bead/"+b.ID, ""
