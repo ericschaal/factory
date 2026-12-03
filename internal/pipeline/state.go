@@ -171,14 +171,16 @@ func Step(s State, e Event) State {
 	default:
 		s.Failures = 0
 	}
-	if !dispatcher {
+	// A hand-up hands nothing on either: the next run still owes the
+	// lead's answer.
+	handedUp := d.Implement != nil && d.Implement.Outcome == contract.OutcomeAdvanced
+	if !dispatcher && !handedUp {
 		s.Answer = ""
 	}
 	switch d.Skill {
 	case runrec.SkillImplement:
 		// An escalation or a hand-up hands nothing on: the next run still
 		// owes the review items, CI failures or update.
-		handedUp := d.Implement != nil && d.Implement.Outcome == contract.OutcomeAdvanced
 		if d.Outcome != beads.NeedsHuman && !handedUp {
 			s.Changes = ""
 		}

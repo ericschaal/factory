@@ -86,7 +86,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: wt,
 		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
-		HandUp: pipeline.CanHandUp(b, r.Cfg.Models), HandedUp: s.HandedUp,
+		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
 	}
 	if fresh && in.Setup != "" {
 		if out, err := runSetup(ctx, wt, in.Setup); err != nil {

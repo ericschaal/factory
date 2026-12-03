@@ -57,12 +57,12 @@ func tierModels(b *beads.Bead, m config.Models) []string {
 	return m.Implement
 }
 
-// CanHandUp reports whether an implement run on b may hand it up to the
-// advanced models: only when that changes the models it runs on. Not for a
-// bead already advanced or pinned by a model: label, nor when the two lists
-// are the same.
-func CanHandUp(b *beads.Bead, m config.Models) bool {
-	return !b.Has(beads.TierAdvanced) && b.ModelOverride() == "" && !slices.Equal(m.Implement, m.ImplementAdvanced)
+// CanHandUp reports whether an implement run on model may hand b up to the
+// advanced models: only when that changes the model the next run starts on.
+// Not for a bead already advanced or pinned by a model: label, nor for a run
+// already on an advanced model (which covers identical lists).
+func CanHandUp(b *beads.Bead, m config.Models, model string) bool {
+	return !b.Has(beads.TierAdvanced) && b.ModelOverride() == "" && !slices.Contains(m.ImplementAdvanced, model)
 }
 
 // ReviewModel picks the reviewer from the review models, preferring one that

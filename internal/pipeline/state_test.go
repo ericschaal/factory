@@ -70,6 +70,8 @@ func TestStepChangesAndAnswer(t *testing.T) {
 			fold(review, ev(2, runrec.Doc{Mode: runrec.ModeModel, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a hand-up leaves it for the advanced run",
 			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, ""},
+		{"a hand-up keeps the lead's answer for the advanced run",
+			fold(review, answer("A."), ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, "A."},
 		{"a plan run leaves it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), ChangesReview, ""},
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}

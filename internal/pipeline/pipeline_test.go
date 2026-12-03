@@ -231,19 +231,25 @@ func TestCanHandUp(t *testing.T) {
 	two.Implement, two.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
 	same := two
 	same.ImplementAdvanced = two.Implement
+	overlap := two
+	overlap.Implement = config.ModelList{"claude:claude-sonnet-5-5", "claude:claude-opus-5-5"}
+	const sonnet, opus = "claude:claude-sonnet-5-5", "claude:claude-opus-5-5"
 	for _, c := range []struct {
-		name string
-		b    *beads.Bead
-		m    config.Models
-		want bool
+		name  string
+		b     *beads.Bead
+		m     config.Models
+		model string
+		want  bool
 	}{
-		{"default bead", bead("b", beads.StageImplement), two, true},
-		{"already advanced", bead("b", beads.StageImplement, beads.TierAdvanced), two, false},
-		{"pinned", bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), two, false},
-		{"same lists", bead("b", beads.StageImplement), same, false},
+		{"default bead", bead("b", beads.StageImplement), two, sonnet, true},
+		{"already advanced", bead("b", beads.StageImplement, beads.TierAdvanced), two, sonnet, false},
+		{"pinned", bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), two, sonnet, false},
+		{"same lists", bead("b", beads.StageImplement), same, sonnet, false},
+		{"overlapping lists, default model", bead("b", beads.StageImplement), overlap, sonnet, true},
+		{"overlapping lists, advanced model", bead("b", beads.StageImplement), overlap, opus, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := CanHandUp(c.b, c.m); got != c.want {
+			if got := CanHandUp(c.b, c.m, c.model); got != c.want {
 				t.Errorf("CanHandUp = %v, want %v", got, c.want)
 			}
 		})
