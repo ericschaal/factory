@@ -1621,6 +1621,61 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	}
 }
 
+// A merged bead whose follow-ups cannot be checked for duplicates, because
+// bd list fails, stays open with a reason in the output; once bd lists
+// again, the follow-up is filed and the bead closed.
+func TestE2EFollowupListFailureIsLogged(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Follow me", "f.txt", "f\n")
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		rev.Followups = []contract.Followup{{Title: "Trim the input", Type: "bug", Priority: 2, Why: "f.txt keeps trailing spaces"}}
+		return rev
+	}
+	// The wrapper fails only the list of every status, which postMerge reads
+	// for duplicates, and only while the flag file is there.
+	flag := filepath.Join(t.TempDir(), "fail")
+	writeFile(t, flag, "")
+	wrapper := filepath.Join(t.TempDir(), "bd")
+	writeFile(t, wrapper, "#!/bin/sh\nif [ -e "+flag+" ] && [ \"$1\" = list ]; then\n"+
+		"  case \"$*\" in *deferred,closed*) echo 'bd list: database locked' >&2; exit 1;; esac\nfi\nexec bd \"$@\"\n")
+	if err := os.Chmod(wrapper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.bd.Bin = wrapper
+	want := "t " + id + ": follow-ups: list beads: "
+	logged := func() bool {
+		for _, l := range strings.Split(h.out.String(), "\n") {
+			if strings.Contains(l, want) && strings.Contains(l, "database locked") {
+				return true
+			}
+		}
+		return false
+	}
+	h.until("the list failure logged", 30, logged)
+	if b := h.show(id); b.Status == "closed" {
+		t.Fatalf("closed although follow-ups could not be checked")
+	}
+	if _, err := os.Stat(h.r.Git.WorktreePath(id)); err != nil {
+		t.Errorf("worktree removed although follow-ups could not be checked: %v", err)
+	}
+
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	h.until("closed", 5, h.closed(id))
+	all, _ := h.bd.List(h.ctx, "open", "")
+	n := 0
+	for _, b := range all {
+		if b.Title == "Trim the input" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("follow-up filed %d times, want once\n--- dispatcher output\n%s", n, h.out.String())
+	}
+}
+
 // The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
 // branch adopted, which the pipeline then reviews and merges.
@@ -2021,5 +2076,72 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 				t.Errorf("next run %+v resumed=%v, want %v (stopped run in %s)", next, resumed, c.wantResume, stopped.Dir)
 			}
 		})
+	}
+}
+
+// A fix round that committed its CI fix and was stopped before handing it
+// over leaves a commit the PR lacks; the next round finds the fix there,
+// returns done without a new commit, and the dispatcher pushes it.
+func TestE2EStoppedFixRoundIsPushedByTheNext(t *testing.T) {
+	h := newHarness(t, 1, false)
+	var mu sync.Mutex
+	first := ""
+	h.gh.ci = func(head string, _ int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if first == "" {
+			first = head
+		}
+		if head == first {
+			return "fail"
+		}
+		return "pass"
+	}
+	var rounds atomic.Int32
+	fix := make(chan string, 1)
+	var next contract.ImplementInput
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema == reviewSchema {
+			return h.review
+		}
+		if h.job(s).Implement.In.Mode != "changes" {
+			return h.implement
+		}
+		switch rounds.Add(1) {
+		case 1: // commits the fix, then is stopped
+			return func(_ context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+				run(h.t, s.Dir, "git", "commit", "-q", "--allow-empty", "-m", "fix: CI")
+				fix <- run(h.t, s.Dir, "git", "rev-parse", "HEAD")
+				<-killed
+				return agent.Result{Killed: true}
+			}
+		default: // finds the fix there and commits nothing
+			return func(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+				in := h.job(s).Implement.In
+				mu.Lock()
+				next = in
+				mu.Unlock()
+				out := contract.Implement{Outcome: "done", Summary: "the earlier round's fix", Tested: run(h.t, s.Dir, "git", "rev-parse", "HEAD"),
+					Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
+				for _, c := range in.Criteria {
+					out.Criteria = append(out.Criteria, contract.Evidence{N: c.N, Evidence: "fake test"})
+				}
+				return result(out)
+			}
+		}
+	}
+	id := h.bead("Stopped fix", "f.txt", "f\n")
+	h.until("the fix round started", 40, func() bool { return rounds.Load() == 1 && len(fix) == 1 })
+	h.d.Shutdown()
+	sha := <-fix
+	h.until("the fix pushed", 20, func() bool { return h.headOf(id) == sha })
+	if h.show(id).Has(beads.NeedsHuman) {
+		t.Errorf("the next round escalated:\n%s", h.out.String())
+	}
+	mu.Lock()
+	in := next
+	mu.Unlock()
+	if in.Start != sha || in.PR == nil || in.PR.Head == sha || !strings.Contains(in.Brief(), "The worktree has commits the PR") {
+		t.Errorf("next round's input: start %s, PR %+v, want start %s ahead of the PR, said in the brief", in.Start, in.PR, sha)
 	}
 }

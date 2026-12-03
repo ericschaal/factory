@@ -77,6 +77,30 @@ func TestBuildDigest(t *testing.T) {
 			t.Errorf("markdown lacks %q:\n%s", sub, md)
 		}
 	}
+
+	// A staged bead the lead set aside, or that waits on something else, is
+	// not stuck however stale its record; with needs-human it still waits.
+	for _, tc := range []struct {
+		name           string
+		bead           beads.Bead
+		waiting, stuck bool
+	}{
+		{"stale deferred", mk("x", "stage:review", "deferred"), false, false},
+		{"stale blocked without needs-human", mk("x", "stage:ci", "blocked"), false, false},
+		{"stale deferred with needs-human", mk("x", "stage:review", "deferred", beads.NeedsHuman), true, false},
+		{"stale blocked with needs-human", mk("x", "stage:ci", "blocked", beads.NeedsHuman), true, false},
+		{"stale open", mk("x", "stage:review", "open"), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BuildDigest([]DigestBead{{Bead: tc.bead, State: digestState(100*time.Hour, "")}}, nil, today, digestNow)
+			if got := len(d.Waiting) == 1; got != tc.waiting {
+				t.Errorf("waiting = %v, want %v", d.Waiting, tc.waiting)
+			}
+			if got := len(d.Stuck) == 1; got != tc.stuck {
+				t.Errorf("stuck = %v, want %v", d.Stuck, tc.stuck)
+			}
+		})
+	}
 }
 
 func TestDigestEmpty(t *testing.T) {

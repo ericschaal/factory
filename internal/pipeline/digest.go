@@ -160,7 +160,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 				q = db.State.Question.Proposal
 			}
 			d.Waiting = append(d.Waiting, Waiting{ID: b.ID, Title: b.Title, Stage: b.Stage(), Question: q, Since: since})
-		case Dispatchable(&b) && b.Status != "in_progress" && hasRecord && now.Sub(since) > DigestStuckAfter:
+		case Dispatchable(&b) && b.Status == "open" && hasRecord && now.Sub(since) > DigestStuckAfter:
 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
 		}
 	}

@@ -318,7 +318,8 @@ func ciHandoff(ci github.CI) string {
 // updated and merged; the rest wait. A PR with a clean update in flight
 // keeps the head until it merges or fails; NextMerge decides its merge at
 // now. With GitHub's merge queue, every approved, green PR is handed to the
-// queue once per head, and the queue keeps them fresh.
+// queue once per head, and the queue keeps them fresh, or with auto-merge
+// off waits for the lead.
 //
 // Before a bead can take a place in the line, its own facts must hold:
 // merged PRs are closed out, new code goes back through CI and review, and a
@@ -367,6 +368,8 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 			switch {
 			case v.CI.State != github.CIPass:
 				out[id] = Wait{Reason: "CI running"}
+			case !p.AutoMerge:
+				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 			case v.State.MergesAt(v.PR.HeadRefOid).Count > 0:
 				out[id] = Wait{Reason: "in GitHub's merge queue"}
 			default:

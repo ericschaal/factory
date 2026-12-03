@@ -58,15 +58,22 @@ type PR struct {
 
 // Check is one entry of statusCheckRollup: a CheckRun or a StatusContext.
 type Check struct {
-	Typename   string `json:"__typename"`
-	Name       string `json:"name"`
-	Context    string `json:"context"`
-	Status     string `json:"status"`     // CheckRun: QUEUED, IN_PROGRESS, COMPLETED
-	Conclusion string `json:"conclusion"` // CheckRun: SUCCESS, FAILURE, ...
-	State      string `json:"state"`      // StatusContext: SUCCESS, PENDING, FAILURE, ERROR
-	DetailsURL string `json:"detailsUrl"`
-	TargetURL  string `json:"targetUrl"`
+	Typename     string `json:"__typename"`
+	Name         string `json:"name"`
+	WorkflowName string `json:"workflowName"` // CheckRun of an Actions job
+	Context      string `json:"context"`
+	Status       string `json:"status"`     // CheckRun: QUEUED, IN_PROGRESS, COMPLETED
+	Conclusion   string `json:"conclusion"` // CheckRun: SUCCESS, FAILURE, ...
+	State        string `json:"state"`      // StatusContext: SUCCESS, PENDING, FAILURE, ERROR
+	DetailsURL   string `json:"detailsUrl"`
+	TargetURL    string `json:"targetUrl"`
 }
+
+// checkKey tells checks apart: two workflows may each have a job of the same
+// name, while a rerun of a job has its key and replaces it.
+type checkKey struct{ workflow, label string }
+
+func (c Check) key() checkKey { return checkKey{c.WorkflowName, c.Label()} }
 
 // Label returns the check's name.
 func (c Check) Label() string {
@@ -113,16 +120,22 @@ type CI struct {
 }
 
 // Evaluate judges checks against the required names. With no required names,
-// every reported check must pass. No checks at all is pending, never green:
-// CI may not have reported yet.
+// every reported check must pass. A name stands for every check of that name,
+// one per workflow. No checks at all is pending, never green: CI may not have
+// reported yet.
 func Evaluate(checks []Check, required []string) CI {
-	latest := map[string]Check{}
+	latest := map[checkKey]Check{}
+	byName := map[string][]checkKey{}
 	var order []string
 	for _, c := range checks {
-		if _, seen := latest[c.Label()]; !seen {
-			order = append(order, c.Label())
+		k := c.key()
+		if _, seen := latest[k]; !seen {
+			if _, named := byName[k.label]; !named {
+				order = append(order, k.label)
+			}
+			byName[k.label] = append(byName[k.label], k)
 		}
-		latest[c.Label()] = c // a re-run comes later in the rollup
+		latest[k] = c // a re-run comes later in the rollup
 	}
 	names := required
 	if len(names) == 0 {
@@ -133,20 +146,23 @@ func Evaluate(checks []Check, required []string) CI {
 	}
 	ci := CI{State: CIPass}
 	for _, n := range names {
-		c, ok := latest[n]
+		keys, ok := byName[n]
 		if !ok {
 			if ci.State == CIPass {
 				ci.State = CIPending
 			}
 			continue
 		}
-		switch c.result() {
-		case CIFail:
-			ci.Failed = append(ci.Failed, c)
-		case CIPending:
-			ci.Pending = append(ci.Pending, c)
-			if ci.State == CIPass {
-				ci.State = CIPending
+		for _, k := range keys {
+			c := latest[k]
+			switch c.result() {
+			case CIFail:
+				ci.Failed = append(ci.Failed, c)
+			case CIPending:
+				ci.Pending = append(ci.Pending, c)
+				if ci.State == CIPass {
+					ci.State = CIPending
+				}
 			}
 		}
 	}
@@ -251,7 +267,7 @@ const commitChecksQuery = `query($owner: String!, $name: String!, $ref: String!)
           contexts(first: 100) {
             nodes {
               __typename
-              ... on CheckRun { name status conclusion detailsUrl }
+              ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
               ... on StatusContext { context state targetUrl }
             }
           }
@@ -260,6 +276,19 @@ const commitChecksQuery = `query($owner: String!, $name: String!, $ref: String!)
     }
   }
 }`
+
+// checkNode is a rollup node as GraphQL returns it: a CheckRun's workflow
+// name is nested, where gh pr view flattens it into workflowName.
+type checkNode struct {
+	Check
+	CheckSuite *struct {
+		WorkflowRun *struct {
+			Workflow struct {
+				Name string `json:"name"`
+			} `json:"workflow"`
+		} `json:"workflowRun"`
+	} `json:"checkSuite"`
+}
 
 // Checks reads the commit at ref (a branch name) and its checks, in one
 // call. gh fills in the checkout's owner and repo.
@@ -272,7 +301,7 @@ func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
 					CommittedDate     time.Time `json:"committedDate"`
 					StatusCheckRollup *struct {
 						Contexts struct {
-							Nodes []Check `json:"nodes"`
+							Nodes []checkNode `json:"nodes"`
 						} `json:"contexts"`
 					} `json:"statusCheckRollup"`
 				} `json:"object"`
@@ -288,7 +317,13 @@ func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
 	}
 	cm := &Commit{Oid: o.Oid, CommittedAt: o.CommittedDate}
 	if o.StatusCheckRollup != nil {
-		cm.Checks = o.StatusCheckRollup.Contexts.Nodes
+		for _, n := range o.StatusCheckRollup.Contexts.Nodes {
+			c := n.Check
+			if s := n.CheckSuite; s != nil && s.WorkflowRun != nil {
+				c.WorkflowName = s.WorkflowRun.Workflow.Name
+			}
+			cm.Checks = append(cm.Checks, c)
+		}
 	}
 	return cm, nil
 }

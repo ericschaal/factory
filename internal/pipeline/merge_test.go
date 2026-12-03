@@ -102,7 +102,7 @@ func TestMergeLineAsksNextMerge(t *testing.T) {
 
 func TestMergeLineEnqueuesOncePerHead(t *testing.T) {
 	p := policy()
-	p.MergeQueue = true
+	p.MergeQueue, p.AutoMerge = true, true
 	v := line("a", "h1", "h1", t0, true)
 	if got := describe(MergeLine([]View{v}, p, t0)["a"]); got != "Enqueue" {
 		t.Fatalf("first: %s, want Enqueue", got)
