@@ -18,7 +18,7 @@ product owner does in a weekly refinement meeting:
 The dispatcher wrote everything you need into the brief named in your prompt:
 - the repo's charter,
 - the backlog beads you may touch, with their text,
-- whether you may make a bead ready this round.
+- how many beads you may make ready this round.
 
 When you finish, it checks your result against that brief. Then it applies
 each move with a guard. A bead someone edited since the brief is skipped, not
@@ -31,7 +31,7 @@ the checks.
 
 ## Read
 
-1. The brief: charter, backlog, and whether a ready slot is free.
+1. The brief: charter, backlog, and how many beads you may make ready.
 2. The repo's `CLAUDE.md` / `AGENTS.md`.
 3. For each bead you consider, the code it is about. Is the problem still
    there? Is it already fixed? Is it a duplicate of another bead? A move
@@ -45,7 +45,7 @@ the few beads you act on, and leave the rest as they are.
 Each move names one backlog bead, an action and a one-line reason. The lead
 reads the reasons in the report, so make them say why.
 
-- **ready**: the one bead that should be worked on next, with a full spec:
+- **ready**: the beads that should be worked on next, with a full spec:
   - a title that says the change;
   - a description of what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
@@ -54,9 +54,11 @@ reads the reasons in the report, so make them say why.
   - a design naming the files and an `Out of scope:` line;
   - size `s` or `m`, and a priority.
 
-  Make at most one bead ready, and none when the brief says one is still in
-  flight. This is what keeps small work moving without crowding out the
-  lead's own work. Prefer a small, clearly worthwhile item over a big one.
+  Make no more ready than the brief allows. While the lead has other work
+  going, that is one at a time, so small work keeps moving without crowding
+  theirs out. When nothing else is going, it can be several, so idle run
+  slots get used. That is an upper bound, not a target: make ready only what
+  is clearly worth doing. Prefer small items over big ones.
 - **update**: rewrite a bead's spec or priority and leave it waiting. Use it
   when two beads describe related work. Widen one bead's spec to cover both,
   and close the other (if closable) as folded into it.

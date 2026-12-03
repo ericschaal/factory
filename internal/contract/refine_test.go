@@ -21,6 +21,7 @@ func TestRefineCheck(t *testing.T) {
 			{ID: "h-1", Title: "Lead's idea", Type: "task", Status: "open"},
 		},
 		Titles: []string{"taken", "dropped earlier"},
+		Ready:  1,
 	}
 	spec := func(edit ...func(*Respec)) *Respec {
 		s := &Respec{Title: "Do it", Description: "why", Criteria: []string{"a test shows it"}, Design: "x.go. Out of scope: y.", Size: "s", Priority: 2}
@@ -29,8 +30,8 @@ func TestRefineCheck(t *testing.T) {
 		}
 		return s
 	}
-	inFlight := in
-	inFlight.InFlight = true
+	inFlight, idle := in, in
+	inFlight.Ready, idle.Ready = 0, 2
 	cases := []struct {
 		name string
 		in   RefineInput
@@ -43,8 +44,9 @@ func TestRefineCheck(t *testing.T) {
 		{"update keeps it waiting", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "sharper", Spec: spec(func(s *Respec) { s.Criteria, s.Design = nil, "" })}}}, ""},
 		{"not in backlog", in, Refine{Moves: []Move{{ID: "q-9", Action: "defer", Reason: "x"}}}, "not in the backlog"},
 		{"two moves", in, Refine{Moves: []Move{{ID: "h-1", Action: "defer", Reason: "x"}, {ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, "more than one move"},
-		{"two ready", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "h-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, "at most one bead ready"},
-		{"ready while one is in flight", inFlight, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}}}, "still in flight"},
+		{"two ready", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "h-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, "at most 1 bead(s) ready"},
+		{"two ready with two slots", idle, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "h-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, ""},
+		{"ready with no slot", inFlight, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}}}, "at most 0 bead(s) ready"},
 		{"ready without criteria", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Criteria = nil })}}}, "needs acceptance criteria"},
 		{"ready without out of scope", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Design = "x.go" })}}}, "out of scope"},
 		{"ready without spec", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x"}}}, "give a spec"},

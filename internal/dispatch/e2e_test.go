@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,8 @@ type harness struct {
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
 	claimFlaky bool
+	// alreadyFixed: a changes run for review items commits nothing.
+	alreadyFixed bool
 	// tweak changes an implement result before it is returned.
 	tweak func(in contract.ImplementInput, s agent.Spec, out *contract.Implement)
 	// verdict decides a review from its input; nil approves everything.
@@ -237,6 +240,7 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 		git("commit", "-q", "--no-edit")
 	case in.Merge == "clean", s.Resume && strings.Contains(s.Prompt, "rejected"):
 		// A clean update needs no commit; a repair turn fixes only the result.
+	case in.Mode == "changes" && h.alreadyFixed && len(in.Items) > 0:
 	case in.Mode == "changes":
 		git("commit", "-q", "--allow-empty", "-m", "fix: "+in.Bead.ID)
 	default:
@@ -321,8 +325,56 @@ func TestE2EBehindPRIsUpdatedAndMergedWithoutReReview(t *testing.T) {
 	if _, err := os.Stat(h.r.Git.WorktreePath(a)); !os.IsNotExist(err) {
 		t.Errorf("worktree for %s not removed", a)
 	}
-	if !strings.Contains(h.n.texts(), "Merged:") {
+	if !strings.Contains(h.n.texts(), "✅ Merged") {
 		t.Errorf("no merge notice: %s", h.n.texts())
+	}
+}
+
+// GitHub dropped the event that starts CI: after NoChecksAfter, a PR the base
+// moved past is updated, which starts CI. The update moved the remote branch,
+// so the author's next run (CI failed on the new head) fast-forwards its
+// worktree first, and its push goes through.
+func TestE2ENoChecksUpdatesTheBranch(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Add a", "a.txt", "a\n")
+	var mu sync.Mutex
+	first := ""
+	h.gh.ci = func(head string, attempt int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case first == "" || head == first:
+			first = head
+			return "none"
+		case attempt == 0 && !strings.HasPrefix(first, "done:"):
+			first = "done:" + first // fail once, on the updated head
+			return "fail"
+		}
+		return "pass"
+	}
+	h.until("PR open", 10, func() bool { return h.show(id).Stage() == beads.StageCI })
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+	h.tick()
+	if h.show(id).Stage() != beads.StageCI {
+		t.Fatalf("moved before NoChecksAfter: %s", h.show(id).Stage())
+	}
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	h.until("merged", 30, h.closed(id))
+	evs, _ := events.Read(events.Path(h.repo))
+	restarts := 0
+	for _, e := range evs {
+		if e.Event == "ci.restart" {
+			restarts++
+		}
+		if e.Event == "ci.none" {
+			t.Errorf("the lead was told: %+v", e)
+		}
+	}
+	if restarts != 1 {
+		t.Errorf("%d CI restarts, want 1:\n%s", restarts, h.out.String())
 	}
 }
 
@@ -397,7 +449,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
 		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1])
 	}
-	if !strings.Contains(h.n.texts(), "Stuck: ") || !h.n.hasButton("Retry") {
+	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !h.n.hasButton("Retry") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
 	if strings.Contains(recs[len(recs)-1].Question.Text(), "Drop") {
@@ -905,9 +957,10 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 func TestE2EReviewRepairsRunOut(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Never valid", "n.txt", "n\n")
-	turns := 0
+	// The retry run may still be writing when the test reads.
+	var turns atomic.Int32
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
-		turns++
+		turns.Add(1)
 		rev := approve(in)
 		rev.Criteria = rev.Criteria[1:] // never answers criterion 1
 		return rev
@@ -917,8 +970,8 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 	}
 	h.until("the review run failed", 30, failed)
 	// The same tick may already have started the retry, so count at least.
-	if turns < 1+pipeline.MaxRepairs {
-		t.Errorf("%d turns, want %d (the run and its repairs)", turns, 1+pipeline.MaxRepairs)
+	if n := int(turns.Load()); n < 1+pipeline.MaxRepairs {
+		t.Errorf("%d turns, want %d (the run and its repairs)", n, 1+pipeline.MaxRepairs)
 	}
 	var fail *runrec.Doc
 	for _, r := range h.records(id) {
@@ -938,12 +991,19 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 // The implement contract end to end: a result that claims a test run at
 // another sha is repaired; the dispatcher pushes, opens the PR with a body
 // built from the result, files the discovered bead once, and after a review
-// answers its items on the PR by number.
+// answers its items on the PR by number. The review's item was already met,
+// so the changes run commits nothing: its result still goes back to review,
+// with the PR body rewritten from it.
 func TestE2ETypedImplement(t *testing.T) {
 	h := newHarness(t, 1, true)
+	h.alreadyFixed = true
 	id := h.bead("Typed impl", "i.txt", "i\n")
 	var repairs []string
+	var round2Body string
 	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode == "changes" {
+			out.Summary = "already tested in i_test"
+		}
 		if in.Mode == "new" {
 			out.Discovered = []contract.BeadSpec{{Title: "Rename the helper", Type: "chore", Priority: 3, Description: "it says the wrong thing",
 				Criteria: []string{"the helper is renamed"}}}
@@ -961,9 +1021,13 @@ func TestE2ETypedImplement(t *testing.T) {
 			rev.Changes = []contract.Change{{Kind: "tests", File: "i.txt", Problem: "untested", Fix: "test it"}}
 			return rev
 		}
+		round2Body = in.PR.Body
 		return approve(in)
 	}
 	h.until("merged", 30, h.closed(id))
+	if !strings.Contains(round2Body, "already tested in i_test") || !strings.Contains(round2Body, "## Filed\n") {
+		t.Errorf("round 2 reviewed the body:\n%s", round2Body)
+	}
 	if len(repairs) != 1 || !strings.Contains(repairs[0], `"0000000" is not the head`) {
 		t.Fatalf("repairs %q", repairs)
 	}
@@ -993,6 +1057,44 @@ func TestE2ETypedImplement(t *testing.T) {
 		if r.Skill == runrec.SkillImplement && (r.Implement == nil || r.Head == "") {
 			t.Errorf("implement record not typed: %+v", r)
 		}
+	}
+}
+
+// An author who escalates in changes mode still owes the review items after
+// the lead answers: the next run gets them with the answer, and may hand the
+// head on unchanged when they are already met.
+func TestE2EAnswerKeepsReviewItems(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.alreadyFixed = true
+	id := h.bead("Ask first", "q.txt", "q\n")
+	var changesRuns []contract.ImplementInput
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode != "changes" {
+			return
+		}
+		changesRuns = append(changesRuns, in)
+		if len(changesRuns) == 1 {
+			out.Outcome, out.Tested = "escalate", ""
+			out.Question = &contract.Question{Ask: "Already met?",
+				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "q.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if _, err := Answer(h.ctx, h.r, id, "It is met; hand it on."); err != nil {
+		t.Fatal(err)
+	}
+	h.until("merged", 30, h.closed(id))
+	if len(changesRuns) != 2 || len(changesRuns[1].Items) != 1 || changesRuns[1].Answer != "It is met; hand it on." ||
+		changesRuns[1].Start != changesRuns[0].Start {
+		t.Fatalf("changes runs: %+v", changesRuns)
 	}
 }
 

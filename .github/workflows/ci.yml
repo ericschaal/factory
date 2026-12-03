@@ -24,5 +24,34 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go build ./...
       - run: go vet ./...
-      # The end-to-end tests need bd and skip without it; the CI runner has none.
-      - run: go test ./... -count=1
+      # The end-to-end tests in internal/dispatch skip without bd. They run it
+      # with --proxied-server, which spawns dolt from PATH, and their git
+      # commits need an identity.
+      - name: install bd and dolt
+        env:
+          BD_VERSION: 1.3.4
+          BD_SHA256: 175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a
+          DOLT_VERSION: 2.7.8
+          DOLT_SHA256: 65d157750ba0d44e88baa16c675d34cdc8489cba2e17d656fb1a671d8213469d
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          curl -fsSLo bd.tar.gz "https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_amd64.tar.gz"
+          echo "$BD_SHA256  bd.tar.gz" | sha256sum -c -
+          tar -xzf bd.tar.gz -C "$bin" bd
+          curl -fsSLo dolt.tar.gz "https://github.com/dolthub/dolt/releases/download/v${DOLT_VERSION}/dolt-linux-amd64.tar.gz"
+          echo "$DOLT_SHA256  dolt.tar.gz" | sha256sum -c -
+          tar -xzf dolt.tar.gz --strip-components=2 -C "$bin" dolt-linux-amd64/bin/dolt
+          echo "$bin" >> "$GITHUB_PATH"
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+      - run: bd version && dolt version
+      # Verbose, and failing if bd was missing, so the log shows the
+      # end-to-end tests ran.
+      - name: go test
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log"
+          ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"

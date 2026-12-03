@@ -85,6 +85,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		default:
 			d.act(ctx, r, v, a)
 		}
+		if pipeline.NoChecks(v, d.Now()) {
+			d.noChecks(ctx, r, v)
+		}
 	}
 	for id, a := range pipeline.MergeLine(merge, p) {
 		for _, v := range merge {
@@ -220,6 +223,16 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s is not fetched yet", head)
 	}
+	if b.Stage() == beads.StageCI && len(v.PR.Checks) == 0 {
+		upToDate, err := r.Git.IsAncestor(ctx, base, head)
+		if err != nil {
+			return v, err
+		}
+		v.BaseAhead = !upToDate
+		if v.HeadAt, err = r.Git.CommitTime(ctx, head); err != nil {
+			return v, err
+		}
+	}
 	if b.Stage() == beads.StageMerge {
 		strict := r.rules == nil || r.rules.Strict
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
@@ -272,6 +285,11 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	// A refinement round holds a slot like any run.
 	slots := pipeline.Slots{Global: ctrl.Cap - len(d.liveRuns()) - d.refining(nil), Repo: d.Global.RepoCap - len(d.liveIn(r)) - d.refining(r)}
+	for _, lr := range d.liveIn(r) {
+		if lr.bead.Has(pipeline.Refined) {
+			slots.Refined++
+		}
+	}
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
 		s, err := r.state(ctx, c.Bead)
 		if err != nil {
@@ -322,7 +340,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 		}
 	case pipeline.UpdateBranch:
-		d.updateBranch(ctx, r, v)
+		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a)
 	case pipeline.Enqueue:
@@ -349,7 +367,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		ev.Event, ev.Detail = events.ReadyToMerge, a.Head
 		if ok, _ := r.Log.Once(ev); ok {
 			d.send(ctx, notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
-				Line: "Reviewed and green. Merge it when you are ready."}.Message())
+				Line: "Reviewed and green; merge when you are ready."}.Message())
 		}
 	}
 }
@@ -477,4 +495,23 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, bs []pipeline.NewBe
 		_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "from " + nb.DiscoveredFrom})
 	}
 	return true
+}
+
+// noChecks restarts CI on a PR head with no checks, or tells the lead. It
+// updates the branch from the base once per head (the new head starts CI);
+// when there is nothing to update, or the update failed, the lead hears of
+// it once per head: the bead keeps waiting, and a push starts CI again.
+func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
+	b, head := v.Bead, v.PR.HeadRefOid
+	if pipeline.RestartCI(v) {
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "ci.restart", Detail: "update tried at " + head, Link: v.PR.URL}
+		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI, which never started") {
+			return
+		}
+	}
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: "ci.none", Detail: "no checks at " + head, Link: v.PR.URL}); ok {
+		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
+			Line: fmt.Sprintf("No CI check has reported on its PR head for %d minutes, so it waits.", int(pipeline.NoChecksAfter.Minutes())),
+			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}}.Message())
+	}
 }

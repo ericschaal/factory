@@ -48,47 +48,65 @@ func TestHashAndFingerprint(t *testing.T) {
 	if Hash(&b) == Hash(&c) {
 		t.Error("an edit kept the hash")
 	}
-	one := Fingerprint([]beads.Bead{b})
-	if one == Fingerprint([]beads.Bead{c}) {
+	one := Fingerprint([]beads.Bead{b}, 1)
+	if one == Fingerprint([]beads.Bead{c}, 1) {
 		t.Error("an edit kept the fingerprint")
 	}
 	queued := b
 	queued.ID, queued.Labels = "q", []string{beads.StageImplement}
-	if Fingerprint([]beads.Bead{b, queued}) != one {
+	if Fingerprint([]beads.Bead{b, queued}, 1) != one {
 		t.Error("a queued bead changed the fingerprint")
 	}
 	moved := queued
 	moved.Labels = []string{beads.StageReview}
-	if Fingerprint([]beads.Bead{b, moved}) != one {
+	if Fingerprint([]beads.Bead{b, moved}, 1) != one {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
 	}
 	refined := queued
 	refined.Labels = []string{beads.StageReview, Refined}
-	inFlight := Fingerprint([]beads.Bead{b, refined})
+	inFlight := Fingerprint([]beads.Bead{b, refined}, 1)
 	if inFlight == one {
 		t.Error("a refined bead in flight kept the fingerprint")
 	}
 	refined.Status = "closed"
-	if Fingerprint([]beads.Bead{b, refined}) == inFlight {
+	if Fingerprint([]beads.Bead{b, refined}, 1) == inFlight {
 		t.Error("the refined bead finishing kept the fingerprint")
 	}
 }
 
-func TestRefinedInFlight(t *testing.T) {
+func TestReadySlots(t *testing.T) {
+	mk := func(status string, labels ...string) beads.Bead { return beads.Bead{Status: status, Labels: labels} }
+	refined := mk("open", Refined, beads.StageReview)
+	lead := mk("open", beads.StageImplement)
 	cases := []struct {
-		b    beads.Bead
-		want bool
+		name  string
+		all   []beads.Bead
+		slots int
+		want  int
 	}{
-		{beads.Bead{Status: "open", Labels: []string{Refined, beads.StageReview}}, true},
-		{beads.Bead{Status: "blocked", Labels: []string{Refined, beads.StageChanges, beads.NeedsHuman}}, true},
-		{beads.Bead{Status: "closed", Labels: []string{Refined, beads.StageMerge}}, false},
-		{beads.Bead{Status: "deferred", Labels: []string{Refined}}, false}, // put back by the lead
-		{beads.Bead{Status: "open", Labels: []string{beads.StageReview}}, false},
+		{"idle: every slot", nil, 3, 3},
+		{"idle, one refined going", []beads.Bead{refined}, 3, 2},
+		{"the lead's work going: one", []beads.Bead{lead}, 3, 1},
+		{"the lead's work and one refined: none", []beads.Bead{lead, refined}, 3, 0},
+		{"more refined than the limit", []beads.Bead{lead, refined, refined}, 3, 0},
+		{"waiting on the lead counts", []beads.Bead{mk("blocked", Refined, beads.StageChanges, beads.NeedsHuman)}, 1, 0},
+		{"closed and unstaged beads do not", []beads.Bead{mk("closed", Refined, beads.StageMerge), mk("open"), mk("deferred", Refined)}, 2, 2},
+		{"a cap of 0 still allows one", nil, 0, 1},
 	}
-	for i, c := range cases {
-		if got := RefinedInFlight([]beads.Bead{c.b}); got != c.want {
-			t.Errorf("%d: got %v", i, got)
+	for _, c := range cases {
+		if got := ReadySlots(c.all, c.slots); got != c.want {
+			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+func TestFingerprintFollowsReadySlots(t *testing.T) {
+	lead := beads.Bead{ID: "l", Status: "open", Labels: []string{beads.StageReview}}
+	if Fingerprint([]beads.Bead{lead}, 3) == Fingerprint(nil, 3) {
+		t.Error("the lead's work finishing kept the fingerprint")
+	}
+	if Fingerprint(nil, 3) == Fingerprint(nil, 1) {
+		t.Error("a new cap kept the fingerprint")
 	}
 }
 
@@ -108,6 +126,8 @@ func TestRefineDue(t *testing.T) {
 		{"never ran", func(r *RefineNow) { r.Last = LastRefine{} }, true},
 		{"unchanged", func(r *RefineNow) { r.Fingerprint = "old" }, false},
 		{"within the hour", func(r *RefineNow) { r.Last = recent }, false},
+		{"within the hour, with a slot to fill", func(r *RefineNow) { r.Last, r.ReadySlots = recent, 1 }, true},
+		{"slot to fill, unchanged", func(r *RefineNow) { r.ReadySlots, r.Fingerprint = 1, "old" }, false},
 		{"forced within the hour", func(r *RefineNow) { r.Last, r.Forced = recent, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
 		{"no charter", func(r *RefineNow) { r.Charter, r.Forced = false, true }, false},

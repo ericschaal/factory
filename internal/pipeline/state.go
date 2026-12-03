@@ -152,7 +152,11 @@ func Step(s State, e Event) State {
 	}
 	switch d.Skill {
 	case runrec.SkillImplement:
-		s.Changes = ""
+		// An escalation hands nothing on: the run after the answer still
+		// owes the review items, CI failures or update.
+		if d.Outcome != beads.NeedsHuman {
+			s.Changes = ""
+		}
 		a := &Author{Model: d.Model, Head: d.Head}
 		if d.Implement != nil {
 			a.Flaky = d.Implement.Flaky

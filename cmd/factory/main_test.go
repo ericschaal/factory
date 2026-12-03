@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +26,21 @@ func TestParseFreeText(t *testing.T) {
 		} else if !tt.want(c) {
 			t.Errorf("%q: parsed to %+v", tt.args, c)
 		}
+	}
+}
+
+func TestPlanPromptAlwaysStartsTheSkill(t *testing.T) {
+	if got := planPrompt(""); got != "/factory:plan-beads" {
+		t.Errorf("no goal: %q", got)
+	}
+	if got := planPrompt("clean the tests"); got != "/factory:plan-beads plan clean the tests" {
+		t.Errorf("goal: %q", got)
+	}
+}
+
+func TestLogRejectsNegativeN(t *testing.T) {
+	err := (logCmd{N: -1}).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "-n") {
+		t.Fatalf("logCmd{N: -1}.Run = %v, want an error naming -n", err)
 	}
 }

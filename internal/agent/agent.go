@@ -31,6 +31,11 @@ type Spec struct {
 	Env             []string // extra KEY=value
 	LogPath         string   // the run's full output
 	PIDPath         string   // where the process id is written while it runs
+	// Confined runs have only the built-in tools in Tools and no MCP server,
+	// and refuse anything AllowedTools does not name instead of asking.
+	Confined     bool
+	Tools        []string
+	SystemPrompt string // appended to the agent's system prompt
 }
 
 // Result is how a run ended.

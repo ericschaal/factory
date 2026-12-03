@@ -37,6 +37,7 @@ const (
 	evRefineStarted = "refine.started"
 	evRefineMove    = "refine.move"
 	evRefineEnded   = "refine.ended"
+	evRefineNotes   = "refine.notes"
 )
 
 // CharterPath is the repo's charter: what refinement's ideas may be about.
@@ -124,7 +125,8 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
 		return
 	}
-	n.Fingerprint = pipeline.Fingerprint(all)
+	slots := min(ctrl.Cap, d.Global.RepoCap)
+	n.Fingerprint, n.ReadySlots = pipeline.Fingerprint(all, slots), pipeline.ReadySlots(all, slots)
 	if !pipeline.RefineDue(n) {
 		return
 	}
@@ -139,7 +141,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	d.mu.Unlock()
 	d.noteRefine(r, events.Event{Event: evRefineStarted, Run: id, Link: logPath(r, id)})
 	d.refineWG.Add(1)
-	go d.refine(context.Background(), r, id, string(charter), all)
+	go d.refine(context.Background(), r, id, string(charter), all, slots)
 }
 
 // refineRun is a round going: its current agent run, once started.
@@ -161,9 +163,9 @@ func (d *Dispatcher) stopRefines() {
 // refine runs one round, applies it, ends it in the event log with the
 // backlog's fingerprint as it is now (so its own writes do not start
 // another), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) {
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, all []beads.Bead, slots int) {
 	defer d.refineWG.Done()
-	notice, failure, res, applied := d.refineRound(ctx, r, id, charter, all)
+	notice, failure, res, applied := d.refineRound(ctx, r, id, charter, all, slots)
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
@@ -171,7 +173,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 	if applied {
 		fp = "unread"
 		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
-			fp = pipeline.Fingerprint(now)
+			fp = pipeline.Fingerprint(now, slots)
 		}
 	}
 	d.noteRefine(r, events.Event{Event: evRefineEnded, Run: id, Detail: fp})
@@ -198,8 +200,8 @@ var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetc
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead) (*notify.Notice, string, agent.Result, bool) {
-	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.RefinedInFlight(all)}
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agent.Result, bool) {
+	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), Ready: pipeline.ReadySlots(all, slots)}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}, false
@@ -264,7 +266,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		brief[b.ID] = b
 	}
 	done := map[string]int{}
-	var lines []string // one per bead, for the lead
+	var ready []string // the beads made ready, for the lead
 	skipped := 0
 	for _, m := range out.Moves {
 		cur, err := r.BD.Show(ctx, m.ID)
@@ -293,7 +295,9 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 			title = m.Spec.Title
 		}
 		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: evRefineMove, Run: id, Detail: m.Action + ": " + oneLine(m.Reason, 200)})
-		lines = append(lines, fmt.Sprintf("%s: %s (%s)", actionWord[m.Action], title, m.ID))
+		if m.Action == "ready" {
+			ready = append(ready, fmt.Sprintf("%s (%s)", title, m.ID))
+		}
 	}
 	for _, idea := range out.Ideas {
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
@@ -305,9 +309,14 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		}
 		done["idea"]++
 		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: evRefineMove, Run: id, Detail: "idea: filed deferred"})
-		lines = append(lines, fmt.Sprintf("%s: %s (%s)", actionWord["idea"], idea.Title, bid))
 	}
-	return refineMessage(done, skipped, lines, out.Notes)
+	if notes := strings.TrimSpace(out.Notes); notes != "" {
+		_ = r.Log.Add(events.Event{Event: evRefineNotes, Run: id, Detail: oneLine(notes, 1000)})
+	}
+	if skipped > 0 {
+		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)
+	}
+	return refineMessage(done, ready)
 }
 
 // refineUpdate is a move as one guarded bd update: only while the bead has
@@ -343,35 +352,28 @@ func before(b *beads.Bead) string {
 		b.Status, b.Priority, strings.Join(b.Labels, " "), b.Title, b.Description, b.Design, b.AcceptanceCriteria)
 }
 
-var actionWord = map[string]string{"ready": "Made ready", "update": "Updated", "defer": "Deferred", "close": "Closed", "idea": "New idea"}
+// refineReady is how many beads made ready the refinement notice names.
+const refineReady = 3
 
-// refineMessage is the lead's short notice of a round: a count line, one
-// line per bead (at most five), and the agent's notes in one line. A round
-// that changed nothing and has nothing to say sends nothing.
-func refineMessage(done map[string]int, skipped int, lines []string, notes string) *notify.Notice {
+// refineMessage is the lead's notice of a round: a count line, and the beads
+// made ready, since those are what the factory builds next. The rest is in
+// the event log. A round that changed nothing sends nothing.
+func refineMessage(done map[string]int, ready []string) *notify.Notice {
 	var parts []string
 	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
 		if n := done[k.key]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, k.word))
 		}
 	}
-	if skipped > 0 {
-		parts = append(parts, fmt.Sprintf("%d skipped (changed since)", skipped))
-	}
-	notes = strings.TrimSpace(notes)
-	if len(parts) == 0 && notes == "" {
+	if len(parts) == 0 {
 		return nil
 	}
-	n := &notify.Notice{Kind: notify.Refined, Line: "Nothing changed."}
-	if len(parts) > 0 {
-		n.Line = strings.Join(parts, ", ") + "."
+	if more := len(ready) - refineReady; more > 0 {
+		ready = append(ready[:refineReady], fmt.Sprintf("and %d more", more))
 	}
-	if len(lines) > 5 {
-		lines = append(lines[:5], fmt.Sprintf("and %d more", len(lines)-5))
-	}
-	n.Body = lines
-	if notes != "" {
-		n.Body = append(n.Body, oneLine(notes, 200))
+	n := &notify.Notice{Kind: notify.Refined, Line: strings.Join(parts, ", ") + "."}
+	for _, l := range ready {
+		n.Body = append(n.Body, "Ready: "+l)
 	}
 	return n
 }

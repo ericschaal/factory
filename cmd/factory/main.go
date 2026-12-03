@@ -295,6 +295,9 @@ type logCmd struct {
 }
 
 func (c logCmd) Run(ctx context.Context) error {
+	if c.N < 0 {
+		return fmt.Errorf("-n must be 0 or more")
+	}
 	g, err := config.LoadGlobal()
 	if err != nil {
 		return err
@@ -430,10 +433,10 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 	return repo, cfg, nil
 }
 
-// plan opens an interactive Claude Code session in the current repo with the
-// factory skills loaded and the repo's plan model, starting plan-beads on the
-// goal when one is given. It replaces this process, so the terminal is
-// Claude's.
+// plan opens an interactive product owner in the current repo: plan-beads
+// with the repo's plan model, confined to planning (dispatch.OwnerSession).
+// With no goal the skill asks what to plan. It replaces this process, so the
+// terminal is Claude's.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
@@ -449,12 +452,23 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	argv := []string{"claude", "--plugin-dir", dir, "--model", cfg.Models.Plan}
-	if goal != "" {
-		argv = append(argv, "--", "/factory:plan-beads plan "+goal)
+	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
+	if err := os.MkdirAll(plans, 0o755); err != nil {
+		return err
 	}
+	argv := append([]string{"claude"}, (&agent.Claude{}).InteractiveArgs(
+		dispatch.OwnerSession(repo, cfg.Models.Plan, dir, planPrompt(goal), plans))...)
 	if err := os.Chdir(repo); err != nil {
 		return err
 	}
 	return syscall.Exec(bin, argv, os.Environ())
+}
+
+// planPrompt starts plan-beads on the goal, or with no mode so it asks for
+// one.
+func planPrompt(goal string) string {
+	if goal == "" {
+		return "/factory:plan-beads"
+	}
+	return "/factory:plan-beads plan " + goal
 }

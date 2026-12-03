@@ -18,9 +18,10 @@ const MaxIdeas = 2
 type RefineInput struct {
 	Charter string        `json:"charter"` // .factory/charter.md: what ideas may be about
 	Backlog []BacklogBead `json:"backlog"` // the beads this round may touch
-	// InFlight: a bead an earlier round made ready is still in the pipeline,
-	// so this round may not make another one ready.
-	InFlight bool `json:"in_flight"`
+	// Ready is how many beads this round may make ready: one while the lead
+	// has other work going, every free slot when nothing else is going, less
+	// the earlier rounds' beads still in the pipeline.
+	Ready int `json:"ready"`
 	// Titles are every other bead's title, closed ones too, lower-cased.
 	Titles []string `json:"titles"`
 }
@@ -109,10 +110,8 @@ func (r Refine) Check(in RefineInput) error {
 		switch m.Action {
 		case "ready":
 			ready++
-			if in.InFlight {
-				add("%s: a bead an earlier round made ready is still in flight; make none ready this round", at)
-			} else if ready == 2 {
-				add("%s: make at most one bead ready per round", at)
+			if ready == in.Ready+1 {
+				add("%s: this round may make at most %d bead(s) ready", at, in.Ready)
 			}
 			if m.Spec != nil {
 				if len(m.Spec.Criteria) == 0 {
@@ -171,10 +170,13 @@ func (s Respec) Acceptance() string {
 func (in RefineInput) Brief() string {
 	var b strings.Builder
 	b.WriteString("# Backlog refinement brief\n\n")
-	if in.InFlight {
-		b.WriteString("A bead an earlier round made ready is still in flight: make none ready this round.\n\n")
-	} else {
+	switch in.Ready {
+	case 0:
+		b.WriteString("Earlier rounds' beads fill every slot refinement may use: make none ready this round.\n\n")
+	case 1:
 		b.WriteString("You may make one bead ready this round.\n\n")
+	default:
+		fmt.Fprintf(&b, "Nothing else is going: you may make up to %d beads ready this round, to keep every run slot busy.\n\n", in.Ready)
 	}
 	fmt.Fprintf(&b, "## Charter\n\n%s\n\n## Backlog (%d beads you may touch)\n", strings.TrimSpace(in.Charter), len(in.Backlog))
 	for _, x := range in.Backlog {
