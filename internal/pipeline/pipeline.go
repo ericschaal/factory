@@ -334,16 +334,19 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 			out[id] = dropWait
 			continue
 		}
+		if v.PR != nil && v.PR.State == github.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
+			// New code since the approval: CI first, then a new review,
+			// even when the PR also conflicts.
+			out[id] = Move{From: beads.StageMerge, To: beads.StageCI, Mode: runrec.ModeMerge,
+				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
+				Event:   events.ReviewStale, Detail: "head changed since review → ci"}
+			continue
+		}
 		if a := prPrelude(v, beads.StageMerge, p); a != nil {
 			out[id] = a
 			continue
 		}
 		switch {
-		case v.Approval.Reviewed == "" || !v.Approval.Valid:
-			// New code since the approval: CI first, then a new review.
-			out[id] = Move{From: beads.StageMerge, To: beads.StageCI, Mode: runrec.ModeMerge,
-				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
-				Event:   events.ReviewStale, Detail: "head changed since review → ci"}
 		case v.CI.State == github.CIFail && waitsForMain(v, p):
 			// Red because main is: it waits outside the line, so the line
 			// keeps moving and a fix for main can merge.
