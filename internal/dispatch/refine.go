@@ -128,7 +128,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
 		})
 	}
-	id := newID(runPrefix+"refine-", now)
+	id := newID(runrec.RunPrefix+"refine-", now)
 	d.mu.Lock()
 	d.refines[r.Name] = &refineRun{}
 	d.mu.Unlock()

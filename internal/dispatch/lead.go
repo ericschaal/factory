@@ -17,6 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 func answerData(repo, bead, choice string) string { return "ans|" + repo + "|" + bead + "|" + choice }
@@ -388,7 +389,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "Not planning: " + why + ". Send it again after that."})
 		return
 	}
-	id := newID(runPrefix+"plan-", d.Now())
+	id := newID(runrec.RunPrefix+"plan-", d.Now())
 	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
 	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
 	run, err := d.start(ctx, model, spec)
@@ -684,7 +685,7 @@ func statusWord(b *beads.Bead) string {
 	switch {
 	case b.Has(beads.DropRequested):
 		return "dropping"
-	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runPrefix):
+	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runrec.RunPrefix):
 		return "working"
 	case b.Status == "in_progress":
 		return "held:" + b.Assignee
