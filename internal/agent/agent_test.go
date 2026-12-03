@@ -397,6 +397,7 @@ func TestBackends(t *testing.T) {
 		want     bool
 	}{
 		{"claude", true},
+		{"agy", true},
 		{"nosuch", false},
 		{"", false},
 	} {

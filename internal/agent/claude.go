@@ -121,14 +121,20 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 	return args
 }
 
-// Start launches the run in its own process group, so Kill stops everything it
-// started, and writes its pid file. A new run gets a session id chosen here
-// unless s names one, so the result has it even when the run dies before
-// its log does.
+// Start launches the run and writes its pid file. A new run gets a session
+// id chosen here unless s names one, so the result has it even when the run
+// dies before its log does.
 func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
+	return start(c.bin(), c.Args(s), s, nil, ParseLog)
+}
+
+// start launches bin in its own process group, so Kill stops everything it
+// started, with its output in s.LogPath, and writes its pid file. parse reads
+// the log when the run exits.
+func start(bin string, args []string, s Spec, env []string, parse func(path string, r *Result, now time.Time)) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -136,9 +142,9 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(c.bin(), c.Args(s)...)
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Env = append(append(os.Environ(), s.Env...), env...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -146,9 +152,9 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		return nil, err
 	}
 	if s.PIDPath != "" {
-		writePID(s.PIDPath, cmd.Process.Pid, c.bin())
+		writePID(s.PIDPath, cmd.Process.Pid, bin)
 	}
-	r := &proc{cmd: cmd, log: logf, spec: s, done: make(chan struct{})}
+	r := &proc{cmd: cmd, log: logf, spec: s, parse: parse, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
@@ -157,6 +163,7 @@ type proc struct {
 	cmd    *exec.Cmd
 	log    *os.File
 	spec   Spec
+	parse  func(path string, r *Result, now time.Time)
 	done   chan struct{}
 	res    Result
 	mu     sync.Mutex
@@ -176,7 +183,7 @@ func (p *proc) wait() {
 			res.ExitCode = ee.ExitCode()
 		}
 	}
-	ParseLog(p.spec.LogPath, &res, time.Now())
+	p.parse(p.spec.LogPath, &res, time.Now())
 	if res.SessionID == "" {
 		res.SessionID = p.spec.SessionID
 	}
