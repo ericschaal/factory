@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -291,11 +292,42 @@ func LoadControl() (*Control, error) {
 	return c, nil
 }
 
-// SaveControl writes the control state atomically.
-func SaveControl(c *Control) error {
+// lockControl takes the exclusive lock that serializes writes to the control
+// state, across goroutines and processes: each call opens its own descriptor,
+// and flock locks conflict between descriptors even within one process.
+func lockControl() (unlock func(), err error) {
 	if err := os.MkdirAll(Home(), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(controlPath()+".lock", os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// SaveControl writes the control state atomically, under the control lock.
+func SaveControl(c *Control) error {
+	unlock, err := lockControl()
+	if err != nil {
 		return err
 	}
+	defer unlock()
+	return saveControl(c)
+}
+
+// saveControl writes the control state; the caller holds the control lock.
+func saveControl(c *Control) error {
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
@@ -307,14 +339,20 @@ func SaveControl(c *Control) error {
 	return os.Rename(tmp, controlPath())
 }
 
-// UpdateControl loads, changes and saves the control state.
+// UpdateControl loads, changes and saves the control state under the control
+// lock, so concurrent updates from this or another process lose nothing.
 func UpdateControl(f func(*Control)) (*Control, error) {
+	unlock, err := lockControl()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	c, err := LoadControl()
 	if err != nil {
 		return nil, err
 	}
 	f(c)
-	return c, SaveControl(c)
+	return c, saveControl(c)
 }
 
 // DigestTime parses digest_at for the given day in local time.
