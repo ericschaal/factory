@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
@@ -251,14 +252,14 @@ func (h *harness) job(s agent.Spec) saved {
 	return j
 }
 
-func result(v any) agent.Result {
+func result(v any) agentrun.Result {
 	out, _ := json.Marshal(v)
-	return agent.Result{Structured: out}
+	return agentrun.Result{Structured: out}
 }
 
 // implement plays implement-bead: it commits in the worktree the dispatcher
 // prepared and returns a typed result. The dispatcher pushes and opens the PR.
-func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
 	in := h.job(s).Implement.In
 	git := func(args ...string) string { return run(h.t, s.Dir, "git", args...) }
 	out := contract.Implement{Outcome: "done", Title: "feat: " + in.Bead.ID, Summary: "fake run",
@@ -301,7 +302,7 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 
 // review plays review-pr: it reads its input and returns a typed result,
 // approving everything unless h.verdict says otherwise.
-func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
 	in := h.job(s).Review.In
 	if s.Dir != in.Worktree || in.PR.Head == "" {
 		h.t.Errorf("review spec without the PR checkout: %+v", s)
@@ -478,7 +479,9 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	h := newHarness(t, 1, true)
 	h.be.script = func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result { return agent.Result{Text: "oops"} }
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{Text: "oops"}
+		}
 	}
 	id := h.bead("Crashy", "c.txt", "c\n")
 	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
@@ -597,13 +600,13 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 		return slices.Clone(answers)
 	}
 	h.be.script = func(s agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
 			if !s.Resume {
 				mu.Lock()
 				answers = append(answers, h.job(s).Implement.In.Answer)
 				mu.Unlock()
 			}
-			return agent.Result{Text: "oops"}
+			return agentrun.Result{Text: "oops"}
 		}
 	}
 	id := h.bead("Crashy", "c.txt", "c\n")
@@ -724,9 +727,9 @@ func TestE2ETimeout(t *testing.T) {
 	h := newHarness(t, 1, true)
 	h.d.Timeout = time.Nanosecond
 	h.be.script = func(agent.Spec) script {
-		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
 			<-killed
-			return agent.Result{Killed: true}
+			return agentrun.Result{Killed: true}
 		}
 	}
 	id := h.bead("Slow", "s.txt", "s\n")
@@ -744,8 +747,8 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	limited := true
 	h.be.script = func(s agent.Spec) script {
 		if limited {
-			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				return agentrun.Result{Err: &agentrun.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
 			}
 		}
 		return h.implement
@@ -785,8 +788,8 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 	other := &fakeBackend{script: func(agent.Spec) script { return h.implement }}
 	h.d.Backends["other"] = other
 	h.be.script = func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{Err: &agentrun.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
 		}
 	}
 	limited := h.bead("On Claude", "c.txt", "c\n")
@@ -817,8 +820,8 @@ func TestE2EUsageLimitPausesOnlyItsQuota(t *testing.T) {
 	other := &fakeBackend{}
 	other.script = func(s agent.Spec) script {
 		if s.Model == "model-a" {
-			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{Err: &agent.LimitError{Quotas: []agent.Quota{{Name: "A", Models: []string{"model-a"}}}, Reset: time.Now().Add(time.Hour)}}
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				return agentrun.Result{Err: &agentrun.LimitError{Quotas: []agentrun.Quota{{Name: "A", Models: []string{"model-a"}}}, Reset: time.Now().Add(time.Hour)}}
 			}
 		}
 		return h.implement
@@ -1045,9 +1048,9 @@ func TestE2EShutdownAppliesAnEndedRun(t *testing.T) {
 func TestE2EShutdownStopsAWorkingRun(t *testing.T) {
 	h := newHarness(t, 1, false)
 	h.be.script = func(agent.Spec) script {
-		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
 			<-killed
-			return agent.Result{Killed: true}
+			return agentrun.Result{Killed: true}
 		}
 	}
 	id := h.bead("Working", "w.txt", "w\n")
@@ -1524,14 +1527,14 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	}
 	h.be.script = func(s agent.Spec) script {
 		if s.Resume {
-			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{Err: agent.ErrSessionNotFound, IsError: true}
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				return agentrun.Result{Err: agentrun.ErrSessionNotFound, IsError: true}
 			}
 		}
 		if s.JSONSchema == reviewSchema {
 			return h.review
 		}
-		return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agent.Result {
+		return func(ctx context.Context, s agent.Spec, k <-chan struct{}) agentrun.Result {
 			if h.job(s).Implement.In.Mode == "changes" {
 				fixed = true
 			}
@@ -2159,7 +2162,7 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	h := newHarness(t, 0, true) // no runs start: only the planning run
 	turns := 0
 	h.be.script = func(s agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
 			if s.JSONSchema != PlanSchema {
 				t.Errorf("planning run without the plan schema")
 			}
@@ -2194,8 +2197,8 @@ func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
 	h := newHarness(t, 0, true)
 	reset := time.Now().Add(time.Hour)
 	h.be.script = func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: reset}}
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{Err: &agentrun.LimitError{Line: "Claude usage limit reached", Reset: reset}}
 		}
 	}
 	h.d.plan(h.ctx, "add CSV export")
@@ -2225,9 +2228,9 @@ func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
 // hangingPlan makes every run hang until it is killed.
 func (h *harness) hangingPlan() {
 	h.be.script = func(agent.Spec) script {
-		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
 			<-killed
-			return agent.Result{Killed: true}
+			return agentrun.Result{Killed: true}
 		}
 	}
 }
@@ -2304,7 +2307,7 @@ func TestE2EHeadlessPlanLostToRestart(t *testing.T) {
 func (h *harness) headlessPlan(p contract.Plan) notify.Message {
 	h.t.Helper()
 	h.be.script = func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result { return result(p) }
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return result(p) }
 	}
 	before := len(h.n.messages())
 	h.d.plan(h.ctx, "plan it")
@@ -2430,9 +2433,9 @@ func TestE2EUsageOnRunEnd(t *testing.T) {
 	play := h.be.script
 	h.be.script = func(s agent.Spec) script {
 		inner := play(s)
-		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agentrun.Result {
 			res := inner(ctx, s, killed)
-			res.Usage = agent.Usage{CostUSD: 0.25, CacheRead: 100}
+			res.Usage = agentrun.Usage{CostUSD: 0.25, CacheRead: 100}
 			return res
 		}
 	}
@@ -2504,9 +2507,9 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 					mode = h.job(s).Implement.In.Mode
 				}
 				if mode == c.stop && stops.Add(1) == 1 {
-					return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+					return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
 						<-killed
-						return agent.Result{Killed: true}
+						return agentrun.Result{Killed: true}
 					}
 				}
 				if mode == "review" {
@@ -2579,14 +2582,14 @@ func TestE2EStoppedFixRoundIsPushedByTheNext(t *testing.T) {
 		}
 		switch rounds.Add(1) {
 		case 1: // commits the fix, then is stopped
-			return func(_ context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+			return func(_ context.Context, s agent.Spec, killed <-chan struct{}) agentrun.Result {
 				run(h.t, s.Dir, "git", "commit", "-q", "--allow-empty", "-m", "fix: CI")
 				fix <- run(h.t, s.Dir, "git", "rev-parse", "HEAD")
 				<-killed
-				return agent.Result{Killed: true}
+				return agentrun.Result{Killed: true}
 			}
 		default: // finds the fix there and commits nothing
-			return func(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
+			return func(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
 				in := h.job(s).Implement.In
 				mu.Lock()
 				next = in

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
@@ -180,11 +180,11 @@ func TestBuildSpend(t *testing.T) {
 	today := digestNow.Local()
 	date := today.Format("2006-01-02")
 	yesterday := today.Add(-24 * time.Hour)
-	usd := func(v float64) *agent.Usage { return &agent.Usage{CostUSD: v, CacheRead: 1} }
+	usd := func(v float64) *agentrun.Usage { return &agentrun.Usage{CostUSD: v, CacheRead: 1} }
 	start := func(run, detail string, at time.Time) events.Event {
 		return events.Event{Time: at, Event: events.RunStarted, Run: run, Detail: detail}
 	}
-	end := func(run, bead, detail string, u *agent.Usage) events.Event {
+	end := func(run, bead, detail string, u *agentrun.Usage) events.Event {
 		return events.Event{Time: today, Event: events.RunEnded, Run: run, Bead: bead, Title: "T " + bead, Detail: detail, Usage: u}
 	}
 	for _, tt := range []struct {
@@ -208,7 +208,7 @@ func TestBuildSpend(t *testing.T) {
 			`$3.75 at API prices (reviews $2.00, new work $1.00, fixes $0.50, refinement $0.25). Most on a "T a", $3.00`},
 		{"stopped runs", []events.Event{
 			start("r1", "implement-bead new", today), end("r1", "a", "interrupted: the dispatcher stopped while it ran", usd(0.5)),
-			start("r2", "implement-bead new", today), end("r2", "b", "interrupted: the dispatcher stopped while it ran", &agent.Usage{CacheRead: 9, Unpriced: true}),
+			start("r2", "implement-bead new", today), end("r2", "b", "interrupted: the dispatcher stopped while it ran", &agentrun.Usage{CacheRead: 9, Unpriced: true}),
 		}, Spend{USD: 0.5, ByKind: []Share{{"new work", 0.5}}, Top: Share{`a "T a"`, 0.5}, Stopped: 0.5, Unpriced: 1},
 			`$0.50 at API prices (new work $0.50). Most on a "T a", $0.50. $0.50 on runs that were stopped. 1 stopped run reported no cost`},
 	} {

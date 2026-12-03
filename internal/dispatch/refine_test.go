@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -77,7 +78,7 @@ func TestE2ERefine(t *testing.T) {
 		if s.JSONSchema != RefineSchema {
 			return h.implement // the bead refinement made ready
 		}
-		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
 			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) || !slices.Contains(s.DisallowedTools, "Bash") {
 				t.Errorf("tools: %v, refused %v", s.AllowedTools, s.DisallowedTools)
 			}
@@ -213,7 +214,7 @@ func TestE2ERefine(t *testing.T) {
 }
 
 // refineResult returns r as an agent would: lists as arrays, never null.
-func refineResult(r contract.Refine) agent.Result {
+func refineResult(r contract.Refine) agentrun.Result {
 	if r.Moves == nil {
 		r.Moves = []contract.Move{}
 	}

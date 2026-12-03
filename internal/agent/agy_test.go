@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 func TestAgyArgs(t *testing.T) {
@@ -121,10 +123,10 @@ func TestParseAgyLog(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer f.Close()
-			var r Result
+			var r agentrun.Result
 			parseAgyLog(f, &r)
 			if r.SessionID != c.session || r.Text != c.text || string(r.Structured) != c.typed ||
-				r.IsError != c.isError || errors.Is(r.Err, ErrSessionNotFound) != c.resume || (limitOf(r) != nil) {
+				r.IsError != c.isError || errors.Is(r.Err, agentrun.ErrSessionNotFound) != c.resume || (limitOf(r) != nil) {
 				t.Fatalf("parseAgyLog = %+v (structured %s)", r, r.Structured)
 			}
 			if c.file != "not-found.jsonl" && r.Model != "gemini-4-neon-low" {
@@ -141,31 +143,10 @@ func TestParseAgyLogDeadResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	init, _, _ := strings.Cut(string(b), "\n")
-	var r Result
+	var r agentrun.Result
 	parseAgyLog(strings.NewReader(string(b)+init+"\n"), &r)
 	if r.Structured != nil || r.Text != "" {
 		t.Fatalf("kept the earlier turn's result: %+v", r)
-	}
-}
-
-func TestInQuota(t *testing.T) {
-	models := []string{"gemini-4-neon", "claude-opus-5-5"}
-	for _, c := range []struct {
-		model string
-		want  bool
-	}{
-		{"gemini-4-neon", true},
-		{"gemini-4-neon-low", true},
-		{"claude-opus-5-5-high", true},
-		{"gemini-4-neonx", false},
-		{"gemini-4", false},
-		{"", false},
-	} {
-		t.Run(c.model, func(t *testing.T) {
-			if got := InQuota(c.model, models); got != c.want {
-				t.Errorf("InQuota(%q) = %v, want %v", c.model, got, c.want)
-			}
-		})
 	}
 }
 
@@ -192,14 +173,14 @@ func TestUsageLimit(t *testing.T) {
 			if (limit != nil) != c.limit {
 				t.Fatalf("UsageLimit = %+v, want a limit %v", limit, c.limit)
 			}
-			if limit != nil && (!limit.Reset.Equal(c.reset) || limit.Line == "" || len(limit.Quotas) != 1 || limit.Quotas[0].Name != "Gemini Models" || !InQuota(c.model, limit.Quotas[0].Models)) {
+			if limit != nil && (!limit.Reset.Equal(c.reset) || limit.Line == "" || len(limit.Quotas) != 1 || limit.Quotas[0].Name != "Gemini Models" || !agentrun.InQuota(c.model, limit.Quotas[0].Models)) {
 				t.Fatalf("UsageLimit = %+v, want reset %v with a line and the Gemini Models quota", limit, c.reset)
 			}
 		})
 	}
 	// A remaining share written as 0 is used up too.
 	zero := `{"command":{"data":{"groups":[{"name":"G","description":"Models within this group: Gemini 4 Neon","buckets":[{"name":"5h","remaining_fraction":0,"reset_time":"2026-12-03T14:27:51Z"}]}]}}}`
-	if limit := UsageLimit([]byte(zero), "gemini-4-neon-low"); limit == nil || !limit.Reset.Equal(reset) || !reflect.DeepEqual(limit.Quotas, []Quota{{Name: "G", Models: []string{"gemini-4-neon"}}}) {
+	if limit := UsageLimit([]byte(zero), "gemini-4-neon-low"); limit == nil || !limit.Reset.Equal(reset) || !reflect.DeepEqual(limit.Quotas, []agentrun.Quota{{Name: "G", Models: []string{"gemini-4-neon"}}}) {
 		t.Fatalf("UsageLimit = %+v", limit)
 	}
 	// An unknown reset time stays unknown.

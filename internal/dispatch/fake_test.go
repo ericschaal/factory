@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 )
@@ -350,7 +351,7 @@ func (g *fakeGitHub) mergeByHand(t *testing.T, n int) {
 
 // ---- fake agent backend: plays the skills with real bd and git ----
 
-type script func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result
+type script func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agentrun.Result
 
 type fakeBackend struct {
 	mu     sync.Mutex
@@ -358,13 +359,13 @@ type fakeBackend struct {
 	specs  []agent.Spec
 	runs   []*fakeRun
 	parsed []string // the logs Parse read
-	probe  func(model string) (agent.Result, error)
+	probe  func(model string) (agentrun.Result, error)
 	probes []string // the models Probe was asked about
 }
 
 type fakeRun struct {
 	done   chan struct{}
-	res    agent.Result
+	res    agentrun.Result
 	killed chan struct{}
 	once   sync.Once
 	kills  atomic.Int32 // Kill calls
@@ -397,7 +398,7 @@ func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error
 	return r, nil
 }
 
-func (f *fakeBackend) Parse(logPath string, now time.Time) agent.Result {
+func (f *fakeBackend) Parse(logPath string, now time.Time) agentrun.Result {
 	f.mu.Lock()
 	f.parsed = append(f.parsed, logPath)
 	f.mu.Unlock()
@@ -409,18 +410,18 @@ func (f *fakeBackend) Ask(context.Context, string, string, string) (string, erro
 }
 
 // Probe fails unless probe is set: a failed probe leaves every limit alone.
-func (f *fakeBackend) Probe(_ context.Context, model string) (agent.Result, error) {
+func (f *fakeBackend) Probe(_ context.Context, model string) (agentrun.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.probes = append(f.probes, model)
 	if f.probe == nil {
-		return agent.Result{}, errors.New("no probe")
+		return agentrun.Result{}, errors.New("no probe")
 	}
 	return f.probe(model)
 }
 
-func (r *fakeRun) Wait() agent.Result { <-r.done; return r.res }
-func (r *fakeRun) PID() int           { return 0 }
+func (r *fakeRun) Wait() agentrun.Result { <-r.done; return r.res }
+func (r *fakeRun) PID() int              { return 0 }
 func (r *fakeRun) Kill() {
 	r.kills.Add(1)
 	r.once.Do(func() { close(r.killed) })
@@ -436,9 +437,9 @@ func TestFakeRunEndsOnGoexit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeBackend{script: func(agent.Spec) script {
-				return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+				return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
 					runtime.Goexit()
-					return agent.Result{}
+					return agentrun.Result{}
 				}
 			}}
 			r, err := f.Start(context.Background(), agent.Spec{})

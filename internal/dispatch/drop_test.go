@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -400,7 +401,7 @@ func TestE2EDropStopsLiveRun(t *testing.T) {
 	h := newHarness(t, 1, false)
 	release := make(chan struct{})
 	h.be.script = func(agent.Spec) script {
-		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agentrun.Result {
 			<-killed
 			<-release
 			// A run that finishes its work as it is stopped still returns it.

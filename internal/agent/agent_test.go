@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 func TestIsRunRejectsOtherProcesses(t *testing.T) {
@@ -51,21 +53,6 @@ func TestKillStaleAnyAdapter(t *testing.T) {
 	}
 }
 
-func TestSplit(t *testing.T) {
-	for _, c := range []struct{ id, provider, model string }{
-		{"claude:claude-opus-5-5", "claude", "claude-opus-5-5"},
-		{"codex:gpt-5:high", "codex", "gpt-5:high"},
-		{"opus", "", "opus"},
-		{"", "", ""},
-	} {
-		t.Run(c.id, func(t *testing.T) {
-			if p, m := Split(c.id); p != c.provider || m != c.model {
-				t.Errorf("Split(%q) = %q, %q; want %q, %q", c.id, p, m, c.provider, c.model)
-			}
-		})
-	}
-}
-
 func TestBackends(t *testing.T) {
 	for _, c := range []struct {
 		provider string
@@ -86,8 +73,8 @@ func TestBackends(t *testing.T) {
 }
 
 // limitOf is the limit r reports, nil if none.
-func limitOf(r Result) *LimitError {
-	var l *LimitError
+func limitOf(r agentrun.Result) *agentrun.LimitError {
+	var l *agentrun.LimitError
 	if errors.As(r.Err, &l) {
 		return l
 	}
@@ -95,7 +82,7 @@ func limitOf(r Result) *LimitError {
 }
 
 // resetOf is when the limit r reports resets, zero if none.
-func resetOf(r Result) time.Time {
+func resetOf(r agentrun.Result) time.Time {
 	if l := limitOf(r); l != nil {
 		return l.Reset
 	}
@@ -103,7 +90,7 @@ func resetOf(r Result) time.Time {
 }
 
 // lineOf is the line the limit r reports was read from, "" if none.
-func lineOf(r Result) string {
+func lineOf(r agentrun.Result) string {
 	if l := limitOf(r); l != nil {
 		return l.Line
 	}

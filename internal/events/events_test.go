@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 // openAt opens repo's log with its clock fixed at now.
@@ -121,11 +121,11 @@ func TestFormatShowsCost(t *testing.T) {
 	at := time.Date(2026, 12, 3, 9, 30, 0, 0, time.Local)
 	for _, tt := range []struct {
 		name string
-		u    *agent.Usage
+		u    *agentrun.Usage
 		want string
 	}{
-		{"cost", &agent.Usage{CostUSD: 0.4249, CacheRead: 9}, "09:30 factory f-1  run.ended  stage:ci (claude:m) $0.42"},
-		{"unpriced", &agent.Usage{CacheRead: 9, Unpriced: true}, "09:30 factory f-1  run.ended  stage:ci (claude:m)"},
+		{"cost", &agentrun.Usage{CostUSD: 0.4249, CacheRead: 9}, "09:30 factory f-1  run.ended  stage:ci (claude:m) $0.42"},
+		{"unpriced", &agentrun.Usage{CacheRead: 9, Unpriced: true}, "09:30 factory f-1  run.ended  stage:ci (claude:m)"},
 		{"none", nil, "09:30 factory f-1  run.ended  stage:ci (claude:m)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

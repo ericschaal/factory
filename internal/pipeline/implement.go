@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 )
@@ -51,7 +51,7 @@ func ChangesRun(v View, p Policy) (model, session string, ok bool) {
 		return st.Model, st.Session, true
 	}
 	if a := v.State.Author; a != nil && !outTiered(v, p, a.Model) {
-		if prov, id := agent.Split(a.Model); prov != "" && id != "" && PausedBy(v.Paused, a.Model) == "" && p.Backends[prov] {
+		if prov, id := agentrun.Split(a.Model); prov != "" && id != "" && PausedBy(v.Paused, a.Model) == "" && p.Backends[prov] {
 			return a.Model, ResumeSession(v.State, a.Model), true
 		}
 	}
@@ -73,7 +73,7 @@ func resumable(v View, backends map[string]bool) *Stopped {
 	if st == nil {
 		return nil
 	}
-	if p, id := agent.Split(st.Model); p == "" || id == "" || PausedBy(v.Paused, st.Model) != "" || !backends[p] {
+	if p, id := agentrun.Split(st.Model); p == "" || id == "" || PausedBy(v.Paused, st.Model) != "" || !backends[p] {
 		return nil
 	}
 	if o := v.Bead.ModelOverride(); o != "" && o != st.Model {
@@ -91,8 +91,8 @@ func ResumeSession(s State, model string) string {
 	if s.Author == nil {
 		return ""
 	}
-	recorded, _ := agent.Split(s.Author.Model)
-	if p, _ := agent.Split(model); recorded == "" || recorded != p {
+	recorded, _ := agentrun.Split(s.Author.Model)
+	if p, _ := agentrun.Split(model); recorded == "" || recorded != p {
 		return ""
 	}
 	return s.Author.Session

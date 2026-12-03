@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 )
@@ -51,16 +51,16 @@ func TestScopeLimits(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		model string
-		limit agent.LimitError
+		limit agentrun.LimitError
 		want  map[string]config.Limit
 	}{
-		{"no quota: the provider", "claude:claude-opus-5-5", agent.LimitError{},
+		{"no quota: the provider", "claude:claude-opus-5-5", agentrun.LimitError{},
 			map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}},
-		{"a reported model: still the provider", "claude:claude-opus-5-5", agent.LimitError{Model: "claude-opus-5-5"},
+		{"a reported model: still the provider", "claude:claude-opus-5-5", agentrun.LimitError{Model: "claude-opus-5-5"},
 			map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}},
-		{"one quota", "agy:gemini-4-neon-low", agent.LimitError{Quotas: []agent.Quota{{Name: "Gemini Models", Models: []string{"gemini-4-neon"}}}},
+		{"one quota", "agy:gemini-4-neon-low", agentrun.LimitError{Quotas: []agentrun.Quota{{Name: "Gemini Models", Models: []string{"gemini-4-neon"}}}},
 			map[string]config.Limit{"agy:Gemini Models": {Until: until, Model: "agy:gemini-4-neon-low", Models: []string{"gemini-4-neon"}}}},
-		{"two quotas", "agy:m", agent.LimitError{Quotas: []agent.Quota{{Name: "A", Models: []string{"m"}}, {Name: "B", Models: []string{"m", "n"}}}},
+		{"two quotas", "agy:m", agentrun.LimitError{Quotas: []agentrun.Quota{{Name: "A", Models: []string{"m"}}, {Name: "B", Models: []string{"m", "n"}}}},
 			map[string]config.Limit{"agy:A": {Until: until, Model: "agy:m", Models: []string{"m"}}, "agy:B": {Until: until, Model: "agy:m", Models: []string{"m", "n"}}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
