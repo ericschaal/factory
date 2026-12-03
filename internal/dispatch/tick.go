@@ -414,7 +414,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	switch a := a.(type) {
 	case pipeline.Wait:
 	case pipeline.Move:
-		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{a.From}, Add: []string{a.To}}
+		u := actionUpdate(a)
+		u.IfAssignee, u.IfStatus = beads.Ptr(""), "open"
 		var err error
 		if a.Handoff != "" {
 			w := d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil)
@@ -432,7 +433,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 	case pipeline.Escalate:
 		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
-		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "blocked", Add: []string{beads.NeedsHuman}}
+		u := actionUpdate(a)
+		u.IfAssignee, u.IfStatus = beads.Ptr(""), "open"
 		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return

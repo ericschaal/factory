@@ -1,0 +1,83 @@
+package pipeline
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
+)
+
+func TestDecideImplement(t *testing.T) {
+	q := &contract.Question{
+		Proposal: "I'll split this into two beads so each PR stays small.",
+		Ask:      "The change touches two subsystems.",
+		Options:  []contract.Option{{Choice: "Split"}, {Choice: "One PR"}},
+		Pick:     "A",
+		Why:      "smaller diffs review faster",
+	}
+	cases := []struct {
+		name        string
+		stage       string
+		out         contract.Implement
+		wantAct     Action
+		wantHandoff string
+	}{
+		{
+			name:        "done from implement",
+			stage:       beads.StageImplement,
+			out:         contract.Implement{Outcome: "done", Summary: "  implemented feature X\n"},
+			wantAct:     Move{From: beads.StageImplement, To: beads.StageCI},
+			wantHandoff: "implemented feature X",
+		},
+		{
+			name:        "done from changes",
+			stage:       beads.StageChanges,
+			out:         contract.Implement{Outcome: "done", Summary: "fixed review item 1"},
+			wantAct:     Move{From: beads.StageChanges, To: beads.StageCI},
+			wantHandoff: "fixed review item 1",
+		},
+		{
+			name:  "flaky",
+			stage: beads.StageChanges,
+			out: contract.Implement{
+				Outcome: "flaky",
+				Flaky:   &contract.Flaky{Checks: []string{"test", "e2e"}, Evidence: "timeout in unrelated package"},
+			},
+			wantAct:     Move{From: beads.StageChanges, To: beads.StageCI},
+			wantHandoff: "flaky: test, e2e: timeout in unrelated package",
+		},
+		{
+			name:        "escalate",
+			stage:       beads.StageImplement,
+			out:         contract.Implement{Outcome: "escalate", Question: q},
+			wantAct:     Escalate{Question: q},
+			wantHandoff: "escalated: " + q.Proposal,
+		},
+		{
+			name:        "advanced from implement",
+			stage:       beads.StageImplement,
+			out:         contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "lock ordering needs deeper reasoning"},
+			wantAct:     HandUp{Stage: beads.StageImplement},
+			wantHandoff: "handed up to the advanced models: lock ordering needs deeper reasoning",
+		},
+		{
+			name:        "advanced from changes",
+			stage:       beads.StageChanges,
+			out:         contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "race in retry path"},
+			wantAct:     HandUp{Stage: beads.StageChanges},
+			wantHandoff: "handed up to the advanced models: race in retry path",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			act, handoff := DecideImplement(c.stage, c.out)
+			if !reflect.DeepEqual(act, c.wantAct) {
+				t.Errorf("action = %#v, want %#v", act, c.wantAct)
+			}
+			if handoff != c.wantHandoff {
+				t.Errorf("handoff = %q, want %q", handoff, c.wantHandoff)
+			}
+		})
+	}
+}
