@@ -44,9 +44,11 @@ func TestStepFailures(t *testing.T) {
 		{"the lead's answer starts over", fold(crash, timeout, answer("Retry.")), 0},
 	}
 	for _, c := range cases {
-		if c.s.Failures != c.want {
-			t.Errorf("%s: %d, want %d", c.name, c.s.Failures, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if c.s.Failures != c.want {
+				t.Errorf("%d, want %d", c.s.Failures, c.want)
+			}
+		})
 	}
 }
 
@@ -67,9 +69,11 @@ func TestStepChangesAndAnswer(t *testing.T) {
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}
 	for _, c := range cases {
-		if c.s.Changes != c.changes || c.s.Answer != c.answ {
-			t.Errorf("%s: changes %q answer %q", c.name, c.s.Changes, c.s.Answer)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if c.s.Changes != c.changes || c.s.Answer != c.answ {
+				t.Errorf("changes %q answer %q", c.s.Changes, c.s.Answer)
+			}
+		})
 	}
 }
 

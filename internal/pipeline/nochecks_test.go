@@ -36,10 +36,12 @@ func TestNoChecks(t *testing.T) {
 		{"a new head restarts the clock", beads.StageCI, pr("h1"), old, recent, false},
 	}
 	for _, c := range cases {
-		v := View{Bead: bead("b", c.stage), PR: c.pr, State: State{Updated: c.updated}, HeadAt: c.headAt}
-		if got := NoChecks(v, now); got != c.want {
-			t.Errorf("%s: got %v", c.name, got)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			v := View{Bead: bead("b", c.stage), PR: c.pr, State: State{Updated: c.updated}, HeadAt: c.headAt}
+			if got := NoChecks(v, now); got != c.want {
+				t.Errorf("got %v", got)
+			}
+		})
 	}
 }
 

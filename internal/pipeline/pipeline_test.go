@@ -72,7 +72,7 @@ func TestDecideCI(t *testing.T) {
 	}{
 		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
 		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, Main: github.CI{State: "pass"}}, "Move:stage:changes"},
-		{"fail, main not read", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Wait"},
+		{"red, main not read", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Wait"},
 		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
 		{"no PR", View{}, "Move:stage:implement"},
 		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
@@ -80,11 +80,13 @@ func TestDecideCI(t *testing.T) {
 		{"conflict found early", View{PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}, CI: github.CI{State: "pass"}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
-		c.v.Bead = bead("b", beads.StageCI)
-		c.v.State = st()
-		if got := describe(Decide(c.v, policy())); got != c.want {
-			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			c.v.Bead = bead("b", beads.StageCI)
+			c.v.State = st()
+			if got := describe(Decide(c.v, policy())); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
@@ -109,13 +111,15 @@ func TestNoPR(t *testing.T) {
 		{"the escalation itself is no send-back", beads.StageCI, hist(asked), "Move:stage:implement"},
 	}
 	for _, c := range cases {
-		got := Decide(View{Bead: bead("b", c.stage), State: fold(c.h...)}, policy())
-		if describe(got) != c.want {
-			t.Errorf("%s: got %s, want %s", c.name, describe(got), c.want)
-		}
-		if m, ok := got.(Move); ok && (m.From != c.stage || m.Mode != runrec.ModeNoPR || m.Handoff == "") {
-			t.Errorf("%s: %+v", c.name, m)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			got := Decide(View{Bead: bead("b", c.stage), State: fold(c.h...)}, policy())
+			if describe(got) != c.want {
+				t.Errorf("got %s, want %s", describe(got), c.want)
+			}
+			if m, ok := got.(Move); ok && (m.From != c.stage || m.Mode != runrec.ModeNoPR || m.Handoff == "") {
+				t.Errorf("%+v", m)
+			}
+		})
 	}
 	// The merge line treats a missing PR the same way.
 	v := line("a", "a1", "a1", t0, true)
@@ -159,9 +163,11 @@ func TestChangesReason(t *testing.T) {
 		{"none", hist(), ""},
 	}
 	for _, c := range cases {
-		if got := fold(c.h...).Changes; got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := fold(c.h...).Changes; got != c.want {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
@@ -184,14 +190,23 @@ func TestImplementModel(t *testing.T) {
 
 // The author's model reviews its own PR, but always in a fresh session.
 func TestReviewSameModelFreshSession(t *testing.T) {
-	for _, review := range []config.ModelList{{"opus"}, {"opus", "fable"}, nil} {
-		m := policy().Models
-		m.Review = review
-		h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus", "session: s-1", "pr: https://github.com/o/r/pull/7"))
-		s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(h...), PR: pr("a")}, Policy{Models: m}).(Start)
-		if !ok || s.Skill != runrec.SkillReview || s.Model != "opus" || s.Session != "" {
-			t.Errorf("review %v: %+v", review, s)
-		}
+	for _, c := range []struct {
+		name   string
+		review config.ModelList
+	}{
+		{"one review model", config.ModelList{"opus"}},
+		{"two review models", config.ModelList{"opus", "fable"}},
+		{"no review models", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := policy().Models
+			m.Review = c.review
+			h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: opus", "session: s-1", "pr: https://github.com/o/r/pull/7"))
+			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(h...), PR: pr("a")}, Policy{Models: m}).(Start)
+			if !ok || s.Skill != runrec.SkillReview || s.Model != "opus" || s.Session != "" {
+				t.Errorf("%+v", s)
+			}
+		})
 	}
 }
 
@@ -399,9 +414,11 @@ func TestScheduleRefined(t *testing.T) {
 		{"the lead waits, one refined running: none", []Candidate{r1, lead}, Slots{Global: 3, Repo: 3, Refined: 1}, "lead"},
 	}
 	for _, c := range cases {
-		if got := ids(Schedule(c.cands, nil, c.slots)); got != c.want {
-			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := ids(Schedule(c.cands, nil, c.slots)); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
