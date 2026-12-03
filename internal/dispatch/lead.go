@@ -204,7 +204,7 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return tag + ": " + err.Error()
 	}
-	step := pipeline.DropRequest(b)
+	step := pipeline.DropRequest(b, d.runOf(r, b) != nil)
 	if step == pipeline.DropClosed {
 		switch pipeline.ClosedAs(b.CloseReason) {
 		case pipeline.ClosedMerged:
@@ -217,7 +217,10 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
 		return tag + ": " + err.Error()
 	}
-	if step == pipeline.DropWaitRun {
+	switch step {
+	case pipeline.DropStopRun:
+		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
+	case pipeline.DropWaitRun:
 		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
 	}
 	return tag + ": drop under way."

@@ -11,3 +11,6 @@
 .factory/digests/
 .factory/runs/
 
+
+# Claude Code worktrees
+.claude/worktrees/

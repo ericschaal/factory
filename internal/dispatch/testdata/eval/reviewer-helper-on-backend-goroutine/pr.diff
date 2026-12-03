@@ -1,0 +1,177 @@
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index b7d5821..2499f76 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -52,6 +52,7 @@ type harness struct {
+ }
+ 
+ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
++	t.Helper()
+ 	if _, err := exec.LookPath("bd"); err != nil {
+ 		t.Skip("bd not installed")
+ 	}
+@@ -102,6 +103,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
+ 
+ // file creates a bead at stage:implement that writes name with content.
+ func (h *harness) bead(title, name, content string, labels ...string) string {
++	h.t.Helper()
+ 	id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", nil)
+ 	if err != nil {
+ 		h.t.Fatal(err)
+@@ -115,6 +117,7 @@ func (h *harness) bead(title, name, content string, labels ...string) string {
+ }
+ 
+ func (h *harness) show(id string) *beads.Bead {
++	h.t.Helper()
+ 	b, err := h.bd.Show(h.ctx, id)
+ 	if err != nil {
+ 		h.t.Fatal(err)
+@@ -202,6 +205,7 @@ func (h *harness) closed(ids ...string) func() bool {
+ 
+ // job reads the run's saved job, as the agent reads its brief.
+ func (h *harness) job(s agent.Spec) saved {
++	h.t.Helper()
+ 	raw, err := os.ReadFile(filepath.Join(strings.TrimSuffix(s.LogPath, ".log"), "job.json"))
+ 	if err != nil {
+ 		h.t.Error(err)
+@@ -264,6 +268,7 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{})
+ // review plays review-pr: it reads its input and returns a typed result,
+ // approving everything unless h.verdict says otherwise.
+ func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) agent.Result {
++	h.t.Helper()
+ 	in := h.job(s).Review.In
+ 	if s.Dir != in.Worktree || in.PR.Head == "" {
+ 		h.t.Errorf("review spec without the PR checkout: %+v", s)
+@@ -562,6 +567,7 @@ func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
+ }
+ 
+ func (h *harness) headOf(id string) string {
++	h.t.Helper()
+ 	s, _, _ := pipeline.LoadState(h.show(id))
+ 	u := s.PR
+ 	if u == "" {
+@@ -602,11 +608,13 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
+ 		park func(h *harness, id string)
+ 	}{
+ 		{"blocked", func(h *harness, id string) {
++			h.t.Helper()
+ 			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "blocked", Remove: []string{beads.StageImplement}, Add: []string{beads.StageReview, beads.NeedsHuman}}); err != nil {
+ 				h.t.Fatal(err)
+ 			}
+ 		}},
+ 		{"held", func(h *harness, id string) {
++			h.t.Helper()
+ 			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement}, Add: []string{beads.StageCI}}); err != nil {
+ 				h.t.Fatal(err)
+ 			}
+@@ -708,9 +716,10 @@ func TestE2ECITriage(t *testing.T) {
+ 			}
+ 			return "pass"
+ 		}, func(h *harness, id string) {
++			h.t.Helper()
+ 			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
+ 			if h.show(id).Has(beads.NeedsHuman) || count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0 {
+-				t.Errorf("a cancelled job reached the author or the lead")
++				h.t.Errorf("a cancelled job reached the author or the lead")
+ 			}
+ 		}},
+ 		{"failed check goes to the author at once", false, func(a int) string {
+@@ -719,11 +728,12 @@ func TestE2ECITriage(t *testing.T) {
+ 			}
+ 			return "pass"
+ 		}, func(h *harness, id string) {
++			h.t.Helper()
+ 			h.until("sent back", 15, func() bool {
+ 				return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
+ 			})
+ 			if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }); n != 0 {
+-				t.Errorf("rerun %d times before the author saw it", n)
++				h.t.Errorf("rerun %d times before the author saw it", n)
+ 			}
+ 		}},
+ 		{"author calls it flaky", true, func(a int) string {
+@@ -732,6 +742,7 @@ func TestE2ECITriage(t *testing.T) {
+ 			}
+ 			return "pass"
+ 		}, func(h *harness, id string) {
++			h.t.Helper()
+ 			h.until("reviewed", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+ 			all, _ := h.bd.List(h.ctx, "open", "")
+ 			n := 0
+@@ -741,16 +752,17 @@ func TestE2ECITriage(t *testing.T) {
+ 				}
+ 			}
+ 			if n != 1 {
+-				t.Errorf("want one flaky bead, got %d", n)
++				h.t.Errorf("want one flaky bead, got %d", n)
+ 			}
+ 			if msgs := h.n.texts(); strings.Contains(msgs, "Fix flaky CI check") {
+-				t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
++				h.t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
+ 			}
+ 		}},
+ 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
++			h.t.Helper()
+ 			h.until("escalated", 15, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+ 			if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }); n != pipelineMaxInfra() {
+-				t.Errorf("reruns before asking: %d", n)
++				h.t.Errorf("reruns before asking: %d", n)
+ 			}
+ 		}},
+ 	}
+@@ -778,6 +790,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
+ 	id := h.bead("Typed", "t.txt", "t\n")
+ 	var repairs []string
+ 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
++		t.Helper()
+ 		switch {
+ 		case in.Round == 1 && !s.Resume:
+ 			rev := approve(in)
+@@ -1050,6 +1063,7 @@ func TestE2EHeadlessPlan(t *testing.T) {
+ 	turns := 0
+ 	h.be.script = func(s agent.Spec) script {
+ 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
++			t.Helper()
+ 			if s.JSONSchema != PlanSchema {
+ 				t.Errorf("planning run without the plan schema")
+ 			}
+diff --git a/internal/dispatch/fake_test.go b/internal/dispatch/fake_test.go
+index 809d6fe..1558613 100644
+--- a/internal/dispatch/fake_test.go
++++ b/internal/dispatch/fake_test.go
+@@ -272,6 +272,7 @@ func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error)
+ 
+ // mergeByHand merges a PR the way Eric would on GitHub.
+ func (g *fakeGitHub) mergeByHand(t *testing.T, n int) {
++	t.Helper()
+ 	head, _ := g.git("rev-parse", "refs/heads/"+g.find(strconv.Itoa(n)).branch)
+ 	strict := g.rules.Strict
+ 	g.rules.Strict = false
+diff --git a/internal/dispatch/refine_test.go b/internal/dispatch/refine_test.go
+index c72dc5f..8dafc0c 100644
+--- a/internal/dispatch/refine_test.go
++++ b/internal/dispatch/refine_test.go
+@@ -38,6 +38,7 @@ func (h *harness) refineEvents(name string) []events.Event {
+ func TestE2ERefine(t *testing.T) {
+ 	h := newHarness(t, 2, false)
+ 	mk := func(title, typ, desc string, followUp bool) string {
++		h.t.Helper()
+ 		var deps []string
+ 		if followUp {
+ 			deps = []string{"discovered-from:" + h.source()}
+@@ -63,6 +64,7 @@ func TestE2ERefine(t *testing.T) {
+ 			return h.implement // the bead refinement made ready
+ 		}
+ 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
++			t.Helper()
+ 			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) || !slices.Contains(s.DisallowedTools, "Bash") {
+ 				t.Errorf("tools: %v, refused %v", s.AllowedTools, s.DisallowedTools)
+ 			}
+@@ -189,6 +191,7 @@ func refineResult(r contract.Refine) agent.Result {
+ 
+ // source is a closed bead a follow-up was discovered from.
+ func (h *harness) source() string {
++	h.t.Helper()
+ 	id, err := h.bd.Create(h.ctx, "eric", "Shipped work", "task", "2", "done", nil)
+ 	if err != nil {
+ 		h.t.Fatal(err)
