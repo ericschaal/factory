@@ -133,6 +133,7 @@ func (l LastRefine) Lost(now time.Time, timeout time.Duration) bool {
 // RefineNow is what decides whether a refinement round starts.
 type RefineNow struct {
 	Charter     bool // .factory/charter.md exists
+	Fetched     bool // this tick's git fetch worked
 	Paused      bool // paused or at a usage limit
 	FreeSlot    bool // a run slot is free after this tick's starts
 	ReadySlots  int  // how many beads the round may make ready
@@ -146,11 +147,12 @@ type RefineNow struct {
 // Possible is RefineDue before the backlog is read: false means no round
 // starts whatever the backlog holds, so the dispatcher need not read it.
 func (r RefineNow) Possible() bool {
-	return r.Charter && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
+	return r.Charter && r.Fetched && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
 }
 
-// RefineDue says whether a round starts now. Without a charter, paused or
-// with no free slot, never; with one already going, never. Asked for by the
+// RefineDue says whether a round starts now. Without a charter, on a tick
+// whose fetch failed (origin would be stale), paused or with no free slot,
+// never; with one already going, never. Asked for by the
 // lead, yes. Otherwise only when the backlog changed since the last round
 // ended: right away when the round may make work ready, so free slots are
 // filled, else at most once every RefineEvery.

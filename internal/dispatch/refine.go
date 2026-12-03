@@ -93,7 +93,7 @@ func (d *Dispatcher) refining(r *Repo) int {
 
 // maybeRefine starts a refinement round when pipeline.RefineDue says so. It
 // runs after the tick's starts, so a round only takes a slot no bead wanted.
-func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control) {
+func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
 	charter, _ := os.ReadFile(CharterPath(r.Path))
 	now := d.Now()
 	last := d.lastRefine(r)
@@ -105,6 +105,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	n := pipeline.RefineNow{
 		Charter:  strings.TrimSpace(string(charter)) != "",
+		Fetched:  fetched,
 		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
 		FreeSlot: ctrl.Cap-len(d.liveRuns())-d.refining(nil) > 0 && d.Global.RepoCap-len(d.liveIn(r))-d.refining(r) > 0,
 		Forced:   slices.Contains(ctrl.Refine, r.Name),
