@@ -27,7 +27,8 @@ You can only judge a change you understand, so read before you judge.
 - **The brief**: the bead, its design scope, the numbered acceptance
   criteria and the PR description. If it has an answer from the lead, that
   answer settles what was asked: review against it.
-- **`pr.diff`**, next to the brief: the whole PR against its base.
+- **`pr.diff`**, next to the brief: the whole PR against its base. From
+  round 2 there is more to read; see "Later rounds" below before you start.
 - **The code around the diff.** The working directory is the PR head. Read
   the functions that call the changed code, the functions it calls, and its
   tests. A change can break code it does not touch, so when a signature, a
@@ -126,8 +127,9 @@ compiler or a linter would catch it.
 Then sort what is left:
 
 - **The PR introduces it**: a change.
-- **It was there before and the PR leaves it**: a follow-up, not a change.
-  The author should not pay for old faults.
+- **It was there before and the PR leaves it**: not a change, because the
+  author should not pay for old faults. It is a follow-up when you merge,
+  and a note otherwise.
 - **It is real but too small to hold up a merge** (a nit, an unused name, a
   test that could be stronger): a note. The exception is a broken repo
   rule, which is always a change.
