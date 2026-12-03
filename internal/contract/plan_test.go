@@ -58,13 +58,15 @@ func TestPlanCheck(t *testing.T) {
 		{"adopt not ready", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready = false })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
 	}
 	for _, c := range cases {
-		err := c.p.Check(byID, byTitle)
-		switch {
-		case c.want == "" && err != nil:
-			t.Errorf("%s: %v", c.name, err)
-		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
-			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			err := c.p.Check(byID, byTitle)
+			switch {
+			case c.want == "" && err != nil:
+				t.Errorf("got %v, want no error", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("got %v, want %q", err, c.want)
+			}
+		})
 	}
 }
 

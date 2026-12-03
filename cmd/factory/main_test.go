@@ -21,12 +21,14 @@ func TestParseFreeText(t *testing.T) {
 		{[]string{"cap", "3"}, func(c cli) bool { return c.Cap.N == 3 }},
 	}
 	for _, tt := range tests {
-		var c cli
-		if _, err := parse(newParser(&c, context.Background()), tt.args); err != nil {
-			t.Errorf("%q: %v", tt.args, err)
-		} else if !tt.want(c) {
-			t.Errorf("%q: parsed to %+v", tt.args, c)
-		}
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			var c cli
+			if _, err := parse(newParser(&c, context.Background()), tt.args); err != nil {
+				t.Errorf("%q: %v", tt.args, err)
+			} else if !tt.want(c) {
+				t.Errorf("%q: parsed to %+v", tt.args, c)
+			}
+		})
 	}
 }
 

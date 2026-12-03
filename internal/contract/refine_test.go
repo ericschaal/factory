@@ -60,12 +60,14 @@ func TestRefineCheck(t *testing.T) {
 			{Title: "B", Type: "task", Description: "d", Priority: 3}, {Title: "C", Type: "task", Description: "d", Priority: 3}}}, "at most 2 ideas"},
 	}
 	for _, c := range cases {
-		err := c.r.Check(c.in)
-		switch {
-		case c.want == "" && err != nil:
-			t.Errorf("%s: %v", c.name, err)
-		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
-			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			err := c.r.Check(c.in)
+			switch {
+			case c.want == "" && err != nil:
+				t.Errorf("got %v, want no error", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("got %v, want %q", err, c.want)
+			}
+		})
 	}
 }

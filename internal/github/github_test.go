@@ -108,9 +108,11 @@ func TestEvaluate(t *testing.T) {
 		{"only required count", []Check{run("go", "COMPLETED", "SUCCESS"), run("lint", "COMPLETED", "FAILURE")}, []string{"go"}, "pass"},
 	}
 	for _, tc := range cases {
-		if got := Evaluate(tc.checks, tc.required); got.State != tc.want {
-			t.Errorf("%s: got %+v", tc.name, got)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Evaluate(tc.checks, tc.required); got.State != tc.want {
+				t.Errorf("got %+v, want state %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -146,10 +148,12 @@ func TestActions(t *testing.T) {
 		{"close", func(gh *Client) error { return gh.ClosePR(ctx, 7, "dropped") }, "pr close 7 --comment dropped"},
 	}
 	for _, tc := range cases {
-		gh, _ := newFake(t, map[string]string{"'" + tc.want + "'": ""})
-		if err := tc.call(gh); err != nil {
-			t.Errorf("%s: %v", tc.name, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			gh, _ := newFake(t, map[string]string{"'" + tc.want + "'": ""})
+			if err := tc.call(gh); err != nil {
+				t.Errorf("%v", err)
+			}
+		})
 	}
 	// gh's refusal comes back as the error, with its message.
 	gh, _ := newFake(t, map[string]string{"'pr update-branch 7'": "!X Cannot update PR branch due to conflicts"})
