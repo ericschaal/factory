@@ -278,7 +278,11 @@ func (p Policy) matches(r string, f family, subject string, deny bool) bool {
 	}
 	switch f.kind {
 	case "path":
-		return globMatch(p.rulePath(ru.spec), subject)
+		ok, err := doublestar.Match(p.rulePath(ru.spec), subject)
+		if err != nil {
+			return deny
+		}
+		return ok
 	case "command":
 		return commandMatch(ru.spec, subject)
 	}
@@ -287,23 +291,31 @@ func (p Policy) matches(r string, f family, subject string, deny bool) bool {
 
 // rulePath makes a rule's path absolute as Claude Code reads it: "//x" is
 // /x, "~/x" is in the home directory, anything else is from the run's
-// directory.
+// directory. The result is a doublestar pattern: * within a path element, **
+// across them; the home and run directories in it match only themselves.
 func (p Policy) rulePath(spec string) string {
 	switch {
 	case strings.HasPrefix(spec, "//"):
 		return path.Clean(spec[1:])
 	case strings.HasPrefix(spec, "~/"):
-		return p.abs(spec)
-	default:
-		return filepath.Join(p.Dir, strings.TrimPrefix(spec, "/"))
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(escapeGlob(home), spec[2:])
+		}
 	}
+	return filepath.Join(escapeGlob(p.Dir), strings.TrimPrefix(spec, "/"))
 }
 
-// globMatch matches a path against a gitignore-style pattern: * within a
-// path element, ** across them.
-func globMatch(pattern, pth string) bool {
-	ok, err := doublestar.Match(pattern, pth)
-	return err == nil && ok
+// escapeGlob quotes doublestar's metacharacters in s, so s matches only
+// itself.
+func escapeGlob(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if strings.ContainsRune(`\*?[]{}`, c) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
 }
 
 // commandMatch matches one command against a Bash rule's specifier with

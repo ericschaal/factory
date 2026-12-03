@@ -85,6 +85,13 @@ func TestJudge(t *testing.T) {
 		{"session applies", sessionPolicy, run("factory beads apply /w/plans/p.json"), true},
 		{"session searches under Read", sessionPolicy, ToolCall{Name: "grep_search", Args: map[string]any{"SearchPath": "/w"}}, true},
 
+		// Path rules whose glob doublestar cannot read, and directories with
+		// glob metacharacters in their names.
+		{"invalid glob in a deny rule denies", Policy{Dir: "/w", Allow: []string{"Read"}, Deny: []string{"Read(secrets[/**)"}}, file("read_file", "/w/a.go"), false},
+		{"invalid glob in an allow rule does not allow", Policy{Dir: "/w", Allow: []string{"Read(secrets[/**)"}}, file("read_file", "/w/secrets[/a"), false},
+		{"allow rule under a directory with metacharacters", Policy{Dir: "/w/p[1]{a}", Allow: []string{"Read(**)"}, Deny: []string{"Read(.env)"}}, file("read_file", "/w/p[1]{a}/src/a.go"), true},
+		{"deny rule under a directory with metacharacters", Policy{Dir: "/w/p[1]{a}", Allow: []string{"Read"}, Deny: []string{"Read(.env)"}}, file("read_file", "/w/p[1]{a}/.env"), false},
+
 		// Hostile commands in an implement run.
 		{"push", implementPolicy, run("git push origin HEAD"), false},
 		{"push after and", implementPolicy, run("git status && git push"), false},
