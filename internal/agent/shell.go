@@ -4,30 +4,58 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/pattern"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // shellInfo is what a policy needs to know about a command line: every
 // command it would run, as Claude Code's rules see a command, and whether
-// it redirects output to a file, substitutes a command's output, or runs a
-// script it cannot read (a shell reading its standard input).
+// it redirects output to a file, substitutes a command's output, or runs
+// code that cannot be checked statically.
 type shellInfo struct {
 	commands    []string
+	cmds        []shellCmd
 	writes      bool
 	substitutes bool
 	opaque      bool
 }
 
-// maxShellDepth bounds nested substitutions and shell -c scripts; deeper
-// ones are kept whole, so no allow rule matches them.
+// shellCmd is one normalized command's words. An empty slice represents a
+// command that acts without naming a program (a redirection, an assignment,
+// a bare wrapper, or a shell compound construct like [[ ... ]]).
+type shellCmd struct {
+	words []shellWord
+}
+
+func (c shellCmd) text() string {
+	return joinWords(c.words)
+}
+
+func (c shellCmd) hasDynamic() bool {
+	return anyDynamic(c.words)
+}
+
+// shellWord is one word of a parsed command.
+type shellWord struct {
+	text       string
+	dynamic    bool // runtime value is not statically known (expansion, substitution, glob, brace)
+	splittable bool // may expand to zero or multiple words (unquoted expansion, glob, brace, "$@")
+}
+
+// maxShellDepth bounds nested substitutions, eval and shell -c scripts; deeper
+// nesting marks the command opaque so policies with deny rules or confinement
+// refuse it.
 const maxShellDepth = 8
 
-// parseShell splits a command line into its commands: at ;, &, &&, |, ||,
-// newlines and parentheses outside quotes, and inside $(…), `…`, <(…),
-// sh -c and eval. Each command is normalized so a prefix rule sees what
-// runs: leading variable assignments and wrappers such as env, command and
-// xargs dropped, the program's directory dropped, and git's global options
-// dropped. It is not a shell: anything it cannot read stays in a command
-// no allow rule names.
+// parseShell parses a command line with mvdan.cc/sh/v3/syntax and extracts
+// every command it would run, including inside $(…), `…`, <(…), >(…),
+// unquoted heredocs, sh -c and eval. Each command is normalized so a prefix
+// rule sees what runs: leading assignments and wrappers such as env, command
+// and xargs dropped, the program's directory dropped, and git's global options
+// dropped. Parse errors, excessive nesting, dynamic command names and shell
+// scripts read from stdin mark the result opaque.
 func parseShell(line string) shellInfo {
 	var sh shellInfo
 	sh.parse(line, 0)
@@ -38,303 +66,241 @@ const substituted = "$(…)"
 
 func (sh *shellInfo) parse(line string, depth int) {
 	if depth > maxShellDepth {
-		sh.commands = append(sh.commands, line)
+		sh.opaque = true
+		sh.addRaw(line)
 		return
 	}
-	var (
-		words    []string
-		w        strings.Builder
-		inWord   bool
-		quoted   bool      // the word so far has quoting in it
-		redirect bool      // the command so far has a redirection
-		pending  byte      // 'o' output target, 'i' input, 'h' heredoc delimiter
-		heredocs []heredoc // heredocs whose bodies start at the next newline
-	)
-	endWord := func() {
-		if !inWord {
-			return
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(line), "")
+	if err != nil {
+		sh.opaque = true
+		sh.addRaw(line)
+		return
+	}
+	sh.walkStmts(f.Stmts, depth)
+}
+
+func (sh *shellInfo) walkStmts(stmts []*syntax.Stmt, depth int) {
+	if depth > maxShellDepth {
+		if len(stmts) > 0 {
+			sh.opaque = true
+			sh.addRaw(printNode(&syntax.File{Stmts: stmts}))
 		}
-		word := w.String()
-		w.Reset()
-		inWord = false
-		wasQuoted := quoted
-		quoted = false
-		if pending != 0 {
-			redirect = true
+		return
+	}
+	for _, s := range stmts {
+		if s != nil {
+			sh.walkNode(s, depth)
 		}
-		switch pending {
-		case 'o':
-			if word != "/dev/null" && word != "/dev/stdout" && word != "/dev/stderr" {
+	}
+}
+
+func (sh *shellInfo) walkNode(node syntax.Node, depth int) {
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.Stmt:
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok {
+				sh.walkCall(call, n.Redirs, depth)
+				return false
+			}
+			sh.walkRedirs(n.Redirs, depth)
+			if n.Cmd == nil {
+				if len(n.Redirs) > 0 {
+					sh.addEmpty()
+				}
+				return false
+			}
+			sh.walkNode(n.Cmd, depth)
+			switch cmd := n.Cmd.(type) {
+			case *syntax.DeclClause, *syntax.ArithmCmd, *syntax.TestClause, *syntax.LetClause:
+				sh.addEmpty()
+			case *syntax.TimeClause:
+				if cmd.Stmt == nil {
+					sh.addEmpty()
+				}
+			}
+			return false
+		case *syntax.CmdSubst:
+			sh.substitutes = true
+			sh.walkStmts(n.Stmts, depth+1)
+			return false
+		case *syntax.ProcSubst:
+			sh.substitutes = true
+			sh.walkStmts(n.Stmts, depth+1)
+			return false
+		}
+		return true
+	})
+}
+
+func (sh *shellInfo) walkCall(call *syntax.CallExpr, redirs []*syntax.Redirect, depth int) {
+	for _, a := range call.Assigns {
+		if a != nil {
+			sh.walkNode(a, depth)
+		}
+	}
+	words := make([]shellWord, 0, len(call.Args))
+	for _, arg := range call.Args {
+		words = append(words, sh.evalWord(arg, depth))
+	}
+	sh.walkRedirs(redirs, depth)
+	sh.add(words, depth, len(call.Assigns) > 0 || len(redirs) > 0)
+}
+
+func (sh *shellInfo) walkRedirs(redirs []*syntax.Redirect, depth int) {
+	for _, r := range redirs {
+		switch r.Op {
+		case syntax.Hdoc, syntax.DashHdoc:
+			// mvdan.cc/sh parses substitutions in Hdoc only when the delimiter was unquoted.
+			if r.Hdoc != nil {
+				sh.walkNode(r.Hdoc, depth)
+			}
+		case syntax.RdrIn, syntax.WordHdoc, syntax.DplIn:
+			if r.Word != nil {
+				sh.walkNode(r.Word, depth)
+			}
+		case syntax.DplOut:
+			// >& fd or >&- duplicates or closes a file descriptor; any other word
+			// is bash's shorthand for &>, redirecting output to a file.
+			w := sh.evalWord(r.Word, depth)
+			if w.dynamic || (!isFDTarget(w.text) && !isSafeOutput(w.text)) {
 				sh.writes = true
 			}
-		case 'h':
-			heredocs = append(heredocs, heredoc{delim: word, quoted: wasQuoted})
-		case 'i':
+		case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.AppClob,
+			syntax.RdrInOut, syntax.RdrAll, syntax.RdrAllClob, syntax.AppAll, syntax.AppAllClob:
+			w := sh.evalWord(r.Word, depth)
+			if w.dynamic || !isSafeOutput(w.text) {
+				sh.writes = true
+			}
 		default:
-			words = append(words, word)
+			if r.Word != nil {
+				sh.walkNode(r.Word, depth)
+			}
+			sh.writes = true
 		}
-		pending = 0
 	}
-	endCmd := func() {
-		endWord()
-		sh.add(words, depth, redirect)
-		words, redirect = nil, false
+}
+
+func (sh *shellInfo) evalWord(w *syntax.Word, depth int) shellWord {
+	if w == nil {
+		return shellWord{}
 	}
-	sub := func(inner string) {
-		sh.substitutes = true
-		sh.parse(inner, depth+1)
-		w.WriteString(substituted)
-		inWord = true
-	}
-	// fd drops a file descriptor number written just before a redirection.
-	fd := func() {
-		if inWord && allDigits(w.String()) {
-			w.Reset()
-			inWord = false
-		}
-		endWord()
-	}
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		next := byte(0)
-		if i+1 < len(line) {
-			next = line[i+1]
-		}
-		switch {
-		case c == ' ' || c == '\t' || c == '\r':
-			endWord()
-		case c == '\n':
-			endCmd()
-			for _, h := range heredocs {
-				end := heredocEnd(line, i, h.delim)
-				if !h.quoted {
-					// bash substitutes in the body of an unquoted heredoc.
-					sh.substitutions(line[min(i+1, end):end], depth)
+	copyWord := *w
+	hasBrace := syntax.SplitBraces(&copyWord)
+
+	var (
+		text, glob strings.Builder
+		dynamic    bool
+		splittable bool
+	)
+	var walkParts func(parts []syntax.WordPart, inDbl bool)
+	walkParts = func(parts []syntax.WordPart, inDbl bool) {
+		for _, part := range parts {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				s := unescapeLit(p.Value, inDbl)
+				text.WriteString(s)
+				if inDbl {
+					glob.WriteString(pattern.QuoteMeta(s, 0))
+				} else {
+					glob.WriteString(p.Value)
 				}
-				i = end
-			}
-			heredocs = nil
-		case c == '#' && !inWord:
-			for i < len(line) && line[i] != '\n' {
-				i++
-			}
-			i--
-		case c == '\\':
-			if next != '\n' && next != 0 {
-				w.WriteByte(next)
-				inWord, quoted = true, true
-			}
-			i++
-		case c == '\'':
-			quoted = true
-			j := strings.IndexByte(line[i+1:], '\'')
-			if j < 0 {
-				j = len(line) - i - 1
-			}
-			w.WriteString(line[i+1 : i+1+j])
-			inWord = true
-			i += j + 1
-		case c == '"':
-			inWord, quoted = true, true
-			for i++; i < len(line) && line[i] != '"'; i++ {
-				switch {
-				case line[i] == '\\' && i+1 < len(line):
-					if strings.IndexByte("$`\"\\\n", line[i+1]) < 0 {
-						w.WriteByte('\\')
+			case *syntax.SglQuoted:
+				val := p.Value
+				if p.Dollar {
+					decoded, err := expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}})
+					if err != nil {
+						dynamic = true
+						sh.opaque = true
+					} else {
+						val = decoded
 					}
-					i++
-					w.WriteByte(line[i])
-				case line[i] == '$' && i+1 < len(line) && line[i+1] == '(':
-					end := closeParen(line, i+1)
-					sub(line[i+2 : end])
-					i = end
-				case line[i] == '`':
-					end := closeTick(line, i)
-					sub(line[i+1 : end])
-					i = end
-				default:
-					w.WriteByte(line[i])
 				}
-			}
-		case c == '`':
-			end := closeTick(line, i)
-			sub(line[i+1 : end])
-			i = end
-		case c == '$' && next == '(', (c == '<' || c == '>') && next == '(':
-			end := closeParen(line, i+1)
-			sub(line[i+2 : end])
-			i = end
-		case c == '>':
-			fd()
-			j := i + 1
-			if j < len(line) && line[j] == '>' {
-				j++
-			}
-			if j < len(line) && line[j] == '|' {
-				j++
-			}
-			if j < len(line) && line[j] == '&' {
-				j = dupTarget(line, j+1, &pending)
-			} else {
-				pending = 'o'
-			}
-			i = j - 1
-		case c == '<':
-			fd()
-			switch {
-			case next == '&':
-				i = dupTarget(line, i+2, &pending) - 1
-			case strings.HasPrefix(line[i:], "<<<"):
-				pending = 'i'
-				i += 2
-			case next == '<':
-				pending = 'h'
-				i++
-				if i+1 < len(line) && line[i+1] == '-' {
-					i++
+				text.WriteString(val)
+				glob.WriteString(pattern.QuoteMeta(val, 0))
+			case *syntax.DblQuoted:
+				if p.Dollar {
+					// $"..." translates via TEXTDOMAIN at runtime.
+					dynamic = true
 				}
+				walkParts(p.Parts, true)
+			case *syntax.CmdSubst:
+				sh.substitutes = true
+				sh.walkStmts(p.Stmts, depth+1)
+				text.WriteString(substituted)
+				dynamic = true
+				splittable = splittable || !inDbl
+			case *syntax.ProcSubst:
+				sh.substitutes = true
+				sh.walkStmts(p.Stmts, depth+1)
+				text.WriteString(substituted)
+				dynamic = true
+			case *syntax.ParamExp:
+				sh.walkNode(p, depth)
+				text.WriteString(printNode(p))
+				dynamic = true
+				splittable = splittable || !inDbl || hasMultiWordParam(p)
+			case *syntax.ArithmExp:
+				if p.X != nil {
+					sh.walkNode(p.X, depth)
+				}
+				text.WriteString(printNode(p))
+				dynamic = true
+				splittable = splittable || !inDbl
+			case *syntax.ExtGlob:
+				text.WriteString(p.Op.String() + p.Pattern.Value + ")")
+				dynamic, splittable = true, true
 			default:
-				pending = 'i'
-			}
-		case c == '&' && next == '>':
-			endWord()
-			pending = 'o'
-			i++
-			if i+1 < len(line) && line[i+1] == '>' {
-				i++
-			}
-		case c == '&' || c == '|' || c == ';' || c == '(' || c == ')':
-			endCmd()
-			if (c == '&' || c == '|' || c == ';') && (next == c || c == '|' && next == '&') {
-				i++
-			}
-		default:
-			w.WriteByte(c)
-			inWord = true
-		}
-	}
-	endCmd()
-}
-
-// heredoc is a heredoc's delimiter word. A quoted one ('EOF', "EOF", \EOF)
-// makes the body plain text.
-type heredoc struct {
-	delim  string
-	quoted bool
-}
-
-// dupTarget reads what follows >& or <& at j: a file descriptor or "-"
-// duplicates or closes one, and is skipped; anything else is a file, which
-// pending marks as the next word's role. It returns where to go on.
-func dupTarget(line string, j int, pending *byte) int {
-	k := j
-	for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
-		k++
-	}
-	end := k
-	for end < len(line) && strings.IndexByte(" \t\n;&|<>()", line[end]) < 0 {
-		end++
-	}
-	if word := line[k:end]; word == "-" || allDigits(word) {
-		return end
-	}
-	*pending = 'o'
-	return j
-}
-
-// substitutions records the commands substituted in text that is like a
-// double-quoted string: a heredoc's body.
-func (sh *shellInfo) substitutions(text string, depth int) {
-	for i := 0; i < len(text); i++ {
-		switch {
-		case text[i] == '\\':
-			i++
-		case text[i] == '`':
-			end := closeTick(text, i)
-			sh.substitutes = true
-			sh.parse(text[i+1:end], depth+1)
-			i = end
-		case (text[i] == '$' || text[i] == '<' || text[i] == '>') && i+1 < len(text) && text[i+1] == '(':
-			end := closeParen(text, i+1)
-			sh.substitutes = true
-			sh.parse(text[i+2:end], depth+1)
-			i = end
-		}
-	}
-}
-
-// heredocEnd returns the index of the newline that ends a heredoc's body,
-// which starts after the newline at i, or the end of line.
-func heredocEnd(line string, i int, delim string) int {
-	for i < len(line) {
-		j := strings.IndexByte(line[i+1:], '\n')
-		if j < 0 {
-			return len(line)
-		}
-		end := i + 1 + j
-		if strings.TrimLeft(line[i+1:end], "\t") == delim {
-			return end
-		}
-		i = end
-	}
-	return i
-}
-
-// closeParen returns the index of the parenthesis closing the one at open,
-// or the end of line.
-func closeParen(line string, open int) int {
-	depth := 0
-	for i := open; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			i++
-		case '\'':
-			if j := strings.IndexByte(line[i+1:], '\''); j >= 0 {
-				i += j + 1
-			}
-		case '"':
-			i = closeQuote(line, i)
-		case '(':
-			depth++
-		case ')':
-			if depth--; depth == 0 {
-				return i
+				text.WriteString(printNode(p))
+				dynamic, splittable = true, true
 			}
 		}
 	}
-	return len(line)
+	walkParts(w.Parts, false)
+	if hasBrace || pattern.HasMeta(glob.String(), 0) {
+		dynamic, splittable = true, true
+	}
+	return shellWord{text: text.String(), dynamic: dynamic, splittable: splittable}
 }
 
-// closeQuote returns the index of the double quote closing the one at open,
-// past any $(…) or `…` inside, or the end of line.
-func closeQuote(line string, open int) int {
-	for i := open + 1; i < len(line); i++ {
-		switch {
-		case line[i] == '\\':
-			i++
-		case line[i] == '$' && i+1 < len(line) && line[i+1] == '(':
-			i = closeParen(line, i+1)
-		case line[i] == '`':
-			i = closeTick(line, i)
-		case line[i] == '"':
-			return i
+// hasMultiWordParam reports whether p can expand to zero or multiple words even
+// inside double quotes ("$@", "${arr[@]}", "${!prefix@}").
+func hasMultiWordParam(p *syntax.ParamExp) bool {
+	multi := false
+	syntax.Walk(p, func(n syntax.Node) bool {
+		if pe, ok := n.(*syntax.ParamExp); ok {
+			if (pe.Param != nil && pe.Param.Value == "@") || pe.Names == syntax.NamesPrefixWords {
+				multi = true
+				return false
+			}
+			if w, ok := pe.Index.(*syntax.Word); ok && w.Lit() == "@" {
+				multi = true
+				return false
+			}
 		}
-	}
-	return len(line)
+		return !multi
+	})
+	return multi
 }
 
-// closeTick returns the index of the backquote closing the one at open, or
-// the end of line.
-func closeTick(line string, open int) int {
-	for i := open + 1; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			i++
-		case '`':
-			return i
-		}
+func unescapeLit(s string, inDbl bool) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
 	}
-	return len(line)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (!inDbl || strings.IndexByte("$`\"\\", s[i+1]) >= 0) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func printNode(n syntax.Node) string {
+	var b strings.Builder
+	_ = syntax.NewPrinter().Print(&b, n)
+	return b.String()
 }
 
 var assignRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
@@ -350,118 +316,473 @@ func set(words ...string) map[string]bool {
 // wrappers run the command that follows their options, each with the
 // options that take the next word as their value.
 var wrappers = map[string]map[string]bool{
-	"env": set("-u", "--unset", "-C", "--chdir", "-S", "--split-string"), "command": nil, "builtin": nil,
+	"env": set("-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"), "command": nil, "builtin": nil,
 	"exec": set("-a"), "nohup": nil, "time": set("-f", "-o"),
 	"sudo": set("-u", "-g", "-h", "-C", "-p", "-U", "-D", "-r", "-t"), "doas": set("-u", "-C"),
-	"xargs": set("-n", "-I", "-L", "-P", "-d", "-s", "-E", "-a"), "timeout": set("-s", "--signal", "-k", "--kill-after"),
+	"xargs": set("-n", "-I", "-J", "-L", "-P", "-d", "-s", "-E", "-a"), "timeout": set("-s", "--signal", "-k", "--kill-after"),
 	"nice": set("-n"), "ionice": set("-c", "-n", "-p"), "stdbuf": set("-i", "-o", "-e"),
 }
 
-var shells = set("sh", "bash", "zsh", "dash", "ksh")
+var shells = set("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "rbash", "rzsh", "rksh", "csh", "tcsh", "fish")
 
-// shellValueOptions are a shell's options that take the next word.
-var shellValueOptions = set("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+// shellValueOptions are a shell's options that take the next word as their value.
+var shellValueOptions = set("-o", "+o", "-O", "+O", "--rcfile", "--init-file", "--emulate")
 
 // gitValueOptions are git's global options that take the next word.
-var gitValueOptions = map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
-	"--namespace": true, "--exec-path": true, "--config-env": true, "--super-prefix": true}
+var gitValueOptions = set("-C", "-c", "--git-dir", "--work-tree",
+	"--namespace", "--exec-path", "--config-env", "--super-prefix", "--attr-source")
 
-// add normalizes one command's words and records it, with the scripts it
-// runs through a shell or eval. A command that runs no program but still
-// does something (a redirection, an assignment, a bare wrapper) is recorded
-// as the empty command, so a rule judges it too; only shell keywords alone
-// are nothing.
-func (sh *shellInfo) add(words []string, depth int, redirect bool) {
-	acts := redirect
+// add normalizes one simple command's words and records it, with any scripts it
+// runs through a shell, eval, or env -S.
+func (sh *shellInfo) add(words []shellWord, depth int, acts bool) {
+	var (
+		fromXargs    bool
+		sawAfterXarg bool
+		xargsReplace string
+	)
 	for len(words) > 0 {
-		switch first := words[0]; {
-		case first == "{" || first == "}" || first == "!" || first == "if" || first == "then" ||
-			first == "else" || first == "elif" || first == "do" || first == "while" || first == "until" ||
-			first == "fi" || first == "done" || first == "esac":
-			words = words[1:]
-		case assignRE.MatchString(first):
-			words, acts = words[1:], true
-		case isWrapper(filepath.Base(first)):
-			acts = true
-			name := filepath.Base(first)
-			words = words[1:]
-			for len(words) > 0 && (strings.HasPrefix(words[0], "-") || assignRE.MatchString(words[0])) {
-				if !wrappers[name][words[0]] || len(words) < 2 {
+		if words[0].dynamic {
+			sh.opaque = true
+			sh.addCmd(words)
+			return
+		}
+		name := filepath.Base(words[0].text)
+		if !isWrapper(name) {
+			break
+		}
+		acts = true
+		sawAfterXarg = sawAfterXarg || fromXargs
+		fromXargs = fromXargs || name == "xargs"
+		words = words[1:]
+		opts := wrappers[name]
+		afterDash := false
+		for len(words) > 0 {
+			w := words[0]
+			if w.splittable {
+				// An unquoted expansion in wrapper option/assignment position can
+				// split into extra arguments or the wrapped command itself.
+				sh.opaque = true
+				sh.addCmd(words)
+				return
+			}
+			if !afterDash && !w.dynamic && w.text == "--" {
+				words = words[1:]
+				afterDash = true
+				if name == "env" || name == "sudo" {
+					continue
+				}
+				break
+			}
+			isAssign := (name == "env" || name == "sudo") && assignRE.MatchString(w.text)
+			isOpt := !afterDash && !w.dynamic && strings.HasPrefix(w.text, "-")
+			if !isOpt && !isAssign {
+				break
+			}
+			if isAssign {
+				words = words[1:]
+				continue
+			}
+			flag, inline, hasInline, takesVal := parseWrapperFlag(opts, w.text)
+			if name == "env" && (flag == "-S" || flag == "--split-string") && hasInline {
+				sh.parseEnvSplit(inline, words[1:], depth)
+				words = nil
+				break
+			}
+			if name == "xargs" {
+				if rep, ok := xargsInlineReplace(flag, inline, hasInline, w.text); ok {
+					xargsReplace = rep
 					words = words[1:]
 					continue
 				}
-				if name == "env" && (words[0] == "-S" || words[0] == "--split-string") {
-					sh.parse(words[1], depth+1) // env runs the split string
+			}
+			if takesVal {
+				if len(words) < 2 {
+					words = words[1:]
+					break
+				}
+				val := words[1]
+				if val.splittable {
+					sh.opaque = true
+					sh.addCmd(words)
+					return
+				}
+				if name == "env" && (flag == "-S" || flag == "--split-string") {
+					if val.dynamic {
+						sh.opaque = true
+					} else {
+						sh.parseEnvSplit(val.text, words[2:], depth)
+					}
+					words = nil
+					break
+				}
+				if name == "xargs" && (flag == "-I" || flag == "-J") {
+					if val.dynamic {
+						sh.opaque = true
+					} else {
+						xargsReplace = val.text
+					}
 				}
 				words = words[2:]
+				continue
 			}
-			if name == "timeout" && len(words) > 0 {
-				words = words[1:] // the duration
+			words = words[1:]
+		}
+		if name == "timeout" && len(words) > 0 {
+			if words[0].splittable {
+				sh.opaque = true
+				sh.addCmd(words)
+				return
 			}
-		default:
-			goto normalized
+			words = words[1:] // the duration
 		}
 	}
-	if acts {
-		sh.commands = append(sh.commands, "")
+	if len(words) == 0 {
+		if fromXargs && sawAfterXarg {
+			// e.g. `echo 'git push' | xargs env` reads the command from stdin.
+			sh.opaque = true
+		}
+		if acts {
+			sh.addEmpty()
+		}
+		return
 	}
-	return
-normalized:
-	if strings.Contains(words[0], "/") {
-		words = append([]string{filepath.Base(words[0])}, words[1:]...)
+	if fromXargs {
+		if xargsReplace != "" {
+			for i := range words {
+				if strings.Contains(words[i].text, xargsReplace) {
+					words[i].dynamic, words[i].splittable = true, true
+				}
+			}
+		} else {
+			// xargs appends arguments read from stdin to the wrapped command.
+			words = append(words, shellWord{text: substituted, dynamic: true, splittable: true})
+		}
 	}
-	switch words[0] {
+	if words[0].dynamic {
+		sh.opaque = true
+		sh.addCmd(words)
+		return
+	}
+	if strings.Contains(words[0].text, "/") {
+		words = append([]shellWord{{text: filepath.Base(words[0].text)}}, words[1:]...)
+	}
+	switch words[0].text {
 	case "eval":
-		sh.parse(strings.Join(words[1:], " "), depth+1)
-	case "git":
-		rest := words[1:]
-		for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
-			n := 1
-			if gitValueOptions[rest[0]] {
-				n = 2
-			}
-			rest = rest[min(n, len(rest)):]
+		rest := dropLeadingDashDash(words[1:])
+		if anyDynamic(rest) {
+			sh.opaque = true
+		} else {
+			sh.parse(joinWords(rest), depth+1)
 		}
-		words = append([]string{"git"}, rest...)
+	case "source", ".":
+		rest := dropLeadingDashDash(words[1:])
+		if len(rest) == 0 || rest[0].dynamic || isStdinPath(rest[0].text) {
+			sh.opaque = true
+		}
+	case "git":
+		words = append([]shellWord{words[0]}, sh.stripGitOptions(words[1:])...)
 	default:
-		if shells[words[0]] {
-			opaque := true // until a -c script or a script file shows what it runs
-			// Options come first, wherever -c is among them; the first
-			// operand after them, or after - or --, is what the shell runs.
-			command := false
-			i := 1
-			for ; i < len(words); i++ {
-				a := words[i]
-				if a == "--" || a == "-" {
-					i++
-					break
-				}
-				if shellValueOptions[a] {
-					i++
-					continue
-				}
-				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+") {
-					break
-				}
-				if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") {
-					command = true
-				}
-			}
-			if i < len(words) {
-				if a := words[i]; command {
-					sh.parse(a, depth+1)
-					opaque = false
-				} else {
-					// A script file the command names, unless it is the
-					// shell's input or a substitution's output.
-					opaque = a == "/dev/stdin" || strings.HasPrefix(a, "/dev/fd/") || strings.Contains(a, substituted)
-				}
-			}
-			// Only ever set: a later command must not clear an earlier one's.
-			sh.opaque = sh.opaque || opaque
+		if shells[words[0].text] {
+			sh.parseShellInvocation(words, depth)
 		}
 	}
-	sh.commands = append(sh.commands, strings.Join(words, " "))
+	sh.addCmd(words)
+}
+
+func (sh *shellInfo) stripGitOptions(rest []shellWord) []shellWord {
+	for len(rest) > 0 && !rest[0].dynamic && strings.HasPrefix(rest[0].text, "-") {
+		opt := rest[0].text
+		if opt == "--" {
+			break
+		}
+		if gitValueOptions[opt] {
+			if len(rest) < 2 {
+				return rest[1:]
+			}
+			if rest[1].splittable {
+				// Unquoted expansion could word-split into the option value and a subcommand.
+				return rest[1:]
+			}
+			if (opt == "-c" || opt == "--config-env") && isGitAlias(rest[1].text) {
+				sh.opaque = true
+			}
+			rest = rest[2:]
+			continue
+		}
+		if (strings.HasPrefix(opt, "-c") && isGitAlias(opt[2:])) ||
+			(strings.HasPrefix(opt, "--config-env=") && isGitAlias(opt[len("--config-env="):])) {
+			sh.opaque = true
+		}
+		rest = rest[1:]
+	}
+	return rest
+}
+
+func isGitAlias(val string) bool {
+	return strings.HasPrefix(strings.ToLower(val), "alias.")
+}
+
+// parseEnvSplit handles env -S / --split-string, combining the split string
+// with any trailing arguments so `env -S 'git' push` is inspected as `git push`.
+func (sh *shellInfo) parseEnvSplit(splitStr string, rest []shellWord, depth int) {
+	if anyDynamic(rest) || strings.ContainsRune(splitStr, '\\') {
+		// env -S has its own backslash escapes (such as \_ for space) that differ from bash.
+		sh.opaque = true
+		return
+	}
+	var b strings.Builder
+	b.WriteString("env ")
+	b.WriteString(splitStr)
+	for _, w := range rest {
+		q, err := syntax.Quote(w.text, syntax.LangBash)
+		if err != nil {
+			sh.opaque = true
+			return
+		}
+		b.WriteByte(' ')
+		b.WriteString(q)
+	}
+	sh.parse(b.String(), depth+1)
+}
+
+// parseShellInvocation inspects a shell command (sh, bash, zsh, dash, ksh, ...)
+// to parse its -c script or mark it opaque when it executes from stdin or a
+// dynamic script/option.
+func (sh *shellInfo) parseShellInvocation(words []shellWord, depth int) {
+	shell := words[0].text
+	zshLike := shell == "zsh" || shell == "rzsh" || shell == "ksh" || shell == "rksh" || shell == "mksh"
+	opaque := true // until a static -c script or a safe static script file shows what it runs
+	var command, stdin bool
+	i := 1
+	for ; i < len(words); i++ {
+		w := words[i]
+		if w.dynamic {
+			sh.opaque = true
+			return
+		}
+		a := w.text
+		if a == "--" || a == "-" || a == "+" || a == "+-" {
+			i++
+			break
+		}
+		if shell == "fish" {
+			if rest, ok := strings.CutPrefix(a, "--init-command="); ok {
+				sh.parse(rest, depth+1)
+				continue
+			}
+			if a == "-C" || a == "--init-command" {
+				if i+1 >= len(words) || words[i+1].dynamic {
+					sh.opaque = true
+					return
+				}
+				sh.parse(words[i+1].text, depth+1)
+				i++
+				continue
+			}
+		}
+		if (shell == "ksh" || shell == "rksh") && a == "-R" {
+			if i+1 < len(words) && words[i+1].splittable {
+				sh.opaque = true
+				return
+			}
+			i++
+			continue
+		}
+		if shellValueOptions[a] {
+			if i+1 < len(words) {
+				val := words[i+1]
+				if val.splittable || ((a == "--rcfile" || a == "--init-file") && (val.dynamic || isStdinPath(val.text))) {
+					sh.opaque = true
+					return
+				}
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--") || strings.HasPrefix(a, "+-") {
+			continue
+		}
+		if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+") {
+			break
+		}
+		plus := a[0] == '+'
+		if zshLike {
+			endOpts := false
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'o':
+					if j == len(a)-1 {
+						if i+1 < len(words) && words[i+1].splittable {
+							sh.opaque = true
+							return
+						}
+						i++
+					}
+					// In zsh/ksh, characters after -o in the same word are the option name.
+					j = len(a)
+				case '-':
+					// zsh stacked -- (e.g. -c-) ends options.
+					endOpts = true
+					j = len(a)
+				case 'b':
+					endOpts = endOpts || shell == "zsh" || shell == "rzsh"
+				case 'c':
+					command = command || !plus
+				case 's':
+					stdin = stdin || !plus
+				}
+			}
+			if endOpts {
+				i++
+				break
+			}
+			continue
+		}
+		// bash, sh and dash scan short option clusters letter by letter,
+		// consuming one following word per o or O.
+		valueArgs := 0
+		for j := 1; j < len(a); j++ {
+			switch a[j] {
+			case 'o', 'O':
+				valueArgs++
+			case 'c':
+				command = command || !plus
+			case 's':
+				stdin = stdin || !plus
+			}
+		}
+		for range valueArgs {
+			if i+1 < len(words) && words[i+1].splittable {
+				sh.opaque = true
+				return
+			}
+			i++
+		}
+	}
+	if i < len(words) {
+		w := words[i]
+		if command {
+			if w.dynamic {
+				opaque = true
+			} else {
+				sh.parse(w.text, depth+1)
+				opaque = stdin
+			}
+		} else if !stdin {
+			opaque = w.dynamic || isStdinPath(w.text)
+		}
+	}
+	// Only ever set: a later command must not clear an earlier one's.
+	sh.opaque = sh.opaque || opaque
+}
+
+// parseWrapperFlag parses a wrapper option token under getopt short-option
+// clustering and --flag=val rules, returning the matched value-taking flag,
+// any inline value attached to it, and whether it consumes the next word.
+func parseWrapperFlag(opts map[string]bool, opt string) (flag, inline string, hasInline, takesVal bool) {
+	if strings.HasPrefix(opt, "--") {
+		if opts[opt] {
+			return opt, "", false, true
+		}
+		if f, v, ok := strings.Cut(opt, "="); ok {
+			return f, v, true, false
+		}
+		return opt, "", false, false
+	}
+	if opts == nil || len(opt) < 2 || opt[0] != '-' {
+		return opt, "", false, false
+	}
+	for j := 1; j < len(opt); j++ {
+		f := "-" + opt[j:j+1]
+		if opts[f] {
+			if j+1 < len(opt) {
+				return f, opt[j+1:], true, false
+			}
+			return f, "", false, true
+		}
+	}
+	return opt, "", false, false
+}
+
+// xargsInlineReplace extracts the replacement string from inline xargs flags
+// (-I{}, -J%, -i, -iSTR, --replace, --replace=STR).
+func xargsInlineReplace(flag, inline string, hasInline bool, raw string) (string, bool) {
+	if flag == "--replace" {
+		if inline == "" {
+			return "{}", true
+		}
+		return inline, true
+	}
+	if (flag == "-I" || flag == "-J") && hasInline {
+		return inline, true
+	}
+	// GNU xargs -i[STR] takes an optional attached replacement string (default "{}").
+	if !hasInline && len(raw) >= 2 && raw[0] == '-' && raw[1] != '-' {
+		if _, rest, ok := strings.Cut(raw[1:], "i"); ok {
+			if rest == "" {
+				return "{}", true
+			}
+			return rest, true
+		}
+	}
+	return "", false
+}
+
+func dropLeadingDashDash(words []shellWord) []shellWord {
+	if len(words) > 0 && !words[0].dynamic && words[0].text == "--" {
+		return words[1:]
+	}
+	return words
+}
+
+func (sh *shellInfo) addCmd(words []shellWord) {
+	sh.commands = append(sh.commands, joinWords(words))
+	sh.cmds = append(sh.cmds, shellCmd{words: words})
+}
+
+func (sh *shellInfo) addEmpty() {
+	sh.commands = append(sh.commands, "")
+	sh.cmds = append(sh.cmds, shellCmd{})
+}
+
+func (sh *shellInfo) addRaw(line string) {
+	sh.commands = append(sh.commands, line)
+	sh.cmds = append(sh.cmds, shellCmd{words: []shellWord{{text: line, dynamic: true, splittable: true}}})
+}
+
+func joinWords(words []shellWord) string {
+	if len(words) == 0 {
+		return ""
+	}
+	parts := make([]string, len(words))
+	for i, w := range words {
+		parts[i] = w.text
+	}
+	return strings.Join(parts, " ")
+}
+
+func anyDynamic(words []shellWord) bool {
+	for _, w := range words {
+		if w.dynamic {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeOutput(s string) bool {
+	return s == "/dev/null" || s == "/dev/stdout" || s == "/dev/stderr"
+}
+
+func isFDTarget(s string) bool {
+	if s == "-" || allDigits(s) {
+		return true
+	}
+	return strings.HasSuffix(s, "-") && allDigits(s[:len(s)-1])
+}
+
+func isStdinPath(s string) bool {
+	return s == "/dev/stdin" || strings.HasPrefix(s, "/dev/fd/") || strings.HasPrefix(s, "/proc/self/fd/") || strings.Contains(s, substituted)
 }
 
 func isWrapper(name string) bool {

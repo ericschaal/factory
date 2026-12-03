@@ -118,7 +118,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 	if p.Confined && !p.hasTool(fam) {
 		return false, c.Name + " is not one of this run's tools"
 	}
-	var subjects []string // what rule specifiers match: the path, or each command
+	var subjects []subject // what rule specifiers match: the path, or each command
 	switch fam.kind {
 	case "path":
 		pth := stringArg(c.Args, pathArgs...)
@@ -133,7 +133,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 				}
 			}
 		}
-		subjects = []string{pth}
+		subjects = []subject{{text: pth}}
 	case "command":
 		line := stringArg(c.Args, "CommandLine", "Command")
 		if strings.TrimSpace(line) == "" {
@@ -154,16 +154,23 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 			return false, "a confined run may not use command substitution"
 		}
 		if sh.opaque && (p.Confined || len(p.Deny) > 0) {
-			return false, "the command runs a shell script from its input, which cannot be checked"
+			return false, "the command runs code that cannot be checked"
 		}
-		subjects = sh.commands
+		if len(sh.cmds) == 0 {
+			subjects = []subject{{}}
+		} else {
+			subjects = make([]subject, len(sh.cmds))
+			for i, cmd := range sh.cmds {
+				subjects[i] = subject{text: sh.commands[i], cmd: cmd}
+			}
+		}
 	default:
-		subjects = []string{""}
+		subjects = []subject{{}}
 	}
 	for _, s := range subjects {
 		for _, r := range p.Deny {
 			if p.matches(r, fam, s, true) {
-				return false, describe(c.Name, s) + " is refused by " + r
+				return false, describe(c.Name, s.text) + " is refused by " + r
 			}
 		}
 	}
@@ -179,7 +186,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 			}
 		}
 		if !allowed {
-			return false, describe(c.Name, s) + " is not on this run's allow list"
+			return false, describe(c.Name, s.text) + " is not on this run's allow list"
 		}
 	}
 	return true, ""
@@ -258,10 +265,15 @@ func parseRule(s string) (rule, error) {
 	return rule{tool: m[1], spec: m[2], bare: !strings.Contains(s, "(")}, nil
 }
 
-// matches reports whether rule r covers subject for a tool of family f. A
+type subject struct {
+	text string
+	cmd  shellCmd
+}
+
+// matches reports whether rule r covers s for a tool of family f. A
 // specifier this code cannot read covers the subject when denying and not
 // when allowing, so an odd rule never opens anything.
-func (p Policy) matches(r string, f family, subject string, deny bool) bool {
+func (p Policy) matches(r string, f family, s subject, deny bool) bool {
 	ru, err := parseRule(r)
 	if err != nil {
 		return deny
@@ -278,13 +290,13 @@ func (p Policy) matches(r string, f family, subject string, deny bool) bool {
 	}
 	switch f.kind {
 	case "path":
-		ok, err := doublestar.Match(p.rulePath(ru.spec), subject)
+		ok, err := doublestar.Match(p.rulePath(ru.spec), s.text)
 		if err != nil {
 			return deny
 		}
 		return ok
 	case "command":
-		return commandMatch(ru.spec, subject)
+		return commandMatchCmd(ru.spec, s.cmd, deny)
 	}
 	return deny
 }
@@ -335,10 +347,126 @@ func commandMatch(spec, cmd string) bool {
 	if !strings.Contains(spec, "*") {
 		return cmd == spec
 	}
-	parts := strings.Split(spec, "*")
+	return globStringMatch(spec, cmd)
+}
+
+func globStringMatch(pat, s string) bool {
+	parts := strings.Split(pat, "*")
 	for i := range parts {
 		parts[i] = regexp.QuoteMeta(parts[i])
 	}
 	re, err := regexp.Compile("^" + strings.Join(parts, ".*") + "$")
-	return err == nil && re.MatchString(cmd)
+	return err == nil && re.MatchString(s)
+}
+
+// commandMatchCmd matches a parsed command against a Bash rule's specifier.
+// When denying, dynamic words (expansions, substitutions, globs, braces) match
+// conservatively so runtime expansion cannot hide a forbidden command or
+// subcommand (such as `x=push; git $x` against `Bash(git push:*)`).
+func commandMatchCmd(spec string, cmd shellCmd, deny bool) bool {
+	if commandMatch(spec, cmd.text()) {
+		return true
+	}
+	if !deny || !cmd.hasDynamic() {
+		return false
+	}
+	prefix, isPrefix := strings.CutSuffix(spec, ":*")
+	if !isPrefix {
+		prefix, isPrefix = strings.CutSuffix(spec, " *")
+	}
+	if isPrefix {
+		return wordsMayMatch(strings.Fields(prefix), true, cmd.words)
+	}
+	norm := strings.Join(strings.Fields(spec), " ")
+	if !strings.Contains(norm, "*") {
+		return wordsMayMatch(strings.Fields(norm), false, cmd.words)
+	}
+	return globWordsMayMatch(norm, cmd.words)
+}
+
+// wordsMayMatch reports whether cmdWords could expand at runtime into a word
+// sequence matching pat (as a prefix when prefix is true, or exactly otherwise).
+func wordsMayMatch(pat []string, prefix bool, cmdWords []shellWord) bool {
+	if len(pat) == 0 {
+		return prefix || len(cmdWords) == 0
+	}
+	cur := make([]bool, len(pat)+1)
+	cur[0] = true
+	for _, w := range cmdWords {
+		next := make([]bool, len(pat)+1)
+		for j := 0; j <= len(pat); j++ {
+			if !cur[j] {
+				continue
+			}
+			if j == len(pat) {
+				if prefix || w.splittable {
+					next[len(pat)] = true
+				}
+				continue
+			}
+			switch {
+			case !w.dynamic:
+				if pat[j] == "*" {
+					// A standalone "*" in a rule can span multiple words.
+					next[j] = true
+					next[j+1] = true
+				} else if globStringMatch(pat[j], w.text) {
+					next[j+1] = true
+				}
+			case !w.splittable:
+				// Quoted dynamic word expands to exactly one word.
+				if pat[j] == "*" {
+					next[j] = true
+				}
+				next[j+1] = true
+			default:
+				// Unquoted expansion/glob/brace (or "$@") can expand to 0, 1, or more words.
+				for k := j; k <= len(pat); k++ {
+					next[k] = true
+				}
+			}
+		}
+		cur = next
+		if prefix && cur[len(pat)] {
+			return true
+		}
+	}
+	return cur[len(pat)]
+}
+
+// globWordsMayMatch reports whether cmdWords could expand into a command string
+// matching a glob specifier.
+func globWordsMayMatch(spec string, cmdWords []shellWord) bool {
+	if !anyDynamic(cmdWords) {
+		return globStringMatch(spec, joinWords(cmdWords))
+	}
+	lits := strings.Split(spec, "*")
+	first, last := lits[0], lits[len(lits)-1]
+
+	var preWords []shellWord
+	for _, w := range cmdWords {
+		if w.dynamic {
+			break
+		}
+		preWords = append(preWords, w)
+	}
+	if pre := joinWords(preWords); pre != "" && first != "" {
+		if !strings.HasPrefix(pre, first) && !strings.HasPrefix(first, pre+" ") {
+			return false
+		}
+	}
+
+	var sufWords []shellWord
+	for i := len(cmdWords) - 1; i >= 0; i-- {
+		if cmdWords[i].dynamic {
+			break
+		}
+		sufWords = append([]shellWord{cmdWords[i]}, sufWords...)
+	}
+	if suf := joinWords(sufWords); suf != "" && last != "" {
+		if !strings.HasSuffix(suf, last) && !strings.HasSuffix(last, " "+suf) {
+			return false
+		}
+	}
+	return true
 }
