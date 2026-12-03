@@ -290,7 +290,7 @@ func run(ctx context.Context) error {
 	for _, r := range repos {
 		r.Log.Tee = os.Stdout
 	}
-	d := dispatch.New(g, repos, map[string]agent.Backend{"claude": &agent.Claude{}}, n, os.Stdout)
+	d := dispatch.New(g, repos, map[string]agent.Backend{"claude": &agent.Claude{}, "agy": &agent.Agy{}}, n, os.Stdout)
 	c, _ := config.LoadControl()
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
 	return d.Run(ctx)
