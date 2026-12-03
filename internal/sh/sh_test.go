@@ -86,10 +86,39 @@ func TestCode(t *testing.T) {
 	}
 }
 
-func TestErrorTruncatesStderr(t *testing.T) {
-	e := &Error{Cmd: "x", Err: errors.New("exit status 1"), Stderr: strings.Repeat("z", 700)}
-	msg := e.Error()
-	if !strings.HasSuffix(msg, "…") || strings.Count(msg, "z") != 600 {
-		t.Errorf("Error() = %q, want stderr cut to 600 bytes and marked", msg)
+func TestError(t *testing.T) {
+	exitErr := errors.New("exit status 1")
+	cases := []struct {
+		name string
+		err  *Error
+		want string
+	}{
+		{
+			name: "stderr present",
+			err:  &Error{Cmd: "gh pr close 42", Err: exitErr, Stderr: "  permission denied\n"},
+			want: "permission denied (gh pr close 42: exit status 1)",
+		},
+		{
+			name: "stderr empty",
+			err:  &Error{Cmd: "gh pr close 42", Err: exitErr, Stderr: ""},
+			want: "gh pr close 42: exit status 1",
+		},
+		{
+			name: "stderr whitespace only",
+			err:  &Error{Cmd: "gh pr close 42", Err: exitErr, Stderr: " \t\n "},
+			want: "gh pr close 42: exit status 1",
+		},
+		{
+			name: "stderr over 600 bytes",
+			err:  &Error{Cmd: "x", Err: exitErr, Stderr: strings.Repeat("z", 700)},
+			want: strings.Repeat("z", 600) + "… (x: exit status 1)",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.err.Error(); got != c.want {
+				t.Errorf("Error() = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
