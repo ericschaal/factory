@@ -23,6 +23,7 @@ func TestBacklog(t *testing.T) {
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
 		{ID: "d-1", Status: "open", Labels: []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(beads.StageImplement)}},
 		{ID: "d-2", Status: "deferred", Labels: []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(beads.StageImplement)}},
+		{ID: "d-3", Status: "open", Labels: []string{beads.DraftOf("c1"), beads.DraftFiled}}, // filed not ready in c1
 	}
 	got := map[string]bool{}
 	for _, b := range Backlog(all) {

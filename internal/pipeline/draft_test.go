@@ -26,6 +26,11 @@ func TestDispatchable(t *testing.T) {
 		{"no stage", beads.Bead{}, false},
 		{"draft", draft("c1", true), false},
 		{"draft that somehow has a stage", draft("c1", true, beads.StageImplement), false},
+		{"filed not ready, somehow with a stage", func() beads.Bead {
+			b := filedNotReady("c1")
+			b.Labels = append(b.Labels, beads.StageImplement)
+			return b
+		}(), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := Dispatchable(&tt.b); got != tt.want {
@@ -33,6 +38,11 @@ func TestDispatchable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// filedNotReady is a bead conversation c filed not ready.
+func filedNotReady(c string) beads.Bead {
+	return beads.Bead{ID: "n-1", Status: "open", Labels: []string{beads.DraftOf(c), beads.DraftFiled}}
 }
 
 func TestSettleDraft(t *testing.T) {
@@ -51,6 +61,9 @@ func TestSettleDraft(t *testing.T) {
 		{"go queues a groomed draft", draft("c1", false), "c1", true, SettleQueue},
 		{"no deletes a filed draft", draft("c1", true), "c1", false, SettleDelete},
 		{"no only unmarks a bead that existed before", draft("c1", false), "c1", false, SettleUnmark},
+		{"no deletes a bead filed not ready", filedNotReady("c1"), "c1", false, SettleDelete},
+		{"go keeps a bead filed not ready", filedNotReady("c1"), "c1", true, SettleUnmark},
+		{"another conversation's bead filed not ready", filedNotReady("c2"), "c1", false, SettleSkip},
 		{"another conversation's draft", draft("c2", true), "c1", true, SettleSkip},
 		{"another conversation's draft is never deleted", draft("c2", true), "c1", false, SettleSkip},
 		{"queued work is not a draft", beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}, "c1", false, SettleSkip},
@@ -68,15 +81,16 @@ func TestSettleDraft(t *testing.T) {
 }
 
 func TestDraftIsNotUnplanned(t *testing.T) {
-	d := draft("c1", true)
-	if Unplanned(&d) {
-		t.Error("a draft waits for go, not for planning")
+	d, n := draft("c1", true), filedNotReady("c1")
+	if Unplanned(&d) || Unplanned(&n) {
+		t.Error("a bead a conversation holds waits for the lead's answer, not for planning")
 	}
 }
 
 func TestDraftGate(t *testing.T) {
 	staged := beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}
 	own, groomedHere, theirs := draft("c1", true), draft("c1", false), draft("c2", true)
+	notReady := filedNotReady("c1")
 	for _, tt := range []struct {
 		name     string
 		conv     string
@@ -92,6 +106,7 @@ func TestDraftGate(t *testing.T) {
 		{"its own draft groomed again", "c1", &own, "c1", true},
 		{"a bead it groomed, groomed again", "c1", &groomedHere, "c1", false},
 		{"another conversation's filed draft", "c1", &theirs, "c1", false},
+		{"filed not ready, then groomed ready", "c1", &notReady, "c1", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			draftOf, filed := DraftGate(tt.conv, tt.existing)

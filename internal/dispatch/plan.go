@@ -183,11 +183,10 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 
 // gateWord says where the gate puts a bead: its stage, draft, or none.
 func gateWord(gate []string) string {
-	switch {
-	case slices.Contains(gate, beads.Draft):
-		return beads.Draft
-	case len(gate) > 0:
-		return gate[0]
+	for _, l := range gate {
+		if l == beads.Draft || beads.InPipeline(l) {
+			return l
+		}
 	}
 	return "none"
 }
@@ -229,9 +228,11 @@ func withdraw(ctx context.Context, r *Repo, ids []string, conv string) error {
 	return nil
 }
 
-// Drafts are the beads waiting for a lead's go, by planning conversation.
+// Drafts are the beads waiting for a lead's answer, by the planning
+// conversation that holds them: its drafts, and the beads it filed not
+// ready.
 func Drafts(ctx context.Context, r *Repo) (map[string][]beads.Bead, error) {
-	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.Draft)
+	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +246,7 @@ func Drafts(ctx context.Context, r *Repo) (map[string][]beads.Bead, error) {
 }
 
 // SettleDrafts carries out the lead's answer to conversation conv: go queues
-// each of its drafts, anything else discards them (pipeline.SettleDraft). It
+// each of its drafts, anything else discards its beads (pipeline.SettleDraft). It
 // returns what it did, one line per bead.
 func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (string, error) {
 	all, err := Drafts(ctx, r)
@@ -288,6 +289,10 @@ func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (stri
 		case pipeline.SettleUnmark:
 			w.Mode, w.Outcome, w.Handoff = "discard", "none", "the lead did not say go; not ready"
 			did = "is not ready any more"
+			if goAhead {
+				w.Mode, w.Handoff = "keep", "the lead said go; filed not ready"
+				did = "kept, not ready"
+			}
 		}
 		s, err := r.state(ctx, b)
 		if err != nil {
@@ -342,10 +347,14 @@ func AskGo(ctx context.Context, r *Repo, conv string, in *bufio.Reader, out io.W
 	fmt.Fprintf(out, "\nDrafts from planning conversation %s:\n", conv)
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, d := range ds {
-		fmt.Fprintf(tw, "  %s\t%s\n", d.ID, d.Title)
+		ready := "draft"
+		if !d.Has(beads.Draft) {
+			ready = "not ready"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\n", d.ID, ready, d.Title)
 	}
 	tw.Flush()
-	fmt.Fprint(out, "Type go to queue them all; anything else discards them: ")
+	fmt.Fprint(out, "Type go to queue the drafts; anything else discards them all: ")
 	line, _ := in.ReadString('\n') // a read error is no answer
 	a := pipeline.ReadAnswer(line)
 	if a == pipeline.NoAnswer {

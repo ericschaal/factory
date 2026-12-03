@@ -140,7 +140,8 @@ func TestPlanGate(t *testing.T) {
 		{"groomed in a conversation", ready, "", "c1", false, draft(beads.StageImplement, false)},
 		{"adopted in a conversation", ready, "x", "c1", true, append(draft(beads.StageCI, true), beads.DraftBranch("x"))},
 		{"not ready by hand", notReady, "", "", true, nil},
-		{"not ready in a conversation", notReady, "", "c1", true, nil},
+		{"not ready, filed in a conversation", notReady, "", "c1", true, []string{beads.DraftOf("c1"), beads.DraftFiled}},
+		{"not ready, groomed in a conversation", notReady, "", "c1", false, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := tt.b.Gate(tt.adopt, tt.draftOf, tt.filed)

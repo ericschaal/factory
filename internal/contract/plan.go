@@ -294,12 +294,15 @@ func (b PlannedBead) Labels() []string {
 // conversation (draftOf) they are the draft labels instead, which hold it,
 // and the branch, until the lead's go adopts the branch and gives it that
 // stage; filed says the conversation created the bead. A bead that is not
-// ready gets none.
+// ready gets none, except that one the conversation filed stays marked as
+// filed there, so the lead's answer can still delete it.
 func (b PlannedBead) Gate(adopt, draftOf string, filed bool) []string {
 	stage := beads.StageImplement
 	switch {
 	case adopt != "":
 		stage = beads.StageCI
+	case !b.Ready && draftOf != "" && filed:
+		return []string{beads.DraftOf(draftOf), beads.DraftFiled}
 	case !b.Ready:
 		return nil
 	}

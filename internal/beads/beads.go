@@ -34,11 +34,12 @@ func InPipeline(label string) bool {
 	return slices.Contains(Stages, label)
 }
 
-// Draft labels a ready bead that a factory plan conversation filed or
-// groomed: it stays out of the pipeline until the lead's go queues it. A
-// draft also carries DraftOf(its conversation), DraftTo(the stage go gives
-// it), when the conversation created it DraftFiled, and when go adopts a
-// branch DraftBranch(the branch).
+// A factory plan conversation holds the beads it files or grooms until the
+// lead answers: each carries DraftOf(the conversation), and DraftFiled when
+// the conversation created it, ready or not. Draft labels the ready ones,
+// out of the pipeline until the lead's go queues them; they also carry
+// DraftTo(the stage go gives them) and, when go adopts a branch,
+// DraftBranch(the branch).
 const (
 	Draft       = "draft"
 	DraftFiled  = "draft-filed"
@@ -114,14 +115,9 @@ func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "a
 // ModelOverride returns the model: label value, "" if none.
 func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
 
-// DraftConversation is the conversation whose draft the bead is, "" when it
-// is not a draft.
-func (b *Bead) DraftConversation() string {
-	if !b.Has(Draft) {
-		return ""
-	}
-	return strings.TrimPrefix(b.prefixed(draftOf), draftOf)
-}
+// DraftConversation is the planning conversation holding the bead, "" for
+// none.
+func (b *Bead) DraftConversation() string { return strings.TrimPrefix(b.prefixed(draftOf), draftOf) }
 
 // DraftStage is the stage the lead's go gives the draft.
 func (b *Bead) DraftStage() string { return strings.TrimPrefix(b.prefixed(draftTo), draftTo) }
@@ -131,7 +127,7 @@ func (b *Bead) DraftBranch() string {
 	return strings.TrimPrefix(b.prefixed(draftBranch), draftBranch)
 }
 
-// DraftLabels are the bead's labels that make it a draft.
+// DraftLabels are the bead's labels that a planning conversation holds it by.
 func (b *Bead) DraftLabels() []string {
 	var out []string
 	for _, l := range b.Labels {

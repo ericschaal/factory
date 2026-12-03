@@ -53,9 +53,21 @@ func TestE2EPlanDrafts(t *testing.T) {
 	g.ID = old
 	q := readyBead("q", "Queued already")
 	q.ID = queued
-	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, q}})
+	later := readyBead("l", "Ready later")
+	later.Ready = false
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, q, later}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Filed not ready, then groomed ready in the same conversation: still a
+	// bead it filed.
+	later = readyBead("l", "Ready later")
+	later.ID = ids["Ready later"]
+	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{later}}); err != nil {
+		t.Fatal(err)
+	}
+	if lb := h.show(later.ID); !lb.Has(beads.Draft) || !lb.Has(beads.DraftFiled) {
+		t.Errorf("groomed ready: %v", lb.Labels)
 	}
 	a := h.show(ids["New A"])
 	if a.Stage() != "" || !a.Has(beads.Draft) || a.DraftConversation() != "c1" || !a.Has(beads.DraftFiled) {
@@ -90,8 +102,8 @@ func TestE2EPlanDrafts(t *testing.T) {
 	if _, err := SettleDrafts(h.ctx, h.r, "c1", false); err != nil {
 		t.Fatal(err)
 	}
-	if !h.gone(a.ID) {
-		t.Error("the filed draft was not deleted")
+	if !h.gone(a.ID) || !h.gone(later.ID) {
+		t.Error("a bead the conversation filed was not deleted")
 	}
 	if gb := h.show(old); gb.Has(beads.Draft) || gb.Stage() != "" || len(gb.DraftLabels()) != 0 || gb.Title != "Groomed idea" {
 		t.Errorf("the existing bead: %+v", gb)
@@ -110,7 +122,9 @@ func TestE2EPlanGo(t *testing.T) {
 	}
 	g := readyBead("g", "Groomed idea")
 	g.ID = old
-	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
+	idea := readyBead("i", "Rough idea")
+	idea.Ready = false
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, idea}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +139,9 @@ func TestE2EPlanGo(t *testing.T) {
 				t.Errorf("go #%d, %s: %s %v", i+1, id, b.Status, b.Labels)
 			}
 		}
+	}
+	if b := h.show(ids["Rough idea"]); b.Stage() != "" || len(b.DraftLabels()) != 0 {
+		t.Errorf("go on a bead filed not ready: %v", b.Labels)
 	}
 	if n := len(h.records(old)); n != 2 {
 		t.Errorf("%d records on the groomed bead, want the plan's and one queue", n)

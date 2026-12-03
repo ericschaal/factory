@@ -7,10 +7,10 @@ import (
 )
 
 // Dispatchable reports whether the dispatcher works on the bead: its stage
-// is in the pipeline and it is not a draft. A draft waits for the lead's go
-// even if it carries a stage.
+// is in the pipeline and no planning conversation holds it. A draft waits
+// for the lead's go even if it carries a stage.
 func Dispatchable(b *beads.Bead) bool {
-	return beads.InPipeline(b.Stage()) && !b.Has(beads.Draft)
+	return beads.InPipeline(b.Stage()) && b.DraftConversation() == ""
 }
 
 // ---- drafts ----
@@ -25,24 +25,26 @@ const (
 	SettleSkip Settle = iota
 	// SettleQueue gives the draft its stage, in one guarded write.
 	SettleQueue
-	// SettleDelete deletes a draft the conversation filed.
+	// SettleDelete deletes a bead the conversation filed.
 	SettleDelete
-	// SettleUnmark takes the draft labels off a bead that existed before the
-	// conversation, so it is back to not ready.
+	// SettleUnmark takes the conversation's labels off the bead and leaves
+	// it not ready: a bead that existed before it on discard, or one it
+	// filed not ready on go.
 	SettleUnmark
 )
 
 // SettleDraft is what the lead's answer does to b: go queues the
-// conversation's drafts; anything else deletes the ones it filed and only
-// unmarks the ones it groomed, so a bead that existed before is never
-// deleted. Queued work is not a draft and is never touched.
+// conversation's drafts and keeps the beads it filed not ready; anything
+// else deletes every bead it filed and only unmarks the ones it groomed, so
+// a bead that existed before is never deleted. Queued work is not held by a
+// conversation and is never touched.
 func SettleDraft(b *beads.Bead, conversation string, goAhead bool) Settle {
 	switch {
 	case conversation == "" || b.DraftConversation() != conversation, b.Assignee != "", b.Status == "closed":
 		return SettleSkip
-	case goAhead:
+	case goAhead && b.Has(beads.Draft):
 		return SettleQueue
-	case b.Has(beads.DraftFiled):
+	case !goAhead && b.Has(beads.DraftFiled):
 		return SettleDelete
 	}
 	return SettleUnmark
