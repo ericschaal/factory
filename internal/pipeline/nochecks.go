@@ -12,22 +12,42 @@ import (
 )
 
 // NoChecksAfter is how long a PR head may wait on checks with nothing running
-// before CI is restarted or the lead hears of it: at stage ci, with no check
-// at all; in the merge line, with any check still to report. GitHub can drop
-// the event that starts CI, and then no check ever comes.
+// (ChecksStalled) before CI is restarted or the lead hears of it, at stage ci
+// and in the merge line. GitHub can drop the event that starts CI, and then
+// no check ever comes.
 const NoChecksAfter = 30 * time.Minute
 
-// NoChecks reports whether the bead waits at stage ci on a PR head with no
-// checks at all for longer than NoChecksAfter, timed from its latest record
-// or the head's commit, whichever is later (an update or a push is a new
-// head). It still waits: no checks is never green.
+// ChecksStalled reports whether CI waits on checks with none running: no
+// check has reported, or only required checks that never reported are left.
+func ChecksStalled(ci github.CI) bool {
+	return ci.State == github.CIPending && len(ci.Pending) == 0
+}
+
+// stalledChecks names what a stalled CI (ChecksStalled) waits on.
+func stalledChecks(ci github.CI) string {
+	if len(ci.Missing) > 0 {
+		return "required checks that never reported: " + strings.Join(ci.Missing, ", ")
+	}
+	return "no check has reported"
+}
+
+// NoChecksLine is the line that tells the lead a stage-ci bead waits on
+// stalled checks (NoChecks), naming the required checks that never reported.
+func NoChecksLine(ci github.CI) string {
+	return fmt.Sprintf("No check has run on its PR head for %d minutes, so it waits; %s.", int(NoChecksAfter.Minutes()), stalledChecks(ci))
+}
+
+// NoChecks reports whether the bead waits at stage ci on a PR head whose
+// checks are stalled (ChecksStalled) for longer than NoChecksAfter, timed
+// from its latest record or the head's commit, whichever is later (an update
+// or a push is a new head). It still waits: a missing check is never green.
 func NoChecks(v View, now time.Time) bool {
 	since := v.State.Updated
 	if v.HeadAt.After(since) {
 		since = v.HeadAt
 	}
 	return v.Bead.Stage() == beads.StageCI && v.PR != nil && v.PR.State == github.PROpen && !conflicting(v.PR) &&
-		len(v.PR.Checks) == 0 && !since.IsZero() && now.Sub(since) > NoChecksAfter
+		ChecksStalled(v.CI) && !since.IsZero() && now.Sub(since) > NoChecksAfter
 }
 
 // RestartCI reports whether a head with no checks (NoChecks) is brought up
@@ -50,7 +70,7 @@ func (RestartChecks) action() {}
 // the required checks that never reported. Only restarts since the lead's
 // latest answer count, so the answer starts it all over.
 func waitChecks(v View, wait Wait, now time.Time) Action {
-	if v.CI.State != github.CIPending || len(v.CI.Pending) > 0 {
+	if !ChecksStalled(v.CI) {
 		return wait
 	}
 	head := v.PR.HeadRefOid
@@ -66,10 +86,9 @@ func waitChecks(v View, wait Wait, now time.Time) Action {
 		return RestartChecks{Head: head}
 	}
 	waited := now.Sub(since).Round(time.Minute)
-	missing := "no check has reported"
+	missing := stalledChecks(v.CI)
 	options := []contract.Option{{Choice: "Start CI on the branch (push to it, or rerun the workflow), then OK", Consequence: "the bead waits for its checks again, with a new deadline."}}
 	if len(v.CI.Missing) > 0 {
-		missing = "required checks that never reported: " + strings.Join(v.CI.Missing, ", ")
 		options = append(options, contract.Option{Choice: "Take them out of required_checks in the repo's config and restart the factory, then OK",
 			Consequence: "the bead merges once the checks that still report pass."})
 	}
