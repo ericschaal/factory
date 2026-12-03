@@ -209,7 +209,19 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 // next stage, or to the lead. It is guarded by the run id, so it writes
 // nothing once released.
 func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) error {
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
+	u := actionUpdate(act)
+	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
+	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
+	if err == nil || errors.Is(err, beads.ErrGuard) {
+		return nil
+	}
+	return err
+}
+
+// actionUpdate is the status and label update for act. The caller adds its
+// guard (open unassigned, or a run's claim).
+func actionUpdate(act pipeline.Action) beads.Update {
+	u := beads.Update{Status: "open"}
 	switch a := act.(type) {
 	case pipeline.Move:
 		u.Remove, u.Add = []string{a.From}, []string{a.To}
@@ -218,11 +230,7 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 	case pipeline.HandUp:
 		u.Add = []string{beads.TierAdvanced}
 	}
-	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
-	if err == nil || errors.Is(err, beads.ErrGuard) {
-		return nil
-	}
-	return err
+	return u
 }
 
 // outcome is the label a run's record names for where the bead went.

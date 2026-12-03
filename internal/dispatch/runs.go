@@ -403,12 +403,14 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: status, Assignee: beads.Ptr("")}
+	var act pipeline.Action = pipeline.Wait{}
 	if status == "blocked" {
 		w.Outcome = beads.NeedsHuman
-		u.Add = []string{beads.NeedsHuman}
+		act = pipeline.Escalate{Question: question}
 	}
-	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && err != beads.ErrGuard {
+	u := actionUpdate(act)
+	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
+	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && !errors.Is(err, beads.ErrGuard) {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
 	}
 	return w.Question
