@@ -27,6 +27,7 @@ func TestParseFreeText(t *testing.T) {
 			return len(c.Plan.Goal) == 4 && c.Plan.Goal[2] == "--cap"
 		}},
 		{[]string{"cap", "3"}, func(c cli) bool { return c.Cap.N == 3 }},
+		{[]string{"hook", "pretool"}, func(c cli) bool { return true }},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
