@@ -75,6 +75,11 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
+	// A stopped run is resumed only in the worktree it left: in a fresh one
+	// its edits are gone.
+	if fresh && s.Stopped != nil && lr.start.Session == s.Stopped.Session {
+		lr.start.Session = ""
+	}
 	in := contract.ImplementInput{
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
