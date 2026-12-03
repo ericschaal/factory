@@ -193,6 +193,11 @@ func count[T any](xs []T, match func(T) bool) int {
 	return n
 }
 
+// failed reports whether r is the dispatcher's record of a failed run.
+func failed(r runrec.Doc) bool {
+	return r.Skill == runrec.SkillDispatch && (r.Mode == runrec.ModeCrash || r.Mode == runrec.ModeTimeout)
+}
+
 // tick runs one dispatcher tick, then lets runs that finish quickly finish.
 func (h *harness) tick() {
 	h.d.Tick(h.ctx)
@@ -470,7 +475,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 		t.Fatalf("bead %+v", b)
 	}
 	recs := h.records(id)
-	if n := count(recs, runrec.Doc.Failure); n != 2 {
+	if n := count(recs, failed); n != 2 {
 		t.Fatalf("%d failure records, want 2", n)
 	}
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
@@ -584,7 +589,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
-	if n := count(h.records(id), runrec.Doc.Failure); n != 0 {
+	if n := count(h.records(id), failed); n != 0 {
 		t.Errorf("limit counted as %d failures", n)
 	}
 	if h.be.specs[len(h.be.specs)-1].Model != "claude-sonnet-5-5" {
@@ -845,7 +850,7 @@ func TestE2EShutdownStopsAWorkingRun(t *testing.T) {
 	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }); n != 1 {
 		t.Fatalf("want one interrupted record, got %d", n)
 	}
-	if n := count(recs, runrec.Doc.Failure); n != 0 {
+	if n := count(recs, failed); n != 0 {
 		t.Fatalf("a stop counted as %d failures", n)
 	}
 }
@@ -1089,7 +1094,7 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	if !h.r.Log.Seen(id, events.RunRetried, "author session not found, fresh session") {
 		t.Fatal("no run.retried event")
 	}
-	if n := count(h.records(id), runrec.Doc.Failure); n != 0 {
+	if n := count(h.records(id), failed); n != 0 {
 		t.Fatalf("a gone session counted as %d failures", n)
 	}
 }
@@ -1282,7 +1287,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 			reviews = append(reviews, r)
 		}
 	}
-	if len(reviews) != 2 || reviews[0].Verdict() != "changes" || reviews[1].Verdict() != "merge" ||
+	if len(reviews) != 2 || reviews[0].Review.Verdict != "changes" || reviews[1].Review.Verdict != "merge" ||
 		reviews[0].Review.Round != 1 || reviews[1].Review.Round != 2 || reviews[0].Review.Items[0].N != 1 {
 		t.Fatalf("review records: %+v / %+v", reviews[0], reviews[len(reviews)-1])
 	}
@@ -1319,17 +1324,14 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 		rev.Criteria = rev.Criteria[1:] // never answers criterion 1
 		return rev
 	}
-	failed := func() bool {
-		return count(h.records(id), func(r runrec.Doc) bool { return r.Failure() }) > 0
-	}
-	h.until("the review run failed", 30, failed)
+	h.until("the review run failed", 30, func() bool { return count(h.records(id), failed) > 0 })
 	// The same tick may already have started the retry, so count at least.
 	if n := int(turns.Load()); n < 1+pipeline.MaxRepairs {
 		t.Errorf("%d turns, want %d (the run and its repairs)", n, 1+pipeline.MaxRepairs)
 	}
 	var fail *runrec.Doc
 	for _, r := range h.records(id) {
-		if r.Failure() {
+		if failed(r) {
 			fail = &r
 		}
 	}

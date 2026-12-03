@@ -92,7 +92,6 @@ const (
 	LimitProbe      = time.Hour       // retry after a usage limit with no reset time
 	LimitCheck      = 5 * time.Minute // probe a provider at its usage limit for an early reset
 	actorDispatcher = "factory-dispatcher"
-	runPrefix       = runrec.RunPrefix
 )
 
 // Dispatcher runs the loop.

@@ -19,7 +19,7 @@ func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 
 // commit writes one step of a bead's pipeline: the state after w, in the
 // same guarded update as u (the stage, status and claim), then w as the
-// bead's comment, for people and for an older dispatcher. The update is the
+// bead's comment, for people. The update is the
 // commit point: when its guard does not hold, it returns beads.ErrGuard and
 // nothing is written. A comment that fails after it is logged, not retried.
 func (d *Dispatcher) commit(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w runrec.Write, u beads.Update) error {

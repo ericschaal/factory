@@ -191,7 +191,7 @@ func Step(s State, e Event) State {
 		a := &Author{Model: d.Model, Head: d.Head}
 		if d.Implement != nil {
 			a.Flaky = d.Implement.Flaky
-			if d.Session != "unknown" && d.Session != "none" {
+			if d.Session != "none" {
 				a.Session = d.Session
 			}
 		}

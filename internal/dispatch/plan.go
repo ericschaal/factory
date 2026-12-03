@@ -77,7 +77,7 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte, conv string) (contract.
 // warnings. model and session say who planned ("interactive" when a person
 // drove the session); conv is the planning conversation, "" outside one.
 func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, conv string) (string, error) {
-	run := newID(runPrefix+"plan-", time.Now())
+	run := newID(runrec.RunPrefix+"plan-", time.Now())
 	if err := withdraw(ctx, r, p.Withdraw, conv); err != nil {
 		return "", err
 	}
@@ -276,7 +276,7 @@ func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (stri
 		}
 		_ = r.Log.Add(events.Event{Run: conv, Event: events.PlanSettled, Detail: answer})
 	}
-	run := newID(runPrefix+"plan-", time.Now())
+	run := newID(runrec.RunPrefix+"plan-", time.Now())
 	var out strings.Builder
 	for _, d := range all[conv] {
 		b, err := r.BD.Show(ctx, d.ID) // read just before: bd has no label guard

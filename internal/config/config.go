@@ -298,9 +298,6 @@ func DefaultControl() ControlFile { return ControlFile(filepath.Join(Home(), "st
 // LoadControl reads the control state from DefaultControl.
 func LoadControl() (*Control, error) { return DefaultControl().Load() }
 
-// SaveControl writes the control state to DefaultControl.
-func SaveControl(c *Control) error { return DefaultControl().Save(c) }
-
 // UpdateControl changes the control state in DefaultControl.
 func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl().Update(f) }
 
