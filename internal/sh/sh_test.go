@@ -3,9 +3,14 @@ package sh
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestRun(t *testing.T) {
@@ -53,6 +58,46 @@ func TestRun(t *testing.T) {
 				t.Errorf("Error() = %q, want it to contain %q", e.Error(), c.wantErr)
 			}
 		})
+	}
+}
+
+// When ctx ends, Command kills the child's whole process group: a grandchild
+// holding the output pipe neither keeps Run waiting nor outlives it.
+func TestCommandKillsTheGroup(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep not on PATH")
+	}
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := Run(ctx, dir, nil, "sh", "-c", "echo $$ > pgid; sleep 30 & wait")
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Run returned after %v, want soon after the 500ms deadline", d)
+	}
+	if err == nil {
+		t.Error("Run succeeded, want the kill's error")
+	}
+	waitGroupGone(t, filepath.Join(dir, "pgid"))
+}
+
+// waitGroupGone fails unless the process group whose id is in path empties
+// within a second.
+func waitGroupGone(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Second); syscall.Kill(-pgid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			t.Fatalf("process group %d still has members", pgid)
+		}
 	}
 }
 

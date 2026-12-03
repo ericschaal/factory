@@ -132,7 +132,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	return start(c.bin(), c.Args(s), s, nil, ParseLog)
 }
 
-// start launches bin in its own process group, so Kill stops everything it
+// start launches bin, in its own process group so Kill stops everything it
 // started, with its output in s.LogPath, and writes its pid file. parse reads
 // the log when the run exits.
 func start(bin string, args []string, s Spec, env []string, parse func(path string, r *Result, now time.Time)) (*proc, error) {
@@ -143,11 +143,11 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(bin, args...)
+	// Kill stops the run, not a context: this one is never done.
+	cmd := sh.Command(context.Background(), bin, args...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(append(os.Environ(), s.Env...), env...)
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		logf.Close()
 		return nil, err
@@ -243,9 +243,8 @@ func (c *Claude) Parse(logPath string, now time.Time) Result {
 func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--", prompt)
+	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--", prompt)
 	cmd.Dir = dir
-	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		msg := ""
@@ -277,11 +276,10 @@ func (c *Claude) Probe(ctx context.Context, model string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	cmd := exec.CommandContext(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
+	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
 		"--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = f, f
-	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
 	f.Close()
 	var r Result

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -227,9 +226,7 @@ func (a *Agy) parse(path string, r *Result, now time.Time, model string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.bin(), "usage", "--json")
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.Output()
+	out, err := sh.Command(ctx, a.bin(), "usage", "--json").Output()
 	if err != nil {
 		return
 	}
@@ -386,9 +383,7 @@ func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 func (a *Agy) Probe(ctx context.Context, model string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.bin(), "usage", "--json")
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.Output()
+	out, err := sh.Command(ctx, a.bin(), "usage", "--json").Output()
 	if err != nil {
 		return Result{}, &sh.Error{Cmd: "agy usage --json", Err: err}
 	}
@@ -411,10 +406,9 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, a.bin(), a.Args(s, prompt)...)
+	cmd := sh.Command(ctx, a.bin(), a.Args(s, prompt)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
-	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
