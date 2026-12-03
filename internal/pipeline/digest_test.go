@@ -123,3 +123,22 @@ func TestDigestProseAndPRError(t *testing.T) {
 		t.Errorf("stuck = %+v", d.Stuck)
 	}
 }
+
+func TestUnplanned(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		bead   beads.Bead
+		counts bool
+	}{
+		{"open stage-less", beads.Bead{Status: "open", Type: "task"}, true},
+		{"in_progress stage-less", beads.Bead{Status: "in_progress", Type: "task"}, false},
+		{"blocked stage-less without needs-human", beads.Bead{Status: "blocked", Type: "bug"}, false},
+		{"needs-human", beads.Bead{Status: "open", Type: "task", Labels: []string{beads.NeedsHuman}}, false},
+		{"epic", beads.Bead{Status: "open", Type: "epic"}, false},
+		{"staged", beads.Bead{Status: "open", Type: "task", Labels: []string{beads.StageImplement}}, false},
+	} {
+		if got := Unplanned(&c.bead); got != c.counts {
+			t.Errorf("%s: Unplanned = %v, want %v", c.name, got, c.counts)
+		}
+	}
+}

@@ -30,14 +30,16 @@ func ownerSpec(dir, model, pluginDir, prompt string) agent.Spec {
 }
 
 // OwnerSession is the product owner the lead talks to in the terminal. It
-// also asks the lead questions, writes its plans in planDir and files them
-// with factory beads apply.
+// also writes its plans in planDir and files them with factory beads apply.
+// It asks the lead in its replies: dontAsk refuses the AskUserQuestion
+// dialog even when that tool is allowed.
 func OwnerSession(dir, model, pluginDir, prompt, planDir string) agent.Spec {
 	s := ownerSpec(dir, model, pluginDir, prompt)
-	s.Tools = append([]string{"AskUserQuestion", "Write"}, ownerTools...)
+	s.Tools = append([]string{"Write"}, ownerTools...)
 	// "//" makes the path absolute in a permission rule.
-	s.AllowedTools = append([]string{"AskUserQuestion", "Edit(/" + filepath.Join(planDir, "**") + ")", "Bash(factory beads apply:*)"}, ownerReads...)
+	s.AllowedTools = append([]string{"Edit(/" + filepath.Join(planDir, "**") + ")", "Bash(factory beads apply:*)"}, ownerReads...)
 	s.SystemPrompt = "Save each plan with the Write tool in " + planDir + ", the only place you can write, " +
-		"then run factory beads apply on it as a command of its own."
+		"then run factory beads apply on it as a command of its own. " +
+		"To ask the lead something, ask in plain text in your reply and wait for their answer."
 	return s
 }

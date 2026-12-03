@@ -23,6 +23,10 @@ func answerData(repo, bead, choice string) string { return "ans|" + repo + "|" +
 // HandleReply acts on one message or button press from the lead.
 func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	reply := func(s string) { d.send(ctx, notify.Message{Text: s}) }
+	// about answers in the bead's thread.
+	about := func(r *Repo, bead, s string) {
+		d.send(ctx, notify.Message{Text: s, Thread: notify.Tag(r.Name, bead)})
+	}
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
 		if len(p) != 4 || p[0] != "ans" {
@@ -34,11 +38,11 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 		}
 		switch p[3] {
 		case "drop":
-			reply(d.drop(ctx, r, p[2]))
+			about(r, p[2], d.drop(ctx, r, p[2]))
 		case "retry":
-			reply(d.answer(ctx, r, p[2], "Retry."))
+			about(r, p[2], d.answer(ctx, r, p[2], "Retry."))
 		default:
-			reply(d.answer(ctx, r, p[2], "Go with "+p[3]+"."))
+			about(r, p[2], d.answer(ctx, r, p[2], "Go with "+p[3]+"."))
 		}
 		return
 	}
@@ -56,14 +60,14 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 		return
 	case "/drop":
 		if name, bead, ok := notify.ParseTag(rep.ReplyTo); ok && d.repo(name) != nil {
-			reply(d.drop(ctx, d.repo(name), bead))
+			about(d.repo(name), bead, d.drop(ctx, d.repo(name), bead))
 		} else {
 			reply("Reply /drop to a message about a bead.")
 		}
 		return
 	}
 	if name, bead, ok := notify.ParseTag(rep.ReplyTo); ok && d.repo(name) != nil && text != "" {
-		reply(d.answer(ctx, d.repo(name), bead, text))
+		about(d.repo(name), bead, d.answer(ctx, d.repo(name), bead, text))
 		return
 	}
 	// A new message (not a reply) is a planning request.
@@ -369,11 +373,8 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		queued, unplanned := 0, 0
 		for _, x := range all {
 			stage := x.Stage()
-			if stage == "" && !x.Has(beads.NeedsHuman) {
-				if x.Type != "epic" { // an epic never takes a stage; its children do
-					unplanned++ // follow-ups, flaky checks, discovered: not planned yet
-				}
-				continue
+			if pipeline.Unplanned(&x) {
+				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 			}
 			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
 				continue // a bead waiting on the lead is in the section above

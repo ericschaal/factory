@@ -2,10 +2,14 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -34,6 +38,12 @@ type Telegram struct {
 	BaseURL string
 	// OnError reports polling errors; nil drops them.
 	OnError func(error)
+	// ThreadsPath keeps each thread's first message id across restarts;
+	// "" keeps them in memory only.
+	ThreadsPath string
+
+	mu      sync.Mutex
+	threads map[string]int // Message.Thread to the id of its first message
 }
 
 func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
@@ -78,6 +88,10 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 	if m.HTML {
 		p.ParseMode = models.ParseModeHTML
 	}
+	if id := t.threadRoot(m.Thread); id != 0 {
+		// The lead may have deleted the first message; post anyway.
+		p.ReplyParameters = &models.ReplyParameters{MessageID: id, AllowSendingWithoutReply: true}
+	}
 	if len(m.Options) > 0 {
 		var row []models.InlineKeyboardButton
 		for _, o := range m.Options {
@@ -85,10 +99,68 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 		}
 		p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{row}}
 	}
-	if _, err := b.SendMessage(ctx, p); err != nil {
+	sent, err := b.SendMessage(ctx, p)
+	if err != nil {
 		return fmt.Errorf("telegram sendMessage: %w", t.scrubbed(err))
 	}
+	if p.ReplyParameters == nil && m.Thread != "" {
+		if err := t.setThreadRoot(m.Thread, sent.ID); err != nil {
+			return fmt.Errorf("sent, but its thread was not saved: %w", err)
+		}
+	}
 	return nil
+}
+
+// threadRoot returns the id of the thread's first message, or 0 for none.
+func (t *Telegram) threadRoot(thread string) int {
+	if thread == "" {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.loadThreads()
+	return t.threads[thread]
+}
+
+func (t *Telegram) setThreadRoot(thread string, id int) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.loadThreads()
+	t.threads[thread] = id
+	if t.ThreadsPath == "" {
+		return nil
+	}
+	b, err := json.Marshal(t.threads)
+	if err != nil {
+		return err
+	}
+	tmp := t.ThreadsPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, t.ThreadsPath)
+}
+
+// loadThreads reads the saved threads once. A missing or unreadable file
+// starts empty: the next message about each thread starts it again.
+func (t *Telegram) loadThreads() {
+	if t.threads != nil {
+		return
+	}
+	t.threads = map[string]int{}
+	if t.ThreadsPath == "" {
+		return
+	}
+	b, err := os.ReadFile(t.ThreadsPath)
+	if err == nil {
+		err = json.Unmarshal(b, &t.threads)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && t.OnError != nil {
+		t.OnError(fmt.Errorf("%s: %w", t.ThreadsPath, err))
+	}
+	if t.threads == nil {
+		t.threads = map[string]int{}
+	}
 }
 
 // Replies long-polls for updates. Only the configured chat is heard; anything

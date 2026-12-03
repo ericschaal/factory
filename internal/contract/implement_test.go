@@ -82,16 +82,18 @@ func TestImplementCheck(t *testing.T) {
 		}, "listed twice"},
 	}
 	for _, c := range cases {
-		in := implementInput(c.mode)
-		r := done(in, c.wt.Head)
-		c.edit(&in, &r)
-		err := r.Check(in, c.wt)
-		switch {
-		case c.want == "" && err != nil:
-			t.Errorf("%s: %v", c.name, err)
-		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
-			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			in := implementInput(c.mode)
+			r := done(in, c.wt.Head)
+			c.edit(&in, &r)
+			err := r.Check(in, c.wt)
+			switch {
+			case c.want == "" && err != nil:
+				t.Errorf("got %v, want no error", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("got %v, want %q", err, c.want)
+			}
+		})
 	}
 }
 

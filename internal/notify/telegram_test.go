@@ -2,8 +2,10 @@ package notify
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -115,5 +117,44 @@ func TestTokenNotInOnError(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no polling error reported")
+	}
+}
+
+func TestTelegramThreads(t *testing.T) {
+	var mu sync.Mutex
+	var replyTo []string
+	id := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		mu.Lock()
+		defer mu.Unlock()
+		replyTo = append(replyTo, r.FormValue("reply_parameters"))
+		id++
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":1,"chat":{"id":42}}}`, id)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "threads.json")
+	ctx := context.Background()
+	send := func(tg *Telegram, thread string) {
+		if err := tg.Send(ctx, Message{Text: "x", Thread: thread}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tg := &Telegram{Token: "TOKEN", ChatID: 42, BaseURL: srv.URL, ThreadsPath: path}
+	send(tg, "[prysm] prysm-a") // 1: starts the thread
+	send(tg, "[prysm] prysm-b") // 2: starts another
+	send(tg, "[prysm] prysm-a") // 3: replies to 1
+	send(tg, "")                // 4: no thread
+	// A restarted dispatcher keeps the threads.
+	send(&Telegram{Token: "TOKEN", ChatID: 42, BaseURL: srv.URL, ThreadsPath: path}, "[prysm] prysm-b") // 5: replies to 2
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"", "", `{"message_id":1,"allow_sending_without_reply":true}`, "", `{"message_id":2,"allow_sending_without_reply":true}`}
+	for i := range want {
+		if replyTo[i] != want[i] {
+			t.Errorf("message %d: reply_parameters %q, want %q", i+1, replyTo[i], want[i])
+		}
 	}
 }

@@ -24,15 +24,17 @@ func TestString(t *testing.T) {
 		{"rerun", Write{Run: "d", Mode: ModeRerun, Outcome: ModeRerun, Rerun: &Rerun{Kind: "infra", Checks: []string{"test", "lint"}}},
 			[]string{"Reran CI jobs (infra): test, lint\n"}},
 	} {
-		got := tc.w.String()
-		for _, w := range tc.want {
-			if !strings.Contains(got, w) {
-				t.Errorf("%s: %q lacks %q", tc.name, got, w)
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.w.String()
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("%q lacks %q", got, w)
+				}
 			}
-		}
-		if strings.Contains(got, "{") {
-			t.Errorf("%s: not plain words: %q", tc.name, got)
-		}
+			if strings.Contains(got, "{") {
+				t.Errorf("not plain words: %q", got)
+			}
+		})
 	}
 }
 

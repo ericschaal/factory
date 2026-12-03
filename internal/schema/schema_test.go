@@ -58,21 +58,22 @@ func TestDecode(t *testing.T) {
 		{"not json", `{`, []string{"not valid JSON"}},
 	}
 	for _, c := range cases {
-		_, err := Decode[doc]([]byte(c.in))
-		if len(c.want) == 0 {
-			if err != nil {
-				t.Errorf("%s: %v", c.name, err)
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Decode[doc]([]byte(c.in))
+			if len(c.want) == 0 {
+				if err != nil {
+					t.Errorf("got %v, want no error", err)
+				}
+				return
 			}
-			continue
-		}
-		if err == nil {
-			t.Errorf("%s: no error", c.name)
-			continue
-		}
-		for _, w := range c.want {
-			if !strings.Contains(err.Error(), w) {
-				t.Errorf("%s: %q missing from\n%v", c.name, w, err)
+			if err == nil {
+				t.Fatal("no error")
 			}
-		}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("%q missing from\n%v", w, err)
+				}
+			}
+		})
 	}
 }
