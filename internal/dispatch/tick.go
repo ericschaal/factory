@@ -141,17 +141,17 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 		default:
 			continue
 		}
-		s, err := r.state(ctx, b)
-		if err != nil {
+		s, stateErr := r.state(ctx, b)
+		if stateErr != nil {
 			// Still dropped: the PR is found by its branch instead.
-			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
+			d.logf("%s %s: drop: %v", r.Name, b.ID, stateErr)
 		}
 		pr, err := r.findPR(ctx, b, s.PR)
 		if err != nil {
 			d.dropFailed(ctx, r, b, err)
 			continue
 		}
-		dropped, dependents, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, pipeline.LeadDrop)
+		dropped, dependents, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, stateErr, pipeline.LeadDrop)
 		if err != nil {
 			d.dropFailed(ctx, r, b, err)
 			continue
@@ -439,7 +439,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
-		dropped, dependents, err := d.dropBead(ctx, r, v, a.Reason)
+		dropped, dependents, err := d.dropBead(ctx, r, v, nil, a.Reason)
 		if err != nil {
 			d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 		}
