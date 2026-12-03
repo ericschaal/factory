@@ -67,19 +67,22 @@ func main() {
 	}
 }
 
-func newParser(c *cli, ctx context.Context) *kong.Kong {
-	return kong.Must(c,
+func newParser(c *cli, ctx context.Context, opts ...kong.Option) *kong.Kong {
+	return kong.Must(c, append([]kong.Option{
 		kong.Name("factory"),
 		kong.Description("Runs the dispatcher and its controls."),
 		kong.UsageOnError(),
-		kong.BindTo(ctx, (*context.Context)(nil)))
+		kong.BindTo(ctx, (*context.Context)(nil))}, opts...)...)
 }
 
 // parse reads args into the cli behind k. The answer text is free text, so
 // a "--" goes after the bead id and kong takes everything after it as
-// positional, even when it starts with "-".
+// positional, even when it starts with "-". A help flag alone in place of
+// the text, as in "answer ID --help", asks for answer's help instead.
 func parse(k *kong.Kong, args []string) (*kong.Context, error) {
-	if len(args) >= 3 && args[0] == "answer" && args[2] != "--" && args[1] != "--help" && args[1] != "-h" {
+	asksHelp := func(s string) bool { return s == "--help" || s == "-h" }
+	if len(args) >= 3 && args[0] == "answer" && args[2] != "--" && !asksHelp(args[1]) &&
+		(len(args) > 3 || !asksHelp(args[2])) {
 		args = append(append(append([]string{}, args[:2]...), "--"), args[2:]...)
 	}
 	return k.Parse(args)
