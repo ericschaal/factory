@@ -1,0 +1,6 @@
+{"time":"2026-12-03T07:00:00Z","repo":"demo","bead":"demo-1","event":"ci.failed"}
+
+   
+not json
+{"time":"2026-12-03T07:01:00Z","repo":"demo","bead":"broken"
+{"time":"2026-12-03T07:02:00Z","repo":"demo","bead":"demo-2","event":"ci.passed"}
