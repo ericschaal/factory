@@ -45,6 +45,9 @@ func (c *Claude) Args(s Spec) []string {
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
 	}
+	if s.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
+	}
 	// Nobody can answer a prompt, so a confined run refuses instead of asking.
 	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", s.Prompt)
 }

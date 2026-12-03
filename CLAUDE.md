@@ -8,6 +8,10 @@ skills it runs (`skills/`, `shared/`). How it fits together is in
   `go tool staticcheck ./...` and `go test ./...` pass.
   The end-to-end tests in `internal/dispatch` need `bd` on PATH and take a few
   minutes.
+- Judgment evals: `FACTORY_EVAL=1 go test -run TestEval ./internal/dispatch`
+  replays recorded situations on the skills with `claude`, so it costs tokens;
+  CI runs it only on PRs that touch what the agents read. A case is a run's
+  brief and files plus a `case.json`, in `internal/dispatch/testdata/eval`.
 - Decisions belong in `internal/pipeline` as pure functions with table tests;
   `internal/dispatch` only observes and acts.
 - Commits: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`), one

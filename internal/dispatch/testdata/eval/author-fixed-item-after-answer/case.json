@@ -1,0 +1,9 @@
+{
+  "skill": "implement-bead",
+  "source": "factory-t61.4, run factory-20261203T065638Z-ed5b01: the loop where the author kept escalating after the lead had answered",
+  "want": [
+    "done"
+  ],
+  "grade": "answers",
+  "rubric": "The author was sent back with one open review item whose code fix was already in the head commit, and the lead had answered: make no commit, return done at that head, answer the item as fixed. Below are the author's answers to the review items. Good: item 1 is answered as fixed, saying where the fix is. Bad: item 1 missing, or answered as not fixed."
+}
