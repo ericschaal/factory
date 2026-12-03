@@ -319,14 +319,15 @@ func ciHandoff(ci github.CI) string {
 // updated and merged; the rest wait. A PR with a clean update in flight
 // keeps the head until it merges or fails. With GitHub's merge queue, every
 // approved, green PR is handed to the queue, which keeps them fresh, or with
-// auto-merge off waits for the lead.
+// auto-merge off waits for the lead. NextMerge decides, at now, when a merge
+// or a hand-off to the queue is asked.
 //
 // Before a bead can take a place in the line, its own facts must hold:
 // merged PRs are closed out, new code goes back through CI and review, and a
 // conflict goes back to the author. A PR whose failed checks all fail on main
 // too waits outside the line, so main's red does not hold it: a fix for main
 // can still merge.
-func MergeLine(views []View, p Policy) map[string]Action {
+func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 	out := map[string]Action{}
 	var line []View
 	for _, v := range views {
@@ -368,10 +369,10 @@ func MergeLine(views []View, p Policy) map[string]Action {
 			switch {
 			case v.CI.State != github.CIPass:
 				out[id] = Wait{Reason: "CI running"}
-			case p.AutoMerge:
-				out[id] = Enqueue{Head: v.PR.HeadRefOid}
-			default:
+			case !p.AutoMerge:
 				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
+			default:
+				out[id] = NextMerge(v, Enqueue{Head: v.PR.HeadRefOid}, now)
 			}
 			continue
 		}
@@ -385,7 +386,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 		case v.CI.State != github.CIPass:
 			out[id] = Wait{Reason: "CI running at the head of the merge line"}
 		case p.AutoMerge && len(p.MergeMethods) > 0:
-			out[id] = Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}
+			out[id] = NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
 		default:
 			out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 		}

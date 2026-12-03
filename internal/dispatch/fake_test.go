@@ -34,19 +34,20 @@ type fakePR struct {
 }
 
 type fakeGitHub struct {
-	t       *testing.T
-	remote  string // bare repo
-	mu      sync.Mutex
-	prs     []*fakePR
-	rules   github.Rules
-	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "none"
-	attempt map[string]int                        // reruns per head
-	refused map[string]bool                       // merge methods GitHub refuses despite the rules
-	mainRed bool                                  // check "test" fails at main's head
-	mainErr string                                // Checks fails with this, when set
-	reads   int                                   // Checks calls
-	queued  bool                                  // Merge accepts without merging, as a merge queue does
-	queues  int                                   // merges accepted while queued
+	t        *testing.T
+	remote   string // bare repo
+	mu       sync.Mutex
+	prs      []*fakePR
+	rules    github.Rules
+	ci       func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "none"
+	attempt  map[string]int                        // reruns per head
+	refused  map[string]bool                       // merge methods GitHub refuses despite the rules
+	mainRed  bool                                  // check "test" fails at main's head
+	mainErr  string                                // Checks fails with this, when set
+	reads    int                                   // Checks calls
+	queued   bool                                  // Merge accepts without merging, as a merge queue does
+	queues   int                                   // merges accepted while queued
+	mergeErr string                                // Merge fails with this, when set
 	// closeErr, when set, makes ClosePR fail with it; closeMerges makes the
 	// PR merge just before ClosePR reaches it.
 	closeErr    string
@@ -143,6 +144,9 @@ func (g *fakeGitHub) FindPR(_ context.Context, branch string) (*github.PR, error
 func (g *fakeGitHub) Merge(_ context.Context, n int, method, head string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.mergeErr != "" {
+		return fmt.Errorf("%s", g.mergeErr)
+	}
 	p := g.find(strconv.Itoa(n))
 	if p == nil || p.state != "OPEN" {
 		return fmt.Errorf("PR %d is not open", n)

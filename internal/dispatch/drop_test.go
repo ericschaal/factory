@@ -702,7 +702,7 @@ func TestMergeSkipsDropRequestedAfterSnapshot(t *testing.T) {
 		act    func(h *harness, v pipeline.View)
 	}{
 		{"merge", false, func(h *harness, v pipeline.View) {
-			h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid})
+			h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid}, events.MergePending)
 		}},
 		{"enqueue", true, func(h *harness, v pipeline.View) {
 			h.d.enqueue(h.ctx, h.r, v, pipeline.Enqueue{Head: v.PR.HeadRefOid})

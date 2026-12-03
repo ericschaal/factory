@@ -30,6 +30,7 @@ const (
 	ModeCI          = "ci"          // CI result moved the bead
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
+	ModeMergeTry    = "merge-try"   // a merge asked at a head left the PR open
 	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
 	ModeNoPR        = "no-pr"       // a bead past implement had no PR: sent back to implement
 	ModeModel       = "model"       // the bead's model: label has no agent backend: escalated
@@ -52,6 +53,7 @@ type Doc struct {
 	Review    *contract.ReviewRecord `json:"review,omitempty"`
 	Implement *contract.Implement    `json:"implement,omitempty"`
 	Rerun     *Rerun                 `json:"rerun,omitempty"`
+	MergeTry  *MergeTry              `json:"merge_try,omitempty"`
 }
 
 // Rerun is what a rerun record keeps: why, and which checks.
@@ -59,6 +61,13 @@ type Rerun struct {
 	Kind   string   `json:"kind"` // infra or flaky
 	Checks []string `json:"checks"`
 	Links  []string `json:"links,omitempty"` // each check's failed job, in the same order
+}
+
+// MergeTry is what a merge-try record keeps: how the merge was asked, and
+// GitHub's refusal, "" when GitHub accepted it.
+type MergeTry struct {
+	Method  string `json:"method"`
+	Refused string `json:"refused,omitempty"`
 }
 
 // RunPrefix starts the id of every factory run, and the bd actor of every
@@ -73,6 +82,7 @@ type Write struct {
 	Review                                                       *contract.ReviewRecord
 	Implement                                                    *contract.Implement
 	Rerun                                                        *Rerun
+	MergeTry                                                     *MergeTry
 }
 
 // Doc is the record's document.
@@ -80,7 +90,7 @@ func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun}
+		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}
@@ -151,6 +161,11 @@ func headline(d Doc) string {
 		return "No PR"
 	case ModeModel:
 		return "No agent backend for the model"
+	case ModeMergeTry:
+		if d.MergeTry != nil && d.MergeTry.Refused != "" {
+			return "GitHub refused the merge (" + d.MergeTry.Method + ")"
+		}
+		return "GitHub accepted the merge; the PR is still open"
 	case ModeRerun:
 		if d.Rerun != nil {
 			return fmt.Sprintf("Reran CI jobs (%s): %s", d.Rerun.Kind, strings.Join(d.Rerun.Checks, ", "))

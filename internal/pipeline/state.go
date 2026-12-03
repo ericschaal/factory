@@ -49,6 +49,8 @@ type State struct {
 	Followups []contract.Followup `json:"followups,omitempty"`
 	// Reruns are the CI reruns at one head.
 	Reruns Reruns `json:"reruns"`
+	// Merges are the merges asked at one head that left the PR open.
+	Merges Merges `json:"merges"`
 	// NoPR: the dispatcher sent the bead back to implement for a missing PR
 	// since the lead's latest answer.
 	NoPR bool `json:"no_pr,omitempty"`
@@ -109,6 +111,19 @@ type Reruns struct {
 	Flaky *runrec.Rerun `json:"flaky,omitempty"`
 }
 
+// Merges are the merges asked at one head that left the PR open: GitHub
+// refused them, or accepted them and had not merged the PR.
+type Merges struct {
+	Head string `json:"head,omitempty"`
+	// Count counts them since the lead's latest answer.
+	Count int `json:"count,omitempty"`
+	// First and Last are when the first and the latest of them were asked.
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+	// Refused is GitHub's refusal of the latest, "" when GitHub accepted it.
+	Refused string `json:"refused,omitempty"`
+}
+
 // Event is one thing that happened to a bead: a record that a run or the
 // dispatcher wrote, or the lead's answer.
 type Event struct {
@@ -150,6 +165,7 @@ func Step(s State, e Event) State {
 		}
 		s.Failures, s.NoPR, s.Reruns.Infra = 0, false, 0
 		s.Review.Answered = s.Review.Changes
+		s.Merges = Merges{Head: s.Merges.Head}
 		return s
 	}
 	d := e.Record
@@ -213,6 +229,8 @@ func Step(s State, e Event) State {
 			// Asked before any run: the run after the answer still owes them.
 		case runrec.ModeRerun:
 			s.Reruns = stepRerun(s.Reruns, d)
+		case runrec.ModeMergeTry:
+			s.Merges = stepMerge(s.Merges, d)
 		case runrec.ModeCI:
 			s.Changes = ChangesCI
 		case runrec.ModeUpdate:
@@ -266,6 +284,21 @@ func stepRerun(r Reruns, d *runrec.Doc) Reruns {
 	return r
 }
 
+func stepMerge(m Merges, d *runrec.Doc) Merges {
+	if d.MergeTry == nil || d.Head == "" {
+		return m
+	}
+	if m.Head != d.Head {
+		m = Merges{Head: d.Head}
+	}
+	m.Count++
+	if m.First.IsZero() {
+		m.First = d.Ended
+	}
+	m.Last, m.Refused = d.Ended, d.MergeTry.Refused
+	return m
+}
+
 func joinAnswer(have, add string) string {
 	if have == "" {
 		return add
@@ -313,6 +346,15 @@ func (s State) RerunsAt(head string) Reruns {
 		return Reruns{Head: head}
 	}
 	return s.Reruns
+}
+
+// MergesAt are the merges asked at head that left the PR open; none for
+// another head.
+func (s State) MergesAt(head string) Merges {
+	if head == "" || s.Merges.Head != head {
+		return Merges{Head: head}
+	}
+	return s.Merges
 }
 
 // FlakyAt is the author's flaky claim about head, nil if it made none there:

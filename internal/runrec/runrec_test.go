@@ -23,6 +23,11 @@ func TestString(t *testing.T) {
 			[]string{"Review, round 2: changes → stage:changes\n", "PR https://github.com/o/r/pull/7 at 0123456789ab. Run factory-2 (opus)."}},
 		{"rerun", Write{Run: "d", Mode: ModeRerun, Outcome: ModeRerun, Rerun: &Rerun{Kind: "infra", Checks: []string{"test", "lint"}}},
 			[]string{"Reran CI jobs (infra): test, lint\n"}},
+		{"merge refused", Write{Run: "d", Mode: ModeMergeTry, Outcome: "stage:merge", Handoff: "GitHub refused the merge at abc: not allowed",
+			MergeTry: &MergeTry{Method: "squash", Refused: "not allowed"}},
+			[]string{"GitHub refused the merge (squash) → stage:merge\n", "\nGitHub refused the merge at abc: not allowed\n"}},
+		{"merge accepted", Write{Run: "d", Mode: ModeMergeTry, MergeTry: &MergeTry{Method: "merge"}},
+			[]string{"GitHub accepted the merge; the PR is still open\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.w.String()
