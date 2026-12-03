@@ -155,14 +155,19 @@ func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[s
 			used[ref] = true
 		}
 	}
+	withdrawn := map[string]bool{}
 	for i, id := range p.Withdraw {
 		at := fmt.Sprintf("/withdraw/%d", i)
 		e, ok := byID[id]
 		switch {
 		case conversation == "":
 			add("%s: only a factory plan conversation withdraws its drafts", at)
+		case withdrawn[id]:
+			add("%s: %s is withdrawn twice", at, id)
 		case !ok:
 			add("%s: no bead %s", at, id)
+		case e.Status == "closed":
+			add("%s: %s is closed; withdraw deletes only open drafts", at, id)
 		case e.DraftOf != conversation:
 			add("%s: %s is not a draft of this conversation", at, id)
 		case !e.Filed:
@@ -172,6 +177,7 @@ func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[s
 		case used[id]:
 			add("%s: %s is withdrawn and used in this plan", at, id)
 		}
+		withdrawn[id] = true
 	}
 	if c := cycle(p.Beads); c != nil {
 		add("/beads: the deps form a cycle: %s", strings.Join(c, " → "))

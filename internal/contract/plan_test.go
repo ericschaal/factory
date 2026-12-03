@@ -26,6 +26,7 @@ func TestPlanCheck(t *testing.T) {
 		"d-1": {ID: "d-1", Title: "Filed here", Status: "open", DraftOf: "c1", Filed: true},
 		"d-2": {ID: "d-2", Title: "Groomed here", Status: "open", DraftOf: "c1"},
 		"d-3": {ID: "d-3", Title: "Filed elsewhere", Status: "open", DraftOf: "c2", Filed: true},
+		"d-4": {ID: "d-4", Title: "Closed here", Status: "closed", DraftOf: "c1", Filed: true},
 	}
 	byTitle := map[string]Existing{"old one": byID["b-1"]}
 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
@@ -69,6 +70,8 @@ func TestPlanCheck(t *testing.T) {
 		{"withdraw a bead that existed before", "c1", withdraw("d-2"), "existed before this conversation"},
 		{"withdraw queued work", "c1", withdraw("b-1"), "not a draft of this conversation"},
 		{"withdraw unknown", "c1", withdraw("b-9"), "no bead b-9"},
+		{"withdraw twice", "c1", withdraw("d-1", "d-1"), "d-1 is withdrawn twice"},
+		{"withdraw a closed draft", "c1", withdraw("d-4"), "d-4 is closed"},
 		{"withdraw and depend on it", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"d-1"} })}, Withdraw: []string{"d-1"}}, "withdrawn and used"},
 		{"groom own draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-2"; b.Title = "Groomed here" })}}, ""},
 		{"groom another conversation's draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-3"; b.Title = "Filed elsewhere" })}}, "draft of another planning conversation"},
