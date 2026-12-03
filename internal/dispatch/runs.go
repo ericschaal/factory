@@ -334,7 +334,7 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 	}
 	r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
-		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id)})
+		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id), Usage: lr.spent()})
 }
 
 // finishFailed records a crash or timeout and retries once; the second
