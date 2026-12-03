@@ -149,14 +149,16 @@ func TestUpdateControlReleasesLock(t *testing.T) {
 			_, _ = UpdateControl(func(*Control) { panic("boom") })
 		},
 		"save fails": func(t *testing.T) {
-			// A directory in the state file's place makes the rename fail.
-			if err := os.Mkdir(controlPath(), 0o755); err != nil {
+			// A directory in the temp file's place makes writing it fail.
+			tmp := controlPath() + ".tmp"
+			if err := os.MkdirAll(tmp, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := UpdateControl(func(*Control) {}); err == nil {
-				t.Error("no error")
+			_, err := UpdateControl(func(*Control) {})
+			if err == nil || !strings.Contains(err.Error(), tmp) {
+				t.Errorf("got %v, want an error writing %s", err, tmp)
 			}
-			if err := os.Remove(controlPath()); err != nil {
+			if err := os.Remove(tmp); err != nil {
 				t.Fatal(err)
 			}
 		},
