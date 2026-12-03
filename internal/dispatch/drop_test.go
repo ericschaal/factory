@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -46,6 +47,45 @@ func TestE2EPRClosedOnGitHubDropsBead(t *testing.T) {
 	h.assertDropped(id)
 	if strings.Contains(h.n.texts(), "closed without merging") {
 		t.Errorf("the lead was asked about a closed PR: %s", h.n.texts())
+	}
+}
+
+// A bead that waits on the lead at review is closed out all the same when its
+// PR is closed (a drop) or merged on GitHub meanwhile.
+func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		close func(h *harness)
+		check func(h *harness, id string)
+	}{
+		{"closed", func(h *harness) {
+			h.gh.mu.Lock()
+			h.gh.find("1").state = "CLOSED"
+			h.gh.mu.Unlock()
+		}, func(h *harness, id string) { h.assertDropped(id) }},
+		{"merged", func(h *harness) { h.gh.mergeByHand(h.t, 1) }, func(h *harness, id string) {
+			if st := h.gh.find("1").state; st != "MERGED" {
+				h.t.Errorf("PR state %s, want MERGED", st)
+			}
+			if wt := h.r.Git.WorktreePath(id); exists(wt) {
+				h.t.Errorf("worktree %s still exists", wt)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.bead("Waiting", "w.txt", "w\n")
+			h.until("ready to merge", 20, func() bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) })
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "blocked", Remove: []string{beads.StageMerge}, Add: []string{beads.StageReview, beads.NeedsHuman}}); err != nil {
+				t.Fatal(err)
+			}
+			c.close(h)
+			h.tick()
+			if b := h.show(id); b.Status != "closed" {
+				t.Fatalf("bead status %s after the PR was %s, want closed", b.Status, c.name)
+			}
+			c.check(h, id)
+		})
 	}
 }
 
