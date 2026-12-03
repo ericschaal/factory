@@ -257,7 +257,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
-	_ = r.Log.Add(events.Event{Run: id, Event: "plan.started", Detail: oneLine(text, 160)})
+	_ = r.Log.Add(events.Event{Run: id, Event: events.PlanStarted, Detail: oneLine(text, 160)})
 	go func() {
 		ctx := context.Background()
 		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})

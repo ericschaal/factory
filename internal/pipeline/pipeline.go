@@ -25,6 +25,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -182,7 +183,7 @@ func Decide(v View, p Policy) Action {
 		case github.CIFail:
 			return ciFailed(v, beads.StageReview, p)
 		case github.CIPending:
-			return Move{From: beads.StageReview, To: beads.StageCI, Event: "ci.pending", Detail: "CI running at the head → ci"}
+			return Move{From: beads.StageReview, To: beads.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
 		}
 		return Start{Skill: runrec.SkillReview, Mode: "review", Model: ReviewModel(p.Models)}
 	case beads.StageCI:
@@ -196,7 +197,7 @@ func Decide(v View, p Policy) Action {
 		case github.CIFail:
 			return ciFailed(v, beads.StageCI, p)
 		case github.CIPass:
-			return withFlakyFollowups(v, Move{From: beads.StageCI, To: beads.StageReview, Event: "ci.passed", Detail: "→ review"})
+			return withFlakyFollowups(v, Move{From: beads.StageCI, To: beads.StageReview, Event: events.CIPassed, Detail: "→ review"})
 		}
 		return Wait{Reason: "CI running"}
 	}
@@ -212,7 +213,7 @@ func prProblem(v View, stage string) Action {
 		if !v.State.NoPR {
 			return Move{From: stage, To: beads.StageImplement, Mode: runrec.ModeNoPR,
 				Handoff: "no PR found at " + stage + ": back to implement, so a new run opens it",
-				Event:   "pr.missing", Detail: "no PR at " + stage + " → implement"}
+				Event:   events.PRMissing, Detail: "no PR at " + stage + " → implement"}
 		}
 		return Escalate{Mode: runrec.ModeNoPR, Handoff: "no PR found at " + stage + " again",
 			Question: &contract.Question{
@@ -234,9 +235,9 @@ func prProblem(v View, stage string) Action {
 func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == github.MergeableConflicting }
 
 func toChanges(from, base, mode, handoff, detail string) Move {
-	ev := "ci.failed"
+	ev := events.CIFailed
 	if mode == runrec.ModeUpdate {
-		ev = "pr.conflict"
+		ev = events.PRConflict
 	}
 	if detail == "" {
 		detail = "→ changes"
@@ -302,7 +303,7 @@ func MergeLine(views []View, p Policy) map[string]Action {
 			// New code since the approval: CI first, then a new review.
 			out[id] = Move{From: beads.StageMerge, To: beads.StageCI, Mode: runrec.ModeMerge,
 				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
-				Event:   "review.stale", Detail: "head changed since review → ci"}
+				Event:   events.ReviewStale, Detail: "head changed since review → ci"}
 		case conflicting(v.PR):
 			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		case v.CI.State == github.CIFail && waitsForMain(v, p):
