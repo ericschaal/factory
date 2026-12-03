@@ -16,7 +16,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/filelock"
 )
 
@@ -178,7 +178,7 @@ func (m *Models) check() error {
 			return fmt.Errorf("models.%s: no model", r.key)
 		}
 		for _, id := range *r.list {
-			if p, model := agent.Split(id); p == "" || model == "" {
+			if p, model := agentrun.Split(id); p == "" || model == "" {
 				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
 			}
 		}
@@ -296,7 +296,7 @@ type Limit struct {
 	// probes whether it still holds.
 	Model string `json:"model,omitempty"`
 	// Models are the provider's ids of the models the quota covers (see
-	// agent.InQuota); none for a scope that is the whole provider.
+	// agentrun.InQuota); none for a scope that is the whole provider.
 	Models []string `json:"models,omitempty"`
 }
 

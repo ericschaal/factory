@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
@@ -33,15 +34,15 @@ type liveRun struct {
 	active   time.Duration // time awake: sleep does not count toward the timeout
 	timedOut bool
 	dropped  bool // stopped for a drop request
-	done     chan agent.Result
-	job      job         // the run's input, and how its result is checked and applied
-	repairs  int         // repair turns so far
-	usage    agent.Usage // what its log shows so far, for the event that ends it
+	done     chan agentrun.Result
+	job      job            // the run's input, and how its result is checked and applied
+	repairs  int            // repair turns so far
+	usage    agentrun.Usage // what its log shows so far, for the event that ends it
 }
 
 // spent is what the run used, nil when its log shows nothing.
-func (lr *liveRun) spent() *agent.Usage {
-	if lr.usage == (agent.Usage{}) {
+func (lr *liveRun) spent() *agentrun.Usage {
+	if lr.usage == (agentrun.Usage{}) {
 		return nil
 	}
 	u := lr.usage
@@ -157,7 +158,7 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		// apply it rather than throw the work away. Its provider's backend
 		// reads the log; a lost run keeps only what it used.
 		if j, model := loadJob(r, b.Assignee); j != nil {
-			provider, id := agent.Split(model)
+			provider, id := agentrun.Split(model)
 			if be, err := d.providerBackend(provider); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
 			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); killed || res.Structured == nil {
@@ -182,7 +183,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 		d.logf("%s %s: claim failed: %v", r.Name, b.ID, err)
 		return
 	}
-	lr := &liveRun{id: id, repo: r, bead: b, start: s, started: d.Now(), done: make(chan agent.Result, 1)}
+	lr := &liveRun{id: id, repo: r, bead: b, start: s, started: d.Now(), done: make(chan agentrun.Result, 1)}
 	// Logged before the launch, so a launch that fails still counts as the
 	// model's latest start and the next pick rotates past it.
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.RunStarted, Run: id, Model: s.Model,
@@ -263,7 +264,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	if err != nil {
 		d.logf("%s %s: cannot read the bead after run %s, retrying: %v", r.Name, lr.bead.ID, lr.id, err)
 		if lr.done != nil {
-			ch := make(chan agent.Result, 1)
+			ch := make(chan agentrun.Result, 1)
 			ch <- e.Result
 			lr.done = ch
 			d.mu.Lock()
@@ -276,10 +277,10 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.finishDropped(ctx, lr)
 		return
 	}
-	var limit *agent.LimitError
+	var limit *agentrun.LimitError
 	isLimit := errors.As(e.Result.Err, &limit)
 	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id && e.Setup == nil &&
-		!e.TimedOut && !e.Lost && !isLimit && !errors.Is(e.Result.Err, agent.ErrSessionNotFound) {
+		!e.TimedOut && !e.Lost && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
 		d.finishJob(ctx, lr, s, e)
 		return
 	}
@@ -298,7 +299,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		// judged on its own.
 		_ = os.Rename(logPath(r, lr.id), strings.TrimSuffix(logPath(r, lr.id), ".log")+".resume-failed.log")
 		lr.start.Session = ""
-		lr.done = make(chan agent.Result, 1)
+		lr.done = make(chan agentrun.Result, 1)
 		lr.started, lr.active, lr.timedOut = d.Now(), 0, false
 		if err := d.launch(ctx, lr, s); err != nil {
 			d.launchFailed(ctx, lr, e, "could not restart after the session was not found", err)
@@ -467,7 +468,7 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 // pipeline.ScopeLimits) until it resets, or for an hour when the reset time
 // is unknown (the next start is the probe). Runs on other scopes go on
 // starting.
-func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *agent.LimitError) {
+func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *agentrun.LimitError) {
 	until := limit.Reset
 	if until.IsZero() || until.Before(d.Now()) {
 		until = d.Now().Add(LimitProbe)

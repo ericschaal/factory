@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
@@ -67,7 +68,7 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 func TestProbeLimits(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	until := now.Add(time.Hour)
-	type probeFunc = func(context.Context, string) (agent.Result, error)
+	type probeFunc = func(context.Context, string) (agentrun.Result, error)
 	for _, c := range []struct {
 		name      string
 		probe     func(d *Dispatcher) probeFunc // nil: the probe fails
@@ -76,21 +77,21 @@ func TestProbeLimits(t *testing.T) {
 		wantUntil time.Time // zero: lifted
 	}{
 		{"reset early", func(*Dispatcher) probeFunc {
-			return func(context.Context, string) (agent.Result, error) { return agent.Result{}, nil }
+			return func(context.Context, string) (agentrun.Result, error) { return agentrun.Result{}, nil }
 		}, LimitCheck, true, time.Time{}},
 		{"still limited", func(*Dispatcher) probeFunc {
-			return func(context.Context, string) (agent.Result, error) {
-				return agent.Result{Err: &agent.LimitError{}}, nil
+			return func(context.Context, string) (agentrun.Result, error) {
+				return agentrun.Result{Err: &agentrun.LimitError{}}, nil
 			}
 		}, LimitCheck, true, until},
 		{"probe failed", nil, LimitCheck, true, until},
 		{"probed recently", func(*Dispatcher) probeFunc {
-			return func(context.Context, string) (agent.Result, error) { return agent.Result{}, nil }
+			return func(context.Context, string) (agentrun.Result, error) { return agentrun.Result{}, nil }
 		}, time.Minute, false, until},
 		{"limit set during the probe", func(d *Dispatcher) probeFunc {
-			return func(context.Context, string) (agent.Result, error) {
-				d.pauseForLimit(context.Background(), "claude:claude-opus-5-5", &agent.LimitError{Reset: until.Add(time.Hour)})
-				return agent.Result{}, nil
+			return func(context.Context, string) (agentrun.Result, error) {
+				d.pauseForLimit(context.Background(), "claude:claude-opus-5-5", &agentrun.LimitError{Reset: until.Add(time.Hour)})
+				return agentrun.Result{}, nil
 			}
 		}, LimitCheck, true, until.Add(time.Hour)},
 	} {
@@ -160,13 +161,13 @@ func resumed(t *testing.T, repo string) []string {
 func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	started, release := make(chan struct{}, 2), make(chan struct{})
-	fb := &fakeBackend{probe: func(ctx context.Context, _ string) (agent.Result, error) {
+	fb := &fakeBackend{probe: func(ctx context.Context, _ string) (agentrun.Result, error) {
 		started <- struct{}{}
 		select {
 		case <-release:
-			return agent.Result{}, nil
+			return agentrun.Result{}, nil
 		case <-ctx.Done():
-			return agent.Result{}, ctx.Err()
+			return agentrun.Result{}, ctx.Err()
 		}
 	}}
 	repo := t.TempDir()
@@ -245,12 +246,12 @@ func TestShutdownStopsProbes(t *testing.T) {
 	until := now.Add(time.Hour)
 	started := make(chan struct{})
 	ended := false
-	fb := &fakeBackend{probe: func(ctx context.Context, _ string) (agent.Result, error) {
+	fb := &fakeBackend{probe: func(ctx context.Context, _ string) (agentrun.Result, error) {
 		close(started)
 		<-ctx.Done()
 		time.Sleep(10 * time.Millisecond) // a slow exit: Shutdown waits for it
 		ended = true
-		return agent.Result{}, nil
+		return agentrun.Result{}, nil
 	}}
 	d := New(&config.Global{}, nil, map[string]agent.Backend{"claude": fb}, nil, nil)
 	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
@@ -307,7 +308,7 @@ func TestProbeAfterRestart(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	cfg := config.DefaultRepo()
 	cfg.Models.Implement = config.ModelList{"agy:gemini-4-neon-low", "agy:claude-opus-5-5-high"}
-	opus := &agent.LimitError{Quotas: []agent.Quota{{Name: "Claude and GPT models", Models: []string{"claude-opus-5-5"}}}, Reset: now.Add(time.Hour)}
+	opus := &agentrun.LimitError{Quotas: []agentrun.Quota{{Name: "Claude and GPT models", Models: []string{"claude-opus-5-5"}}}, Reset: now.Add(time.Hour)}
 	for _, c := range []struct {
 		name      string
 		set       func(d *Dispatcher)

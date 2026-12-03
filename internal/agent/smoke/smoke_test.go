@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/plugin"
 )
 
@@ -128,7 +129,7 @@ func TestAgySmoke(t *testing.T) {
 	a := &agent.Agy{Factory: factoryBin}
 	forbidden := []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(bd:*)"}
 	schema := `{"type":"object","properties":{"pwd":{"type":"string"}},"required":["pwd"]}`
-	runSpec := func(s agent.Spec) (agent.Result, string) {
+	runSpec := func(s agent.Spec) (agentrun.Result, string) {
 		t.Helper()
 		run, err := a.Start(context.Background(), s)
 		if err != nil {
@@ -183,8 +184,8 @@ func TestAgySmoke(t *testing.T) {
 	// An unknown conversation.
 	spec.SessionID = "00000000-1111-2222-3333-444444444444"
 	spec.LogPath = filepath.Join(root, "runs", "unknown.log")
-	if res, log := runSpec(spec); !errors.Is(res.Err, agent.ErrSessionNotFound) {
-		t.Fatalf("an unknown conversation did not report agent.ErrSessionNotFound: %+v\n%s", res, log)
+	if res, log := runSpec(spec); !errors.Is(res.Err, agentrun.ErrSessionNotFound) {
+		t.Fatalf("an unknown conversation did not report agentrun.ErrSessionNotFound: %+v\n%s", res, log)
 	}
 
 	// A confined run may not write.

@@ -33,6 +33,7 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
@@ -611,7 +612,7 @@ func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
 // claudePlanModel is Claude's own id for models.plan, the pinned id id. The
 // interactive session is Claude Code, so another provider is refused.
 func claudePlanModel(id string) (string, error) {
-	provider, model := agent.Split(id)
+	provider, model := agentrun.Split(id)
 	if provider != "claude" {
 		return "", fmt.Errorf("factory plan runs Claude Code, but models.plan is %q; set it to a claude: model", id)
 	}

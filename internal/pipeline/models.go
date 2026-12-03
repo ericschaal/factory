@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
@@ -81,7 +81,7 @@ func labelWithoutBackend(v View, backends map[string]bool) Action {
 	if model == "" {
 		return nil
 	}
-	provider, _ := agent.Split(model)
+	provider, _ := agentrun.Split(model)
 	if backends[provider] {
 		return nil
 	}
