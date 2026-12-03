@@ -607,7 +607,7 @@ func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
 // leadItem is one thing that needs the lead, with the one action it needs.
 type leadItem struct {
 	Bead, Title string
-	Action      string // "answer <bead>" or "merge #N"
+	Action      string // "answer" or "merge #N"
 	Detail      string // the question's first line, for an answer
 	Link        string
 }
@@ -617,10 +617,15 @@ func renderNeedsYou(items []leadItem) string {
 	if len(items) == 0 {
 		return "Nothing needs you\n"
 	}
+	actionW, beadW := 0, 0
+	for _, it := range items {
+		actionW = max(actionW, len(it.Action))
+		beadW = max(beadW, len(it.Bead))
+	}
 	var b strings.Builder
 	b.WriteString("Needs you\n")
 	for _, it := range items {
-		fmt.Fprintf(&b, "  %-14s %s %q", it.Action, it.Bead, it.Title)
+		fmt.Fprintf(&b, "  %-*s %-*s %q", actionW, it.Action, beadW, it.Bead, it.Title)
 		if it.Detail != "" {
 			fmt.Fprintf(&b, ": %s", it.Detail)
 		}
@@ -644,7 +649,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 		case b.Has(beads.DropRequested):
 			// listed as dropping: nothing to answer or merge any more
 		case b.Has(beads.NeedsHuman):
-			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer " + b.ID}
+			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer"}
 			if s, err := r.state(ctx, b); err == nil {
 				it.Link = s.PR
 				if s.Question != nil {

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,22 +14,68 @@ import (
 )
 
 func TestRenderNeedsYou(t *testing.T) {
-	items := []leadItem{
-		{Bead: "t-1", Title: "Split it", Action: "answer t-1", Detail: "Should it be split?", Link: "https://github.com/o/r/pull/3"},
-		{Bead: "t-2", Title: "Ship it", Action: "merge #4", Link: "https://github.com/o/r/pull/4"},
+	cases := []struct {
+		name  string
+		items []leadItem
+		want  string
+	}{
+		{
+			name: "empty",
+			want: "Nothing needs you\n",
+		},
+		{
+			name: "answer only",
+			items: []leadItem{
+				{Bead: "factory-5f6", Title: "Split it", Action: "answer", Detail: "Should it be split?", Link: "https://github.com/o/r/pull/3"},
+			},
+			want: "Needs you\n" +
+				"  answer factory-5f6 \"Split it\": Should it be split?  https://github.com/o/r/pull/3\n",
+		},
+		{
+			name: "answer and merge",
+			items: []leadItem{
+				{Bead: "t-1", Title: "Split it", Action: "answer", Detail: "Should it be split?", Link: "https://github.com/o/r/pull/3"},
+				{Bead: "t-2", Title: "Ship it", Action: "merge #4", Link: "https://github.com/o/r/pull/4"},
+			},
+			want: "Needs you\n" +
+				"  answer   t-1 \"Split it\": Should it be split?  https://github.com/o/r/pull/3\n" +
+				"  merge #4 t-2 \"Ship it\"  https://github.com/o/r/pull/4\n",
+		},
+		{
+			name: "long and varied bead ids",
+			items: []leadItem{
+				{Bead: "factory-5f6", Title: "Split it", Action: "answer", Detail: "I'll split it.", Link: "https://github.com/o/r/pull/3"},
+				{Bead: "factory-tpu.12", Title: "Ship it", Action: "merge #123", Link: "https://github.com/o/r/pull/123"},
+			},
+			want: "Needs you\n" +
+				"  answer     factory-5f6    \"Split it\": I'll split it.  https://github.com/o/r/pull/3\n" +
+				"  merge #123 factory-tpu.12 \"Ship it\"  https://github.com/o/r/pull/123\n",
+		},
 	}
-	got := renderNeedsYou(items)
-	for _, want := range []string{
-		"Needs you\n",
-		`answer t-1     t-1 "Split it": Should it be split?  https://github.com/o/r/pull/3`,
-		`merge #4       t-2 "Ship it"  https://github.com/o/r/pull/4`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in:\n%s", want, got)
-		}
-	}
-	if got := renderNeedsYou(nil); got != "Nothing needs you\n" {
-		t.Errorf("empty section = %q", got)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := renderNeedsYou(c.items)
+			if got != c.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, c.want)
+			}
+			if len(c.items) < 2 {
+				return
+			}
+			lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")[1:]
+			beadCol := strings.Index(lines[0], c.items[0].Bead)
+			titleCol := strings.Index(lines[0], fmt.Sprintf("%q", c.items[0].Title))
+			for i, it := range c.items {
+				if n := strings.Count(lines[i], it.Bead); n != 1 {
+					t.Errorf("row %d mentions %q %d times: %q", i, it.Bead, n, lines[i])
+				}
+				if col := strings.Index(lines[i], it.Bead); col != beadCol {
+					t.Errorf("row %d bead col = %d, want %d:\n%s", i, col, beadCol, got)
+				}
+				if col := strings.Index(lines[i], fmt.Sprintf("%q", it.Title)); col != titleCol {
+					t.Errorf("row %d title col = %d, want %d:\n%s", i, col, titleCol, got)
+				}
+			}
+		})
 	}
 }
 
@@ -66,8 +113,8 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
-	want := "Needs you\n  answer " + id
-	if !strings.Contains(st, want) || !strings.Contains(st, ": I'll split it in two.  "+pr) || strings.Contains(st, "Split it?") {
+	want := "Needs you\n  answer " + id + ` "Asks": I'll split it in two.  ` + pr
+	if !strings.Contains(st, want) || strings.Contains(st, "Split it?") {
 		t.Fatalf("status = \n%s", st)
 	}
 	_, rest, ok := strings.Cut(st, "\n\n"+h.r.Name)
