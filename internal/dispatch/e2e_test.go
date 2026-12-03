@@ -24,6 +24,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -454,7 +455,8 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
 		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1])
 	}
-	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !h.n.hasButton("Retry") {
+	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !strings.Contains(h.n.texts(), "I&#39;ll try again in a fresh run. OK?") ||
+		!h.n.hasButton("OK") || !h.n.hasButton("Stop") || !h.n.hasButton("Tell me more") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
 	if strings.Contains(recs[len(recs)-1].Question.Text(), "Drop") {
@@ -479,15 +481,27 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Answer != "" {
 		t.Fatalf("state on the bead: %v %v %+v", ok, err, s)
 	}
-	// The lead answers; the bead goes back to work with a fresh failure count.
-	if _, err := Answer(h.ctx, h.r, id, "Try again."); err != nil {
-		t.Fatal(err)
+	// Silence is not an answer: the bead waits for the lead.
+	h.tick()
+	h.tick()
+	if b := h.show(id); b.Status != "blocked" || !b.Has(beads.NeedsHuman) {
+		t.Fatalf("the bead moved on without an answer: %+v", b)
 	}
-	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != "Try again." {
+	// Tell me more shows the options and changes nothing.
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "more")})
+	if !strings.Contains(h.n.texts(), "A) Try again in a fresh run") || !h.n.hasButton("B") || h.show(id).Status != "blocked" {
+		t.Fatalf("tell me more: %s", h.n.texts())
+	}
+	// OK takes the recommended path; the bead goes back to work with a fresh failure count.
+	press := notify.Reply{Data: answerData("t", id, "ok")}
+	h.d.HandleReply(h.ctx, press)
+	want := "OK: " + s.Question.Proposal
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != want {
 		t.Errorf("state after the answer: %+v", s)
 	}
-	if _, err := Answer(h.ctx, h.r, id, "Try again."); err == nil {
-		t.Error("a second press of the answer was taken")
+	h.d.HandleReply(h.ctx, press)
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Answer != want {
+		t.Errorf("a second press of OK was taken: %q", s.Answer)
 	}
 	h.tick()
 	h.tick()
@@ -1067,7 +1081,7 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 		changesRuns = append(changesRuns, in)
 		if len(changesRuns) == 1 {
 			out.Outcome, out.Tested = "escalate", ""
-			out.Question = &contract.Question{Ask: "Already met?",
+			out.Question = &contract.Question{Proposal: "I'll hand it on as it is.", Ask: "Already met?",
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}

@@ -57,9 +57,14 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 			return
 		}
 		d.act(ctx, r, v, pipeline.Escalate{Mode: runrec.ModeMerge, Handoff: "merge refused twice: " + oneLine(err.Error(), 300),
-			Question: contract.NewQuestion("GitHub refused to merge the PR twice ("+oneLine(err.Error(), 120)+"). What should happen?",
-				"A, because the change was reviewed and is green.",
-				"Fix the cause or merge by hand, then answer: the bead goes back to the merge line, or is closed if the PR merged.")})
+			Question: &contract.Question{
+				Proposal: "I'll try the merge again once you have cleared what GitHub refused, or close the bead if you merge it yourself.",
+				Ask:      "GitHub refused to merge the PR twice: " + oneLine(err.Error(), 200),
+				Options: []contract.Option{
+					{Choice: "Fix the cause, then OK", Consequence: "the bead goes back to the merge line."},
+					{Choice: "Merge the PR by hand, then OK", Consequence: "the bead is closed as merged."},
+				},
+				Pick: "A", Why: "the change was reviewed and is green."}})
 		return
 	}
 	pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number))

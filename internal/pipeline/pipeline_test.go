@@ -44,7 +44,7 @@ func rec(at time.Time, lines ...string) Event {
 		w.Rerun = &runrec.Rerun{Kind: k, Checks: strings.Split(f["checks"], " | ")}
 	}
 	if q := f["question"]; q != "" {
-		w.Question = &contract.Question{Ask: q}
+		w.Question = &contract.Question{Proposal: q, Ask: q}
 	}
 	return recW(at, w)
 }

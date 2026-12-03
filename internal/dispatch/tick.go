@@ -290,7 +290,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
 		}
-		d.escalated(ctx, r, b, w.Question, w.PR)
+		d.escalated(ctx, r, b, notify.Decision, w.Question, w.PR)
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
@@ -343,27 +343,21 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 	return w
 }
 
-// escalated logs an escalation and sends it to the lead: the ask, the
-// options as lettered lines and buttons, and the pick.
-func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, question *contract.Question, pr string) {
-	n := notify.Notice{Kind: notify.Decision, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
-		Line: "It needs you, but no question was recorded. Reply with what to do."}
-	if q := question; q != nil {
-		n.Line = q.Ask
-		for i, o := range q.Options {
-			l := string(rune('A' + i))
-			line := l + ") " + o.Choice
-			if o.Consequence != "" {
-				line += ": " + o.Consequence
-			}
-			n.Body = append(n.Body, line)
-			n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, b.ID, l)})
-		}
-		if q.Pick != "" {
-			n.Body = append(n.Body, "Recommended: "+q.Pick+", because "+q.Why)
+// escalated logs an escalation and asks the lead the way an engineer asks
+// a lead: the recommended path, with OK, Stop and Tell me more. Nothing
+// moves on silence; the bead waits for the answer.
+func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
+	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
+		Line:    "It needs you, but no question was recorded. Reply with what to do.",
+		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, "stop")}}}
+	if q != nil {
+		n.Line = q.Proposal + " OK?"
+		n.Options = []notify.Option{
+			{Label: "OK", Data: answerData(r.Name, b.ID, "ok")},
+			n.Options[0],
+			{Label: "Tell me more", Data: answerData(r.Name, b.ID, "more")},
 		}
 	}
-	n.Options = append(n.Options, notify.Option{Label: "Drop", Data: answerData(r.Name, b.ID, "drop")})
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(n.Line, 160), Link: pr})
 	d.send(ctx, n.Message())
 }

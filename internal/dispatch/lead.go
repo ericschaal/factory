@@ -37,12 +37,12 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 			return
 		}
 		switch p[3] {
-		case "drop":
+		case "stop":
 			about(r, p[2], d.drop(ctx, r, p[2]))
-		case "retry":
-			about(r, p[2], d.answer(ctx, r, p[2], "Retry."))
-		default:
-			about(r, p[2], d.answer(ctx, r, p[2], "Go with "+p[3]+"."))
+		case "more":
+			d.more(ctx, r, p[2])
+		default: // "ok", or an option's letter from Tell me more
+			about(r, p[2], d.choose(ctx, r, p[2], p[3]))
 		}
 		return
 	}
@@ -85,6 +85,62 @@ func (d *Dispatcher) repo(name string) *Repo {
 	return nil
 }
 
+// choose answers the bead's question with the option the lead pressed: "ok"
+// for the recommended one, or a letter. The answer spells the option out,
+// so the next run's brief needs nothing else.
+func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, choice string) string {
+	_, q, err := r.question(ctx, id)
+	if err != nil {
+		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
+	}
+	text := "OK: " + q.Proposal
+	if choice != "ok" {
+		o, ok := q.Choice(choice)
+		if !ok {
+			return fmt.Sprintf("%s: the question has no option %s any more; reply with what to do.", notify.Tag(r.Name, id), choice)
+		}
+		text = "Go with " + choice + ": " + o.Choice + "."
+	}
+	return d.answer(ctx, r, id, text)
+}
+
+// more is Tell me more: the question in full, with a button for each
+// option. It changes nothing; the bead keeps waiting.
+func (d *Dispatcher) more(ctx context.Context, r *Repo, id string) {
+	b, q, err := r.question(ctx, id)
+	if err != nil {
+		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err), Thread: notify.Tag(r.Name, id)})
+		return
+	}
+	n := notify.Notice{Kind: notify.Decision, Repo: r.Name, Bead: id, Title: b.Title, Line: q.Ask,
+		Body: strings.Split(strings.TrimSpace(q.OptionsText()), "\n")}
+	for i := range q.Options {
+		l := string(rune('A' + i))
+		n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, id, l)})
+	}
+	n.Options = append(n.Options, notify.Option{Label: "Stop", Data: answerData(r.Name, id, "stop")})
+	d.send(ctx, n.Message())
+}
+
+// question is a bead waiting on the lead, and the question it was asked.
+func (r *Repo) question(ctx context.Context, id string) (*beads.Bead, *contract.Question, error) {
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
+		return nil, nil, fmt.Errorf("not waiting on you (status %s)", b.Status)
+	}
+	s, err := r.state(ctx, b)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.Question == nil || s.Question.Proposal == "" {
+		return nil, nil, errors.New("no question was recorded; reply with what to do")
+	}
+	return b, s.Question, nil
+}
+
 func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) string {
 	msg, err := Answer(ctx, r, id, text)
 	if err != nil {
@@ -122,7 +178,7 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	return notify.Tag(r.Name, id) + " answered; back to work.", nil
 }
 
-// drop is the lead's drop: /drop, an escalation's Drop button.
+// drop is the lead's drop: /drop, an escalation's Stop button.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -303,7 +359,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 			if s, err := r.state(ctx, b); err == nil {
 				it.Link = s.PR
 				if s.Question != nil {
-					it.Detail = oneLine(s.Question.Ask, 160)
+					it.Detail = oneLine(s.Question.Proposal, 160)
 				}
 			}
 			items = append(items, it)

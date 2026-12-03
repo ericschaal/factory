@@ -90,9 +90,10 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 		}
 		rr.Verdict = "escalate"
 		rr.Question = &contract.Question{
-			Ask: fmt.Sprintf("Review round %d of %d still has open items. How should this PR go on?", in.Round, in.MaxRounds),
+			Proposal: "I'll give the author one more round on the open review items, since each one can be fixed in this pull request.",
+			Ask:      fmt.Sprintf("Review round %d of %d still has open items.", in.Round, in.MaxRounds),
 			Options: []contract.Option{
-				{Choice: "Another round", Consequence: "answer with guidance; the author works through the listed items, and the next review comes back to you if items stay open."},
+				{Choice: "Another round", Consequence: "the author works through the listed items; after it, open items go back to the author, not to you."},
 				{Choice: "Take it over", Consequence: "fix or close the PR by hand, then move the bead on."},
 			},
 			Pick: "A", Why: "the open items are listed and each is fixable in this PR.",

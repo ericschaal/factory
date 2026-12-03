@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 func TestDigestNotice(t *testing.T) {
@@ -28,14 +31,26 @@ func TestDigestNotice(t *testing.T) {
 	}
 }
 
-// An escalation shows the ask, each option, the pick, a button per letter and Drop.
+// An escalation shows only the proposal; Tell me more shows the ask, each
+// option, the pick, and a button per letter and Stop.
 func TestEscalatedShowsQuestion(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Asks", "a.txt", "a\n")
-	q := contract.NewQuestion("Keep the v1 endpoint?", "A, because old clients use it.", "Keep it: old clients keep working", "Remove it: a smaller API")
-	h.d.escalated(h.ctx, h.r, h.show(id), q, "https://github.com/o/r/pull/7")
-	m := h.n.sent[0]
-	want := "<b>❓ Your call</b> <a href=\"https://github.com/o/r/pull/7\">Asks</a>\nKeep the v1 endpoint?\nA) Keep it: old clients keep working\nB) Remove it: a smaller API\nRecommended: A, because old clients use it.\n<i>[t] " + id + "</i>"
+	q := &contract.Question{Proposal: "I'll keep the old endpoint so that old clients keep working.", Ask: "Keep the v1 endpoint?",
+		Options: []contract.Option{{Choice: "Keep it", Consequence: "old clients keep working"}, {Choice: "Remove it", Consequence: "a smaller API"}},
+		Pick:    "A", Why: "old clients use it."}
+	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q}
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, q, "https://github.com/o/r/pull/7")
+	want := "<b>❓ Your call</b> <a href=\"https://github.com/o/r/pull/7\">Asks</a>\nI&#39;ll keep the old endpoint so that old clients keep working. OK?\n<i>[t] " + id + "</i>"
+	if got := h.n.sent[0].Text; got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "more")})
+	m := h.n.sent[1]
+	want = "<b>❓ Your call</b> Asks\nKeep the v1 endpoint?\nA) Keep it: old clients keep working\nB) Remove it: a smaller API\nRecommended: A, because old clients use it.\n<i>[t] " + id + "</i>"
 	if m.Text != want {
 		t.Errorf("got\n%s\nwant\n%s", m.Text, want)
 	}
@@ -43,7 +58,7 @@ func TestEscalatedShowsQuestion(t *testing.T) {
 	for _, o := range m.Options {
 		labels = append(labels, o.Label)
 	}
-	if strings.Join(labels, ",") != "A,B,Drop" {
+	if strings.Join(labels, ",") != "A,B,Stop" {
 		t.Errorf("buttons %v", labels)
 	}
 }

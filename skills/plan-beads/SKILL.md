@@ -88,11 +88,12 @@ look at a few likely areas, then stop at the number of beads asked for.
 
 ## When to ask
 
-Ask the lead when `../../shared/team-lead.md` (relative to this skill's base
-directory) says to escalate: typically when two readings ship different
-behaviour, the fix changes a stored format or API, or the bead might be
-unwanted. One short question at a time, with options and your pick. Decide
-everything else yourself.
+Ask the lead only for a goal, scope or risk decision, as
+`../../shared/team-lead.md` (relative to this skill's base directory)
+describes: typically when two readings ship different behaviour, the fix
+changes a stored format or API, or the bead might be unwanted. One short
+question at a time, leading with what you recommend. How to build it is
+yours: write it into the bead's design.
 
 ## Adopting a branch
 
