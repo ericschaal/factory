@@ -55,6 +55,7 @@ type harness struct {
 }
 
 func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
+	t.Helper()
 	if _, err := exec.LookPath("bd"); err != nil {
 		t.Skip("bd not installed")
 	}
@@ -105,6 +106,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 
 // file creates a bead at stage:implement that writes name with content.
 func (h *harness) bead(title, name, content string, labels ...string) string {
+	h.t.Helper()
 	id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", nil)
 	if err != nil {
 		h.t.Fatal(err)
@@ -118,6 +120,7 @@ func (h *harness) bead(title, name, content string, labels ...string) string {
 }
 
 func (h *harness) show(id string) *beads.Bead {
+	h.t.Helper()
 	b, err := h.bd.Show(h.ctx, id)
 	if err != nil {
 		h.t.Fatal(err)
@@ -205,6 +208,7 @@ func (h *harness) closed(ids ...string) func() bool {
 
 // job reads the run's saved job, as the agent reads its brief.
 func (h *harness) job(s agent.Spec) saved {
+	h.t.Helper()
 	raw, err := os.ReadFile(filepath.Join(strings.TrimSuffix(s.LogPath, ".log"), "job.json"))
 	if err != nil {
 		h.t.Error(err)
@@ -614,6 +618,7 @@ func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
 }
 
 func (h *harness) headOf(id string) string {
+	h.t.Helper()
 	s, _, _ := pipeline.LoadState(h.show(id))
 	u := s.PR
 	if u == "" {
@@ -654,11 +659,13 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 		park func(h *harness, id string)
 	}{
 		{"blocked", func(h *harness, id string) {
+			h.t.Helper()
 			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "blocked", Remove: []string{beads.StageImplement}, Add: []string{beads.StageReview, beads.NeedsHuman}}); err != nil {
 				h.t.Fatal(err)
 			}
 		}},
 		{"held", func(h *harness, id string) {
+			h.t.Helper()
 			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement}, Add: []string{beads.StageCI}}); err != nil {
 				h.t.Fatal(err)
 			}
@@ -760,9 +767,10 @@ func TestE2ECITriage(t *testing.T) {
 			}
 			return "pass"
 		}, func(h *harness, id string) {
+			h.t.Helper()
 			h.until("reviewed", 15, func() bool { return h.show(id).Stage() == beads.StageMerge })
 			if h.show(id).Has(beads.NeedsHuman) || count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0 {
-				t.Errorf("a cancelled job reached the author or the lead")
+				h.t.Errorf("a cancelled job reached the author or the lead")
 			}
 		}},
 		{"failed check goes to the author at once", false, func(a int) string {
@@ -771,11 +779,12 @@ func TestE2ECITriage(t *testing.T) {
 			}
 			return "pass"
 		}, func(h *harness, id string) {
+			h.t.Helper()
 			h.until("sent back", 15, func() bool {
 				return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
 			})
 			if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }); n != 0 {
-				t.Errorf("rerun %d times before the author saw it", n)
+				h.t.Errorf("rerun %d times before the author saw it", n)
 			}
 		}},
 		{"author calls it flaky", true, func(a int) string {
@@ -784,6 +793,7 @@ func TestE2ECITriage(t *testing.T) {
 			}
 			return "pass"
 		}, func(h *harness, id string) {
+			h.t.Helper()
 			h.until("reviewed", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
 			all, _ := h.bd.List(h.ctx, "open", "")
 			n := 0
@@ -793,16 +803,17 @@ func TestE2ECITriage(t *testing.T) {
 				}
 			}
 			if n != 1 {
-				t.Errorf("want one flaky bead, got %d", n)
+				h.t.Errorf("want one flaky bead, got %d", n)
 			}
 			if msgs := h.n.texts(); strings.Contains(msgs, "Fix flaky CI check") {
-				t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
+				h.t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
 			}
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
+			h.t.Helper()
 			h.until("escalated", 15, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 			if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }); n != pipelineMaxInfra() {
-				t.Errorf("reruns before asking: %d", n)
+				h.t.Errorf("reruns before asking: %d", n)
 			}
 		}},
 	}
