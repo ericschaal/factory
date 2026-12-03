@@ -15,9 +15,10 @@ func TestOwnerIsConfined(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		argv []string
+		mode string // dontAsk refuses; the interactive session refuses with its --settings hook
 	}{
-		{"headless", c.Args(ownerSpec("/repo", "opus", "/plugin", "/factory:plan-beads plan x"))},
-		{"interactive", c.InteractiveArgs(OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo"))},
+		{"headless", c.Args(ownerSpec("/repo", "opus", "/plugin", "/factory:plan-beads plan x")), "dontAsk"},
+		{"interactive", c.InteractiveArgs(OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")), "default"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			flags := map[string]string{}
@@ -26,8 +27,11 @@ func TestOwnerIsConfined(t *testing.T) {
 					flags[a] = tt.argv[i+1]
 				}
 			}
-			if flags["--permission-mode"] != "dontAsk" {
-				t.Errorf("permission mode %q: an unlisted command would be asked, not refused", flags["--permission-mode"])
+			if flags["--permission-mode"] != tt.mode {
+				t.Errorf("permission mode %q, want %q", flags["--permission-mode"], tt.mode)
+			}
+			if _, ok := flags["--settings"]; ok != (tt.mode == "default") {
+				t.Errorf("--settings %t in %s mode: an unlisted command would be asked, not refused", ok, tt.mode)
 			}
 			if _, ok := flags["--strict-mcp-config"]; !ok {
 				t.Error("MCP servers are loaded")
@@ -52,14 +56,8 @@ func TestOwnerIsConfined(t *testing.T) {
 
 func TestOwnerSessionWritesOnlyPlans(t *testing.T) {
 	s := OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
-	// dontAsk refuses the AskUserQuestion dialog even when it is allowed, so
-	// the session asks the lead in its reply.
-	argv := (&agent.Claude{}).InteractiveArgs(s)
-	if i := slices.Index(argv, "--tools"); i < 0 || slices.Contains(strings.Split(argv[i+1], ","), "AskUserQuestion") {
-		t.Errorf("the session offers AskUserQuestion, which dontAsk refuses: %v", argv)
-	}
-	if !strings.Contains(s.SystemPrompt, "plain text") {
-		t.Errorf("the session is not told to ask the lead in plain text: %q", s.SystemPrompt)
+	if !slices.Contains(s.Tools, "AskUserQuestion") {
+		t.Errorf("the session cannot ask the lead: %v", s.Tools)
 	}
 	if !slices.Contains(s.AllowedTools, "Edit(//home/plans/repo/**)") {
 		t.Errorf("plan directory rule: %v", s.AllowedTools)
