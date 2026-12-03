@@ -47,9 +47,15 @@ func isConflict(err error) bool {
 // refused method is then replaced); the second refusal at the same head
 // goes to the lead. A changed head is a new attempt. A merge GitHub already
 // accepted at this head is not asked for again: the PR is waiting to merge.
+// factory drop writes its request from another process, maybe after this
+// tick listed the bead, so the bead is read again just before the merge; a
+// drop request found then leaves the drop to the next tick.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
 	b := v.Bead
 	if r.Log.Seen(b.ID, events.MergePending, m.Head) {
+		return
+	}
+	if now, err := r.BD.Show(ctx, b.ID); err != nil || now.Has(beads.DropRequested) {
 		return
 	}
 	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)

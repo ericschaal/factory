@@ -37,7 +37,9 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   label it; the tick carries the drop out before it decides anything
   ([`dropRequested`](../internal/dispatch/tick.go),
   [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
-  that claims and merges, so a drop never races either.
+  that claims and merges, so a drop never races either. `factory drop`
+  writes from another process, mid-tick too, so the merge reads the bead
+  again before it asks GitHub ([`merge`](../internal/dispatch/merge.go)).
 - **Agents judge and write code; the dispatcher does the rest.** A run gets a
   brief and returns a result typed by [internal/contract](../internal/contract),
   checked before it is applied. Agents may not push, write to PRs or run bd,

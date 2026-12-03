@@ -575,3 +575,28 @@ func TestE2EStatusDroppingDeferred(t *testing.T) {
 		t.Errorf("status = \n%s", st)
 	}
 }
+
+// factory drop can write its request after a tick listed the bead; the
+// merge reads the bead again and leaves the PR to the drop.
+func TestMergeSkipsDropRequestedAfterSnapshot(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Late request")
+	v, err := h.r.observe(h.ctx, h.show(id), true)
+	if err != nil || v.PR == nil {
+		t.Fatalf("observe: %v, PR %v", err, v.PR)
+	}
+	h.request(id)
+	if v.Bead.Has(beads.DropRequested) {
+		t.Fatal("the snapshot already has the request")
+	}
+	main, _ := h.gh.git("rev-parse", "main")
+	h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: h.gh.rules.MergeMethods[0], Head: v.PR.HeadRefOid})
+	if st := h.gh.find("1").state; st != "OPEN" {
+		t.Fatalf("PR state %s, want OPEN", st)
+	}
+	if now, _ := h.gh.git("rev-parse", "main"); now != main {
+		t.Errorf("main moved from %s to %s", main, now)
+	}
+	h.tick()
+	h.assertDropped(id)
+}
