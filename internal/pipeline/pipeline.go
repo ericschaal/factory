@@ -39,6 +39,11 @@ type View struct {
 	// PRs to be up to date before they merge.
 	Behind   bool
 	Approval Approval
+	// Observed at stage ci only when the PR head has no checks:
+	// BaseAhead: the base branch has commits the PR head lacks.
+	// HeadAt: the committer date of the PR head.
+	BaseAhead bool
+	HeadAt    time.Time
 }
 
 // Approval is the review state of the bead's current PR.

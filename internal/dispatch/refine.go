@@ -37,6 +37,7 @@ const (
 	evRefineStarted = "refine.started"
 	evRefineMove    = "refine.move"
 	evRefineEnded   = "refine.ended"
+	evRefineNotes   = "refine.notes"
 )
 
 // CharterPath is the repo's charter: what refinement's ideas may be about.
@@ -265,7 +266,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		brief[b.ID] = b
 	}
 	done := map[string]int{}
-	var lines []string // one per bead, for the lead
+	var ready []string // the beads made ready, for the lead
 	skipped := 0
 	for _, m := range out.Moves {
 		cur, err := r.BD.Show(ctx, m.ID)
@@ -294,7 +295,9 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 			title = m.Spec.Title
 		}
 		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: evRefineMove, Run: id, Detail: m.Action + ": " + oneLine(m.Reason, 200)})
-		lines = append(lines, fmt.Sprintf("%s: %s (%s)", actionWord[m.Action], title, m.ID))
+		if m.Action == "ready" {
+			ready = append(ready, fmt.Sprintf("%s (%s)", title, m.ID))
+		}
 	}
 	for _, idea := range out.Ideas {
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
@@ -306,9 +309,14 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		}
 		done["idea"]++
 		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: evRefineMove, Run: id, Detail: "idea: filed deferred"})
-		lines = append(lines, fmt.Sprintf("%s: %s (%s)", actionWord["idea"], idea.Title, bid))
 	}
-	return refineMessage(done, skipped, lines, out.Notes)
+	if notes := strings.TrimSpace(out.Notes); notes != "" {
+		_ = r.Log.Add(events.Event{Event: evRefineNotes, Run: id, Detail: oneLine(notes, 1000)})
+	}
+	if skipped > 0 {
+		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)
+	}
+	return refineMessage(done, ready)
 }
 
 // refineUpdate is a move as one guarded bd update: only while the bead has
@@ -344,35 +352,28 @@ func before(b *beads.Bead) string {
 		b.Status, b.Priority, strings.Join(b.Labels, " "), b.Title, b.Description, b.Design, b.AcceptanceCriteria)
 }
 
-var actionWord = map[string]string{"ready": "Made ready", "update": "Updated", "defer": "Deferred", "close": "Closed", "idea": "New idea"}
+// refineReady is how many beads made ready the refinement notice names.
+const refineReady = 3
 
-// refineMessage is the lead's short notice of a round: a count line, one
-// line per bead (at most five), and the agent's notes in one line. A round
-// that changed nothing and has nothing to say sends nothing.
-func refineMessage(done map[string]int, skipped int, lines []string, notes string) *notify.Notice {
+// refineMessage is the lead's notice of a round: a count line, and the beads
+// made ready, since those are what the factory builds next. The rest is in
+// the event log. A round that changed nothing sends nothing.
+func refineMessage(done map[string]int, ready []string) *notify.Notice {
 	var parts []string
 	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
 		if n := done[k.key]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, k.word))
 		}
 	}
-	if skipped > 0 {
-		parts = append(parts, fmt.Sprintf("%d skipped (changed since)", skipped))
-	}
-	notes = strings.TrimSpace(notes)
-	if len(parts) == 0 && notes == "" {
+	if len(parts) == 0 {
 		return nil
 	}
-	n := &notify.Notice{Kind: notify.Refined, Line: "Nothing changed."}
-	if len(parts) > 0 {
-		n.Line = strings.Join(parts, ", ") + "."
+	if more := len(ready) - refineReady; more > 0 {
+		ready = append(ready[:refineReady], fmt.Sprintf("and %d more", more))
 	}
-	if len(lines) > 5 {
-		lines = append(lines[:5], fmt.Sprintf("and %d more", len(lines)-5))
-	}
-	n.Body = lines
-	if notes != "" {
-		n.Body = append(n.Body, oneLine(notes, 200))
+	n := &notify.Notice{Kind: notify.Refined, Line: strings.Join(parts, ", ") + "."}
+	for _, l := range ready {
+		n.Body = append(n.Body, "Ready: "+l)
 	}
 	return n
 }

@@ -60,7 +60,9 @@ func TestStepChangesAndAnswer(t *testing.T) {
 		{"review", fold(review, ev(2, runrec.Doc{Mode: runrec.ModeCrash})), ChangesReview, ""},
 		{"ci, then reruns", fold(review, ev(2, runrec.Doc{Mode: runrec.ModeCI}), ev(3, runrec.Doc{Mode: runrec.ModeRerun, Head: "h", Rerun: &runrec.Rerun{Kind: RerunInfra}})), ChangesCI, ""},
 		{"update", fold(ev(1, runrec.Doc{Mode: runrec.ModeUpdate})), ChangesUpdate, ""},
-		{"an implement run clears it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement})), "", ""},
+		{"an implement run clears it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageCI})), "", ""},
+		{"an escalating implement run leaves it for the run after the answer",
+			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a plan run leaves it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), ChangesReview, ""},
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}

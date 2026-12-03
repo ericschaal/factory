@@ -35,7 +35,7 @@ type fakeGitHub struct {
 	mu      sync.Mutex
 	prs     []*fakePR
 	rules   github.Rules
-	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending"
+	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "none"
 	attempt map[string]int                        // reruns per head
 	refused map[string]bool                       // merge methods GitHub refuses despite the rules
 }
@@ -101,6 +101,8 @@ func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
 		c.Conclusion = "CANCELLED"
 	case "pending":
 		c.Status, c.Conclusion = "IN_PROGRESS", ""
+	case "none": // GitHub dropped the event that starts CI
+		return pr, nil
 	}
 	pr.Checks = []github.Check{c}
 	return pr, nil
@@ -236,6 +238,17 @@ func (g *fakeGitHub) CreatePR(_ context.Context, branch, base, title, body strin
 	p.title, p.body = title, body
 	g.mu.Unlock()
 	return g.PR(context.Background(), branch)
+}
+
+func (g *fakeGitHub) EditBody(_ context.Context, n int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil {
+		return fmt.Errorf("no PR %d", n)
+	}
+	p.body = body
+	return nil
 }
 
 func (g *fakeGitHub) Comment(_ context.Context, n int, body string) error {

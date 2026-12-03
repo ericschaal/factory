@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -13,24 +14,25 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// updateBranch brings the head of the merge line up to date with the base
-// branch on GitHub (base merged into the PR branch, no force push). The new
-// head is a clean update of the reviewed one, so the approval holds and only
-// CI runs again. If GitHub cannot merge the base in, the author resolves it.
-func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View) {
+// updateBranch brings a PR up to date with the base branch on GitHub (base
+// merged into the PR branch, no force push) and logs why (detail). A clean
+// update of the reviewed head keeps the approval, so only CI runs again. If
+// GitHub cannot merge the base in, the author resolves it. It reports
+// whether the bead was handled: updated, or sent to its author.
+func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View, detail string) bool {
 	b := v.Bead
 	if err := r.GH.UpdateBranch(ctx, v.PR.Number); err != nil {
 		if isConflict(err) {
 			base := r.Cfg.Repo.DefaultBranch
 			d.act(ctx, r, v, pipeline.Move{From: b.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
 				Handoff: pipeline.UpdateHandoff(base), Event: "pr.conflict", Detail: "conflicts with " + base + " → changes"})
-			return
+			return true
 		}
 		d.logf("%s %s: update branch: %v", r.Name, b.ID, err)
-		return
+		return false
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "pr.updated",
-		Detail: "merged " + r.Cfg.Repo.DefaultBranch + " into the branch; CI reruns, review holds", Link: v.PR.URL})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: "pr.updated", Detail: detail, Link: v.PR.URL})
+	return true
 }
 
 func isConflict(err error) bool {
@@ -83,12 +85,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
 	if ok, _ := r.Log.Once(ev); ok {
 		n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
-		for _, f := range followups {
-			if f.Status == "deferred" {
-				n.Body = append(n.Body, "Filed for later: "+f.Title)
-			} else {
-				n.Body = append(n.Body, "Filed a follow-up bug: "+f.Title)
-			}
+		if k := len(followups); k == 1 {
+			n.Line = "1 follow-up filed."
+		} else if k > 1 {
+			n.Line = fmt.Sprintf("%d follow-ups filed.", k)
 		}
 		d.send(ctx, n.Message())
 	}
