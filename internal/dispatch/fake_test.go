@@ -45,6 +45,10 @@ type fakeGitHub struct {
 	reads   int                                   // Checks calls
 	queued  bool                                  // Merge accepts without merging, as a merge queue does
 	queues  int                                   // merges accepted while queued
+	// closeErr, when set, makes ClosePR fail with it; closeMerges makes the
+	// PR merge just before ClosePR reaches it.
+	closeErr    string
+	closeMerges bool
 }
 
 func (g *fakeGitHub) git(args ...string) (string, error) {
@@ -195,7 +199,16 @@ func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
 
 func (g *fakeGitHub) ClosePR(_ context.Context, n int, comment string) error {
 	g.mu.Lock()
+	merges := g.closeMerges
+	g.mu.Unlock()
+	if merges {
+		g.mergeByHand(g.t, n)
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closeErr != "" {
+		return fmt.Errorf("%s", g.closeErr)
+	}
 	p := g.find(strconv.Itoa(n))
 	if p == nil || p.state != "OPEN" {
 		return fmt.Errorf("PR %d is not open", n)
