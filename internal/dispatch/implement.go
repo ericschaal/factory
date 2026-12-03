@@ -103,7 +103,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		switch s.Changes {
 		case pipeline.ChangesReview:
 			if pr != nil {
-				in.Items = pipeline.Reviews(s, pr.URL).Earlier
+				in.Items = pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds).Earlier
 			}
 		case pipeline.ChangesCI:
 			if pr != nil {
