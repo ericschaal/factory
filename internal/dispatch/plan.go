@@ -93,22 +93,17 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		mode := "plan"
 		id := pb.ID
 		var cur *beads.Bead
-		draftOf := conv
 		if id != "" {
 			var err error
 			if cur, err = r.BD.Show(ctx, id); err != nil {
 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
-			}
-			if cur.Stage() != "" {
-				draftOf = "" // queued work stays queued: grooming never takes it out
 			}
 		}
 		// The gate (the stage, or the draft labels) comes last, with the
 		// bead's state and record, in one write: until then the dispatcher
 		// does not see the bead, so an adopted bead is never observed without
 		// its PR.
-		// A bead this conversation filed stays its own when groomed again.
-		filed := id == "" || cur.DraftConversation() == conv && cur.Has(beads.DraftFiled)
+		draftOf, filed := pipeline.DraftGate(conv, cur)
 		gate := pb.Gate(adopted, draftOf, filed)
 		if id == "" {
 			var err error
@@ -322,9 +317,9 @@ func Leftover(ctx context.Context, r *Repo, dir string) ([]string, error) {
 	return out, nil
 }
 
-// AskGo lists conv's drafts on out and asks the lead once: a line that says
-// go queues them all, any other line discards them. No answer (end of input)
-// leaves them, and the next factory plan asks again.
+// AskGo lists conv's drafts on out and asks the lead once
+// (pipeline.ReadAnswer): go queues them all, anything else discards them,
+// and no answer leaves them for the next factory plan to ask again.
 func AskGo(ctx context.Context, r *Repo, conv string, in *bufio.Reader, out io.Writer) error {
 	all, err := Drafts(ctx, r)
 	if err != nil || len(all[conv]) == 0 {
@@ -338,12 +333,13 @@ func AskGo(ctx context.Context, r *Repo, conv string, in *bufio.Reader, out io.W
 	}
 	tw.Flush()
 	fmt.Fprint(out, "Type go to queue them all; anything else discards them: ")
-	line, err := in.ReadString('\n')
-	if err != nil && line == "" {
+	line, _ := in.ReadString('\n') // a read error is no answer
+	a := pipeline.ReadAnswer(line)
+	if a == pipeline.NoAnswer {
 		fmt.Fprintln(out, "\nNo answer: they stay drafts, and factory plan asks again next time.")
 		return nil
 	}
-	done, err := SettleDrafts(ctx, r, conv, strings.EqualFold(strings.TrimSpace(line), "go"))
+	done, err := SettleDrafts(ctx, r, conv, a == pipeline.Go)
 	fmt.Fprint(out, done)
 	return err
 }

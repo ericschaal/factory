@@ -16,6 +16,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -475,10 +476,12 @@ func plan(ctx context.Context, goal string) error {
 	// factory, and handled (not ignored), so Claude still gets it.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt)
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "claude:", err)
-	}
+	err = cmd.Run()
 	signal.Stop(sigs)
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("claude did not run: %w", err)
+	}
 	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
 }
 

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 )
@@ -49,4 +50,45 @@ func SettleDraft(b *beads.Bead, conversation string, goAhead bool) Settle {
 		return SettleDelete
 	}
 	return SettleUnmark
+}
+
+// DraftGate says how a planned bead is held in planning conversation conv
+// ("" outside one): as a draft of draftOf ("" queues it at once), and whether
+// the conversation filed it. existing is the bead a plan grooms, nil for a
+// new one. Grooming never takes queued work out of the pipeline, and a bead
+// the conversation filed stays its own when groomed again.
+func DraftGate(conv string, existing *beads.Bead) (draftOf string, filed bool) {
+	switch {
+	case conv == "":
+		return "", existing == nil
+	case existing == nil:
+		return conv, true
+	case existing.Stage() != "":
+		return "", false
+	}
+	return conv, existing.DraftConversation() == conv && existing.Has(beads.DraftFiled)
+}
+
+// Answer is the lead's reply to the go question.
+type Answer int
+
+const (
+	// NoAnswer leaves the drafts; the next factory plan asks again.
+	NoAnswer Answer = iota
+	// Go queues them all.
+	Go
+	// Discard discards them all.
+	Discard
+)
+
+// ReadAnswer reads the line the lead typed. A blank line is no answer, so a
+// stray Enter never deletes the plan.
+func ReadAnswer(line string) Answer {
+	switch l := strings.TrimSpace(line); {
+	case l == "":
+		return NoAnswer
+	case strings.EqualFold(l, "go"):
+		return Go
+	}
+	return Discard
 }

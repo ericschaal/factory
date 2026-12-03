@@ -73,3 +73,52 @@ func TestDraftIsNotUnplanned(t *testing.T) {
 		t.Error("a draft waits for go, not for planning")
 	}
 }
+
+func TestDraftGate(t *testing.T) {
+	staged := beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}
+	own, groomedHere, theirs := draft("c1", true), draft("c1", false), draft("c2", true)
+	for _, tt := range []struct {
+		name     string
+		conv     string
+		existing *beads.Bead
+		draftOf  string
+		filed    bool
+	}{
+		{"new, by hand", "", nil, "", true},
+		{"groomed, by hand", "", &beads.Bead{Status: "open"}, "", false},
+		{"new in a conversation", "c1", nil, "c1", true},
+		{"existing in a conversation", "c1", &beads.Bead{Status: "open"}, "c1", false},
+		{"queued work stays queued", "c1", &staged, "", false},
+		{"its own draft groomed again", "c1", &own, "c1", true},
+		{"a bead it groomed, groomed again", "c1", &groomedHere, "c1", false},
+		{"another conversation's filed draft", "c1", &theirs, "c1", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			draftOf, filed := DraftGate(tt.conv, tt.existing)
+			if draftOf != tt.draftOf || filed != tt.filed {
+				t.Errorf("DraftGate = %q, %v, want %q, %v", draftOf, filed, tt.draftOf, tt.filed)
+			}
+		})
+	}
+}
+
+func TestReadAnswer(t *testing.T) {
+	for _, tt := range []struct {
+		line string
+		want Answer
+	}{
+		{"go\n", Go},
+		{"  GO \n", Go},
+		{"go", Go}, // end of input after the word
+		{"", NoAnswer},
+		{"\n", NoAnswer},
+		{"no\n", Discard},
+		{"go ahead\n", Discard},
+	} {
+		t.Run(tt.line, func(t *testing.T) {
+			if got := ReadAnswer(tt.line); got != tt.want {
+				t.Errorf("ReadAnswer(%q) = %v, want %v", tt.line, got, tt.want)
+			}
+		})
+	}
+}
