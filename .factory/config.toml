@@ -18,8 +18,10 @@ max_rounds = 3
 [models]
 backend = "claude"
 plan = "claude:claude-opus-5-5"
-implement = "claude:claude-opus-5-5"
-implement_retry = "claude:claude-opus-5-5"
+# Runs spread over both providers, so one usage limit slows the factory
+# instead of stopping it.
+implement = ["claude:claude-opus-5-5", "agy:gemini-4-neon-high"]
+implement_retry = ["claude:claude-opus-5-5", "agy:gemini-4-neon-xhigh"]
 # Reviews in a fresh session, even when it also wrote the code.
 review = "claude:claude-opus-5-5"
 helper = "claude:claude-haiku-5-5"
