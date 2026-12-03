@@ -1703,3 +1703,52 @@ func planRun(t *testing.T, m notify.Message) string {
 	}
 	return p[1]
 }
+
+// Each run's end event carries what its log shows it used; a repair turn's
+// event does not, so a run is counted once.
+func TestE2EUsageOnRunEnd(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Costed", "c.txt", "c\n")
+	play := h.be.script
+	h.be.script = func(s agent.Spec) script {
+		inner := play(s)
+		return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agent.Result {
+			res := inner(ctx, s, killed)
+			res.Usage = agent.Usage{CostUSD: 0.25, CacheRead: 100}
+			return res
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		if !s.Resume {
+			rev.Criteria = rev.Criteria[:1] // forgets criterion 2: one repair turn
+		}
+		return rev
+	}
+	h.until("merged", 30, h.closed(id))
+
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, repairs := 0, 0
+	for _, e := range evs {
+		switch {
+		case e.Event == events.RunEnded:
+			ended++
+			if e.Usage == nil || e.Usage.CostUSD != 0.25 {
+				t.Errorf("%s %s: usage %+v, want $0.25", e.Event, e.Detail, e.Usage)
+			}
+		case e.Event == events.RunRetried && strings.Contains(e.Detail, "repair turn"):
+			repairs++
+			if e.Usage != nil {
+				t.Errorf("%s %s: usage %+v, want none", e.Event, e.Detail, e.Usage)
+			}
+		case e.Usage != nil:
+			t.Errorf("%s %s carries usage", e.Event, e.Detail)
+		}
+	}
+	if ended != 2 || repairs != 1 {
+		t.Errorf("%d run.ended and %d repair turns, want 2 and 1", ended, repairs)
+	}
+}

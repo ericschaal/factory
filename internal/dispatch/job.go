@@ -234,11 +234,11 @@ func outcome(act pipeline.Action) string {
 // ended logs how an applied run ended and, for an escalation, asks the lead.
 func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, detail string) {
 	r := lr.repo
-	ev := events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Link: w.PR}
+	ev := events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Link: w.PR, Usage: lr.spent()}
 	ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", w.Outcome, d.Now().Sub(lr.started).Round(1e9))
 	_ = r.Log.Add(ev)
 	if detail != "" {
-		ev.Event, ev.Detail = events.ReviewVerdict, detail
+		ev.Event, ev.Detail, ev.Usage = events.ReviewVerdict, detail, nil
 		_ = r.Log.Add(ev)
 	}
 	if w.Outcome == beads.NeedsHuman {

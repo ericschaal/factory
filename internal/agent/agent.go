@@ -65,7 +65,19 @@ type Result struct {
 	LimitReset   time.Time // when the limit resets, zero if unknown
 	LimitLine    string    // the raw line the limit was read from
 	Killed       bool      // stopped by Kill
-	CostUSD      float64   // the cost the last result line reports
+	Usage        Usage     // what every turn in the log used
+}
+
+// Usage is what a run used, summed over every turn in its log.
+type Usage struct {
+	CostUSD    float64 `json:"cost_usd,omitempty"`
+	Input      int64   `json:"input,omitempty"`
+	Output     int64   `json:"output,omitempty"`
+	CacheRead  int64   `json:"cache_read,omitempty"`
+	CacheWrite int64   `json:"cache_write,omitempty"`
+	// Unpriced: a turn was stopped before it reported its cost. CostUSD
+	// leaves it out, and the tokens hold what its messages showed so far.
+	Unpriced bool `json:"unpriced,omitempty"`
 }
 
 // Run is a started run.
@@ -104,7 +116,15 @@ type resultLine struct {
 	Errors     []string        `json:"errors"`
 	Structured json.RawMessage `json:"structured_output"`
 	Model      string          `json:"model"`
-	CostUSD    float64         `json:"total_cost_usd"`
+	// Since is what the session used since its previous result, by model.
+	// total_cost_usd is not used: it keeps counting across a resume, so it
+	// holds the earlier runs of the session too.
+	Since map[string]modelUsage `json:"model_usage_since_last_result"`
+	// Message is an assistant line's message: its id and token usage.
+	Message *struct {
+		ID    string       `json:"id"`
+		Usage messageUsage `json:"usage"`
+	} `json:"message"`
 	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
 	// the run; the result text is then only a human line whose wording moves.
 	APIErrorType  string `json:"api_error_type"`
@@ -112,6 +132,21 @@ type resultLine struct {
 		Status   string `json:"status"`   // "rejected" when the limit was hit
 		ResetsAt int64  `json:"resetsAt"` // unix seconds
 	} `json:"rate_limit_info"`
+}
+
+type modelUsage struct {
+	InputTokens              int64   `json:"inputTokens"`
+	OutputTokens             int64   `json:"outputTokens"`
+	CacheReadInputTokens     int64   `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens int64   `json:"cacheCreationInputTokens"`
+	CostUSD                  float64 `json:"costUSD"`
+}
+
+type messageUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
 // ParseLog reads a run's stream-json log and fills in the result fields.
@@ -124,6 +159,9 @@ func ParseLog(path string, r *Result, now time.Time) {
 	var last *resultLine
 	var rejectedUntil int64 // reset time of the last rejected rate_limit_event
 	var plain []string      // non-JSON lines (stderr)
+	// The assistant messages since the last result, by id: a turn that was
+	// stopped leaves only these.
+	unreported := map[string]messageUsage{}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -134,6 +172,16 @@ func ParseLog(path string, r *Result, now time.Time) {
 				switch {
 				case rl.Type == "result":
 					last = &rl
+					for _, m := range rl.Since {
+						r.Usage.CostUSD += m.CostUSD
+						r.Usage.Input += m.InputTokens
+						r.Usage.Output += m.OutputTokens
+						r.Usage.CacheRead += m.CacheReadInputTokens
+						r.Usage.CacheWrite += m.CacheCreationInputTokens
+					}
+					clear(unreported)
+				case rl.Type == "assistant" && rl.Message != nil:
+					unreported[rl.Message.ID] = rl.Message.Usage
 				case rl.Type == "system" && rl.Subtype == "init":
 					// A resumed turn appends to the log: judge it on its own.
 					rejectedUntil = 0
@@ -153,9 +201,16 @@ func ParseLog(path string, r *Result, now time.Time) {
 			}
 		}
 	}
+	for _, m := range unreported {
+		r.Usage.Unpriced = true
+		r.Usage.Input += m.InputTokens
+		r.Usage.Output += m.OutputTokens
+		r.Usage.CacheRead += m.CacheReadInputTokens
+		r.Usage.CacheWrite += m.CacheCreationInputTokens
+	}
 	candidates := plain
 	if last != nil {
-		r.SessionID, r.Text, r.IsError, r.CostUSD = last.SessionID, last.Result, last.IsError, last.CostUSD
+		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
 		// A resumed run appends to the same log: only the last result counts.
 		r.Structured = nil
 		if len(last.Structured) > 0 && string(last.Structured) != "null" {

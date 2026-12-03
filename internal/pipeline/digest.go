@@ -44,6 +44,91 @@ type Digest struct {
 	Waiting                   []Waiting   // oldest first
 	Stuck                     []StuckBead // oldest first
 	Closed, Runs, Escalations int
+	Spend                     Spend
+}
+
+// Spend is what the day's runs used, from the usage on the events that end
+// them.
+type Spend struct {
+	USD    float64
+	ByKind []Share // largest first
+	Top    Share   // the bead that cost the most; Label "" if none
+	// Stopped is the cost of runs a restart or a usage limit stopped, and
+	// Unpriced counts the runs stopped before they reported any cost.
+	Stopped  float64
+	Unpriced int
+}
+
+// Share is the cost of one kind of run, or of one bead.
+type Share struct {
+	Label string
+	USD   float64
+}
+
+// runKind names a run by its run.started detail, "<skill> <mode>".
+func runKind(detail string) string {
+	switch detail {
+	case "implement-bead new":
+		return "new work"
+	case "implement-bead changes":
+		return "fixes"
+	case "review-pr review":
+		return "reviews"
+	}
+	return detail
+}
+
+// buildSpend adds up the usage on date's events (local time). evs is the
+// whole log, so a run that started the day before keeps its kind.
+func buildSpend(evs []events.Event, date string) Spend {
+	var sp Spend
+	kind := map[string]string{}
+	byKind, byBead := map[string]float64{}, map[string]float64{}
+	var order []string // beads in first-seen order, so ties are stable
+	for _, e := range evs {
+		if e.Event == events.RunStarted {
+			kind[e.Run] = runKind(e.Detail)
+		}
+		if e.Usage == nil || e.Time.Local().Format("2006-01-02") != date {
+			continue
+		}
+		usd := e.Usage.CostUSD
+		sp.USD += usd
+		k := kind[e.Run]
+		if e.Event == events.RefineEnded {
+			k = "refinement"
+		}
+		if k == "" {
+			k = "other"
+		}
+		byKind[k] += usd
+		if e.Bead != "" {
+			label := fmt.Sprintf("%s %q", e.Bead, e.Title)
+			if _, ok := byBead[label]; !ok {
+				order = append(order, label)
+			}
+			byBead[label] += usd
+		}
+		if e.Event == events.RunEnded && strings.HasPrefix(e.Detail, "interrupted") {
+			sp.Stopped += usd
+		}
+		if e.Usage.Unpriced && usd == 0 {
+			sp.Unpriced++
+		}
+	}
+	for k, usd := range byKind {
+		sp.ByKind = append(sp.ByKind, Share{k, usd})
+	}
+	sort.Slice(sp.ByKind, func(i, j int) bool {
+		a, b := sp.ByKind[i], sp.ByKind[j]
+		return a.USD > b.USD || a.USD == b.USD && a.Label < b.Label
+	})
+	for _, label := range order {
+		if byBead[label] > sp.Top.USD {
+			sp.Top = Share{label, byBead[label]}
+		}
+	}
+	return sp
 }
 
 // lastActivity is the time of the bead's newest run record, or its creation.
@@ -76,6 +161,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	sort.SliceStable(d.Waiting, func(i, j int) bool { return d.Waiting[i].Since.Before(d.Waiting[j].Since) })
 	sort.SliceStable(d.Stuck, func(i, j int) bool { return d.Stuck[i].Since.Before(d.Stuck[j].Since) })
 	date := day.Format("2006-01-02")
+	d.Spend = buildSpend(evs, date)
 	for _, e := range evs {
 		if e.Time.Local().Format("2006-01-02") != date {
 			continue
@@ -163,7 +249,33 @@ func (d Digest) StuckMarkdown(now time.Time) string {
 
 // NumbersMarkdown is the body of "Numbers".
 func (d Digest) NumbersMarkdown() string {
-	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d", d.Closed, d.Runs, d.Escalations)
+	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d\n- Token cost: %s", d.Closed, d.Runs, d.Escalations, d.Spend.Line())
+}
+
+// Line is the spend in one line: the total at API prices, by kind of run,
+// the bead that cost the most, and what stopped runs cost.
+func (sp Spend) Line() string {
+	if sp.USD == 0 && sp.Unpriced == 0 {
+		return "none reported"
+	}
+	var kinds []string
+	for _, k := range sp.ByKind {
+		kinds = append(kinds, fmt.Sprintf("%s $%.2f", k.Label, k.USD))
+	}
+	line := fmt.Sprintf("$%.2f at API prices (%s)", sp.USD, strings.Join(kinds, ", "))
+	if sp.Top.Label != "" {
+		line += fmt.Sprintf(". Most on %s, $%.2f", sp.Top.Label, sp.Top.USD)
+	}
+	if sp.Stopped > 0 {
+		line += fmt.Sprintf(". $%.2f on runs that were stopped", sp.Stopped)
+	}
+	switch {
+	case sp.Unpriced == 1:
+		line += ". 1 stopped run reported no cost"
+	case sp.Unpriced > 1:
+		line += fmt.Sprintf(". %d stopped runs reported no cost", sp.Unpriced)
+	}
+	return line
 }
 
 var atxHeading = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)

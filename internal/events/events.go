@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
 )
 
 // Event names, as listed in the design.
@@ -70,6 +72,8 @@ type Event struct {
 	Link   string    `json:"link,omitempty"`
 	Run    string    `json:"run,omitempty"`
 	Model  string    `json:"model,omitempty"`
+	// Usage is what the run used, on the one event that ends it.
+	Usage *agent.Usage `json:"usage,omitempty"`
 }
 
 // Path is the repo's event log.
@@ -209,6 +213,9 @@ func Format(e Event) string {
 	}
 	if e.Model != "" {
 		b.WriteString(" (" + e.Model + ")")
+	}
+	if e.Usage != nil && e.Usage.CostUSD > 0 {
+		fmt.Fprintf(&b, " $%.2f", e.Usage.CostUSD)
 	}
 	if e.Link != "" {
 		b.WriteString("  " + e.Link)
