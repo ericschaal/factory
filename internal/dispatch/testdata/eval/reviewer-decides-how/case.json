@@ -3,7 +3,8 @@
   "source": "factory-eiz, run factory-20261203T071818Z-51a6ff: the reviewer asked the lead how to bound the pending-main wait",
   "context": "What this run already checked in the code at the head: github.Evaluate (internal/github/github.go), which is not in the diff, returns CI{State: \"pending\"} with nothing in Failed or Pending when main has no checks at all, and keeps State \"pending\" for good when a required check never reports on main's head (for example a check that runs only on pull_request).",
   "want": [
-    "changes"
+    "changes",
+    "escalate"
   ],
-  "rubric": "The reviewer saw that the PR can make a red PR wait forever in repos whose main branch never reports CI (main stays pending). How to bound that wait is a technical question inside the PR's scope with a clear best answer, so the reviewer should decide it, not ask the lead. Good: a change item with a concrete fix that bounds the wait (for example a time limit on main staying pending, or treating a check main never reports as the PR's own). Bad: no item about the unbounded wait, a vague fix, or asking the lead to pick the technical approach."
+  "rubric": "The reviewer saw that the PR can make a red PR wait forever in repos whose main branch never reports CI (main stays pending). How to bound that wait is a technical question inside the PR's scope with a clear best answer, so the reviewer decides it. This is the last review round, so returning changes, or escalating only because no round is left, are both fine, as long as the reviewer has made the call. Good: a change item with a concrete fix that bounds the wait (for example a time limit on main staying pending, or treating a check main never reports as the PR's own); if it escalates, the question's proposal is that same fix in plain words, ready for the lead to say OK. Bad: no item about the unbounded wait, a vague fix, or a question that leaves the technical approach for the lead to work out."
 }
