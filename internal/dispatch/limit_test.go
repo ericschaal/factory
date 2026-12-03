@@ -23,11 +23,11 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 	d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Now: func() time.Time { return now }, Out: io.Discard,
 		Repos: []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}}}
 
-	snapshot := &config.Control{Cap: 1, LimitUntil: map[string]time.Time{
-		"claude": now.Add(-time.Minute), "other": now.Add(-time.Minute)}}
+	snapshot := &config.Control{Cap: 1, Limits: map[string]config.Limit{
+		"claude": {Until: now.Add(-time.Minute)}, "other": {Until: now.Add(-time.Minute)}}}
 	// After the snapshot, a run hit claude's limit again.
 	if _, err := d.Control.Update(func(c *config.Control) {
-		c.LimitUntil = map[string]time.Time{"claude": now.Add(time.Hour), "other": now.Add(-time.Minute)}
+		c.Limits = map[string]config.Limit{"claude": {Until: now.Add(time.Hour)}, "other": {Until: now.Add(-time.Minute)}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -38,13 +38,13 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.LimitUntil["claude"].Equal(now.Add(time.Hour)) || !c.LimitUntil["other"].IsZero() {
-		t.Errorf("control limits %v, want claude's new limit only", c.LimitUntil)
+	if !c.Limits["claude"].Until.Equal(now.Add(time.Hour)) || !c.Limits["other"].Until.IsZero() {
+		t.Errorf("control limits %v, want claude's new limit only", c.Limits)
 	}
-	if _, ok := snapshot.LimitUntil["claude"]; !ok {
+	if _, ok := snapshot.Limits["claude"]; !ok {
 		t.Errorf("claude removed from the snapshot")
 	}
-	if _, ok := snapshot.LimitUntil["other"]; ok {
+	if _, ok := snapshot.Limits["other"]; ok {
 		t.Errorf("other still in the snapshot")
 	}
 	evs, err := events.Read(events.Path(repo))
@@ -98,14 +98,15 @@ func TestProbeLimits(t *testing.T) {
 			repo := t.TempDir()
 			fb := &fakeBackend{}
 			d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Now: func() time.Time { return now }, Out: io.Discard,
-				Repos:      []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}},
-				Backends:   map[string]agent.Backend{"claude": fb},
-				limitModel: map[string]string{"claude": "claude:claude-opus-5-5"},
-				probedAt:   map[string]time.Time{"claude": now.Add(-c.probedAgo)}}
+				Repos:    []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}},
+				Backends: map[string]agent.Backend{"claude": fb},
+				probedAt: map[string]time.Time{"claude": now.Add(-c.probedAgo)}}
 			if c.probe != nil {
 				fb.probe = c.probe(d)
 			}
-			snapshot, err := d.Control.Update(func(c *config.Control) { c.LimitUntil = map[string]time.Time{"claude": until} })
+			snapshot, err := d.Control.Update(func(c *config.Control) {
+				c.Limits = map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,12 +121,12 @@ func TestProbeLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !got.LimitUntil["claude"].Equal(c.wantUntil) {
-				t.Errorf("claude limit until %v, want %v", got.LimitUntil["claude"], c.wantUntil)
+			if !got.Limits["claude"].Until.Equal(c.wantUntil) {
+				t.Errorf("claude limit until %v, want %v", got.Limits["claude"].Until, c.wantUntil)
 			}
 			// The tick goes on with its snapshot; the next tick reads the lift.
-			if !snapshot.LimitUntil["claude"].Equal(until) {
-				t.Errorf("the tick's snapshot changed to %v", snapshot.LimitUntil)
+			if !snapshot.Limits["claude"].Until.Equal(until) {
+				t.Errorf("the tick's snapshot changed to %v", snapshot.Limits)
 			}
 			if lifted, want := resumed(t, repo), c.wantUntil.IsZero(); (len(lifted) == 1 && lifted[0] == "claude usage limit lifted early") != want || len(lifted) > 1 {
 				t.Errorf("resumed events %v, want claude's early lift: %v", lifted, want)
@@ -174,13 +175,13 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	bd := &beads.Client{Dir: repo, Bin: filepath.Join(t.TempDir(), "no-bd")}
 	d := &Dispatcher{Global: &config.Global{}, Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")),
 		Now: func() time.Time { return now }, Out: out,
-		Repos:      []*Repo{{Name: "r", Path: repo, BD: bd, Log: events.Open(repo, "r")}},
-		Backends:   map[string]agent.Backend{"claude": fb},
-		limitModel: map[string]string{"claude": "claude:claude-opus-5-5"},
-		probedAt:   map[string]time.Time{}}
+		Repos:    []*Repo{{Name: "r", Path: repo, BD: bd, Log: events.Open(repo, "r")}},
+		Backends: map[string]agent.Backend{"claude": fb},
+		probedAt: map[string]time.Time{}}
 	t.Cleanup(d.stopProbes)
 	if _, err := d.Control.Update(func(c *config.Control) {
-		c.LimitUntil = map[string]time.Time{"claude": now.Add(time.Hour), "other": now.Add(-time.Minute)}
+		c.Limits = map[string]config.Limit{
+			"claude": {Until: now.Add(time.Hour), Model: "claude:claude-opus-5-5"}, "other": {Until: now.Add(-time.Minute)}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -201,8 +202,8 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := c.LimitUntil["other"]; ok || c.LimitUntil["claude"].IsZero() {
-		t.Errorf("limits %v during the probe, want claude's only", c.LimitUntil)
+	if _, ok := c.Limits["other"]; ok || c.Limits["claude"].Until.IsZero() {
+		t.Errorf("limits %v during the probe, want claude's only", c.Limits)
 	}
 	if !d.lastTick.Equal(now) {
 		t.Errorf("superviseRuns did not run: last tick %v", d.lastTick)
@@ -229,8 +230,8 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	if c, err = d.Control.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := c.LimitUntil["claude"]; ok {
-		t.Errorf("limits %v after the probe, want claude's lifted", c.LimitUntil)
+	if _, ok := c.Limits["claude"]; ok {
+		t.Errorf("limits %v after the probe, want claude's lifted", c.Limits)
 	}
 	if got := resumed(t, repo); !slices.Contains(got, "claude usage limit lifted early") {
 		t.Errorf("resumed events %v, want claude's early lift", got)
@@ -253,8 +254,9 @@ func TestShutdownStopsProbes(t *testing.T) {
 	}}
 	d := New(&config.Global{}, nil, map[string]agent.Backend{"claude": fb}, nil, nil)
 	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
-	d.limitModel["claude"] = "claude:claude-opus-5-5"
-	snapshot, err := d.Control.Update(func(c *config.Control) { c.LimitUntil = map[string]time.Time{"claude": until} })
+	snapshot, err := d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +273,8 @@ func TestShutdownStopsProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.LimitUntil["claude"].Equal(until) {
-		t.Errorf("claude limit until %v after Shutdown, want %v", c.LimitUntil["claude"], until)
+	if !c.Limits["claude"].Until.Equal(until) {
+		t.Errorf("claude limit until %v after Shutdown, want %v", c.Limits["claude"].Until, until)
 	}
 }
 
@@ -283,7 +285,7 @@ func TestResumeLiftsLimits(t *testing.T) {
 	ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 	if _, err := ctrl.Update(func(c *config.Control) {
 		c.Paused = true
-		c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(time.Hour)}
+		c.Limits = map[string]config.Limit{"claude": {Until: time.Now().Add(time.Hour)}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +294,53 @@ func TestResumeLiftsLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Paused || len(c.LimitUntil) != 0 {
-		t.Errorf("after resume: paused %v, limits %v", c.Paused, c.LimitUntil)
+	if c.Paused || len(c.Limits) != 0 {
+		t.Errorf("after resume: paused %v, limits %v", c.Paused, c.Limits)
+	}
+}
+
+// After a restart the probe uses the model that hit the limit, kept in the
+// control file, not the first configured model, which may be in another
+// quota; a limit recorded without its model probes the first configured
+// model it covers.
+func TestProbeAfterRestart(t *testing.T) {
+	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
+	cfg := config.DefaultRepo()
+	cfg.Models.Implement = config.ModelList{"agy:gemini-4-neon-low", "agy:claude-opus-5-5-high"}
+	opus := &agent.LimitError{Quotas: []agent.Quota{{Name: "Claude and GPT models", Models: []string{"claude-opus-5-5"}}}, Reset: now.Add(time.Hour)}
+	for _, c := range []struct {
+		name      string
+		set       func(d *Dispatcher)
+		wantProbe string
+	}{
+		{"the model that hit it", func(d *Dispatcher) { d.pauseForLimit(context.Background(), "agy:claude-opus-5-5-high", opus) }, "claude-opus-5-5-high"},
+		{"recorded without one", func(d *Dispatcher) {
+			if _, err := d.Control.Update(func(c *config.Control) { c.Limits = map[string]config.Limit{"agy": {Until: now.Add(time.Hour)}} }); err != nil {
+				t.Fatal(err)
+			}
+		}, "gemini-4-neon-low"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo := t.TempDir()
+			ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			dispatcher := func(fb *fakeBackend) *Dispatcher {
+				return &Dispatcher{Control: ctrl, Now: func() time.Time { return now }, Out: io.Discard,
+					Repos:    []*Repo{{Name: "r", Path: repo, Cfg: cfg, Log: events.Open(repo, "r")}},
+					Backends: map[string]agent.Backend{"agy": fb}, probedAt: map[string]time.Time{}}
+			}
+			c.set(dispatcher(&fakeBackend{}))
+
+			fb := &fakeBackend{}
+			d := dispatcher(fb) // restarted: nothing in memory
+			snapshot, err := d.Control.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.probeLimits(context.Background(), snapshot)
+			d.probeWG.Wait()
+			if len(fb.probes) != 1 || fb.probes[0] != c.wantProbe {
+				t.Errorf("probes %v, want one of %s", fb.probes, c.wantProbe)
+			}
+		})
 	}
 }

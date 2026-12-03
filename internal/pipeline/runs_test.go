@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 )
 
@@ -32,6 +35,42 @@ func TestLaunchFailure(t *testing.T) {
 	}
 }
 
+// untils are limits on the scopes of m, each reset at its time.
+func untils(m map[string]time.Time) map[string]config.Limit {
+	out := map[string]config.Limit{}
+	for s, t := range m {
+		out[s] = config.Limit{Until: t}
+	}
+	return out
+}
+
+// A limit is set on each quota it names, with the model that hit it, or on
+// the whole provider when it names none.
+func TestScopeLimits(t *testing.T) {
+	until := t0.Add(time.Hour)
+	for _, c := range []struct {
+		name  string
+		model string
+		limit agent.LimitError
+		want  map[string]config.Limit
+	}{
+		{"no quota: the provider", "claude:claude-opus-5-5", agent.LimitError{},
+			map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}},
+		{"a reported model: still the provider", "claude:claude-opus-5-5", agent.LimitError{Model: "claude-opus-5-5"},
+			map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}},
+		{"one quota", "agy:gemini-4-neon-low", agent.LimitError{Quotas: []agent.Quota{{Name: "Gemini Models", Models: []string{"gemini-4-neon"}}}},
+			map[string]config.Limit{"agy:Gemini Models": {Until: until, Model: "agy:gemini-4-neon-low", Models: []string{"gemini-4-neon"}}}},
+		{"two quotas", "agy:m", agent.LimitError{Quotas: []agent.Quota{{Name: "A", Models: []string{"m"}}, {Name: "B", Models: []string{"m", "n"}}}},
+			map[string]config.Limit{"agy:A": {Until: until, Model: "agy:m", Models: []string{"m"}}, "agy:B": {Until: until, Model: "agy:m", Models: []string{"m", "n"}}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ScopeLimits(c.model, &c.limit, until); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("ScopeLimits = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestExpiredLimits(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -46,7 +85,7 @@ func TestExpiredLimits(t *testing.T) {
 		{"sorted", map[string]time.Time{"codex": t0, "agy": t0, "claude": t0}, []string{"agy", "claude", "codex"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := ExpiredLimits(c.limits, t0); !slices.Equal(got, c.want) {
+			if got := ExpiredLimits(untils(c.limits), t0); !slices.Equal(got, c.want) {
 				t.Errorf("ExpiredLimits = %v, want %v", got, c.want)
 			}
 		})
@@ -68,11 +107,11 @@ func TestProbesDue(t *testing.T) {
 		{"probed an interval ago", map[string]time.Time{"claude": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-every)}, nil, []string{"claude"}},
 		{"already reset", map[string]time.Time{"claude": t0.Add(-time.Minute)}, nil, nil, nil},
 		{"sorted", map[string]time.Time{"claude": t0.Add(time.Hour), "agy": t0.Add(time.Hour)}, nil, nil, []string{"agy", "claude"}},
-		{"probe running", map[string]time.Time{"claude": t0.Add(time.Hour), "agy": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-every)},
-			map[string]bool{"claude": true}, []string{"agy"}},
+		{"probe running", map[string]time.Time{"claude": t0.Add(time.Hour), "agy:pro": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-every)},
+			map[string]bool{"claude": true}, []string{"agy:pro"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := ProbesDue(c.limits, c.probed, c.probing, t0, every); !slices.Equal(got, c.want) {
+			if got := ProbesDue(untils(c.limits), c.probed, c.probing, t0, every); !slices.Equal(got, c.want) {
 				t.Errorf("ProbesDue = %v, want %v", got, c.want)
 			}
 		})

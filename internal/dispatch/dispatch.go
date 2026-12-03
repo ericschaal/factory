@@ -119,12 +119,11 @@ type Dispatcher struct {
 	// Headless plans asked for on Telegram, by run id, until each replies.
 	plans  map[string]*livePlan
 	planWG sync.WaitGroup
-	// Usage-limit probes, by provider: the model that hit the limit, when
-	// the provider was last probed (or paused), and the probes going.
-	limitModel map[string]string
-	probedAt   map[string]time.Time
-	probes     map[string]context.CancelFunc
-	probeWG    sync.WaitGroup
+	// Usage-limit probes, by scope: when each was last probed (or paused),
+	// and the probes going.
+	probedAt map[string]time.Time
+	probes   map[string]context.CancelFunc
+	probeWG  sync.WaitGroup
 }
 
 // New fills in defaults.
@@ -139,7 +138,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}, plans: map[string]*livePlan{},
-		limitModel: map[string]string{}, probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
+		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 }
 
 func (d *Dispatcher) logf(format string, a ...any) {
@@ -274,6 +273,9 @@ func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 // the network is down); a failed call skips that piece until the next tick
 // and is never read as a transition.
 func (d *Dispatcher) Tick(ctx context.Context) {
+	// Runs that ended are applied first: a usage limit one hit must hold
+	// in the control state the starts below read.
+	d.superviseRuns(ctx)
 	ctrl, err := d.Control.Load()
 	if err != nil {
 		d.logf("control state: %v", err)
@@ -281,7 +283,6 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	}
 	d.probeLimits(ctx, ctrl)
 	d.resumeAfterLimit(ctx, ctrl)
-	d.superviseRuns(ctx)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
@@ -291,52 +292,52 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.maybeDigest(ctx)
 }
 
-// resumeAfterLimit clears each provider's usage limit once it has reset. The
+// resumeAfterLimit clears each scope's usage limit once it has reset. The
 // snapshot c only says whether to look: a run may have set a later limit
 // since, so the limits to clear are chosen again from the state being
 // updated.
 func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
-	if len(pipeline.ExpiredLimits(c.LimitUntil, d.Now())) == 0 {
+	if len(pipeline.ExpiredLimits(c.Limits, d.Now())) == 0 {
 		return
 	}
 	var reset []string
 	if _, err := d.Control.Update(func(c *config.Control) {
-		reset = pipeline.ExpiredLimits(c.LimitUntil, d.Now())
-		for _, p := range reset {
-			delete(c.LimitUntil, p)
+		reset = pipeline.ExpiredLimits(c.Limits, d.Now())
+		for _, s := range reset {
+			delete(c.Limits, s)
 		}
 	}); err != nil {
 		d.logf("control state: %v", err)
 		return
 	}
-	for _, p := range reset {
-		delete(c.LimitUntil, p)
+	for _, s := range reset {
+		delete(c.Limits, s)
 		for _, r := range d.Repos {
-			_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: p + " usage limit reset"})
+			_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: s + " usage limit reset"})
 		}
 	}
 }
 
-// probeLimits starts a probe of each provider at its usage limit, at most
-// every LimitCheck and one at a time per provider, that asks whether the
-// limit still holds. Probes run in the background, so a slow provider does
-// not hold up the tick; one that lifts a limit changes only the control
-// file, and the next tick reads it.
+// probeLimits starts a probe of each scope at its usage limit, at most
+// every LimitCheck and one at a time per scope, that asks whether the limit
+// still holds. Probes run in the background, so a slow provider does not
+// hold up the tick; one that lifts a limit changes only the control file,
+// and the next tick reads it.
 func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 	d.mu.Lock()
 	probing := make(map[string]bool, len(d.probes))
-	for p := range d.probes {
-		probing[p] = true
+	for s := range d.probes {
+		probing[s] = true
 	}
-	due := pipeline.ProbesDue(c.LimitUntil, d.probedAt, probing, d.Now(), LimitCheck)
+	due := pipeline.ProbesDue(c.Limits, d.probedAt, probing, d.Now(), LimitCheck)
 	d.mu.Unlock()
-	for _, p := range due {
+	for _, s := range due {
 		if ctx.Err() != nil {
 			return
 		}
-		model := d.probeModel(p)
+		model := d.probeModel(s, c.Limits[s])
 		d.mu.Lock()
-		d.probedAt[p] = d.Now()
+		d.probedAt[s] = d.Now()
 		if model == "" {
 			d.mu.Unlock()
 			continue
@@ -345,33 +346,33 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 			d.probes = map[string]context.CancelFunc{}
 		}
 		pctx, cancel := context.WithCancel(ctx)
-		d.probes[p] = cancel
+		d.probes[s] = cancel
 		d.probeWG.Add(1)
 		d.mu.Unlock()
-		go d.probeLimit(pctx, p, model, c.LimitUntil[p])
+		go d.probeLimit(pctx, s, model, c.Limits[s].Until)
 	}
 }
 
-// probeLimit probes provider with model and lifts its limit when it no
-// longer holds: a limit can end before its reset time. A failed or stopped
-// probe changes nothing. The limit is lifted only if it still ends at probed,
-// as when the probe started, so a later limit a run set meanwhile stands.
-func (d *Dispatcher) probeLimit(ctx context.Context, provider, model string, probed time.Time) {
+// probeLimit probes scope with model and lifts its limit when it no longer
+// holds: a limit can end before its reset time. A failed or stopped probe
+// changes nothing. The limit is lifted only if it still ends at probed, as
+// when the probe started, so a later limit a run set meanwhile stands.
+func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed time.Time) {
 	defer d.probeWG.Done()
 	defer func() {
 		d.mu.Lock()
-		d.probes[provider]()
-		delete(d.probes, provider)
+		d.probes[scope]()
+		delete(d.probes, scope)
 		d.mu.Unlock()
 	}()
 	b, id, err := d.backend(model)
 	if err != nil {
-		d.logf("limit probe %s: %v", provider, err)
+		d.logf("limit probe %s: %v", scope, err)
 		return
 	}
 	res, err := b.Probe(ctx, id)
 	if err != nil {
-		d.logf("limit probe %s: %v", provider, err)
+		d.logf("limit probe %s: %v", scope, err)
 		return
 	}
 	var limit *agent.LimitError
@@ -380,8 +381,8 @@ func (d *Dispatcher) probeLimit(ctx context.Context, provider, model string, pro
 	}
 	lifted := false
 	if _, err := d.Control.Update(func(c *config.Control) {
-		if c.LimitUntil[provider].Equal(probed) {
-			delete(c.LimitUntil, provider)
+		if c.Limits[scope].Until.Equal(probed) {
+			delete(c.Limits, scope)
 			lifted = true
 		}
 	}); err != nil {
@@ -392,7 +393,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, provider, model string, pro
 		return
 	}
 	for _, r := range d.Repos {
-		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: provider + " usage limit lifted early"})
+		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: scope + " usage limit lifted early"})
 	}
 }
 
@@ -406,19 +407,17 @@ func (d *Dispatcher) stopProbes() {
 	d.probeWG.Wait()
 }
 
-// probeModel is the model to probe provider with: the one that hit its
-// limit, else the first configured model of that provider.
-func (d *Dispatcher) probeModel(provider string) string {
-	d.mu.Lock()
-	m := d.limitModel[provider]
-	d.mu.Unlock()
-	if m != "" {
-		return m
+// probeModel is the model to probe the limit l on scope with: the one that
+// hit it, else (a limit recorded without one) the first configured model it
+// covers.
+func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
+	if l.Model != "" {
+		return l.Model
 	}
 	for _, r := range d.Repos {
 		for _, list := range r.Cfg.Models.Roles() {
 			for _, id := range list {
-				if p, _ := agent.Split(id); p == provider {
+				if pipeline.Covers(scope, l, id) {
 					return id
 				}
 			}
@@ -436,14 +435,13 @@ func (d *Dispatcher) paused(c *config.Control, model string) string {
 	return d.limited(c, model)
 }
 
-// limited reports the usage limit that holds for model's provider, "" if
-// none does.
+// limited reports the usage limit that holds for model, "" if none does.
 func (d *Dispatcher) limited(c *config.Control, model string) string {
-	provider, _ := agent.Split(model)
-	if !pipeline.Limited(c.LimitUntil, provider, d.Now()) {
+	s := pipeline.PausedBy(pipeline.InForce(c.Limits, d.Now()), model)
+	if s == "" {
 		return ""
 	}
-	return provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")
+	return s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")
 }
 
 // backend is the backend of model, a pinned id, and the provider's own id
