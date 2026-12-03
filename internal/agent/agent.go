@@ -1,7 +1,6 @@
 // Package agent starts headless agent runs. The dispatcher only knows the
 // Backend interface: start an agent with this model and prompt in this
-// directory, and say how it exited. Claude Code is the first adapter; Codex
-// would be a second one.
+// directory, and say how it exited. Claude and Agy are its adapters.
 package agent
 
 import (
