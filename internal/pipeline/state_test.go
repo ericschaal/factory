@@ -191,6 +191,26 @@ func TestStepNoPRAndQuestion(t *testing.T) {
 	}
 }
 
+func TestNextQuestionID(t *testing.T) {
+	cases := []struct {
+		name string
+		q    *contract.Question
+		want string
+	}{
+		{"first question", nil, "1"},
+		{"after question 1", &contract.Question{ID: "1"}, "2"},
+		{"after question 9", &contract.Question{ID: "9"}, "10"},
+		{"after a question stored without an id", &contract.Question{Ask: "Which?"}, "1"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := (State{Question: c.q}).NextQuestionID(); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestLoadState(t *testing.T) {
 	b := func(raw string) *beads.Bead {
 		bd := &beads.Bead{ID: "b"}

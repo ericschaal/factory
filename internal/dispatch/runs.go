@@ -383,7 +383,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 			},
 			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
 		}
-		d.releaseRun(ctx, lr, s, "blocked", o.Mode, why, q)
+		q = d.releaseRun(ctx, lr, s, "blocked", o.Mode, why, q)
 		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Failures)
 		_ = r.Log.Add(ev)
 		d.escalated(ctx, r, after, notify.Failed, q, s.PR)
@@ -398,7 +398,8 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 // dispatcher's record of why (mode): to open, or blocked with needs-human
 // and the question. It is guarded by the run id, so it writes nothing, the
 // record included, once the claim is gone: a failure is never counted twice.
-func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.State, status, mode, handoff string, question *contract.Question) {
+// It returns question as asked, with its id.
+func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.State, status, mode, handoff string, question *contract.Question) *contract.Question {
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
@@ -407,9 +408,10 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 		w.Outcome = beads.NeedsHuman
 		u.Add = []string{beads.NeedsHuman}
 	}
-	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, w, u); err != nil && err != beads.ErrGuard {
+	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && err != beads.ErrGuard {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
 	}
+	return w.Question
 }
 
 // pauseForLimit stops new runs on model's provider until the limit resets,

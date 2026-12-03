@@ -445,7 +445,7 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 	v := pipeline.View{Bead: h.show(id)}
 	w := h.d.dispatcherRecord(v, runrec.ModeCI, beads.StageChanges, "x", nil)
 	tickGuard := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open"}
-	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, w, tickGuard); err != beads.ErrGuard {
+	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, &w, tickGuard); err != beads.ErrGuard {
 		t.Errorf("tick on a blocked bead: %v", err)
 	}
 	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
@@ -502,7 +502,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, ok, err := pipeline.LoadState(h.show(id))
-	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Answer != "" {
+	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Question.ID == "" || s.Answer != "" {
 		t.Fatalf("state on the bead: %v %v %+v", ok, err, s)
 	}
 	// Silence is not an answer: the bead waits for the lead.
@@ -512,12 +512,12 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 		t.Fatalf("the bead moved on without an answer: %+v", b)
 	}
 	// Tell me more shows the options and changes nothing.
-	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "more")})
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, s.Question.ID, "more")})
 	if !strings.Contains(h.n.texts(), "A) Try again in a fresh run") || !h.n.hasButton("B") || h.show(id).Status != "blocked" {
 		t.Fatalf("tell me more: %s", h.n.texts())
 	}
 	// OK takes the recommended path; the bead goes back to work with a fresh failure count.
-	press := notify.Reply{Data: answerData("t", id, "ok")}
+	press := notify.Reply{Data: answerData("t", id, s.Question.ID, "ok")}
 	h.d.HandleReply(h.ctx, press)
 	want := "OK: " + s.Question.Proposal
 	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != want {

@@ -280,7 +280,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		u := refineUpdate(cur, m)
 		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
 			Started: d.Now(), Ended: d.Now(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
-		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, w, u); err != nil {
+		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
 			}
