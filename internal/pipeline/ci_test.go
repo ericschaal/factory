@@ -34,6 +34,8 @@ func onMain(v View, names ...string) View {
 	return v
 }
 
+func withMain(v View, main github.CI) View { v.Main = main; return v }
+
 func unread(v View) View { v.Main = github.CI{}; return v }
 
 // running is main's new head with the check not finished yet.
@@ -106,6 +108,8 @@ func TestTriageCI(t *testing.T) {
 		{"main's checks not read: wait", unread(ciView("FAILURE")), "Wait"},
 		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
 		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
+		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
+		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}
 	for _, c := range cases {

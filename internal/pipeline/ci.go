@@ -115,9 +115,11 @@ func mainRed(main github.CI) []github.Check {
 
 // waitForMain says why a red PR waits for the default branch instead of
 // going to its author, if it does. It waits when every failed PR check is red
-// on main too, or still running there (main moved and its new head has not
-// reported yet), and when main's checks were not read this tick: a failed
-// read is never a transition. A check main does not report is the PR's own.
+// on main too, or may still be: running there, or not reported while main's
+// CI is pending (a new head whose checks GitHub has not created yet). It also
+// waits when main's checks were not read this tick: a failed read is never a
+// transition. Once main's CI has settled, a check it does not report is the
+// PR's own.
 func waitForMain(v View, base string) (string, bool) {
 	if len(v.CI.Failed) == 0 {
 		return "", false
@@ -140,7 +142,10 @@ func waitForMain(v View, base string) (string, bool) {
 		case running:
 			waitRun = true
 		default:
-			return "", false
+			if v.Main.State != "pending" {
+				return "", false
+			}
+			waitRun = true
 		}
 	}
 	names := strings.Join(checkNames(v.CI.Failed), ", ")
