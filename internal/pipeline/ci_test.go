@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/github"
@@ -35,6 +36,8 @@ func onMain(v View, names ...string) View {
 }
 
 func withMain(v View, main github.CI) View { v.Main = main; return v }
+
+func aged(v View, age time.Duration) View { v.MainAge = age; return v }
 
 func unread(v View) View { v.Main = github.CI{}; return v }
 
@@ -109,6 +112,9 @@ func TestTriageCI(t *testing.T) {
 		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
 		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
 		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
+		{"main pending without the check, young: wait", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter-time.Minute), "Wait"},
+		{"main pending without the check past the limit: author", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter+time.Minute), "Move:stage:changes"},
+		{"still running on main past the limit: wait", aged(running(ciView("FAILURE")), MainChecksAfter+time.Minute), "Wait"},
 		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}

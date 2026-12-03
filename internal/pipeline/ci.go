@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -113,13 +114,19 @@ func mainRed(main github.CI) []github.Check {
 	return out
 }
 
+// MainChecksAfter is how long after main's head is committed a check it has
+// not reported may still come. Past it, a check main does not report is taken
+// to run only on PRs, or never on main, so red PRs stop waiting for it.
+const MainChecksAfter = 30 * time.Minute
+
 // waitForMain says why a red PR waits for the default branch instead of
 // going to its author, if it does. It waits when every failed PR check is red
 // on main too, or may still be: running there, or not reported while main's
-// CI is pending (a new head whose checks GitHub has not created yet). It also
-// waits when main's checks were not read this tick: a failed read is never a
-// transition. Once main's CI has settled, a check it does not report is the
-// PR's own.
+// CI is pending and its head is younger than MainChecksAfter (a new head
+// whose checks GitHub has not created yet). It also waits when main's checks
+// were not read this tick: a failed read is never a transition. A check main
+// does not report once its CI has settled, or by MainChecksAfter, is the PR's
+// own: some checks never run on main.
 func waitForMain(v View, base string) (string, bool) {
 	if len(v.CI.Failed) == 0 {
 		return "", false
@@ -142,7 +149,7 @@ func waitForMain(v View, base string) (string, bool) {
 		case running:
 			waitRun = true
 		default:
-			if v.Main.State != "pending" {
+			if v.Main.State != "pending" || v.MainAge > MainChecksAfter {
 				return "", false
 			}
 			waitRun = true

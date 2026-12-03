@@ -295,7 +295,7 @@ func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, erro
 	if g.mainRed {
 		c.Conclusion = "FAILURE"
 	}
-	return &github.Commit{Oid: sha, Checks: []github.Check{c}}, nil
+	return &github.Commit{Oid: sha, CommittedAt: time.Now(), Checks: []github.Check{c}}, nil
 }
 
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {

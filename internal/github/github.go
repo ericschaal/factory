@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
 
@@ -215,8 +216,9 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
 
 // Commit is a commit and the checks reported on it.
 type Commit struct {
-	Oid    string
-	Checks []Check
+	Oid         string
+	CommittedAt time.Time
+	Checks      []Check
 }
 
 // commitChecksQuery reads a ref's commit and its check rollup, in the same
@@ -226,6 +228,7 @@ const commitChecksQuery = `query($owner: String!, $name: String!, $ref: String!)
     object(expression: $ref) {
       ... on Commit {
         oid
+        committedDate
         statusCheckRollup {
           contexts(first: 100) {
             nodes {
@@ -247,7 +250,8 @@ func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
 		Data struct {
 			Repository struct {
 				Object *struct {
-					Oid               string `json:"oid"`
+					Oid               string    `json:"oid"`
+					CommittedDate     time.Time `json:"committedDate"`
 					StatusCheckRollup *struct {
 						Contexts struct {
 							Nodes []Check `json:"nodes"`
@@ -264,7 +268,7 @@ func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
 	if o == nil || o.Oid == "" {
 		return nil, fmt.Errorf("github: no commit at %s", ref)
 	}
-	cm := &Commit{Oid: o.Oid}
+	cm := &Commit{Oid: o.Oid, CommittedAt: o.CommittedDate}
 	if o.StatusCheckRollup != nil {
 		cm.Checks = o.StatusCheckRollup.Contexts.Nodes
 	}

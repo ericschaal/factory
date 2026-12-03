@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 var ctx = context.Background()
@@ -231,12 +232,15 @@ func TestSlugAndDefaultBranch(t *testing.T) {
 }
 
 func TestChecksAtRef(t *testing.T) {
-	gh, f := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":{"oid":"abc","statusCheckRollup":{"contexts":{"nodes":[
+	gh, f := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":{"oid":"abc","committedDate":"2026-12-02T09:18:55Z","statusCheckRollup":{"contexts":{"nodes":[
 	  {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/5/job/6"},
 	  {"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"https://ci.example.com/1"}]}}}}}}`})
 	c, err := gh.Checks(ctx, "main")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 2, 9, 18, 55, 0, time.UTC); !c.CommittedAt.Equal(want) {
+		t.Fatalf("committed at %v, want %v", c.CommittedAt, want)
 	}
 	if c.Oid != "abc" || len(c.Checks) != 2 || c.Checks[0].Label() != "go" || c.Checks[1].Label() != "ci/legacy" {
 		t.Fatalf("got %+v", c)

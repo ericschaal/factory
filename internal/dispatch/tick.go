@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
@@ -53,7 +54,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		}
 	}
 	p := d.policy(r)
-	mainCI := d.observeMain(ctx, r)
+	mainCI, mainAge := d.observeMain(ctx, r)
 	var cands []pipeline.Candidate
 	var merge []pipeline.View
 	for i := range open {
@@ -74,7 +75,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
 		}
-		v.Main = mainCI
+		v.Main, v.MainAge = mainCI, mainAge
 		if stage == beads.StageMerge {
 			merge = append(merge, v)
 			continue
@@ -120,10 +121,10 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 // observeMain reads the checks at the default branch's head, one GitHub call
 // per repo per tick, and tells the lead once per red head. A failed read
 // leaves State empty, so red PRs wait; the lead hears of it once a day per
-// error.
-func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) github.CI {
+// error. It returns main's checks and the age of its head.
+func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
 	branch := r.Cfg.Repo.DefaultBranch
-	ci, sha, err := r.mainChecks(ctx)
+	ci, head, err := r.mainChecks(ctx)
 	if err != nil {
 		d.logf("%s: checks on %s: %v", r.Name, branch, err)
 		day := d.Now().Format("2006-01-02")
@@ -133,28 +134,30 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) github.CI {
 				Line:  oneLine(err.Error(), 160),
 				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}}.Message())
 		}
-		return ci
+		return ci, 0
 	}
+	age := d.Now().Sub(head.CommittedAt)
 	names := pipeline.MainRedNotice(ci)
 	if len(names) == 0 {
-		return ci
+		return ci, age
 	}
+	sha := head.Oid
 	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed,
 			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
 			Line:  "Failing: " + strings.Join(names, ", ") + ".",
 			Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
 	}
-	return ci
+	return ci, age
 }
 
-// mainChecks reads and judges the checks at the default branch's head.
-func (r *Repo) mainChecks(ctx context.Context) (github.CI, string, error) {
+// mainChecks reads the default branch's head and judges its checks.
+func (r *Repo) mainChecks(ctx context.Context) (github.CI, *github.Commit, error) {
 	c, err := r.GH.Checks(ctx, r.Cfg.Repo.DefaultBranch)
 	if err != nil {
-		return github.CI{}, "", err
+		return github.CI{}, nil, err
 	}
-	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c.Oid, nil
+	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, nil
 }
 
 // closeMergedWhileWaiting closes out a bead that waits on the lead but whose

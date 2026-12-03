@@ -39,6 +39,9 @@ type View struct {
 	// per tick: a check that fails there is not the PR's to fix. State ""
 	// means they were not read.
 	Main github.CI
+	// MainAge is how long ago main's head was committed, by the dispatcher's
+	// clock.
+	MainAge time.Duration
 	// Behind: the base branch has commits the PR lacks, and the repo requires
 	// PRs to be up to date before they merge.
 	Behind   bool

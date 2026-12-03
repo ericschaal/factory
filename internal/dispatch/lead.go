@@ -312,9 +312,12 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 	if len(merge) == 0 {
 		return items
 	}
-	mainCI, _, _ := r.mainChecks(ctx) // unread: red PRs wait, as in a tick
+	mainCI, head, err := r.mainChecks(ctx) // unread: red PRs wait, as in a tick
 	for i := range merge {
 		merge[i].Main = mainCI
+		if err == nil {
+			merge[i].MainAge = time.Since(head.CommittedAt)
+		}
 	}
 	acts := pipeline.MergeLine(merge, r.policy(autoMerge))
 	for _, v := range merge {
