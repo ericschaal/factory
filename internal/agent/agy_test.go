@@ -208,6 +208,28 @@ func TestAgyStart(t *testing.T) {
 	}
 }
 
+// A hook removed from agy's hooks file while the dispatcher runs is back
+// before the next run starts.
+func TestAgyStartReinstallsHook(t *testing.T) {
+	dir := t.TempDir()
+	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
+	start := func(name string) {
+		t.Helper()
+		run, err := a.Start(t.Context(), Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", LogPath: filepath.Join(dir, name+".log")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.Wait()
+	}
+	start("r1")
+	os.WriteFile(a.HooksFile, []byte(`{"lint":{"PostToolUse":[]}}`), 0o644)
+	start("r2")
+	b, err := os.ReadFile(a.HooksFile)
+	if err != nil || !strings.Contains(string(b), "hook pretool") || !strings.Contains(string(b), "lint") {
+		t.Fatalf("hooks file after the second start: %s %v", b, err)
+	}
+}
+
 // A failed run reads agy usage: a used-up quota of its model's group is a
 // limit, until the quota resets.
 func TestAgyFailedRunReadsUsage(t *testing.T) {

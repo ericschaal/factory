@@ -20,15 +20,14 @@ import (
 // Agy runs Antigravity's CLI headless: agy -p. agy has no allow lists, and
 // its sandbox refuses the commits a worktree makes in the main repo's .git,
 // so a run proceeds on every tool call and the factory's PreToolUse hook
-// (factory hook pretool, installed once in agy's global hooks file) judges
-// each call against the run's Policy.
+// (factory hook pretool, in agy's global hooks file) judges each call
+// against the run's Policy.
 type Agy struct {
 	Bin       string // default "agy"
 	Factory   string // the factory binary the hook runs; default this executable
 	HooksFile string // agy's hooks file; default HooksFile()
 
-	mu        sync.Mutex
-	installed bool
+	mu sync.Mutex // one writer of the hooks file at a time
 }
 
 func (a *Agy) bin() string {
@@ -93,7 +92,8 @@ func policyPath(logPath string) string {
 	return strings.TrimSuffix(logPath, filepath.Ext(logPath)) + ".policy.json"
 }
 
-// setup installs the hook once per process and writes the run's policy,
+// setup makes sure the hook is in agy's hooks file before every run, since
+// the run proceeds unguarded without it, and writes the run's policy,
 // returning the environment that names it to the hook.
 func (a *Agy) setup(s Spec, file string) ([]string, error) {
 	hooks := a.HooksFile
@@ -104,12 +104,10 @@ func (a *Agy) setup(s Spec, file string) ([]string, error) {
 		}
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.installed {
-		if err := InstallHook(hooks); err != nil {
-			return nil, fmt.Errorf("installing the factory hook for agy: %w", err)
-		}
-		a.installed = true
+	err := InstallHook(hooks)
+	a.mu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("installing the factory hook for agy: %w", err)
 	}
 	bin := a.Factory
 	if bin == "" {
