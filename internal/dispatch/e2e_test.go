@@ -452,7 +452,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
 		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1])
 	}
-	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !strings.Contains(h.n.texts(), "I'll try again in a fresh run. OK?") ||
+	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !strings.Contains(h.n.texts(), "I&#39;ll try again in a fresh run. OK?") ||
 		!h.n.hasButton("OK") || !h.n.hasButton("Stop") || !h.n.hasButton("Tell me more") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"html"
 	"os"
 	"slices"
 	"strings"
@@ -87,7 +88,7 @@ func TestEscalatedButtons(t *testing.T) {
 			h := newHarness(t, 1, false)
 			id := h.bead("Asks", "a.txt", "a\n")
 			h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, c.q, "")
-			if len(h.n.sent) != 1 || !strings.Contains(h.n.sent[0].Text, c.line) {
+			if len(h.n.sent) != 1 || !strings.Contains(html.UnescapeString(h.n.sent[0].Text), c.line) {
 				t.Fatalf("sent %+v", h.n.sent)
 			}
 			var labels []string

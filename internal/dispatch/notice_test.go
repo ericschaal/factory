@@ -44,7 +44,7 @@ func TestEscalatedShowsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, q, "https://github.com/o/r/pull/7")
-	want := "<b>❓ Your call</b> <a href=\"https://github.com/o/r/pull/7\">Asks</a>\nI'll keep the old endpoint so that old clients keep working. OK?\n<i>[t] " + id + "</i>"
+	want := "<b>❓ Your call</b> <a href=\"https://github.com/o/r/pull/7\">Asks</a>\nI&#39;ll keep the old endpoint so that old clients keep working. OK?\n<i>[t] " + id + "</i>"
 	if got := h.n.sent[0].Text; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
