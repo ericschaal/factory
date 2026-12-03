@@ -226,10 +226,30 @@ func prProblem(v View, stage string) Action {
 				Pick: "A", Why: "it needs nothing from you, and a run that opens the PR is the normal path."}}
 	}
 	if v.PR.State == github.PRClosed {
-		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
-		return Drop{Reason: "PR " + v.PR.URL + " was closed without merging"}
+		return closedDrop(v.PR)
 	}
 	return nil
+}
+
+// WaitingPR decides for a bead past implement that waits on the lead
+// (blocked, needs-human): a PR merged or closed meanwhile closes it out the
+// same way as at any other stage; otherwise it keeps waiting, so nil.
+func WaitingPR(pr *github.PR) Action {
+	switch {
+	case pr == nil:
+		return nil
+	case pr.State == github.PRMerged:
+		return PostMerge{}
+	case pr.State == github.PRClosed:
+		return closedDrop(pr)
+	}
+	return nil
+}
+
+// closedDrop: closing the PR is a drop. To undo, restore the branch, reopen
+// the PR, then bd reopen.
+func closedDrop(pr *github.PR) Drop {
+	return Drop{Reason: "PR " + pr.URL + " was closed without merging"}
 }
 
 func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == github.MergeableConflicting }

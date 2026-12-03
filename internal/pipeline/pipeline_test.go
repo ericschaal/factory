@@ -90,6 +90,32 @@ func TestDecideCI(t *testing.T) {
 	}
 }
 
+// A bead waiting on the lead is closed out when its PR merged or closed
+// meanwhile, and keeps waiting otherwise.
+func TestWaitingPR(t *testing.T) {
+	cases := []struct {
+		name  string
+		state string
+		want  Action
+	}{
+		{"merged by hand", "MERGED", PostMerge{}},
+		{"closed without merging", "CLOSED", Drop{Reason: "PR https://github.com/o/r/pull/7 was closed without merging"}},
+		{"open", "OPEN", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := pr("a")
+			p.State = c.state
+			if got := WaitingPR(p); got != c.want {
+				t.Errorf("got %#v, want %#v", got, c.want)
+			}
+		})
+	}
+	if got := WaitingPR(nil); got != nil {
+		t.Errorf("no PR: got %#v, want nil", got)
+	}
+}
+
 // A bead past implement with no PR goes back to implement once on its own;
 // the lead is asked only when it comes back without one again, and the
 // lead's answer sends it back once more.
