@@ -31,7 +31,7 @@ const (
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
 	ModeMergeTry    = "merge-try"   // a merge asked at a head left the PR open
-	ModeStalled     = "stalled"     // checks stopped reporting at a merge-line head: CI restarted, or escalated
+	ModeStalled     = "stalled"     // checks stopped reporting at a PR head: CI restarted, or escalated
 	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
 	ModeNoPR        = "no-pr"       // a bead past implement had no PR: sent back to implement
 	ModeModel       = "model"       // the bead's model: label has no agent backend: escalated

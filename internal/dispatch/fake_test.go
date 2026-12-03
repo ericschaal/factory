@@ -52,6 +52,10 @@ type fakeGitHub struct {
 	// lint adds check "lint", in a second workflow run that ends as "test"
 	// does and whose rerun GitHub refuses.
 	lint bool
+	// updateErr, when set, makes UpdateBranch fail with it; updates counts
+	// the calls.
+	updateErr string
+	updates   int
 	// closeErr, when set, makes ClosePR fail with it; closeMerges makes the
 	// PR merge just before ClosePR reaches it.
 	closeErr    string
@@ -198,6 +202,10 @@ func (g *fakeGitHub) Merge(_ context.Context, n int, method, head string) error 
 func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.updates++
+	if g.updateErr != "" {
+		return fmt.Errorf("%s", g.updateErr)
+	}
 	p := g.find(strconv.Itoa(n))
 	head, _ := g.git("rev-parse", "refs/heads/"+p.branch)
 	tree, err := g.git("merge-tree", "--write-tree", head, "main")

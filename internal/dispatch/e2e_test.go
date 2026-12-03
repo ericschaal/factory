@@ -422,6 +422,62 @@ func TestE2ENoChecksUpdatesTheBranch(t *testing.T) {
 	}
 }
 
+// The update that restarts CI on a head with no checks fails: nothing is
+// recorded, so the next tick tries it again, and the restart that goes
+// through is recorded on the bead.
+func TestE2ENoChecksRetriesAFailedUpdate(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Add a", "a.txt", "a\n")
+	var mu sync.Mutex
+	first := ""
+	h.gh.ci = func(head string, _ int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if first == "" || head == first {
+			first = head
+			return "none"
+		}
+		return "pass"
+	}
+	h.until("PR open", 10, func() bool { return h.show(id).Stage() == beads.StageCI })
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+	h.gh.mu.Lock()
+	h.gh.updateErr = "HTTP 502: Bad Gateway"
+	h.gh.mu.Unlock()
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	stalled := func() int {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled })
+	}
+	updates := func() int {
+		h.gh.mu.Lock()
+		defer h.gh.mu.Unlock()
+		return h.gh.updates
+	}
+	h.tick()
+	h.tick()
+	if n := updates(); n != 2 {
+		t.Fatalf("%d updates tried in two ticks, want 2:\n%s", n, h.out.String())
+	}
+	if n := stalled(); n != 0 {
+		t.Fatalf("%d restarts recorded while the update failed", n)
+	}
+	h.gh.mu.Lock()
+	h.gh.updateErr = ""
+	h.gh.mu.Unlock()
+	h.tick()
+	if n := stalled(); n != 1 {
+		t.Fatalf("%d restarts recorded after the update went through, want 1:\n%s", n, h.out.String())
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
+	if m := s.MergesAt(h.headOf(id)); m.Restarts != 1 {
+		t.Errorf("the restart is not counted at the head it left: %+v", s.Merges)
+	}
+	h.stateIsRecords(id)
+}
+
 // A behind PR that conflicts goes back to its author with "update from main",
 // and is reviewed again after the author resolves it.
 func TestE2EConflictGoesBackToAuthor(t *testing.T) {
