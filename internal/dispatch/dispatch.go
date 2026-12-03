@@ -346,6 +346,9 @@ func (d *Dispatcher) backend(model string) (agent.Backend, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("model %q: %w", model, err)
 	}
+	if id == "" {
+		return nil, "", fmt.Errorf("model %q: no model id", model)
+	}
 	return b, id, nil
 }
 
