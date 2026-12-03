@@ -191,7 +191,8 @@ func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
-// per repo per tick, and tells the lead once per red head. A failed read
+// per repo per tick, and tells the lead once per head that is red, or whose
+// checks still run past pipeline.MainRunLimit. A failed read
 // leaves State empty, so red PRs wait; the lead hears of it once a day per
 // error. It returns main's checks and the age of its head.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
@@ -209,16 +210,23 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 		return ci, 0
 	}
 	age := d.Now().Sub(head.CommittedAt)
-	names := pipeline.MainRedNotice(ci)
-	if len(names) == 0 {
-		return ci, age
-	}
 	sha := head.Oid
-	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed,
-			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
-			Line:  "Failing: " + strings.Join(names, ", ") + ".",
-			Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+	at := sha[:min(12, len(sha))]
+	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, at),
+				Line:  "Failing: " + strings.Join(names, ", ") + ".",
+				Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+		}
+	}
+	if names := pipeline.MainStalledNotice(ci, age); len(names) > 0 {
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainStalled, Detail: sha}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] checks still run on %s at %s", r.Name, branch, at),
+				Line:  fmt.Sprintf("Still running %s after the commit: %s.", age.Round(time.Minute), strings.Join(names, ", ")),
+				Body:  []string{"PRs failing the same checks no longer wait for them and go to their authors. Look at why the runs hang, or cancel them."}}.Message())
+		}
 	}
 	return ci, age
 }

@@ -39,6 +39,7 @@ const (
 	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for Eric
 	MainRed        = "main.red"    // checks fail at the default branch's head; no bead
 	MainUnreadable = "main.unreadable"
+	MainStalled    = "main.stalled" // checks still run at the default branch's head past the limit; no bead
 
 	CIPending       = "ci.pending"
 	CIRerun         = "ci.rerun"

@@ -122,11 +122,27 @@ func mainRed(main github.CI) []github.Check {
 // to run only on PRs, or never on main, so red PRs stop waiting for it.
 const MainChecksAfter = 30 * time.Minute
 
+// MainRunLimit is how long after main's head is committed a check may still
+// run there. Past it, the check is taken to be stuck: red PRs stop waiting for
+// it, and the lead hears of it (MainStalledNotice).
+const MainRunLimit = time.Hour
+
+// MainStalledNotice is the checks to name when telling the lead that checks
+// at the default branch's head still run past MainRunLimit, or nil when
+// there is nothing to tell. age is how long ago the head was committed.
+func MainStalledNotice(main github.CI, age time.Duration) []string {
+	if age <= MainRunLimit {
+		return nil
+	}
+	return checkNames(main.Pending)
+}
+
 // waitForMain says why a red PR waits for the default branch instead of
 // going to its author, if it does. It waits when every failed PR check is red
-// on main too, or may still be: running there, or not reported while main's
-// CI is pending and its head is younger than MainChecksAfter (a new head
-// whose checks GitHub has not created yet). It also waits when main's checks
+// on main too, or may still be: running there on a head younger than
+// MainRunLimit, or not reported while main's CI is pending and its head is
+// younger than MainChecksAfter (a new head whose checks GitHub has not
+// created yet). It also waits when main's checks
 // were not read this tick: a failed read is never a transition. A check main
 // does not report once its CI has settled, or by MainChecksAfter, is the PR's
 // own: some checks never run on main.
@@ -150,6 +166,9 @@ func waitForMain(v View, base string) (string, bool) {
 		switch on[c.Label()] {
 		case red:
 		case running:
+			if v.MainAge > MainRunLimit {
+				return "", false
+			}
 			waitRun = true
 		default:
 			if v.Main.State != github.CIPending || v.MainAge > MainChecksAfter {

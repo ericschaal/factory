@@ -1486,6 +1486,32 @@ func TestE2ERedMainWaits(t *testing.T) {
 	})
 }
 
+// A check still runs on main past pipeline.MainRunLimit: the PR failing it
+// stops waiting and goes to its author, and the lead hears once for main's
+// head.
+func TestE2EStalledMainStopsHoldingPRs(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRun = true
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("stalled main", "sm.txt", "sm\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	h.tick()
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }); n != 0 {
+		t.Fatalf("sent to the author while main still runs the check inside its limit")
+	}
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) }
+	h.until("sent to the author", 5, func() bool {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
+	})
+	h.tick()
+	if n := strings.Count(h.n.texts(), "checks still run on main"); n != 1 {
+		t.Fatalf("want one notice for main's head, got %d:\n%s", n, h.n.texts())
+	}
+	if !strings.Contains(h.n.texts(), "test.") {
+		t.Errorf("notice does not name the check:\n%s", h.n.texts())
+	}
+}
+
 // The review contract end to end: a first result that does not answer every
 // criterion is repaired in the same session; the review asks for changes
 // on a missing test; the re-review checks the earlier item by its number and
