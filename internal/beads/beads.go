@@ -34,6 +34,29 @@ func InPipeline(label string) bool {
 	return slices.Contains(Stages, label)
 }
 
+// A factory plan conversation holds the beads it files or grooms until the
+// lead answers: each carries DraftOf(the conversation), and DraftFiled when
+// the conversation created it, ready or not. Draft labels the ready ones,
+// out of the pipeline until the lead's go queues them; they also carry
+// DraftTo(the stage go gives them) and, when go adopts a branch,
+// DraftBranch(the branch).
+const (
+	Draft       = "draft"
+	DraftFiled  = "draft-filed"
+	draftOf     = "draft-of:"
+	draftTo     = "draft-to:"
+	draftBranch = "draft-branch:"
+)
+
+// DraftOf is the label naming a draft's conversation.
+func DraftOf(conversation string) string { return draftOf + conversation }
+
+// DraftTo is the label naming the stage a draft is queued to.
+func DraftTo(stage string) string { return draftTo + stage }
+
+// DraftBranch is the label naming the branch a draft adopts on go.
+func DraftBranch(branch string) string { return draftBranch + branch }
+
 // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
 // and nothing was written.
 var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
@@ -91,6 +114,30 @@ func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "a
 
 // ModelOverride returns the model: label value, "" if none.
 func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
+
+// DraftConversation is the planning conversation holding the bead, "" for
+// none.
+func (b *Bead) DraftConversation() string { return strings.TrimPrefix(b.prefixed(draftOf), draftOf) }
+
+// DraftStage is the stage the lead's go gives the draft.
+func (b *Bead) DraftStage() string { return strings.TrimPrefix(b.prefixed(draftTo), draftTo) }
+
+// DraftBranch is the branch the lead's go adopts for the draft, "" for none.
+func (b *Bead) DraftBranch() string {
+	return strings.TrimPrefix(b.prefixed(draftBranch), draftBranch)
+}
+
+// DraftLabels are the bead's labels that a planning conversation holds it by.
+func (b *Bead) DraftLabels() []string {
+	var out []string
+	for _, l := range b.Labels {
+		if l == Draft || l == DraftFiled || strings.HasPrefix(l, draftOf) || strings.HasPrefix(l, draftTo) ||
+			strings.HasPrefix(l, draftBranch) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
 
 func (b *Bead) prefixed(p string) string {
 	for _, l := range b.Labels {
@@ -276,6 +323,13 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 // Close closes a bead with a reason.
 func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
 	_, err := c.bd(ctx, "--actor", actor, "close", id, "--reason", reason)
+	return err
+}
+
+// Delete deletes beads for good. bd has no guard on it: check the beads just
+// before.
+func (c *Client) Delete(ctx context.Context, actor string, ids ...string) error {
+	_, err := c.bd(ctx, append([]string{"--actor", actor, "delete"}, append(ids, "--force")...)...)
 	return err
 }
 

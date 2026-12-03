@@ -94,7 +94,8 @@ func firstLine(s string) string {
 }
 
 // PrepareWorktree makes sure the bead's branch is checked out in a worktree and
-// returns its path. It reuses an existing worktree for the branch (a retried
+// returns its path, with symlinks resolved as git lists it, so a created and a
+// reused worktree come back as the same string. It reuses an existing worktree for the branch (a retried
 // run keeps its work), then a local branch, then the remote branch, and
 // otherwise creates branch from origin/<base>. It then fast-forwards the
 // branch to origin/<branch>; a branch that diverged from it is an error.
@@ -140,17 +141,19 @@ func (r *Repo) prepareWorktree(ctx context.Context, bead, branch, base string) (
 	if err := os.MkdirAll(r.WorktreesDir(), 0o755); err != nil {
 		return "", err
 	}
+	var err error
 	switch {
 	case r.hasRef(ctx, "refs/heads/"+branch):
-		_, err := r.git(ctx, "worktree", "add", path, branch)
-		return path, err
+		_, err = r.git(ctx, "worktree", "add", path, branch)
 	case r.hasRef(ctx, "refs/remotes/origin/"+branch):
-		_, err := r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+branch)
-		return path, err
+		_, err = r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+branch)
 	default:
-		_, err := r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+base)
-		return path, err
+		_, err = r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+base)
 	}
+	if err != nil {
+		return "", err
+	}
+	return resolved(path), nil
 }
 
 // CommitTime is the committer date of sha.
@@ -171,7 +174,8 @@ func (r *Repo) hasRef(ctx context.Context, ref string) bool {
 	return err == nil
 }
 
-// worktreeFor returns the path of the worktree that has branch checked out.
+// worktreeFor returns the path of the worktree that has branch checked out,
+// with symlinks resolved.
 func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 	out, err := r.git(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -183,10 +187,11 @@ func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 			path = p
 		}
 		if b, ok := strings.CutPrefix(ln, "branch "); ok && b == "refs/heads/"+branch {
-			if filepath.Clean(path) == filepath.Clean(r.Dir) {
+			wt := resolved(path)
+			if wt == resolved(r.Dir) {
 				return "", fmt.Errorf("branch %s is checked out in the main checkout", branch)
 			}
-			return path, nil
+			return wt, nil
 		}
 	}
 	return "", nil
@@ -216,6 +221,15 @@ func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
 		_, _ = r.git(ctx, "push", "--quiet", "origin", "--delete", branch)
 	}
 	return errors.Join(errs...)
+}
+
+// resolved is p with symlinks resolved, or cleaned when it cannot be resolved
+// (a worktree whose folder was deleted is still listed by git).
+func resolved(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 func dirExists(p string) bool {

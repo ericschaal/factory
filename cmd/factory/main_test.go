@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/alecthomas/kong"
+	"github.com/ericschaal/factory/internal/dispatch"
 )
 
 func TestParseFreeText(t *testing.T) {
@@ -105,5 +107,49 @@ func TestClaudePlanModel(t *testing.T) {
 				t.Errorf("claudePlanModel(%q) = %q, %v; want %q", c.id, got, err, c.want)
 			}
 		})
+	}
+}
+
+// Nothing the plan session may run queues a draft: its bd, git and gh
+// commands only read, and factory beads apply takes a plan and --schema, no
+// more. Queuing lives in factory plan's own process, after the session ends.
+func TestOwnerSessionCannotQueueDrafts(t *testing.T) {
+	reads := []string{"bd show", "bd list", "bd ready", "bd comments", "git log", "git show", "git diff", "git status",
+		"git grep", "git ls-files", "git blame", "git rev-parse", "gh pr list", "gh pr view", "gh pr diff", "factory beads apply --schema"}
+	s := dispatch.OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
+	for _, rule := range s.AllowedTools {
+		cmd, bash := strings.CutPrefix(rule, "Bash(")
+		cmd = strings.TrimSuffix(strings.TrimSuffix(cmd, ")"), ":*")
+		switch {
+		case !bash && (rule == "Read" || rule == "Grep" || rule == "Glob" || rule == "Edit(//home/plans/repo/**)"):
+		case bash && slices.Contains(reads, cmd):
+		case bash && cmd == "factory beads apply":
+		default:
+			t.Errorf("%s: not known to leave drafts alone; show it cannot queue one before allowing it", rule)
+		}
+	}
+	if !slices.Contains(s.DisallowedTools, "Bash(bd comments add:*)") {
+		t.Error("bd comments add is allowed")
+	}
+	var c cli
+	k := newParser(&c, context.Background())
+	var apply *kong.Node
+	for _, n := range k.Model.Children {
+		for _, m := range n.Children {
+			if n.Name == "beads" && m.Name == "apply" {
+				apply = m
+			}
+		}
+	}
+	if apply == nil {
+		t.Fatal("no beads apply command")
+	}
+	var flags []string
+	for _, f := range apply.Flags {
+		flags = append(flags, f.Name)
+	}
+	if slices.Sort(flags); !slices.Equal(flags, []string{"schema"}) || len(apply.Children) != 0 || len(apply.Positional) != 1 {
+		t.Errorf("factory beads apply takes %v, %d subcommands, %d args; a way to queue drafts must not be one of them",
+			flags, len(apply.Children), len(apply.Positional))
 	}
 }
