@@ -228,6 +228,12 @@ func (c *Client) Children(ctx context.Context, id string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, "children", id, "--json"))
 }
 
+// Blocks returns the beads that bead id blocks: its dependents by a blocks
+// dependency.
+func (c *Client) Blocks(ctx context.Context, id string) ([]Bead, error) {
+	return decode[[]Bead](c.bd(ctx, "dep", "list", id, "--direction", "up", "--type", "blocks", "--json"))
+}
+
 // Claim atomically claims the bead for actor.
 func (c *Client) Claim(ctx context.Context, id, actor string) error {
 	_, err := c.bd(ctx, "--actor", actor, "update", id, "--claim")

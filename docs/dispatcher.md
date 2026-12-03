@@ -41,6 +41,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   writes from another process, mid-tick too, so a merge or a merge-queue
   entry reads the bead again before it asks GitHub
   ([`dropRequestedNow`](../internal/dispatch/merge.go)).
+  Closing a bead satisfies its blocking deps in bd, so before it closes the
+  drop takes the queued beads it blocks out of the pipeline and names them to
+  the lead to re-plan
+  ([`pipeline.DropDependent`](../internal/pipeline/drop.go)).
 - **Agents judge and write code; the dispatcher does the rest.** A run gets a
   brief and returns a result typed by [internal/contract](../internal/contract),
   checked before it is applied. Agents may not push, write to PRs or run bd,
