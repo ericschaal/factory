@@ -155,13 +155,14 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if s.PIDPath != "" {
 		writePID(s.PIDPath, cmd.Process.Pid, bin)
 	}
-	r := &proc{cmd: cmd, log: logf, spec: s, parse: parse, done: make(chan struct{})}
+	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
 
 type proc struct {
 	cmd    *exec.Cmd
+	pgid   int // the run's process group: its leader is cmd
 	log    *os.File
 	spec   Spec
 	parse  func(path string, r *Result, now time.Time)
@@ -169,7 +170,7 @@ type proc struct {
 	res    Result
 	mu     sync.Mutex
 	killed bool
-	reaped bool // cmd.Wait has returned: the pid may belong to another process
+	reaped bool // cmd.Wait has returned
 }
 
 func (p *proc) wait() {
@@ -202,34 +203,32 @@ func (p *proc) wait() {
 func (p *proc) Wait() Result { <-p.done; return p.res }
 func (p *proc) PID() int     { return p.cmd.Process.Pid }
 
-// Kill signals the run's process group only while wait has not marked it
-// reaped, holding p.mu so wait cannot mark it in between. Once reaped, the
-// pid may belong to something else, so Kill sends nothing and leaves the
-// result not killed.
+// Kill stops the run's process group: SIGTERM to all of it, then SIGKILL to
+// whatever is left once the main process has exited, or 10 seconds on. A run
+// whose main process wait has already reaped is not marked killed, and what
+// is left of its group gets SIGKILL at once. The group's id stays this run's
+// while any member lives (POSIX does not reuse it), so the signal finds only
+// the run's leftovers, or nothing.
 func (p *proc) Kill() {
-	if !p.signal(syscall.SIGTERM) {
-		return
+	p.mu.Lock()
+	reaped := p.reaped
+	if !reaped {
+		// Under p.mu, so wait marks the run killed only if it was signalled
+		// before the reap.
+		p.killed = true
+		_ = syscall.Kill(-p.pgid, syscall.SIGTERM)
 	}
-	select {
-	case <-p.done:
-	case <-time.After(10 * time.Second):
-		// Sent only if wait has not reaped the run in the meantime.
-		p.signal(syscall.SIGKILL)
+	p.mu.Unlock()
+	if !reaped {
+		select {
+		case <-p.done:
+		case <-time.After(10 * time.Second):
+		}
+	}
+	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+	if !reaped {
 		<-p.done
 	}
-}
-
-// signal sends sig to the run's process group and marks it killed, unless
-// wait has marked it reaped. It reports whether it sent sig.
-func (p *proc) signal(sig syscall.Signal) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.reaped {
-		return false
-	}
-	p.killed = true
-	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
-	return true
 }
 
 // Parse reads a run's stream-json log.
