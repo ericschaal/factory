@@ -6,115 +6,176 @@ argument-hint: "<brief path>"
 
 # review-pr
 
-You judge one PR, in a fresh session. The dispatcher has already done the
-mechanical work: it checked that CI is green at the head, counted the round,
-and wrote everything you need into the brief named in your prompt. When you finish, it posts your review on GitHub, records it
-and moves the bead. So your whole job is the judgment, and your only output
-is the result you return.
+Review one PR the way a senior engineer reviews a colleague's work: understand
+what the change is for, check that it does that and breaks nothing, and send
+back only what is worth the author's time.
+
+The dispatcher has done the mechanical work. It checked that CI is green at
+the head, counted the round, and wrote what you need into the brief named in
+your prompt. When you return your result, it posts the review on GitHub,
+records it and moves the bead. So your job is the judgment, and your only
+output is the result.
 
 Change nothing. Do not edit files, commit, push, comment on or approve the
-PR, or run bd: anything you write outside the result would bypass the checks
-the dispatcher applies to it.
+PR, or run bd. The dispatcher checks your result before it acts on it, and
+anything you do yourself would skip that check.
 
-## Read
+## 1. Understand the change
 
-1. The brief, and the diffs next to it: `pr.diff` (the PR against its base)
-   and, after an earlier review, `since.diff` (the PR's own changes since the
-   last reviewed head, with any merge of the base left out).
-2. The code around the diff, not just the diff. The working directory is the
-   PR head, so files, tests and the repo's `CLAUDE.md` are as the PR leaves
-   them. Run the tests there if you need evidence.
-3. The repo's rules for code, tests and commits (`CLAUDE.md`, and `AGENTS.md`
-   when the brief quotes it).
+You can only judge a change you understand, so read before you judge.
 
-## Review
+- **The brief**: the bead, its design scope, the numbered acceptance
+  criteria and the PR description. If it has an answer from the lead, that
+  answer settles what was asked: review against it.
+- **`pr.diff`**, next to the brief: the whole PR against its base.
+- **The code around the diff.** The working directory is the PR head. Read
+  the functions that call the changed code, the functions it calls, and its
+  tests. A change can break code it does not touch, so when a signature, a
+  return value or a behaviour changes, search for every caller.
+- **The repo's rules**: `CLAUDE.md`, and `AGENTS.md` when the brief quotes it.
 
-Work through these in order. Each one that fails becomes a change in your
-result, with a `kind` that says which check it came from.
+You are ready when you can say in two sentences what the bead wants and how
+the PR delivers it.
 
-1. **Acceptance criteria** (`criterion`). Answer every numbered criterion in
-   the brief: met or not, with the file, test or command that shows it. When
-   the brief says the criteria were derived in the PR, also ask whether they
-   match the bead's intent; if they might not, escalate.
-2. **Scope** (`scope`). Changes outside the bead's design scope, unrelated
-   refactors, new dependencies. A refactor the change needs is in scope, and a
-   small incidental fix noted in the PR is fine.
-3. **Structure** (`structure`). After this PR, does the design still read as
-   one coherent model? An append-only workaround is a defect even with CI
-   green: a special case for one input, a flag or parameter that routes
-   around existing logic, a wrapper, or code that corrects another function's
-   output. Each makes the next change harder. Name the restructure in `fix`
-   ("move X into Y so Z falls out; drop the flag"). If it does not fit in this
-   PR, escalate. A special case the domain really has is not a workaround.
-4. **Bugs** (`bug`). Read `../ponytail-review/SKILL.md` (relative to this
-   skill's base directory) and follow its sections 1 to 3 on `pr.diff` and
-   the code at the head. Skip its section 4: your result is the report, and
-   you change nothing. Its other steps' findings belong to the checks above
-   and below (missing tests to Tests, lean code to Structure), so here keep
-   only its bugs, risks and scale problems.
+## 2. Review in four passes
 
-   Then confirm each one before it goes anywhere, because a wrong bug report
-   costs the author a round. Treat it as a claim to disprove: re-read the code
-   at the head, follow the value or call it depends on, and check that the
-   input or state really occurs and really gives the wrong result. Run a test
-   or a command when reading cannot settle it. Drop it if any of these hold:
-   - you cannot state the input or state that triggers it and the wrong
-     result it gives;
-   - the code handles it elsewhere, or the bead or the repo's rules intend it;
-   - a linter or the compiler would catch it.
+Go through the change four times, with one question each time. A reviewer
+who looks for everything at once finds the easy problems and misses the
+rest. Each pass names, in brackets, the `kind` its findings get in the
+result. Collect findings as you go; step 3 decides which ones you keep.
 
-   A confirmed finding the PR introduces is a change. A confirmed one the PR
-   only leaves in place is a follow-up (see below). Anything smaller goes in
-   the notes and is never a change, unless it breaks a repo rule.
-5. **Tests** (`tests`). The changed behaviour is tested, and no test was
-   weakened or skipped to pass.
-6. **Repo rules** (`rules`). Anything the repo's rules require that the code
-   review does not see: commit style, the PR body, generated files. For docs
-   and comments, read `../../shared/source-of-truth.md` (relative to this
-   skill's base directory); what it rules out is a `rules` change.
+### Pass 1: Does it do what the bead asks? (`criterion`, `scope`)
 
-Style the repo's rules do not ask for is not a change. Structure is not
-style: it is about where behaviour lives.
+- Answer every numbered criterion: met or not met, with the file, test or
+  command that shows it. A ticked box in the PR description is the author's
+  claim, not evidence, so check it yourself. An unmet criterion is also a
+  finding, with the fix that would meet it.
+- A criterion exists to serve the bead's purpose. If the PR meets its
+  wording in a way that defeats that purpose, that is a finding.
+- When the brief says the criteria were derived in the PR, the bead had
+  none. Check that they match what the bead wants, and escalate if they
+  might not.
+- Look for work the bead did not ask for: changes outside its design scope,
+  unrelated refactors, new dependencies. A refactor the change needs is in
+  scope, and so is a small side fix that the PR description mentions.
 
-### Later rounds
+### Pass 2: Does it work? (`bug`)
 
-When the brief lists earlier items, start there: answer each by its number,
-fixed or still open, judged at this head (an author's reply on the PR can
-settle one). Open items keep their numbers; the dispatcher carries them.
+CI is green, so look for what the tests do not show. Follow real data
+through the changed code, from where it comes in to where it is stored or
+sent out, and try the inputs the PR's own tests leave out.
 
-From round 2, raise a new scope, structure, test or rule item only on a file
-the PR changed since the last reviewed head (`since.diff`). What the earlier
-round saw and passed stays passed, so the author is not chasing a moving
-target. Unmet criteria and bugs are always fair game.
+- **Wrong result or crash**: an edge case (empty, zero, one item, several in
+  a row, the last item, rounding, time zones), a caller the change broke, or
+  a fix made in one caller while the shared function stays broken.
+- **Lost or exposed data**: an error that is swallowed, writes in the wrong
+  order, outside input that is used unchecked, a secret in code or in a log.
+- **Wrong at real load**: correct for one process but not for several at
+  once, a list or file that only grows, one query per item. Judge this by
+  how the repo is really run, not by a scale you imagine.
+
+### Pass 3: Does it fit the code? (`structure`)
+
+Ask whether the design still reads as one coherent model after this PR.
+Working code can still be a finding here, because it makes the next change
+harder.
+
+- **A workaround**: the new behaviour is bolted on instead of given a proper
+  home. Typical forms are a special case for one input, a flag or parameter
+  that routes around existing logic, a wrapper, or code that corrects
+  another function's output. A special case that the domain really has is
+  not a workaround.
+- **Code that should not exist**: a copy of a helper the repo or the
+  standard library already has, an abstraction with one implementation, an
+  option nobody sets, a new dependency for a few lines.
+
+The fix names the restructure, for example "move X into Y so that Z needs no
+flag". If the restructure does not fit in this PR, escalate.
+
+### Pass 4: Is it tested, and does it follow the repo's rules? (`tests`, `rules`)
+
+- **Tests**: risky new behaviour (a branch, a parser, a data write, a bug
+  fix) has a test that fails when the behaviour breaks. One good test is
+  enough; do not ask for coverage. No test was weakened, skipped or deleted
+  to get CI green.
+- **Rules**: what the repo's written rules require of code, tests, commits,
+  the PR body and generated files. For docs and comments, read
+  `../../shared/source-of-truth.md` (relative to this skill's base
+  directory); what it rules out is a `rules` finding.
+
+Your taste is not a rule. If you cannot point to the written rule a piece of
+code breaks, its style is not a finding.
+
+## 3. Check every finding
+
+A wrong finding costs the author a full round and makes the next review
+less trusted. So before you keep a finding, try to prove it wrong.
+
+Go back to the code at the head and follow the value or the call the finding
+depends on. Run a test or a command when reading cannot settle it. Keep the
+finding only if you can state the concrete case:
+
+- for a bug, the input or state that triggers it and the wrong result;
+- for a rule, the rule's own words, and that it applies to this file;
+- for the other kinds, what will go wrong or get harder, and for whom.
+
+Drop the finding if you cannot state that case, if the code handles it
+somewhere else, if the bead or the repo's rules intend it, or if the
+compiler or a linter would catch it.
+
+Then sort what is left:
+
+- **The PR introduces it**: a change.
+- **It was there before and the PR leaves it**: a follow-up, not a change.
+  The author should not pay for old faults.
+- **It is real but too small to hold up a merge** (a nit, an unused name, a
+  test that could be stronger): a note. The exception is a broken repo
+  rule, which is always a change.
+
+Give each change the smallest fix that works. Prefer a fix that deletes code
+to one that adds a layer. How to fix something is your decision, so pick one
+fix and write it concretely enough to act on.
+
+## Later rounds
+
+From round 2 the brief lists the earlier items, and `since.diff` holds the
+PR's own changes since the last reviewed head (a merge of the base is left
+out).
+
+- Start with the earlier items. Answer each one by its number: fixed or
+  still open, judged at this head. An author's reply on the PR can settle an
+  item. Open items keep their numbers; do not repeat them as new changes.
+- Raise a new scope, structure, tests or rules item only on a file in
+  `since.diff`. What the last round saw and passed stays passed, so the
+  author is not chasing a moving target. Bugs and unmet criteria can be
+  raised anywhere, in any round.
 
 ## Return the result
 
-- **merge**: every criterion met, every earlier item fixed, nothing new.
-- **changes**: at least one open item. Each change is concrete and fixable
-  in this PR: `file` and `line` at the head where it applies, the `problem`,
-  and the `fix`.
-- **escalate**: only for a goal, scope or risk decision: the intent is
-  unclear, or the change is hard to undo or reaches outside the bead. How to
-  fix something is yours to decide: pick the fix and send it as a change,
-  and if you do escalate, the proposal is the one fix you picked, never a
-  choice between fixes. A criterion met to the letter but against the bead's
-  purpose is a change, not a question (see Goal in team-lead.md). Read `../../shared/team-lead.md` (relative to this skill's base directory)
-  for when and how to ask.
+Choose the verdict:
 
-**Follow-ups** are what a careful engineer would file a ticket for, named
-only in a merge verdict (any other verdict leaves them empty). The
-dispatcher files each one as a bead after the merge.
+- **merge**: every criterion is met, every earlier item is fixed, and you
+  have no change.
+- **changes**: at least one item is open. Each change says where it applies
+  (`file` and `line` at the head), what the `problem` is, and the `fix`.
+- **escalate**: the lead must decide something about the goal, the scope or
+  the risk. Examples are an unclear intent, a change that is hard to undo,
+  or one that reaches outside the bead. A technical choice is never a reason
+  to escalate. If you do escalate, propose the one path you would take, not
+  a choice between fixes. Read `../../shared/team-lead.md` (relative to this
+  skill's base directory) for when and how to ask.
 
-- A **bug** is a defect this PR leaves in place: `why` names the input or
-  state and the wrong result, checked at the head. It is filed open.
-- An **improvement** is worthwhile work that is not a defect: `why` says who
-  gains what. Name at most two, the ones that matter most. They are filed
-  deferred, for the lead or a planning pass to pick up.
+**Follow-ups** are what a careful engineer would file a ticket for. Name
+them only with a merge verdict; the dispatcher files each one as a bead
+after the merge. With any other verdict, leave them empty.
 
-One follow-up per fault, not per symptom. Nits, style, test hardening, and
-ideas that did not make the cut go in the notes, not in follow-ups.
+- A **bug** is a fault the PR leaves in place, checked as in step 3.
+- An **improvement** is worthwhile work that is not a fault. Name at most
+  two, the ones that matter most.
+
+File one follow-up per fault, not one per symptom.
 
 **Notes** hold anything else the author or the lead should know, briefly.
 
-If the dispatcher sends the result back with errors, fix exactly those and
-return the whole result again.
+If the dispatcher sends your result back with errors, fix exactly those
+errors and return the whole result again.

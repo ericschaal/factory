@@ -82,7 +82,7 @@ func TestAgyPromptOtherSkills(t *testing.T) {
 	}
 	write("review-pr", "---\nname: review-pr\ndescription: Review a PR.\n---\n\nReview it.\n")
 	creator := write("skill-creator", "---\nname: skill-creator\ndescription: Create new skills.\n---\n\nCreate.\n")
-	folded := write("ponytail-review", "---\nname: ponytail-review\ndescription: >\n  Quality review\n  of a change.\n---\n\nLook.\n")
+	folded := write("folded-skill", "---\nname: folded-skill\ndescription: >\n  Quality review\n  of a change.\n---\n\nLook.\n")
 	os.MkdirAll(filepath.Join(plugin, "skills", "no-skill-md"), 0o755)
 
 	got, err := agyPrompt(Spec{PluginDir: plugin, Skill: "review-pr", Prompt: "/b.md"})
@@ -91,7 +91,7 @@ func TestAgyPromptOtherSkills(t *testing.T) {
 	}
 	want := "Base directory for this skill: " + filepath.Join(plugin, "skills", "review-pr") + "\n\nReview it.\n\n" +
 		"Other skills you can use: when one fits, read its SKILL.md and follow it.\n" +
-		"- ponytail-review (" + folded + "): Quality review of a change.\n" +
+		"- folded-skill (" + folded + "): Quality review of a change.\n" +
 		"- skill-creator (" + creator + "): Create new skills.\n\n" +
 		"ARGUMENTS: /b.md"
 	if got != want {
