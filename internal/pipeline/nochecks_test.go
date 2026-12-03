@@ -125,9 +125,10 @@ func TestMergeLineStalledChecksQuestion(t *testing.T) {
 		name    string
 		missing []string
 		want    string
+		options int // the second names required_checks only when a check is missing
 	}{
-		{"required checks missing", []string{"e2e", "lint"}, "never reported: e2e, lint"},
-		{"no check at all", nil, "no check has reported"},
+		{"required checks missing", []string{"e2e", "lint"}, "never reported: e2e, lint", 3},
+		{"no check at all", nil, "no check has reported", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := line("a", "h1", "h1", t0, true)
@@ -138,6 +139,9 @@ func TestMergeLineStalledChecksQuestion(t *testing.T) {
 			}
 			if !strings.Contains(e.Question.Ask, c.want) || !strings.Contains(e.Handoff, c.want) {
 				t.Errorf("ask %q, handoff %q lack %q", e.Question.Ask, e.Handoff, c.want)
+			}
+			if n := len(e.Question.Options); n != c.options || strings.Contains(e.Question.Options[1].Choice, "required_checks") != (c.options == 3) {
+				t.Errorf("options %+v, want %d", e.Question.Options, c.options)
 			}
 		})
 	}

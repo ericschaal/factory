@@ -65,19 +65,20 @@ func waitChecks(v View, wait Wait, now time.Time) Action {
 	if m.Restarts == 0 && RestartCI(v) {
 		return RestartChecks{Head: head}
 	}
-	quiet := now.Sub(since).Round(time.Minute)
+	waited := now.Sub(since).Round(time.Minute)
 	missing := "no check has reported"
+	options := []contract.Option{{Choice: "Start CI on the branch (push to it, or rerun the workflow), then OK", Consequence: "the bead waits for its checks again, with a new deadline."}}
 	if len(v.CI.Missing) > 0 {
 		missing = "required checks that never reported: " + strings.Join(v.CI.Missing, ", ")
+		options = append(options, contract.Option{Choice: "Take them out of required_checks in the repo's config and restart the factory, then OK",
+			Consequence: "the bead merges once the checks that still report pass."})
 	}
+	options = append(options, contract.Option{Choice: "Merge the PR by hand, then OK", Consequence: "the bead is closed as merged."})
 	return Escalate{Mode: runrec.ModeStalled,
-		Handoff: fmt.Sprintf("nothing has run at %s for %s after %d CI restarts; %s", head, quiet, m.Restarts, missing),
+		Handoff: fmt.Sprintf("waited %s at %s with no check running, after %d CI restarts; %s", waited, head, m.Restarts, missing),
 		Question: &contract.Question{
-			Proposal: "I'll wait for its checks again once you have started CI, since nothing has run on it and every PR behind it waits.",
-			Ask:      fmt.Sprintf("The PR heads the merge line, but nothing has run at %s for %s; %s.", short(head), quiet, missing),
-			Options: []contract.Option{
-				{Choice: "Start CI on the branch (push to it, or rerun the workflow), then OK", Consequence: "the bead waits for its checks again, with a new deadline."},
-				{Choice: "Take the missing checks out of required_checks in the repo's config, then OK", Consequence: "the bead merges once the checks that still report pass."},
-			},
-			Pick: "A", Why: "GitHub most likely dropped the event that starts CI."}}
+			Proposal: "I'll wait for its checks again once you have started CI, since none is running and every PR behind it waits.",
+			Ask:      fmt.Sprintf("The PR heads the merge line and has waited %s at %s with no check running; %s.", waited, short(head), missing),
+			Options:  options,
+			Pick:     "A", Why: "GitHub most likely dropped the event that starts CI."}}
 }

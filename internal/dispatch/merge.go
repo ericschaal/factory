@@ -36,23 +36,27 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View,
 // restartChecks restarts CI on a merge-line PR whose checks stopped
 // reporting, as pipeline.waitChecks decided: it brings the branch up to date
 // with the base, then records the restart at the head the PR has after it, so
-// the restart counts there. A failed update counts too, at the old head, so
-// the next deadline asks the lead instead of trying again; a conflict sends
-// the bead to its author and records nothing.
+// the restart counts there. An update GitHub refused counts too, at the old
+// head, so the next deadline asks the lead instead of trying again; no answer
+// from GitHub records nothing, and a conflict sends the bead to its author.
 func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) {
 	b := v.Bead
 	base := r.Cfg.Repo.DefaultBranch
 	err := r.GH.UpdateBranch(ctx, v.PR.Number)
-	if err != nil && isConflict(err) {
+	switch {
+	case err != nil && github.Transient(err):
+		d.logf("%s %s: update branch to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
+		return
+	case err != nil && isConflict(err):
 		d.updateConflicts(ctx, r, v)
 		return
 	}
-	head, handoff := a.Head, "nothing ran at "+a.Head+"; updating the branch from "+base+" to start CI failed: "
+	head, handoff := a.Head, "no check running at "+a.Head+"; updating the branch from "+base+" to start CI failed: "
 	if err != nil {
 		d.logf("%s %s: update branch to restart CI: %v", r.Name, b.ID, err)
 		handoff += oneLine(err.Error(), 300)
 	} else {
-		handoff = "nothing ran at " + a.Head + "; merged " + base + " into the branch to start CI"
+		handoff = "no check running at " + a.Head + "; merged " + base + " into the branch to start CI"
 		if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
 			head = pr.HeadRefOid
 		}
