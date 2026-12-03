@@ -10,6 +10,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -213,4 +214,26 @@ func Classify(run string, after *beads.Bead, s State, e Exit) Outcome {
 		return Outcome{Kind: Escalated}
 	}
 	return Outcome{Kind: Advanced}
+}
+
+// LostPlans are the headless plan runs in evs, a repo's event log, that a
+// restart left behind: started, never ended, not live in this dispatcher, and
+// with a pid file still there (pidFile, by run id). Only the dispatcher that
+// started a run removes its pid file when the process ends, so a plan that
+// ended under the old dispatcher has none, logged end or not. It returns
+// their plan.started events, in log order.
+func LostPlans(evs []events.Event, live, pidFile map[string]bool) []events.Event {
+	ended := map[string]bool{}
+	for _, e := range evs {
+		if e.Event == events.PlanEnded {
+			ended[e.Run] = true
+		}
+	}
+	var out []events.Event
+	for _, e := range evs {
+		if e.Event == events.PlanStarted && !ended[e.Run] && !live[e.Run] && pidFile[e.Run] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
