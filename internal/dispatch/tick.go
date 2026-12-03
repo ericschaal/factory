@@ -112,7 +112,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.closeOutWaiting(ctx, r, blocked)
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
-	d.maybeRefine(ctx, r, ctrl)
+	d.maybeRefine(ctx, r, ctrl, fetched)
 }
 
 // dropRequested carries out the drop requests on beads in any status but
