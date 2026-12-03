@@ -1,0 +1,199 @@
+package dispatch
+
+import (
+	"bufio"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
+)
+
+func readyBead(key, title string) contract.PlannedBead {
+	return contract.PlannedBead{Key: key, Title: title, Type: "task", Description: "why it matters", Criteria: []string{"it works"},
+		Design: "x.go. Out of scope: the rest.", Size: "s", Priority: 2, Deps: []string{}, Ready: true}
+}
+
+// applyIn checks and applies a plan as conversation conv would.
+func (h *harness) applyIn(conv string, p contract.Plan) (map[string]string, error) {
+	h.t.Helper()
+	raw, _ := json.Marshal(p)
+	p, err := CheckPlan(h.ctx, h.r, raw, conv)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive", conv); err != nil {
+		h.t.Fatal(err)
+	}
+	ids := map[string]string{}
+	all, _ := h.bd.List(h.ctx, "open,deferred", "")
+	for _, b := range all {
+		ids[b.Title] = b.ID
+	}
+	return ids, nil
+}
+
+func (h *harness) gone(id string) bool {
+	_, err := h.bd.Show(h.ctx, id)
+	return err != nil
+}
+
+// In a factory plan conversation, what apply files ready is a draft: no
+// stage, so no run picks it up, until the lead's go queues it.
+func TestE2EPlanDrafts(t *testing.T) {
+	h := newHarness(t, 1, true)
+	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	queued := h.bead("Queued already", "q.txt", "q\n")
+
+	g := readyBead("g", "Groomed idea")
+	g.ID = old
+	q := readyBead("q", "Queued already")
+	q.ID = queued
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, q}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := h.show(ids["New A"])
+	if a.Stage() != "" || !a.Has(beads.Draft) || a.DraftConversation() != "c1" || !a.Has(beads.DraftFiled) {
+		t.Errorf("filed: %v", a.Labels)
+	}
+	if gb := h.show(old); gb.Stage() != "" || gb.DraftConversation() != "c1" || gb.Has(beads.DraftFiled) {
+		t.Errorf("groomed: %v", gb.Labels)
+	}
+	if qb := h.show(queued); qb.Stage() != beads.StageImplement || qb.Has(beads.Draft) {
+		t.Errorf("grooming took queued work out of the pipeline: %v", qb.Labels)
+	}
+
+	h.tick()
+	if b := h.show(a.ID); b.Assignee != "" || b.Status != "open" {
+		t.Errorf("a run took the draft: %+v", b)
+	}
+
+	// Another conversation can neither groom, withdraw nor settle c1's drafts.
+	ga := readyBead("x", "New A")
+	ga.ID = a.ID
+	if _, err := h.applyIn("c2", contract.Plan{Beads: []contract.PlannedBead{ga}}); err == nil || !strings.Contains(err.Error(), "another planning conversation") {
+		t.Errorf("c2 groomed c1's draft: %v", err)
+	}
+	if _, err := h.applyIn("c2", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{a.ID}}); err == nil {
+		t.Error("c2 withdrew c1's draft")
+	}
+	if _, err := SettleDrafts(h.ctx, h.r, "c2", false); err != nil || h.gone(a.ID) {
+		t.Errorf("c2 discarded c1's draft: %v", err)
+	}
+
+	// No: the filed draft goes, the bead that existed before stays, not ready.
+	if _, err := SettleDrafts(h.ctx, h.r, "c1", false); err != nil {
+		t.Fatal(err)
+	}
+	if !h.gone(a.ID) {
+		t.Error("the filed draft was not deleted")
+	}
+	if gb := h.show(old); gb.Has(beads.Draft) || gb.Stage() != "" || len(gb.DraftLabels()) != 0 || gb.Title != "Groomed idea" {
+		t.Errorf("the existing bead: %+v", gb)
+	}
+	if qb := h.show(queued); qb.Stage() != beads.StageImplement {
+		t.Errorf("discard touched queued work: %v", qb.Labels)
+	}
+}
+
+// Go queues each draft once, at the stage it was planned for.
+func TestE2EPlanGo(t *testing.T) {
+	h := newHarness(t, 0, true)
+	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	if err := h.bd.Update(h.ctx, old, "eric", beads.Update{Status: "deferred"}); err != nil {
+		t.Fatal(err)
+	}
+	g := readyBead("g", "Groomed idea")
+	g.ID = old
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if _, err := SettleDrafts(h.ctx, h.r, "c1", true); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{ids["New A"], old} {
+			b := h.show(id)
+			stages := slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return !strings.HasPrefix(l, "stage:") })
+			if !slices.Equal(stages, []string{beads.StageImplement}) || len(b.DraftLabels()) != 0 || b.Status != "open" {
+				t.Errorf("go #%d, %s: %s %v", i+1, id, b.Status, b.Labels)
+			}
+		}
+	}
+	if n := len(h.records(old)); n != 2 {
+		t.Errorf("%d records on the groomed bead, want the plan's and one queue", n)
+	}
+}
+
+// The lead rejects a bead mid-conversation: the plan withdraws it.
+func TestE2EPlanWithdraw(t *testing.T) {
+	h := newHarness(t, 0, true)
+	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	g := readyBead("g", "Groomed idea")
+	g.ID = old
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{old}}); err == nil || h.gone(old) {
+		t.Errorf("withdrew a bead that existed before: %v", err)
+	}
+	if _, err := h.applyIn("", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{ids["New A"]}}); err == nil || h.gone(ids["New A"]) {
+		t.Errorf("withdrew outside the conversation: %v", err)
+	}
+	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{ids["New A"]}}); err != nil || !h.gone(ids["New A"]) {
+		t.Errorf("withdraw: %v", err)
+	}
+}
+
+// When the conversation ends, the lead sees its drafts and answers once; no
+// answer leaves them for the next factory plan, which asks again.
+func TestE2EAskGo(t *testing.T) {
+	h := newHarness(t, 0, true)
+	dir := t.TempDir()
+	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := ids["New A"]
+	live, err := LockConversation(dir, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := Leftover(h.ctx, h.r, dir); len(left) != 0 {
+		t.Errorf("a live conversation's drafts are leftovers: %v", left)
+	}
+	var out strings.Builder
+	if err := AskGo(h.ctx, h.r, "c1", bufio.NewReader(strings.NewReader("")), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), a) || !strings.Contains(out.String(), "New A") || !h.show(a).Has(beads.Draft) {
+		t.Errorf("no answer:\n%s", out.String())
+	}
+	live.Close() // the terminal was killed
+
+	left, _ := Leftover(h.ctx, h.r, dir)
+	if !slices.Equal(left, []string{"c1"}) {
+		t.Fatalf("leftovers %v", left)
+	}
+	out.Reset()
+	if err := AskGo(h.ctx, h.r, "c1", bufio.NewReader(strings.NewReader("go\n")), &out); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(a); b.Stage() != beads.StageImplement || b.Has(beads.Draft) {
+		t.Errorf("go: %v\n%s", b.Labels, out.String())
+	}
+
+	ids, _ = h.applyIn("c3", contract.Plan{Beads: []contract.PlannedBead{readyBead("b", "New B")}})
+	out.Reset()
+	if err := AskGo(h.ctx, h.r, "c3", bufio.NewReader(strings.NewReader("not yet\n")), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !h.gone(ids["New B"]) {
+		t.Errorf("anything but go discards:\n%s", out.String())
+	}
+}

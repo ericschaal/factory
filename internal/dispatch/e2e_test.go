@@ -1236,7 +1236,7 @@ func TestE2EPlanApply(t *testing.T) {
 	bad.Beads[0].Deps = []string{"nope"}
 	raw, _ := json.Marshal(bad)
 	before, _ := h.bd.List(h.ctx, "open", "")
-	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
+	if _, err := CheckPlan(h.ctx, h.r, raw, ""); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
 		t.Fatalf("bad plan: %v", err)
 	}
 	if after, _ := h.bd.List(h.ctx, "open", ""); len(after) != len(before) {
@@ -1244,11 +1244,11 @@ func TestE2EPlanApply(t *testing.T) {
 	}
 
 	raw, _ = json.Marshal(plan)
-	p, err := CheckPlan(h.ctx, h.r, raw)
+	p, err := CheckPlan(h.ctx, h.r, raw, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive")
+	table, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive", "")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, table)
 	}

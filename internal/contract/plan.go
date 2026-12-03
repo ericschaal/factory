@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/ericschaal/factory/internal/beads"
 )
 
 // Plan is what the product owner files: new beads, beads groomed in place, and an
@@ -13,6 +15,7 @@ import (
 type Plan struct {
 	Beads    []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
 	Adopt    *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline."`
+	Withdraw []string      `json:"withdraw,omitempty" desc:"With the lead only: ids of drafts this conversation filed that the lead rejected; they are deleted."`
 	Question *Question     `json:"question,omitempty" desc:"Headless only: what the lead must decide before the beads it touches can be planned."`
 	Notes    string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
 }
@@ -31,7 +34,7 @@ type PlannedBead struct {
 	Area        string   `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
 	Deps        []string `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
 	Parent      string   `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
-	Ready       bool     `json:"ready" desc:"It meets the whole bar and goes to stage:implement (stage:ci when adopted). False files it for more planning."`
+	Ready       bool     `json:"ready" desc:"It meets the whole bar and goes to stage:implement (stage:ci when adopted), with the lead as a draft until the lead says go. False files it for more planning."`
 }
 
 // Adopt brings a branch made outside the factory into the pipeline under one
@@ -43,14 +46,21 @@ type Adopt struct {
 
 // Existing is what bd knows about a bead a plan refers to.
 type Existing struct {
-	ID, Title, Status, Stage, Type string
+	ID, Title, Status, Stage, Type, Assignee string
+	// DraftOf is the planning conversation whose draft it is, "" if none.
+	DraftOf string
+	// Filed: that conversation filed it, rather than groomed a bead that
+	// existed before.
+	Filed bool
 }
 
 // Check holds a structurally valid plan against the beads that exist: every
-// bead meets the bar it claims, references resolve, deps have no cycle, and
-// nothing is filed twice. byID and byTitle (lower-cased) index the open and
+// bead meets the bar it claims, references resolve, deps have no cycle,
+// nothing is filed twice, and only the conversation's own drafts are
+// groomed or withdrawn. conversation is the planning conversation applying
+// it, "" outside one. byID and byTitle (lower-cased) index the open and
 // recently closed beads.
-func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error {
+func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[string]Existing) error {
 	var errs []string
 	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
 	keys := map[string]PlannedBead{}
@@ -78,6 +88,8 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 				add("%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
 			case e.Stage != "" && e.Stage != "stage:implement":
 				add("%s/id: %s is past planning (%s)", at, b.ID, e.Stage)
+			case e.DraftOf != "" && e.DraftOf != conversation:
+				add("%s/id: %s is a draft of another planning conversation; it waits for the lead's answer there", at, b.ID)
 			}
 		}
 		if b.Type == "epic" {
@@ -135,6 +147,30 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 			if e, ok := byID[b.Parent]; ok && e.Type != "" && e.Type != "epic" {
 				add("%s/parent: %s is not an epic", at, b.Parent)
 			}
+		}
+	}
+	used := map[string]bool{}
+	for _, b := range p.Beads {
+		for _, ref := range append([]string{b.ID, b.Parent}, b.Deps...) {
+			used[ref] = true
+		}
+	}
+	for i, id := range p.Withdraw {
+		at := fmt.Sprintf("/withdraw/%d", i)
+		e, ok := byID[id]
+		switch {
+		case conversation == "":
+			add("%s: only a factory plan conversation withdraws its drafts", at)
+		case !ok:
+			add("%s: no bead %s", at, id)
+		case e.DraftOf != conversation:
+			add("%s: %s is not a draft of this conversation", at, id)
+		case !e.Filed:
+			add("%s: %s existed before this conversation; withdraw deletes only beads it filed (groom it with ready false instead)", at, id)
+		case e.Assignee != "":
+			add("%s: %s is held by %s", at, id, e.Assignee)
+		case used[id]:
+			add("%s: %s is withdrawn and used in this plan", at, id)
 		}
 	}
 	if c := cycle(p.Beads); c != nil {
@@ -235,9 +271,8 @@ func (b PlannedBead) Acceptance() string {
 	return s.String()
 }
 
-// Labels are the labels the bead carries: size, area, and the stage when it
-// is ready (stage:ci when it is adopted).
-func (b PlannedBead) Labels(adopted bool) []string {
+// Labels are the bead's size and area.
+func (b PlannedBead) Labels() []string {
 	var out []string
 	if b.Size == "s" || b.Size == "m" {
 		out = append(out, "size:"+b.Size)
@@ -245,11 +280,28 @@ func (b PlannedBead) Labels(adopted bool) []string {
 	if b.Area != "" {
 		out = append(out, "area:"+b.Area)
 	}
+	return out
+}
+
+// Gate are the labels that take a ready bead into the pipeline: its stage
+// (stage:ci when it is adopted). In a planning conversation (draftOf) they
+// are the draft labels instead, which hold it until the lead's go gives it
+// that stage; filed says the conversation created the bead. A bead that is
+// not ready gets none.
+func (b PlannedBead) Gate(adopted bool, draftOf string, filed bool) []string {
+	stage := beads.StageImplement
 	switch {
 	case adopted:
-		out = append(out, "stage:ci")
-	case b.Ready:
-		out = append(out, "stage:implement")
+		stage = beads.StageCI
+	case !b.Ready:
+		return nil
+	}
+	if draftOf == "" {
+		return []string{stage}
+	}
+	out := []string{beads.Draft, beads.DraftOf(draftOf), beads.DraftTo(stage)}
+	if filed {
+		out = append(out, beads.DraftFiled)
 	}
 	return out
 }

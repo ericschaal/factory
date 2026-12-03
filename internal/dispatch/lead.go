@@ -276,10 +276,10 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 		err := errNoResult
 		var p contract.Plan
 		if res.Structured != nil {
-			p, err = CheckPlan(ctx, r, res.Structured)
+			p, err = CheckPlan(ctx, r, res.Structured, "") // headless: ready beads take their stage
 		}
 		if err == nil {
-			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID)
+			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID, "")
 			msg := table
 			if err != nil {
 				msg += "\nStopped: " + err.Error()

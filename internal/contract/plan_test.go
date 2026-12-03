@@ -1,8 +1,11 @@
 package contract
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ericschaal/factory/internal/beads"
 )
 
 func bead(key string, edit ...func(*PlannedBead)) PlannedBead {
@@ -20,46 +23,61 @@ func TestPlanCheck(t *testing.T) {
 		"b-2": {ID: "b-2", Title: "Busy", Status: "in_progress", Stage: "stage:implement"},
 		"b-3": {ID: "b-3", Title: "Reviewing", Status: "open", Stage: "stage:review"},
 		"e-1": {ID: "e-1", Title: "An epic", Status: "open", Type: "epic"},
+		"d-1": {ID: "d-1", Title: "Filed here", Status: "open", DraftOf: "c1", Filed: true},
+		"d-2": {ID: "d-2", Title: "Groomed here", Status: "open", DraftOf: "c1"},
+		"d-3": {ID: "d-3", Title: "Filed elsewhere", Status: "open", DraftOf: "c2", Filed: true},
 	}
 	byTitle := map[string]Existing{"old one": byID["b-1"]}
 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
+	withdraw := func(ids ...string) Plan { return Plan{Beads: []PlannedBead{}, Withdraw: ids} }
 	cases := []struct {
 		name string
+		conv string // the planning conversation; "" outside one
 		p    Plan
 		want string
 	}{
-		{"epic with children", Plan{Beads: []PlannedBead{bead("e", epic), bead("a", func(b *PlannedBead) { b.Parent = "e" }),
+		{"epic with children", "", Plan{Beads: []PlannedBead{bead("e", epic), bead("a", func(b *PlannedBead) { b.Parent = "e" }),
 			bead("b", func(b *PlannedBead) { b.Parent = "e"; b.Deps = []string{"a"} })}}, ""},
-		{"groom", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
-		{"existing parent and dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"b-1"} })}}, ""},
-		{"not ready may lack the bar", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready, b.Criteria, b.Design = false, nil, "" })}}, ""},
-		{"filed twice", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
-		{"duplicate key", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},
-		{"duplicate title", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
-		{"groom unknown", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
-		{"groom busy", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
-		{"groom past planning", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "past planning"},
-		{"ready without criteria", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
-		{"ready without out of scope", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
-		{"bug without steps", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Type = "bug" })}}, "Steps to Reproduce"},
-		{"epic sized", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Size = "m" })}}, "an epic has size none"},
-		{"epic ready", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Ready = true })}}, "never takes a stage"},
-		{"task with no size", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Size = "none" })}}, "only an epic has size none"},
-		{"dangling dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"zz"} })}}, `"zz" is neither`},
-		{"parent not an epic", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Parent = "a" })}}, "is not an epic"},
-		{"existing parent not an epic", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
+		{"groom", "", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
+		{"existing parent and dep", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"b-1"} })}}, ""},
+		{"not ready may lack the bar", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready, b.Criteria, b.Design = false, nil, "" })}}, ""},
+		{"filed twice", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
+		{"duplicate key", "", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},
+		{"duplicate title", "", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
+		{"groom unknown", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
+		{"groom busy", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
+		{"groom past planning", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "past planning"},
+		{"ready without criteria", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
+		{"ready without out of scope", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
+		{"bug without steps", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Type = "bug" })}}, "Steps to Reproduce"},
+		{"epic sized", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Size = "m" })}}, "an epic has size none"},
+		{"epic ready", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Ready = true })}}, "never takes a stage"},
+		{"task with no size", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Size = "none" })}}, "only an epic has size none"},
+		{"dangling dep", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"zz"} })}}, `"zz" is neither`},
+		{"parent not an epic", "", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Parent = "a" })}}, "is not an epic"},
+		{"existing parent not an epic", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
 			b.Parent = "b-1"
 			byID["b-1"] = Existing{ID: "b-1", Status: "open", Type: "task"}
 		})}}, "b-1 is not an epic"},
-		{"self dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "depend on itself"},
-		{"cycle", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
-		{"adopt", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
-		{"adopt unknown key", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},
-		{"adopt not ready", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready = false })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
+		{"self dep", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "depend on itself"},
+		{"cycle", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
+		{"adopt", "", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
+		{"adopt unknown key", "", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},
+		{"withdraw a draft filed here", "c1", withdraw("d-1"), ""},
+		{"withdraw outside a conversation", "", withdraw("d-1"), "only a factory plan conversation"},
+		{"withdraw another conversation's draft", "c1", withdraw("d-3"), "not a draft of this conversation"},
+		{"withdraw a bead that existed before", "c1", withdraw("d-2"), "existed before this conversation"},
+		{"withdraw queued work", "c1", withdraw("b-1"), "not a draft of this conversation"},
+		{"withdraw unknown", "c1", withdraw("b-9"), "no bead b-9"},
+		{"withdraw and depend on it", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"d-1"} })}, Withdraw: []string{"d-1"}}, "withdrawn and used"},
+		{"groom own draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-2"; b.Title = "Groomed here" })}}, ""},
+		{"groom another conversation's draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-3"; b.Title = "Filed elsewhere" })}}, "draft of another planning conversation"},
+		{"groom a draft by hand", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-2"; b.Title = "Groomed here" })}}, "draft of another planning conversation"},
+		{"adopt not ready", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready = false })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := c.p.Check(byID, byTitle)
+			err := c.p.Check(c.conv, byID, byTitle)
 			switch {
 			case c.want == "" && err != nil:
 				t.Errorf("got %v, want no error", err)
@@ -83,16 +101,52 @@ func TestPlanOrderAndLabels(t *testing.T) {
 	if strings.Join(got, ",") != "e,b,c" {
 		t.Errorf("order %v", got)
 	}
-	if l := p.Beads[1].Labels(false); strings.Join(l, ",") != "size:s,area:ui,stage:implement" {
+	if l := p.Beads[1].Labels(); strings.Join(l, ",") != "size:s,area:ui" {
 		t.Errorf("labels %v", l)
 	}
-	if l := p.Beads[1].Labels(true); l[len(l)-1] != "stage:ci" {
-		t.Errorf("adopted labels %v", l)
-	}
-	if l := p.Beads[2].Labels(false); len(l) != 0 {
+	if l := p.Beads[2].Labels(); len(l) != 0 {
 		t.Errorf("epic labels %v", l)
 	}
 	if a := p.Beads[0].Acceptance(); a != "- [ ] it works\n" {
 		t.Errorf("acceptance %q", a)
+	}
+}
+
+// Outside a planning conversation a ready bead takes its stage; inside one
+// it is a draft with no stage, which only the lead's go queues.
+func TestPlanGate(t *testing.T) {
+	ready, notReady := bead("a"), bead("n", func(b *PlannedBead) { b.Ready = false })
+	draft := func(stage string, filed bool) []string {
+		l := []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(stage)}
+		if filed {
+			l = append(l, beads.DraftFiled)
+		}
+		return l
+	}
+	for _, tt := range []struct {
+		name    string
+		b       PlannedBead
+		adopted bool
+		draftOf string
+		filed   bool
+		want    []string
+	}{
+		{"by hand", ready, false, "", true, []string{beads.StageImplement}},
+		{"adopted by hand", ready, true, "", true, []string{beads.StageCI}},
+		{"filed in a conversation", ready, false, "c1", true, draft(beads.StageImplement, true)},
+		{"groomed in a conversation", ready, false, "c1", false, draft(beads.StageImplement, false)},
+		{"adopted in a conversation", ready, true, "c1", true, draft(beads.StageCI, true)},
+		{"not ready by hand", notReady, false, "", true, nil},
+		{"not ready in a conversation", notReady, false, "c1", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.b.Gate(tt.adopted, tt.draftOf, tt.filed)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("Gate = %v, want %v", got, tt.want)
+			}
+			if tt.draftOf != "" && slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, "stage:") }) {
+				t.Errorf("a draft has a stage label: %v", got)
+			}
+		})
 	}
 }
