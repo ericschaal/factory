@@ -46,6 +46,7 @@ func (sh *shellInfo) parse(line string, depth int) {
 		w        strings.Builder
 		inWord   bool
 		quoted   bool      // the word so far has quoting in it
+		redirect bool      // the command so far has a redirection
 		pending  byte      // 'o' output target, 'i' input, 'h' heredoc delimiter
 		heredocs []heredoc // heredocs whose bodies start at the next newline
 	)
@@ -58,6 +59,9 @@ func (sh *shellInfo) parse(line string, depth int) {
 		inWord = false
 		wasQuoted := quoted
 		quoted = false
+		if pending != 0 {
+			redirect = true
+		}
 		switch pending {
 		case 'o':
 			if word != "/dev/null" && word != "/dev/stdout" && word != "/dev/stderr" {
@@ -73,8 +77,8 @@ func (sh *shellInfo) parse(line string, depth int) {
 	}
 	endCmd := func() {
 		endWord()
-		sh.add(words, depth)
-		words = nil
+		sh.add(words, depth, redirect)
+		words, redirect = nil, false
 	}
 	sub := func(inner string) {
 		sh.substitutes = true
@@ -363,8 +367,12 @@ var gitValueOptions = map[string]bool{"-C": true, "-c": true, "--git-dir": true,
 	"--namespace": true, "--exec-path": true, "--config-env": true, "--super-prefix": true}
 
 // add normalizes one command's words and records it, with the scripts it
-// runs through a shell or eval.
-func (sh *shellInfo) add(words []string, depth int) {
+// runs through a shell or eval. A command that runs no program but still
+// does something (a redirection, an assignment, a bare wrapper) is recorded
+// as the empty command, so a rule judges it too; only shell keywords alone
+// are nothing.
+func (sh *shellInfo) add(words []string, depth int, redirect bool) {
+	acts := redirect
 	for len(words) > 0 {
 		switch first := words[0]; {
 		case first == "{" || first == "}" || first == "!" || first == "if" || first == "then" ||
@@ -372,8 +380,9 @@ func (sh *shellInfo) add(words []string, depth int) {
 			first == "fi" || first == "done" || first == "esac":
 			words = words[1:]
 		case assignRE.MatchString(first):
-			words = words[1:]
+			words, acts = words[1:], true
 		case isWrapper(filepath.Base(first)):
+			acts = true
 			name := filepath.Base(first)
 			words = words[1:]
 			for len(words) > 0 && (strings.HasPrefix(words[0], "-") || assignRE.MatchString(words[0])) {
@@ -392,6 +401,9 @@ func (sh *shellInfo) add(words []string, depth int) {
 		default:
 			goto normalized
 		}
+	}
+	if acts {
+		sh.commands = append(sh.commands, "")
 	}
 	return
 normalized:
