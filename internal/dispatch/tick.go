@@ -42,13 +42,15 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 
 	// Busy areas: a live run's, and those with a PR in flight, including
-	// beads waiting on the lead or held by hand.
-	held, err := r.BD.List(ctx, "in_progress,blocked", "")
+	// beads waiting on the lead or held by hand. Reusing inProgress avoids
+	// listing it twice; a bead dropped earlier in this tick may keep its
+	// area busy until the next tick.
+	blocked, err := r.BD.List(ctx, "blocked", "")
 	if err != nil {
 		d.logf("%s: bd list: %v", r.Name, err)
 		return
 	}
-	busy := pipeline.BusyAreas(append(held, open...))
+	busy := pipeline.BusyAreas(slices.Concat(inProgress, blocked, open))
 	for _, lr := range d.liveIn(r) {
 		if a := lr.bead.Area(); a != "" {
 			busy[a] = true
