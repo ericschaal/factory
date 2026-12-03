@@ -263,8 +263,8 @@ func prPrelude(v View, stage string, p Policy) Action {
 	return nil
 }
 
-// WaitingPR decides for a bead past implement that waits on the lead
-// (blocked, needs-human): a PR merged or closed meanwhile closes it out the
+// WaitingPR decides for a blocked bead past implement, waiting on the lead
+// or held by them: a PR merged or closed meanwhile closes it out the
 // same way as at any other stage; otherwise it keeps waiting, so nil.
 func WaitingPR(pr *github.PR) Action {
 	switch {

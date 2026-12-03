@@ -109,7 +109,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
 	}
 	if fetched {
-		d.closeOutWaiting(ctx, r)
+		d.closeOutWaiting(ctx, r, blocked)
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
 	d.maybeRefine(ctx, r, ctrl)
@@ -240,15 +240,12 @@ func (r *Repo) mainChecks(ctx context.Context) (github.CI, *github.Commit, error
 	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, nil
 }
 
-// closeOutWaiting closes out a bead that waits on the lead but whose PR was
-// merged or closed on GitHub meanwhile, as pipeline.WaitingPR decides.
-func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo) {
-	waiting, err := r.BD.List(ctx, "blocked", beads.NeedsHuman)
-	if err != nil {
-		return
-	}
-	for i := range waiting {
-		b := &waiting[i]
+// closeOutWaiting closes out a blocked bead, waiting on the lead or held by
+// them after Take it over, whose PR was merged or closed on GitHub meanwhile,
+// as pipeline.WaitingPR decides.
+func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []beads.Bead) {
+	for i := range blocked {
+		b := &blocked[i]
 		if s := b.Stage(); s == "" || s == beads.StageImplement || b.Has(beads.DropRequested) {
 			continue
 		}
