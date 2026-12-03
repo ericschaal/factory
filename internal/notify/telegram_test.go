@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -117,6 +118,59 @@ func TestTokenNotInOnError(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no polling error reported")
+	}
+}
+
+func TestScrubbedKeepsChain(t *testing.T) {
+	errNotFound := errors.New("not found")
+	tests := map[string]struct {
+		err     error
+		target  error
+		wantMsg string
+	}{
+		"token in message": {
+			err:     fmt.Errorf("post https://api/botSECRET/sendMessage: %w", context.Canceled),
+			target:  context.Canceled,
+			wantMsg: "post https://api/bot<token>/sendMessage: context canceled",
+		},
+		"no token in message": {
+			err:     fmt.Errorf("getUpdates: %w", errNotFound),
+			target:  errNotFound,
+			wantMsg: "getUpdates: not found",
+		},
+	}
+	tg := &Telegram{Token: "SECRET"}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := tg.scrubbed(tc.err)
+			if got.Error() != tc.wantMsg {
+				t.Errorf("Error() = %q, want %q", got.Error(), tc.wantMsg)
+			}
+			if strings.Contains(got.Error(), "SECRET") {
+				t.Errorf("token leaked: %q", got.Error())
+			}
+			if !errors.Is(got, tc.target) {
+				t.Errorf("errors.Is(%v, %v) = false", got, tc.target)
+			}
+		})
+	}
+}
+
+func TestScrubbedPassesThrough(t *testing.T) {
+	err := errors.New("botSECRET")
+	tests := map[string]struct {
+		tg  *Telegram
+		err error
+	}{
+		"nil error":   {tg: &Telegram{Token: "SECRET"}, err: nil},
+		"empty token": {tg: &Telegram{}, err: err},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.tg.scrubbed(tc.err); got != tc.err {
+				t.Errorf("scrubbed(%v) = %v, want it unchanged", tc.err, got)
+			}
+		})
 	}
 }
 

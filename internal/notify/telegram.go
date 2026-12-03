@@ -71,8 +71,18 @@ func (t *Telegram) scrubbed(err error) error {
 	if err == nil || t.Token == "" {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), t.Token, "<token>"))
+	return &scrubbedErr{msg: strings.ReplaceAll(err.Error(), t.Token, "<token>"), err: err}
 }
+
+// scrubbedErr shows a message without the token but still unwraps to the
+// original error, so errors.Is and errors.As reach it.
+type scrubbedErr struct {
+	msg string
+	err error
+}
+
+func (e *scrubbedErr) Error() string { return e.msg }
+func (e *scrubbedErr) Unwrap() error { return e.err }
 
 // Send posts a message, with one button per option.
 func (t *Telegram) Send(ctx context.Context, m Message) error {
