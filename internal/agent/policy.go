@@ -62,15 +62,17 @@ type ToolCall struct {
 type family struct {
 	tools []string // Claude Code's names; a rule naming any of them applies
 	kind  string   // "path", "command" or "" (rules with a specifier never allow)
+	free  bool     // needs no permission in Claude Code: every run may use it
 }
 
 var (
-	readFamily  = family{[]string{"Read", "Grep", "Glob"}, "path"}
-	editFamily  = family{[]string{"Edit", "Write", "MultiEdit", "NotebookEdit"}, "path"}
-	bashFamily  = family{[]string{"Bash"}, "command"}
-	fetchFamily = family{[]string{"WebFetch"}, ""}
-	webFamily   = family{[]string{"WebSearch"}, ""}
-	taskFamily  = family{[]string{"Task", "Agent"}, ""}
+	readFamily  = family{tools: []string{"Read", "Grep", "Glob"}, kind: "path"}
+	editFamily  = family{tools: []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}, kind: "path"}
+	bashFamily  = family{tools: []string{"Bash"}, kind: "command"}
+	fetchFamily = family{tools: []string{"WebFetch"}, kind: ""}
+	webFamily   = family{tools: []string{"WebSearch"}, kind: ""}
+	taskFamily  = family{tools: []string{"Task", "Agent"}, kind: ""}
+	freeFamily  = family{free: true}
 )
 
 // agyTools maps the tool names agy's PreToolUse hook sees (its step types)
@@ -86,25 +88,29 @@ var agyTools = map[string]family{
 	"read_url_content": fetchFamily, "search_web": webFamily,
 	"invoke_subagent": taskFamily, "define_subagent": taskFamily,
 	"manage_subagents": taskFamily, "browser_subagent": taskFamily,
+	// finish returns the result; the rest only report, wait or ask.
+	"finish": freeFamily, "manage_task": freeFamily, "wait": freeFamily, "wait_5_seconds": freeFamily,
+	"command_status": freeFamily, "ask_question": freeFamily, "send_message": freeFamily,
+	"list_permissions": freeFamily,
 }
 
 // pathArgs are the argument names agy's file tools give their path in.
 var pathArgs = []string{"Path", "AbsolutePath", "TargetFile", "File", "DirectoryPath", "SearchPath", "SearchDirectory"}
 
-// Judge reports whether the call may run, and why not. finish, agy's way of
-// returning the result, always may. A tool no rule can name is refused in a
-// confined run and allowed in another. A tool rules can name needs an allow
-// rule and no deny rule, except in an unconfined run with no allow rules.
-// A command runs only if every command in it would on its own.
+// Judge reports whether the call may run, and why not. A tool that needs no
+// permission (finish, agy's way of returning the result, among them) always
+// may. Any other tool needs an allow rule and no deny rule, except in an
+// unconfined run with no allow rules; a tool no rule can name has no allow
+// rule. A command runs only if every command in it would on its own.
 func (p Policy) Judge(c ToolCall) (bool, string) {
-	if c.Name == "finish" {
-		return true, ""
-	}
 	fam, known := agyTools[c.Name]
 	if !known {
-		if p.Confined {
-			return false, c.Name + " is not one of this run's tools"
+		if !p.Confined && len(p.Allow) == 0 {
+			return true, ""
 		}
+		return false, c.Name + " is not one of this run's tools"
+	}
+	if fam.free {
 		return true, ""
 	}
 	if p.Confined && !p.hasTool(fam) {
