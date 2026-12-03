@@ -59,6 +59,11 @@ func (d *Dispatcher) superviseRuns(ctx context.Context) {
 			go lr.run.Kill()
 		}
 	}
+	d.reapRuns(ctx)
+}
+
+// reapRuns ends the runs whose process has ended.
+func (d *Dispatcher) reapRuns(ctx context.Context) {
 	for _, lr := range d.liveRuns() {
 		select {
 		case res := <-lr.done:
@@ -183,7 +188,14 @@ func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spe
 		return err
 	}
 	lr.run = run
-	go func() { lr.done <- run.Wait() }()
+	done := lr.done
+	go func() {
+		done <- run.Wait()
+		select { // wake Run; a wake already pending covers this one
+		case d.exited <- struct{}{}:
+		default:
+		}
+	}()
 	return nil
 }
 
@@ -357,12 +369,22 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, res agent.Result) {
 	}
 }
 
-// Shutdown stops every live run and puts its bead back. Interrupted runs are
-// not failures.
+// Shutdown applies the results of runs that already ended, then stops every
+// live run and puts its bead back. Interrupted runs are not failures.
 func (d *Dispatcher) Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	d.reapRuns(ctx)
 	for _, lr := range d.liveRuns() {
+		if len(lr.done) > 0 {
+			// Ended, but its result could not be applied (or it ended just
+			// now): the claim stays, and recover applies the log on the next
+			// start.
+			d.mu.Lock()
+			delete(d.runs, lr.id)
+			d.mu.Unlock()
+			continue
+		}
 		lr.run.Kill()
 		res := lr.run.Wait()
 		d.mu.Lock()
