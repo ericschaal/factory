@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // writeRepo writes body as a repo's .factory/config.toml and returns the repo.
@@ -132,6 +133,52 @@ func TestUpdateControlConcurrent(t *testing.T) {
 	}
 	if c.Cap != n {
 		t.Errorf("cap %d after %d updates", c.Cap, n)
+	}
+}
+
+// An update whose change panics or whose save fails releases the lock, so the
+// next update does not block.
+func TestUpdateControlReleasesLock(t *testing.T) {
+	cases := map[string]func(t *testing.T){
+		"panic": func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("no panic")
+				}
+			}()
+			_, _ = UpdateControl(func(*Control) { panic("boom") })
+		},
+		"save fails": func(t *testing.T) {
+			// A directory in the state file's place makes the rename fail.
+			if err := os.Mkdir(controlPath(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := UpdateControl(func(*Control) {}); err == nil {
+				t.Error("no error")
+			}
+			if err := os.Remove(controlPath()); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("FACTORY_HOME", t.TempDir())
+			fail(t)
+			done := make(chan error, 1)
+			go func() {
+				_, err := UpdateControl(func(c *Control) { c.Cap = 3 })
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("next update still waits for the lock")
+			}
+		})
 	}
 }
 
