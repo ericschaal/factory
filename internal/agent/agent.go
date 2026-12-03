@@ -86,6 +86,13 @@ type Backend interface {
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
 }
 
+// Backends returns a backend for each provider this build supports, keyed by
+// the provider prefix of a pinned model id (see Split). The dispatcher and the
+// judgment evals both take theirs from here, so a new adapter reaches both.
+func Backends() map[string]Backend {
+	return map[string]Backend{"claude": &Claude{}}
+}
+
 // resultLine is a stream-json line: the final result, the init line (Model),
 // or a rate_limit_event.
 type resultLine struct {

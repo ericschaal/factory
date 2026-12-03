@@ -298,3 +298,21 @@ func TestSplit(t *testing.T) {
 		})
 	}
 }
+
+func TestBackends(t *testing.T) {
+	for _, c := range []struct {
+		provider string
+		want     bool
+	}{
+		{"claude", true},
+		{"nosuch", false},
+		{"", false},
+	} {
+		t.Run(c.provider, func(t *testing.T) {
+			be, ok := Backends()[c.provider]
+			if ok != c.want || ok && be == nil {
+				t.Fatalf("Backends()[%q] = %v, %v; want present %v", c.provider, be, ok, c.want)
+			}
+		})
+	}
+}
