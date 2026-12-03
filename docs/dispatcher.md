@@ -16,9 +16,11 @@ plan-beads ─▶ stage:implement ─implement-bead─▶ stage:ci ─green─�
 
 Each tick ([internal/dispatch/tick.go](../internal/dispatch/tick.go))
 observes every pipeline bead, asks pure functions in
-[internal/pipeline](../internal/pipeline) what to do, and acts. Anything that
-a person must decide escalates to the lead (`needs-human`, answered on
-Telegram or with `factory answer`).
+[internal/pipeline](../internal/pipeline) what to do, and acts. Agents decide how to
+build things themselves; only goal, scope or risk decisions escalate to the
+lead ([shared/team-lead.md](../shared/team-lead.md)). An escalation leads
+with the recommended path, and the bead (`needs-human`) waits until the lead
+answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 
 ## Decisions
 
@@ -49,6 +51,12 @@ Telegram or with `factory answer`).
 - **A failed check goes to the author first; a runner that did not come is
   rerun before anyone is asked**
   ([`pipeline.TriageCI`](../internal/pipeline/ci.go)).
+- **A check red on main is main's, not the author's.** A PR whose failed
+  checks fail on the default branch's head too waits, outside the merge line
+  so a fix for main can still merge, and the lead hears once per red main
+  head ([`waitForMain`](../internal/pipeline/ci.go),
+  [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
+  people.
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs

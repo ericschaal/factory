@@ -16,8 +16,8 @@ func TestString(t *testing.T) {
 		want []string
 	}{
 		{"crash escalated", Write{Run: "factory-1", Mode: ModeCrash, Outcome: "needs-human", Started: now, Ended: now, Handoff: "failed twice",
-			Question: &contract.Question{Ask: "Retry?", Options: []contract.Option{{Choice: "yes"}, {Choice: "no"}}, Pick: "A", Why: "cheap"}},
-			[]string{"The run ended without a result → needs-human\n", "\nfailed twice\n", "question: Retry?", "Run factory-1."}},
+			Question: &contract.Question{Proposal: "I'll retry.", Ask: "Retry?", Options: []contract.Option{{Choice: "yes"}, {Choice: "no"}}, Pick: "A", Why: "cheap"}},
+			[]string{"The run ended without a result → needs-human\n", "\nfailed twice\n", "\nI'll retry.\n\nRetry?\n\nA) yes\n", "Run factory-1."}},
 		{"review", Write{Run: "factory-2", Skill: SkillReview, Mode: "review", Model: "opus", Outcome: "stage:changes", PR: "https://github.com/o/r/pull/7",
 			Head: "0123456789abcdef", Review: &contract.ReviewRecord{Verdict: "changes", Round: 2}},
 			[]string{"Review, round 2: changes → stage:changes\n", "PR https://github.com/o/r/pull/7 at 0123456789ab. Run factory-2 (opus)."}},

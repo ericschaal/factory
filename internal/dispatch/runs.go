@@ -261,7 +261,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	case pipeline.Escalated:
 		ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("needs-human after %s", dur)
 		_ = r.Log.Add(ev)
-		d.escalated(ctx, r, after, s.Question, s.PR)
+		d.escalated(ctx, r, after, notify.Decision, s.Question, s.PR)
 	case pipeline.Advanced:
 		ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", after.Stage(), dur)
 		_ = r.Log.Add(ev)
@@ -298,18 +298,19 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 	}
 	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id)}
 	if o.Escalate {
-		q := contract.NewQuestion(fmt.Sprintf("%s failed twice in a row at %s. How should it proceed?", lr.start.Skill, after.Stage()),
-			"A, because the run log usually shows a fixable cause.",
-			"Retry: answer with guidance, and the bead goes back to work.")
+		q := &contract.Question{
+			Proposal: "It stopped twice before finishing; last time " + oneLine(cause, 120) + ". I'll try again in a fresh run.",
+			Ask:      fmt.Sprintf("%s failed twice in a row at %s: %s. The run log is %s.", lr.start.Skill, after.Stage(), oneLine(why, 300), logPath(r, lr.id)),
+			Options: []contract.Option{
+				{Choice: "Try again in a fresh run", Consequence: "the bead goes back to work as it is."},
+				{Choice: "Read the run log, then reply with what to change", Consequence: "the next run follows your words."},
+			},
+			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
+		}
 		d.releaseRun(ctx, lr, s, "blocked", o.Mode, why, q)
 		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Failures)
 		_ = r.Log.Add(ev)
-		_ = r.Log.Add(events.Event{Bead: after.ID, Title: after.Title, Event: events.Escalated, Detail: "failed twice"})
-		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: after.ID, Title: after.Title, Link: s.PR,
-			Line:    "Failed twice; last time " + oneLine(cause, 120) + ".",
-			Body:    []string{"Retry, drop, or reply with what to change."},
-			Options: []notify.Option{{Label: "Retry", Data: answerData(r.Name, after.ID, "retry")}, {Label: "Drop", Data: answerData(r.Name, after.ID, "drop")}},
-		}.Message())
+		d.escalated(ctx, r, after, notify.Failed, q, s.PR)
 		return
 	}
 	d.releaseRun(ctx, lr, s, "open", o.Mode, why+" Retrying once in a fresh run.", nil)

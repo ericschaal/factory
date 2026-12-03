@@ -35,6 +35,13 @@ type View struct {
 	State State      // what the bead's records say
 	PR    *github.PR // nil: the bead has no PR
 	CI    github.CI  // the PR's checks on its current head
+	// Main is the checks at the default branch's head, read once per repo
+	// per tick: a check that fails there is not the PR's to fix. State ""
+	// means they were not read.
+	Main github.CI
+	// MainAge is how long ago main's head was committed, by the dispatcher's
+	// clock.
+	MainAge time.Duration
 	// Behind: the base branch has commits the PR lacks, and the repo requires
 	// PRs to be up to date before they merge.
 	Behind   bool
@@ -208,11 +215,14 @@ func prProblem(v View, stage string) Action {
 				Event:   "pr.missing", Detail: "no PR at " + stage + " → implement"}
 		}
 		return Escalate{Mode: runrec.ModeNoPR, Handoff: "no PR found at " + stage + " again",
-			Question: question(
-				"The bead is at "+stage+" but has no PR, again after a new implement run. What should happen?",
-				"A, because a PR opened by hand keeps the work.",
-				"Open the PR for the bead's branch by hand, then answer: the bead goes on from "+stage+".",
-				"Answer as it is: the bead goes back to stage:implement once more.")}
+			Question: &contract.Question{
+				Proposal: "I'll send it back to be built once more, since its pull request is missing a second time.",
+				Ask:      "The bead is at " + stage + " but has no PR, again after a new implement run.",
+				Options: []contract.Option{
+					{Choice: "Send it back to stage:implement once more", Consequence: "a new run opens the PR; the branch's work is kept if it was pushed."},
+					{Choice: "Open the PR for the bead's branch by hand, then answer", Consequence: "the bead goes on from " + stage + "."},
+				},
+				Pick: "A", Why: "it needs nothing from you, and a run that opens the PR is the normal path."}}
 	}
 	if v.PR.State == "CLOSED" {
 		// Closing the PR is a drop. To undo, restore the branch, reopen the PR, then bd reopen.
@@ -242,12 +252,6 @@ func ciHandoff(ci github.CI) string {
 		parts = append(parts, fmt.Sprintf("%s (%s)", c.Label(), c.Link()))
 	}
 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
-}
-
-// question builds a question block. Dropping the bead is never an option:
-// every escalation message has a Drop button.
-func question(q, pick string, options ...string) *contract.Question {
-	return contract.NewQuestion(q, pick, options...)
 }
 
 // ImplementModel picks the implementer: the bead's model: label, else the
@@ -281,7 +285,9 @@ func ReviewModel(m config.Models) string {
 //
 // Before a bead can take a place in the line, its own facts must hold:
 // merged PRs are closed out, new code goes back through CI and review, and a
-// conflict goes back to the author.
+// conflict goes back to the author. A PR whose failed checks all fail on main
+// too waits outside the line, so main's red does not hold it: a fix for main
+// can still merge.
 func MergeLine(views []View, p Policy) map[string]Action {
 	out := map[string]Action{}
 	var line []View
@@ -299,6 +305,10 @@ func MergeLine(views []View, p Policy) map[string]Action {
 				Event:   "review.stale", Detail: "head changed since review → ci"}
 		case conflicting(v.PR):
 			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+		case v.CI.State == "fail" && waitsForMain(v, p):
+			// Red because main is: it waits outside the line, so the line
+			// keeps moving and a fix for main can merge.
+			out[id] = TriageCI(v, beads.StageMerge, p)
 		default:
 			line = append(line, v)
 		}

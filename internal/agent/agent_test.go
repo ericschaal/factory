@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -139,12 +141,51 @@ func TestIsRunRejectsOtherProcesses(t *testing.T) {
 func TestInteractiveArgs(t *testing.T) {
 	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Prompt: "/factory:plan-beads",
 		Confined: true, Tools: []string{"Read", "Bash"}, AllowedTools: []string{"Bash(bd list:*)"}, SystemPrompt: "hi"})
-	want := []string{"--model", "opus", "--plugin-dir", "/p", "--tools", "Read,Bash", "--permission-mode", "dontAsk",
-		"--strict-mcp-config", "--append-system-prompt", "hi", "--allowedTools", "Bash(bd list:*)", "--", "/factory:plan-beads"}
+	want := []string{"--model", "opus", "--plugin-dir", "/p", "--tools", "Read,Bash", "--permission-mode", "default",
+		"--settings", refuseAsks, "--strict-mcp-config", "--append-system-prompt", "hi", "--allowedTools", "Bash(bd list:*)", "--", "/factory:plan-beads"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	if a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p"}); slices.Contains(a, "--tools") || slices.Contains(a, "--permission-mode") {
 		t.Errorf("an unconfined run is confined: %q", a)
+	}
+}
+
+// refuseAsks must be settings Claude Code reads, whose hook prints a refusal
+// for every prompt but the question dialog's.
+func TestRefuseAsks(t *testing.T) {
+	var settings struct {
+		Hooks struct {
+			PermissionRequest []struct {
+				Matcher string
+				Hooks   []struct{ Type, Command string }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(refuseAsks), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(settings.Hooks.PermissionRequest); n != 1 {
+		t.Fatalf("%d PermissionRequest matchers", n)
+	}
+	m := settings.Hooks.PermissionRequest[0]
+	if m.Matcher != "^(?!AskUserQuestion$).*" || len(m.Hooks) != 1 || m.Hooks[0].Type != "command" {
+		t.Fatalf("hook: %+v", m)
+	}
+	out, err := exec.Command("sh", "-c", m.Hooks[0].Command).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		HookSpecificOutput struct {
+			HookEventName string
+			Decision      struct{ Behavior, Message string }
+		}
+	}
+	if err := json.Unmarshal(out, &reply); err != nil {
+		t.Fatalf("hook output %q: %v", out, err)
+	}
+	if h := reply.HookSpecificOutput; h.HookEventName != "PermissionRequest" || h.Decision.Behavior != "deny" || h.Decision.Message == "" {
+		t.Errorf("hook output: %+v", h)
 	}
 }

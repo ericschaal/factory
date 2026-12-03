@@ -45,7 +45,9 @@ factory run
 `plan`, `refine`, …).
 
 **Telegram** (optional): fill in `[telegram]` in `~/.factory/config.toml`;
-the comments there say how. Reply to an escalation to answer it; `/drop`,
+the comments there say how. An escalation offers OK (take the recommended
+path), Stop (drop the bead and close its PR) and Tell me more (the options
+in full); a reply in words answers it too. `/drop`,
 `/status`, `/pause` and `/resume` work there, and any other message starts a
 planning run.
 

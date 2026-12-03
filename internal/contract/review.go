@@ -225,7 +225,7 @@ func (rr ReviewRecord) Handoff() string {
 		return "approved"
 	case "escalate":
 		if rr.Question != nil {
-			return "escalated: " + oneLine(rr.Question.Ask)
+			return "escalated: " + oneLine(rr.Question.Proposal)
 		}
 		return "escalated"
 	}

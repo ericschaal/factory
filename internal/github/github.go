@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
 
@@ -88,8 +89,9 @@ func (c Check) result() string {
 
 // CI is the verdict over a PR's checks on its current head.
 type CI struct {
-	State  string  // "pass", "fail" or "pending"
-	Failed []Check // the failing checks
+	State   string  // "pass", "fail" or "pending"; "" when not read
+	Failed  []Check // the failing checks
+	Pending []Check // the checks reported but not finished
 }
 
 // Evaluate judges checks against the required names. With no required names,
@@ -124,6 +126,7 @@ func Evaluate(checks []Check, required []string) CI {
 		case "fail":
 			ci.Failed = append(ci.Failed, c)
 		case "pending":
+			ci.Pending = append(ci.Pending, c)
 			if ci.State == "pass" {
 				ci.State = "pending"
 			}
@@ -209,6 +212,67 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
 	}
 	sort.Slice(ps, func(i, j int) bool { return ps[i].Number > ps[j].Number })
 	return c.PR(ctx, strconv.Itoa(ps[0].Number))
+}
+
+// Commit is a commit and the checks reported on it.
+type Commit struct {
+	Oid         string
+	CommittedAt time.Time
+	Checks      []Check
+}
+
+// commitChecksQuery reads a ref's commit and its check rollup, in the same
+// shape as a PR's statusCheckRollup.
+const commitChecksQuery = `query($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $ref) {
+      ... on Commit {
+        oid
+        committedDate
+        statusCheckRollup {
+          contexts(first: 100) {
+            nodes {
+              __typename
+              ... on CheckRun { name status conclusion detailsUrl }
+              ... on StatusContext { context state targetUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+
+// Checks reads the commit at ref (a branch name) and its checks, in one
+// call. gh fills in the checkout's owner and repo.
+func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
+	var out struct {
+		Data struct {
+			Repository struct {
+				Object *struct {
+					Oid               string    `json:"oid"`
+					CommittedDate     time.Time `json:"committedDate"`
+					StatusCheckRollup *struct {
+						Contexts struct {
+							Nodes []Check `json:"nodes"`
+						} `json:"contexts"`
+					} `json:"statusCheckRollup"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := c.ghJSON(ctx, &out, "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "ref="+ref, "-f", "query="+commitChecksQuery); err != nil {
+		return nil, err
+	}
+	o := out.Data.Repository.Object
+	if o == nil || o.Oid == "" {
+		return nil, fmt.Errorf("github: no commit at %s", ref)
+	}
+	cm := &Commit{Oid: o.Oid, CommittedAt: o.CommittedDate}
+	if o.StatusCheckRollup != nil {
+		cm.Checks = o.StatusCheckRollup.Contexts.Nodes
+	}
+	return cm, nil
 }
 
 // Merge merges the PR with method, only if its head is still head. On a

@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -57,16 +58,22 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	pr := "https://github.com/o/r/pull/9"
 	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", PR: pr,
 		Started: time.Now(), Ended: time.Now(),
-		Question: contract.NewQuestion("Split it?", "A, because small", "yes: two PRs", "no: one PR")}
+		Question: &contract.Question{Proposal: "I'll split it in two.", Ask: "Split it?",
+			Options: []contract.Option{{Choice: "yes", Consequence: "two PRs"}, {Choice: "no", Consequence: "one PR"}}, Pick: "A", Why: "small"}}
 	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
 		t.Fatal(err)
 	}
 	st := Status(h.ctx, h.global, h.d.Repos)
 	want := "Needs you\n  answer " + id
-	if !strings.Contains(st, want) || !strings.Contains(st, ": Split it?  "+pr) || strings.Contains(st, "question:") {
+	if !strings.Contains(st, want) || !strings.Contains(st, ": I'll split it in two.  "+pr) || strings.Contains(st, "Split it?") {
 		t.Fatalf("status = \n%s", st)
 	}
 	if _, rest, _ := strings.Cut(st, "\n\nt\n"); strings.Contains(rest, id) {
 		t.Errorf("bead listed outside the section:\n%s", st)
+	}
+	// The lead picks the other option from Tell me more; the answer spells it out.
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "B")})
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Answer != "Go with B: no." || h.show(id).Status != "open" {
+		t.Errorf("after B: status %s, answer %q", h.show(id).Status, s.Answer)
 	}
 }

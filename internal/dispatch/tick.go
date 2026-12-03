@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
@@ -53,6 +54,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		}
 	}
 	p := d.policy(r)
+	mainCI, mainAge := d.observeMain(ctx, r)
 	var cands []pipeline.Candidate
 	var merge []pipeline.View
 	for i := range open {
@@ -73,6 +75,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
 		}
+		v.Main, v.MainAge = mainCI, mainAge
 		if stage == beads.StageMerge {
 			merge = append(merge, v)
 			continue
@@ -113,6 +116,48 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}}.Message())
 	}
+}
+
+// observeMain reads the checks at the default branch's head, one GitHub call
+// per repo per tick, and tells the lead once per red head. A failed read
+// leaves State empty, so red PRs wait; the lead hears of it once a day per
+// error. It returns main's checks and the age of its head.
+func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
+	branch := r.Cfg.Repo.DefaultBranch
+	ci, head, err := r.mainChecks(ctx)
+	if err != nil {
+		d.logf("%s: checks on %s: %v", r.Name, branch, err)
+		day := d.Now().Format("2006-01-02")
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainUnreadable, Detail: oneLine(err.Error(), 160) + " (" + day + ")"}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] the checks on %s cannot be read", r.Name, branch),
+				Line:  oneLine(err.Error(), 160),
+				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}}.Message())
+		}
+		return ci, 0
+	}
+	age := d.Now().Sub(head.CommittedAt)
+	names := pipeline.MainRedNotice(ci)
+	if len(names) == 0 {
+		return ci, age
+	}
+	sha := head.Oid
+	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
+		d.send(ctx, notify.Notice{Kind: notify.Failed,
+			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
+			Line:  "Failing: " + strings.Join(names, ", ") + ".",
+			Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+	}
+	return ci, age
+}
+
+// mainChecks reads the default branch's head and judges its checks.
+func (r *Repo) mainChecks(ctx context.Context) (github.CI, *github.Commit, error) {
+	c, err := r.GH.Checks(ctx, r.Cfg.Repo.DefaultBranch)
+	if err != nil {
+		return github.CI{}, nil, err
+	}
+	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, nil
 }
 
 // closeMergedWhileWaiting closes out a bead that waits on the lead but whose
@@ -290,7 +335,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
 		}
-		d.escalated(ctx, r, b, w.Question, w.PR)
+		d.escalated(ctx, r, b, notify.Decision, w.Question, w.PR)
 	case pipeline.PostMerge:
 		d.postMerge(ctx, r, v)
 	case pipeline.Drop:
@@ -343,27 +388,21 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 	return w
 }
 
-// escalated logs an escalation and sends it to the lead: the ask, the
-// options as lettered lines and buttons, and the pick.
-func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, question *contract.Question, pr string) {
-	n := notify.Notice{Kind: notify.Decision, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
-		Line: "It needs you, but no question was recorded. Reply with what to do."}
-	if q := question; q != nil {
-		n.Line = q.Ask
-		for i, o := range q.Options {
-			l := string(rune('A' + i))
-			line := l + ") " + o.Choice
-			if o.Consequence != "" {
-				line += ": " + o.Consequence
-			}
-			n.Body = append(n.Body, line)
-			n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, b.ID, l)})
-		}
-		if q.Pick != "" {
-			n.Body = append(n.Body, "Recommended: "+q.Pick+", because "+q.Why)
+// escalated logs an escalation and asks the lead the way an engineer asks
+// a lead: the recommended path, with OK, Stop and Tell me more. Nothing
+// moves on silence; the bead waits for the answer.
+func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
+	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
+		Line:    "It needs you, but no question was recorded. Reply with what to do.",
+		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, "stop")}}}
+	if q != nil {
+		n.Line = q.Proposal + " OK?"
+		n.Options = []notify.Option{
+			{Label: "OK", Data: answerData(r.Name, b.ID, "ok")},
+			n.Options[0],
+			{Label: "Tell me more", Data: answerData(r.Name, b.ID, "more")},
 		}
 	}
-	n.Options = append(n.Options, notify.Option{Label: "Drop", Data: answerData(r.Name, b.ID, "drop")})
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(n.Line, 160), Link: pr})
 	d.send(ctx, n.Message())
 }

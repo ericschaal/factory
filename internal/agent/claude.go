@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -47,7 +48,8 @@ func (c *Claude) Args(s Spec) []string {
 	if s.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
 	}
-	return append(toolArgs(args, s), "--", s.Prompt)
+	// Nobody can answer a prompt, so a confined run refuses instead of asking.
+	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", s.Prompt)
 }
 
 // InteractiveArgs builds the command line for a session the lead talks to in
@@ -58,14 +60,40 @@ func (c *Claude) InteractiveArgs(s Spec) []string {
 	if s.PluginDir != "" {
 		args = append(args, "--plugin-dir", s.PluginDir)
 	}
-	return append(toolArgs(args, s), "--", s.Prompt)
+	// dontAsk would refuse the AskUserQuestion dialog too, whatever allows it.
+	// The default mode keeps the dialog, and refuseAsks turns down every
+	// other prompt, so a confined session still refuses rather than asks.
+	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", s.Prompt)
 }
 
-// toolArgs appends the flags that say what tools s may use. The prompt goes
+// refuseAsks is Claude Code settings with a PermissionRequest hook that
+// refuses every permission prompt except the AskUserQuestion dialog.
+var refuseAsks = func() string {
+	refusal, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName": "PermissionRequest",
+		"decision": map[string]string{"behavior": "deny",
+			"message": "Refused: this session only reads and files beads, and this is not on its allow list. Work it cannot do belongs in a bead."},
+	}})
+	if err != nil || strings.Contains(string(refusal), "'") {
+		panic("refuseAsks: the refusal must be JSON with no single quote")
+	}
+	settings, err := json.Marshal(map[string]any{"hooks": map[string]any{"PermissionRequest": []any{map[string]any{
+		"matcher": "^(?!AskUserQuestion$).*",
+		"hooks":   []any{map[string]string{"type": "command", "command": "echo '" + string(refusal) + "'"}},
+	}}}})
+	if err != nil {
+		panic(err)
+	}
+	return string(settings)
+}()
+
+// toolArgs appends the flags that say what tools s may use, with confined
+// (the permission mode and its settings) when s is confined. The prompt goes
 // after them and after "--": --allowedTools otherwise swallows it.
-func toolArgs(args []string, s Spec) []string {
+func toolArgs(args []string, s Spec, confined ...string) []string {
 	if s.Confined {
-		args = append(args, "--tools", strings.Join(s.Tools, ","), "--permission-mode", "dontAsk", "--strict-mcp-config")
+		args = append(append(args, "--tools", strings.Join(s.Tools, ",")), confined...)
+		args = append(args, "--strict-mcp-config")
 	}
 	if s.SystemPrompt != "" {
 		args = append(args, "--append-system-prompt", s.SystemPrompt)

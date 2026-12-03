@@ -11,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -234,7 +235,7 @@ func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, det
 		_ = r.Log.Add(ev)
 	}
 	if w.Outcome == beads.NeedsHuman {
-		d.escalated(ctx, r, lr.bead, w.Question, w.PR)
+		d.escalated(ctx, r, lr.bead, notify.Decision, w.Question, w.PR)
 	}
 }
 

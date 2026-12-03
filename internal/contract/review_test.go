@@ -180,8 +180,38 @@ func TestBodyAndHandoff(t *testing.T) {
 }
 
 func TestQuestionText(t *testing.T) {
-	q := NewQuestion("Which?", "B, because cheaper", "Keep: nothing changes", "Drop")
-	if got := q.Text(); got != "question: Which?\noptions:\n  A) Keep: nothing changes\n  B) Drop\npick: B, because cheaper" {
+	q := Question{Proposal: "I'll keep it.", Ask: "Which?",
+		Options: []Option{{"Keep", "nothing changes"}, {"Drop", ""}}, Pick: "A", Why: "cheaper"}
+	want := "I'll keep it.\n\nWhich?\n\nA) Keep: nothing changes\nB) Drop\nRecommended: A, because cheaper\n"
+	if got := q.Text(); got != want {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestQuestionCheck(t *testing.T) {
+	cases := []struct {
+		name, proposal, pick string
+		want                 string // a substring of the error, or "" for none
+	}{
+		{"plain words", "I'll bound the wait to an hour so that nothing hangs on a quiet main branch.", "A", ""},
+		{"a sha without digits is a word", "I'll keep the defaced banner.", "A", ""},
+		{"code span", "I'll change `waitForMain`.", "A", "reads as code"},
+		{"file name", "I'll edit ci.go so that it waits.", "A", "reads as code"},
+		{"camelCase", "I'll bound waitForMain so that it ends.", "A", "reads as code"},
+		{"snake_case", "I'll read committed_date first.", "A", "reads as code"},
+		{"call", "I'll call Checks() once.", "A", "reads as code"},
+		{"commit", "I'll revert 2e4aa60 first.", "A", "reads as code"},
+		{"pick past the options", "I'll keep it.", "C", "not one of the 2 options"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{"a", "x"}, {"b", "y"}}, Pick: c.pick, Why: "w"}
+			var errs []string
+			q.check("/question", &errs)
+			got := strings.Join(errs, "; ")
+			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+				t.Errorf("errors %q, want %q", got, c.want)
+			}
+		})
 	}
 }

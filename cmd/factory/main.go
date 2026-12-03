@@ -304,22 +304,14 @@ func (c logCmd) Run(ctx context.Context) error {
 		return err
 	}
 	filter := events.Filter{Bead: c.Bead, Event: c.Event}
-	type src struct {
-		path string
-		off  int64
-	}
-	var srcs []*src
+	paths := make([]string, len(g.Repos))
+	offs := make([]int64, len(g.Repos))
 	var all []events.Event
-	for _, r := range g.Repos {
-		p := events.Path(r.Path)
-		evs, _ := events.Read(p)
+	for i, r := range g.Repos {
+		paths[i] = events.Path(r.Path)
+		var evs []events.Event
+		evs, offs[i], _ = events.ReadFrom(paths[i], 0)
 		all = append(all, evs...)
-		st, _ := os.Stat(p)
-		s := &src{path: p}
-		if st != nil {
-			s.off = st.Size()
-		}
-		srcs = append(srcs, s)
 	}
 	sortEvents(all)
 	var shown []events.Event
@@ -345,24 +337,14 @@ func (c logCmd) Run(ctx context.Context) error {
 			return nil
 		case <-t.C:
 		}
-		for _, s := range srcs {
-			f, err := os.Open(s.path)
-			if err != nil {
-				continue
-			}
-			if _, err := f.Seek(s.off, io.SeekStart); err == nil {
-				b, _ := io.ReadAll(f)
-				// Only whole lines; a partial last line waits for the next poll.
-				if i := strings.LastIndexByte(string(b), '\n'); i >= 0 {
-					s.off += int64(i + 1)
-					for _, e := range events.Decode(b[:i+1]) {
-						if filter.Match(e) {
-							fmt.Println(events.Format(e))
-						}
-					}
+		for i, p := range paths {
+			var evs []events.Event
+			evs, offs[i], _ = events.ReadFrom(p, offs[i])
+			for _, e := range evs {
+				if filter.Match(e) {
+					fmt.Println(events.Format(e))
 				}
 			}
-			f.Close()
 		}
 	}
 }

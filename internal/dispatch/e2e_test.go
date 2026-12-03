@@ -24,6 +24,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -454,7 +455,8 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !strings.Contains(recs[len(recs)-1].Question.Text(), "failed twice") {
 		t.Errorf("no question on the escalation: %+v", recs[len(recs)-1])
 	}
-	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !h.n.hasButton("Retry") {
+	if !strings.Contains(h.n.texts(), "🛑 Stuck") || !strings.Contains(h.n.texts(), "I&#39;ll try again in a fresh run. OK?") ||
+		!h.n.hasButton("OK") || !h.n.hasButton("Stop") || !h.n.hasButton("Tell me more") {
 		t.Errorf("no stuck notice: %s", h.n.texts())
 	}
 	if strings.Contains(recs[len(recs)-1].Question.Text(), "Drop") {
@@ -479,15 +481,27 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Answer != "" {
 		t.Fatalf("state on the bead: %v %v %+v", ok, err, s)
 	}
-	// The lead answers; the bead goes back to work with a fresh failure count.
-	if _, err := Answer(h.ctx, h.r, id, "Try again."); err != nil {
-		t.Fatal(err)
+	// Silence is not an answer: the bead waits for the lead.
+	h.tick()
+	h.tick()
+	if b := h.show(id); b.Status != "blocked" || !b.Has(beads.NeedsHuman) {
+		t.Fatalf("the bead moved on without an answer: %+v", b)
 	}
-	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != "Try again." {
+	// Tell me more shows the options and changes nothing.
+	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "more")})
+	if !strings.Contains(h.n.texts(), "A) Try again in a fresh run") || !h.n.hasButton("B") || h.show(id).Status != "blocked" {
+		t.Fatalf("tell me more: %s", h.n.texts())
+	}
+	// OK takes the recommended path; the bead goes back to work with a fresh failure count.
+	press := notify.Reply{Data: answerData("t", id, "ok")}
+	h.d.HandleReply(h.ctx, press)
+	want := "OK: " + s.Question.Proposal
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != want {
 		t.Errorf("state after the answer: %+v", s)
 	}
-	if _, err := Answer(h.ctx, h.r, id, "Try again."); err == nil {
-		t.Error("a second press of the answer was taken")
+	h.d.HandleReply(h.ctx, press)
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Answer != want {
+		t.Errorf("a second press of OK was taken: %q", s.Answer)
 	}
 	h.tick()
 	h.tick()
@@ -876,6 +890,71 @@ func TestE2ECITriage(t *testing.T) {
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
+// Main's checks cannot be read: a red PR waits at ci, and the lead hears once
+// (per error and day), not every tick.
+func TestE2EMainUnreadableTellsTheLead(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.ci = func(string, int) string { return "fail" }
+	h.gh.mainErr = "HTTP 403: Resource not accessible by integration"
+	id := h.bead("unreadable main", "u.txt", "u\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	for i := 0; i < 3; i++ {
+		h.tick()
+	}
+	if s := h.show(id).Stage(); s != beads.StageCI {
+		t.Fatalf("stage %s, want ci while main is unread", s)
+	}
+	if n := strings.Count(h.n.texts(), "cannot be read"); n != 1 {
+		t.Fatalf("want one notice, got %d:\n%s", n, h.n.texts())
+	}
+	if !strings.Contains(h.n.texts(), "HTTP 403") {
+		t.Errorf("notice does not carry the error:\n%s", h.n.texts())
+	}
+}
+
+// Main is red on the same check the PR fails: the bead waits at ci (no move
+// to the author, no rerun), main's checks are read once per tick, and the
+// lead hears once for main's head. When main is green again, the PR, still
+// red at the same head, goes to the author.
+func TestE2ERedMainWaits(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRed = true
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("red main", "m.txt", "m\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	for i := 0; i < 4; i++ {
+		h.gh.mu.Lock()
+		before := h.gh.reads
+		h.gh.mu.Unlock()
+		h.tick()
+		h.gh.mu.Lock()
+		n := h.gh.reads - before
+		h.gh.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("main's checks read %d times in one tick", n)
+		}
+	}
+	if s := h.show(id).Stage(); s != beads.StageCI {
+		t.Fatalf("stage %s, want ci while main is red", s)
+	}
+	recs := h.records(id)
+	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI || r.Mode == runrec.ModeRerun }); n != 0 {
+		t.Fatalf("%d ci or rerun records while main is red", n)
+	}
+	if n := strings.Count(h.n.texts(), "main is red at"); n != 1 {
+		t.Fatalf("want one red-main notice, got %d:\n%s", n, h.n.texts())
+	}
+	if !strings.Contains(h.n.texts(), "Failing: test.") {
+		t.Errorf("notice does not name the check:\n%s", h.n.texts())
+	}
+	h.gh.mu.Lock()
+	h.gh.mainRed = false
+	h.gh.mu.Unlock()
+	h.until("sent to the author", 5, func() bool {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
+	})
+}
+
 // The review contract end to end: a first result that does not answer every
 // criterion is repaired in the same session; the review asks for changes
 // on a missing test; the re-review checks the earlier item by its number and
@@ -1067,7 +1146,7 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 		changesRuns = append(changesRuns, in)
 		if len(changesRuns) == 1 {
 			out.Outcome, out.Tested = "escalate", ""
-			out.Question = &contract.Question{Ask: "Already met?",
+			out.Question = &contract.Question{Proposal: "I'll hand it on as it is.", Ask: "Already met?",
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}

@@ -54,6 +54,7 @@ type GitHub interface {
 	Comment(ctx context.Context, number int, body string) error
 	CommentBodies(ctx context.Context, number int) ([]string, error)
 	FailedLog(ctx context.Context, runID int64, lines int) (string, error)
+	Checks(ctx context.Context, ref string) (*github.Commit, error)
 }
 
 // Repo is one registered repo.

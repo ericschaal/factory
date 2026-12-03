@@ -73,6 +73,13 @@ it up without asking anyone. So it must be implementable as written:
 A bead that is not there yet is filed with `ready: false` and waits for more
 planning.
 
+A bead is not there yet while its approach waits on the lead or on a fact
+nobody has checked: you are putting a choice to the lead, or the fix rests on
+how a tool behaves and neither you nor the code shows it behaving that way.
+File it with `ready: false` and say what would ready it. An implementer picks
+up a ready bead within minutes, before the lead answers, and builds the option
+you wrote down.
+
 Investigate before you write: read the code the bead touches, so the design
 names real files and the criteria match real behaviour. Keep it proportional:
 you are planning, not implementing. Read the code yourself rather than fanning
@@ -81,11 +88,12 @@ look at a few likely areas, then stop at the number of beads asked for.
 
 ## When to ask
 
-Ask the lead when `../../shared/team-lead.md` (relative to this skill's base
-directory) says to escalate: typically when two readings ship different
-behaviour, the fix changes a stored format or API, or the bead might be
-unwanted. One short question at a time, with options and your pick. Decide
-everything else yourself.
+Ask the lead only for a goal, scope or risk decision, as
+`../../shared/team-lead.md` (relative to this skill's base directory)
+describes: typically when two readings ship different behaviour, the fix
+changes a stored format or API, or the bead might be unwanted. One short
+question at a time, leading with what you recommend. How to build it is
+yours: write it into the bead's design.
 
 ## Adopting a branch
 

@@ -1,11 +1,15 @@
 package dispatch
 
 import (
+	"html"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/notify"
 )
 
 // assertDropped checks everything one drop leaves behind: the PR closed, the
@@ -65,31 +69,38 @@ func TestE2ELeadDropClosesPR(t *testing.T) {
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// Every message from escalated carries a Drop button next to the option letters.
-func TestEscalatedHasDropButton(t *testing.T) {
-	h := newHarness(t, 1, false)
-	id := h.bead("Asks", "a.txt", "a\n")
-	h.d.escalated(h.ctx, h.r, h.show(id), nil, "")
-	if len(h.n.sent) != 1 {
-		t.Fatalf("sent %+v", h.n.sent)
+// An escalation leads with the proposal and offers OK, Stop and Tell me
+// more; without a recorded question only Stop is left.
+func TestEscalatedButtons(t *testing.T) {
+	q := &contract.Question{Proposal: "I'll keep it small.", Ask: "Which?",
+		Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+	cases := []struct {
+		name   string
+		q      *contract.Question
+		line   string
+		labels []string
+	}{
+		{"question", q, "I'll keep it small. OK?", []string{"OK", "Stop", "Tell me more"}},
+		{"no question", nil, "no question was recorded", []string{"Stop"}},
 	}
-	opts := h.n.sent[0].Options
-	if len(opts) == 0 || opts[len(opts)-1].Label != "Drop" || opts[len(opts)-1].Data != answerData("t", id, "drop") {
-		t.Fatalf("options %+v", opts)
-	}
-}
-
-// A bead a run holds is not dropped: the run would be left with its PR and worktree gone.
-func TestLeadDropRefusedWhileRunHoldsBead(t *testing.T) {
-	h := newHarness(t, 1, false)
-	id := h.bead("Held", "h.txt", "h\n")
-	if err := h.bd.Claim(h.ctx, id, "factory-20261201T000000Z-aaaaaa"); err != nil {
-		t.Fatal(err)
-	}
-	if msg := h.d.drop(h.ctx, h.r, id); !strings.Contains(msg, "not dropped") {
-		t.Fatalf("drop said %q", msg)
-	}
-	if b := h.show(id); b.Status != "in_progress" {
-		t.Fatalf("bead %+v", b)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.bead("Asks", "a.txt", "a\n")
+			h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, c.q, "")
+			if len(h.n.sent) != 1 || !strings.Contains(html.UnescapeString(h.n.sent[0].Text), c.line) {
+				t.Fatalf("sent %+v", h.n.sent)
+			}
+			var labels []string
+			for _, o := range h.n.sent[0].Options {
+				labels = append(labels, o.Label)
+				if o.Label == "Stop" && o.Data != answerData("t", id, "stop") {
+					t.Errorf("Stop sends %q", o.Data)
+				}
+			}
+			if !slices.Equal(labels, c.labels) {
+				t.Fatalf("buttons %v, want %v", labels, c.labels)
+			}
+		})
 	}
 }
