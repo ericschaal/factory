@@ -76,3 +76,27 @@ func TestHas(t *testing.T) {
 		})
 	}
 }
+
+func TestInPipeline(t *testing.T) {
+	cases := []struct {
+		name  string
+		label string
+		want  bool
+	}{
+		{"implement", StageImplement, true},
+		{"ci", StageCI, true},
+		{"review", StageReview, true},
+		{"changes", StageChanges, true},
+		{"merge", StageMerge, true},
+		{"empty", "", false},
+		{"needs-human", NeedsHuman, false},
+		{"unknown stage", "stage:shipped", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := InPipeline(c.label); got != c.want {
+				t.Errorf("InPipeline(%q) = %v, want %v", c.label, got, c.want)
+			}
+		})
+	}
+}

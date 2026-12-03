@@ -103,8 +103,7 @@ func BusyAreas(bs []beads.Bead) map[string]bool {
 		if b.Status == "closed" || b.Area() == "" {
 			continue
 		}
-		switch b.Stage() {
-		case beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge:
+		if s := b.Stage(); beads.InPipeline(s) && s != beads.StageImplement {
 			busy[b.Area()] = true
 		}
 	}
