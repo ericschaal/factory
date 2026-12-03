@@ -1,0 +1,91 @@
+diff --git a/internal/pipeline/prune.go b/internal/pipeline/prune.go
+new file mode 100644
+index 0000000..3b1f0c2
+--- /dev/null
++++ b/internal/pipeline/prune.go
+@@ -0,0 +1,25 @@
++package pipeline
++
++import "time"
++
++// Digest is one daily digest the dispatcher keeps on disk.
++type Digest struct {
++	Name string
++	Sent time.Time
++}
++
++// PruneDigests drops the digests sent more than keep before now, so the
++// digests folder stops growing. The rest keep their order.
++func PruneDigests(ds []Digest, keep time.Duration, now time.Time) []Digest {
++	for i := 0; i < len(ds); i++ {
++		if now.Sub(ds[i].Sent) > keep {
++			ds = append(ds[:i], ds[i+1:]...)
++		}
++	}
++	return ds
++}
++
++// Expired names the digests PruneDigests drops, for the caller to delete.
++func Expired(before, after []Digest) int {
++	return len(before) - len(after)
++}
+diff --git a/internal/pipeline/prune_test.go b/internal/pipeline/prune_test.go
+new file mode 100644
+index 0000000..9a2e7d4
+--- /dev/null
++++ b/internal/pipeline/prune_test.go
+@@ -0,0 +1,36 @@
++package pipeline
++
++import (
++	"slices"
++	"testing"
++	"time"
++)
++
++func TestPruneDigests(t *testing.T) {
++	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
++	day := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
++	keep := 7 * 24 * time.Hour
++	cases := []struct {
++		name string
++		in   []Digest
++		want []string
++	}{
++		{"none", nil, nil},
++		{"all fresh", []Digest{{"a", day(1)}, {"b", day(2)}}, []string{"a", "b"}},
++		{"one old", []Digest{{"a", day(1)}, {"b", day(30)}, {"c", day(2)}}, []string{"a", "c"}},
++		{"exactly keep", []Digest{{"a", day(7)}}, []string{"a"}},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			var got []string
++			for _, d := range PruneDigests(slices.Clone(c.in), keep, now) {
++				got = append(got, d.Name)
++			}
++			if !slices.Equal(got, c.want) {
++				t.Fatalf("got %v, want %v", got, c.want)
++			}
++		})
++	}
++}
+diff --git a/internal/dispatch/digest.go b/internal/dispatch/digest.go
+index 41c2a7e..8d0f913 100644
+--- a/internal/dispatch/digest.go
++++ b/internal/dispatch/digest.go
+@@ -88,6 +88,17 @@ func (r *Repo) sendDigest(ctx context.Context, now time.Time) error {
+ 	if err := os.WriteFile(path, b, 0o644); err != nil {
+ 		return err
+ 	}
++	before, err := r.listDigests()
++	if err != nil {
++		return err
++	}
++	after := pipeline.PruneDigests(slices.Clone(before), digestKeep, now)
++	for _, d := range before {
++		if !slices.ContainsFunc(after, func(a pipeline.Digest) bool { return a.Name == d.Name }) {
++			os.Remove(filepath.Join(r.Path, ".factory", "digests", d.Name))
++		}
++	}
+ 	return r.notify(ctx, digestText(b))
+ }

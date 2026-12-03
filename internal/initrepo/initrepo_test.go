@@ -55,6 +55,13 @@ func TestWrittenConfigLoads(t *testing.T) {
 	if _, err := config.LoadRepo(dir); err != nil {
 		t.Fatal(err)
 	}
+	b, err := os.ReadFile(config.RepoConfigPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "backend") {
+		t.Errorf("the written config sets models.backend:\n%s", b)
+	}
 }
 
 func TestIgnoreIsIdempotent(t *testing.T) {
