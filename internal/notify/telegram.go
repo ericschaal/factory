@@ -52,7 +52,7 @@ func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithErrorsHandler(func(err error) {
 			if t.OnError != nil {
-				t.OnError(t.scrubbed(err))
+				t.OnError(t.scrubbed(withoutUpdate(err)))
 			}
 		}),
 	}, opts...)
@@ -74,8 +74,32 @@ func (t *Telegram) scrubbed(err error) error {
 	return &scrubbedErr{msg: strings.ReplaceAll(err.Error(), t.Token, "<token>"), err: err}
 }
 
-// scrubbedErr shows a message without the token but still unwraps to the
-// original error, so errors.Is and errors.As reach it.
+// decodeUpdatePrefix starts the errors go-telegram/bot's getUpdates reports
+// for an update it cannot decode: "error decode update, <raw>, <err>" or
+// "error decode update <id>, skipped, <raw>, <err>". It is tied to that
+// wording; TestUpdateNotInOnError fails if an upgrade changes it.
+const decodeUpdatePrefix = "error decode update"
+
+// withoutUpdate drops the raw update from a decode error: updates come from
+// any chat the bot is in, so their text and senders stay out of the logs.
+// The message keeps the update id and the decode error, which names only
+// the field and type, and the error still unwraps to the original.
+func withoutUpdate(err error) error {
+	msg := err.Error()
+	decodeErr := errors.Unwrap(err)
+	if !strings.HasPrefix(msg, decodeUpdatePrefix) || decodeErr == nil {
+		return err
+	}
+	head := decodeUpdatePrefix
+	var id int64
+	if _, e := fmt.Sscanf(msg, decodeUpdatePrefix+" %d, skipped,", &id); e == nil {
+		head = fmt.Sprintf("%s %d, skipped", decodeUpdatePrefix, id)
+	}
+	return &scrubbedErr{msg: head + ", " + decodeErr.Error(), err: err}
+}
+
+// scrubbedErr shows a message without the token or a raw update but still
+// unwraps to the original error, so errors.Is and errors.As reach it.
 type scrubbedErr struct {
 	msg string
 	err error
