@@ -50,6 +50,7 @@ const (
 	MergeStuck      = "merge.stuck"
 	StateUnreadable = "state.unreadable"
 	PlanStarted     = "plan.started"
+	PlanSettled     = "plan.settled" // the lead answered a planning conversation: go or discard
 	RefineStarted   = "refine.started"
 	RefineMove      = "refine.move"
 	RefineEnded     = "refine.ended"

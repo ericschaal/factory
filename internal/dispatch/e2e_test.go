@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1348,7 +1349,8 @@ func TestE2EPlanApply(t *testing.T) {
 }
 
 // A plan asked for on Telegram runs headless and returns the plan as its
-// result; the dispatcher files it and reports back.
+// result; the dispatcher files its ready beads as drafts and reports back
+// with Go and Discard buttons.
 func TestE2EHeadlessPlan(t *testing.T) {
 	h := newHarness(t, 0, true) // no runs start: only the planning run
 	turns := 0
@@ -1358,8 +1360,7 @@ func TestE2EHeadlessPlan(t *testing.T) {
 				t.Errorf("planning run without the plan schema")
 			}
 			turns++
-			b := contract.PlannedBead{Key: "a", Title: "Add CSV export", Type: "feature", Description: "users ask", Criteria: []string{"a CSV downloads"},
-				Design: "export.go. Out of scope: JSON.", Size: "s", Priority: 2, Deps: []string{}, Ready: true}
+			b := readyBead("a", "Add CSV export")
 			if turns == 1 {
 				b.Size = "none" // rejected: only an epic has no size
 			}
@@ -1372,7 +1373,136 @@ func TestE2EHeadlessPlan(t *testing.T) {
 		t.Errorf("%d turns, want 2 (one repair)", turns)
 	}
 	all, _ := h.bd.List(h.ctx, "open", "")
-	if len(all) != 1 || !h.show(all[0].ID).Has(beads.StageImplement) {
-		t.Errorf("filed: %+v\n%s", all, h.n.texts())
+	if len(all) != 1 {
+		t.Fatalf("filed: %+v\n%s", all, h.n.texts())
 	}
+	if b := h.show(all[0].ID); b.Stage() != "" || !b.Has(beads.Draft) || b.DraftStage() != beads.StageImplement {
+		t.Errorf("filed with %v, want a draft for implement and no stage", b.Labels)
+	}
+	if !h.n.hasButton("Go") || !h.n.hasButton("Discard") {
+		t.Errorf("no Go and Discard buttons:\n%s", h.n.texts())
+	}
+}
+
+// headlessPlan has the dispatcher plan from a Telegram message whose run
+// returns p, and returns the reply listing the plan's beads.
+func (h *harness) headlessPlan(p contract.Plan) notify.Message {
+	h.t.Helper()
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result { return result(p) }
+	}
+	before := len(h.n.messages())
+	h.d.plan(h.ctx, "plan it")
+	h.until("reported", 20, func() bool { return len(h.n.messages()) > before })
+	return h.n.messages()[before]
+}
+
+// tap presses the button labelled label on m and returns the reply.
+func (h *harness) tap(m notify.Message, label string) string {
+	h.t.Helper()
+	i := slices.IndexFunc(m.Options, func(o notify.Option) bool { return o.Label == label })
+	if i < 0 {
+		h.t.Fatalf("no %s button on:\n%s", label, m.Text)
+	}
+	if n := len(m.Options[i].Data); n > 64 {
+		h.t.Errorf("%s button data is %d bytes, over Telegram's 64", label, n)
+	}
+	before := len(h.n.messages())
+	h.d.HandleReply(h.ctx, notify.Reply{Data: m.Options[i].Data})
+	ms := h.n.messages()
+	if len(ms) != before+1 {
+		h.t.Fatalf("%d replies to %s, want 1", len(ms)-before, label)
+	}
+	return ms[before].Text
+}
+
+// Go on a headless plan's reply queues exactly that plan's drafts; a second
+// tap, on either button, changes nothing and says they were queued.
+func TestE2EHeadlessPlanGo(t *testing.T) {
+	h := newHarness(t, 0, true)
+	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	g := readyBead("g", "Groomed idea")
+	g.ID = old
+	other := h.headlessPlan(contract.Plan{Beads: []contract.PlannedBead{readyBead("o", "Other plan's")}})
+	q := &contract.Question{Proposal: "I'll keep CSV only so that it ships this week.", Ask: "JSON too?",
+		Options: []contract.Option{{Choice: "CSV only", Consequence: "small"}, {Choice: "both", Consequence: "bigger"}}, Pick: "A", Why: "small"}
+	m := h.headlessPlan(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}, Question: q})
+	if !strings.Contains(m.Text, q.Proposal) || len(m.Options) != 2 {
+		t.Errorf("a plan with a question: no question or buttons:\n%s\n%+v", m.Text, m.Options)
+	}
+	ids := map[string]string{}
+	all, _ := h.bd.List(h.ctx, "open", "")
+	for _, b := range all {
+		ids[b.Title] = b.ID
+		if b := h.show(b.ID); b.Stage() != "" || !b.Has(beads.Draft) {
+			t.Errorf("%s filed with %v, want a draft", b.ID, b.Labels)
+		}
+	}
+
+	if got := h.tap(m, "Go"); !strings.Contains(got, ids["New A"]+" queued at "+beads.StageImplement) {
+		t.Errorf("go replied:\n%s", got)
+	}
+	for _, id := range []string{ids["New A"], old} {
+		if b := h.show(id); b.Stage() != beads.StageImplement || len(b.DraftLabels()) != 0 {
+			t.Errorf("go left %s at %v", id, b.Labels)
+		}
+	}
+	if b := h.show(ids["Other plan's"]); b.Stage() != "" || !b.Has(beads.Draft) {
+		t.Errorf("go queued another plan's draft: %v", b.Labels)
+	}
+	for _, label := range []string{"Go", "Discard"} {
+		if got := h.tap(m, label); !strings.Contains(got, "already queued") {
+			t.Errorf("%s after go replied:\n%s", label, got)
+		}
+		if h.gone(ids["New A"]) || h.show(ids["New A"]).Stage() != beads.StageImplement {
+			t.Errorf("%s after go changed the queued bead", label)
+		}
+	}
+
+	// Settled another way (factory plan's go), the button says so.
+	if _, err := SettleDrafts(h.ctx, h.r, planRun(t, other), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.tap(other, "Discard"); !strings.Contains(got, "already queued") || h.gone(ids["Other plan's"]) {
+		t.Errorf("discard after factory plan's go replied:\n%s", got)
+	}
+}
+
+// Discard deletes the beads the plan filed and leaves the ones it groomed
+// not ready; a second tap changes nothing and says they were discarded.
+func TestE2EHeadlessPlanDiscard(t *testing.T) {
+	h := newHarness(t, 0, true)
+	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
+	g := readyBead("g", "Groomed idea")
+	g.ID = old
+	m := h.headlessPlan(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
+	all, _ := h.bd.List(h.ctx, "open", "")
+	if len(all) != 2 {
+		t.Fatalf("filed %+v", all)
+	}
+	h.tap(m, "Discard")
+	if all, _ := h.bd.List(h.ctx, "open", ""); len(all) != 1 || all[0].ID != old {
+		t.Errorf("discard left %+v, want only the groomed bead", all)
+	}
+	if b := h.show(old); b.Stage() != "" || len(b.DraftLabels()) != 0 || b.Title != "Groomed idea" {
+		t.Errorf("the groomed bead: %v", b.Labels)
+	}
+	for _, label := range []string{"Discard", "Go"} {
+		if got := h.tap(m, label); !strings.Contains(got, "already discarded") {
+			t.Errorf("%s after discard replied:\n%s", label, got)
+		}
+		if b := h.show(old); b.Stage() != "" {
+			t.Errorf("%s after discard queued the groomed bead", label)
+		}
+	}
+}
+
+// planRun is the run id m's buttons name.
+func planRun(t *testing.T, m notify.Message) string {
+	t.Helper()
+	p := strings.Split(m.Options[0].Data, "|")
+	if len(p) != 3 {
+		t.Fatalf("button data %q", m.Options[0].Data)
+	}
+	return p[1]
 }

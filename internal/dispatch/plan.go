@@ -27,10 +27,11 @@ import (
 // product owner hands its plan to `factory beads apply`; a headless planning run
 // returns it as its result.
 //
-// In a factory plan conversation, apply files ready beads as drafts: out of
-// the pipeline until the lead answers go to factory plan itself, which the
-// planner cannot reach. Outside one (the lead running apply by hand, or the
-// dispatcher applying a headless plan), they take their stage at once.
+// In a planning conversation, apply files ready beads as drafts: out of the
+// pipeline until the lead answers, which the planner cannot reach: go to
+// factory plan itself, or the Go button on a headless plan's reply (whose
+// conversation is its run id). Outside one (the lead running apply by hand),
+// they take their stage at once.
 
 // ConversationEnv names the factory plan conversation in its claude
 // session's environment, so the apply it runs files drafts.
@@ -253,13 +254,27 @@ func Drafts(ctx context.Context, r *Repo) (map[string][]beads.Bead, error) {
 	return out, nil
 }
 
+// The answers a settled conversation's log event records.
+const (
+	settledGo      = "go"
+	settledDiscard = "discard"
+)
+
 // SettleDrafts carries out the lead's answer to conversation conv: go queues
 // each of its drafts, anything else discards its beads (pipeline.SettleDraft). It
-// returns what it did, one line per bead.
+// returns what it did, one line per bead, and logs the answer when conv held
+// any, so a later Go or Discard button can say what already happened.
 func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (string, error) {
 	all, err := Drafts(ctx, r)
 	if err != nil {
 		return "", err
+	}
+	if len(all[conv]) > 0 {
+		answer := settledDiscard
+		if goAhead {
+			answer = settledGo
+		}
+		_ = r.Log.Add(events.Event{Run: conv, Event: events.PlanSettled, Detail: answer})
 	}
 	run := newID(runPrefix+"plan-", time.Now())
 	var out strings.Builder

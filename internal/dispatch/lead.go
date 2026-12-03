@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,16 @@ import (
 
 func answerData(repo, bead, choice string) string { return "ans|" + repo + "|" + bead + "|" + choice }
 
+// planData is a Go or Discard button on a headless plan's reply. It names
+// the plan by its run id alone, which settlePlan finds in a repo's log, so
+// the data stays inside Telegram's 64 bytes whatever the repo is called.
+func planData(run string, goAhead bool) string {
+	if goAhead {
+		return "plan|" + run + "|go"
+	}
+	return "plan|" + run + "|discard"
+}
+
 // HandleReply acts on one message or button press from the lead.
 func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	reply := func(s string) { d.send(ctx, notify.Message{Text: s}) }
@@ -29,6 +40,12 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	}
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
+		if len(p) == 3 && p[0] == "plan" {
+			if p[2] == "go" || p[2] == "discard" {
+				reply(d.settlePlan(ctx, p[1], p[2] == "go"))
+			}
+			return
+		}
 		if len(p) != 4 || p[0] != "ans" {
 			return
 		}
@@ -231,6 +248,8 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, b *beads.Bead, pr *g
 
 // plan turns a free-text message into beads with a headless plan-beads run.
 // With several repos the message starts with the repo name: "prysm: ...".
+// The run is a planning conversation named by its run id: what it files
+// ready is a draft, and the reply's Go and Discard buttons settle them.
 func (d *Dispatcher) plan(ctx context.Context, text string) {
 	if len(d.Repos) == 0 {
 		return
@@ -255,14 +274,23 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	_ = r.Log.Add(events.Event{Run: id, Event: events.PlanStarted, Detail: oneLine(text, 160)})
 	go func() {
 		ctx := context.Background()
-		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
+		text := d.planned(ctx, r, run, spec, id)
+		m := notify.Message{}
+		if all, err := Drafts(ctx, r); err != nil {
+			text += "\nCould not list the plan's drafts: " + err.Error()
+		} else if len(all[id]) > 0 {
+			text += "\nGo queues the drafts. Discard deletes the beads this plan filed and leaves the ones it groomed not ready."
+			m.Options = []notify.Option{{Label: "Go", Data: planData(id, true)}, {Label: "Discard", Data: planData(id, false)}}
+		}
+		m.Text = "[" + r.Name + "] " + clip(text, 3500)
+		d.send(ctx, m)
 	}()
 }
 
 // planned waits for a headless planning run, repairs a rejected plan in the
-// same session up to pipeline.MaxRepairs times, applies it, and says what
-// happened.
-func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec agent.Spec) string {
+// same session up to pipeline.MaxRepairs times, applies it as conversation
+// conv, and says what happened.
+func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec agent.Spec, conv string) string {
 	for turn := 0; ; turn++ {
 		res := run.Wait()
 		if res.Limit {
@@ -271,10 +299,10 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 		err := errNoResult
 		var p contract.Plan
 		if res.Structured != nil {
-			p, err = CheckPlan(ctx, r, res.Structured, "") // headless: ready beads take their stage
+			p, err = CheckPlan(ctx, r, res.Structured, conv)
 		}
 		if err == nil {
-			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID, "")
+			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID, conv)
 			msg := table
 			if err != nil {
 				msg += "\nStopped: " + err.Error()
@@ -295,6 +323,50 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 			return "Planning failed: " + err.Error()
 		}
 	}
+}
+
+// settlePlan carries out the lead's Go or Discard on the headless plan run
+// (SettleDrafts). Its repo is the one whose log has the plan's start. A plan
+// that holds no drafts any more was settled already, by an earlier tap or by
+// factory plan, and the reply says how, from the log.
+func (d *Dispatcher) settlePlan(ctx context.Context, run string, goAhead bool) string {
+	for _, r := range d.Repos {
+		evs, err := events.Read(events.Path(r.Path))
+		if err != nil {
+			return "[" + r.Name + "] " + err.Error()
+		}
+		if !slices.ContainsFunc(evs, func(e events.Event) bool { return e.Run == run && e.Event == events.PlanStarted }) {
+			continue
+		}
+		all, err := Drafts(ctx, r)
+		if err != nil {
+			return "[" + r.Name + "] " + err.Error()
+		}
+		if len(all[run]) == 0 {
+			return "[" + r.Name + "] " + settledWord(evs, run)
+		}
+		done, err := SettleDrafts(ctx, r, run, goAhead)
+		if err != nil {
+			done += "Stopped: " + err.Error() + "\n"
+		}
+		return "[" + r.Name + "] " + strings.TrimSpace(done)
+	}
+	return "No plan " + run + " in any repo's log."
+}
+
+// settledWord says how plan run's drafts were settled, from the last answer
+// logged for it.
+func settledWord(evs []events.Event, run string) string {
+	for i := len(evs) - 1; i >= 0; i-- {
+		if e := evs[i]; e.Run == run && e.Event == events.PlanSettled {
+			did := "queued"
+			if e.Detail != settledGo {
+				did = "discarded"
+			}
+			return fmt.Sprintf("This plan's drafts were already %s (%s); nothing changed.", did, e.Time.Local().Format("Mon 15:04"))
+		}
+	}
+	return "This plan holds no drafts any more; nothing changed."
 }
 
 // Pause sets or clears the pause switch. Running agents finish their bead.
