@@ -162,8 +162,8 @@ func ParseLog(path string, r *Result, now time.Time) {
 	defer f.Close()
 	var last *resultLine
 	var rejectedUntil int64 // reset time of the last rejected rate_limit_event
-	// Non-JSON lines (stderr): those between the last two results, which
-	// belong to the turn that ended in the last one, and those after it.
+	// Non-JSON lines (stderr): the turn that ended in the last result's, and
+	// those since, from the start of a resumed turn when one has started.
 	var before, plain []string
 	// A resumed turn has started since the last result and not ended.
 	open := false
@@ -194,7 +194,11 @@ func ParseLog(path string, r *Result, now time.Time) {
 				case rl.Type == "system" && rl.Subtype == "init":
 					// A resumed turn appends to the log: judge it on its own.
 					rejectedUntil = 0
-					open = last != nil
+					// Its stderr starts here: what came after the last result
+					// was the previous turn's.
+					if last != nil {
+						open, plain = true, nil
+					}
 					if rl.Model != "" {
 						r.Model = rl.Model
 					}

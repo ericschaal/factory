@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"done"},"session_id":"s"}
+stop hook: usage limit reached for the notifier
+{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}

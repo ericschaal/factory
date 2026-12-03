@@ -80,15 +80,19 @@ func TestParseLogUsageLimit(t *testing.T) {
 // The run is judged on its last turn: stderr cannot turn a turn that
 // succeeded into a limit, nor an earlier turn's limit outlive a resume.
 func TestParseLogLastTurn(t *testing.T) {
+	const done = `{"outcome":"done"}`
 	for _, c := range []struct {
-		log       string
-		wantLimit bool
+		log            string
+		wantLimit      bool
+		wantStructured string
 	}{
-		{"success-stderr-limit.jsonl", false},
-		{"success-trailing-stderr.jsonl", false},
-		{"resumed-success.jsonl", false},
-		{"resumed-open-limit.jsonl", true},
-		{"failed-stderr-limit.jsonl", true},
+		{"success-stderr-limit.jsonl", false, done},
+		{"success-trailing-stderr.jsonl", false, done},
+		{"resumed-success.jsonl", false, done},
+		{"resumed-after-trailing-stderr-failed.jsonl", false, ""},
+		{"resumed-after-trailing-stderr-open.jsonl", false, done},
+		{"resumed-open-limit.jsonl", true, done},
+		{"failed-stderr-limit.jsonl", true, ""},
 	} {
 		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {
 			var r Result
@@ -99,8 +103,8 @@ func TestParseLogLastTurn(t *testing.T) {
 			if c.wantLimit && r.LimitReset.Unix() != 1796200000 {
 				t.Errorf("reset %v, want 1796200000", r.LimitReset)
 			}
-			if !c.wantLimit && string(r.Structured) != `{"outcome":"done"}` {
-				t.Errorf("structured %s, want the last result's", r.Structured)
+			if string(r.Structured) != c.wantStructured {
+				t.Errorf("structured %s, want %s", r.Structured, c.wantStructured)
 			}
 		})
 	}
