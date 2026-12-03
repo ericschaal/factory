@@ -46,12 +46,26 @@ result, with a `kind` that says which check it came from.
    output. Each makes the next change harder. Name the restructure in `fix`
    ("move X into Y so Z falls out; drop the flag"). If it does not fit in this
    PR, escalate. A special case the domain really has is not a workaround.
-4. **Bugs** (`bug`). Invoke Claude Code's `code-review` skill with
-   `medium <PR number>`, never `--comment` or `--fix`. Its findings are not
-   verified: check each against the code at the head and drop what does not
-   hold. A confirmed `important` finding is a change. A `nit` goes in the
-   notes and is never a change, unless it breaks a repo rule. A
-   `pre_existing` finding is a follow-up only if it is a bug (see below).
+4. **Bugs** (`bug`). Read `../ponytail-review/SKILL.md` (relative to this
+   skill's base directory) and follow its sections 1 to 3 on `pr.diff` and
+   the code at the head. Skip its section 4: your result is the report, and
+   you change nothing. Its other steps' findings belong to the checks above
+   and below (missing tests to Tests, lean code to Structure), so here keep
+   only its bugs, risks and scale problems.
+
+   Then confirm each one before it goes anywhere, because a wrong bug report
+   costs the author a round. Treat it as a claim to disprove: re-read the code
+   at the head, follow the value or call it depends on, and check that the
+   input or state really occurs and really gives the wrong result. Run a test
+   or a command when reading cannot settle it. Drop it if any of these hold:
+   - you cannot state the input or state that triggers it and the wrong
+     result it gives;
+   - the code handles it elsewhere, or the bead or the repo's rules intend it;
+   - a linter or the compiler would catch it.
+
+   A confirmed finding the PR introduces is a change. A confirmed one the PR
+   only leaves in place is a follow-up (see below). Anything smaller goes in
+   the notes and is never a change, unless it breaks a repo rule.
 5. **Tests** (`tests`). The changed behaviour is tested, and no test was
    weakened or skipped to pass.
 6. **Repo rules** (`rules`). Anything the repo's rules require that the code
