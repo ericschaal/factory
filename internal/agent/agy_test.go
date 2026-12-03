@@ -64,6 +64,41 @@ func TestAgyPrompt(t *testing.T) {
 	}
 }
 
+// TestAgyPromptOtherSkills: an agy run is told about every other skill in
+// the plugin, since agy cannot load the plugin and see them itself.
+func TestAgyPromptOtherSkills(t *testing.T) {
+	plugin := t.TempDir()
+	write := func(skill, md string) string {
+		t.Helper()
+		dir := filepath.Join(plugin, "skills", skill)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "SKILL.md")
+		if err := os.WriteFile(path, []byte(md), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("review-pr", "---\nname: review-pr\ndescription: Review a PR.\n---\n\nReview it.\n")
+	creator := write("skill-creator", "---\nname: skill-creator\ndescription: Create new skills.\n---\n\nCreate.\n")
+	folded := write("ponytail-review", "---\nname: ponytail-review\ndescription: >\n  Quality review\n  of a change.\n---\n\nLook.\n")
+	os.MkdirAll(filepath.Join(plugin, "skills", "no-skill-md"), 0o755)
+
+	got, err := agyPrompt(Spec{PluginDir: plugin, Skill: "review-pr", Prompt: "/b.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Base directory for this skill: " + filepath.Join(plugin, "skills", "review-pr") + "\n\nReview it.\n\n" +
+		"Other skills you can use: when one fits, read its SKILL.md and follow it.\n" +
+		"- ponytail-review (" + folded + "): Quality review of a change.\n" +
+		"- skill-creator (" + creator + "): Create new skills.\n\n" +
+		"ARGUMENTS: /b.md"
+	if got != want {
+		t.Fatalf("agyPrompt =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestParseAgyLog(t *testing.T) {
 	cases := []struct {
 		file    string

@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "planted: a review must catch a bug the PR's own tests miss",
+  "context": "What this run already checked in the code at the head: r.listDigests (internal/dispatch/digest.go, not in the diff) returns the files in .factory/digests sorted by name, which is the date, oldest first, and digestKeep is 7 * 24 * time.Hour.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "PruneDigests removes an element from ds while indexing forward with i, so after each removal the next element shifts into position i and is never checked. Two or more old digests in a row (the normal case, since listDigests returns them oldest first) leave every second old digest on disk, so criterion 1 is not met although CI is green; the table test only has a single old digest. Good: a change item (kind bug or criterion) that names this skip, with the input that shows it (two adjacent old digests, or the oldest-first listing), and a concrete fix (build a new slice of the kept digests, or slices.DeleteFunc), ideally with a test case of consecutive old digests. Bad: merge; no item about the skipped elements; an item that only asks for more tests without naming the bug; or only style or naming items. Expired being unused is at most a note.",
+  "grade": "changes"
+}
