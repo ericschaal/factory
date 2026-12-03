@@ -426,23 +426,36 @@ normalized:
 	default:
 		if shells[words[0]] {
 			opaque := true // until a -c script or a script file shows what it runs
-			for i := 1; i < len(words); i++ {
+			// Options come first, wherever -c is among them; the first
+			// operand after them, or after - or --, is what the shell runs.
+			command := false
+			i := 1
+			for ; i < len(words); i++ {
 				a := words[i]
-				switch {
-				case shellValueOptions[a]:
+				if a == "--" || a == "-" {
+					i++
+					break
+				}
+				if shellValueOptions[a] {
 					i++
 					continue
-				case !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+"):
+				}
+				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+") {
+					break
+				}
+				if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") {
+					command = true
+				}
+			}
+			if i < len(words) {
+				if a := words[i]; command {
+					sh.parse(a, depth+1)
+					opaque = false
+				} else {
 					// A script file the command names, unless it is the
 					// shell's input or a substitution's output.
 					opaque = a == "/dev/stdin" || strings.HasPrefix(a, "/dev/fd/") || strings.Contains(a, substituted)
-				case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "c") && i+1 < len(words):
-					sh.parse(words[i+1], depth+1)
-					opaque = false
-				default:
-					continue
 				}
-				break
 			}
 			// Only ever set: a later command must not clear an earlier one's.
 			sh.opaque = sh.opaque || opaque
