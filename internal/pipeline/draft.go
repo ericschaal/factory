@@ -10,7 +10,7 @@ import (
 // is in the pipeline and it is not a draft. A draft waits for the lead's go
 // even if it carries a stage.
 func Dispatchable(b *beads.Bead) bool {
-	return InPipeline(b.Stage()) && !b.Has(beads.Draft)
+	return beads.InPipeline(b.Stage()) && !b.Has(beads.Draft)
 }
 
 // ---- drafts ----

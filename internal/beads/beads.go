@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,15 @@ const (
 	StageMerge     = "stage:merge"
 	NeedsHuman     = "needs-human"
 )
+
+// Stages are the stages a bead moves through once planned, in pipeline
+// order.
+var Stages = []string{StageImplement, StageCI, StageReview, StageChanges, StageMerge}
+
+// InPipeline reports whether label is one of Stages.
+func InPipeline(label string) bool {
+	return slices.Contains(Stages, label)
+}
 
 // Draft labels a ready bead that a factory plan conversation filed or
 // groomed: it stays out of the pipeline until the lead's go queues it. A

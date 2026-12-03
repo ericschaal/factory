@@ -448,6 +448,11 @@ func TestBusyAreas(t *testing.T) {
 			t.Errorf("%s not busy: %v", a, got)
 		}
 	}
+	for _, a := range []string{"noPR", "queued", "unplanned", "done"} {
+		if got[a] {
+			t.Errorf("%s busy: %v", a, got)
+		}
+	}
 }
 
 func TestClassify(t *testing.T) {

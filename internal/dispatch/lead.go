@@ -412,7 +412,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 		}
 		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
 		rank := map[string]int{}
-		for i, s := range pipeline.Stages {
+		for i, s := range beads.Stages {
 			rank[s] = i // sorted high first: merge first, implement last
 		}
 		sort.SliceStable(all, func(i, j int) bool {
