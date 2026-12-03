@@ -52,9 +52,14 @@ func TestOwnerIsConfined(t *testing.T) {
 
 func TestOwnerSessionWritesOnlyPlans(t *testing.T) {
 	s := OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
-	// dontAsk refuses a tool that is available but not allowed.
-	if !slices.Contains(s.AllowedTools, "AskUserQuestion") {
-		t.Errorf("the session cannot ask the lead: %v", s.AllowedTools)
+	// dontAsk refuses the AskUserQuestion dialog even when it is allowed, so
+	// the session asks the lead in its reply.
+	argv := (&agent.Claude{}).InteractiveArgs(s)
+	if i := slices.Index(argv, "--tools"); i < 0 || slices.Contains(strings.Split(argv[i+1], ","), "AskUserQuestion") {
+		t.Errorf("the session offers AskUserQuestion, which dontAsk refuses: %v", argv)
+	}
+	if !strings.Contains(s.SystemPrompt, "plain text") {
+		t.Errorf("the session is not told to ask the lead in plain text: %q", s.SystemPrompt)
 	}
 	if !slices.Contains(s.AllowedTools, "Edit(//home/plans/repo/**)") {
 		t.Errorf("plan directory rule: %v", s.AllowedTools)
