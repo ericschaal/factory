@@ -135,26 +135,39 @@ func (d *Dispatcher) logf(format string, a ...any) {
 // Lock takes the single-dispatcher lock. Two dispatchers would race claims and
 // merges; the second one refuses to start.
 func Lock() (*os.File, error) {
-	if err := os.MkdirAll(config.Home(), 0o755); err != nil {
+	f, err := lockFile(filepath.Join(config.Home(), "dispatcher.lock"))
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, fmt.Errorf("another dispatcher is running (%s)", filepath.Join(config.Home(), "dispatcher.lock"))
+	}
+	return f, err
+}
+
+// Running reports whether a dispatcher holds the lock.
+func Running() bool { return locked(filepath.Join(config.Home(), "dispatcher.lock")) }
+
+// lockFile takes an exclusive lock on path, held while the file stays open,
+// and writes the pid in it. Another holder makes it fail with EWOULDBLOCK.
+func lockFile(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(config.Home(), "dispatcher.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("another dispatcher is running (%s)", f.Name())
+		return nil, err
 	}
 	_ = f.Truncate(0)
 	fmt.Fprintf(f, "%d\n", os.Getpid())
 	return f, nil
 }
 
-// Running reports whether a dispatcher holds the lock. It only probes: the
-// lock file and its pid are left as they are.
-func Running() bool {
-	f, err := os.Open(filepath.Join(config.Home(), "dispatcher.lock"))
+// locked reports whether a process holds the lock on path. It only probes:
+// the file and its pid are left as they are.
+func locked(path string) bool {
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
