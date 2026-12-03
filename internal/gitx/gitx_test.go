@@ -188,35 +188,57 @@ func symlinkedClone(t *testing.T) (dir, baseSHA string) {
 
 func TestPrepareWorktree(t *testing.T) {
 	needGit(t)
-	dir, baseSHA := symlinkedClone(t)
-
-	r := &Repo{Dir: dir}
 	ctx := context.Background()
-	path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := filepath.EvalSymlinks(r.WorktreePath("bead-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if path != want {
-		t.Errorf("path = %q, want %q", path, want)
-	}
-	if got := run(t, path, "rev-parse", "--abbrev-ref", "HEAD"); got != "bead/bead-1" {
-		t.Errorf("worktree branch = %q, want bead/bead-1", got)
-	}
-	if got := run(t, path, "rev-parse", "HEAD"); got != baseSHA {
-		t.Errorf("worktree HEAD = %s, want origin/main %s", got, baseSHA)
+
+	// prepare runs PrepareWorktree for bead-1 and checks that it returns the
+	// bead's worktree path, resolved, with bead/bead-1 checked out at want.
+	prepare := func(t *testing.T, r *Repo, want string) string {
+		t.Helper()
+		path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPath, err := filepath.EvalSymlinks(r.WorktreePath("bead-1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path != wantPath {
+			t.Errorf("path = %q, want %q", path, wantPath)
+		}
+		if got := run(t, path, "rev-parse", "--abbrev-ref", "HEAD"); got != "bead/bead-1" {
+			t.Errorf("worktree branch = %q, want bead/bead-1", got)
+		}
+		if got := run(t, path, "rev-parse", "HEAD"); got != want {
+			t.Errorf("worktree HEAD = %s, want %s", got, want)
+		}
+		return path
 	}
 
-	again, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again != path {
-		t.Errorf("second call path = %q, want %q", again, path)
-	}
+	t.Run("creates the branch from origin/base", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		prepare(t, &Repo{Dir: dir}, baseSHA)
+	})
+
+	t.Run("reuses the existing worktree", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path := prepare(t, r, baseSHA)
+		if again := prepare(t, r, baseSHA); again != path {
+			t.Errorf("second call path = %q, want %q", again, path)
+		}
+	})
+
+	t.Run("recreates a worktree whose folder was deleted", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path := prepare(t, r, baseSHA)
+		configure(t, path)
+		work := commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		prepare(t, r, work)
+	})
 }
 
 func TestPrepareWorktreeBranchInMainCheckout(t *testing.T) {
@@ -228,5 +250,28 @@ func TestPrepareWorktreeBranchInMainCheckout(t *testing.T) {
 	path, err := r.PrepareWorktree(context.Background(), "bead-1", "bead/bead-1", "main")
 	if err == nil || !strings.Contains(err.Error(), "checked out in the main checkout") {
 		t.Errorf("PrepareWorktree = %q, %v; want the main-checkout error", path, err)
+	}
+}
+
+func TestRemoveBeadDeletedFolder(t *testing.T) {
+	needGit(t)
+	dir, _ := symlinkedClone(t)
+	r := &Repo{Dir: dir}
+	ctx := context.Background()
+	path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RemoveBead(ctx, "bead-1", "bead/bead-1"); err != nil {
+		t.Fatal(err)
+	}
+	if r.hasRef(ctx, "refs/heads/bead/bead-1") {
+		t.Error("local branch bead/bead-1 still exists")
+	}
+	if out := run(t, dir, "worktree", "list", "--porcelain"); strings.Contains(out, "bead-1") {
+		t.Errorf("worktree still registered:\n%s", out)
 	}
 }
