@@ -66,6 +66,16 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	if err != nil {
 		return // the next tick sees it merged
 	}
+	if pr.State != "MERGED" {
+		// Accepted but not merged (a merge queue, say): closing out now would
+		// delete the head branch, which closes the PR. A later tick sees the
+		// merge and closes the bead out then.
+		ev := events.Event{Bead: b.ID, Title: b.Title, Event: "merge.pending", Detail: m.Head, Link: pr.URL}
+		if ok, _ := r.Log.Once(ev); ok {
+			d.logf("%s %s: GitHub accepted the merge but the PR is %s; waiting for it to merge", r.Name, b.ID, pr.State)
+		}
+		return
+	}
 	v.PR = pr
 	d.postMerge(ctx, r, v)
 }

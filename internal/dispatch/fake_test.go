@@ -38,6 +38,8 @@ type fakeGitHub struct {
 	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "none"
 	attempt map[string]int                        // reruns per head
 	refused map[string]bool                       // merge methods GitHub refuses despite the rules
+	queued  bool                                  // Merge accepts without merging, as a merge queue does
+	queues  int                                   // merges accepted while queued
 }
 
 func (g *fakeGitHub) git(args ...string) (string, error) {
@@ -144,6 +146,10 @@ func (g *fakeGitHub) Merge(_ context.Context, n int, method, head string) error 
 	cur, _ := g.git("rev-parse", "refs/heads/"+p.branch)
 	if cur != head {
 		return fmt.Errorf("Head branch was modified. Review and try the merge again.")
+	}
+	if g.queued {
+		g.queues++
+		return nil
 	}
 	if g.rules.Strict {
 		if _, err := g.git("merge-base", "--is-ancestor", "main", head); err != nil {
