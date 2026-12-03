@@ -182,9 +182,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.RunStarted, Run: id, Model: s.Model,
 		Detail: fmt.Sprintf("%s %s", s.Skill, s.Mode), Link: logPath(r, id)})
 	if err := d.launch(ctx, lr, st); err != nil {
-		d.logf("%s %s: could not start: %v", r.Name, b.ID, err)
-		d.finishFailed(ctx, lr, pipeline.Exit{}, "the dispatcher could not start the run: "+err.Error())
-		d.cleanupRun(lr)
+		d.launchFailed(ctx, lr, pipeline.Exit{}, "the dispatcher could not start the run", err)
 		return
 	}
 	d.mu.Lock()
@@ -284,8 +282,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		lr.done = make(chan agent.Result, 1)
 		lr.started, lr.active, lr.timedOut = d.Now(), 0, false
 		if err := d.launch(ctx, lr, s); err != nil {
-			d.finishFailed(ctx, lr, e, "could not restart after the session was not found: "+err.Error())
-			d.cleanupRun(lr)
+			d.launchFailed(ctx, lr, e, "could not restart after the session was not found", err)
 			return
 		}
 		d.mu.Lock()
@@ -331,8 +328,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 	r := lr.repo
 	defer d.cleanupRun(lr)
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
-	err := r.BD.Update(ctx, lr.bead.ID, lr.id, u)
+	err := d.unclaim(ctx, lr)
 	if errors.Is(err, beads.ErrGuard) {
 		return // the claim is not this run's: the worktree is not either
 	}
@@ -343,6 +339,35 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 	r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
 		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id), Usage: lr.spent()})
+}
+
+// unclaim puts the bead back to open without a record, guarded on the run
+// still holding the claim (else beads.ErrGuard).
+func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
+	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
+	return lr.repo.BD.Update(ctx, lr.bead.ID, lr.id, u)
+}
+
+// launchFailed ends a run whose launch failed with err, after a run that
+// ended with e. When pipeline.LaunchFailure finds it no fault of the run,
+// the claim is freed with no record, so the state (failures, the session to
+// resume) stays as it was and a later tick starts the bead again; a claim bd
+// could not free is left for recover. Otherwise the run failed: why says
+// what the dispatcher was doing.
+func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, e pipeline.Exit, why string, err error) {
+	r := lr.repo
+	defer d.cleanupRun(lr)
+	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
+	if pipeline.LaunchFailure(err) != pipeline.Interrupted {
+		d.finishFailed(ctx, lr, e, why+": "+err.Error())
+		return
+	}
+	if err := d.unclaim(ctx, lr); err != nil && !errors.Is(err, beads.ErrGuard) {
+		d.logf("%s %s: release run %s that did not start, recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
+		return
+	}
+	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
+		Detail: "not started: " + oneLine(err.Error(), 160) + "; not counted as a failure", Link: logPath(r, lr.id), Usage: lr.spent()})
 }
 
 // finishFailed records a crash or timeout and retries once; the second
@@ -403,12 +428,14 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: status, Assignee: beads.Ptr("")}
+	var act pipeline.Action = pipeline.Wait{}
 	if status == "blocked" {
 		w.Outcome = beads.NeedsHuman
-		u.Add = []string{beads.NeedsHuman}
+		act = pipeline.Escalate{Question: question}
 	}
-	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && err != beads.ErrGuard {
+	u := actionUpdate(act)
+	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
+	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && !errors.Is(err, beads.ErrGuard) {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
 	}
 	return w.Question

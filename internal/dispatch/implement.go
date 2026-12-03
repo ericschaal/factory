@@ -66,7 +66,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if pr != nil {
 		branch = pr.HeadRefName
 	}
-	if err := r.Git.Fetch(ctx); err != nil {
+	if err := r.fetch(ctx); err != nil {
 		return nil, nil, err
 	}
 	_, statErr := os.Stat(r.Git.WorktreePath(b.ID))
@@ -206,18 +206,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 			}
 		}
 	}
-	var act pipeline.Action = pipeline.Move{From: lr.bead.Stage(), To: beads.StageCI}
-	handoff := strings.TrimSpace(out.Summary)
-	switch out.Outcome {
-	case "flaky":
-		handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
-	case "escalate":
-		act = pipeline.Escalate{Question: out.Question}
-		handoff = "escalated: " + out.Question.Proposal
-	case contract.OutcomeAdvanced:
-		act = pipeline.HandUp{Stage: lr.bead.Stage()}
-		handoff = "handed up to the advanced models: " + out.Advanced
-	}
+	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), out)
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: out.Question, Implement: &out}

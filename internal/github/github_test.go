@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,12 @@ func TestEvaluate(t *testing.T) {
 	ci := Evaluate([]Check{run("go", "COMPLETED", "FAILURE"), run("e2e", "IN_PROGRESS", ""), run("lint", "COMPLETED", "SUCCESS")}, nil)
 	if len(ci.Failed) != 1 || ci.Failed[0].Name != "go" || len(ci.Pending) != 1 || ci.Pending[0].Name != "e2e" {
 		t.Errorf("failed and pending: %+v", ci)
+	}
+	if ci := Evaluate([]Check{run("go", "COMPLETED", "SUCCESS")}, []string{"go", "e2e", "lint"}); !slices.Equal(ci.Missing, []string{"e2e", "lint"}) {
+		t.Errorf("missing: %+v", ci)
+	}
+	if ci := Evaluate(nil, nil); ci.Missing != nil {
+		t.Errorf("no required names, nothing missing: %+v", ci)
 	}
 }
 

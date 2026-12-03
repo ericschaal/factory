@@ -49,7 +49,8 @@ type State struct {
 	Followups []contract.Followup `json:"followups,omitempty"`
 	// Reruns are the CI reruns at one head.
 	Reruns Reruns `json:"reruns"`
-	// Merges are the merges asked at one head that left the PR open.
+	// Merges are the merges asked at one head that left the PR open, and
+	// the CI restarts there.
 	Merges Merges `json:"merges"`
 	// NoPR: the dispatcher sent the bead back to implement for a missing PR
 	// since the lead's latest answer.
@@ -111,8 +112,9 @@ type Reruns struct {
 	Flaky *runrec.Rerun `json:"flaky,omitempty"`
 }
 
-// Merges are the merges asked at one head that left the PR open: GitHub
-// refused them, or accepted them and had not merged the PR.
+// Merges are the merges asked at one head that left the PR open (GitHub
+// refused them, or accepted them and had not merged the PR), and the CI
+// restarts asked there when its checks stopped reporting (Stalled).
 type Merges struct {
 	Head string `json:"head,omitempty"`
 	// Count counts them since the lead's latest answer.
@@ -122,6 +124,11 @@ type Merges struct {
 	Last  time.Time `json:"last"`
 	// Refused is GitHub's refusal of the latest, "" when GitHub accepted it.
 	Refused string `json:"refused,omitempty"`
+	// Restarts counts the CI restarts since the lead's latest answer.
+	Restarts int `json:"restarts,omitempty"`
+	// Since is when the latest CI restart or the lead's latest answer
+	// started the wait for checks over; zero before either.
+	Since time.Time `json:"since"`
 }
 
 // Event is one thing that happened to a bead: a record that a run or the
@@ -165,7 +172,7 @@ func Step(s State, e Event) State {
 		}
 		s.Failures, s.NoPR, s.Reruns.Infra = 0, false, 0
 		s.Review.Answered = s.Review.Changes
-		s.Merges = Merges{Head: s.Merges.Head}
+		s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
 		return s
 	}
 	d := e.Record
@@ -231,6 +238,8 @@ func Step(s State, e Event) State {
 			s.Reruns = stepRerun(s.Reruns, d)
 		case runrec.ModeMergeTry:
 			s.Merges = stepMerge(s.Merges, d)
+		case runrec.ModeStalled:
+			s.Merges = stepStalled(s.Merges, d)
 		case runrec.ModeCI:
 			s.Changes = ChangesCI
 		case runrec.ModeUpdate:
@@ -296,6 +305,22 @@ func stepMerge(m Merges, d *runrec.Doc) Merges {
 		m.First = d.Ended
 	}
 	m.Last, m.Refused = d.Ended, d.MergeTry.Refused
+	return m
+}
+
+// stepStalled counts a CI restart, at the head it left; the question to the
+// lead only keys the group to its head, for the answer to start over.
+func stepStalled(m Merges, d *runrec.Doc) Merges {
+	if d.Head == "" {
+		return m
+	}
+	if m.Head != d.Head {
+		m = Merges{Head: d.Head}
+	}
+	if d.Outcome != beads.NeedsHuman {
+		m.Restarts++
+		m.Since = d.Ended
+	}
 	return m
 }
 

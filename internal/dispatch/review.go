@@ -49,7 +49,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if pr == nil || pr.State != github.PROpen {
 		return nil, nil, fmt.Errorf("no open PR")
 	}
-	if err := r.Git.Fetch(ctx); err != nil {
+	if err := r.fetch(ctx); err != nil {
 		return nil, nil, err
 	}
 	head, base := pr.HeadRefOid, "origin/"+r.Cfg.Repo.DefaultBranch

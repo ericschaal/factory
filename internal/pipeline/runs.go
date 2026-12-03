@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -171,6 +173,20 @@ type Outcome struct {
 	Failures int
 	// Escalate: the second failure in a row; the bead goes to the lead.
 	Escalate bool
+}
+
+// ErrNetwork marks a launch error from a fetch or another network call: the
+// run never started, and a later tick may start it.
+var ErrNetwork = errors.New("network call failed")
+
+// LaunchFailure is the outcome kind of a run whose launch failed with err:
+// Interrupted when a network call failed or the dispatcher is stopping,
+// which is not the run's fault and counts no failure; else Failed.
+func LaunchFailure(err error) string {
+	if errors.Is(err, ErrNetwork) || errors.Is(err, context.Canceled) {
+		return Interrupted
+	}
+	return Failed
 }
 
 // Classify judges a finished run from the bead's state after it, never from

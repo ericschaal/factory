@@ -36,9 +36,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: bd list: %v", r.Name, err)
 		return
 	}
-	fetched := r.Git.Fetch(ctx) == nil
+	fetched := r.fetch(ctx) == nil
 	if !fetched {
-		d.logf("%s: git fetch failed; PR checks wait for the next tick", r.Name)
+		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
 	}
 
 	// Busy areas: a live run's, and those with a PR in flight, including
@@ -110,8 +110,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	if fetched {
 		d.closeOutWaiting(ctx, r)
+		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
-	d.startRuns(ctx, r, ctrl, cands, views, busy)
 	d.maybeRefine(ctx, r, ctrl)
 }
 
@@ -191,7 +191,8 @@ func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
-// per repo per tick, and tells the lead once per red head. A failed read
+// per repo per tick, and tells the lead once per head that is red, or whose
+// checks still run past pipeline.MainRunLimit. A failed read
 // leaves State empty, so red PRs wait; the lead hears of it once a day per
 // error. It returns main's checks and the age of its head.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
@@ -209,16 +210,23 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 		return ci, 0
 	}
 	age := d.Now().Sub(head.CommittedAt)
-	names := pipeline.MainRedNotice(ci)
-	if len(names) == 0 {
-		return ci, age
-	}
 	sha := head.Oid
-	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed,
-			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
-			Line:  "Failing: " + strings.Join(names, ", ") + ".",
-			Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+	at := sha[:min(12, len(sha))]
+	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, at),
+				Line:  "Failing: " + strings.Join(names, ", ") + ".",
+				Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
+		}
+	}
+	if names := pipeline.MainStalledNotice(ci, age); len(names) > 0 {
+		if ok, _ := r.Log.Once(events.Event{Event: events.MainStalled, Detail: sha}); ok {
+			d.send(ctx, notify.Notice{Kind: notify.Failed,
+				Title: fmt.Sprintf("[%s] checks still run on %s at %s", r.Name, branch, at),
+				Line:  fmt.Sprintf("Still running %s after the commit: %s.", age.Round(time.Minute), strings.Join(names, ", ")),
+				Body:  []string{"PRs failing the same checks no longer wait for them and go to their authors. Look at why the runs hang, or cancel them."}}.Message())
+		}
 	}
 	return ci, age
 }
@@ -291,23 +299,17 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s is not fetched yet", head)
 	}
-	if b.Stage() == beads.StageCI && len(v.PR.Checks) == 0 {
+	merge := b.Stage() == beads.StageMerge
+	if merge || (b.Stage() == beads.StageCI && len(v.PR.Checks) == 0) {
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
 		if err != nil {
 			return v, err
 		}
 		v.BaseAhead = !upToDate
+		v.Behind = merge && (r.rules == nil || r.rules.Strict) && !upToDate
 		if v.HeadAt, err = r.Git.CommitTime(ctx, head); err != nil {
 			return v, err
 		}
-	}
-	if b.Stage() == beads.StageMerge {
-		strict := r.rules == nil || r.rules.Strict
-		upToDate, err := r.Git.IsAncestor(ctx, base, head)
-		if err != nil {
-			return v, err
-		}
-		v.Behind = strict && !upToDate
 	}
 	v.Approval = pipeline.ReviewApproval(v.State, v.PR.URL)
 	if v.Approval.Reviewed != "" {
@@ -324,12 +326,30 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 }
 
 // findPR is the bead's PR: url (the state's), else the open PR of its
-// bead/<id> branch. nil when it has none.
+// bead/<id> branch. nil when it has none. An error GitHub did not answer
+// (github.Transient) is marked pipeline.ErrNetwork.
 func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.PR, error) {
-	if u := url; u != "" {
-		return r.GH.PR(ctx, u)
+	var (
+		pr  *github.PR
+		err error
+	)
+	if url != "" {
+		pr, err = r.GH.PR(ctx, url)
+	} else {
+		pr, err = r.GH.FindPR(ctx, "bead/"+b.ID)
 	}
-	return r.GH.FindPR(ctx, "bead/"+b.ID)
+	if github.Transient(err) {
+		err = fmt.Errorf("read the PR: %w: %w", pipeline.ErrNetwork, err)
+	}
+	return pr, err
+}
+
+// fetch fetches origin; a failure is marked pipeline.ErrNetwork.
+func (r *Repo) fetch(ctx context.Context) error {
+	if err := r.Git.Fetch(ctx); err != nil {
+		return fmt.Errorf("git fetch: %w: %w", pipeline.ErrNetwork, err)
+	}
+	return nil
 }
 
 // limitedProviders are the providers whose usage limit still holds.
@@ -414,7 +434,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	switch a := a.(type) {
 	case pipeline.Wait:
 	case pipeline.Move:
-		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{a.From}, Add: []string{a.To}}
+		u := actionUpdate(a)
+		u.IfAssignee, u.IfStatus = beads.Ptr(""), "open"
 		var err error
 		if a.Handoff != "" {
 			w := d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil)
@@ -432,7 +453,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 	case pipeline.Escalate:
 		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
-		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "blocked", Add: []string{beads.NeedsHuman}}
+		u := actionUpdate(a)
+		u.IfAssignee, u.IfStatus = beads.Ptr(""), "open"
 		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
@@ -452,6 +474,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		}
 	case pipeline.UpdateBranch:
 		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
+	case pipeline.RestartChecks:
+		d.restartChecks(ctx, r, v, a)
 	case pipeline.Merge:
 		d.merge(ctx, r, v, a, events.MergePending)
 	case pipeline.Enqueue:

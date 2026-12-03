@@ -31,6 +31,7 @@ const (
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
 	ModeMergeTry    = "merge-try"   // a merge asked at a head left the PR open
+	ModeStalled     = "stalled"     // checks stopped reporting at a merge-line head: CI restarted, or escalated
 	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
 	ModeNoPR        = "no-pr"       // a bead past implement had no PR: sent back to implement
 	ModeModel       = "model"       // the bead's model: label has no agent backend: escalated
@@ -166,6 +167,8 @@ func headline(d Doc) string {
 			return "GitHub refused the merge (" + d.MergeTry.Method + ")"
 		}
 		return "GitHub accepted the merge; the PR is still open"
+	case ModeStalled:
+		return "Checks stopped reporting"
 	case ModeRerun:
 		if d.Rerun != nil {
 			return fmt.Sprintf("Reran CI jobs (%s): %s", d.Rerun.Kind, strings.Join(d.Rerun.Checks, ", "))

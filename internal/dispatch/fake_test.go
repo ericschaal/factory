@@ -43,6 +43,7 @@ type fakeGitHub struct {
 	attempt  map[string]int                        // reruns per head
 	refused  map[string]bool                       // merge methods GitHub refuses despite the rules
 	mainRed  bool                                  // check "test" fails at main's head
+	mainRun  bool                                  // check "test" still runs at main's head
 	mainErr  string                                // Checks fails with this, when set
 	reads    int                                   // Checks calls
 	queued   bool                                  // Merge accepts without merging, as a merge queue does
@@ -321,6 +322,9 @@ func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, erro
 		DetailsURL: "https://github.com/o/r/actions/runs/1/job/1"}
 	if g.mainRed {
 		c.Conclusion = "FAILURE"
+	}
+	if g.mainRun {
+		c.Status, c.Conclusion = "IN_PROGRESS", ""
 	}
 	return &github.Commit{Oid: sha, CommittedAt: time.Now(), Checks: []github.Check{c}}, nil
 }

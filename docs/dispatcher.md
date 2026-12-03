@@ -69,6 +69,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   head ([`waitForMain`](../internal/pipeline/ci.go),
   [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
   people.
+- **The merge line does not wait on CI forever.** When no check runs at its
+  head past a deadline, CI is restarted once, then the lead is asked; a check
+  stuck on main stops holding PRs, and the lead hears of it
+  ([`waitChecks`](../internal/pipeline/nochecks.go),
+  [`waitForMain`](../internal/pipeline/ci.go)).
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
   review by another model than the author's is a second opinion. That is a

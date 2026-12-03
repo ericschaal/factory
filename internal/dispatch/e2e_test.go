@@ -1162,6 +1162,77 @@ func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 	}
 }
 
+// The head of the merge line waits on a required check that never reports,
+// with nothing running: past the deadline CI is restarted once, by updating
+// the branch the base moved past, then the lead is asked, naming the check.
+// The lead's answer starts the deadline over.
+func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.rules.Strict = false // the base can move past the head without making it behind
+	h.d.loadRules(h.ctx, h.r)
+	h.gh.mergeErr = "error connecting to api.github.com" // holds it at merge, recording nothing
+	id := h.bead("Stalled", "st.txt", "st\n")
+	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	h.r.Cfg.Repo.RequiredChecks = []string{"test", "e2e"} // e2e never reports
+	h.gh.mu.Lock()
+	h.gh.mergeErr = ""
+	h.gh.mu.Unlock()
+	h.tick()
+	if b := h.show(id); b.Stage() != beads.StageMerge || b.Has(beads.NeedsHuman) {
+		t.Fatalf("acted inside the deadline: %s %v", b.Status, b.Labels)
+	}
+	first := h.headOf(id)
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+
+	start := time.Now()
+	h.d.Now = func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) }
+	h.tick()
+	restarted := h.headOf(id)
+	if restarted == first {
+		t.Fatalf("the branch was not updated to restart CI:\n%s", h.out.String())
+	}
+	h.tick()
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("asked the lead inside the restart's deadline: %v", b.Labels)
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
+	if m := s.MergesAt(restarted); m.Restarts != 1 || m.Count != 0 {
+		t.Fatalf("merges at the new head %+v, want one restart and no merge", m)
+	}
+
+	h.d.Now = func() time.Time { return start.Add(2*pipeline.NoChecksAfter + 3*time.Minute) }
+	h.until("asked", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	s, _, _ = pipeline.LoadState(h.show(id))
+	if s.Question == nil || !strings.Contains(s.Question.Ask, "never reported: e2e") {
+		t.Fatalf("question %+v does not name the missing check", s.Question)
+	}
+	if !strings.Contains(h.n.texts(), "once you have started CI") {
+		t.Errorf("the lead was not asked:\n%s", h.n.texts())
+	}
+	h.stateIsRecords(id)
+
+	if _, err := Answer(h.ctx, h.r, id, "OK"); err != nil {
+		t.Fatal(err)
+	}
+	h.d.Now = time.Now
+	h.tick()
+	if b := h.show(id); b.Has(beads.NeedsHuman) || b.Status != "open" {
+		t.Fatalf("asked again inside the deadline the answer started: %s %v", b.Status, b.Labels)
+	}
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	h.until("asked again", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	evs, _ := events.Read(events.Path(h.repo))
+	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 1 {
+		t.Errorf("%d CI restarts, want 1 (nothing to update after the answer)", n)
+	}
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled }); n != 3 {
+		t.Errorf("%d stalled records, want a restart and two questions", n)
+	}
+}
+
 // GitHub refuses the merge twice at one head and the lead is asked; after
 // the lead's OK, one more refusal at the same head is retried, not sent
 // back to the lead at once.
@@ -1207,6 +1278,69 @@ func TestE2ENetworkErrorIsNoRefusal(t *testing.T) {
 	h.gh.mergeErr = ""
 	h.gh.mu.Unlock()
 	h.until("merged", 5, h.closed(id))
+}
+
+// breakFetch points origin at a remote that does not exist, as when the
+// network is down, and returns the call that points it back.
+func (h *harness) breakFetch() (restore func()) {
+	h.t.Helper()
+	run(h.t, h.repo, "git", "remote", "set-url", "origin", filepath.Join(h.t.TempDir(), "gone.git"))
+	return func() { run(h.t, h.repo, "git", "remote", "set-url", "origin", h.gh.remote) }
+}
+
+// While the tick's fetch fails, no run starts and nothing counts as a
+// failure; once it works again, the bead starts.
+func TestE2EFailedFetchStartsNothing(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Offline", "off.txt", "off\n")
+	restore := h.breakFetch()
+	h.startsNone(3)
+	if got := h.starts(id, "implement-bead new"); len(got) != 0 {
+		t.Fatalf("runs started while fetch failed: %v", got)
+	}
+	b := h.show(id)
+	if s, _, err := pipeline.LoadState(b); b.Status != "open" || b.Has(beads.NeedsHuman) || err != nil || s.Failures != 0 {
+		t.Fatalf("bead after failed fetches: %s %v, state %+v %v", b.Status, b.Labels, s, err)
+	}
+	restore()
+	h.until("implemented", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
+}
+
+// A launch whose fetch fails frees the claim and records nothing: the
+// failures and the stopped session to resume stay as they were.
+func TestE2EFailedLaunchFetchIsNoFailure(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Offline", "off.txt", "off\n")
+	want := pipeline.State{V: pipeline.StateVersion, Failures: 1, Stopped: &pipeline.Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: want}); err != nil {
+		t.Fatal(err)
+	}
+	restore := h.breakFetch()
+	start := pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}
+	for range 3 {
+		b := h.show(id)
+		s, _, err := pipeline.LoadState(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.d.startRun(h.ctx, h.r, b, start, s)
+	}
+	if n := len(h.d.liveRuns()); n != 0 {
+		t.Fatalf("%d live runs, want none", n)
+	}
+	b := h.show(id)
+	if b.Status != "open" || b.Assignee != "" || b.Has(beads.NeedsHuman) {
+		t.Fatalf("bead after failed launches: %s %q %v", b.Status, b.Assignee, b.Labels)
+	}
+	if recs := h.records(id); len(recs) != 0 {
+		t.Errorf("records for launches that never started: %+v", recs)
+	}
+	got, _, err := pipeline.LoadState(b)
+	if err != nil || got.Failures != 1 || got.Stopped == nil || *got.Stopped != *want.Stopped {
+		t.Errorf("state %+v %v, want failures and stopped session kept: %+v", got, err, want)
+	}
+	restore()
+	h.until("implemented", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
 }
 
 func (h *harness) headOf(id string) string {
@@ -1485,6 +1619,32 @@ func TestE2ERedMainWaits(t *testing.T) {
 	h.until("sent to the author", 5, func() bool {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
 	})
+}
+
+// A check still runs on main past pipeline.MainRunLimit: the PR failing it
+// stops waiting and goes to its author, and the lead hears once for main's
+// head.
+func TestE2EStalledMainStopsHoldingPRs(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRun = true
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("stalled main", "sm.txt", "sm\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	h.tick()
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }); n != 0 {
+		t.Fatalf("sent to the author while main still runs the check inside its limit")
+	}
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) }
+	h.until("sent to the author", 5, func() bool {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
+	})
+	h.tick()
+	if n := strings.Count(h.n.texts(), "checks still run on main"); n != 1 {
+		t.Fatalf("want one notice for main's head, got %d:\n%s", n, h.n.texts())
+	}
+	if !strings.Contains(h.n.texts(), "test.") {
+		t.Errorf("notice does not name the check:\n%s", h.n.texts())
+	}
 }
 
 // The review contract end to end: a first result that does not answer every

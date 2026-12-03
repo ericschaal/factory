@@ -487,6 +487,16 @@ func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
 	}
 }
 
+// New code since the approval wins over a conflict: CI first, as before the
+// prelude was shared.
+func TestMergeLineChangedDiffBeforeConflict(t *testing.T) {
+	v := line("a", "a2", "a1", t0, false)
+	v.PR.Mergeable = "CONFLICTING"
+	if got := describe(MergeLine([]View{v}, policy(), t0)["a"]); got != "Move:stage:ci" {
+		t.Fatalf("got %s, want Move:stage:ci", got)
+	}
+}
+
 func TestMergeLineConflictGoesToAuthor(t *testing.T) {
 	v := line("a", "a1", "a1", t0, true)
 	v.PR.Mergeable = "CONFLICTING"
@@ -725,6 +735,8 @@ func describe(a Action) string {
 		return "Drop"
 	case UpdateBranch:
 		return "UpdateBranch"
+	case RestartChecks:
+		return "RestartChecks"
 	case Merge:
 		return "Merge"
 	case Enqueue:

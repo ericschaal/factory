@@ -48,7 +48,8 @@ type View struct {
 	// PRs to be up to date before they merge.
 	Behind   bool
 	Approval Approval
-	// Observed at stage ci only when the PR head has no checks:
+	// Observed at stage merge, and at stage ci when the PR head has no
+	// checks:
 	// BaseAhead: the base branch has commits the PR head lacks.
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
@@ -200,11 +201,8 @@ func Decide(v View, p Policy) Action {
 		}
 		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
 	case beads.StageReview:
-		if a := prProblem(v, beads.StageReview); a != nil {
+		if a := prPrelude(v, beads.StageReview, p); a != nil {
 			return a
-		}
-		if conflicting(v.PR) {
-			return toChanges(beads.StageReview, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		}
 		// The review starts on green CI at the current head, so the reviewer
 		// never judges CI: red goes to triage, running goes back to wait.
@@ -220,11 +218,8 @@ func Decide(v View, p Policy) Action {
 		}
 		return Start{Skill: runrec.SkillReview, Mode: "review", Model: model}
 	case beads.StageCI:
-		if a := prProblem(v, beads.StageCI); a != nil {
+		if a := prPrelude(v, beads.StageCI, p); a != nil {
 			return a
-		}
-		if conflicting(v.PR) {
-			return toChanges(beads.StageCI, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 		}
 		switch v.CI.State {
 		case github.CIFail:
@@ -237,11 +232,12 @@ func Decide(v View, p Policy) Action {
 	return Wait{Reason: "no stage the dispatcher acts on"}
 }
 
-// prProblem handles a missing or closed PR at a stage that needs one. A
-// missing PR sends the bead back to stage:implement, where a new run opens
-// it; only when that already happened since the lead's latest comment is the
-// lead asked, so the lead's answer sends it back once more.
-func prProblem(v View, stage string) Action {
+// prPrelude handles a PR that cannot stay at stage: missing, merged, closed,
+// or conflicting with the base branch. A missing PR sends the bead back to
+// stage:implement, where a new run opens it; only when that already happened
+// since the lead's latest comment is the lead asked, so the lead's answer
+// sends it back once more.
+func prPrelude(v View, stage string, p Policy) Action {
 	if v.PR == nil {
 		if !v.State.NoPR {
 			return Move{From: stage, To: beads.StageImplement, Mode: runrec.ModeNoPR,
@@ -258,8 +254,11 @@ func prProblem(v View, stage string) Action {
 				},
 				Pick: "A", Why: "it needs nothing from you, and a run that opens the PR is the normal path."}}
 	}
-	if v.PR.State == github.PRClosed {
-		return closedDrop(v.PR)
+	if a := WaitingPR(v.PR); a != nil {
+		return a
+	}
+	if conflicting(v.PR) {
+		return toChanges(stage, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 	}
 	return nil
 }
@@ -320,7 +319,8 @@ func ciHandoff(ci github.CI) string {
 // keeps the head until it merges or fails. With GitHub's merge queue, every
 // approved, green PR is handed to the queue, which keeps them fresh, or with
 // auto-merge off waits for the lead. NextMerge decides, at now, when a merge
-// or a hand-off to the queue is asked.
+// or a hand-off to the queue is asked, and waitChecks how long a PR waits on
+// checks with nothing running.
 //
 // Before a bead can take a place in the line, its own facts must hold:
 // merged PRs are closed out, new code goes back through CI and review, and a
@@ -332,20 +332,23 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 	var line []View
 	for _, v := range views {
 		id := v.Bead.ID
-		switch {
-		case v.Bead.Has(beads.DropRequested):
+		if v.Bead.Has(beads.DropRequested) {
 			out[id] = dropWait
-		case v.PR != nil && v.PR.State == github.PRMerged:
-			out[id] = PostMerge{}
-		case prProblem(v, beads.StageMerge) != nil:
-			out[id] = prProblem(v, beads.StageMerge)
-		case v.Approval.Reviewed == "" || !v.Approval.Valid:
-			// New code since the approval: CI first, then a new review.
+			continue
+		}
+		if v.PR != nil && v.PR.State == github.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
+			// New code since the approval: CI first, then a new review,
+			// even when the PR also conflicts.
 			out[id] = Move{From: beads.StageMerge, To: beads.StageCI, Mode: runrec.ModeMerge,
 				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
 				Event:   events.ReviewStale, Detail: "head changed since review → ci"}
-		case conflicting(v.PR):
-			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+			continue
+		}
+		if a := prPrelude(v, beads.StageMerge, p); a != nil {
+			out[id] = a
+			continue
+		}
+		switch {
 		case v.CI.State == github.CIFail && waitsForMain(v, p):
 			// Red because main is: it waits outside the line, so the line
 			// keeps moving and a fix for main can merge.
@@ -368,7 +371,7 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 		if p.MergeQueue {
 			switch {
 			case v.CI.State != github.CIPass:
-				out[id] = Wait{Reason: "CI running"}
+				out[id] = waitChecks(v, Wait{Reason: "CI running"}, now)
 			case !p.AutoMerge:
 				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 			default:
@@ -384,7 +387,7 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 		case v.Behind:
 			out[id] = UpdateBranch{Head: v.PR.HeadRefOid}
 		case v.CI.State != github.CIPass:
-			out[id] = Wait{Reason: "CI running at the head of the merge line"}
+			out[id] = waitChecks(v, Wait{Reason: "CI running at the head of the merge line"}, now)
 		case p.AutoMerge && len(p.MergeMethods) > 0:
 			out[id] = NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
 		default:
