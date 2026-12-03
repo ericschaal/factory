@@ -32,6 +32,7 @@ const (
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
 	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
 	ModeNoPR        = "no-pr"       // a bead past implement had no PR: sent back to implement
+	ModeModel       = "model"       // the bead's model: label has no agent backend: escalated
 )
 
 // Doc is a record.
@@ -161,6 +162,8 @@ func headline(d Doc) string {
 		return "Merge line"
 	case ModeNoPR:
 		return "No PR"
+	case ModeModel:
+		return "No agent backend for the model"
 	case ModeRerun:
 		if d.Rerun != nil {
 			return fmt.Sprintf("Reran CI jobs (%s): %s", d.Rerun.Kind, strings.Join(d.Rerun.Checks, ", "))

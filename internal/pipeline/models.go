@@ -1,11 +1,14 @@
 package pipeline
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // allPaused is why a run waits when every model it may use is paused.
@@ -58,4 +61,32 @@ func ReviewModel(v View, m config.Models) (model string, ok bool) {
 		list = config.DefaultRepo().Models.Review
 	}
 	return PickModel(list, v.Paused, v.LastStart, v.State.AuthorModels())
+}
+
+// labelWithoutBackend asks the lead about a bead whose model: label no run
+// can start on: it names no provider, or one not in backends. nil when the
+// bead has no label or its provider has a backend.
+func labelWithoutBackend(v View, backends map[string]bool) Action {
+	model := v.Bead.ModelOverride()
+	if model == "" {
+		return nil
+	}
+	provider, _ := agent.Split(model)
+	if backends[provider] {
+		return nil
+	}
+	label := "model:" + model
+	why := fmt.Sprintf("its provider %q has no agent backend in this dispatcher", provider)
+	if provider == "" {
+		why = "it names no provider (provider:model), so no agent backend can run it"
+	}
+	return Escalate{Mode: runrec.ModeModel, Handoff: label + ": " + why,
+		Question: &contract.Question{
+			Proposal: "I'll run it on the repo's usual implement models once you remove its model label.",
+			Ask:      "The bead asks for " + label + ", but " + why + ", so no run can start.",
+			Options: []contract.Option{
+				{Choice: "Remove the " + label + " label, then answer", Consequence: "the bead runs on the repo's implement models."},
+				{Choice: "Change the label to a model whose provider has a backend, then answer", Consequence: "the bead runs on that model."},
+			},
+			Pick: "A", Why: "the configured models are known to start; the label is the only thing in the way."}}
 }

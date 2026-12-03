@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"github.com/ericschaal/factory/internal/agent"
-	"github.com/ericschaal/factory/internal/config"
 )
 
 // Why a bead is at stage:changes, read from the record that sent it there.
@@ -14,16 +13,16 @@ const (
 
 // ChangesRun is the model and session of a changes run: the author's model,
 // in the author's session when ResumeSession allows it. When the author's
-// provider is paused, or its record has no model pinned to a provider, the
-// run starts in a fresh session on ImplementModel's pick; ok is false when
-// that finds every model paused.
-func ChangesRun(v View, m config.Models) (model, session string, ok bool) {
+// provider is paused or has no backend, or its record has no model pinned to
+// a provider, the run starts in a fresh session on ImplementModel's pick; ok
+// is false when that finds every model paused.
+func ChangesRun(v View, p Policy) (model, session string, ok bool) {
 	if a := v.State.Author; a != nil {
-		if p, id := agent.Split(a.Model); p != "" && id != "" && !v.Paused[p] {
+		if prov, id := agent.Split(a.Model); prov != "" && id != "" && !v.Paused[prov] && p.Backends[prov] {
 			return a.Model, ResumeSession(v.State, a.Model), true
 		}
 	}
-	model, ok = ImplementModel(v, m)
+	model, ok = ImplementModel(v, p.Models)
 	return model, "", ok
 }
 

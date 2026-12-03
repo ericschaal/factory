@@ -254,7 +254,15 @@ func (r *Repo) LoadRules(ctx context.Context) error {
 // policy builds the pipeline policy for a repo. Merge methods come from the
 // config (written by factory init from the branch rules), refreshed by the
 // rules read at start, never a hardcoded method.
-func (d *Dispatcher) policy(r *Repo) pipeline.Policy { return r.policy(d.Global.AutoMerge) }
+// Backends is filled from the dispatcher's agent backends.
+func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
+	p := r.policy(d.Global.AutoMerge)
+	p.Backends = make(map[string]bool, len(d.Backends))
+	for provider := range d.Backends {
+		p.Backends[provider] = true
+	}
+	return p
+}
 
 func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	p := pipeline.Policy{
