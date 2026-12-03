@@ -81,8 +81,10 @@ target. Unmet criteria and bugs are always fair game.
   and the `fix`.
 - **escalate**: only for a goal, scope or risk decision: the intent is
   unclear, or the change is hard to undo or reaches outside the bead. How to
-  fix something is yours to decide: pick the fix and send it as a change.
-  Read `../../shared/team-lead.md` (relative to this skill's base directory)
+  fix something is yours to decide: pick the fix and send it as a change,
+  and if you do escalate, the proposal is the one fix you picked, never a
+  choice between fixes. A criterion met to the letter but against the bead's
+  purpose is a change, not a question (see Goal in team-lead.md). Read `../../shared/team-lead.md` (relative to this skill's base directory)
   for when and how to ask.
 
 **Follow-ups** are what a careful engineer would file a ticket for, named

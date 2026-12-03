@@ -20,6 +20,10 @@ review and fixed in the PR; a question stalls the bead until someone answers.
 
 - **Goal.** Two reasonable readings of the bead would ship behaviour a user
   or the lead would notice as different, and the bead does not say which.
+  A criterion serves the bead's stated purpose, so when meeting its wording
+  literally would defeat that purpose, and the readings ship nothing a user
+  would notice as different, follow the purpose yourself: that is not a
+  goal question. A reviewer sends it as a change that restores the purpose.
 - **Scope.** The work is clearly bigger than the bead, or needs a change
   outside its area (a split, or a restructure beyond the code it touches).
 - **Risk.** It is hard to undo (deleting data, a migration, a public API, a
@@ -40,8 +44,8 @@ Lead with what you will do if the lead says OK, as one engineer to another:
 
 - **`proposal`**: the recommended path and what it achieves, in at most two
   short sentences: "I'll do X so that Y." Plain words a busy lead follows
-  without the code: no function, type or file names, no commits, no check
-  names. The lead answers OK, Stop, or Tell me more; OK means you take
+  without the code: no function, type, file, mode, flag, tool or hook names,
+  no commits, no check names; say what the thing does instead. The lead answers OK, Stop, or Tell me more; OK means you take
   exactly this path, so it must be complete enough to act on. Do not end it
   with "OK?": the message adds that.
 - **`ask`**: for Tell me more, the decision and why it needs the lead, in a
