@@ -68,7 +68,11 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	if !strings.Contains(st, want) || !strings.Contains(st, ": I'll split it in two.  "+pr) || strings.Contains(st, "Split it?") {
 		t.Fatalf("status = \n%s", st)
 	}
-	if _, rest, _ := strings.Cut(st, "\n\nt\n"); strings.Contains(rest, id) {
+	_, rest, ok := strings.Cut(st, "\n\n"+h.r.Name)
+	if !ok {
+		t.Fatalf("no %s section in status:\n%s", h.r.Name, st)
+	}
+	if strings.Contains(rest, id) {
 		t.Errorf("bead listed outside the section:\n%s", st)
 	}
 	// The lead picks the other option from Tell me more; the answer spells it out.
