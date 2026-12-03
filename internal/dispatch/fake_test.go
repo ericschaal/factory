@@ -238,6 +238,17 @@ func (g *fakeGitHub) CreatePR(_ context.Context, branch, base, title, body strin
 	return g.PR(context.Background(), branch)
 }
 
+func (g *fakeGitHub) EditBody(_ context.Context, n int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.find(strconv.Itoa(n))
+	if p == nil {
+		return fmt.Errorf("no PR %d", n)
+	}
+	p.body = body
+	return nil
+}
+
 func (g *fakeGitHub) Comment(_ context.Context, n int, body string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()

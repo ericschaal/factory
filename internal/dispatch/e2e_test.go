@@ -42,6 +42,8 @@ type harness struct {
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
 	claimFlaky bool
+	// alreadyFixed: a changes run for review items commits nothing.
+	alreadyFixed bool
 	// tweak changes an implement result before it is returned.
 	tweak func(in contract.ImplementInput, s agent.Spec, out *contract.Implement)
 	// verdict decides a review from its input; nil approves everything.
@@ -238,6 +240,7 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 		git("commit", "-q", "--no-edit")
 	case in.Merge == "clean", s.Resume && strings.Contains(s.Prompt, "rejected"):
 		// A clean update needs no commit; a repair turn fixes only the result.
+	case in.Mode == "changes" && h.alreadyFixed && len(in.Items) > 0:
 	case in.Mode == "changes":
 		git("commit", "-q", "--allow-empty", "-m", "fix: "+in.Bead.ID)
 	default:
@@ -875,12 +878,19 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 // The implement contract end to end: a result that claims a test run at
 // another sha is repaired; the dispatcher pushes, opens the PR with a body
 // built from the result, files the discovered bead once, and after a review
-// answers its items on the PR by number.
+// answers its items on the PR by number. The review's item was already met,
+// so the changes run commits nothing: its result still goes back to review,
+// with the PR body rewritten from it.
 func TestE2ETypedImplement(t *testing.T) {
 	h := newHarness(t, 1, true)
+	h.alreadyFixed = true
 	id := h.bead("Typed impl", "i.txt", "i\n")
 	var repairs []string
+	var round2Body string
 	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode == "changes" {
+			out.Summary = "already tested in i_test"
+		}
 		if in.Mode == "new" {
 			out.Discovered = []contract.BeadSpec{{Title: "Rename the helper", Type: "chore", Priority: 3, Description: "it says the wrong thing",
 				Criteria: []string{"the helper is renamed"}}}
@@ -898,9 +908,13 @@ func TestE2ETypedImplement(t *testing.T) {
 			rev.Changes = []contract.Change{{Kind: "tests", File: "i.txt", Problem: "untested", Fix: "test it"}}
 			return rev
 		}
+		round2Body = in.PR.Body
 		return approve(in)
 	}
 	h.until("merged", 30, h.closed(id))
+	if !strings.Contains(round2Body, "already tested in i_test") || !strings.Contains(round2Body, "## Filed\n") {
+		t.Errorf("round 2 reviewed the body:\n%s", round2Body)
+	}
 	if len(repairs) != 1 || !strings.Contains(repairs[0], `"0000000" is not the head`) {
 		t.Fatalf("repairs %q", repairs)
 	}
@@ -930,6 +944,44 @@ func TestE2ETypedImplement(t *testing.T) {
 		if r.Skill == runrec.SkillImplement && (r.Implement == nil || r.Head == "") {
 			t.Errorf("implement record not typed: %+v", r)
 		}
+	}
+}
+
+// An author who escalates in changes mode still owes the review items after
+// the lead answers: the next run gets them with the answer, and may hand the
+// head on unchanged when they are already met.
+func TestE2EAnswerKeepsReviewItems(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.alreadyFixed = true
+	id := h.bead("Ask first", "q.txt", "q\n")
+	var changesRuns []contract.ImplementInput
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode != "changes" {
+			return
+		}
+		changesRuns = append(changesRuns, in)
+		if len(changesRuns) == 1 {
+			out.Outcome, out.Tested = "escalate", ""
+			out.Question = &contract.Question{Ask: "Already met?",
+				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "q.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if _, err := Answer(h.ctx, h.r, id, "It is met; hand it on."); err != nil {
+		t.Fatal(err)
+	}
+	h.until("merged", 30, h.closed(id))
+	if len(changesRuns) != 2 || len(changesRuns[1].Items) != 1 || changesRuns[1].Answer != "It is met; hand it on." ||
+		changesRuns[1].Start != changesRuns[0].Start {
+		t.Fatalf("changes runs: %+v", changesRuns)
 	}
 }
 

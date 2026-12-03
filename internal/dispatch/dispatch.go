@@ -49,6 +49,7 @@ type GitHub interface {
 	Review(ctx context.Context, number int, body string) error
 	ReviewBodies(ctx context.Context, number int) ([]string, error)
 	CreatePR(ctx context.Context, branch, base, title, body string) (*github.PR, error)
+	EditBody(ctx context.Context, number int, body string) error
 	Comment(ctx context.Context, number int, body string) error
 	CommentBodies(ctx context.Context, number int) ([]string, error)
 	FailedLog(ctx context.Context, runID int64, lines int) (string, error)
