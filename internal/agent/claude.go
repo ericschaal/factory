@@ -144,9 +144,8 @@ func (c *Claude) Parse(logPath string, now time.Time) Result {
 func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--", prompt)
+	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--", prompt)
 	cmd.Dir = dir
-	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		msg := ""
@@ -178,11 +177,10 @@ func (c *Claude) Probe(ctx context.Context, model string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	cmd := exec.CommandContext(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
+	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
 		"--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = f, f
-	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
 	f.Close()
 	var r Result

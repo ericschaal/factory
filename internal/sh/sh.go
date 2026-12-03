@@ -6,14 +6,40 @@ package sh
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // Timeout bounds every command.
 var Timeout = 2 * time.Minute
+
+// WaitDelay is how long Wait waits, once ctx is done or the process has
+// exited, for output pipes something outside the group still holds.
+const WaitDelay = 5 * time.Second
+
+// Command is exec.CommandContext for every child process the dispatcher
+// starts. The child leads its own process group, and when ctx is done the
+// whole group is killed, not just the child: a grandchild left holding the
+// output pipe would otherwise keep Wait blocked past the timeout and outlive
+// it.
+func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = WaitDelay
+	return cmd
+}
 
 // Error is a failed command with its output.
 type Error struct {
@@ -38,9 +64,8 @@ func (e *Error) Error() string {
 func Run(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := Command(ctx, name, args...)
 	cmd.Dir = dir
-	cmd.WaitDelay = 5 * time.Second // a child holding the pipe must not outlive the timeout
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -241,9 +240,7 @@ func (a *Agy) exited(path string, r *Result, model string) {
 
 // usage runs agy usage --json.
 func (a *Agy) usage(ctx context.Context) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, a.bin(), "usage", "--json")
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.Output()
+	out, err := sh.Command(ctx, a.bin(), "usage", "--json").Output()
 	if err != nil {
 		return nil, &sh.Error{Cmd: "agy usage --json", Err: err}
 	}
@@ -412,10 +409,9 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, a.bin(), a.Args(s, prompt)...)
+	cmd := sh.Command(ctx, a.bin(), a.Args(s, prompt)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
-	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

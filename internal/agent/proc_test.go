@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// Kill on a run Wait has already reaped sends no signal: the pid may have
-// been reused. It returns at once and leaves the run not killed.
-func TestKillAfterWaitSendsNothing(t *testing.T) {
+// Kill on a run Wait has already reaped returns at once and leaves the run
+// not killed.
+func TestKillAfterWaitLeavesTheRunNotKilled(t *testing.T) {
 	bin, err := exec.LookPath("true")
 	if err != nil {
 		t.Skip("no true binary")
@@ -36,14 +36,14 @@ func TestKillAfterWaitSendsNothing(t *testing.T) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.killed {
-		t.Error("Kill went on to the signal path after the run was reaped")
+		t.Error("Kill marked a run killed after it was reaped")
 	}
 }
 
-// Kill on a run that exited by itself and was reaped, while wait is still
-// parsing its log, sends no signal and leaves the result not killed. The run
-// leaves a child in its process group, so a signal to the group would show.
-func TestKillWhileParsingSendsNothing(t *testing.T) {
+// Kill on a run whose main process exited by itself and was reaped, while
+// wait is still parsing its log, kills what is left of its process group,
+// returns without waiting for the parse, and leaves the result not killed.
+func TestKillAfterExitKillsTheGroup(t *testing.T) {
 	if _, err := exec.LookPath("sleep"); err != nil {
 		t.Skip("no sleep binary")
 	}
@@ -71,6 +71,9 @@ func TestKillWhileParsingSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := syscall.Kill(child, 0); err != nil {
+		t.Fatalf("the child is gone before Kill: %v", err)
+	}
 
 	killed := make(chan struct{})
 	go func() { p.Kill(); close(killed) }()
@@ -79,10 +82,10 @@ func TestKillWhileParsingSendsNothing(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("Kill on a reaped run waited for wait to finish parsing")
 	}
-	// A signalled child exits and is reaped by init; give that time to show.
-	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if err := syscall.Kill(child, 0); err != nil {
-			t.Errorf("the run's process group was signalled after the reap: child %d is gone (%v)", child, err)
+	// The killed child is reaped by init; give that time to show.
+	for deadline := time.Now().Add(2 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Errorf("child %d of the run's process group outlived Kill", child)
 			break
 		}
 	}
