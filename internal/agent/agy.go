@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/sh"
+	"gopkg.in/yaml.v3"
 )
 
 // Agy runs Antigravity's CLI headless: agy -p. agy has no allow lists, and
@@ -57,8 +58,9 @@ func (a *Agy) Args(s Spec, prompt string) []string {
 }
 
 // agyPrompt is what agy is started with. agy cannot load the factory
-// plugin, so a skill is sent as Claude Code expands it: its base directory,
-// its instructions and its arguments.
+// plugin for one run, so a skill is sent as Claude Code expands it (its base
+// directory, its instructions and its arguments), followed by the plugin's
+// other skills, which Claude Code would list to the model.
 func agyPrompt(s Spec) (string, error) {
 	p := s.Prompt
 	if s.Skill != "" {
@@ -68,6 +70,13 @@ func agyPrompt(s Spec) (string, error) {
 			return "", fmt.Errorf("skill %s: %w", s.Skill, err)
 		}
 		p = "Base directory for this skill: " + dir + "\n\n" + strings.TrimSpace(stripFrontmatter(string(b)))
+		others, err := otherSkills(s.PluginDir, s.Skill)
+		if err != nil {
+			return "", err
+		}
+		if others != "" {
+			p += "\n\n" + others
+		}
 		if s.Prompt != "" {
 			p += "\n\nARGUMENTS: " + s.Prompt
 		}
@@ -76,6 +85,54 @@ func agyPrompt(s Spec) (string, error) {
 		p = s.SystemPrompt + "\n\n" + p
 	}
 	return p, nil
+}
+
+// otherSkills lists the plugin's skills other than the one being run, by
+// name, description and SKILL.md path, or returns "" when there are none.
+func otherSkills(pluginDir, skip string) (string, error) {
+	entries, err := os.ReadDir(filepath.Join(pluginDir, "skills"))
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == skip {
+			continue
+		}
+		path := filepath.Join(pluginDir, "skills", e.Name(), "SKILL.md")
+		b, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		var fm struct {
+			Name        string `yaml:"name"`
+			Description string `yaml:"description"`
+		}
+		if err := yaml.Unmarshal([]byte(frontmatter(string(b))), &fm); err != nil {
+			return "", fmt.Errorf("skill %s: frontmatter: %w", e.Name(), err)
+		}
+		if fm.Name == "" {
+			fm.Name = e.Name()
+		}
+		lines = append(lines, fmt.Sprintf("- %s (%s): %s", fm.Name, path, strings.Join(strings.Fields(fm.Description), " ")))
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return "Other skills you can use: when one fits, read its SKILL.md and follow it.\n" + strings.Join(lines, "\n"), nil
+}
+
+// frontmatter is the YAML between a file's opening "---" lines, or "".
+func frontmatter(s string) string {
+	if rest, ok := strings.CutPrefix(s, "---\n"); ok {
+		if fm, _, ok := strings.Cut(rest, "\n---\n"); ok {
+			return fm
+		}
+	}
+	return ""
 }
 
 func stripFrontmatter(s string) string {

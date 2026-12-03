@@ -529,13 +529,25 @@ func TestMergeLineHeadFailsCI(t *testing.T) {
 }
 
 func TestMergeLineNativeQueue(t *testing.T) {
-	p := policy()
-	p.MergeQueue = true
-	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
-	b.Behind = true
-	got := MergeLine([]View{a, b}, p)
-	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Enqueue" {
-		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	for _, c := range []struct {
+		name      string
+		autoMerge bool
+		want      string
+	}{
+		{"auto-merge on", true, "Enqueue"},
+		{"auto-merge off waits for the lead", false, "ReadyToMerge"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := policy()
+			p.MergeQueue = true
+			p.AutoMerge = c.autoMerge
+			a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
+			b.Behind = true
+			got := MergeLine([]View{a, b}, p)
+			if describe(got["a"]) != c.want || describe(got["b"]) != c.want {
+				t.Fatalf("a=%s b=%s, want %s", describe(got["a"]), describe(got["b"]), c.want)
+			}
+		})
 	}
 }
 

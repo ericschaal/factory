@@ -40,11 +40,11 @@ func TestString(t *testing.T) {
 
 func TestDoc(t *testing.T) {
 	d := Write{Run: "x", Mode: ModeTimeout}.Doc()
-	if d.Skill != SkillDispatch || !d.Failure() || d.Verdict() != "" {
+	if d.Skill != SkillDispatch {
 		t.Errorf("%+v", d)
 	}
 	d = Write{Skill: SkillReview, Review: &contract.ReviewRecord{Verdict: "merge"}}.Doc()
-	if d.Failure() || d.Verdict() != "merge" {
+	if d.Skill != SkillReview || d.Review.Verdict != "merge" {
 		t.Errorf("%+v", d)
 	}
 }

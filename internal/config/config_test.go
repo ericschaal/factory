@@ -60,7 +60,7 @@ func TestModelsRejected(t *testing.T) {
 		{"no provider in a list", "[models]\nreview = [\"claude:claude-opus-5-5\", \"fable\"]\n", "models.review"},
 		{"no model after the provider", "[models]\nhelper = \"claude:\"\n", "models.helper"},
 		{"implement_advanced", "[models]\nimplement_advanced = \"claude-opus-5-5\"\n", "models.implement_advanced"},
-		{"implement_retry renamed", "[models]\nimplement_retry = \"claude:claude-opus-5-5\"\n", "models.implement_advanced"},
+		{"implement_retry renamed", "[models]\nimplement_retry = \"claude:claude-opus-5-5\"\n", "unknown key models.implement_retry"},
 		{"empty list", "[models]\nimplement = []\n", "models.implement"},
 		{"another backend", "[models]\nbackend = \"codex\"\n", "models.backend"},
 		{"empty backend", "[models]\nbackend = \"\"\n", "models.backend"},
@@ -71,6 +71,52 @@ func TestModelsRejected(t *testing.T) {
 				t.Errorf("err = %v, want one naming %s", err, c.want)
 			}
 		})
+	}
+}
+
+// A key the config has no field for fails the load and is named, rather than
+// being dropped.
+func TestUnknownKeyRejected(t *testing.T) {
+	for _, c := range []struct{ name, body, want string }{
+		{"top level", "max_runz = 3\n", "unknown key max_runz"},
+		{"in a section", "[review]\nmax_roundz = 2\n", "unknown key review.max_roundz"},
+		{"unknown section", "[modles]\nplan = \"claude:claude-opus-5-5\"\n", "unknown key modles"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := LoadRepo(writeRepo(t, c.body))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want one with %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestGlobalUnknownKeyRejected(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FACTORY_HOME", home)
+	body := globalTemplate + "repo_kap = 2\n"
+	if err := os.WriteFile(GlobalPath(), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGlobal(); err == nil || !strings.Contains(err.Error(), "unknown key") || !strings.Contains(err.Error(), "repo_kap") {
+		t.Errorf("err = %v, want one naming repo_kap", err)
+	}
+}
+
+func TestGlobalTemplateLoads(t *testing.T) {
+	t.Setenv("FACTORY_HOME", t.TempDir())
+	if _, err := LoadGlobal(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddRepo("/tmp/some-repo"); err != nil {
+		t.Fatal(err)
+	}
+	g, err := LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Repos) != 1 {
+		t.Errorf("repos = %+v, want one", g.Repos)
 	}
 }
 
@@ -107,7 +153,7 @@ func TestLoadControlOldLimit(t *testing.T) {
 // Concurrent updates from goroutines lose no write.
 func TestUpdateControlConcurrent(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
-	if err := SaveControl(&Control{}); err != nil {
+	if _, err := UpdateControl(func(c *Control) { *c = Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	const n = 50
@@ -193,7 +239,7 @@ const updateChildEnv = "FACTORY_TEST_UPDATE_CHILD"
 // write.
 func TestUpdateControlProcesses(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
-	if err := SaveControl(&Control{}); err != nil {
+	if _, err := UpdateControl(func(c *Control) { *c = Control{} }); err != nil {
 		t.Fatal(err)
 	}
 	const procs, each = 3, 20

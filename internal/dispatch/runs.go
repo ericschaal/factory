@@ -138,7 +138,7 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 	}
 	for i := range inProgress {
 		b := &inProgress[i]
-		if !strings.HasPrefix(b.Assignee, runPrefix) || live[b.Assignee] {
+		if !strings.HasPrefix(b.Assignee, runrec.RunPrefix) || live[b.Assignee] {
 			continue
 		}
 		killed := agent.KillStale(pidPath(r, b.Assignee))
@@ -171,7 +171,7 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 
 // startRun claims a bead and launches its run.
 func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.Start, st pipeline.State) {
-	id := newID(runPrefix, d.Now())
+	id := newID(runrec.RunPrefix, d.Now())
 	if err := r.BD.Claim(ctx, b.ID, id); err != nil {
 		d.logf("%s %s: claim failed: %v", r.Name, b.ID, err)
 		return

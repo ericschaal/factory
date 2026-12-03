@@ -91,7 +91,7 @@ func TestStepAuthor(t *testing.T) {
 	if s.Author.Model != "claude:claude-opus-5-5" || ResumeSession(s, s.Author.Model) != "s-1" || s.PR != "p" || s.FlakyAt("h1") != flaky || s.FlakyAt("h2") != nil {
 		t.Fatalf("%+v", s.Author)
 	}
-	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Session: "unknown", Head: "h2", Implement: &contract.Implement{Outcome: "done"}}))
+	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Head: "h2", Implement: &contract.Implement{Outcome: "done"}}))
 	if ResumeSession(s, s.Author.Model) != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
 		t.Fatalf("%+v", s.Author)
 	}

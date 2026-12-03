@@ -85,7 +85,7 @@ func LoadGlobal() (*Global, error) {
 		}
 	}
 	g := &Global{RepoCap: 1, DigestAt: "18:00"}
-	if _, err := toml.DecodeFile(p, g); err != nil {
+	if err := decodeFile(p, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	if g.RepoCap < 1 {
@@ -243,14 +243,8 @@ func RepoConfigPath(repo string) string {
 // the dispatcher only works on repos that went through `factory init`.
 func LoadRepo(repo string) (*Repo, error) {
 	r := DefaultRepo()
-	md, err := toml.DecodeFile(RepoConfigPath(repo), r)
-	if err != nil {
-		return nil, err
-	}
-	// The decoder drops unknown keys, so a renamed key would stop applying
-	// without a word.
-	if md.IsDefined("models", "implement_retry") {
-		return nil, fmt.Errorf("%s: models.implement_retry is now models.implement_advanced: the models of beads labelled tier:advanced", RepoConfigPath(repo))
+	if err := decodeFile(RepoConfigPath(repo), r); err != nil {
+		return nil, fmt.Errorf("%s: %w", RepoConfigPath(repo), err)
 	}
 	if err := r.Models.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", RepoConfigPath(repo), err)
@@ -259,6 +253,24 @@ func LoadRepo(repo string) (*Repo, error) {
 		r.Review.MaxRounds = 3
 	}
 	return r, nil
+}
+
+// decodeFile decodes a TOML file into v and fails on a key v has no field
+// for: the decoder would drop it, so a misspelt or renamed key would stop
+// applying without a word.
+func decodeFile(path string, v any) error {
+	md, err := toml.DecodeFile(path, v)
+	if err != nil {
+		return err
+	}
+	if keys := md.Undecoded(); len(keys) > 0 {
+		names := make([]string, len(keys))
+		for i, k := range keys {
+			names[i] = k.String()
+		}
+		return fmt.Errorf("unknown key %s", strings.Join(names, ", "))
+	}
+	return nil
 }
 
 // Control is the dispatcher's control state: what `factory pause`, `resume`
@@ -285,9 +297,6 @@ func DefaultControl() ControlFile { return ControlFile(filepath.Join(Home(), "st
 
 // LoadControl reads the control state from DefaultControl.
 func LoadControl() (*Control, error) { return DefaultControl().Load() }
-
-// SaveControl writes the control state to DefaultControl.
-func SaveControl(c *Control) error { return DefaultControl().Save(c) }
 
 // UpdateControl changes the control state in DefaultControl.
 func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl().Update(f) }
