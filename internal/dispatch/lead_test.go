@@ -219,3 +219,48 @@ func TestE2EStaleQuestionButton(t *testing.T) {
 		t.Errorf("after Q2 OK: status %s, labels %v, answer %q", b.Status, b.Labels, st.Answer)
 	}
 }
+
+// The Stop of an escalation without a question is bound to the bead's latest
+// question too: pressed while the bead is back at work, or after a newer
+// question, it changes nothing; the Stop of the escalation now open drops.
+func TestE2EStaleNoQuestionStop(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("No question", "a.txt", "a\n")
+	blocked := beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}
+	escalate := func(run string, q *contract.Question) notify.Message {
+		t.Helper()
+		cur, _, err := pipeline.LoadState(h.show(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := runrec.Write{Run: run, Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q}
+		if err := h.d.commit(h.ctx, h.r, id, run, cur, &rec, blocked); err != nil {
+			t.Fatal(err)
+		}
+		h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec.Question, "")
+		return h.n.messages()[len(h.n.messages())-1]
+	}
+	unchanged := func(what, reply, want, status string) {
+		t.Helper()
+		if !strings.Contains(reply, want) {
+			t.Errorf("%s: reply %q, want %q", what, reply, want)
+		}
+		if b := h.show(id); b.Status != status || b.Has(beads.DropRequested) {
+			t.Errorf("%s: status %s, labels %v", what, b.Status, b.Labels)
+		}
+	}
+
+	m0 := escalate("r1", nil)
+	if _, err := Answer(h.ctx, h.r, id, "Carry on."); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("Stop while back at work", h.tap(m0, "Stop"), "not waiting on you", "open")
+
+	escalate("r2", &contract.Question{Proposal: "I'll split it.", Ask: "Split?",
+		Options: []contract.Option{{Choice: "yes", Consequence: "two"}, {Choice: "no", Consequence: "one"}}, Pick: "A", Why: "small"})
+	unchanged("Stop after a newer question", h.tap(m0, "Stop"), "already answered", "blocked")
+
+	if reply := h.tap(escalate("r3", nil), "Stop"); !strings.Contains(reply, "drop under way") || !h.show(id).Has(beads.DropRequested) {
+		t.Errorf("Stop of the open escalation: reply %q, labels %v", reply, h.show(id).Labels)
+	}
+}

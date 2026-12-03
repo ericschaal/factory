@@ -483,11 +483,14 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 
 // escalated logs an escalation and asks the lead the way an engineer asks
 // a lead: the recommended path, with OK, Stop and Tell me more. Nothing
-// moves on silence; the bead waits for the answer.
+// moves on silence; the bead waits for the answer. Without a question q, Stop
+// is bound to the bead's latest question in b's state, which an escalation
+// without one leaves as it is.
 func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
+	s, _ := r.state(ctx, b)
 	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
-		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, "", "stop")}}}
+		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
 	if q != nil {
 		n.Line = q.Proposal + " OK?"
 		n.Options = []notify.Option{

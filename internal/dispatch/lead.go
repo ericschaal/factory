@@ -148,14 +148,11 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string
 	return d.answer(ctx, r, id, text)
 }
 
-// stop drops the bead from a question's Stop button, once it has checked that
-// the button still belongs to the open question. A Stop button sent with no
-// recorded question carries no qid and drops directly.
+// stop drops the bead from a Stop button, once it has checked that the bead
+// still waits on the lead and the button is not stale.
 func (d *Dispatcher) stop(ctx context.Context, r *Repo, id, qid string) string {
-	if qid != "" {
-		if _, _, err := r.question(ctx, id, qid); err != nil {
-			return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
-		}
+	if _, _, err := r.waiting(ctx, id, qid); err != nil {
+		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
 	}
 	return d.drop(ctx, r, id)
 }
@@ -178,22 +175,33 @@ func (d *Dispatcher) more(ctx context.Context, r *Repo, id, qid string) {
 	d.send(ctx, n.Message())
 }
 
-// question is a bead waiting on the lead, and the question it was asked,
-// provided qid matches that question's id.
-func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, *contract.Question, error) {
+// waiting is a bead waiting on the lead and its state, provided qid, a
+// button's question id, is the id of the bead's latest question: a button
+// sent with another question is stale.
+func (r *Repo) waiting(ctx context.Context, id, qid string) (*beads.Bead, pipeline.State, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, pipeline.State{}, err
 	}
 	s, err := r.state(ctx, b)
 	if err != nil {
-		return nil, nil, err
+		return nil, pipeline.State{}, err
 	}
-	if s.Question != nil && s.Question.ID != qid {
-		return nil, nil, errors.New("that question was already answered")
+	if s.QuestionID() != qid {
+		return nil, pipeline.State{}, errors.New("that question was already answered")
 	}
 	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
-		return nil, nil, fmt.Errorf("not waiting on you (status %s)", b.Status)
+		return nil, pipeline.State{}, fmt.Errorf("not waiting on you (status %s)", b.Status)
+	}
+	return b, s, nil
+}
+
+// question is a bead waiting on the lead, and the question it was asked,
+// provided qid matches that question's id.
+func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, *contract.Question, error) {
+	b, s, err := r.waiting(ctx, id, qid)
+	if err != nil {
+		return nil, nil, err
 	}
 	if s.Question == nil || s.Question.Proposal == "" {
 		return nil, nil, errors.New("no question was recorded; reply with what to do")

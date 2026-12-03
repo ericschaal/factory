@@ -283,14 +283,19 @@ func (s State) AuthorModels() []string {
 	return out
 }
 
+// QuestionID is the id of the bead's latest question; "" when it has none.
+func (s State) QuestionID() string {
+	if s.Question == nil {
+		return ""
+	}
+	return s.Question.ID
+}
+
 // NextQuestionID is the id of the next question asked on the bead: its
 // questions are numbered 1, 2, … from the latest one, which a question
 // stored before ids were kept counts as 0.
 func (s State) NextQuestionID() string {
-	n := 0
-	if s.Question != nil {
-		n, _ = strconv.Atoi(s.Question.ID)
-	}
+	n, _ := strconv.Atoi(s.QuestionID())
 	return strconv.Itoa(n + 1)
 }
 
