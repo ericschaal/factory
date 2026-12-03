@@ -17,7 +17,8 @@ import (
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func policy() Policy {
-	return Policy{Models: config.DefaultRepo().Models, DefaultBranch: "main", MergeMethods: []string{"merge"}, StuckAfter: 24 * time.Hour}
+	return Policy{Models: config.DefaultRepo().Models, DefaultBranch: "main", MergeMethods: []string{"merge"}, StuckAfter: 24 * time.Hour,
+		Backends: map[string]bool{"claude": true, "agy": true}}
 }
 
 func bead(id, stage string, labels ...string) *beads.Bead {
@@ -219,6 +220,50 @@ func TestImplementModel(t *testing.T) {
 				t.Errorf("ImplementModel = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
 			}
 		})
+	}
+}
+
+// A model: label no backend can run escalates, naming the label, instead of
+// starting a run that cannot launch.
+func TestDecideModelLabel(t *testing.T) {
+	author := State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
+	for _, stage := range []string{beads.StageImplement, beads.StageChanges} {
+		for _, c := range []struct {
+			name, label string
+			start       string // the Start's model; "" wants Escalate
+			why         string // in the question, when it escalates
+		}{
+			{"no provider", "model:opus", "", "names no provider"},
+			{"unknown provider", "model:codex:gpt-5", "", `provider "codex" has no agent backend`},
+			{"known provider", "model:claude:claude-fable-5-2", "claude:claude-fable-5-2", ""},
+		} {
+			t.Run(stage+"/"+c.name, func(t *testing.T) {
+				v := View{Bead: bead("b", stage, c.label), State: st()}
+				if stage == beads.StageChanges && c.start == "" {
+					v.State = author // a resumable author does not hide a bad label
+				}
+				got := Decide(v, policy())
+				if c.start != "" {
+					if s, ok := got.(Start); !ok || s.Model != c.start {
+						t.Fatalf("Decide = %s, want Start on %s", describe(got), c.start)
+					}
+					return
+				}
+				e, ok := got.(Escalate)
+				if !ok || e.Question == nil {
+					t.Fatalf("Decide = %s, want Escalate with a question", describe(got))
+				}
+				if e.Mode != runrec.ModeModel {
+					t.Errorf("Mode = %q, want %q", e.Mode, runrec.ModeModel)
+				}
+				if q := e.Question.Text(); !strings.Contains(q, c.label) || !strings.Contains(q, c.why) {
+					t.Errorf("question does not name %q and %q:\n%s", c.label, c.why, q)
+				}
+				if n := len(e.Question.Options); n < 2 {
+					t.Errorf("question has %d options, want at least 2", n)
+				}
+			})
+		}
 	}
 }
 
@@ -618,10 +663,11 @@ func describe(a Action) string {
 }
 
 // A changes run resumes the author's session only on the author's provider,
-// and starts fresh on another model when the author's provider is paused.
+// and starts fresh on another model when the author's provider is paused or
+// has no backend.
 func TestChangesRun(t *testing.T) {
-	m := policy().Models
-	m.Implement = config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}
+	p := policy()
+	p.Models.Implement = config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}
 	author := func(model, session string) State { return State{Author: &Author{Model: model, Session: session}} }
 	for _, c := range []struct {
 		name           string
@@ -638,12 +684,14 @@ func TestChangesRun(t *testing.T) {
 		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true}, "agy:gemini-4", "", true},
 		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
 		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true, "agy": true}, "", "", false},
+		{"author's provider has no backend: fallback model, fresh session", author("codex:gpt-5", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"a stopped run resumes before the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, nil, "agy:gemini-4", "s-2", true},
 		{"a stopped run's provider paused: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
+		{"a stopped run's provider has no backend: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-2"}}, nil, "claude:claude-sonnet-5-5", "s-1", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", beads.StageChanges), State: c.s, Paused: c.paused}
-			if mod, s, ok := ChangesRun(v, m); mod != c.model || s != c.session || ok != c.ok {
+			if mod, s, ok := ChangesRun(v, p); mod != c.model || s != c.session || ok != c.ok {
 				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, %v", mod, s, ok, c.model, c.session, c.ok)
 			}
 		})
@@ -689,7 +737,7 @@ func TestLimited(t *testing.T) {
 }
 
 // A new implement run resumes the run a restart or a usage limit stopped,
-// on its model, unless that model's provider is paused, the stopped run is
+// on its model, unless that model's provider is paused or has no backend, the stopped run is
 // unpinned, or the lead's model: label names another model.
 func TestDecideResumesStoppedRun(t *testing.T) {
 	p := policy()
@@ -708,6 +756,7 @@ func TestDecideResumesStoppedRun(t *testing.T) {
 		{"nothing stopped", bead("b", beads.StageImplement), State{}, nil, fresh},
 		{"provider paused", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]bool{"agy": true}, fresh},
 		{"unpinned model", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
+		{"provider has no backend", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-1"}}, nil, fresh},
 		{"label names another model", bead("b", beads.StageImplement, "model:claude:claude-opus-5-5"), stopped, nil, fresh},
 		{"label names the same model", bead("b", beads.StageImplement, "model:claude:claude-sonnet-5-5"), stopped, nil,
 			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},

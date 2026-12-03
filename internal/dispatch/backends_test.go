@@ -42,3 +42,13 @@ func TestRunRefusesModelWithoutBackend(t *testing.T) {
 		})
 	}
 }
+
+// The policy carries the providers the dispatcher has a backend for, so
+// Decide never starts a run on another.
+func TestPolicyBackends(t *testing.T) {
+	r := &Repo{Name: "t", Cfg: config.DefaultRepo()}
+	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, nil, nil)
+	if got := d.policy(r).Backends; len(got) != 1 || !got["claude"] {
+		t.Errorf("Backends = %v, want only claude", got)
+	}
+}

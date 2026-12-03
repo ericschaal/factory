@@ -66,6 +66,8 @@ func TestStepChangesAndAnswer(t *testing.T) {
 		{"an implement run clears it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageCI})), "", ""},
 		{"an escalating implement run leaves it for the run after the answer",
 			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
+		{"a model label escalation leaves it for the run after the answer",
+			fold(review, ev(2, runrec.Doc{Mode: runrec.ModeModel, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a plan run leaves it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), ChangesReview, ""},
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}

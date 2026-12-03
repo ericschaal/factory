@@ -194,6 +194,8 @@ func Step(s State, e Event) State {
 	case runrec.SkillDispatch:
 		switch d.Mode {
 		case runrec.ModeCrash, runrec.ModeTimeout, runrec.ModeInterrupted:
+		case runrec.ModeModel:
+			// Asked before any run: the run after the answer still owes them.
 		case runrec.ModeRerun:
 			s.Reruns = stepRerun(s.Reruns, d)
 		case runrec.ModeCI:
