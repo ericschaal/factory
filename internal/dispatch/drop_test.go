@@ -512,7 +512,7 @@ func TestE2EFactoryDrop(t *testing.T) {
 	if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) {
 		t.Fatalf("Drop did more or less than write the request: %+v", b)
 	}
-	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
 		t.Errorf("status does not show the bead dropping:\n%s", st)
 	}
 	f, err := Lock()
@@ -526,7 +526,7 @@ func TestE2EFactoryDrop(t *testing.T) {
 	}
 	h.tick()
 	h.assertDropped(id)
-	if st := Status(h.ctx, h.global, h.d.Repos); strings.Contains(st, id) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); strings.Contains(st, id) {
 		t.Errorf("status still lists the dropped bead:\n%s", st)
 	}
 	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already dropped") {
@@ -565,7 +565,7 @@ func TestE2EStatusDroppingInsteadOfNeedsYou(t *testing.T) {
 	if _, err := Drop(h.ctx, h.r, id); err != nil {
 		t.Fatal(err)
 	}
-	st := Status(h.ctx, h.global, h.d.Repos)
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
 	if strings.Contains(st, "answer "+id) || !strings.Contains(st, "dropping  "+id) {
 		t.Errorf("status = \n%s", st)
 	}
@@ -579,13 +579,13 @@ func TestE2EStatusDroppingDeferred(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "deferred"}); err != nil {
 		t.Fatal(err)
 	}
-	if st := Status(h.ctx, h.global, h.d.Repos); strings.Contains(st, id) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); strings.Contains(st, id) {
 		t.Fatalf("status lists a deferred bead with no drop request:\n%s", st)
 	}
 	if _, err := Drop(h.ctx, h.r, id); err != nil {
 		t.Fatal(err)
 	}
-	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
 		t.Errorf("status = \n%s", st)
 	}
 }

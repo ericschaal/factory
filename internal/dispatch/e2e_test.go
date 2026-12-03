@@ -63,10 +63,6 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 		t.Skip("bd not installed")
 	}
 	root := t.TempDir()
-	t.Setenv("FACTORY_HOME", filepath.Join(root, "home"))
-	if err := config.SaveControl(&config.Control{Cap: capN}); err != nil {
-		t.Fatal(err)
-	}
 	remote := filepath.Join(root, "remote.git")
 	repo := filepath.Join(root, "repo")
 	run(t, root, "git", "init", "-q", "--bare", "-b", "main", remote)
@@ -103,6 +99,10 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	}
 	h.global = &config.Global{RepoCap: capN, AutoMerge: autoMerge}
 	h.d = New(h.global, []*Repo{h.r}, map[string]agent.Backend{"claude": h.be}, h.n, &h.out)
+	h.d.Control = config.ControlFile(filepath.Join(root, "home", "state.json"))
+	if err := h.d.Control.Save(&config.Control{Cap: capN}); err != nil {
+		t.Fatal(err)
+	}
 	// Cleanups run last in, first out: this one ends the runs a tick left
 	// going before the repo and TempDir under them are removed.
 	t.Cleanup(h.d.Shutdown)
@@ -549,7 +549,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	h.until("interrupted", 5, func() bool {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
-	c, _ := config.LoadControl()
+	c, _ := h.d.Control.Load()
 	if c.LimitUntil["claude"].IsZero() {
 		t.Fatal("no limit pause")
 	}
@@ -561,7 +561,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	}
 	// The limit resets.
 	limited = false
-	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil["claude"] = time.Now().Add(-time.Second) }); err != nil {
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.LimitUntil["claude"] = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
 	h.until("moved to ci", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
@@ -588,7 +588,7 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 	h.until("interrupted", 5, func() bool {
 		return count(h.records(limited), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }) > 0
 	})
-	c, _ := config.LoadControl()
+	c, _ := h.d.Control.Load()
 	if c.LimitUntil["claude"].IsZero() || !c.LimitUntil["other"].IsZero() {
 		t.Fatalf("limits %v, want claude only", c.LimitUntil)
 	}
@@ -683,7 +683,7 @@ func TestE2EFailedLaunchRotates(t *testing.T) {
 func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
 	h := newHarness(t, 1, true)
 	other := h.twoProviders()
-	if _, err := config.UpdateControl(func(c *config.Control) {
+	if _, err := h.d.Control.Update(func(c *config.Control) {
 		c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(2 * time.Hour), "other": time.Now().Add(time.Hour)}
 	}); err != nil {
 		t.Fatal(err)
@@ -694,7 +694,7 @@ func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
 	if len(h.be.specs) != 0 || len(other.specs) != 0 || h.show(id).Status != "open" {
 		t.Fatalf("started while every model was paused: %d + %d runs", len(h.be.specs), len(other.specs))
 	}
-	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil["other"] = time.Now().Add(-time.Second) }); err != nil {
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.LimitUntil["other"] = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
 	h.tick()
@@ -714,7 +714,7 @@ func TestE2EChangesFailsOverFromPausedAuthor(t *testing.T) {
 			rev.Verdict = "changes"
 			rev.Changes = []contract.Change{{Kind: "tests", File: "f.txt", Problem: "untested", Fix: "test it"}}
 			// The author's provider runs out while the review runs.
-			if _, err := config.UpdateControl(func(c *config.Control) {
+			if _, err := h.d.Control.Update(func(c *config.Control) {
 				c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(time.Hour)}
 			}); err != nil {
 				t.Error(err)
@@ -863,7 +863,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	if strings.Count(h.n.texts(), "Ready to merge") != 1 {
 		t.Fatalf("ready notice not sent exactly once: %s", h.n.texts())
 	}
-	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "Needs you\n  merge #1") || !strings.Contains(st, h.gh.url(1)) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "Needs you\n  merge #1") || !strings.Contains(st, h.gh.url(1)) {
 		t.Fatalf("status does not open with the PR to merge:\n%s", st)
 	}
 	// Someone pushes new code after the review.
@@ -877,7 +877,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	})
 	h.gh.mergeByHand(t, 1)
 	h.until("closed after hand merge", 5, h.closed(id))
-	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "Nothing needs you") {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "Nothing needs you") {
 		t.Fatalf("status lists something after the merge:\n%s", st)
 	}
 }
@@ -1015,7 +1015,7 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 			if _, err := h.bd.Create(h.ctx, "eric", "An epic", "epic", "2", "children take the stages", nil); err != nil {
 				t.Fatal(err)
 			}
-			if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
+			if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
 				t.Fatalf("status does not count the unplanned bead:\n%s", st)
 			}
 			// The first bead finishes; a held bead is closed by its holder.

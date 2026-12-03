@@ -270,12 +270,26 @@ type Control struct {
 	Refine []string `json:"refine,omitempty"`
 }
 
-func controlPath() string { return filepath.Join(Home(), "state.json") }
+// ControlFile is where the control state is kept. The dispatcher takes it as
+// a value so that tests can each keep their own.
+type ControlFile string
 
-// LoadControl reads the control state. Missing: cap 1, running.
-func LoadControl() (*Control, error) {
+// DefaultControl is state.json in Home.
+func DefaultControl() ControlFile { return ControlFile(filepath.Join(Home(), "state.json")) }
+
+// LoadControl reads the control state from DefaultControl.
+func LoadControl() (*Control, error) { return DefaultControl().Load() }
+
+// SaveControl writes the control state to DefaultControl.
+func SaveControl(c *Control) error { return DefaultControl().Save(c) }
+
+// UpdateControl changes the control state in DefaultControl.
+func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl().Update(f) }
+
+// Load reads the control state. Missing: cap 1, running.
+func (p ControlFile) Load() (*Control, error) {
 	c := &Control{Cap: 1}
-	b, err := os.ReadFile(controlPath())
+	b, err := os.ReadFile(string(p))
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
@@ -283,7 +297,7 @@ func LoadControl() (*Control, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(b, c); err != nil {
-		return nil, fmt.Errorf("%s: %w", controlPath(), err)
+		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	if c.Cap < 0 {
 		c.Cap = 0
@@ -291,30 +305,30 @@ func LoadControl() (*Control, error) {
 	return c, nil
 }
 
-// SaveControl writes the control state atomically.
-func SaveControl(c *Control) error {
-	if err := os.MkdirAll(Home(), 0o755); err != nil {
+// Save writes the control state atomically.
+func (p ControlFile) Save(c *Control) error {
+	if err := os.MkdirAll(filepath.Dir(string(p)), 0o755); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := controlPath() + ".tmp"
+	tmp := string(p) + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, controlPath())
+	return os.Rename(tmp, string(p))
 }
 
-// UpdateControl loads, changes and saves the control state.
-func UpdateControl(f func(*Control)) (*Control, error) {
-	c, err := LoadControl()
+// Update loads, changes and saves the control state.
+func (p ControlFile) Update(f func(*Control)) (*Control, error) {
+	c, err := p.Load()
 	if err != nil {
 		return nil, err
 	}
 	f(c)
-	return c, SaveControl(c)
+	return c, p.Save(c)
 }
 
 // DigestTime parses digest_at for the given day in local time.

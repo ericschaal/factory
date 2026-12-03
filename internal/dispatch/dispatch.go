@@ -106,6 +106,7 @@ type Dispatcher struct {
 	Interval time.Duration
 	Timeout  time.Duration
 	Now      func() time.Time
+	Control  config.ControlFile // pause, cap and usage limits
 
 	mu       sync.Mutex
 	runs     map[string]*liveRun
@@ -127,7 +128,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		out = io.Discard
 	}
 	return &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
-		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now,
+		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}}
 }
@@ -277,7 +278,7 @@ func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 // the network is down); a failed call skips that piece until the next tick
 // and is never read as a transition.
 func (d *Dispatcher) Tick(ctx context.Context) {
-	ctrl, err := config.LoadControl()
+	ctrl, err := d.Control.Load()
 	if err != nil {
 		d.logf("control state: %v", err)
 		ctrl = &config.Control{Cap: 1}
@@ -305,7 +306,7 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 		return
 	}
 	sort.Strings(reset)
-	if _, err := config.UpdateControl(func(c *config.Control) {
+	if _, err := d.Control.Update(func(c *config.Control) {
 		for _, p := range reset {
 			delete(c.LimitUntil, p)
 		}

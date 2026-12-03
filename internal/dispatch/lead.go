@@ -67,13 +67,13 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	cmd := strings.Fields(text + " ")[0]
 	switch cmd {
 	case "/status":
-		reply(Status(ctx, d.Global, d.Repos))
+		reply(Status(ctx, d.Global, d.Control, d.Repos))
 		return
 	case "/pause":
-		reply(Pause(d.Repos, true))
+		reply(Pause(d.Control, d.Repos, true))
 		return
 	case "/resume":
-		reply(Pause(d.Repos, false))
+		reply(Pause(d.Control, d.Repos, false))
 		return
 	case "/drop":
 		if name, bead, ok := notify.ParseTag(rep.ReplyTo); ok && d.repo(name) != nil {
@@ -438,8 +438,8 @@ func settledWord(evs []events.Event, run string) string {
 }
 
 // Pause sets or clears the pause switch. Running agents finish their bead.
-func Pause(repos []*Repo, on bool) string {
-	if _, err := config.UpdateControl(func(c *config.Control) { c.Paused = on }); err != nil {
+func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
+	if _, err := ctrl.Update(func(c *config.Control) { c.Paused = on }); err != nil {
 		return err.Error()
 	}
 	ev, msg := events.FactoryResumed, "Resumed: new runs start again."
@@ -529,9 +529,9 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 // Status opens with what needs the lead, then describes live runs and the
 // merge line. It reads beads, GitHub and the control state, so the CLI and the
 // bot share it. The caller loads each repo's branch rules first (LoadRules).
-func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repos []*Repo) string {
 	var b strings.Builder
-	if c, err := config.LoadControl(); err == nil {
+	if c, err := ctrl.Load(); err == nil {
 		state := "running"
 		switch {
 		case !Running():
