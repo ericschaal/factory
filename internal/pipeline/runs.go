@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
@@ -66,8 +66,8 @@ func ProbesDue(limits map[string]config.Limit, probed map[string]time.Time, now 
 // ScopeLimits are the limits that limit, hit by model (a pinned id), sets
 // until then: one per used-up quota it names, keyed provider:quota, or one
 // keyed by the provider when it names none.
-func ScopeLimits(model string, limit *agent.LimitError, until time.Time) map[string]config.Limit {
-	provider, _ := agent.Split(model)
+func ScopeLimits(model string, limit *agentrun.LimitError, until time.Time) map[string]config.Limit {
+	provider, _ := agentrun.Split(model)
 	if len(limit.Quotas) == 0 {
 		return map[string]config.Limit{provider: {Until: until, Model: model}}
 	}
@@ -83,11 +83,11 @@ func ScopeLimits(model string, limit *agent.LimitError, until time.Time) map[str
 // model hit.
 func Covers(scope string, l config.Limit, model string) bool {
 	provider, quota, _ := strings.Cut(scope, ":")
-	p, id := agent.Split(model)
+	p, id := agentrun.Split(model)
 	if p != provider {
 		return false
 	}
-	return quota == "" || model == l.Model || agent.InQuota(id, l.Models)
+	return quota == "" || model == l.Model || agentrun.InQuota(id, l.Models)
 }
 
 // PausedBy is the scope in paused whose limit stops model, a pinned id; ""
@@ -204,7 +204,7 @@ func BusyAreas(bs []beads.Bead) map[string]bool {
 
 // Exit is how a run's process ended, as the supervisor saw it.
 type Exit struct {
-	Result   agent.Result
+	Result   agentrun.Result
 	TimedOut bool // killed at the run timeout
 	Lost     bool // the dispatcher restarted or stopped while it ran
 	// Setup is why a run that first runs the repo's setup command started no
@@ -249,9 +249,9 @@ func LaunchFailure(err error) string {
 // the exit code: the outcome contract is a bd write, so bd is the truth.
 func Classify(run string, after *beads.Bead, s State, e Exit) Outcome {
 	if after.Status == "in_progress" && after.Assignee == run {
-		var limit *agent.LimitError
+		var limit *agentrun.LimitError
 		switch {
-		case errors.Is(e.Result.Err, agent.ErrSessionNotFound):
+		case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
 			return Outcome{Kind: ResumeFailed}
 		case errors.As(e.Result.Err, &limit) || e.Lost:
 			return Outcome{Kind: Interrupted, Mode: runrec.ModeInterrupted}

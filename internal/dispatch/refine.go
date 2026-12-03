@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
@@ -184,14 +185,14 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, wt, charter string
 		}
 	}
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp}
-	if res.Usage != (agent.Usage{}) {
+	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
 	}
 	d.noteRefine(r, ev)
 	d.mu.Lock()
 	delete(d.refines, r.Name)
 	d.mu.Unlock()
-	var limit *agent.LimitError
+	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
 		d.pauseForLimit(ctx, r.Cfg.Models.Plan.First(), limit)
 	}
@@ -212,20 +213,20 @@ var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetc
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agent.Result, bool) {
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
 	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), Ready: pipeline.ReadySlots(all, slots)}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
-		return nil, "Backlog refinement failed: bd list: " + err.Error(), agent.Result{}, false
+		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
 	}
 	for _, b := range append(all, closed...) {
 		in.Titles = append(in.Titles, strings.ToLower(strings.TrimSpace(b.Title)))
 	}
 	if err := os.MkdirAll(runDir(r, id), 0o755); err != nil {
-		return nil, "Backlog refinement failed: " + err.Error(), agent.Result{}, false
+		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	if err := os.WriteFile(briefPath(r, id), []byte(in.Brief()), 0o644); err != nil {
-		return nil, "Backlog refinement failed: " + err.Error(), agent.Result{}, false
+		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	model := r.Cfg.Models.Plan.First()
 	spec := agent.Spec{Dir: wt, Skill: "refine-backlog", Prompt: briefPath(r, id),
@@ -234,7 +235,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter s
 	for turn := 0; ; turn++ {
 		run, err := d.start(ctx, model, spec)
 		if err != nil {
-			return nil, "Backlog refinement could not start: " + err.Error(), agent.Result{}, false
+			return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
 		}
 		d.mu.Lock()
 		if rr := d.refines[r.Name]; rr != nil {
@@ -244,7 +245,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter s
 		stop := time.AfterFunc(d.Timeout, run.Kill)
 		res := run.Wait()
 		stop.Stop()
-		var limit *agent.LimitError
+		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
 			return nil, "", res, false
 		}

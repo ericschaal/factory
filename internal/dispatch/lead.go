@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
@@ -616,7 +617,7 @@ func (d *Dispatcher) recoverPlans(ctx context.Context) {
 func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model string, spec agent.Spec, conv string) string {
 	for turn := 0; ; turn++ {
 		res := run.Wait()
-		var limit *agent.LimitError
+		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
 			d.pauseForLimit(ctx, model, limit)
 			return "Planning stopped at a usage limit: " + limit.Line

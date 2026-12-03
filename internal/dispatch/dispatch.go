@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
@@ -345,7 +346,7 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 			d.logf("limit probe %s: %v", s, err)
 			continue
 		}
-		var limit *agent.LimitError
+		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
 			continue
 		}
@@ -410,7 +411,7 @@ func (d *Dispatcher) limited(c *config.Control, model string) string {
 // backend is the backend of model, a pinned id, and the provider's own id
 // for it.
 func (d *Dispatcher) backend(model string) (agent.Backend, string, error) {
-	provider, id := agent.Split(model)
+	provider, id := agentrun.Split(model)
 	b, err := d.providerBackend(provider)
 	if err != nil {
 		return nil, "", fmt.Errorf("model %q: %w", model, err)

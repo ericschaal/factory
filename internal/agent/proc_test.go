@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 // Kill on a run Wait has already reaped returns at once and leaves the run
@@ -30,7 +32,7 @@ func TestKillAfterWaitLeavesTheRunNotKilled(t *testing.T) {
 		t.Errorf("Kill took %v on a reaped run", d)
 	}
 	if r.Wait().Killed {
-		t.Error("Result.Killed is true for a run reaped before Kill")
+		t.Error("agentrun.Result.Killed is true for a run reaped before Kill")
 	}
 	p := r.(*proc)
 	p.mu.Lock()
@@ -54,7 +56,7 @@ func TestKillAfterExitKillsTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsing, release := make(chan struct{}), make(chan struct{})
-	p, err := start(bin, nil, Spec{LogPath: filepath.Join(dir, "run.log")}, nil, func(string, *Result, time.Time) {
+	p, err := start(bin, nil, Spec{LogPath: filepath.Join(dir, "run.log")}, nil, func(string, *agentrun.Result, time.Time) {
 		close(parsing)
 		<-release
 	})
@@ -91,7 +93,7 @@ func TestKillAfterExitKillsTheGroup(t *testing.T) {
 	}
 	close(release)
 	if p.Wait().Killed {
-		t.Error("Result.Killed is true for a run that exited by itself")
+		t.Error("agentrun.Result.Killed is true for a run that exited by itself")
 	}
 }
 
@@ -115,6 +117,6 @@ func TestKillLiveRun(t *testing.T) {
 		t.Errorf("Kill took %v; SIGTERM should have stopped the run", d)
 	}
 	if !r.Wait().Killed {
-		t.Error("Result.Killed is false after Kill on a live run")
+		t.Error("agentrun.Result.Killed is false after Kill on a live run")
 	}
 }

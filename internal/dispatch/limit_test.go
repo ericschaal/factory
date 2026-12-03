@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 )
@@ -66,25 +67,25 @@ func TestProbeLimits(t *testing.T) {
 	until := now.Add(time.Hour)
 	for _, c := range []struct {
 		name      string
-		probe     func(d *Dispatcher) func(string) (agent.Result, error) // nil: the probe fails
+		probe     func(d *Dispatcher) func(string) (agentrun.Result, error) // nil: the probe fails
 		probedAgo time.Duration
 		wantProbe bool
 		wantUntil time.Time // zero: lifted
 	}{
-		{"reset early", func(*Dispatcher) func(string) (agent.Result, error) {
-			return func(string) (agent.Result, error) { return agent.Result{}, nil }
+		{"reset early", func(*Dispatcher) func(string) (agentrun.Result, error) {
+			return func(string) (agentrun.Result, error) { return agentrun.Result{}, nil }
 		}, LimitCheck, true, time.Time{}},
-		{"still limited", func(*Dispatcher) func(string) (agent.Result, error) {
-			return func(string) (agent.Result, error) { return agent.Result{Err: &agent.LimitError{}}, nil }
+		{"still limited", func(*Dispatcher) func(string) (agentrun.Result, error) {
+			return func(string) (agentrun.Result, error) { return agentrun.Result{Err: &agentrun.LimitError{}}, nil }
 		}, LimitCheck, true, until},
 		{"probe failed", nil, LimitCheck, true, until},
-		{"probed recently", func(*Dispatcher) func(string) (agent.Result, error) {
-			return func(string) (agent.Result, error) { return agent.Result{}, nil }
+		{"probed recently", func(*Dispatcher) func(string) (agentrun.Result, error) {
+			return func(string) (agentrun.Result, error) { return agentrun.Result{}, nil }
 		}, time.Minute, false, until},
-		{"limit set during the probe", func(d *Dispatcher) func(string) (agent.Result, error) {
-			return func(string) (agent.Result, error) {
+		{"limit set during the probe", func(d *Dispatcher) func(string) (agentrun.Result, error) {
+			return func(string) (agentrun.Result, error) {
 				_, err := d.Control.Update(func(c *config.Control) { c.Limits["claude"] = config.Limit{Until: until.Add(time.Hour)} })
-				return agent.Result{}, err
+				return agentrun.Result{}, err
 			}
 		}, LimitCheck, true, until.Add(time.Hour)},
 	} {
@@ -153,7 +154,7 @@ func TestProbeAfterRestart(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 	cfg := config.DefaultRepo()
 	cfg.Models.Implement = config.ModelList{"agy:gemini-4-neon-low", "agy:claude-opus-5-5-high"}
-	opus := &agent.LimitError{Quotas: []agent.Quota{{Name: "Claude and GPT models", Models: []string{"claude-opus-5-5"}}}, Reset: now.Add(time.Hour)}
+	opus := &agentrun.LimitError{Quotas: []agentrun.Quota{{Name: "Claude and GPT models", Models: []string{"claude-opus-5-5"}}}, Reset: now.Add(time.Hour)}
 	for _, c := range []struct {
 		name      string
 		set       func(d *Dispatcher)

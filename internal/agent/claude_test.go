@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 func TestParseLog(t *testing.T) {
@@ -18,15 +20,15 @@ func TestParseLog(t *testing.T) {
 	os.WriteFile(p, []byte(`No conversation found with session ID: abc
 {"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"abc","errors":["No conversation found with session ID: abc"]}
 `), 0o644)
-	var r Result
+	var r agentrun.Result
 	parseLog(p, &r, time.Now())
-	if !errors.Is(r.Err, ErrSessionNotFound) || !r.IsError || (limitOf(r) != nil) {
+	if !errors.Is(r.Err, agentrun.ErrSessionNotFound) || !r.IsError || (limitOf(r) != nil) {
 		t.Fatalf("%+v", r)
 	}
 	os.WriteFile(p, []byte(`{"type":"assistant"}
 {"type":"result","is_error":true,"result":"Claude AI usage limit reached|1796200000","session_id":"s"}
 `), 0o644)
-	r = Result{}
+	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if limitOf(r) == nil || resetOf(r).Unix() != 1796200000 {
 		t.Fatalf("%+v", r)
@@ -34,7 +36,7 @@ func TestParseLog(t *testing.T) {
 	// A limit word in the agent's normal final message is not a limit.
 	os.WriteFile(p, []byte(`{"type":"result","is_error":false,"result":"Added retry for the rate limit response","session_id":"s"}
 `), 0o644)
-	r = Result{}
+	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if limitOf(r) != nil {
 		t.Fatalf("false limit: %+v", r)
@@ -50,26 +52,26 @@ func TestParseLogUsageLimit(t *testing.T) {
 {"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)"}]},"error":"rate_limit","session_id":"s"}
 {"type":"result","subtype":"success","is_error":true,"api_error_status":429,"api_error_type":"rate_limit_error","api_error":"usage_limit_reached","result":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)","session_id":"s"}
 `), 0o644)
-	var r Result
+	var r agentrun.Result
 	parseLog(p, &r, time.Now())
 	if limitOf(r) == nil || resetOf(r).Unix() != 1796225400 {
 		t.Fatalf("%+v", r)
 	}
 	// Typed error with a wording no pattern knows, and no event: still a limit.
-	os.WriteFile(p, []byte(`{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"Quota spent","session_id":"s"}
+	os.WriteFile(p, []byte(`{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"agentrun.Quota spent","session_id":"s"}
 `), 0o644)
-	r = Result{}
+	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if limitOf(r) == nil {
 		t.Fatalf("%+v", r)
 	}
 	// A limit hit earlier, then a resumed turn that succeeds: not a limit.
 	os.WriteFile(p, []byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400},"session_id":"s"}
-{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"Quota spent","session_id":"s"}
+{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"agentrun.Quota spent","session_id":"s"}
 {"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
 {"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
 `), 0o644)
-	r = Result{}
+	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if (limitOf(r) != nil) || r.Structured == nil {
 		t.Fatalf("%+v", r)
@@ -94,7 +96,7 @@ func TestParseLogLastTurn(t *testing.T) {
 		{"failed-stderr-limit.jsonl", true, ""},
 	} {
 		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {
-			var r Result
+			var r agentrun.Result
 			parseLog(filepath.Join("testdata", "claude", c.log), &r, time.Now())
 			if (limitOf(r) != nil) != c.wantLimit {
 				t.Fatalf("limit %v (%q), want %v", (limitOf(r) != nil), lineOf(r), c.wantLimit)
@@ -117,14 +119,14 @@ func TestParseLogStructured(t *testing.T) {
 {"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
 {"type":"result","subtype":"success","result":"I could not","session_id":"s"}
 `), 0o644)
-	var r Result
+	var r agentrun.Result
 	parseLog(p, &r, time.Now())
 	if r.Structured != nil || r.Model != "claude-opus-x" {
 		t.Fatalf("%+v", r)
 	}
 	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
 `), 0o644)
-	r = Result{}
+	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if string(r.Structured) != `{"verdict":"merge"}` {
 		t.Fatalf("%s", r.Structured)
@@ -148,20 +150,20 @@ func TestParseLogUsage(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		lines []string
-		want  Usage
+		want  agentrun.Usage
 	}{
-		{"one turn", []string{msgA1, turn1}, Usage{CostUSD: 0.5, Input: 1, Output: 2, CacheRead: 30, CacheWrite: 4}},
-		{"repair turn adds its own use", []string{turn1, empty, turn2}, Usage{CostUSD: 0.75, Input: 2, Output: 3, CacheRead: 40, CacheWrite: 6}},
-		{"stopped before any result", []string{msgA1, msgA2, msgB}, Usage{Input: 3, Output: 8, CacheRead: 300, CacheWrite: 30, Unpriced: true}},
-		{"stopped after a result", []string{msgA1, turn1, msgB}, Usage{CostUSD: 0.5, Input: 3, Output: 7, CacheRead: 230, CacheWrite: 24, Unpriced: true}},
-		{"no turns", nil, Usage{}},
+		{"one turn", []string{msgA1, turn1}, agentrun.Usage{CostUSD: 0.5, Input: 1, Output: 2, CacheRead: 30, CacheWrite: 4}},
+		{"repair turn adds its own use", []string{turn1, empty, turn2}, agentrun.Usage{CostUSD: 0.75, Input: 2, Output: 3, CacheRead: 40, CacheWrite: 6}},
+		{"stopped before any result", []string{msgA1, msgA2, msgB}, agentrun.Usage{Input: 3, Output: 8, CacheRead: 300, CacheWrite: 30, Unpriced: true}},
+		{"stopped after a result", []string{msgA1, turn1, msgB}, agentrun.Usage{CostUSD: 0.5, Input: 3, Output: 7, CacheRead: 230, CacheWrite: 24, Unpriced: true}},
+		{"no turns", nil, agentrun.Usage{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "run.log")
 			if err := os.WriteFile(p, []byte(strings.Join(tt.lines, "\n")+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			var r Result
+			var r agentrun.Result
 			parseLog(p, &r, time.Now())
 			if r.Usage != tt.want {
 				t.Errorf("usage %+v, want %+v", r.Usage, tt.want)
@@ -298,7 +300,7 @@ func TestStartReportsSession(t *testing.T) {
 		t.Skip("no true binary")
 	}
 	c := &Claude{Bin: bin}
-	start := func(s Spec) Result {
+	start := func(s Spec) agentrun.Result {
 		t.Helper()
 		s.LogPath = filepath.Join(t.TempDir(), "run.log")
 		r, err := c.Start(context.Background(), s)

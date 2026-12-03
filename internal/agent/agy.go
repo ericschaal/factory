@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/sh"
 	"gopkg.in/yaml.v3"
 )
@@ -200,15 +201,15 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	return start(a.bin(), a.Args(s, prompt), s, env, func(path string, r *Result, _ time.Time) {
+	return start(a.bin(), a.Args(s, prompt), s, env, func(path string, r *agentrun.Result, _ time.Time) {
 		a.exited(path, r, s.Model)
 	})
 }
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from
 // the log is left to the run's exit, which looks up the quota.
-func (a *Agy) Parse(logPath string, now time.Time) Result {
-	var r Result
+func (a *Agy) Parse(logPath string, now time.Time) agentrun.Result {
+	var r agentrun.Result
 	if f, err := os.Open(logPath); err == nil {
 		parseAgyLog(f, &r)
 		f.Close()
@@ -218,7 +219,7 @@ func (a *Agy) Parse(logPath string, now time.Time) Result {
 
 // exited reads a finished run's log and, when the run failed, agy's quota
 // for model: agy's own errors do not say a limit stopped the run.
-func (a *Agy) exited(path string, r *Result, model string) {
+func (a *Agy) exited(path string, r *agentrun.Result, model string) {
 	if f, err := os.Open(path); err == nil {
 		parseAgyLog(f, r)
 		f.Close()
@@ -265,7 +266,7 @@ type agyLine struct {
 
 // parseAgyLog reads an agy stream-json log and fills in the result fields.
 // A resumed turn appends to the log, so only the last turn counts.
-func parseAgyLog(in io.Reader, r *Result) {
+func parseAgyLog(in io.Reader, r *agentrun.Result) {
 	var last *agyLine
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -300,7 +301,7 @@ func parseAgyLog(in io.Reader, r *Result) {
 			r.Structured = res.Structured
 		}
 		if r.IsError && strings.Contains(res.Error, "conversation") && strings.Contains(res.Error, "not found") {
-			r.Err = ErrSessionNotFound
+			r.Err = agentrun.ErrSessionNotFound
 		}
 	}
 }
@@ -329,14 +330,14 @@ type agyUsage struct {
 // group is used up, nil otherwise. It resets at the latest reset of the
 // used-up quotas, zero if agy does not say. A model no group names has no
 // limit: a failure it cannot tie to a quota counts as a failure.
-func UsageLimit(raw []byte, model string) *LimitError {
+func UsageLimit(raw []byte, model string) *agentrun.LimitError {
 	var u agyUsage
 	if json.Unmarshal(raw, &u) != nil {
 		return nil
 	}
 	var (
 		reset  time.Time
-		quotas []Quota
+		quotas []agentrun.Quota
 		lines  []string
 	)
 	for _, g := range u.Command.Data.Groups {
@@ -347,7 +348,7 @@ func UsageLimit(raw []byte, model string) *LimitError {
 				ids = append(ids, id)
 			}
 		}
-		if !InQuota(model, ids) {
+		if !agentrun.InQuota(model, ids) {
 			continue
 		}
 		used := false
@@ -366,24 +367,24 @@ func UsageLimit(raw []byte, model string) *LimitError {
 			lines = append(lines, line)
 		}
 		if used {
-			quotas = append(quotas, Quota{Name: g.Name, Models: ids})
+			quotas = append(quotas, agentrun.Quota{Name: g.Name, Models: ids})
 		}
 	}
 	if len(lines) == 0 {
 		return nil
 	}
-	return &LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
+	return &agentrun.LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
 }
 
 // Probe reads agy's quotas for model; it costs no tokens.
-func (a *Agy) Probe(ctx context.Context, model string) (Result, error) {
+func (a *Agy) Probe(ctx context.Context, model string) (agentrun.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	out, err := a.usage(ctx)
 	if err != nil {
-		return Result{}, err
+		return agentrun.Result{}, err
 	}
-	var r Result
+	var r agentrun.Result
 	if limit := UsageLimit(out, model); limit != nil {
 		r.Err = limit
 	}
@@ -410,7 +411,7 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	var r Result
+	var r agentrun.Result
 	parseAgyLog(bytes.NewReader(out), &r)
 	if err != nil || r.IsError {
 		return "", &sh.Error{Cmd: "agy -p (helper)", Err: fmt.Errorf("%v %s", err, r.Text), Stderr: stderr.String()}
