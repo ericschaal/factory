@@ -18,23 +18,24 @@ const MergeDeadline = 30 * time.Minute
 // the lead is asked.
 const mergeTries = 2
 
-// NextMerge decides the merge of v, the head of the merge line, with method
-// at now, from the merges at its PR head that left the PR open: an accepted
-// merge gets MergeDeadline to land, a failed one is asked again once, and
-// then the lead decides. A new head, or the lead's answer, starts over.
-func NextMerge(v View, method string, now time.Time) Action {
+// NextMerge decides when v, a PR at the head of the merge line or ready
+// for the merge queue, is asked to merge with ask (a Merge or an Enqueue at
+// its head), at now, from the merges at its PR head that left the PR open:
+// an accepted merge gets MergeDeadline to land, a failed one is asked again
+// once, and then the lead decides. A new head, or the lead's answer, starts
+// over.
+func NextMerge(v View, ask Action, now time.Time) Action {
 	if v.PR.State == github.PRMerged {
 		return PostMerge{}
 	}
-	head := v.PR.HeadRefOid
-	m := v.State.MergesAt(head)
+	m := v.State.MergesAt(v.PR.HeadRefOid)
 	switch {
 	case m.Count == 0:
-		return Merge{Method: method, Head: head}
+		return ask
 	case m.Refused == "" && now.Sub(m.Last) < MergeDeadline:
 		return Wait{Reason: "GitHub accepted the merge; waiting for the PR to merge"}
 	case m.Count < mergeTries:
-		return Merge{Method: method, Head: head}
+		return ask
 	}
 	return mergeEscalation(m, now)
 }

@@ -40,12 +40,13 @@ func isConflict(err error) bool {
 	return strings.Contains(s, "conflict")
 }
 
-// merge merges the head of the line as pipeline.NextMerge decided, and
-// records on the bead a merge that left the PR open, for NextMerge to decide
-// the next one from. A transient failure is no answer from GitHub, so it is
+// merge asks GitHub to merge the PR with m, as pipeline.NextMerge decided,
+// and records on the bead a merge that left the PR open, for NextMerge to
+// decide the next one from; pending is the event logged when GitHub accepts
+// it without merging. A transient failure is no answer from GitHub, so it is
 // not recorded. A refusal reads the branch rules again, so a refused method
 // is replaced.
-func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge) {
+func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, pending string) {
 	b := v.Bead
 	if d.dropRequestedNow(ctx, r, b.ID) {
 		return
@@ -72,7 +73,7 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 	// bead out then.
 	d.logf("%s %s: GitHub accepted the merge but the PR is not merged yet; waiting for it", r.Name, b.ID)
 	d.recordMerge(ctx, r, v, m, "")
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergePending, Detail: m.Head, Link: v.PR.URL})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: pending, Detail: m.Head, Link: v.PR.URL})
 }
 
 // recordMerge records on the bead a merge of m that left the PR open, with
@@ -92,23 +93,14 @@ func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, 
 	}
 }
 
-// enqueue hands the head of the line to GitHub's merge queue, and records
-// it on the bead: MergeLine hands each head to the queue once.
+// enqueue hands a PR to GitHub's merge queue: a merge that GitHub accepts
+// and the queue lands later.
 func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pipeline.Enqueue) {
-	b := v.Bead
-	if d.dropRequestedNow(ctx, r, b.ID) {
-		return
-	}
 	method := "merge"
 	if p := d.policy(r); len(p.MergeMethods) > 0 {
 		method = p.MergeMethods[0]
 	}
-	if err := r.GH.Merge(ctx, v.PR.Number, method, q.Head); err != nil {
-		d.logf("%s %s: merge queue: %v", r.Name, b.ID, err)
-		return
-	}
-	d.recordMerge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, "")
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeQueued, Detail: q.Head, Link: v.PR.URL})
+	d.merge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, events.MergeQueued)
 }
 
 // dropRequestedNow reads bead id again and says whether it must not be

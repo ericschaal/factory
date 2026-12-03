@@ -450,7 +450,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.UpdateBranch:
 		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
 	case pipeline.Merge:
-		d.merge(ctx, r, v, a)
+		d.merge(ctx, r, v, a, events.MergePending)
 	case pipeline.Enqueue:
 		d.enqueue(ctx, r, v, a)
 	case pipeline.Rerun:

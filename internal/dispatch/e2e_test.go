@@ -974,8 +974,25 @@ func (h *harness) mergeTries(id string) int {
 // merge queue that drops the PR does: the merge is asked again once, then,
 // when that one too stays open past the deadline, the lead is asked.
 func TestE2EAcceptedMergeLeftOpenIsAskedAgainThenEscalated(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		queue bool // the branch has GitHub's merge queue: the PR is enqueued
+		event string
+	}{
+		{"merge", false, events.MergePending},
+		{"merge queue", true, events.MergeQueued},
+	} {
+		t.Run(c.name, func(t *testing.T) { acceptedMergeLeftOpen(t, c.queue, c.event) })
+	}
+}
+
+func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 	h := newHarness(t, 1, true)
 	h.gh.queued = true
+	if queue {
+		h.gh.rules.MergeQueue = true
+		h.d.loadRules(h.ctx, h.r)
+	}
 	id := h.bead("Dropped from the queue", "dq.txt", "dq\n")
 	queues := func() int {
 		h.gh.mu.Lock()
@@ -1011,6 +1028,10 @@ func TestE2EAcceptedMergeLeftOpenIsAskedAgainThenEscalated(t *testing.T) {
 		t.Errorf("question %+v does not say the PR stayed open", s.Question)
 	}
 	h.stateIsRecords(id)
+	evs, _ := events.Read(events.Path(h.repo))
+	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == event }); n != 2 {
+		t.Errorf("%d %s events, want 2", n, event)
+	}
 }
 
 // GitHub refuses the merge twice at one head and the lead is asked; after

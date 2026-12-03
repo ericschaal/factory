@@ -47,7 +47,7 @@ func TestNextMerge(t *testing.T) {
 			if c.state != "" {
 				v.PR.State = c.state
 			}
-			got := NextMerge(v, "merge", t0.Add(time.Duration(c.at)*time.Minute))
+			got := NextMerge(v, Merge{Method: "merge", Head: c.head}, t0.Add(time.Duration(c.at)*time.Minute))
 			if describe(got) != c.want {
 				t.Fatalf("%s (%+v), want %s", describe(got), got, c.want)
 			}
@@ -74,7 +74,7 @@ func TestNextMergeEscalation(t *testing.T) {
 		{"pending", pending, 61, []string{"still open 1h1m0s", "merge queue"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e, ok := NextMerge(c.v, "merge", t0.Add(time.Duration(c.at)*time.Minute)).(Escalate)
+			e, ok := NextMerge(c.v, Merge{Method: "merge", Head: "h1"}, t0.Add(time.Duration(c.at)*time.Minute)).(Escalate)
 			if !ok || e.Question == nil || e.Mode != runrec.ModeMerge {
 				t.Fatalf("%+v, want an escalation with a question", e)
 			}
@@ -100,20 +100,29 @@ func TestMergeLineAsksNextMerge(t *testing.T) {
 	}
 }
 
-func TestMergeLineEnqueuesOncePerHead(t *testing.T) {
+// A PR the merge queue ejects stays open at the same head: it is handed to
+// the queue again once past the deadline, then the lead is asked.
+func TestMergeLineQueueEjection(t *testing.T) {
 	p := policy()
 	p.MergeQueue, p.AutoMerge = true, true
 	v := line("a", "h1", "h1", t0, true)
-	if got := describe(MergeLine([]View{v}, p, t0)["a"]); got != "Enqueue" {
+	at := func(m time.Duration) string { return describe(MergeLine([]View{v}, p, t0.Add(m))["a"]) }
+	if got := at(0); got != "Enqueue" {
 		t.Fatalf("first: %s, want Enqueue", got)
 	}
 	v.State = fold(try(0, "h1", ""))
-	if got := describe(MergeLine([]View{v}, p, t0.Add(time.Hour))["a"]); got != "Wait" {
-		t.Errorf("queued: %s, want Wait", got)
+	if got := at(MergeDeadline - time.Minute); got != "Wait" {
+		t.Errorf("queued inside the deadline: %s, want Wait", got)
 	}
-	v.PR.HeadRefOid = "h2"
-	v.Approval.Reviewed = "h2"
-	if got := describe(MergeLine([]View{v}, p, t0.Add(time.Hour))["a"]); got != "Enqueue" {
+	if got := at(MergeDeadline); got != "Enqueue" {
+		t.Errorf("still open past the deadline: %s, want Enqueue", got)
+	}
+	v.State = fold(try(0, "h1", ""), try(30, "h1", ""))
+	if got := at(2 * MergeDeadline); got != "Escalate" {
+		t.Errorf("still open past the second deadline: %s, want Escalate", got)
+	}
+	v.PR.HeadRefOid, v.Approval.Reviewed = "h2", "h2"
+	if got := at(2 * MergeDeadline); got != "Enqueue" {
 		t.Errorf("new head: %s, want Enqueue", got)
 	}
 }

@@ -316,10 +316,10 @@ func ciHandoff(ci github.CI) string {
 // MergeLine decides every stage:merge bead at once. The beads form a line
 // ordered by Approval.Since (first come, first merged). Only the head is
 // updated and merged; the rest wait. A PR with a clean update in flight
-// keeps the head until it merges or fails; NextMerge decides its merge at
-// now. With GitHub's merge queue, every approved, green PR is handed to the
-// queue once per head, and the queue keeps them fresh, or with auto-merge
-// off waits for the lead.
+// keeps the head until it merges or fails. With GitHub's merge queue, every
+// approved, green PR is handed to the queue, which keeps them fresh, or with
+// auto-merge off waits for the lead. NextMerge decides, at now, when a merge
+// or a hand-off to the queue is asked.
 //
 // Before a bead can take a place in the line, its own facts must hold:
 // merged PRs are closed out, new code goes back through CI and review, and a
@@ -370,10 +370,8 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 				out[id] = Wait{Reason: "CI running"}
 			case !p.AutoMerge:
 				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
-			case v.State.MergesAt(v.PR.HeadRefOid).Count > 0:
-				out[id] = Wait{Reason: "in GitHub's merge queue"}
 			default:
-				out[id] = Enqueue{Head: v.PR.HeadRefOid}
+				out[id] = NextMerge(v, Enqueue{Head: v.PR.HeadRefOid}, now)
 			}
 			continue
 		}
@@ -387,7 +385,7 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 		case v.CI.State != github.CIPass:
 			out[id] = Wait{Reason: "CI running at the head of the merge line"}
 		case p.AutoMerge && len(p.MergeMethods) > 0:
-			out[id] = NextMerge(v, p.MergeMethods[0], now)
+			out[id] = NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
 		default:
 			out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
 		}
