@@ -43,10 +43,7 @@ type View struct {
 	Main github.CI
 	// MainAge is how long ago main's head was committed, by the dispatcher's
 	// clock.
-	MainAge time.Duration
-	// Behind: the base branch has commits the PR lacks, and the repo requires
-	// PRs to be up to date before they merge.
-	Behind   bool
+	MainAge  time.Duration
 	Approval Approval
 	// Observed at stage merge, and at stage ci when the PR head has no
 	// checks:
@@ -315,7 +312,9 @@ func ciHandoff(ci github.CI) string {
 
 // MergeLine decides every stage:merge bead at once. The beads form a line
 // ordered by Approval.Since (first come, first merged). Only the head is
-// updated and merged; the rest wait. A PR with a clean update in flight
+// updated and merged; the rest wait. The head is brought up to date whenever
+// the base has commits it lacks, whatever the repo's branch rules, so its CI
+// runs against the base it merges into. A PR with a clean update in flight
 // keeps the head until it merges or fails. With GitHub's merge queue, every
 // approved, green PR is handed to the queue, which keeps them fresh, or with
 // auto-merge off waits for the lead. NextMerge decides, at now, when a merge
@@ -384,7 +383,7 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 			continue
 		}
 		switch {
-		case v.Behind:
+		case v.BaseAhead:
 			out[id] = UpdateBranch{Head: v.PR.HeadRefOid}
 		case v.CI.State != github.CIPass:
 			out[id] = waitChecks(v, Wait{Reason: "CI running at the head of the merge line"}, now)

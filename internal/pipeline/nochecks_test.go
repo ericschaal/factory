@@ -129,9 +129,11 @@ func answerAt(m int) Event {
 	return Event{At: t0.Add(time.Duration(m) * time.Minute), Answer: "OK"}
 }
 
-// The head of the merge line waits on checks with nothing running: after
+// A PR in the merge line waits on checks with nothing running: after
 // NoChecksAfter, CI is restarted once, then the lead is asked; the lead's
-// answer starts it over.
+// answer starts it over. It runs under GitHub's merge queue: without it, a
+// head the base moved past is updated before its checks are looked at
+// (TestMergeLineHeadBehindMain), so only the lead is asked.
 func TestMergeLineStalledChecks(t *testing.T) {
 	deadline := int(NoChecksAfter / time.Minute)
 	cases := []struct {
@@ -156,10 +158,10 @@ func TestMergeLineStalledChecks(t *testing.T) {
 		{"the lead's answer starts the deadline over", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, github.CI{State: "pending"}, true, 100 + deadline, "Wait"},
 		{"after the answer CI is restarted again", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, github.CI{State: "pending"}, true, 100 + deadline + 1, "RestartChecks"},
 		{"a restart at another head counts nothing", hist(restart(deadline+1, "h0")), "h1", 0, github.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
-		{"green merges", nil, "h1", 0, github.CI{State: "pass"}, true, deadline + 1, "Merge"},
+		{"green is handed to the queue", nil, "h1", 0, github.CI{State: "pass"}, true, deadline + 1, "Enqueue"},
 	}
 	p := policy()
-	p.AutoMerge = true
+	p.AutoMerge, p.MergeQueue = true, true
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			v := line("a", c.head, c.head, t0, true)

@@ -616,9 +616,10 @@ func (d *Dispatcher) recoverPlans(ctx context.Context) {
 func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model string, spec agent.Spec, conv string) string {
 	for turn := 0; ; turn++ {
 		res := run.Wait()
-		if res.Limit {
-			d.pauseForLimit(ctx, model, res)
-			return "Planning stopped at a usage limit: " + res.LimitLine
+		var limit *agent.LimitError
+		if errors.As(res.Err, &limit) {
+			d.pauseForLimit(ctx, model, limit)
+			return "Planning stopped at a usage limit: " + limit.Line
 		}
 		if why := d.planStopped(conv); why != "" && res.Structured == nil {
 			return "Planning stopped: " + why + ". Send it again to plan it.\nLog: " + spec.LogPath

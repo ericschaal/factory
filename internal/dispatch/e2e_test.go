@@ -330,9 +330,21 @@ func approve(in contract.ReviewInput) contract.Review {
 // ---- scenarios ----
 
 // The #120 case: two approved PRs; the first merges, the second falls behind,
-// is updated from main, CI reruns, and it merges with no second review.
+// is updated from main, CI reruns, and it merges with no second review. A
+// repo that does not require PRs to be up to date gets the same update: CI
+// must run against the main a PR merges into.
 func TestE2EBehindPRIsUpdatedAndMergedWithoutReReview(t *testing.T) {
+	for _, strict := range []bool{true, false} {
+		t.Run(fmt.Sprintf("strict=%v", strict), func(t *testing.T) {
+			behindPRIsUpdated(t, strict)
+		})
+	}
+}
+
+func behindPRIsUpdated(t *testing.T, strict bool) {
 	h := newHarness(t, 2, true)
+	h.gh.rules.Strict = strict
+	h.d.loadRules(h.ctx, h.r)
 	a := h.bead("Add a", "a.txt", "a\n")
 	b := h.bead("Add b", "b.txt", "b\n")
 	h.until("both merged", 40, h.closed(a, b))
@@ -733,7 +745,7 @@ func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	h.be.script = func(s agent.Spec) script {
 		if limited {
 			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: time.Now().Add(time.Hour)}
+				return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
 			}
 		}
 		return h.implement
@@ -774,7 +786,7 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
 	h.d.Backends["other"] = other
 	h.be.script = func(agent.Spec) script {
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: time.Now().Add(time.Hour)}
+			return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
 		}
 	}
 	limited := h.bead("On Claude", "c.txt", "c\n")
@@ -1205,12 +1217,12 @@ func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 }
 
 // The head of the merge line waits on a required check that never reports,
-// with nothing running: past the deadline CI is restarted once, by updating
-// the branch the base moved past, then the lead is asked, naming the check.
-// The lead's answer starts the deadline over.
+// with nothing running. The base moving past it updates the branch at once,
+// whatever the deadline; with nothing left to update, the lead is asked past
+// the deadline, naming the check. The lead's answer starts the deadline over.
 func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	h := newHarness(t, 1, true)
-	h.gh.rules.Strict = false // the base can move past the head without making it behind
+	h.gh.rules.Strict = false // the update does not wait on the repo's rules
 	h.d.loadRules(h.ctx, h.r)
 	h.gh.mergeErr = "error connecting to api.github.com" // holds it at merge, recording nothing
 	id := h.bead("Stalled", "st.txt", "st\n")
@@ -1229,25 +1241,23 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	run(t, h.repo, "git", "commit", "-qm", "main moves")
 	run(t, h.repo, "git", "push", "-q", "origin", "main")
 
-	start := time.Now()
-	h.d.Now = func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) }
 	h.tick()
-	restarted := h.headOf(id)
-	if restarted == first {
-		t.Fatalf("the branch was not updated to restart CI:\n%s", h.out.String())
+	updated := h.headOf(id)
+	if updated == first {
+		t.Fatalf("the branch the base moved past was not updated:\n%s", h.out.String())
 	}
 	h.tick()
 	if b := h.show(id); b.Has(beads.NeedsHuman) {
-		t.Fatalf("asked the lead inside the restart's deadline: %v", b.Labels)
-	}
-	s, _, _ := pipeline.LoadState(h.show(id))
-	if m := s.MergesAt(restarted); m.Restarts != 1 || m.Count != 0 {
-		t.Fatalf("merges at the new head %+v, want one restart and no merge", m)
+		t.Fatalf("asked the lead inside the update's deadline: %v", b.Labels)
 	}
 
-	h.d.Now = func() time.Time { return start.Add(2*pipeline.NoChecksAfter + 3*time.Minute) }
+	start := time.Now()
+	h.d.Now = func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) }
 	h.until("asked", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
-	s, _, _ = pipeline.LoadState(h.show(id))
+	if h.headOf(id) != updated {
+		t.Errorf("the up-to-date head moved before the lead was asked")
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
 	if s.Question == nil || !strings.Contains(s.Question.Ask, "never reported: e2e") {
 		t.Fatalf("question %+v does not name the missing check", s.Question)
 	}
@@ -1267,11 +1277,11 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
 	h.until("asked again", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 	evs, _ := events.Read(events.Path(h.repo))
-	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 1 {
-		t.Errorf("%d CI restarts, want 1 (nothing to update after the answer)", n)
+	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 0 {
+		t.Errorf("%d CI restarts, want none (the update came first, then nothing to update)", n)
 	}
-	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled }); n != 3 {
-		t.Errorf("%d stalled records, want a restart and two questions", n)
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled }); n != 2 {
+		t.Errorf("%d stalled records, want two questions", n)
 	}
 }
 
@@ -1485,7 +1495,7 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	h.be.script = func(s agent.Spec) script {
 		if s.Resume {
 			return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-				return agent.Result{ResumeFailed: true, IsError: true}
+				return agent.Result{Err: agent.ErrSessionNotFound, IsError: true}
 			}
 		}
 		if s.JSONSchema == reviewSchema {
@@ -2155,7 +2165,7 @@ func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
 	reset := time.Now().Add(time.Hour)
 	h.be.script = func(agent.Spec) script {
 		return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
-			return agent.Result{Limit: true, LimitLine: "Claude usage limit reached", LimitReset: reset}
+			return agent.Result{Err: &agent.LimitError{Line: "Claude usage limit reached", Reset: reset}}
 		}
 	}
 	h.d.plan(h.ctx, "add CSV export")

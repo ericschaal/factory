@@ -5,6 +5,7 @@ package smoke
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,8 +183,8 @@ func TestAgySmoke(t *testing.T) {
 	// An unknown conversation.
 	spec.SessionID = "00000000-1111-2222-3333-444444444444"
 	spec.LogPath = filepath.Join(root, "runs", "unknown.log")
-	if res, log := runSpec(spec); !res.ResumeFailed {
-		t.Fatalf("an unknown conversation did not set ResumeFailed: %+v\n%s", res, log)
+	if res, log := runSpec(spec); !errors.Is(res.Err, agent.ErrSessionNotFound) {
+		t.Fatalf("an unknown conversation did not report agent.ErrSessionNotFound: %+v\n%s", res, log)
 	}
 
 	// A confined run may not write.
