@@ -36,9 +36,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: bd list: %v", r.Name, err)
 		return
 	}
-	fetched := r.Git.Fetch(ctx) == nil
+	fetched := r.fetch(ctx) == nil
 	if !fetched {
-		d.logf("%s: git fetch failed; PR checks wait for the next tick", r.Name)
+		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
 	}
 
 	// Busy areas: a live run's, and those with a PR in flight, including
@@ -110,8 +110,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	if fetched {
 		d.closeOutWaiting(ctx, r)
+		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
-	d.startRuns(ctx, r, ctrl, cands, views, busy)
 	d.maybeRefine(ctx, r, ctrl)
 }
 
@@ -326,12 +326,30 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 }
 
 // findPR is the bead's PR: url (the state's), else the open PR of its
-// bead/<id> branch. nil when it has none.
+// bead/<id> branch. nil when it has none. An error GitHub did not answer
+// (github.Transient) is marked pipeline.ErrNetwork.
 func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.PR, error) {
-	if u := url; u != "" {
-		return r.GH.PR(ctx, u)
+	var (
+		pr  *github.PR
+		err error
+	)
+	if url != "" {
+		pr, err = r.GH.PR(ctx, url)
+	} else {
+		pr, err = r.GH.FindPR(ctx, "bead/"+b.ID)
 	}
-	return r.GH.FindPR(ctx, "bead/"+b.ID)
+	if github.Transient(err) {
+		err = fmt.Errorf("read the PR: %w: %w", pipeline.ErrNetwork, err)
+	}
+	return pr, err
+}
+
+// fetch fetches origin; a failure is marked pipeline.ErrNetwork.
+func (r *Repo) fetch(ctx context.Context) error {
+	if err := r.Git.Fetch(ctx); err != nil {
+		return fmt.Errorf("git fetch: %w: %w", pipeline.ErrNetwork, err)
+	}
+	return nil
 }
 
 // limitedProviders are the providers whose usage limit still holds.

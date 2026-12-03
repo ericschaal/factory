@@ -1279,6 +1279,69 @@ func TestE2ENetworkErrorIsNoRefusal(t *testing.T) {
 	h.until("merged", 5, h.closed(id))
 }
 
+// breakFetch points origin at a remote that does not exist, as when the
+// network is down, and returns the call that points it back.
+func (h *harness) breakFetch() (restore func()) {
+	h.t.Helper()
+	run(h.t, h.repo, "git", "remote", "set-url", "origin", filepath.Join(h.t.TempDir(), "gone.git"))
+	return func() { run(h.t, h.repo, "git", "remote", "set-url", "origin", h.gh.remote) }
+}
+
+// While the tick's fetch fails, no run starts and nothing counts as a
+// failure; once it works again, the bead starts.
+func TestE2EFailedFetchStartsNothing(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Offline", "off.txt", "off\n")
+	restore := h.breakFetch()
+	h.startsNone(3)
+	if got := h.starts(id, "implement-bead new"); len(got) != 0 {
+		t.Fatalf("runs started while fetch failed: %v", got)
+	}
+	b := h.show(id)
+	if s, _, err := pipeline.LoadState(b); b.Status != "open" || b.Has(beads.NeedsHuman) || err != nil || s.Failures != 0 {
+		t.Fatalf("bead after failed fetches: %s %v, state %+v %v", b.Status, b.Labels, s, err)
+	}
+	restore()
+	h.until("implemented", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
+}
+
+// A launch whose fetch fails frees the claim and records nothing: the
+// failures and the stopped session to resume stay as they were.
+func TestE2EFailedLaunchFetchIsNoFailure(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Offline", "off.txt", "off\n")
+	want := pipeline.State{V: pipeline.StateVersion, Failures: 1, Stopped: &pipeline.Stopped{Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: want}); err != nil {
+		t.Fatal(err)
+	}
+	restore := h.breakFetch()
+	start := pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}
+	for range 3 {
+		b := h.show(id)
+		s, _, err := pipeline.LoadState(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.d.startRun(h.ctx, h.r, b, start, s)
+	}
+	if n := len(h.d.liveRuns()); n != 0 {
+		t.Fatalf("%d live runs, want none", n)
+	}
+	b := h.show(id)
+	if b.Status != "open" || b.Assignee != "" || b.Has(beads.NeedsHuman) {
+		t.Fatalf("bead after failed launches: %s %q %v", b.Status, b.Assignee, b.Labels)
+	}
+	if recs := h.records(id); len(recs) != 0 {
+		t.Errorf("records for launches that never started: %+v", recs)
+	}
+	got, _, err := pipeline.LoadState(b)
+	if err != nil || got.Failures != 1 || got.Stopped == nil || *got.Stopped != *want.Stopped {
+		t.Errorf("state %+v %v, want failures and stopped session kept: %+v", got, err, want)
+	}
+	restore()
+	h.until("implemented", 5, func() bool { return h.show(id).Stage() != beads.StageImplement })
+}
+
 func (h *harness) headOf(id string) string {
 	h.t.Helper()
 	s, _, _ := pipeline.LoadState(h.show(id))

@@ -66,7 +66,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if pr != nil {
 		branch = pr.HeadRefName
 	}
-	if err := r.Git.Fetch(ctx); err != nil {
+	if err := r.fetch(ctx); err != nil {
 		return nil, nil, err
 	}
 	_, statErr := os.Stat(r.Git.WorktreePath(b.ID))
