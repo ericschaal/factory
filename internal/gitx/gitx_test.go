@@ -162,26 +162,33 @@ func TestExists(t *testing.T) {
 	}
 }
 
-func TestPrepareWorktree(t *testing.T) {
-	needGit(t)
-	// Resolve symlinks (macOS's /var is /private/var) so paths git reports
-	// compare equal to the ones the test builds.
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+// symlinkedClone makes a bare remote with one commit on main and clones it,
+// all under a directory reached through a symlink, and returns the clone's
+// path unresolved and that commit's sha.
+func symlinkedClone(t *testing.T) (dir, baseSHA string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(t.TempDir(), root); err != nil {
 		t.Fatal(err)
 	}
 	seed := filepath.Join(root, "seed")
 	remote := filepath.Join(root, "remote.git")
-	dir := filepath.Join(root, "repo")
+	dir = filepath.Join(root, "repo")
 	if err := os.Mkdir(seed, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	run(t, seed, "init", "--quiet", "-b", "main")
 	configure(t, seed)
-	baseSHA := commit(t, seed, "start", map[string]string{"a.txt": "a\n"})
+	baseSHA = commit(t, seed, "start", map[string]string{"a.txt": "a\n"})
 	run(t, root, "clone", "--quiet", "--bare", seed, remote)
 	run(t, root, "clone", "--quiet", remote, dir)
 	configure(t, dir)
+	return dir, baseSHA
+}
+
+func TestPrepareWorktree(t *testing.T) {
+	needGit(t)
+	dir, baseSHA := symlinkedClone(t)
 
 	r := &Repo{Dir: dir}
 	ctx := context.Background()
@@ -189,7 +196,11 @@ func TestPrepareWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := r.WorktreePath("bead-1"); path != want {
+	want, err := filepath.EvalSymlinks(r.WorktreePath("bead-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != want {
 		t.Errorf("path = %q, want %q", path, want)
 	}
 	if got := run(t, path, "rev-parse", "--abbrev-ref", "HEAD"); got != "bead/bead-1" {
@@ -205,5 +216,17 @@ func TestPrepareWorktree(t *testing.T) {
 	}
 	if again != path {
 		t.Errorf("second call path = %q, want %q", again, path)
+	}
+}
+
+func TestPrepareWorktreeBranchInMainCheckout(t *testing.T) {
+	needGit(t)
+	dir, _ := symlinkedClone(t)
+	run(t, dir, "checkout", "--quiet", "-b", "bead/bead-1")
+
+	r := &Repo{Dir: dir}
+	path, err := r.PrepareWorktree(context.Background(), "bead-1", "bead/bead-1", "main")
+	if err == nil || !strings.Contains(err.Error(), "checked out in the main checkout") {
+		t.Errorf("PrepareWorktree = %q, %v; want the main-checkout error", path, err)
 	}
 }
