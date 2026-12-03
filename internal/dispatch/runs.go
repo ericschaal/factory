@@ -433,6 +433,10 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, res agent.
 		d.logf("control state: %v", err)
 		return
 	}
+	d.mu.Lock()
+	d.limitModel[provider] = model
+	d.probedAt[provider] = d.Now()
+	d.mu.Unlock()
 	for _, r := range d.Repos {
 		_ = r.Log.Add(events.Event{Event: events.FactoryPaused, Detail: provider + " usage limit until " + c.LimitUntil[provider].Local().Format("15:04")})
 	}

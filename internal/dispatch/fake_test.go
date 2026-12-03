@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -349,6 +350,8 @@ type fakeBackend struct {
 	specs  []agent.Spec
 	runs   []*fakeRun
 	parsed []string // the logs Parse read
+	probe  func(model string) (agent.Result, error)
+	probes []string // the models Probe was asked about
 }
 
 type fakeRun struct {
@@ -397,6 +400,17 @@ func (f *fakeBackend) Parse(logPath string, now time.Time) agent.Result {
 
 func (f *fakeBackend) Ask(context.Context, string, string, string) (string, error) {
 	return "## Shipped\nNone.", nil
+}
+
+// Probe fails unless probe is set: a failed probe leaves every limit alone.
+func (f *fakeBackend) Probe(_ context.Context, model string) (agent.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.probes = append(f.probes, model)
+	if f.probe == nil {
+		return agent.Result{}, errors.New("no probe")
+	}
+	return f.probe(model)
 }
 
 func (r *fakeRun) Wait() agent.Result { <-r.done; return r.res }

@@ -31,6 +31,21 @@ func ExpiredLimits(limits map[string]time.Time, now time.Time) []string {
 	return out
 }
 
+// ProbesDue lists, sorted, the providers in limits whose usage limit still
+// holds at now and that were last probed (probed, by provider; zero if never)
+// at least every ago: a limit can end before its reset time, as when the
+// account's limit is reset by hand.
+func ProbesDue(limits, probed map[string]time.Time, now time.Time, every time.Duration) []string {
+	var out []string
+	for p := range limits {
+		if Limited(limits, p, now) && now.Sub(probed[p]) >= every {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Candidate is a bead that Decide wants to start a run for.
 type Candidate struct {
 	Bead  *beads.Bead
