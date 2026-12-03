@@ -153,3 +153,35 @@ func TestOwnerSessionCannotQueueDrafts(t *testing.T) {
 			flags, len(apply.Children), len(apply.Positional))
 	}
 }
+
+func TestFindRepo(t *testing.T) {
+	a := &dispatch.Repo{Name: "a", Path: "/src/a"}
+	b := &dispatch.Repo{Name: "b", Path: "/src/b"}
+	c := &dispatch.Repo{Name: "c", Path: "/src/c"}
+	repos := []*dispatch.Repo{a, b, c}
+	tests := []struct {
+		name string
+		wd   string
+		has  []*dispatch.Repo
+		want *dispatch.Repo
+		err  string
+	}{
+		{"cwd repo has the bead", "/src/a/sub", []*dispatch.Repo{a, b}, a, ""},
+		{"cwd repo lacks it, another has it", "/src/a", []*dispatch.Repo{b}, b, ""},
+		{"no repo has it", "/src/a", nil, nil, "B-123"},
+		{"cwd outside every repo", "/elsewhere", []*dispatch.Repo{c}, c, ""},
+		{"sibling directory sharing a prefix is outside", "/src/a..x", []*dispatch.Repo{b}, b, ""},
+		{"two other repos have it", "/elsewhere", []*dispatch.Repo{a, b}, nil, "a, b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := findRepo(tt.wd, repos, "B-123", func(r *dispatch.Repo) bool { return slices.Contains(tt.has, r) })
+			if got != tt.want {
+				t.Errorf("findRepo = %v, want %v", got, tt.want)
+			}
+			if (err != nil) != (tt.err != "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+				t.Errorf("findRepo error = %v, want one containing %q", err, tt.err)
+			}
+		})
+	}
+}
