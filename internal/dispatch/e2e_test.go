@@ -293,8 +293,6 @@ func approve(in contract.ReviewInput) contract.Review {
 	return rev
 }
 
-func itoa(n int) string { return strings.TrimSpace(strings.Repeat(" ", 0) + string(rune('0'+n))) }
-
 // ---- scenarios ----
 
 // The #120 case: two approved PRs; the first merges, the second falls behind,
