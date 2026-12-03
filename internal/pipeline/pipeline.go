@@ -324,7 +324,7 @@ func ciHandoff(ci github.CI) string {
 // conflict goes back to the author. A PR whose failed checks all fail on main
 // too waits outside the line, so main's red does not hold it: a fix for main
 // can still merge.
-func MergeLine(views []View, p Policy) map[string]Action {
+func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 	out := map[string]Action{}
 	var line []View
 	for _, v := range views {

@@ -151,7 +151,7 @@ func TestNoPR(t *testing.T) {
 	// The merge line treats a missing PR the same way.
 	v := line("a", "a1", "a1", t0, true)
 	v.PR = nil
-	if got := describe(MergeLine([]View{v}, policy())["a"]); got != "Move:stage:implement" {
+	if got := describe(MergeLine([]View{v}, policy(), t0)["a"]); got != "Move:stage:implement" {
 		t.Errorf("merge line: %s", got)
 	}
 }
@@ -427,25 +427,25 @@ func TestMergeLinePR120(t *testing.T) {
 	p.AutoMerge = true
 	a := line("a", "a1", "a1", t0, true)
 	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
-	got := MergeLine([]View{b, a}, p)
+	got := MergeLine([]View{b, a}, p, t0)
 	if describe(got["a"]) != "Merge" || describe(got["b"]) != "Wait" {
 		t.Fatalf("tick 1: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 	// a merged; b is now behind main.
 	a.PR.State = "MERGED"
 	b.Behind = true
-	got = MergeLine([]View{a, b}, p)
+	got = MergeLine([]View{a, b}, p, t0)
 	if describe(got["a"]) != "PostMerge" || describe(got["b"]) != "UpdateBranch" {
 		t.Fatalf("tick 2: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 	// Updated on GitHub: new head b2, a clean update of b1. CI reruns.
 	b.PR.HeadRefOid, b.Behind, b.CI.State = "b2", false, "pending"
-	got = MergeLine([]View{b}, p)
+	got = MergeLine([]View{b}, p, t0)
 	if describe(got["b"]) != "Wait" {
 		t.Fatalf("tick 3: %s", describe(got["b"]))
 	}
 	b.CI.State = "pass"
-	got = MergeLine([]View{b}, p)
+	got = MergeLine([]View{b}, p, t0)
 	if m, ok := got["b"].(Merge); !ok || m.Head != "b2" || m.Method != "merge" {
 		t.Fatalf("tick 4: %#v", got["b"])
 	}
@@ -461,13 +461,13 @@ func TestMergeLineNotHeldByRedMain(t *testing.T) {
 	a.CI = github.CI{State: "fail", Failed: red}
 	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
 	a.Main, b.Main = github.CI{State: "fail", Failed: red}, github.CI{State: "fail", Failed: red}
-	got := MergeLine([]View{a, b}, p)
+	got := MergeLine([]View{a, b}, p, t0)
 	if describe(got["a"]) != "Wait" || describe(got["b"]) != "Merge" {
 		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 	// Main is green again: a is the PR's own red, triaged at the head.
 	a.Main, b.Main = github.CI{State: "pass"}, github.CI{State: "pass"}
-	got = MergeLine([]View{a, b}, p)
+	got = MergeLine([]View{a, b}, p, t0)
 	if describe(got["a"]) != "Move:stage:changes" || describe(got["b"]) != "Wait" {
 		t.Fatalf("green main: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
@@ -475,7 +475,7 @@ func TestMergeLineNotHeldByRedMain(t *testing.T) {
 
 func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
 	v := line("a", "a2", "a1", t0, false)
-	if describe(MergeLine([]View{v}, policy())["a"]) != "Move:stage:ci" {
+	if describe(MergeLine([]View{v}, policy(), t0)["a"]) != "Move:stage:ci" {
 		t.Fatal("want CI, then a new review")
 	}
 }
@@ -483,7 +483,7 @@ func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
 func TestMergeLineConflictGoesToAuthor(t *testing.T) {
 	v := line("a", "a1", "a1", t0, true)
 	v.PR.Mergeable = "CONFLICTING"
-	m, ok := MergeLine([]View{v}, policy())["a"].(Move)
+	m, ok := MergeLine([]View{v}, policy(), t0)["a"].(Move)
 	if !ok || m.To != beads.StageChanges || !strings.HasPrefix(m.Handoff, "update from main") {
 		t.Fatalf("%#v", m)
 	}
@@ -497,19 +497,19 @@ func TestMergeLineUpdatingHeadIsNotOvertaken(t *testing.T) {
 	returning := line("early", "e1", "e1", t0, true)
 	updating := line("late", "l2", "l1", t0.Add(time.Hour), true) // l2 is a clean update of l1
 	updating.CI.State = "pending"
-	got := MergeLine([]View{returning, updating}, p)
+	got := MergeLine([]View{returning, updating}, p, t0)
 	if describe(got["late"]) != "Wait" || !strings.Contains(got["early"].(Wait).Reason, "position 2") {
 		t.Fatalf("early=%#v late=%#v", got["early"], got["late"])
 	}
 	updating.CI.State = "pass"
-	got = MergeLine([]View{returning, updating}, p)
+	got = MergeLine([]View{returning, updating}, p, t0)
 	if describe(got["late"]) != "Merge" || describe(got["early"]) != "Wait" {
 		t.Fatalf("early=%s late=%s", describe(got["early"]), describe(got["late"]))
 	}
 }
 
 func TestMergeLineAutoMergeOff(t *testing.T) {
-	got := MergeLine([]View{line("a", "a1", "a1", t0, true)}, policy())
+	got := MergeLine([]View{line("a", "a1", "a1", t0, true)}, policy(), t0)
 	if describe(got["a"]) != "ReadyToMerge" {
 		t.Fatal(describe(got["a"]))
 	}
@@ -519,7 +519,7 @@ func TestMergeLineHeadFailsCI(t *testing.T) {
 	a := line("a", "a2", "a1", t0, true)
 	a.CI = github.CI{State: "fail", Failed: []github.Check{{Name: "e2e", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/9/job/1"}}}
 	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
-	got := MergeLine([]View{a, b}, policy())
+	got := MergeLine([]View{a, b}, policy(), t0)
 	if m, ok := got["a"].(Move); !ok || m.To != beads.StageChanges {
 		t.Fatalf("a failed check at the head goes to the author: %#v", got["a"])
 	}
@@ -533,7 +533,7 @@ func TestMergeLineNativeQueue(t *testing.T) {
 	p.MergeQueue = true
 	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
 	b.Behind = true
-	got := MergeLine([]View{a, b}, p)
+	got := MergeLine([]View{a, b}, p, t0)
 	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Enqueue" {
 		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}

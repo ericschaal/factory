@@ -95,7 +95,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.noChecks(ctx, r, v)
 		}
 	}
-	for id, a := range pipeline.MergeLine(merge, p) {
+	for id, a := range pipeline.MergeLine(merge, p, d.Now()) {
 		for _, v := range merge {
 			if v.Bead.ID == id {
 				d.act(ctx, r, v, a)

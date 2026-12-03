@@ -579,7 +579,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 			merge[i].MainAge = time.Since(head.CommittedAt)
 		}
 	}
-	acts := pipeline.MergeLine(merge, r.policy(autoMerge))
+	acts := pipeline.MergeLine(merge, r.policy(autoMerge), time.Now())
 	for _, v := range merge {
 		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
 			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,
