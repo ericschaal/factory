@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/sh"
 )
@@ -94,8 +96,32 @@ func firstLine(s string) string {
 // PrepareWorktree makes sure the bead's branch is checked out in a worktree and
 // returns its path. It reuses an existing worktree for the branch (a retried
 // run keeps its work), then a local branch, then the remote branch, and
-// otherwise creates branch from origin/<base>.
+// otherwise creates branch from origin/<base>. It then fast-forwards the
+// branch to origin/<branch>; a branch that diverged from it is an error.
 func (r *Repo) PrepareWorktree(ctx context.Context, bead, branch, base string) (string, error) {
+	path, err := r.prepareWorktree(ctx, bead, branch, base)
+	if err != nil {
+		return "", err
+	}
+	// GitHub may have moved the branch (an update from the base), and a run
+	// that builds on a stale branch has its push refused.
+	// Skipped when the branch already has it, so a worktree left mid-merge
+	// by an interrupted run is kept as it is.
+	remote := "origin/" + branch
+	if !r.hasRef(ctx, "refs/remotes/"+remote) {
+		return path, nil
+	}
+	wt := &Repo{Dir: path}
+	if has, err := wt.IsAncestor(ctx, remote, "HEAD"); err != nil || has {
+		return path, err
+	}
+	if _, err := wt.git(ctx, "merge", "--ff-only", "--quiet", remote); err != nil {
+		return "", fmt.Errorf("%s cannot fast-forward to %s: %v", path, remote, err)
+	}
+	return path, nil
+}
+
+func (r *Repo) prepareWorktree(ctx context.Context, bead, branch, base string) (string, error) {
 	if p, err := r.worktreeFor(ctx, branch); err != nil {
 		return "", err
 	} else if p != "" {
@@ -125,6 +151,19 @@ func (r *Repo) PrepareWorktree(ctx context.Context, bead, branch, base string) (
 		_, err := r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+base)
 		return path, err
 	}
+}
+
+// CommitTime is the committer date of sha.
+func (r *Repo) CommitTime(ctx context.Context, sha string) (time.Time, error) {
+	out, err := r.git(ctx, "log", "-1", "--format=%ct", sha)
+	if err != nil {
+		return time.Time{}, err
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("commit time of %s: %v", sha, err)
+	}
+	return time.Unix(sec, 0), nil
 }
 
 func (r *Repo) hasRef(ctx context.Context, ref string) bool {

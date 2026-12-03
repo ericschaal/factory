@@ -22,21 +22,29 @@ func TestNoChecks(t *testing.T) {
 		stage   string
 		pr      *github.PR
 		updated time.Time
+		headAt  time.Time
 		want    bool
 	}{
-		{"no checks for long", beads.StageCI, pr("h1"), old, true},
-		{"no checks yet", beads.StageCI, pr("h1"), recent, false},
-		{"a check reported", beads.StageCI, checked, old, false},
-		{"not at ci", beads.StageReview, pr("h1"), old, false},
-		{"no PR", beads.StageCI, nil, old, false},
-		{"closed PR", beads.StageCI, closed, old, false},
-		{"conflicting PR", beads.StageCI, conflict, old, false},
-		{"no record", beads.StageCI, pr("h1"), time.Time{}, false},
+		{"no checks for long", beads.StageCI, pr("h1"), old, time.Time{}, true},
+		{"no checks yet", beads.StageCI, pr("h1"), recent, time.Time{}, false},
+		{"a check reported", beads.StageCI, checked, old, time.Time{}, false},
+		{"not at ci", beads.StageReview, pr("h1"), old, time.Time{}, false},
+		{"no PR", beads.StageCI, nil, old, time.Time{}, false},
+		{"closed PR", beads.StageCI, closed, old, time.Time{}, false},
+		{"conflicting PR", beads.StageCI, conflict, old, time.Time{}, false},
+		{"no record", beads.StageCI, pr("h1"), time.Time{}, time.Time{}, false},
+		{"a new head restarts the clock", beads.StageCI, pr("h1"), old, recent, false},
 	}
 	for _, c := range cases {
-		v := View{Bead: bead("b", c.stage), PR: c.pr, State: State{Updated: c.updated}}
+		v := View{Bead: bead("b", c.stage), PR: c.pr, State: State{Updated: c.updated}, HeadAt: c.headAt}
 		if got := NoChecks(v, now); got != c.want {
 			t.Errorf("%s: got %v", c.name, got)
 		}
+	}
+}
+
+func TestRestartCI(t *testing.T) {
+	if !RestartCI(View{BaseAhead: true}) || RestartCI(View{}) {
+		t.Error("CI restarts only by updating a branch the base moved past")
 	}
 }
