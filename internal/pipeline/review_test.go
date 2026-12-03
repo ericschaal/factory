@@ -30,7 +30,7 @@ func TestReviews(t *testing.T) {
 		reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "none"}),
 		reviewRec("r3", "h3", contract.ReviewRecord{Verdict: "escalate", Round: 3, Items: []contract.Item{item(2), item(5)}}),
 	)
-	rh := Reviews(fold(h...), prURL)
+	rh := Reviews(fold(h...), prURL, 3)
 	if rh.Round != 3 {
 		t.Errorf("round %d, want 3 (two changes verdicts; none, escalate and another PR's do not count)", rh.Round)
 	}
@@ -40,11 +40,48 @@ func TestReviews(t *testing.T) {
 	if len(rh.Earlier) != 2 || rh.Earlier[1].N != 5 || rh.NextItem != 6 {
 		t.Errorf("earlier %+v next %d", rh.Earlier, rh.NextItem)
 	}
-	if again := Reviews(fold(h...), "https://github.com/o/r/pull/6"); again.Round != 1 {
+	if again := Reviews(fold(h...), "https://github.com/o/r/pull/6", 3); again.Round != 1 {
 		t.Errorf("an earlier PR's reviews are gone once another PR is reviewed: %+v", again)
 	}
-	if first := Reviews(st(), prURL); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
+	if first := Reviews(st(), prURL, 3); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
 		t.Errorf("first review: %+v", first)
+	}
+}
+
+// The lead's answer starts the round budget over, so a review past the
+// configured rounds does not ask the lead again each round. factory-7k0.4
+// (PR 90): the lead answered a round-3 escalation, and rounds 4 and 5 each
+// asked "one more round?" again.
+func TestReviewBudgetAfterAnswer(t *testing.T) {
+	changes := func(run string) Event {
+		return reviewRec(run, "h"+run, contract.ReviewRecord{Verdict: "changes"})
+	}
+	impl := rec(t0, "run: i", "skill: implement-bead")
+	fix := contract.Review{Verdict: "changes", Changes: []contract.Change{{Kind: "bug", Problem: "p", Fix: "f"}}}
+	cases := []struct {
+		name string
+		h    []Event
+		want string
+	}{
+		{"last round asks", hist(changes("1"), impl, changes("2"), impl), "Escalate"},
+		{"right after the answer", hist(changes("1"), impl, changes("2"),
+			reviewRec("3", "h3", contract.ReviewRecord{Verdict: "escalate"}), answer("OK")), "Move:stage:changes"},
+		{"the round after the answer", hist(changes("1"), impl, changes("2"),
+			reviewRec("3", "h3", contract.ReviewRecord{Verdict: "escalate"}), answer("OK"),
+			changes("3"), impl), "Move:stage:changes"},
+		{"budget spent again", hist(changes("1"), impl, changes("2"),
+			reviewRec("3", "h3", contract.ReviewRecord{Verdict: "escalate"}), answer("OK"),
+			changes("3"), impl, changes("4"), impl), "Escalate"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := fold(c.h...)
+			rh := Reviews(s, prURL, 3)
+			in := contract.ReviewInput{Round: rh.Round, MaxRounds: rh.MaxRounds, NextItem: rh.NextItem, Answer: s.Answer}
+			if _, act := DecideReview(in, fix); !strings.HasPrefix(describe(act), c.want) {
+				t.Errorf("round %d of %d: %s, want %s", rh.Round, rh.MaxRounds, describe(act), c.want)
+			}
+		})
 	}
 }
 

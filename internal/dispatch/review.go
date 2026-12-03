@@ -69,12 +69,12 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err != nil {
 		return nil, nil, err
 	}
-	rh := pipeline.Reviews(s, pr.URL)
+	rh := pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds)
 	in := contract.ReviewInput{
 		Bead:      contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
 		PR:        contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Cfg.Repo.DefaultBranch, Head: head},
 		Round:     rh.Round,
-		MaxRounds: r.Cfg.Review.MaxRounds,
+		MaxRounds: rh.MaxRounds,
 		Checks:    passed(pr.Checks, r.Cfg.Repo.RequiredChecks),
 		Worktree:  wt,
 		Changed:   changed,

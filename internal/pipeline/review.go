@@ -27,6 +27,9 @@ type ReviewHistory struct {
 	// Reviews that ended in merge or escalate (a re-review after a conflict
 	// fix, an update or an answer) do not spend a round.
 	Round int
+	// MaxRounds is the last round before the lead hears of open items: the
+	// budget, counted from the lead's latest answer.
+	MaxRounds int
 	// LastReviewed is the head of the latest review, "" before the first.
 	LastReviewed string
 	// Earlier are the latest review's open items, with their numbers.
@@ -35,10 +38,11 @@ type ReviewHistory struct {
 	NextItem int
 }
 
-// Reviews is what the earlier reviews of prURL tell the next run.
-func Reviews(s State, prURL string) ReviewHistory {
+// Reviews is what the earlier reviews of prURL tell the next run, with a
+// budget of budget rounds.
+func Reviews(s State, prURL string, budget int) ReviewHistory {
 	r := s.ReviewOf(prURL)
-	return ReviewHistory{Round: r.Changes + 1, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
+	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
 }
 
 // MergeFollowups are the beads to file for the latest merge review's
@@ -93,7 +97,7 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 			Proposal: "I'll give the author one more round on the open review items, since each one can be fixed in this pull request.",
 			Ask:      fmt.Sprintf("Review round %d of %d still has open items.", in.Round, in.MaxRounds),
 			Options: []contract.Option{
-				{Choice: "Another round", Consequence: "the author works through the listed items; after it, open items go back to the author, not to you."},
+				{Choice: "Another round", Consequence: "the author works through the listed items, with a fresh round budget before you hear of open items again."},
 				{Choice: "Take it over", Consequence: "fix or close the PR by hand, then move the bead on."},
 			},
 			Pick: "A", Why: "the open items are listed and each is fixable in this PR.",

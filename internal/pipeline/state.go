@@ -87,6 +87,9 @@ type Review struct {
 	Items []contract.Item `json:"items,omitempty"`
 	// LastItem is the highest item number used, so numbers are never reused.
 	LastItem int `json:"last_item,omitempty"`
+	// Answered is Changes when the lead last answered: the round budget
+	// starts over there, so open items reach the lead once a budget.
+	Answered int `json:"answered,omitempty"`
 	// Since is the time of the first merge verdict: the PR's place in the
 	// merge line, kept when it goes back for changes and is approved again.
 	Since time.Time `json:"since"`
@@ -142,6 +145,7 @@ func Step(s State, e Event) State {
 			s.Answer = joinAnswer(s.Answer, a)
 		}
 		s.Failures, s.NoPR, s.Reruns.Infra = 0, false, 0
+		s.Review.Answered = s.Review.Changes
 		return s
 	}
 	d := e.Record
