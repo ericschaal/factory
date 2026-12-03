@@ -245,7 +245,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		text = strings.TrimSpace(rest)
 	}
 	id := newID(runPrefix+"plan-", d.Now())
-	spec := ownerSpec(r.Path, r.Cfg.Models.Plan, r.PluginDir, "/factory:plan-beads plan "+text)
+	spec := ownerSpec(r.Path, r.Cfg.Models.Plan, r.PluginDir, "plan "+text)
 	spec.SessionID, spec.JSONSchema, spec.LogPath, spec.PIDPath = newSessionID(), PlanSchema, logPath(r, id), pidPath(r, id)
 	run, err := d.Backend.Start(ctx, spec)
 	if err != nil {
@@ -290,7 +290,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
 		if errors.Is(err, errNoResult) {
 			err = nil
 		}
-		spec.Resume, spec.Prompt = true, pipeline.RepairPrompt(err)
+		spec.Resume, spec.Skill, spec.Prompt = true, "", pipeline.RepairPrompt(err)
 		if run, err = d.Backend.Start(ctx, spec); err != nil {
 			return "Planning failed: " + err.Error()
 		}

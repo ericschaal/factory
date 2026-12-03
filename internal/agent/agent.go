@@ -18,8 +18,9 @@ import (
 // Spec is one run to start.
 type Spec struct {
 	Dir          string   // working directory
-	Model        string   // model id or alias
-	Prompt       string   // e.g. "/factory:implement-bead prysm-clq"
+	Model        string   // the provider's model id, without the provider prefix
+	Skill        string   // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
+	Prompt       string   // the skill's arguments, or the whole prompt when Skill is ""
 	SessionID    string   // the session to create, or to resume
 	Resume       bool     // resume SessionID instead of creating it
 	AddDirs      []string // more directories the agent may use

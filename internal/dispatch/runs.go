@@ -175,7 +175,9 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) 
 	if !resume {
 		lr.session = newSessionID()
 	}
-	return d.startAgent(ctx, lr, d.spec(lr, "/factory:"+j.skill()+" "+briefPath(lr.repo, lr.id), resume))
+	spec := d.spec(lr, briefPath(lr.repo, lr.id), resume)
+	spec.Skill = j.skill()
+	return d.startAgent(ctx, lr, spec)
 }
 
 // startAgent starts the run's agent process.

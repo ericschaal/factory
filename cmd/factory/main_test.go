@@ -63,10 +63,10 @@ func TestParseFreeText(t *testing.T) {
 }
 
 func TestPlanPromptAlwaysStartsTheSkill(t *testing.T) {
-	if got := planPrompt(""); got != "/factory:plan-beads" {
+	if got := planPrompt(""); got != "" {
 		t.Errorf("no goal: %q", got)
 	}
-	if got := planPrompt("clean the tests"); got != "/factory:plan-beads plan clean the tests" {
+	if got := planPrompt("clean the tests"); got != "plan clean the tests" {
 		t.Errorf("goal: %q", got)
 	}
 }

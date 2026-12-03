@@ -112,9 +112,44 @@ func TestLimitReset(t *testing.T) {
 }
 
 func TestArgsPutPromptLast(t *testing.T) {
-	a := (&Claude{}).Args(Spec{Model: "sonnet", Prompt: "/factory:implement-bead x", SessionID: "s", Resume: true, AllowedTools: []string{"Read", "Bash"}})
+	a := (&Claude{}).Args(Spec{Model: "sonnet", Skill: "implement-bead", Prompt: "x", SessionID: "s", Resume: true, AllowedTools: []string{"Read", "Bash"}})
 	if a[len(a)-2] != "--" || a[len(a)-1] != "/factory:implement-bead x" {
 		t.Fatalf("%v", a)
+	}
+}
+
+// The command line of each run the factory starts, as it was when the
+// dispatcher wrote the slash command into the prompt itself.
+func TestArgs(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		spec Spec
+		want []string
+	}{
+		{"job", Spec{Model: "claude-opus-5-5", Skill: "implement-bead", Prompt: "/r/brief.md", SessionID: "s-1", JSONSchema: "{}",
+			AddDirs: []string{"/r", "/w"}, AllowedTools: []string{"Read"}, DisallowedTools: []string{"Bash(bd:*)"}, PluginDir: "/p"},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-1", "--plugin-dir", "/p",
+				"--add-dir", "/r", "--add-dir", "/w", "--json-schema", "{}", "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Read", "--", "/factory:implement-bead /r/brief.md"}},
+		{"repair turn", Spec{Model: "claude-opus-5-5", Prompt: "Your result was rejected.", SessionID: "s-1", Resume: true, JSONSchema: "{}"},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--resume", "s-1", "--json-schema", "{}", "--", "Your result was rejected."}},
+		{"headless owner", Spec{Model: "claude-opus-5-5", Skill: "plan-beads", Prompt: "plan x", SessionID: "s-2", PluginDir: "/p",
+			Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"}},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-2", "--plugin-dir", "/p",
+				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", "Read", "--", "/factory:plan-beads plan x"}},
+		{"eval", Spec{Model: "claude-opus-5-5", Skill: "review-pr", Prompt: "/e/brief.md", MaxTurns: 20, Confined: true, Tools: []string{"Read"}, SystemPrompt: "sys"},
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--max-turns", "20",
+				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--append-system-prompt", "sys", "--", "/factory:review-pr /e/brief.md"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := (&Claude{}).Args(c.spec); !slices.Equal(got, c.want) {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+	// A skill with no arguments is the bare slash command.
+	got := (&Claude{}).InteractiveArgs(Spec{Model: "claude-opus-5-5", Skill: "plan-beads", PluginDir: "/p"})
+	if want := []string{"--model", "claude-opus-5-5", "--plugin-dir", "/p", "--", "/factory:plan-beads"}; !slices.Equal(got, want) {
+		t.Errorf("interactive: got %q, want %q", got, want)
 	}
 }
 
@@ -139,7 +174,7 @@ func TestIsRunRejectsOtherProcesses(t *testing.T) {
 }
 
 func TestInteractiveArgs(t *testing.T) {
-	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Prompt: "/factory:plan-beads",
+	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Skill: "plan-beads",
 		Confined: true, Tools: []string{"Read", "Bash"}, AllowedTools: []string{"Bash(bd list:*)"}, SystemPrompt: "hi"})
 	want := []string{"--model", "opus", "--plugin-dir", "/p", "--tools", "Read,Bash", "--permission-mode", "default",
 		"--settings", refuseAsks, "--strict-mcp-config", "--append-system-prompt", "hi", "--allowedTools", "Bash(bd list:*)", "--", "/factory:plan-beads"}

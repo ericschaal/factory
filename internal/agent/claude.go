@@ -49,11 +49,23 @@ func (c *Claude) Args(s Spec) []string {
 		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
 	}
 	// Nobody can answer a prompt, so a confined run refuses instead of asking.
-	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", s.Prompt)
+	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", prompt(s))
+}
+
+// prompt is what Claude Code is started with: the skill as a slash command
+// of the factory plugin, followed by its arguments.
+func prompt(s Spec) string {
+	if s.Skill == "" {
+		return s.Prompt
+	}
+	if s.Prompt == "" {
+		return "/factory:" + s.Skill
+	}
+	return "/factory:" + s.Skill + " " + s.Prompt
 }
 
 // InteractiveArgs builds the command line for a session the lead talks to in
-// the terminal, starting with s.Prompt. Only the plugin, model and tools of s
+// the terminal, starting with s's skill and prompt. Only the plugin, model and tools of s
 // apply.
 func (c *Claude) InteractiveArgs(s Spec) []string {
 	args := []string{"--model", s.Model}
@@ -63,7 +75,7 @@ func (c *Claude) InteractiveArgs(s Spec) []string {
 	// dontAsk would refuse the AskUserQuestion dialog too, whatever allows it.
 	// The default mode keeps the dialog, and refuseAsks turns down every
 	// other prompt, so a confined session still refuses rather than asks.
-	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", s.Prompt)
+	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", prompt(s))
 }
 
 // refuseAsks is Claude Code settings with a PermissionRequest hook that

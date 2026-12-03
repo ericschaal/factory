@@ -68,7 +68,10 @@ func TestE2ERefine(t *testing.T) {
 				t.Errorf("tools: %v, refused %v", s.AllowedTools, s.DisallowedTools)
 			}
 			if !s.Resume {
-				b, _ := os.ReadFile(strings.TrimPrefix(s.Prompt, "/factory:refine-backlog "))
+				if s.Skill != "refine-backlog" {
+					t.Errorf("skill %q", s.Skill)
+				}
+				b, _ := os.ReadFile(s.Prompt)
 				briefs = append(briefs, string(b))
 			}
 			turns++

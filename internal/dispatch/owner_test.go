@@ -17,8 +17,8 @@ func TestOwnerIsConfined(t *testing.T) {
 		argv []string
 		mode string // dontAsk refuses; the interactive session refuses with its --settings hook
 	}{
-		{"headless", c.Args(ownerSpec("/repo", "opus", "/plugin", "/factory:plan-beads plan x")), "dontAsk"},
-		{"interactive", c.InteractiveArgs(OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")), "default"},
+		{"headless", c.Args(ownerSpec("/repo", "opus", "/plugin", "plan x")), "dontAsk"},
+		{"interactive", c.InteractiveArgs(OwnerSession("/repo", "opus", "/plugin", "", "/home/plans/repo")), "default"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			flags := map[string]string{}
@@ -55,7 +55,7 @@ func TestOwnerIsConfined(t *testing.T) {
 }
 
 func TestOwnerSessionWritesOnlyPlans(t *testing.T) {
-	s := OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
+	s := OwnerSession("/repo", "opus", "/plugin", "", "/home/plans/repo")
 	if !slices.Contains(s.Tools, "AskUserQuestion") {
 		t.Errorf("the session cannot ask the lead: %v", s.Tools)
 	}

@@ -119,7 +119,8 @@ func loadJob(r *Repo, id string) job {
 	return nil
 }
 
-// spec is the agent run for a job: a new session, or a resumed one.
+// spec is the agent run for a job, sent prompt: a new session, or a resumed
+// one.
 func (d *Dispatcher) spec(lr *liveRun, prompt string, resume bool) agent.Spec {
 	r, j := lr.repo, lr.job
 	return agent.Spec{Dir: j.workdir(), Model: lr.start.Model, Prompt: prompt,

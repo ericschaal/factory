@@ -452,11 +452,11 @@ func plan(ctx context.Context, goal string) error {
 	return syscall.Exec(bin, argv, os.Environ())
 }
 
-// planPrompt starts plan-beads on the goal, or with no mode so it asks for
-// one.
+// planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks
+// for one.
 func planPrompt(goal string) string {
 	if goal == "" {
-		return "/factory:plan-beads"
+		return ""
 	}
-	return "/factory:plan-beads plan " + goal
+	return "plan " + goal
 }

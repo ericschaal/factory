@@ -106,7 +106,7 @@ func runEval(t *testing.T, src, pluginDir string) {
 		sys += "\n\n" + c.Context
 	}
 	tools := []string{"Read", "Grep", "Glob"}
-	spec := agent.Spec{Dir: dir, Model: sk.model, Prompt: "/factory:" + c.Skill + " " + filepath.Join(dir, "brief.md"),
+	spec := agent.Spec{Dir: dir, Model: sk.model, Skill: c.Skill, Prompt: filepath.Join(dir, "brief.md"),
 		JSONSchema: sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{pluginDir}, PluginDir: pluginDir,
 		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: sys,
 		LogPath: filepath.Join(t.TempDir(), "run.log")}

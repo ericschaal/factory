@@ -862,7 +862,7 @@ func TestE2EResumeFailedStartsFresh(t *testing.T) {
 	for _, s := range h.be.specs {
 		if s.Resume {
 			resumed++
-		} else if strings.Contains(s.Prompt, "implement-bead") {
+		} else if s.Skill == "implement-bead" {
 			fresh++
 		}
 	}
