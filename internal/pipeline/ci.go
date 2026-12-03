@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -25,8 +26,9 @@ import (
 //   - The author called it flaky at this head: the dispatcher reruns the
 //     failed jobs once. If they fail again, the bead goes back to the author,
 //     since it may not be a flake. If CI then passes at that head, the flake
-//     is confirmed and the dispatcher files a bead to fix each flaky check,
-//     with the author's evidence (flakyFollowups).
+//     is confirmed: a bead to fix each flaky check, with the author's
+//     evidence, goes into the bead's state (flakyFollowups), and the
+//     dispatcher files it from there.
 //
 // Every rerun leaves a dispatcher record (mode rerun) with the head, the kind
 // and the checks, so counts survive restarts and are per head.
@@ -48,18 +50,12 @@ type Rerun struct {
 	Checks []github.Check
 }
 
-// NewBead is a bead the dispatcher files.
-type NewBead struct {
-	Title, Type, Priority, Description string
-	DiscoveredFrom                     string
-}
-
-// WithFollowups files beads, each at most once per Head and skipping one
-// whose title is already open, then does Then whether or not the filing
-// worked: a bead that only records something never holds the bead up.
+// WithFollowups records Beads in the bead's state (State.Found), then does
+// Then whether or not filing them works: the dispatcher files them from the
+// state, on this tick or a later one, whatever the bead does meanwhile.
 type WithFollowups struct {
 	Head  string // the PR head the beads were found at
-	Beads []NewBead
+	Beads []runrec.Bead
 	Then  Action
 }
 
@@ -238,24 +234,25 @@ func TriageCI(v View, from string, p Policy) Action {
 
 // flakyFollowups is the beads to file once CI passes at the PR head after a
 // flaky rerun there: one per check the author called flaky, with the
-// author's evidence. Filing them on the pass, not with the rerun, means a
-// rerun that fails again leaves no bead behind. The dispatcher files each
-// once per head, so asking again on a later tick files nothing new.
-func flakyFollowups(v View) []NewBead {
+// author's evidence. Finding them on the pass, not with the rerun, means a
+// rerun that fails again leaves no bead behind. Once found they are in the
+// state and the rerun is confirmed, so a later tick finds nothing new.
+func flakyFollowups(v View) []runrec.Bead {
 	if v.PR == nil || v.CI.State != github.CIPass {
 		return nil
 	}
 	head := v.PR.HeadRefOid
-	r := v.State.RerunsAt(head).Flaky
+	reruns := v.State.RerunsAt(head)
+	r := reruns.Flaky
 	claim := v.State.FlakyAt(head)
-	if r == nil || claim == nil {
+	if r == nil || claim == nil || reruns.Confirmed {
 		return nil
 	}
 	claimed := map[string]bool{}
 	for _, c := range claim.Checks {
 		claimed[c] = true
 	}
-	var bs []NewBead
+	var bs []runrec.Bead
 	for i, c := range r.Checks {
 		if !claimed[c] {
 			continue // failed with it, but the author did not call it flaky
@@ -264,8 +261,8 @@ func flakyFollowups(v View) []NewBead {
 		if i < len(r.Links) && r.Links[i] != "" {
 			job = "\n\nFailed job: " + r.Links[i]
 		}
-		bs = append(bs, NewBead{
-			Title: "Fix flaky CI check: " + c, Type: "bug", Priority: "2", DiscoveredFrom: v.Bead.ID,
+		bs = append(bs, runrec.Bead{
+			Title: "Fix flaky CI check: " + c, Type: "bug", Priority: 2, DiscoveredFrom: v.Bead.ID,
 			Description: fmt.Sprintf("CI check %q failed on %s at %s, and the author judged it flaky and unrelated to the change:\n\n%s%s\n\nThe dispatcher reran it and it passed. Find the cause and make the check deterministic.",
 				c, v.PR.URL, head, claim.Evidence, job),
 		})
@@ -273,12 +270,21 @@ func flakyFollowups(v View) []NewBead {
 	return bs
 }
 
-// withFlakyFollowups files the confirmed flaky-check beads before then.
+// withFlakyFollowups records the confirmed flaky-check beads before then.
 func withFlakyFollowups(v View, then Action) Action {
 	if bs := flakyFollowups(v); len(bs) > 0 {
 		return WithFollowups{Head: v.PR.HeadRefOid, Beads: bs, Then: then}
 	}
 	return then
+}
+
+// FoundSpec is what bd files for a bead found to file.
+func FoundSpec(b runrec.Bead) beads.Spec {
+	sp := beads.Spec{Title: b.Title, Type: b.Type, Priority: b.Priority, Description: b.Description}
+	if b.DiscoveredFrom != "" {
+		sp.Deps = []string{"discovered-from:" + b.DiscoveredFrom}
+	}
+	return sp
 }
 
 // covers reports whether every check failed by code is in the claim.

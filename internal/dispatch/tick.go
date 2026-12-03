@@ -76,6 +76,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		if errors.Is(err, pipeline.ErrStateUnreadable) {
 			d.unreadable(ctx, r, b, err)
 		}
+		if v.Bead != nil { // the state was read; filing needs nothing else
+			v.State, _ = d.fileFound(ctx, r, v)
+		}
 		if err != nil {
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
@@ -405,17 +408,15 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	p := d.policy(r)
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
-		s, err := r.state(ctx, c.Bead)
-		if err != nil {
-			continue
-		}
+		// The view's state, not the listed bead's: this tick may have
+		// written it since (fileFound).
 		v := views[c.Bead.ID]
 		v.LastStart = d.lastStarts()
 		start, ok := pipeline.Decide(v, p).(pipeline.Start)
 		if !ok {
 			continue
 		}
-		d.startRun(ctx, r, c.Bead, start, s)
+		d.startRun(ctx, r, c.Bead, start, v.State)
 	}
 }
 
@@ -479,7 +480,14 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Rerun:
 		d.rerun(ctx, r, v, a)
 	case pipeline.WithFollowups:
-		d.fileBeads(ctx, r, b, a.Head, a.Beads)
+		s, err := d.recordFound(ctx, r, v, a)
+		if err != nil {
+			// Found again next tick: nothing was recorded.
+			d.logf("%s %s: record beads to file: %v", r.Name, b.ID, err)
+			return
+		}
+		v.State = s
+		v.State, _ = d.fileFound(ctx, r, v)
 		d.act(ctx, r, v, a.Then)
 	case pipeline.ReadyToMerge:
 		ev.Event, ev.Detail = events.ReadyToMerge, a.Head
@@ -585,47 +593,63 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
 
-// fileBeads files the beads found on bead b at PR head, each at most once
-// per head (the event log remembers it, so closing the filed bead does not
-// file it again) and not while one is open under the same title. A failure
-// is logged and leaves the bead to the next tick.
-func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, b *beads.Bead, head string, bs []pipeline.NewBead) {
-	filed := func(nb pipeline.NewBead) events.Event {
-		return events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: "follow-up at " + head + ": " + nb.Title}
+// recordFound records on the bead the beads a found to file, and returns
+// the state after it.
+func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, a pipeline.WithFollowups) (pipeline.State, error) {
+	now := d.Now()
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeFound, Outcome: v.Bead.Stage(),
+		PR: v.State.PR, Head: a.Head, Started: now, Ended: now, Found: a.Beads,
+		Handoff: "CI passed after the rerun of checks the author judged flaky, so the flake is confirmed"}
+	if v.PR != nil {
+		w.PR = v.PR.URL
 	}
-	var todo []pipeline.NewBead
-	for _, nb := range bs {
-		ev := filed(nb)
-		if !r.Log.Seen(ev.Bead, ev.Event, ev.Detail) {
-			todo = append(todo, nb)
-		}
-	}
-	if len(todo) == 0 {
-		return
+	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"})
+}
+
+// fileFound files the beads the bead's state holds to file (State.Found),
+// counting one already open under the same title as filed, and records
+// those filed so they leave the state. One that fails to file stays there
+// for a later tick. It returns the state after, and whether nothing is left
+// to file.
+func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (pipeline.State, bool) {
+	b := v.Bead
+	if len(v.State.Found) == 0 {
+		return v.State, true
 	}
 	open, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		d.logf("%s %s: list beads to file follow-ups: %v", r.Name, b.ID, err)
-		return
+		return v.State, false
 	}
 	have := map[string]bool{}
 	for _, x := range open {
 		have[x.Title] = true
 	}
-	for _, nb := range todo {
-		if have[nb.Title] {
-			continue
+	var filed []runrec.Bead
+	for _, nb := range v.State.Found {
+		if !have[nb.Title] {
+			id, err := r.BD.File(ctx, actorDispatcher, pipeline.FoundSpec(nb))
+			if err != nil {
+				d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
+				continue
+			}
+			_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
 		}
-		var deps []string
-		if nb.DiscoveredFrom != "" {
-			deps = []string{"discovered-from:" + nb.DiscoveredFrom}
-		}
-		if _, err := r.BD.Create(ctx, actorDispatcher, nb.Title, nb.Type, nb.Priority, nb.Description, deps); err != nil {
-			d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
-			continue
-		}
-		_ = r.Log.Add(filed(nb))
+		filed = append(filed, nb)
 	}
+	if len(filed) == 0 {
+		return v.State, false
+	}
+	now := d.Now()
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeFiled, Outcome: b.Stage(),
+		PR: v.State.PR, Started: now, Ended: now, Found: filed}
+	s, err := d.step(ctx, r, b.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
+	if err != nil {
+		// Filed all the same: the next try finds them open.
+		d.logf("%s %s: record beads filed: %v", r.Name, b.ID, err)
+		return v.State, len(filed) == len(v.State.Found)
+	}
+	return s, len(s.Found) == 0
 }
 
 // noChecks restarts CI on a PR head whose checks stalled, or tells the lead.

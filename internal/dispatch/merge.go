@@ -170,8 +170,8 @@ func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) b
 	return err != nil || b.Has(beads.DropRequested)
 }
 
-// postMerge closes out a merged bead: files the merge review's follow-ups,
-// removes the worktree and branch, closes the bead, then its epic if
+// postMerge closes out a merged bead: files the beads its state holds to
+// file and the merge review's follow-ups, removes the worktree and branch, closes the bead, then its epic if
 // this was the last open child. Each step can run twice; the bead is closed
 // last so a tick that dies halfway is finished by the next one.
 func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
@@ -193,6 +193,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		d.send(ctx, n.Message())
 	}
 
+	var filed bool
+	if v.State, filed = d.fileFound(ctx, r, v); !filed {
+		return // the bead stays open, so a later tick files them
+	}
 	if len(followups) > 0 {
 		existing := map[string]bool{}
 		if all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err == nil {
