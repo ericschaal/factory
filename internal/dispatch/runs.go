@@ -32,8 +32,18 @@ type liveRun struct {
 	timedOut bool
 	dropped  bool // stopped for a drop request
 	done     chan agent.Result
-	job      job // the run's input, and how its result is checked and applied
-	repairs  int // repair turns so far
+	job      job         // the run's input, and how its result is checked and applied
+	repairs  int         // repair turns so far
+	usage    agent.Usage // what its log shows so far, for the event that ends it
+}
+
+// spent is what the run used, nil when its log shows nothing.
+func (lr *liveRun) spent() *agent.Usage {
+	if lr.usage == (agent.Usage{}) {
+		return nil
+	}
+	u := lr.usage
+	return &u
 }
 
 func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
@@ -139,11 +149,13 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		e := pipeline.Exit{Lost: true}
 		// A run that ended before the restart left its result in its log:
 		// apply it rather than throw the work away. Its provider's backend
-		// reads the log.
-		if j, model := loadJob(r, b.Assignee); j != nil && !killed {
+		// reads the log; a lost run keeps only what it used.
+		if j, model := loadJob(r, b.Assignee); j != nil {
 			if be, _, err := d.backend(model); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: %v", r.Name, b.ID, b.Assignee, err)
-			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); res.Structured != nil {
+			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); killed || res.Structured == nil {
+				e.Result.Usage = res.Usage
+			} else {
 				if _, id := agent.Split(model); id == "" { // a job saved before models were pinned
 					model += res.Model
 				}
@@ -230,6 +242,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	if e.Result.SessionID != "" {
 		lr.session = e.Result.SessionID
 	}
+	lr.usage = e.Result.Usage
 	after, err := r.BD.Show(ctx, lr.bead.ID)
 	var s pipeline.State
 	if err == nil {
@@ -258,7 +271,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	}
 	o := pipeline.Classify(lr.id, after, s, e)
 	dur := d.Now().Sub(lr.started).Round(time.Second)
-	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id)}
+	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id), Usage: lr.spent()}
 	switch o.Kind {
 	case pipeline.ResumeFailed:
 		// The author's session is gone: start fresh from the record and branch,
@@ -277,7 +290,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.mu.Lock()
 		d.runs[lr.id] = lr
 		d.mu.Unlock()
-		ev.Event, ev.Detail = events.RunRetried, "author session not found, fresh session"
+		ev.Event, ev.Detail, ev.Usage = events.RunRetried, "author session not found, fresh session", nil
 		_ = r.Log.Add(ev)
 		return // the new process owns the pid file
 	case pipeline.Interrupted:
@@ -323,7 +336,7 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 	}
 	r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
-		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id)})
+		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id), Usage: lr.spent()})
 }
 
 // finishFailed records a crash or timeout and retries once; the second
@@ -353,7 +366,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 			why += ". Its last message: " + oneLine(e.Result.Text, 300)
 		}
 	}
-	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id)}
+	ev := events.Event{Bead: after.ID, Title: after.Title, Run: lr.id, Model: lr.start.Model, Link: logPath(r, lr.id), Usage: lr.spent()}
 	if o.Escalate {
 		q := &contract.Question{
 			Proposal: "It stopped twice before finishing; last time " + oneLine(cause, 120) + ". I'll try again in a fresh run.",

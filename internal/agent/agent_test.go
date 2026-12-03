@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -89,12 +90,51 @@ func TestParseLogStructured(t *testing.T) {
 	if r.Structured != nil || r.Model != "claude-opus-x" {
 		t.Fatalf("%+v", r)
 	}
-	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s","total_cost_usd":0.25}
+	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
 `), 0o644)
 	r = Result{}
 	ParseLog(p, &r, time.Now())
-	if string(r.Structured) != `{"verdict":"merge"}` || r.CostUSD != 0.25 {
-		t.Fatalf("%s, cost %v", r.Structured, r.CostUSD)
+	if string(r.Structured) != `{"verdict":"merge"}` {
+		t.Fatalf("%s", r.Structured)
+	}
+}
+
+func TestParseLogUsage(t *testing.T) {
+	const (
+		// A result reports the session's whole cost in total_cost_usd, and
+		// what this turn used in model_usage_since_last_result.
+		turn1 = `{"type":"result","total_cost_usd":5,"model_usage_since_last_result":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":30,"cacheCreationInputTokens":4,"costUSD":0.5}}}`
+		turn2 = `{"type":"result","total_cost_usd":5.25,"model_usage_since_last_result":{"m":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":10,"cacheCreationInputTokens":2,"costUSD":0.25}}}`
+		// A result with nothing used since the last one, as after a background
+		// task's notice.
+		empty = `{"type":"result","total_cost_usd":5.25,"model_usage_since_last_result":null}`
+		// A message streamed in parts repeats its id.
+		msgA1 = `{"type":"assistant","message":{"id":"a","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":100,"cache_creation_input_tokens":10}}}`
+		msgA2 = `{"type":"assistant","message":{"id":"a","usage":{"input_tokens":1,"output_tokens":3,"cache_read_input_tokens":100,"cache_creation_input_tokens":10}}}`
+		msgB  = `{"type":"assistant","message":{"id":"b","usage":{"input_tokens":2,"output_tokens":5,"cache_read_input_tokens":200,"cache_creation_input_tokens":20}}}`
+	)
+	for _, tt := range []struct {
+		name  string
+		lines []string
+		want  Usage
+	}{
+		{"one turn", []string{msgA1, turn1}, Usage{CostUSD: 0.5, Input: 1, Output: 2, CacheRead: 30, CacheWrite: 4}},
+		{"repair turn adds its own use", []string{turn1, empty, turn2}, Usage{CostUSD: 0.75, Input: 2, Output: 3, CacheRead: 40, CacheWrite: 6}},
+		{"stopped before any result", []string{msgA1, msgA2, msgB}, Usage{Input: 3, Output: 8, CacheRead: 300, CacheWrite: 30, Unpriced: true}},
+		{"stopped after a result", []string{msgA1, turn1, msgB}, Usage{CostUSD: 0.5, Input: 3, Output: 7, CacheRead: 230, CacheWrite: 24, Unpriced: true}},
+		{"no turns", nil, Usage{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "run.log")
+			if err := os.WriteFile(p, []byte(strings.Join(tt.lines, "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var r Result
+			ParseLog(p, &r, time.Now())
+			if r.Usage != tt.want {
+				t.Errorf("usage %+v, want %+v", r.Usage, tt.want)
+			}
+		})
 	}
 }
 
