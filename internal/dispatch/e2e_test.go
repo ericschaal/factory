@@ -100,6 +100,9 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	}
 	h.global = &config.Global{RepoCap: capN, AutoMerge: autoMerge}
 	h.d = New(h.global, []*Repo{h.r}, h.be, h.n, &h.out)
+	// Cleanups run last in, first out: this one ends the runs a tick left
+	// going before the repo and TempDir under them are removed.
+	t.Cleanup(h.d.Shutdown)
 	h.d.loadRules(h.ctx, h.r)
 	return h
 }

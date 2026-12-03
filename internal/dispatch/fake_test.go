@@ -6,10 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/github"
@@ -324,9 +326,11 @@ func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error
 	r := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
 	// Scripts run on this goroutine, not the test's, so they are not marked
 	// t.Helper: a helper's failure would be reported at the next line.
+	// t.Fatal there ends the goroutine with runtime.Goexit, so done is closed
+	// in a defer or Wait and Kill would block forever.
 	go func() {
+		defer close(r.done)
 		r.res = f.script(s)(ctx, s, r.killed)
-		close(r.done)
 	}()
 	return r, nil
 }
@@ -340,6 +344,35 @@ func (r *fakeRun) PID() int           { return 0 }
 func (r *fakeRun) Kill() {
 	r.once.Do(func() { close(r.killed) })
 	<-r.done
+}
+
+// TestFakeRunEndsOnGoexit: a script that fails its test with t.Fatal exits
+// its goroutine through runtime.Goexit; Wait and Kill must still return.
+func TestFakeRunEndsOnGoexit(t *testing.T) {
+	for name, end := range map[string]func(agent.Run){
+		"wait": func(r agent.Run) { r.Wait() },
+		"kill": func(r agent.Run) { r.Kill() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeBackend{script: func(agent.Spec) script {
+				return func(context.Context, agent.Spec, <-chan struct{}) agent.Result {
+					runtime.Goexit()
+					return agent.Result{}
+				}
+			}}
+			r, err := f.Start(context.Background(), agent.Spec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan struct{})
+			go func() { end(r); close(ended) }()
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s still blocked after the script's Goexit", name)
+			}
+		})
+	}
 }
 
 // ---- fake notifier ----
