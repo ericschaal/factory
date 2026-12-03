@@ -1,0 +1,119 @@
+package pipeline
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/runrec"
+)
+
+// try is the record of a merge asked at head at minute m that left the PR
+// open: refused by GitHub, or accepted when refused is "".
+func try(m int, head, refused string) Event {
+	at := t0.Add(time.Duration(m) * time.Minute)
+	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeMergeTry, Head: head, Started: at, Ended: at,
+		MergeTry: &runrec.MergeTry{Method: "merge", Refused: refused}})
+}
+
+func TestNextMerge(t *testing.T) {
+	const no = "GraphQL: merges are not allowed"
+	cases := []struct {
+		name  string
+		es    []Event
+		head  string
+		state string // PR state, "" for OPEN
+		at    int    // minutes after t0
+		want  string
+	}{
+		{"first attempt", nil, "h1", "", 0, "Merge"},
+		{"pending inside the deadline waits", hist(try(0, "h1", "")), "h1", "", 29, "Wait"},
+		{"pending past the deadline merges again", hist(try(0, "h1", "")), "h1", "", 30, "Merge"},
+		{"the second pending gets its own deadline", hist(try(0, "h1", ""), try(31, "h1", "")), "h1", "", 60, "Wait"},
+		{"the second pending past its deadline escalates", hist(try(0, "h1", ""), try(31, "h1", "")), "h1", "", 61, "Escalate"},
+		{"a refusal merges again at once", hist(try(0, "h1", no)), "h1", "", 0, "Merge"},
+		{"a second refusal escalates", hist(try(0, "h1", no), try(1, "h1", no)), "h1", "", 1, "Escalate"},
+		{"a refusal after a pending escalates", hist(try(0, "h1", ""), try(31, "h1", no)), "h1", "", 31, "Escalate"},
+		{"a new head starts over", hist(try(0, "h0", no), try(1, "h0", no)), "h1", "", 1, "Merge"},
+		{"the lead's answer resets the count", hist(try(0, "h1", no), try(1, "h1", no), answer("OK")), "h1", "", 2, "Merge"},
+		{"one refusal after the answer merges again", hist(try(0, "h1", no), try(1, "h1", no), answer("OK"), try(2, "h1", no)), "h1", "", 2, "Merge"},
+		{"two refusals after the answer escalate", hist(try(0, "h1", no), try(1, "h1", no), answer("OK"), try(2, "h1", no), try(3, "h1", no)), "h1", "", 3, "Escalate"},
+		{"a merged PR is closed out", hist(try(0, "h1", "")), "h1", "MERGED", 1, "PostMerge"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			v := line("a", c.head, c.head, t0, true)
+			v.State = fold(c.es...)
+			if c.state != "" {
+				v.PR.State = c.state
+			}
+			got := NextMerge(v, "merge", t0.Add(time.Duration(c.at)*time.Minute))
+			if describe(got) != c.want {
+				t.Fatalf("%s (%+v), want %s", describe(got), got, c.want)
+			}
+			if m, ok := got.(Merge); ok && (m.Head != c.head || m.Method != "merge") {
+				t.Errorf("merge %+v, want method merge at %s", m, c.head)
+			}
+		})
+	}
+}
+
+func TestNextMergeEscalation(t *testing.T) {
+	const no = "GraphQL: merges are not allowed"
+	refused := line("a", "h1", "h1", t0, true)
+	refused.State = fold(try(0, "h1", no), try(1, "h1", no))
+	pending := line("a", "h1", "h1", t0, true)
+	pending.State = fold(try(0, "h1", ""), try(31, "h1", ""))
+	for _, c := range []struct {
+		name string
+		v    View
+		at   int
+		want []string
+	}{
+		{"refused", refused, 1, []string{no}},
+		{"pending", pending, 61, []string{"still open 1h1m0s", "merge queue"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ok := NextMerge(c.v, "merge", t0.Add(time.Duration(c.at)*time.Minute)).(Escalate)
+			if !ok || e.Question == nil || e.Mode != runrec.ModeMerge {
+				t.Fatalf("%+v, want an escalation with a question", e)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(e.Question.Ask, w) {
+					t.Errorf("ask %q lacks %q", e.Question.Ask, w)
+				}
+			}
+		})
+	}
+}
+
+func TestMergeLineAsksNextMerge(t *testing.T) {
+	p := policy()
+	p.AutoMerge = true
+	v := line("a", "h1", "h1", t0, true)
+	v.State = fold(try(0, "h1", ""))
+	if got := describe(MergeLine([]View{v}, p, t0.Add(time.Minute))["a"]); got != "Wait" {
+		t.Errorf("accepted merge inside the deadline: %s, want Wait", got)
+	}
+	if got := describe(MergeLine([]View{v}, p, t0.Add(MergeDeadline))["a"]); got != "Merge" {
+		t.Errorf("accepted merge past the deadline: %s, want Merge", got)
+	}
+}
+
+func TestMergeLineEnqueuesOncePerHead(t *testing.T) {
+	p := policy()
+	p.MergeQueue = true
+	v := line("a", "h1", "h1", t0, true)
+	if got := describe(MergeLine([]View{v}, p, t0)["a"]); got != "Enqueue" {
+		t.Fatalf("first: %s, want Enqueue", got)
+	}
+	v.State = fold(try(0, "h1", ""))
+	if got := describe(MergeLine([]View{v}, p, t0.Add(time.Hour))["a"]); got != "Wait" {
+		t.Errorf("queued: %s, want Wait", got)
+	}
+	v.PR.HeadRefOid = "h2"
+	v.Approval.Reviewed = "h2"
+	if got := describe(MergeLine([]View{v}, p, t0.Add(time.Hour))["a"]); got != "Enqueue" {
+		t.Errorf("new head: %s, want Enqueue", got)
+	}
+}

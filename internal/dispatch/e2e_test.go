@@ -960,6 +960,79 @@ func TestE2EQueuedMergeWaitsForMerged(t *testing.T) {
 	h.until("closed after the queue merged", 5, h.closed(id))
 }
 
+// mergeTries counts the merges recorded on bead id that left its PR open.
+func (h *harness) mergeTries(id string) int {
+	return count(h.records(id), func(d runrec.Doc) bool { return d.Mode == runrec.ModeMergeTry })
+}
+
+// GitHub accepts the merge but leaves the PR open past the deadline, as a
+// merge queue that drops the PR does: the merge is asked again once, then,
+// when that one too stays open past the deadline, the lead is asked.
+func TestE2EAcceptedMergeLeftOpenIsAskedAgainThenEscalated(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.queued = true
+	id := h.bead("Dropped from the queue", "dq.txt", "dq\n")
+	queues := func() int {
+		h.gh.mu.Lock()
+		defer h.gh.mu.Unlock()
+		return h.gh.queues
+	}
+	h.until("merge accepted", 20, func() bool { return queues() > 0 })
+	h.tick()
+	if n := queues(); n != 1 {
+		t.Fatalf("merge asked %d times inside the deadline, want 1", n)
+	}
+
+	start := time.Now()
+	h.d.Now = func() time.Time { return start.Add(pipeline.MergeDeadline + time.Minute) }
+	h.tick()
+	if n := queues(); n != 2 {
+		t.Fatalf("merge asked %d times past the deadline, want 2", n)
+	}
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("escalated with the second merge still inside its deadline: %+v", b)
+	}
+
+	h.d.Now = func() time.Time { return start.Add(2*pipeline.MergeDeadline + 2*time.Minute) }
+	h.until("escalated", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if n := queues(); n != 2 {
+		t.Errorf("merge asked %d times before escalating, want 2", n)
+	}
+	if n := h.mergeTries(id); n != 2 {
+		t.Errorf("%d merge records, want 2", n)
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
+	if s.Question == nil || !strings.Contains(s.Question.Ask, "still open") {
+		t.Errorf("question %+v does not say the PR stayed open", s.Question)
+	}
+	h.stateIsRecords(id)
+}
+
+// GitHub refuses the merge twice at one head and the lead is asked; after
+// the lead's OK, one more refusal at the same head is retried, not sent
+// back to the lead at once.
+func TestE2ERefusalAfterTheLeadsAnswerIsRetried(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.refused = map[string]bool{"merge": true}
+	id := h.bead("Refused", "rf.txt", "rf\n")
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if n := h.mergeTries(id); n != 2 {
+		t.Fatalf("%d refusals before escalating, want 2", n)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "OK"); err != nil {
+		t.Fatal(err)
+	}
+	h.until("refused once more", 5, func() bool { return h.mergeTries(id) == 3 })
+	if b := h.show(id); b.Has(beads.NeedsHuman) || b.Status != "open" {
+		t.Fatalf("escalated at the first refusal after the answer: %s %v", b.Status, b.Labels)
+	}
+
+	h.gh.mu.Lock()
+	h.gh.refused = nil
+	h.gh.mu.Unlock()
+	h.until("merged", 5, h.closed(id))
+}
+
 func (h *harness) headOf(id string) string {
 	h.t.Helper()
 	s, _, _ := pipeline.LoadState(h.show(id))
