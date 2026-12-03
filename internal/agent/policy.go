@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // Policy is what a run may do, for adapters whose CLI cannot hold Claude
@@ -276,7 +278,11 @@ func (p Policy) matches(r string, f family, subject string, deny bool) bool {
 	}
 	switch f.kind {
 	case "path":
-		return globMatch(p.rulePath(ru.spec), subject)
+		ok, err := doublestar.Match(p.rulePath(ru.spec), subject)
+		if err != nil {
+			return deny
+		}
+		return ok
 	case "command":
 		return commandMatch(ru.spec, subject)
 	}
@@ -285,42 +291,31 @@ func (p Policy) matches(r string, f family, subject string, deny bool) bool {
 
 // rulePath makes a rule's path absolute as Claude Code reads it: "//x" is
 // /x, "~/x" is in the home directory, anything else is from the run's
-// directory.
+// directory. The result is a doublestar pattern: * within a path element, **
+// across them; the home and run directories in it match only themselves.
 func (p Policy) rulePath(spec string) string {
 	switch {
 	case strings.HasPrefix(spec, "//"):
 		return path.Clean(spec[1:])
 	case strings.HasPrefix(spec, "~/"):
-		return p.abs(spec)
-	default:
-		return filepath.Join(p.Dir, strings.TrimPrefix(spec, "/"))
-	}
-}
-
-// globMatch matches a path against a gitignore-style pattern: * within a
-// path element, ** across them.
-func globMatch(pattern, pth string) bool {
-	var b strings.Builder
-	b.WriteString("^")
-	for i := 0; i < len(pattern); i++ {
-		switch c := pattern[i]; {
-		case strings.HasPrefix(pattern[i:], "/**"):
-			b.WriteString("(?:/.*)?")
-			i += 2
-		case strings.HasPrefix(pattern[i:], "**"):
-			b.WriteString(".*")
-			i++
-		case c == '*':
-			b.WriteString("[^/]*")
-		case c == '?':
-			b.WriteString("[^/]")
-		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(escapeGlob(home), spec[2:])
 		}
 	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	return err == nil && re.MatchString(pth)
+	return filepath.Join(escapeGlob(p.Dir), strings.TrimPrefix(spec, "/"))
+}
+
+// escapeGlob quotes doublestar's metacharacters in s, so s matches only
+// itself.
+func escapeGlob(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if strings.ContainsRune(`\*?[]{}`, c) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
 }
 
 // commandMatch matches one command against a Bash rule's specifier with

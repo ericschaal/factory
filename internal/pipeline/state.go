@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -280,6 +281,22 @@ func (s State) AuthorModels() []string {
 		out = append(out, s.Author.Model)
 	}
 	return out
+}
+
+// QuestionID is the id of the bead's latest question; "" when it has none.
+func (s State) QuestionID() string {
+	if s.Question == nil {
+		return ""
+	}
+	return s.Question.ID
+}
+
+// NextQuestionID is the id of the next question asked on the bead: its
+// questions are numbered 1, 2, … from the latest one, which a question
+// stored before ids were kept counts as 0.
+func (s State) NextQuestionID() string {
+	n, _ := strconv.Atoi(s.QuestionID())
+	return strconv.Itoa(n + 1)
 }
 
 // ReviewOf is the review history of prURL; empty for another PR.

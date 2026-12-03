@@ -22,14 +22,20 @@ func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 // bead's comment, for people. The update is the
 // commit point: when its guard does not hold, it returns beads.ErrGuard and
 // nothing is written. A comment that fails after it is logged, not retried.
-func (d *Dispatcher) commit(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w runrec.Write, u beads.Update) error {
+// A question in w is given the id it is asked under, for its buttons.
+func (d *Dispatcher) commit(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update) error {
 	return r.commit(ctx, id, actor, s, w, u, d.Now(), func(err error) {
 		d.logf("%s %s: record comment (the state is written): %v", r.Name, id, err)
 	})
 }
 
 // commit is Dispatcher.commit at time now; logComment hears a failed comment.
-func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w runrec.Write, u beads.Update, now time.Time, logComment func(error)) error {
+func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update, now time.Time, logComment func(error)) error {
+	if w.Question != nil {
+		q := *w.Question
+		q.ID = s.NextQuestionID()
+		w.Question = &q
+	}
 	doc := w.Doc()
 	u.State = pipeline.Step(s, pipeline.Event{At: now, Record: &doc})
 	if err := r.BD.Update(ctx, id, actor, u); err != nil {

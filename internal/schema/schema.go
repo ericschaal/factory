@@ -13,14 +13,16 @@
 //	max:"4"        int maximum, or maximum items
 //	pattern:"^x"   string must match the regular expression
 //	desc:"..."     description shown to the agent
+//	schema:"-"     field is kept in JSON, omitted from the agent schema
 package schema
 
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -75,6 +77,9 @@ func fields(t reflect.Type) []field {
 	for i := 0; i < t.NumField(); i++ {
 		sf := t.Field(i)
 		if !sf.IsExported() {
+			continue
+		}
+		if sf.Tag.Get("schema") == "-" {
 			continue
 		}
 		name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
@@ -176,12 +181,7 @@ func check(s map[string]any, v any, path string, errs *Errors) {
 				bad("missing required field %q", k)
 			}
 		}
-		keys := make([]string, 0, len(obj))
-		for k := range obj {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range slices.Sorted(maps.Keys(obj)) {
 			ps, ok := props[k]
 			if !ok {
 				bad("unknown field %q", k)
