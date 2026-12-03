@@ -109,7 +109,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
 	}
 	if fetched {
-		d.closeOutWaiting(ctx, r)
+		d.closeOutWaiting(ctx, r, blocked)
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
 	d.maybeRefine(ctx, r, ctrl)
@@ -240,15 +240,12 @@ func (r *Repo) mainChecks(ctx context.Context) (github.CI, *github.Commit, error
 	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, nil
 }
 
-// closeOutWaiting closes out a bead that waits on the lead but whose PR was
-// merged or closed on GitHub meanwhile, as pipeline.WaitingPR decides.
-func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo) {
-	waiting, err := r.BD.List(ctx, "blocked", beads.NeedsHuman)
-	if err != nil {
-		return
-	}
-	for i := range waiting {
-		b := &waiting[i]
+// closeOutWaiting closes out a blocked bead, waiting on the lead or held by
+// them after Take it over, whose PR was merged or closed on GitHub meanwhile,
+// as pipeline.WaitingPR decides.
+func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []beads.Bead) {
+	for i := range blocked {
+		b := &blocked[i]
 		if s := b.Stage(); s == "" || s == beads.StageImplement || b.Has(beads.DropRequested) {
 			continue
 		}
@@ -300,7 +297,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 		return v, fmt.Errorf("PR head %s is not fetched yet", head)
 	}
 	merge := b.Stage() == beads.StageMerge
-	if merge || (b.Stage() == beads.StageCI && len(v.PR.Checks) == 0) {
+	if merge || (b.Stage() == beads.StageCI && pipeline.ChecksStalled(v.CI)) {
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
 		if err != nil {
 			return v, err
@@ -630,7 +627,7 @@ func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, b *beads.Bead, head
 	}
 }
 
-// noChecks restarts CI on a PR head with no checks, or tells the lead. It
+// noChecks restarts CI on a PR head whose checks stalled, or tells the lead. It
 // updates the branch from the base once per head (the new head starts CI);
 // when there is nothing to update, or the update failed, the lead hears of
 // it once per head: the bead keeps waiting, and a push starts CI again.
@@ -638,13 +635,13 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
 	if pipeline.RestartCI(v) {
 		ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update tried at " + head, Link: v.PR.URL}
-		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI, which never started") {
+		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI, which stopped reporting") {
 			return
 		}
 	}
 	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
-			Line: fmt.Sprintf("No CI check has reported on its PR head for %d minutes, so it waits.", int(pipeline.NoChecksAfter.Minutes())),
+			Line: pipeline.NoChecksLine(v.CI),
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}}.Message())
 	}
 }

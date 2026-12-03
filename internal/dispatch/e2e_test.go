@@ -632,22 +632,7 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 // Take it over hands the bead to the lead: blocked without needs-human, and
 // no run starts on it.
 func TestE2ETakeItOverHoldsTheBead(t *testing.T) {
-	h := newHarness(t, 1, true)
-	h.r.Cfg.Review.MaxRounds = 1
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
-		rev := approve(in)
-		rev.Verdict = "changes"
-		rev.Changes = []contract.Change{{Kind: "tests", File: "o.txt", Problem: "untested", Fix: "test it"}}
-		return rev
-	}
-	id := h.bead("Over to you", "o.txt", "o\n")
-	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
-	if s, _, _ := pipeline.LoadState(h.show(id)); !strings.Contains(s.Question.OptionsText(), "B) Take it over") {
-		t.Fatalf("not the review rounds question:\n%s", s.Question.Text())
-	}
-	if got := h.press(id, "B"); !strings.Contains(got, "is yours") {
-		t.Errorf("B replied %q", got)
-	}
+	h, id := takenOver(t)
 	held := func() {
 		t.Helper()
 		if b := h.show(id); b.Status != "blocked" || b.Has(beads.NeedsHuman) || b.Stage() != beads.StageReview {
@@ -664,6 +649,63 @@ func TestE2ETakeItOverHoldsTheBead(t *testing.T) {
 		t.Errorf("a press after Take it over replied %q", got)
 	}
 	held()
+}
+
+// takenOver runs a bead past the review round limit and answers Take it
+// over, so the lead holds it at review.
+func takenOver(t *testing.T) (*harness, string) {
+	t.Helper()
+	h := newHarness(t, 1, true)
+	h.r.Cfg.Review.MaxRounds = 1
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		rev.Verdict = "changes"
+		rev.Changes = []contract.Change{{Kind: "tests", File: "o.txt", Problem: "untested", Fix: "test it"}}
+		return rev
+	}
+	id := h.bead("Over to you", "o.txt", "o\n")
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if s, _, _ := pipeline.LoadState(h.show(id)); !strings.Contains(s.Question.OptionsText(), "B) Take it over") {
+		t.Fatalf("not the review rounds question:\n%s", s.Question.Text())
+	}
+	if got := h.press(id, "B"); !strings.Contains(got, "is yours") {
+		t.Errorf("B replied %q", got)
+	}
+	return h, id
+}
+
+// A bead the lead took over is closed out when they merge its PR by hand,
+// and dropped when they close it without merging.
+func TestE2ETakenOverBeadClosedOutWhenPRCloses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		close func(h *harness)
+		check func(h *harness, id string)
+	}{
+		{"closed", func(h *harness) {
+			h.gh.mu.Lock()
+			h.gh.find("1").state = "CLOSED"
+			h.gh.mu.Unlock()
+		}, func(h *harness, id string) { h.assertDropped(id) }},
+		{"merged", func(h *harness) { h.gh.mergeByHand(h.t, 1) }, func(h *harness, id string) {
+			if st := h.gh.find("1").state; st != "MERGED" {
+				h.t.Errorf("PR state %s, want MERGED", st)
+			}
+			if wt := h.r.Git.WorktreePath(id); exists(wt) {
+				h.t.Errorf("worktree %s still exists", wt)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, id := takenOver(t)
+			c.close(h)
+			h.tick()
+			if b := h.show(id); b.Status != "closed" {
+				t.Fatalf("bead status %s after the PR was %s, want closed", b.Status, c.name)
+			}
+			c.check(h, id)
+		})
+	}
 }
 
 func TestE2ETimeout(t *testing.T) {
@@ -1014,7 +1056,8 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	if strings.Count(h.n.texts(), "Ready to merge") != 1 {
 		t.Fatalf("ready notice not sent exactly once: %s", h.n.texts())
 	}
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "Needs you\n  merge #1") || !strings.Contains(st, h.gh.url(1)) {
+	want := "Needs you\n  merge #1 " + id + ` "Hand"  ` + h.gh.url(1)
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, want) {
 		t.Fatalf("status does not open with the PR to merge:\n%s", st)
 	}
 	// Someone pushes new code after the review.

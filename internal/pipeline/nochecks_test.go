@@ -40,8 +40,67 @@ func TestNoChecks(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", c.stage), PR: c.pr, State: State{Updated: c.updated}, HeadAt: c.headAt}
+			if c.pr != nil {
+				v.CI = github.Evaluate(c.pr.Checks, nil)
+			}
 			if got := NoChecks(v, now); got != c.want {
 				t.Errorf("got %v", got)
+			}
+		})
+	}
+}
+
+// Checks reported, but a required one never did: nothing runs, so the bead
+// waits on it only until NoChecksAfter.
+func TestNoChecksRequiredMissing(t *testing.T) {
+	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	old := now.Add(-NoChecksAfter - time.Minute)
+	check := func(status, conclusion string) github.Check {
+		return github.Check{Typename: "CheckRun", Name: "go", Status: status, Conclusion: conclusion}
+	}
+	required := []string{"go", "e2e"}
+	cases := []struct {
+		name  string
+		check github.Check
+		want  bool
+	}{
+		{"a required check never reported", check("COMPLETED", "SUCCESS"), true},
+		{"a check queued", check("QUEUED", ""), false},
+		{"a check in progress", check("IN_PROGRESS", ""), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := pr("h1")
+			p.Checks = []github.Check{c.check}
+			v := View{Bead: bead("b", beads.StageCI), PR: p, State: State{Updated: old}, CI: github.Evaluate(p.Checks, required)}
+			if got := NoChecks(v, now); got != c.want {
+				t.Errorf("got %v (CI %+v)", got, v.CI)
+			}
+		})
+	}
+	for _, ci := range []github.CI{{State: github.CIPass}, {State: github.CIFail, Failed: []github.Check{check("COMPLETED", "FAILURE")}}} {
+		t.Run("CI "+ci.State, func(t *testing.T) {
+			v := View{Bead: bead("b", beads.StageCI), PR: pr("h1"), State: State{Updated: old}, CI: ci}
+			if NoChecks(v, now) {
+				t.Error("finished CI is not stalled")
+			}
+		})
+	}
+}
+
+// The lead's notice names the required checks that never reported.
+func TestNoChecksLine(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ci   github.CI
+		want string
+	}{
+		{"required checks missing", github.CI{State: github.CIPending, Missing: []string{"e2e", "lint"}}, "required checks that never reported: e2e, lint."},
+		{"no check at all", github.CI{State: github.CIPending}, "no check has reported."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := NoChecksLine(c.ci); !strings.HasSuffix(got, c.want) || !strings.Contains(got, "30 minutes") {
+				t.Errorf("%q, want it to end with %q", got, c.want)
 			}
 		})
 	}
