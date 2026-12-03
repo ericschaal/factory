@@ -168,10 +168,14 @@ type proc struct {
 	res    Result
 	mu     sync.Mutex
 	killed bool
+	reaped bool // cmd.Wait has returned: the pid may belong to another process
 }
 
 func (p *proc) wait() {
 	err := p.cmd.Wait()
+	p.mu.Lock()
+	p.reaped = true
+	p.mu.Unlock()
 	p.log.Close()
 	if p.spec.PIDPath != "" {
 		_ = os.Remove(p.spec.PIDPath)
@@ -197,27 +201,34 @@ func (p *proc) wait() {
 func (p *proc) Wait() Result { <-p.done; return p.res }
 func (p *proc) PID() int     { return p.cmd.Process.Pid }
 
+// Kill signals the run's process group only while wait has not marked it
+// reaped, holding p.mu so wait cannot mark it in between. Once reaped, the
+// pid may belong to something else, so Kill sends nothing and leaves the
+// result not killed.
 func (p *proc) Kill() {
-	// Signal only while p.done is open: once Wait has reaped the process, its
-	// pid may belong to something else. A run reaped but not yet marked done
-	// can still be signalled.
-	select {
-	case <-p.done:
+	if !p.signal(syscall.SIGTERM) {
 		return
-	default:
 	}
-	p.mu.Lock()
-	p.killed = true
-	p.mu.Unlock()
-	pid := p.cmd.Process.Pid
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
-		// Still ours: Wait has not reaped it, so the pid cannot be reused yet.
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		// Sent only if wait has not reaped the run in the meantime.
+		p.signal(syscall.SIGKILL)
 		<-p.done
 	}
+}
+
+// signal sends sig to the run's process group and marks it killed, unless
+// wait has marked it reaped. It reports whether it sent sig.
+func (p *proc) signal(sig syscall.Signal) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reaped {
+		return false
+	}
+	p.killed = true
+	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
+	return true
 }
 
 // Parse reads a run's stream-json log.
