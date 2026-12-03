@@ -26,7 +26,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -433,7 +433,7 @@ func (c logCmd) Run(ctx context.Context) error {
 }
 
 func sortEvents(evs []events.Event) {
-	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Time.Before(evs[j].Time) })
+	slices.SortStableFunc(evs, func(a, b events.Event) int { return a.Time.Compare(b.Time) })
 }
 
 type hookCmd struct {

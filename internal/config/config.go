@@ -12,12 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/filelock"
 )
 
 // Home is the factory's own folder: global config, control state, the lock.
@@ -321,24 +321,10 @@ func (p ControlFile) Load() (*Control, error) {
 }
 
 // lock takes the exclusive lock that serializes writes to the control state,
-// across goroutines and processes: each call opens its own descriptor, and
-// flock locks conflict between descriptors even within one process.
+// across goroutines and processes: each call opens its own descriptor.
 func (p ControlFile) lock() (unlock func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(string(p)), 0o755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(string(p)+".lock", os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := filelock.Lock(string(p) + ".lock")
 	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
-	if err != nil {
-		f.Close()
 		return nil, err
 	}
 	return func() { f.Close() }, nil

@@ -1,9 +1,10 @@
 package pipeline
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -122,9 +123,8 @@ func buildSpend(evs []events.Event, date string) Spend {
 	for k, usd := range byKind {
 		sp.ByKind = append(sp.ByKind, Share{k, usd})
 	}
-	sort.Slice(sp.ByKind, func(i, j int) bool {
-		a, b := sp.ByKind[i], sp.ByKind[j]
-		return a.USD > b.USD || a.USD == b.USD && a.Label < b.Label
+	slices.SortFunc(sp.ByKind, func(a, b Share) int {
+		return cmp.Or(cmp.Compare(b.USD, a.USD), strings.Compare(a.Label, b.Label))
 	})
 	for _, label := range order {
 		if byBead[label] > sp.Top.USD {
@@ -164,8 +164,8 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
 		}
 	}
-	sort.SliceStable(d.Waiting, func(i, j int) bool { return d.Waiting[i].Since.Before(d.Waiting[j].Since) })
-	sort.SliceStable(d.Stuck, func(i, j int) bool { return d.Stuck[i].Since.Before(d.Stuck[j].Since) })
+	slices.SortStableFunc(d.Waiting, func(a, b Waiting) int { return a.Since.Compare(b.Since) })
+	slices.SortStableFunc(d.Stuck, func(a, b StuckBead) int { return a.Since.Compare(b.Since) })
 	date := day.Format("2006-01-02")
 	d.Spend = buildSpend(evs, date)
 	for _, e := range evs {
