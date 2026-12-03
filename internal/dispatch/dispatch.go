@@ -116,6 +116,9 @@ type Dispatcher struct {
 	refines    map[string]*refineRun
 	refineLast map[string]pipeline.LastRefine
 	refineWG   sync.WaitGroup
+	// Headless plans asked for on Telegram, by run id, until each replies.
+	plans  map[string]*livePlan
+	planWG sync.WaitGroup
 	// When each usage-limit scope was last probed (or paused).
 	probedAt map[string]time.Time
 }
@@ -131,7 +134,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	return &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
-		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{},
+		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}, plans: map[string]*livePlan{},
 		probedAt: map[string]time.Time{}}
 }
 
@@ -178,6 +181,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	replies := d.Notifier.Replies(ctx)
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()
+	d.recoverPlans(ctx)
 	d.Tick(ctx)
 	for {
 		select {

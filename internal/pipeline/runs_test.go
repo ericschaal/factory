@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
 )
 
 func TestLaunchFailure(t *testing.T) {
@@ -109,6 +110,36 @@ func TestProbesDue(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := ProbesDue(untils(c.limits), c.probed, t0, every); !slices.Equal(got, c.want) {
 				t.Errorf("ProbesDue = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestLostPlans(t *testing.T) {
+	started := func(run string) events.Event { return events.Event{Event: events.PlanStarted, Run: run} }
+	ended := func(run string) events.Event { return events.Event{Event: events.PlanEnded, Run: run} }
+	for _, c := range []struct {
+		name    string
+		evs     []events.Event
+		live    map[string]bool
+		pidFile map[string]bool
+		want    []string
+	}{
+		{"in flight at a crash", []events.Event{started("p1")}, nil, map[string]bool{"p1": true}, []string{"p1"}},
+		{"ended", []events.Event{started("p1"), ended("p1")}, nil, map[string]bool{"p1": true}, nil},
+		{"live here", []events.Event{started("p1")}, map[string]bool{"p1": true}, map[string]bool{"p1": true}, nil},
+		{"old start with no end and no pid file", []events.Event{started("p1")}, nil, nil, nil},
+		{"several, in log order", []events.Event{started("p2"), started("p1"), started("p3"), ended("p3")}, nil,
+			map[string]bool{"p1": true, "p2": true, "p3": true}, []string{"p2", "p1"}},
+		{"a pid file of another run", []events.Event{started("p1")}, nil, map[string]bool{"run-x": true}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, e := range LostPlans(c.evs, c.live, c.pidFile) {
+				got = append(got, e.Run)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("lost %v, want %v", got, c.want)
 			}
 		})
 	}

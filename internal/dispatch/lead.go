@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -485,8 +487,18 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
+	d.mu.Lock()
+	d.plans[id] = &livePlan{run: run}
+	d.mu.Unlock()
 	_ = r.Log.Add(events.Event{Run: id, Event: events.PlanStarted, Detail: oneLine(text, 160)})
+	d.planWG.Add(1)
 	go func() {
+		defer d.planWG.Done()
+		// One deadline for the whole plan, repair turns included.
+		limit := time.AfterFunc(d.Timeout, func() { d.stopPlan(id, fmt.Sprintf("it ran past the %s time limit", d.Timeout)) })
+		defer limit.Stop()
+		// Not the dispatcher's context: Shutdown stops the run with Kill and
+		// waits, so a plan being applied finishes and the reply is sent.
 		ctx := context.Background()
 		text := d.planned(ctx, r, run, model, spec, id)
 		m := notify.Message{}
@@ -498,7 +510,104 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		}
 		m.Text = "[" + r.Name + "] " + clip(text, 3500)
 		d.send(ctx, m)
+		d.mu.Lock()
+		delete(d.plans, id)
+		d.mu.Unlock()
+		first, _, _ := strings.Cut(text, "\n")
+		_ = r.Log.Add(events.Event{Run: id, Event: events.PlanEnded, Detail: oneLine(first, 160)})
 	}()
+}
+
+// livePlan is a headless plan going: its current turn's run, and why it was
+// stopped, "" while it may go on.
+type livePlan struct {
+	run  agent.Run
+	stop string
+}
+
+// setPlanRun makes run the plan's current turn. A plan already stopped has
+// the new turn killed at once.
+func (d *Dispatcher) setPlanRun(id string, run agent.Run) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p := d.plans[id]
+	if p == nil {
+		return
+	}
+	p.run = run
+	if p.stop != "" {
+		go run.Kill()
+	}
+}
+
+// stopPlan kills the plan's current turn and starts no other; why is the
+// first reason given.
+func (d *Dispatcher) stopPlan(id, why string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p := d.plans[id]
+	if p == nil {
+		return
+	}
+	if p.stop == "" {
+		p.stop = why
+	}
+	go p.run.Kill()
+}
+
+// planStopped is why the plan was stopped, "" if it was not.
+func (d *Dispatcher) planStopped(id string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if p := d.plans[id]; p != nil {
+		return p.stop
+	}
+	return ""
+}
+
+// stopPlans stops the plans going and waits for each to reply and end itself
+// in the event log, so a restart does not report them again.
+func (d *Dispatcher) stopPlans() {
+	d.mu.Lock()
+	ids := make([]string, 0, len(d.plans))
+	for id := range d.plans {
+		ids = append(ids, id)
+	}
+	d.mu.Unlock()
+	for _, id := range ids {
+		d.stopPlan(id, "the dispatcher stopped while it ran")
+	}
+	d.planWG.Wait()
+}
+
+// recoverPlans tells the lead about each plan a dispatcher that stopped
+// without Shutdown left running (pipeline.LostPlans), stops its process if it
+// is still there, and ends it in the event log.
+func (d *Dispatcher) recoverPlans(ctx context.Context) {
+	d.mu.Lock()
+	live := map[string]bool{}
+	for id := range d.plans {
+		live[id] = true
+	}
+	d.mu.Unlock()
+	for _, r := range d.Repos {
+		evs, err := events.Read(events.Path(r.Path))
+		if err != nil {
+			d.logf("%s: plans left by a restart: %v", r.Name, err)
+			continue
+		}
+		pids, _ := filepath.Glob(filepath.Join(runsDir(r), runrec.RunPrefix+"plan-*.pid"))
+		pidFile := map[string]bool{}
+		for _, p := range pids {
+			pidFile[strings.TrimSuffix(filepath.Base(p), ".pid")] = true
+		}
+		for _, e := range pipeline.LostPlans(evs, live, pidFile) {
+			agent.KillStale(pidPath(r, e.Run))
+			_ = os.Remove(pidPath(r, e.Run))
+			_ = r.Log.Add(events.Event{Run: e.Run, Event: events.PlanEnded, Detail: "lost: the dispatcher stopped while it ran"})
+			d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning \"" + e.Detail + "\" was interrupted: the dispatcher stopped while it ran. Send it again to plan it.\nLog: " + logPath(r, e.Run)})
+		}
+	}
 }
 
 // planned waits for a headless planning run on model, a pinned id, repairs
@@ -511,6 +620,9 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model 
 		if errors.As(res.Err, &limit) {
 			d.pauseForLimit(ctx, model, limit)
 			return "Planning stopped at a usage limit: " + limit.Line
+		}
+		if why := d.planStopped(conv); why != "" && res.Structured == nil {
+			return "Planning stopped: " + why + ". Send it again to plan it.\nLog: " + spec.LogPath
 		}
 		err := errNoResult
 		var p contract.Plan
@@ -538,6 +650,7 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model 
 		if run, err = d.start(ctx, model, spec); err != nil {
 			return "Planning failed: " + err.Error()
 		}
+		d.setPlanRun(conv, run)
 	}
 }
 
