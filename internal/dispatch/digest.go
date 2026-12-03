@@ -98,13 +98,7 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.Diges
 		}
 		db := pipeline.DigestBead{Bead: b, State: s, Required: r.Cfg.Repo.RequiredChecks}
 		if b.Stage() == beads.StageCI {
-			var err error
-			if u := db.State.PR; u != "" {
-				db.PR, err = r.GH.PR(ctx, u)
-			} else {
-				db.PR, err = r.GH.FindPR(ctx, "bead/"+b.ID)
-			}
-			if err != nil {
+			if db.PR, err = r.findPR(ctx, &b, db.State.PR); err != nil {
 				d.logf("%s digest: %s: PR: %v", r.Name, b.ID, err)
 				db.PR, db.PRErr = nil, err.Error()
 			}

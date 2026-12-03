@@ -1,0 +1,676 @@
+diff --git a/docs/dispatcher.md b/docs/dispatcher.md
+index 54aeb1f..2ea643a 100644
+--- a/docs/dispatcher.md
++++ b/docs/dispatcher.md
+@@ -49,6 +49,12 @@ Telegram or with `factory answer`).
+ - **A failed check goes to the author first; a runner that did not come is
+   rerun before anyone is asked**
+   ([`pipeline.TriageCI`](../internal/pipeline/ci.go)).
++- **A check red on main is main's, not the author's.** A PR whose failed
++  checks fail on the default branch's head too waits, outside the merge line
++  so a fix for main can still merge, and the lead hears once per red main
++  head ([`waitForMain`](../internal/pipeline/ci.go),
++  [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
++  people.
+ - **A run is judged by the bead's state, never by its exit code**
+   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
+ - **The product owner plans and refines.** It turns requests into specs
+diff --git a/internal/dispatch/dispatch.go b/internal/dispatch/dispatch.go
+index 8ef537e..8ba5728 100644
+--- a/internal/dispatch/dispatch.go
++++ b/internal/dispatch/dispatch.go
+@@ -54,6 +54,7 @@ type GitHub interface {
+ 	Comment(ctx context.Context, number int, body string) error
+ 	CommentBodies(ctx context.Context, number int) ([]string, error)
+ 	FailedLog(ctx context.Context, runID int64, lines int) (string, error)
++	Checks(ctx context.Context, ref string) (*github.Commit, error)
+ }
+ 
+ // Repo is one registered repo.
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index 63549cc..5ba7162 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -819,6 +819,71 @@ func TestE2ECITriage(t *testing.T) {
+ 
+ func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
+ 
++// Main's checks cannot be read: a red PR waits at ci, and the lead hears once
++// (per error and day), not every tick.
++func TestE2EMainUnreadableTellsTheLead(t *testing.T) {
++	h := newHarness(t, 1, false)
++	h.gh.ci = func(string, int) string { return "fail" }
++	h.gh.mainErr = "HTTP 403: Resource not accessible by integration"
++	id := h.bead("unreadable main", "u.txt", "u\n")
++	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
++	for i := 0; i < 3; i++ {
++		h.tick()
++	}
++	if s := h.show(id).Stage(); s != beads.StageCI {
++		t.Fatalf("stage %s, want ci while main is unread", s)
++	}
++	if n := strings.Count(h.n.texts(), "cannot be read"); n != 1 {
++		t.Fatalf("want one notice, got %d:\n%s", n, h.n.texts())
++	}
++	if !strings.Contains(h.n.texts(), "HTTP 403") {
++		t.Errorf("notice does not carry the error:\n%s", h.n.texts())
++	}
++}
++
++// Main is red on the same check the PR fails: the bead waits at ci (no move
++// to the author, no rerun), main's checks are read once per tick, and the
++// lead hears once for main's head. When main is green again, the PR, still
++// red at the same head, goes to the author.
++func TestE2ERedMainWaits(t *testing.T) {
++	h := newHarness(t, 1, false)
++	h.gh.mainRed = true
++	h.gh.ci = func(string, int) string { return "fail" }
++	id := h.bead("red main", "m.txt", "m\n")
++	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
++	for i := 0; i < 4; i++ {
++		h.gh.mu.Lock()
++		before := h.gh.reads
++		h.gh.mu.Unlock()
++		h.tick()
++		h.gh.mu.Lock()
++		n := h.gh.reads - before
++		h.gh.mu.Unlock()
++		if n != 1 {
++			t.Fatalf("main's checks read %d times in one tick", n)
++		}
++	}
++	if s := h.show(id).Stage(); s != beads.StageCI {
++		t.Fatalf("stage %s, want ci while main is red", s)
++	}
++	recs := h.records(id)
++	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI || r.Mode == runrec.ModeRerun }); n != 0 {
++		t.Fatalf("%d ci or rerun records while main is red", n)
++	}
++	if n := strings.Count(h.n.texts(), "main is red at"); n != 1 {
++		t.Fatalf("want one red-main notice, got %d:\n%s", n, h.n.texts())
++	}
++	if !strings.Contains(h.n.texts(), "Failing: test.") {
++		t.Errorf("notice does not name the check:\n%s", h.n.texts())
++	}
++	h.gh.mu.Lock()
++	h.gh.mainRed = false
++	h.gh.mu.Unlock()
++	h.until("sent to the author", 5, func() bool {
++		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
++	})
++}
++
+ // The review contract end to end: a first result that does not answer every
+ // criterion is repaired in the same session; the review asks for changes
+ // on a missing test; the re-review checks the earlier item by its number and
+diff --git a/internal/dispatch/fake_test.go b/internal/dispatch/fake_test.go
+index 4bb8e62..6ab25a5 100644
+--- a/internal/dispatch/fake_test.go
++++ b/internal/dispatch/fake_test.go
+@@ -38,6 +38,9 @@ type fakeGitHub struct {
+ 	ci      func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "none"
+ 	attempt map[string]int                        // reruns per head
+ 	refused map[string]bool                       // merge methods GitHub refuses despite the rules
++	mainRed bool                                  // check "test" fails at main's head
++	mainErr string                                // Checks fails with this, when set
++	reads   int                                   // Checks calls
+ }
+ 
+ func (g *fakeGitHub) git(args ...string) (string, error) {
+@@ -276,6 +279,25 @@ func (g *fakeGitHub) FailedLog(context.Context, int64, int) (string, error) {
+ 	return "--- FAIL: TestSomething", nil
+ }
+ 
++func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, error) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	g.reads++
++	if g.mainErr != "" {
++		return nil, fmt.Errorf("%s", g.mainErr)
++	}
++	sha, err := g.git("rev-parse", "refs/heads/"+ref)
++	if err != nil {
++		return nil, err
++	}
++	c := github.Check{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS",
++		DetailsURL: "https://github.com/o/r/actions/runs/1/job/1"}
++	if g.mainRed {
++		c.Conclusion = "FAILURE"
++	}
++	return &github.Commit{Oid: sha, Checks: []github.Check{c}}, nil
++}
++
+ func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {
+ 	g.mu.Lock()
+ 	defer g.mu.Unlock()
+diff --git a/internal/dispatch/lead.go b/internal/dispatch/lead.go
+index 190c424..804df38 100644
+--- a/internal/dispatch/lead.go
++++ b/internal/dispatch/lead.go
+@@ -312,6 +312,10 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
+ 	if len(merge) == 0 {
+ 		return items
+ 	}
++	mainCI, _, _ := r.mainChecks(ctx) // unread: red PRs wait, as in a tick
++	for i := range merge {
++		merge[i].Main = mainCI
++	}
+ 	acts := pipeline.MergeLine(merge, r.policy(autoMerge))
+ 	for _, v := range merge {
+ 		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
+diff --git a/internal/dispatch/tick.go b/internal/dispatch/tick.go
+index 68ece9b..dcb4b80 100644
+--- a/internal/dispatch/tick.go
++++ b/internal/dispatch/tick.go
+@@ -53,6 +53,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 		}
+ 	}
+ 	p := d.policy(r)
++	mainCI := d.observeMain(ctx, r)
+ 	var cands []pipeline.Candidate
+ 	var merge []pipeline.View
+ 	for i := range open {
+@@ -73,6 +74,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
+ 			continue
+ 		}
++		v.Main = mainCI
+ 		if stage == beads.StageMerge {
+ 			merge = append(merge, v)
+ 			continue
+@@ -115,6 +117,46 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
+ 	}
+ }
+ 
++// observeMain reads the checks at the default branch's head, one GitHub call
++// per repo per tick, and tells the lead once per red head. A failed read
++// leaves State empty, so red PRs wait; the lead hears of it once a day per
++// error.
++func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) github.CI {
++	branch := r.Cfg.Repo.DefaultBranch
++	ci, sha, err := r.mainChecks(ctx)
++	if err != nil {
++		d.logf("%s: checks on %s: %v", r.Name, branch, err)
++		day := d.Now().Format("2006-01-02")
++		if ok, _ := r.Log.Once(events.Event{Event: events.MainUnreadable, Detail: oneLine(err.Error(), 160) + " (" + day + ")"}); ok {
++			d.send(ctx, notify.Notice{Kind: notify.Failed,
++				Title: fmt.Sprintf("[%s] the checks on %s cannot be read", r.Name, branch),
++				Line:  oneLine(err.Error(), 160),
++				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}}.Message())
++		}
++		return ci
++	}
++	names := pipeline.MainRedNotice(ci)
++	if len(names) == 0 {
++		return ci
++	}
++	if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
++		d.send(ctx, notify.Notice{Kind: notify.Failed,
++			Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, sha[:min(12, len(sha))]),
++			Line:  "Failing: " + strings.Join(names, ", ") + ".",
++			Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
++	}
++	return ci
++}
++
++// mainChecks reads and judges the checks at the default branch's head.
++func (r *Repo) mainChecks(ctx context.Context) (github.CI, string, error) {
++	c, err := r.GH.Checks(ctx, r.Cfg.Repo.DefaultBranch)
++	if err != nil {
++		return github.CI{}, "", err
++	}
++	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c.Oid, nil
++}
++
+ // closeMergedWhileWaiting closes out a bead that waits on the lead but whose
+ // PR was merged by hand meanwhile.
+ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
+diff --git a/internal/events/events.go b/internal/events/events.go
+index 3965e52..f6f9fbe 100644
+--- a/internal/events/events.go
++++ b/internal/events/events.go
+@@ -33,6 +33,8 @@ const (
+ 	FactoryPaused  = "factory.paused"
+ 	FactoryResumed = "factory.resumed"
+ 	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for Eric
++	MainRed        = "main.red"    // checks fail at the default branch's head; no bead
++	MainUnreadable = "main.unreadable"
+ )
+ 
+ // Event is one line of the log.
+diff --git a/internal/github/github.go b/internal/github/github.go
+index cef269b..2f00c7b 100644
+--- a/internal/github/github.go
++++ b/internal/github/github.go
+@@ -88,8 +88,9 @@ func (c Check) result() string {
+ 
+ // CI is the verdict over a PR's checks on its current head.
+ type CI struct {
+-	State  string  // "pass", "fail" or "pending"
+-	Failed []Check // the failing checks
++	State   string  // "pass", "fail" or "pending"; "" when not read
++	Failed  []Check // the failing checks
++	Pending []Check // the checks reported but not finished
+ }
+ 
+ // Evaluate judges checks against the required names. With no required names,
+@@ -124,6 +125,7 @@ func Evaluate(checks []Check, required []string) CI {
+ 		case "fail":
+ 			ci.Failed = append(ci.Failed, c)
+ 		case "pending":
++			ci.Pending = append(ci.Pending, c)
+ 			if ci.State == "pass" {
+ 				ci.State = "pending"
+ 			}
+@@ -211,6 +213,64 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
+ 	return c.PR(ctx, strconv.Itoa(ps[0].Number))
+ }
+ 
++// Commit is a commit and the checks reported on it.
++type Commit struct {
++	Oid    string
++	Checks []Check
++}
++
++// commitChecksQuery reads a ref's commit and its check rollup, in the same
++// shape as a PR's statusCheckRollup.
++const commitChecksQuery = `query($owner: String!, $name: String!, $ref: String!) {
++  repository(owner: $owner, name: $name) {
++    object(expression: $ref) {
++      ... on Commit {
++        oid
++        statusCheckRollup {
++          contexts(first: 100) {
++            nodes {
++              __typename
++              ... on CheckRun { name status conclusion detailsUrl }
++              ... on StatusContext { context state targetUrl }
++            }
++          }
++        }
++      }
++    }
++  }
++}`
++
++// Checks reads the commit at ref (a branch name) and its checks, in one
++// call. gh fills in the checkout's owner and repo.
++func (c *Client) Checks(ctx context.Context, ref string) (*Commit, error) {
++	var out struct {
++		Data struct {
++			Repository struct {
++				Object *struct {
++					Oid               string `json:"oid"`
++					StatusCheckRollup *struct {
++						Contexts struct {
++							Nodes []Check `json:"nodes"`
++						} `json:"contexts"`
++					} `json:"statusCheckRollup"`
++				} `json:"object"`
++			} `json:"repository"`
++		} `json:"data"`
++	}
++	if err := c.ghJSON(ctx, &out, "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "ref="+ref, "-f", "query="+commitChecksQuery); err != nil {
++		return nil, err
++	}
++	o := out.Data.Repository.Object
++	if o == nil || o.Oid == "" {
++		return nil, fmt.Errorf("github: no commit at %s", ref)
++	}
++	cm := &Commit{Oid: o.Oid}
++	if o.StatusCheckRollup != nil {
++		cm.Checks = o.StatusCheckRollup.Contexts.Nodes
++	}
++	return cm, nil
++}
++
+ // Merge merges the PR with method, only if its head is still head. On a
+ // branch with a merge queue, gh adds the PR to the queue instead, and leaves
+ // a PR already in it there.
+diff --git a/internal/github/github_test.go b/internal/github/github_test.go
+index f5550a0..aa366d7 100644
+--- a/internal/github/github_test.go
++++ b/internal/github/github_test.go
+@@ -112,6 +112,10 @@ func TestEvaluate(t *testing.T) {
+ 			t.Errorf("%s: got %+v", tc.name, got)
+ 		}
+ 	}
++	ci := Evaluate([]Check{run("go", "COMPLETED", "FAILURE"), run("e2e", "IN_PROGRESS", ""), run("lint", "COMPLETED", "SUCCESS")}, nil)
++	if len(ci.Failed) != 1 || ci.Failed[0].Name != "go" || len(ci.Pending) != 1 || ci.Pending[0].Name != "e2e" {
++		t.Errorf("failed and pending: %+v", ci)
++	}
+ }
+ 
+ func TestFindPRIsNewest(t *testing.T) {
+@@ -226,6 +230,32 @@ func TestSlugAndDefaultBranch(t *testing.T) {
+ 	}
+ }
+ 
++func TestChecksAtRef(t *testing.T) {
++	gh, f := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":{"oid":"abc","statusCheckRollup":{"contexts":{"nodes":[
++	  {"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/5/job/6"},
++	  {"__typename":"StatusContext","context":"ci/legacy","state":"SUCCESS","targetUrl":"https://ci.example.com/1"}]}}}}}}`})
++	c, err := gh.Checks(ctx, "main")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if c.Oid != "abc" || len(c.Checks) != 2 || c.Checks[0].Label() != "go" || c.Checks[1].Label() != "ci/legacy" {
++		t.Fatalf("got %+v", c)
++	}
++	if ci := Evaluate(c.Checks, nil); ci.State != "fail" || len(ci.Failed) != 1 || ci.Failed[0].RunID() != 5 {
++		t.Fatalf("evaluate: %+v", ci)
++	}
++	if calls := f.calls(); !strings.HasPrefix(calls[0], "api graphql ") || !strings.Contains(calls[0], "-F owner={owner} -F name={repo} -f ref=main") {
++		t.Fatalf("calls: %q", calls)
++	}
++}
++
++func TestChecksAtMissingRef(t *testing.T) {
++	gh, _ := newFake(t, map[string]string{"'api graphql '*": `{"data":{"repository":{"object":null}}}`})
++	if _, err := gh.Checks(ctx, "nope"); err == nil {
++		t.Fatal("a missing ref read as a commit")
++	}
++}
++
+ func TestRecentCheckNames(t *testing.T) {
+ 	gh, _ := newFake(t, map[string]string{"'pr list --state merged --limit 5 --json statusCheckRollup'": `[
+ 	  {"statusCheckRollup":[{"__typename":"CheckRun","name":"go"},{"__typename":"StatusContext","context":"ci/legacy"}]},
+diff --git a/internal/pipeline/ci.go b/internal/pipeline/ci.go
+index a454788..d7b49c5 100644
+--- a/internal/pipeline/ci.go
++++ b/internal/pipeline/ci.go
+@@ -91,9 +91,84 @@ func checkNames(cs []github.Check) []string {
+ 	return out
+ }
+ 
++// MainRedNotice is the checks to name when telling the lead the default
++// branch is red, or nil when there is nothing to tell: main is red once
++// nothing is still running there and a check failed by its code.
++func MainRedNotice(main github.CI) []string {
++	if main.State != "fail" {
++		return nil
++	}
++	return checkNames(mainRed(main))
++}
++
++// mainRed is the checks that fail at the default branch's head by their
++// code: a job cancelled or timed out on main does not make main red.
++func mainRed(main github.CI) []github.Check {
++	var out []github.Check
++	for _, c := range main.Failed {
++		if !c.Infra() {
++			out = append(out, c)
++		}
++	}
++	return out
++}
++
++// waitForMain says why a red PR waits for the default branch instead of
++// going to its author, if it does. It waits when every failed PR check is red
++// on main too, or may still be: running there, or not reported while main's
++// CI is pending (a new head whose checks GitHub has not created yet). It also
++// waits when main's checks were not read this tick: a failed read is never a
++// transition. Once main's CI has settled, a check it does not report is the
++// PR's own.
++func waitForMain(v View, base string) (string, bool) {
++	if len(v.CI.Failed) == 0 {
++		return "", false
++	}
++	if v.Main.State == "" {
++		return "the checks on " + base + " were not read", true
++	}
++	const red, running = 1, 2
++	on := map[string]int{}
++	for _, c := range v.Main.Pending {
++		on[c.Label()] = running
++	}
++	for _, c := range mainRed(v.Main) {
++		on[c.Label()] = red
++	}
++	waitRun := false
++	for _, c := range v.CI.Failed {
++		switch on[c.Label()] {
++		case red:
++		case running:
++			waitRun = true
++		default:
++			if v.Main.State != "pending" {
++				return "", false
++			}
++			waitRun = true
++		}
++	}
++	names := strings.Join(checkNames(v.CI.Failed), ", ")
++	if waitRun {
++		return names + " still running on " + base, true
++	}
++	return names + " fail on " + base + " too", true
++}
++
++func waitsForMain(v View, p Policy) bool {
++	_, ok := waitForMain(v, p.DefaultBranch)
++	return ok
++}
++
+ // TriageCI decides what a failed CI at the PR head means, for a bead at
+ // stage from. It is called only when CI has failed and nothing is pending.
++// When every failed check also fails on main (see waitForMain), it waits: no
++// move, no rerun, no flaky bead, since the cause is main's (the lead hears
++// once per red main head).
+ func TriageCI(v View, from string, p Policy) Action {
++	if why, ok := waitForMain(v, p.DefaultBranch); ok {
++		return Wait{Reason: why}
++	}
+ 	head := v.PR.HeadRefOid
+ 	infra, rerunnable := true, true
+ 	var code []github.Check // failed by a check, not by infrastructure
+diff --git a/internal/pipeline/ci_test.go b/internal/pipeline/ci_test.go
+index f92021e..3d7de2e 100644
+--- a/internal/pipeline/ci_test.go
++++ b/internal/pipeline/ci_test.go
+@@ -1,6 +1,7 @@
+ package pipeline
+ 
+ import (
++	"reflect"
+ 	"strings"
+ 	"testing"
+ 
+@@ -19,7 +20,35 @@ func failed(conclusion string) github.Check {
+ // ciView is a red CI at head h1 with the given records before it.
+ func ciView(conclusion string, records ...Event) View {
+ 	return View{Bead: bead("b", beads.StageCI), State: st(records...), PR: pr("h1"),
+-		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}}
++		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}, Main: github.CI{State: "pass"}}
++}
++
++// onMain sets the checks named to fail at the default branch's head.
++func onMain(v View, names ...string) View {
++	for _, n := range names {
++		c := failed("FAILURE")
++		c.Name = n
++		v.Main.Failed = append(v.Main.Failed, c)
++	}
++	v.Main.State = "fail"
++	return v
++}
++
++func withMain(v View, main github.CI) View { v.Main = main; return v }
++
++func unread(v View) View { v.Main = github.CI{}; return v }
++
++// running is main's new head with the check not finished yet.
++func running(v View) View {
++	c := failed("")
++	c.Status = "IN_PROGRESS"
++	v.Main = github.CI{State: "pending", Pending: []github.Check{c}}
++	return v
++}
++
++func cancelledOnMain(v View) View {
++	v.Main = github.CI{State: "fail", Failed: []github.Check{failed("CANCELLED")}}
++	return v
+ }
+ 
+ func rerunRec(kind string) Event {
+@@ -34,6 +63,26 @@ func authorRec(head string, extra ...string) Event {
+ 		"handoff: fails on main too; the test races on a shared port"}, extra...)...)
+ }
+ 
++func TestMainRedNotice(t *testing.T) {
++	named := func(n, conclusion string) github.Check { c := failed(conclusion); c.Name = n; return c }
++	cases := []struct {
++		name string
++		main github.CI
++		want []string
++	}{
++		{"not read", github.CI{}, nil},
++		{"pass", github.CI{State: "pass"}, nil},
++		{"a failure while others run", github.CI{State: "pending", Failed: []github.Check{named("go", "FAILURE")}}, nil},
++		{"only cancelled or timed out", github.CI{State: "fail", Failed: []github.Check{named("go", "CANCELLED"), named("e2e", "TIMED_OUT")}}, nil},
++		{"failed by code", github.CI{State: "fail", Failed: []github.Check{named("go", "FAILURE"), named("e2e", "CANCELLED"), named("lint", "FAILURE")}}, []string{"go", "lint"}},
++	}
++	for _, c := range cases {
++		if got := MainRedNotice(c.main); !reflect.DeepEqual(got, c.want) {
++			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
++		}
++	}
++}
++
+ func TestTriageCI(t *testing.T) {
+ 	cases := []struct {
+ 		name string
+@@ -51,12 +100,31 @@ func TestTriageCI(t *testing.T) {
+ 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
+ 		{"flaky claim for another check: author", ciView("FAILURE", authorRec("h1", "flaky: e2e")), "Move:stage:changes"},
+ 		{"failed again after the flaky rerun: author", ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), "Move:stage:changes"},
++		{"fails on main too: wait", onMain(ciView("FAILURE"), macos), "Wait"},
++		{"fails on main too, called flaky: wait, no rerun", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos)), macos), "Wait"},
++		{"fails on main too after a flaky rerun: wait", onMain(ciView("FAILURE", authorRec("h1", "flaky: "+macos), rerunRec("flaky")), macos), "Wait"},
++		{"cancelled, and main fails it: wait, no rerun", onMain(ciView("CANCELLED"), macos), "Wait"},
++		{"main fails another check: author", onMain(ciView("FAILURE"), "e2e"), "Move:stage:changes"},
++		{"main's checks not read: wait", unread(ciView("FAILURE")), "Wait"},
++		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
++		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
++		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
++		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
++		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
+ 	}
+ 	for _, c := range cases {
+ 		if got := describe(Decide(c.v, policy())); got != c.want {
+ 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+ 		}
+ 	}
++	// Only one of the PR's failed checks fails on main: the other is the PR's.
++	v2 := onMain(ciView("FAILURE"), macos)
++	other := failed("FAILURE")
++	other.Name = "e2e"
++	v2.CI.Failed = append(v2.CI.Failed, other)
++	if got := describe(Decide(v2, policy())); got != "Move:stage:changes" {
++		t.Errorf("one of two fails on main: %s", got)
++	}
+ 	// Not an Actions job: cannot be rerun from here.
+ 	v := ciView("FAILURE", authorRec("h1", "flaky: "+macos))
+ 	v.CI.Failed[0].DetailsURL = "https://ci.example.com/build/1"
+diff --git a/internal/pipeline/pipeline.go b/internal/pipeline/pipeline.go
+index 69ae839..ee38684 100644
+--- a/internal/pipeline/pipeline.go
++++ b/internal/pipeline/pipeline.go
+@@ -35,6 +35,10 @@ type View struct {
+ 	State State      // what the bead's records say
+ 	PR    *github.PR // nil: the bead has no PR
+ 	CI    github.CI  // the PR's checks on its current head
++	// Main is the checks at the default branch's head, read once per repo
++	// per tick: a check that fails there is not the PR's to fix. State ""
++	// means they were not read.
++	Main github.CI
+ 	// Behind: the base branch has commits the PR lacks, and the repo requires
+ 	// PRs to be up to date before they merge.
+ 	Behind   bool
+@@ -281,7 +285,9 @@ func ReviewModel(m config.Models) string {
+ //
+ // Before a bead can take a place in the line, its own facts must hold:
+ // merged PRs are closed out, new code goes back through CI and review, and a
+-// conflict goes back to the author.
++// conflict goes back to the author. A PR whose failed checks all fail on main
++// too waits outside the line, so main's red does not hold it: a fix for main
++// can still merge.
+ func MergeLine(views []View, p Policy) map[string]Action {
+ 	out := map[string]Action{}
+ 	var line []View
+@@ -299,6 +305,10 @@ func MergeLine(views []View, p Policy) map[string]Action {
+ 				Event:   "review.stale", Detail: "head changed since review → ci"}
+ 		case conflicting(v.PR):
+ 			out[id] = toChanges(beads.StageMerge, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
++		case v.CI.State == "fail" && waitsForMain(v, p):
++			// Red because main is: it waits outside the line, so the line
++			// keeps moving and a fix for main can merge.
++			out[id] = TriageCI(v, beads.StageMerge, p)
+ 		default:
+ 			line = append(line, v)
+ 		}
+diff --git a/internal/pipeline/pipeline_test.go b/internal/pipeline/pipeline_test.go
+index 1ccacb3..b0c796c 100644
+--- a/internal/pipeline/pipeline_test.go
++++ b/internal/pipeline/pipeline_test.go
+@@ -71,7 +71,8 @@ func TestDecideCI(t *testing.T) {
+ 		want string
+ 	}{
+ 		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
+-		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Move:stage:changes"},
++		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, Main: github.CI{State: "pass"}}, "Move:stage:changes"},
++		{"fail, main not read", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Wait"},
+ 		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
+ 		{"no PR", View{}, "Move:stage:implement"},
+ 		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
+@@ -198,7 +199,7 @@ func TestReviewSameModelFreshSession(t *testing.T) {
+ func line(id, head, reviewed string, since time.Time, valid bool) View {
+ 	p := pr(head)
+ 	p.URL = "https://github.com/o/r/pull/" + id
+-	return View{Bead: bead(id, beads.StageMerge), State: st(), PR: p, CI: github.CI{State: "pass"},
++	return View{Bead: bead(id, beads.StageMerge), State: st(), PR: p, CI: github.CI{State: "pass"}, Main: github.CI{State: "pass"},
+ 		Approval: Approval{Reviewed: reviewed, Since: since, Valid: valid}}
+ }
+ 
+@@ -233,6 +234,28 @@ func TestMergeLinePR120(t *testing.T) {
+ 	}
+ }
+ 
++// Main is red: the head of the line fails the same check, so it waits out of
++// the line, and the PR behind it (a fix for main, green) merges.
++func TestMergeLineNotHeldByRedMain(t *testing.T) {
++	p := policy()
++	p.AutoMerge = true
++	red := []github.Check{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}}
++	a := line("a", "a1", "a1", t0, true)
++	a.CI = github.CI{State: "fail", Failed: red}
++	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
++	a.Main, b.Main = github.CI{State: "fail", Failed: red}, github.CI{State: "fail", Failed: red}
++	got := MergeLine([]View{a, b}, p)
++	if describe(got["a"]) != "Wait" || describe(got["b"]) != "Merge" {
++		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
++	}
++	// Main is green again: a is the PR's own red, triaged at the head.
++	a.Main, b.Main = github.CI{State: "pass"}, github.CI{State: "pass"}
++	got = MergeLine([]View{a, b}, p)
++	if describe(got["a"]) != "Move:stage:changes" || describe(got["b"]) != "Wait" {
++		t.Fatalf("green main: a=%s b=%s", describe(got["a"]), describe(got["b"]))
++	}
++}
++
+ func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
+ 	v := line("a", "a2", "a1", t0, false)
+ 	if describe(MergeLine([]View{v}, policy())["a"]) != "Move:stage:ci" {
+diff --git a/internal/pipeline/review_test.go b/internal/pipeline/review_test.go
+index b9a7ca5..fbd7ac9 100644
+--- a/internal/pipeline/review_test.go
++++ b/internal/pipeline/review_test.go
+@@ -121,7 +121,7 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
+ 		{github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, "Move:stage:changes"},
+ 	}
+ 	for _, c := range cases {
+-		v := View{Bead: bead("b", beads.StageReview), State: st(), PR: pr("a"), CI: c.ci}
++		v := View{Bead: bead("b", beads.StageReview), State: st(), PR: pr("a"), CI: c.ci, Main: github.CI{State: "pass"}}
+ 		if got := describe(Decide(v, policy())); got != c.want {
+ 			t.Errorf("%s: got %s, want %s", c.ci.State, got, c.want)
+ 		}

@@ -80,9 +80,11 @@ func TestMainRedNotice(t *testing.T) {
 		{"failed by code", github.CI{State: "fail", Failed: []github.Check{named("go", "FAILURE"), named("e2e", "CANCELLED"), named("lint", "FAILURE")}}, []string{"go", "lint"}},
 	}
 	for _, c := range cases {
-		if got := MainRedNotice(c.main); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := MainRedNotice(c.main); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 
@@ -119,9 +121,11 @@ func TestTriageCI(t *testing.T) {
 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}
 	for _, c := range cases {
-		if got := describe(Decide(c.v, policy())); got != c.want {
-			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := describe(Decide(c.v, policy())); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+		})
 	}
 	// Only one of the PR's failed checks fails on main: the other is the PR's.
 	v2 := onMain(ciView("FAILURE"), macos)
@@ -167,9 +171,11 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 		{"flaky rerun at another head: no bead", passView(beads.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},
 	}
 	for _, c := range cases {
-		if got := describe(Decide(c.v, policy())); got != c.want {
-			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := describe(Decide(c.v, policy())); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+		})
 	}
 	// The merge line files it too, ahead of what it does with the PR.
 	m := passView(beads.StageMerge, claim, flakyRerun())

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/github"
 )
 
 // NoChecksAfter is how long a PR head at stage ci may go without a single
@@ -20,7 +21,7 @@ func NoChecks(v View, now time.Time) bool {
 	if v.HeadAt.After(since) {
 		since = v.HeadAt
 	}
-	return v.Bead.Stage() == beads.StageCI && v.PR != nil && v.PR.State == "OPEN" && !conflicting(v.PR) &&
+	return v.Bead.Stage() == beads.StageCI && v.PR != nil && v.PR.State == github.PROpen && !conflicting(v.PR) &&
 		len(v.PR.Checks) == 0 && !since.IsZero() && now.Sub(since) > NoChecksAfter
 }
 

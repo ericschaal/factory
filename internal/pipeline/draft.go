@@ -1,20 +1,16 @@
 package pipeline
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 )
 
-// Stages are the stage labels the dispatcher moves beads through.
-var Stages = []string{beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge}
-
-// InPipeline reports whether the dispatcher works on the bead: it has a
-// pipeline stage and is not a draft. A draft waits for the lead's go even if
-// it carries a stage.
-func InPipeline(b *beads.Bead) bool {
-	return slices.Contains(Stages, b.Stage()) && !b.Has(beads.Draft)
+// Dispatchable reports whether the dispatcher works on the bead: its stage
+// is in the pipeline and it is not a draft. A draft waits for the lead's go
+// even if it carries a stage.
+func Dispatchable(b *beads.Bead) bool {
+	return InPipeline(b.Stage()) && !b.Has(beads.Draft)
 }
 
 // ---- drafts ----

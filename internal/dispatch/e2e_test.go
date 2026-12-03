@@ -592,6 +592,69 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	}
 }
 
+// A run that ended before the dispatcher stops has its result applied, not
+// thrown away as interrupted.
+func TestE2EShutdownAppliesAnEndedRun(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Ended", "e.txt", "e\n")
+	h.tick() // starts the run and lets it end, unreaped
+	h.d.Shutdown()
+	if b := h.show(id); b.Stage() == beads.StageImplement || b.Status != "open" {
+		t.Fatalf("the ended run's result was not applied: %+v", b)
+	}
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }); n != 0 {
+		t.Fatalf("an ended run was recorded as interrupted %d times", n)
+	}
+}
+
+// A run still working when the dispatcher stops is stopped and its bead put
+// back, not counted as a failure.
+func TestE2EShutdownStopsAWorkingRun(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.be.script = func(agent.Spec) script {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agent.Result {
+			<-killed
+			return agent.Result{Killed: true}
+		}
+	}
+	id := h.bead("Working", "w.txt", "w\n")
+	h.d.Tick(h.ctx)
+	h.d.Shutdown()
+	b := h.show(id)
+	if b.Stage() != beads.StageImplement || b.Status != "open" || b.Assignee != "" {
+		t.Fatalf("the bead was not put back: %+v", b)
+	}
+	recs := h.records(id)
+	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }); n != 1 {
+		t.Fatalf("want one interrupted record, got %d", n)
+	}
+	if n := count(recs, runrec.Doc.Failure); n != 0 {
+		t.Fatalf("a stop counted as %d failures", n)
+	}
+}
+
+// When a run's process ends, Run applies its result at once, not at the
+// next interval.
+func TestE2EExitWakesTheLoop(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.d.Interval = time.Hour
+	id := h.bead("Prompt", "p.txt", "p\n")
+	ctx, cancel := context.WithCancel(h.ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.d.Run(ctx) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for h.show(id).Stage() == beads.StageImplement && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Stage() == beads.StageImplement {
+		t.Fatalf("the run's result waited for the interval: %+v\n--- dispatcher output\n%s", b, h.out.String())
+	}
+}
+
 // With auto-merge off, a merge verdict waits for Eric; a new push after the
 // verdict sends the bead back to review; a hand merge closes it.
 func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
@@ -647,6 +710,9 @@ func TestE2EQueuedMergeWaitsForMerged(t *testing.T) {
 	h.until("merge accepted", 20, func() bool { return queues() > 0 })
 	h.tick()
 	h.tick()
+	if n := queues(); n != 1 {
+		t.Errorf("GitHub asked to merge %d times while the PR was queued, want 1", n)
+	}
 
 	if b := h.show(id); b.Status == "closed" {
 		t.Fatalf("bead closed while its PR is queued: %+v", b)

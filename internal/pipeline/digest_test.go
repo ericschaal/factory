@@ -87,18 +87,21 @@ func TestDigestEmpty(t *testing.T) {
 func TestMissing(t *testing.T) {
 	chk := []github.Check{{Name: "a"}}
 	for _, tc := range []struct {
+		name   string
 		checks []github.Check
 		req    []string
 		want   string
 	}{
-		{chk, []string{"a", "b"}, "b"},
-		{chk, []string{"a"}, ""},
-		{nil, nil, "(any check)"},
-		{chk, nil, ""},
+		{"one required not reported", chk, []string{"a", "b"}, "b"},
+		{"all required reported", chk, []string{"a"}, ""},
+		{"nothing required, nothing reported", nil, nil, "(any check)"},
+		{"nothing required, one reported", chk, nil, ""},
 	} {
-		if got := strings.Join(github.Missing(tc.checks, tc.req), ","); got != tc.want {
-			t.Errorf("Missing(%v,%v) = %q, want %q", tc.checks, tc.req, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := strings.Join(github.Missing(tc.checks, tc.req), ","); got != tc.want {
+				t.Errorf("Missing(%v,%v) = %q, want %q", tc.checks, tc.req, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -110,9 +113,11 @@ func TestDigestProseAndPRError(t *testing.T) {
 		{"hash-number line is text", "## Shipped\n#17 merged: fix CI\n## In flight\nB", "## Shipped\n#17 merged: fix CI\n\n## Waiting"},
 		{"sub-heading stays inside", "## Shipped\nA\n### details\nmore\n## In flight\nB", "## Shipped\nA\n### details\nmore\n\n## Waiting"},
 	} {
-		if md := (Digest{}).Markdown(tc.prose, digestNow); !strings.Contains(md, tc.want) {
-			t.Errorf("%s:\n%s", tc.name, md)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if md := (Digest{}).Markdown(tc.prose, digestNow); !strings.Contains(md, tc.want) {
+				t.Errorf("lacks %q:\n%s", tc.want, md)
+			}
+		})
 	}
 	if md := (Digest{}).Markdown("# Shipped today\nA\n# in flight now\nB", digestNow); !strings.Contains(md, "## In flight\nB") {
 		t.Errorf("in flight lost:\n%s", md)
@@ -137,8 +142,10 @@ func TestUnplanned(t *testing.T) {
 		{"epic", beads.Bead{Status: "open", Type: "epic"}, false},
 		{"staged", beads.Bead{Status: "open", Type: "task", Labels: []string{beads.StageImplement}}, false},
 	} {
-		if got := Unplanned(&c.bead); got != c.counts {
-			t.Errorf("%s: Unplanned = %v, want %v", c.name, got, c.counts)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := Unplanned(&c.bead); got != c.counts {
+				t.Errorf("Unplanned = %v, want %v", got, c.counts)
+			}
+		})
 	}
 }

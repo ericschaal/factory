@@ -35,6 +35,25 @@ const (
 	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for Eric
 	MainRed        = "main.red"    // checks fail at the default branch's head; no bead
 	MainUnreadable = "main.unreadable"
+
+	CIPending       = "ci.pending"
+	CIRerun         = "ci.rerun"
+	CIRestart       = "ci.restart"
+	CINone          = "ci.none"
+	PRConflict      = "pr.conflict"
+	PRUpdated       = "pr.updated"
+	PRMissing       = "pr.missing"
+	ReviewStale     = "review.stale"
+	MergeQueued     = "merge.queued"
+	MergePending    = "merge.pending"
+	MergeRefused    = "merge.refused"
+	MergeStuck      = "merge.stuck"
+	StateUnreadable = "state.unreadable"
+	PlanStarted     = "plan.started"
+	RefineStarted   = "refine.started"
+	RefineMove      = "refine.move"
+	RefineEnded     = "refine.ended"
+	RefineNotes     = "refine.notes"
 )
 
 // Event is one line of the log.

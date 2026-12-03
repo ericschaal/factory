@@ -46,7 +46,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err != nil {
 		return nil, nil, err
 	}
-	if pr == nil || pr.State != "OPEN" {
+	if pr == nil || pr.State != github.PROpen {
 		return nil, nil, fmt.Errorf("no open PR")
 	}
 	if err := r.Git.Fetch(ctx); err != nil {

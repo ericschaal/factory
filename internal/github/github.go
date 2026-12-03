@@ -20,6 +20,24 @@ import (
 	"github.com/ericschaal/factory/internal/sh"
 )
 
+// PR states, as gh reports PR.State.
+const (
+	PROpen   = "OPEN"
+	PRMerged = "MERGED"
+	PRClosed = "CLOSED"
+)
+
+// MergeableConflicting is the PR.Mergeable value of a PR that conflicts with
+// its base.
+const MergeableConflicting = "CONFLICTING"
+
+// CI states: the values of CI.State, and of a single check's result.
+const (
+	CIPass    = "pass"
+	CIFail    = "fail"
+	CIPending = "pending"
+)
+
 // PR is the part of a pull request the factory reads.
 type PR struct {
 	Number           int    `json:"number"`
@@ -66,30 +84,30 @@ func (c Check) Link() string {
 	return c.TargetURL
 }
 
-// result is "pass", "fail" or "pending".
+// result is CIPass, CIFail or CIPending.
 func (c Check) result() string {
 	if c.Typename == "StatusContext" || (c.Status == "" && c.State != "") {
 		switch c.State {
 		case "SUCCESS":
-			return "pass"
+			return CIPass
 		case "FAILURE", "ERROR":
-			return "fail"
+			return CIFail
 		}
-		return "pending"
+		return CIPending
 	}
 	if c.Status != "COMPLETED" {
-		return "pending"
+		return CIPending
 	}
 	switch c.Conclusion {
 	case "SUCCESS", "NEUTRAL", "SKIPPED":
-		return "pass"
+		return CIPass
 	}
-	return "fail"
+	return CIFail
 }
 
 // CI is the verdict over a PR's checks on its current head.
 type CI struct {
-	State   string  // "pass", "fail" or "pending"; "" when not read
+	State   string  // CIPass, CIFail or CIPending; "" when not read
 	Failed  []Check // the failing checks
 	Pending []Check // the checks reported but not finished
 }
@@ -111,31 +129,31 @@ func Evaluate(checks []Check, required []string) CI {
 		names = order
 	}
 	if len(names) == 0 {
-		return CI{State: "pending"}
+		return CI{State: CIPending}
 	}
-	ci := CI{State: "pass"}
+	ci := CI{State: CIPass}
 	for _, n := range names {
 		c, ok := latest[n]
 		if !ok {
-			if ci.State == "pass" {
-				ci.State = "pending"
+			if ci.State == CIPass {
+				ci.State = CIPending
 			}
 			continue
 		}
 		switch c.result() {
-		case "fail":
+		case CIFail:
 			ci.Failed = append(ci.Failed, c)
-		case "pending":
+		case CIPending:
 			ci.Pending = append(ci.Pending, c)
-			if ci.State == "pass" {
-				ci.State = "pending"
+			if ci.State == CIPass {
+				ci.State = CIPending
 			}
 		}
 	}
 	// A failure is judged only once nothing is pending: a failed job can be
 	// rerun only after its workflow run completes.
-	if len(ci.Failed) > 0 && ci.State == "pass" {
-		ci.State = "fail"
+	if len(ci.Failed) > 0 && ci.State == CIPass {
+		ci.State = CIFail
 	}
 	return ci
 }

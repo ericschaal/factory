@@ -96,9 +96,11 @@ func TestReadySlots(t *testing.T) {
 		{"a cap of 0 still allows one", nil, 0, 1},
 	}
 	for _, c := range cases {
-		if got := ReadySlots(c.all, c.slots); got != c.want {
-			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := ReadySlots(c.all, c.slots); got != c.want {
+				t.Errorf("got %d, want %d", got, c.want)
+			}
+		})
 	}
 }
 
@@ -139,10 +141,12 @@ func TestRefineDue(t *testing.T) {
 		{"the last was lost", func(r *RefineNow) { r.Last = lost }, true},
 	}
 	for _, c := range cases {
-		r := base
-		c.edit(&r)
-		if got := RefineDue(r); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			r := base
+			c.edit(&r)
+			if got := RefineDue(r); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
 	}
 }

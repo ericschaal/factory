@@ -15,7 +15,7 @@ func draft(c string, filed bool, labels ...string) beads.Bead {
 	return b
 }
 
-func TestInPipeline(t *testing.T) {
+func TestDispatchable(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		b    beads.Bead
@@ -28,8 +28,8 @@ func TestInPipeline(t *testing.T) {
 		{"draft that somehow has a stage", draft("c1", true, beads.StageImplement), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := InPipeline(&tt.b); got != tt.want {
-				t.Errorf("InPipeline = %v, want %v", got, tt.want)
+			if got := Dispatchable(&tt.b); got != tt.want {
+				t.Errorf("Dispatchable = %v, want %v", got, tt.want)
 			}
 		})
 	}

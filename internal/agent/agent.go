@@ -28,6 +28,7 @@ type Spec struct {
 	DisallowedTools []string
 	PluginDir       string
 	JSONSchema      string   // the result's JSON Schema; "" for a run with no typed result
+	MaxTurns        int      // ends a headless run after this many turns; 0 for no limit
 	Env             []string // extra KEY=value
 	LogPath         string   // the run's full output
 	PIDPath         string   // where the process id is written while it runs
@@ -51,6 +52,7 @@ type Result struct {
 	LimitReset   time.Time // when the limit resets, zero if unknown
 	LimitLine    string    // the raw line the limit was read from
 	Killed       bool      // stopped by Kill
+	CostUSD      float64   // the cost the last result line reports
 }
 
 // Run is a started run.
@@ -79,6 +81,7 @@ type resultLine struct {
 	Errors     []string        `json:"errors"`
 	Structured json.RawMessage `json:"structured_output"`
 	Model      string          `json:"model"`
+	CostUSD    float64         `json:"total_cost_usd"`
 	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
 	// the run; the result text is then only a human line whose wording moves.
 	APIErrorType  string `json:"api_error_type"`
@@ -129,7 +132,7 @@ func ParseLog(path string, r *Result, now time.Time) {
 	}
 	candidates := plain
 	if last != nil {
-		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
+		r.SessionID, r.Text, r.IsError, r.CostUSD = last.SessionID, last.Result, last.IsError, last.CostUSD
 		// A resumed run appends to the same log: only the last result counts.
 		r.Structured = nil
 		if len(last.Structured) > 0 && string(last.Structured) != "null" {

@@ -195,12 +195,7 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return err.Error()
 	}
-	var pr *github.PR
-	if u := s.PR; u != "" {
-		pr, err = r.GH.PR(ctx, u)
-	} else {
-		pr, err = r.GH.FindPR(ctx, "bead/"+id)
-	}
+	pr, err := r.findPR(ctx, b, s.PR)
 	if err != nil {
 		return err.Error()
 	}
@@ -218,7 +213,7 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, b *beads.Bead, pr *g
 	link := ""
 	if pr != nil {
 		branch, link = pr.HeadRefName, pr.URL
-		if pr.State == "OPEN" {
+		if pr.State == github.PROpen {
 			if err := r.GH.ClosePR(ctx, pr.Number, "Closed: the bead "+b.ID+" was dropped. "+reason+"."); err != nil {
 				return err
 			}
@@ -257,7 +252,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
-	_ = r.Log.Add(events.Event{Run: id, Event: "plan.started", Detail: oneLine(text, 160)})
+	_ = r.Log.Add(events.Event{Run: id, Event: events.PlanStarted, Detail: oneLine(text, 160)})
 	go func() {
 		ctx := context.Background()
 		d.send(ctx, notify.Message{Text: "[" + r.Name + "] " + clip(d.planned(ctx, r, run, spec), 3500)})
@@ -432,7 +427,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
 			if pipeline.Unplanned(&x) {
 				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 			}
-			if !pipeline.InPipeline(&x) || x.Has(beads.NeedsHuman) {
+			if !pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman) {
 				continue // a bead waiting on the lead is in the section above
 			}
 			state := statusWord(&x)

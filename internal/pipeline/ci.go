@@ -97,7 +97,7 @@ func checkNames(cs []github.Check) []string {
 // branch is red, or nil when there is nothing to tell: main is red once
 // nothing is still running there and a check failed by its code.
 func MainRedNotice(main github.CI) []string {
-	if main.State != "fail" {
+	if main.State != github.CIFail {
 		return nil
 	}
 	return checkNames(mainRed(main))
@@ -150,7 +150,7 @@ func waitForMain(v View, base string) (string, bool) {
 		case running:
 			waitRun = true
 		default:
-			if v.Main.State != "pending" || v.MainAge > MainChecksAfter {
+			if v.Main.State != github.CIPending || v.MainAge > MainChecksAfter {
 				return "", false
 			}
 			waitRun = true
@@ -221,7 +221,7 @@ func TriageCI(v View, from string, p Policy) Action {
 // rerun that fails again leaves no bead behind. The dispatcher skips a title
 // that is already open, so asking again on a later tick files nothing new.
 func flakyFollowups(v View) []NewBead {
-	if v.PR == nil || v.CI.State != "pass" {
+	if v.PR == nil || v.CI.State != github.CIPass {
 		return nil
 	}
 	head := v.PR.HeadRefOid

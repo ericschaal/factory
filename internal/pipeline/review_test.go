@@ -121,10 +121,12 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
 		{github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
-		v := View{Bead: bead("b", beads.StageReview), State: st(), PR: pr("a"), CI: c.ci, Main: github.CI{State: "pass"}}
-		if got := describe(Decide(v, policy())); got != c.want {
-			t.Errorf("%s: got %s, want %s", c.ci.State, got, c.want)
-		}
+		t.Run(c.ci.State, func(t *testing.T) {
+			v := View{Bead: bead("b", beads.StageReview), State: st(), PR: pr("a"), CI: c.ci, Main: github.CI{State: "pass"}}
+			if got := describe(Decide(v, policy())); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
@@ -145,15 +147,17 @@ func TestMergeFollowups(t *testing.T) {
 		), []string{"Empty input panics:bug:", "Cache the thing:task:deferred"}},
 	}
 	for _, c := range cases {
-		var got []string
-		for _, s := range MergeFollowups(fold(c.h...), "f-1", prURL) {
-			got = append(got, s.Title+":"+s.Type+":"+s.Status)
-			if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
-				t.Errorf("%s: spec %+v", c.name, s)
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, s := range MergeFollowups(fold(c.h...), "f-1", prURL) {
+				got = append(got, s.Title+":"+s.Type+":"+s.Status)
+				if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
+					t.Errorf("spec %+v", s)
+				}
 			}
-		}
-		if strings.Join(got, ",") != strings.Join(c.want, ",") {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
+			if strings.Join(got, ",") != strings.Join(c.want, ",") {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
 	}
 }

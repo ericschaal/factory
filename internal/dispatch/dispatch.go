@@ -5,6 +5,7 @@
 //	tick
 //	 ├─ control   pause, cap, usage-limit resume
 //	 ├─ runs      time out, reap finished runs, heartbeat live ones
+//	 │            (a run's exit also starts a tick, so this is prompt)
 //	 └─ per repo
 //	     ├─ recover  claims held by runs that no longer exist
 //	     ├─ observe  one View per pipeline bead (bd and its state, PR, CI, git)
@@ -106,6 +107,7 @@ type Dispatcher struct {
 
 	mu       sync.Mutex
 	runs     map[string]*liveRun
+	exited   chan struct{} // a run's process ended: tick now, not at the next interval
 	lastTick time.Time
 	digestAt map[string]time.Time // last digest attempt per repo
 	// Backlog refinement: rounds going, by repo, and each repo's last round.
@@ -124,7 +126,7 @@ func New(g *config.Global, repos []*Repo, b agent.Backend, n notify.Notifier, ou
 	}
 	return &Dispatcher{Global: g, Repos: repos, Backend: b, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now,
-		runs: map[string]*liveRun{}, digestAt: map[string]time.Time{},
+		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}}
 }
 
@@ -179,7 +181,9 @@ func locked(path string) bool {
 	return false
 }
 
-// Run ticks until ctx ends, then stops every live run and releases its bead.
+// Run ticks every interval, and as soon as a run's process ends, so its
+// result is applied and the next run starts without waiting. When ctx ends it
+// stops every live run and releases its bead.
 func (d *Dispatcher) Run(ctx context.Context) error {
 	for _, r := range d.Repos {
 		d.loadRules(ctx, r)
@@ -201,6 +205,10 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			d.HandleReply(ctx, rep)
 		case <-t.C:
 			d.Tick(ctx)
+		case <-d.exited:
+			if ctx.Err() == nil { // stopping: Shutdown applies what ended
+				d.Tick(ctx)
+			}
 		}
 	}
 }

@@ -96,7 +96,7 @@ func TestE2ERefine(t *testing.T) {
 	}
 
 	h.tick() // no charter: nothing happens
-	if h.d.refining(nil) != 0 || len(h.refineEvents(evRefineStarted)) != 0 {
+	if h.d.refining(nil) != 0 || len(h.refineEvents(events.RefineStarted)) != 0 {
 		t.Fatal("refined without a charter")
 	}
 	if _, err := RequestRefine(h.r); err == nil {
@@ -127,7 +127,7 @@ func TestE2ERefine(t *testing.T) {
 	}) {
 		t.Errorf("idea not filed deferred by refinement: %+v", ideas)
 	}
-	if n := len(h.refineEvents(evRefineMove)); n != 4 {
+	if n := len(h.refineEvents(events.RefineMove)); n != 4 {
 		t.Errorf("%d moves logged, want 4", n)
 	}
 	msg := h.n.texts()
@@ -135,14 +135,14 @@ func TestE2ERefine(t *testing.T) {
 	if msg != want {
 		t.Errorf("message\n%s\nwant\n%s", msg, want)
 	}
-	if n := len(h.refineEvents(evRefineNotes)); n != 1 {
+	if n := len(h.refineEvents(events.RefineNotes)); n != 1 {
 		t.Errorf("%d notes logged, want 1", n)
 	}
 
 	// Its own writes do not start another round.
 	h.tick()
 	h.waitRefine()
-	if n := len(h.refineEvents(evRefineStarted)); n != 1 {
+	if n := len(h.refineEvents(events.RefineStarted)); n != 1 {
 		t.Fatalf("%d rounds after its own writes, want 1", n)
 	}
 
@@ -150,7 +150,7 @@ func TestE2ERefine(t *testing.T) {
 	if _, err := RequestRefine(h.r); err != nil {
 		t.Fatal(err)
 	}
-	h.until("a forced round", 5, func() bool { return len(h.refineEvents(evRefineStarted)) == 2 })
+	h.until("a forced round", 5, func() bool { return len(h.refineEvents(events.RefineStarted)) == 2 })
 	h.waitRefine()
 	if c, _ := config.LoadControl(); len(c.Refine) != 0 {
 		t.Errorf("request not cleared: %v", c.Refine)
@@ -163,7 +163,7 @@ func TestE2ERefine(t *testing.T) {
 	if len(briefs) != 2 || !strings.Contains(briefs[1], "You may make one bead ready") {
 		t.Errorf("the second brief does not count %s in flight:\n%s", cache, briefs[len(briefs)-1])
 	}
-	if n := len(h.refineEvents(evRefineEnded)); n != 2 {
+	if n := len(h.refineEvents(events.RefineEnded)); n != 2 {
 		t.Errorf("%d rounds ended, want 2", n)
 	}
 
@@ -172,7 +172,7 @@ func TestE2ERefine(t *testing.T) {
 	h.until("no runs", 20, func() bool { return len(h.d.liveRuns()) == 0 })
 	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
 	// Within the hour: a slot to fill does not wait for it.
-	h.until("a round after the refined bead finished", 5, func() bool { return len(h.refineEvents(evRefineStarted)) == 3 })
+	h.until("a round after the refined bead finished", 5, func() bool { return len(h.refineEvents(events.RefineStarted)) == 3 })
 	h.waitRefine()
 	if !strings.Contains(briefs[len(briefs)-1], "up to 2 beads ready") {
 		t.Errorf("the round after it does not offer both slots again:\n%s", briefs[len(briefs)-1])

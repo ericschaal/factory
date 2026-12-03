@@ -33,13 +33,6 @@ import (
 // RefineSchema is the JSON Schema of a refinement result.
 var RefineSchema = schema.For[contract.Refine]()
 
-const (
-	evRefineStarted = "refine.started"
-	evRefineMove    = "refine.move"
-	evRefineEnded   = "refine.ended"
-	evRefineNotes   = "refine.notes"
-)
-
 // CharterPath is the repo's charter: what refinement's ideas may be about.
 // Without one, refinement does not run.
 func CharterPath(repo string) string { return filepath.Join(repo, ".factory", "charter.md") }
@@ -62,9 +55,9 @@ func readLastRefine(r *Repo) pipeline.LastRefine {
 	var l pipeline.LastRefine
 	for _, e := range evs {
 		switch {
-		case e.Event == evRefineStarted:
+		case e.Event == events.RefineStarted:
 			l = pipeline.LastRefine{Run: e.Run, Started: e.Time}
-		case e.Event == evRefineEnded && e.Run == l.Run:
+		case e.Event == events.RefineEnded && e.Run == l.Run:
 			l.Ended, l.Fingerprint = e.Time, e.Detail
 		}
 	}
@@ -77,9 +70,9 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
 	defer d.mu.Unlock()
 	l := d.refineLast[r.Name]
 	switch e.Event {
-	case evRefineStarted:
+	case events.RefineStarted:
 		l = pipeline.LastRefine{Run: e.Run, Started: d.Now()}
-	case evRefineEnded:
+	case events.RefineEnded:
 		l.Ended, l.Fingerprint = d.Now(), e.Detail
 	}
 	d.refineLast[r.Name] = l
@@ -107,7 +100,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	if last.Lost(now, d.Timeout) && d.refining(r) == 0 {
 		// Left by a restart: stop the process if it is still there.
 		agent.KillStale(pidPath(r, last.Run))
-		d.noteRefine(r, events.Event{Event: evRefineEnded, Run: last.Run, Detail: "lost"})
+		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: "lost"})
 		last = d.lastRefine(r)
 	}
 	n := pipeline.RefineNow{
@@ -139,7 +132,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	d.mu.Lock()
 	d.refines[r.Name] = &refineRun{}
 	d.mu.Unlock()
-	d.noteRefine(r, events.Event{Event: evRefineStarted, Run: id, Link: logPath(r, id)})
+	d.noteRefine(r, events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)})
 	d.refineWG.Add(1)
 	go d.refine(context.Background(), r, id, string(charter), all, slots)
 }
@@ -176,7 +169,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, charter string, al
 			fp = pipeline.Fingerprint(now, slots)
 		}
 	}
-	d.noteRefine(r, events.Event{Event: evRefineEnded, Run: id, Detail: fp})
+	d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: id, Detail: fp})
 	d.mu.Lock()
 	delete(d.refines, r.Name)
 	d.mu.Unlock()
@@ -294,7 +287,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		if m.Spec != nil {
 			title = m.Spec.Title
 		}
-		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: evRefineMove, Run: id, Detail: m.Action + ": " + oneLine(m.Reason, 200)})
+		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: events.RefineMove, Run: id, Detail: m.Action + ": " + oneLine(m.Reason, 200)})
 		if m.Action == "ready" {
 			ready = append(ready, fmt.Sprintf("%s (%s)", title, m.ID))
 		}
@@ -308,10 +301,10 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 			continue
 		}
 		done["idea"]++
-		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: evRefineMove, Run: id, Detail: "idea: filed deferred"})
+		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
 	}
 	if notes := strings.TrimSpace(out.Notes); notes != "" {
-		_ = r.Log.Add(events.Event{Event: evRefineNotes, Run: id, Detail: oneLine(notes, 1000)})
+		_ = r.Log.Add(events.Event{Event: events.RefineNotes, Run: id, Detail: oneLine(notes, 1000)})
 	}
 	if skipped > 0 {
 		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)

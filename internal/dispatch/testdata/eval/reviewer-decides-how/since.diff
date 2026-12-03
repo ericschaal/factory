@@ -1,0 +1,53 @@
+diff --git a/internal/pipeline/ci.go b/internal/pipeline/ci.go
+index 7b61942..d7b49c5 100644
+--- a/internal/pipeline/ci.go
++++ b/internal/pipeline/ci.go
+@@ -115,9 +115,11 @@ func mainRed(main github.CI) []github.Check {
+ 
+ // waitForMain says why a red PR waits for the default branch instead of
+ // going to its author, if it does. It waits when every failed PR check is red
+-// on main too, or still running there (main moved and its new head has not
+-// reported yet), and when main's checks were not read this tick: a failed
+-// read is never a transition. A check main does not report is the PR's own.
++// on main too, or may still be: running there, or not reported while main's
++// CI is pending (a new head whose checks GitHub has not created yet). It also
++// waits when main's checks were not read this tick: a failed read is never a
++// transition. Once main's CI has settled, a check it does not report is the
++// PR's own.
+ func waitForMain(v View, base string) (string, bool) {
+ 	if len(v.CI.Failed) == 0 {
+ 		return "", false
+@@ -140,7 +142,10 @@ func waitForMain(v View, base string) (string, bool) {
+ 		case running:
+ 			waitRun = true
+ 		default:
+-			return "", false
++			if v.Main.State != "pending" {
++				return "", false
++			}
++			waitRun = true
+ 		}
+ 	}
+ 	names := strings.Join(checkNames(v.CI.Failed), ", ")
+diff --git a/internal/pipeline/ci_test.go b/internal/pipeline/ci_test.go
+index dd36c08..3d7de2e 100644
+--- a/internal/pipeline/ci_test.go
++++ b/internal/pipeline/ci_test.go
+@@ -34,6 +34,8 @@ func onMain(v View, names ...string) View {
+ 	return v
+ }
+ 
++func withMain(v View, main github.CI) View { v.Main = main; return v }
++
+ func unread(v View) View { v.Main = github.CI{}; return v }
+ 
+ // running is main's new head with the check not finished yet.
+@@ -106,6 +108,8 @@ func TestTriageCI(t *testing.T) {
+ 		{"main's checks not read: wait", unread(ciView("FAILURE")), "Wait"},
+ 		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
+ 		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
++		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
++		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
+ 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
+ 	}
+ 	for _, c := range cases {
