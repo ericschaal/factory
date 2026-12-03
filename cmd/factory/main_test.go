@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/alecthomas/kong"
 )
 
 func TestParseFreeText(t *testing.T) {
@@ -15,6 +17,10 @@ func TestParseFreeText(t *testing.T) {
 		{[]string{"answer", "x", "- use option A"}, func(c cli) bool { return c.Answer.ID == "x" && c.Answer.Text == "- use option A" }},
 		{[]string{"answer", "x", "--cap is 3"}, func(c cli) bool { return c.Answer.Text == "--cap is 3" }},
 		{[]string{"answer", "x", "--", "plain"}, func(c cli) bool { return c.Answer.Text == "plain" }},
+		{[]string{"answer", "x", "--", "--help"}, func(c cli) bool { return c.Answer.Text == "--help" }},
+		{[]string{"answer", "x", "--help is not what I need"}, func(c cli) bool {
+			return c.Answer.Text == "--help is not what I need"
+		}},
 		{[]string{"plan", "fix", "the", "--cap", "parsing"}, func(c cli) bool {
 			return len(c.Plan.Goal) == 4 && c.Plan.Goal[2] == "--cap"
 		}},
@@ -28,6 +34,30 @@ func TestParseFreeText(t *testing.T) {
 			} else if !tt.want(c) {
 				t.Errorf("%q: parsed to %+v", tt.args, c)
 			}
+		})
+	}
+	for _, flag := range []string{"--help", "-h"} {
+		args := []string{"answer", "x", flag}
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var c cli
+			var out strings.Builder
+			type exited struct{ code int }
+			k := newParser(&c, context.Background(),
+				kong.Writers(&out, &out),
+				kong.Exit(func(code int) { panic(exited{code}) }))
+			defer func() {
+				e, ok := recover().(exited)
+				if !ok || e.code != 0 {
+					t.Errorf("%q: want help and exit 0, got %+v", args, e)
+				}
+				if c.Answer.Text != "" {
+					t.Errorf("%q: answer text set to %q", args, c.Answer.Text)
+				}
+				if !strings.Contains(out.String(), "factory answer") {
+					t.Errorf("%q: printed %q, want answer's usage", args, out.String())
+				}
+			}()
+			_, _ = parse(k, args)
 		})
 	}
 }
