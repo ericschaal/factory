@@ -121,7 +121,8 @@ func TestUsageLimit(t *testing.T) {
 		{"quota left", "usage.json", "gemini-4-neon-low", false, time.Time{}},
 		{"neon used up", "usage-exhausted.json", "gemini-4-neon-xhigh", true, reset},
 		{"another group's model", "usage-exhausted.json", "claude-opus-5-5-high", false, time.Time{}},
-		{"a model no group names", "usage-exhausted.json", "gemini-9", true, reset},
+		{"a model no group names", "usage-exhausted.json", "gemini-9", false, time.Time{}},
+		{"no model", "usage-exhausted.json", "", false, time.Time{}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

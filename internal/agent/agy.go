@@ -278,8 +278,8 @@ type agyUsage struct {
 
 // UsageLimit reads agy usage --json: whether a quota of model's group is
 // used up, when it resets (the latest reset of the used-up quotas, zero if
-// agy does not say), and a line saying which. A model no group names is
-// judged on every group.
+// agy does not say), and a line saying which. A model no group names has
+// no limit: a failure it cannot tie to a quota counts as a failure.
 func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 	var u agyUsage
 	if json.Unmarshal(raw, &u) != nil {
@@ -298,9 +298,7 @@ func UsageLimit(raw []byte, model string) (bool, time.Time, string) {
 		}
 	}
 	if len(mine) == 0 {
-		for i := range groups {
-			mine = append(mine, i)
-		}
+		return false, time.Time{}, ""
 	}
 	var (
 		limit bool
