@@ -685,8 +685,8 @@ func TestE2EFailedLaunchRotates(t *testing.T) {
 	h.r.Cfg.Models.Implement = config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"}
 	h.bead("First", "a.txt", "a\n")
 	h.bead("Second", "b.txt", "b\n")
-	// The bead whose launch failed retries on implement_advanced; the other
-	// bead's pick rotates to the second model.
+	// The bead whose launch failed retries on the same list, and the next
+	// pick rotates to the second model.
 	h.until("a run on the second model", 10, func() bool {
 		return slices.Contains(h.starts("", "implement-bead new"), "claude:claude-sonnet-5-5")
 	})
@@ -1448,6 +1448,44 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 	h.until("merged", 30, h.closed(id))
 	if len(changesRuns) != 2 || len(changesRuns[1].Items) != 1 || changesRuns[1].Answer != "It is met; hand it on." ||
 		changesRuns[1].Start != changesRuns[0].Start {
+		t.Fatalf("changes runs: %+v", changesRuns)
+	}
+}
+
+// An author who hands a bead up in changes mode leaves it at its stage with
+// tier:advanced: the next run starts fresh on the advanced model with the
+// reason and the review items, and may not hand it up again.
+func TestE2EHandUpKeepsReviewItems(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.alreadyFixed = true
+	id := h.bead("Hard one", "h.txt", "h\n")
+	var changesRuns []contract.ImplementInput
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode != "changes" {
+			return
+		}
+		changesRuns = append(changesRuns, in)
+		if len(changesRuns) == 1 {
+			out.Outcome, out.Advanced, out.Tested = contract.OutcomeAdvanced, "the fix spans the lock order", ""
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "h.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	h.until("merged", 30, h.closed(id))
+	if !h.show(id).Has(beads.TierAdvanced) {
+		t.Errorf("labels %v, want %s", h.show(id).Labels, beads.TierAdvanced)
+	}
+	if got := h.starts(id, "implement-bead changes"); !slices.Equal(got, []string{"claude:claude-sonnet-5-5", "claude:claude-opus-5-5"}) {
+		t.Errorf("changes runs on %v, want the default model then the advanced one", got)
+	}
+	if len(changesRuns) != 2 || !changesRuns[0].HandUp || changesRuns[1].HandUp ||
+		changesRuns[1].HandedUp != "the fix spans the lock order" || len(changesRuns[1].Items) != 1 {
 		t.Fatalf("changes runs: %+v", changesRuns)
 	}
 }
