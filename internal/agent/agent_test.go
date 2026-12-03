@@ -84,12 +84,12 @@ func TestParseLogStructured(t *testing.T) {
 	if r.Structured != nil || r.Model != "claude-opus-x" {
 		t.Fatalf("%+v", r)
 	}
-	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
+	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s","total_cost_usd":0.25}
 `), 0o644)
 	r = Result{}
 	ParseLog(p, &r, time.Now())
-	if string(r.Structured) != `{"verdict":"merge"}` {
-		t.Fatalf("%s", r.Structured)
+	if string(r.Structured) != `{"verdict":"merge"}` || r.CostUSD != 0.25 {
+		t.Fatalf("%s, cost %v", r.Structured, r.CostUSD)
 	}
 }
 
@@ -113,6 +113,16 @@ func TestArgsPutPromptLast(t *testing.T) {
 	a := (&Claude{}).Args(Spec{Model: "sonnet", Prompt: "/factory:implement-bead x", SessionID: "s", Resume: true, AllowedTools: []string{"Read", "Bash"}})
 	if a[len(a)-2] != "--" || a[len(a)-1] != "/factory:implement-bead x" {
 		t.Fatalf("%v", a)
+	}
+}
+
+func TestArgsMaxTurns(t *testing.T) {
+	if a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p"}); slices.Contains(a, "--max-turns") {
+		t.Errorf("no limit asked, but got %q", a)
+	}
+	a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p", MaxTurns: 20})
+	if i := slices.Index(a, "--max-turns"); i < 0 || a[i+1] != "20" {
+		t.Errorf("want --max-turns 20, got %q", a)
 	}
 }
 

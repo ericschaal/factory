@@ -44,6 +44,9 @@ func (c *Claude) Args(s Spec) []string {
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
 	}
+	if s.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
+	}
 	return append(toolArgs(args, s), "--", s.Prompt)
 }
 
