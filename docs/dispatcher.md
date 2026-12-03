@@ -60,7 +60,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **A run is judged by the bead's state, never by its exit code**
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs
-  (plan-beads), and it keeps the backlog in shape
+  (plan-beads); in `factory plan` what it files ready is a draft, out of
+  the pipeline until the lead says go when the conversation ends, outside
+  the planner's reach ([`pipeline.SettleDraft`](../internal/pipeline/draft.go)).
+  It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, makes the next item ready and adds ideas
   within the repo's `.factory/charter.md`. It only sees beads nobody has
