@@ -611,14 +611,17 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 	waits()
 	h.startsNone(3)
 	waits()
-	if got := h.press(id, "B"); !strings.Contains(got, "noted already") {
-		t.Errorf("a second B replied %q", got)
+	again := h.press(id, "B")
+	if !strings.Contains(again, "noted already") {
+		t.Errorf("a second B replied %q", again)
 	}
 	waits()
 
+	// The lead answers again by replying to that message.
 	n := len(runs())
-	if _, err := Answer(h.ctx, h.r, id, "Use the other API."); err != nil {
-		t.Fatal(err)
+	h.d.HandleReply(h.ctx, notify.Reply{Text: "Use the other API.", ReplyTo: again})
+	if b := h.show(id); b.Status != "open" || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after the reply: status %s, labels %v", b.Status, b.Labels)
 	}
 	h.until("ran again", 5, func() bool { return len(runs()) > n })
 	if got, want := runs()[n], chose+"\n\nUse the other API."; got != want {

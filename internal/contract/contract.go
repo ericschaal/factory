@@ -33,7 +33,6 @@ type Option struct {
 	Consequence string `json:"consequence" min:"1" desc:"What follows from it."`
 	// Lead is what the option asks the lead to do before the bead can go on:
 	// "" for none (the choice is the whole answer), LeadActs or LeadTakes.
-	// Only the dispatcher's own questions set it.
 	Lead string `json:"lead,omitempty" schema:"-"`
 }
 
