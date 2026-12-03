@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // Policy is what a run may do, for adapters whose CLI cannot hold Claude
@@ -300,27 +302,8 @@ func (p Policy) rulePath(spec string) string {
 // globMatch matches a path against a gitignore-style pattern: * within a
 // path element, ** across them.
 func globMatch(pattern, pth string) bool {
-	var b strings.Builder
-	b.WriteString("^")
-	for i := 0; i < len(pattern); i++ {
-		switch c := pattern[i]; {
-		case strings.HasPrefix(pattern[i:], "/**"):
-			b.WriteString("(?:/.*)?")
-			i += 2
-		case strings.HasPrefix(pattern[i:], "**"):
-			b.WriteString(".*")
-			i++
-		case c == '*':
-			b.WriteString("[^/]*")
-		case c == '?':
-			b.WriteString("[^/]")
-		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
-		}
-	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	return err == nil && re.MatchString(pth)
+	ok, err := doublestar.Match(pattern, pth)
+	return err == nil && ok
 }
 
 // commandMatch matches one command against a Bash rule's specifier with
