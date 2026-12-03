@@ -195,12 +195,7 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	if err != nil {
 		return err.Error()
 	}
-	var pr *github.PR
-	if u := s.PR; u != "" {
-		pr, err = r.GH.PR(ctx, u)
-	} else {
-		pr, err = r.GH.FindPR(ctx, "bead/"+id)
-	}
+	pr, err := r.findPR(ctx, b, s.PR)
 	if err != nil {
 		return err.Error()
 	}
