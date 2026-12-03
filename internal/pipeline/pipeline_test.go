@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -705,6 +706,12 @@ func TestClassify(t *testing.T) {
 	answered := hist(crashOnce[0], answer("Try again, the flaky test is fixed."))
 	if o := Classify("run-2", held, fold(answered...), Exit{}); o.Escalate {
 		t.Errorf("the lead's answer starts a fresh count: %+v", o)
+	}
+	if o := Classify("run-2", held, st(), Exit{Setup: errors.New("exit status 1")}); o.Kind != Failed || o.Mode != runrec.ModeCrash {
+		t.Errorf("setup failed: %+v", o)
+	}
+	if o := Classify("run-2", held, st(), Exit{Setup: errors.New("signal: killed"), Lost: true}); o.Kind != Interrupted {
+		t.Errorf("setup stopped by the dispatcher stopping: %+v", o)
 	}
 	if o := Classify("run-2", held, st(), Exit{Result: agent.Result{ResumeFailed: true}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)

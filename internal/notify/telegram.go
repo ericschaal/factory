@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 // KeychainService is the keychain item holding the bot token:
@@ -22,7 +23,7 @@ const KeychainService = "factory-telegram"
 
 // TokenFromKeychain reads the bot token from the macOS keychain.
 func TokenFromKeychain() (string, error) {
-	out, err := exec.Command("security", "find-generic-password", "-s", KeychainService, "-w").Output()
+	out, err := sh.Command(context.Background(), "security", "find-generic-password", "-s", KeychainService, "-w").Output()
 	if err != nil {
 		return "", fmt.Errorf("no Telegram token in the keychain (service %q): %w", KeychainService, err)
 	}

@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
@@ -25,14 +23,14 @@ import (
 
 var implementSchema = schema.For[contract.Implement]()
 
-// setupTimeout bounds the repo's setup command in a new worktree.
-const setupTimeout = 20 * time.Minute
-
 // implementJob is an implement run: its input, and its result once checked.
 type implementJob struct {
 	In  contract.ImplementInput `json:"input"`
 	out contract.Implement
 	wt  contract.Worktree
+	// setUp is the repo's setup command when the worktree is new: the run
+	// runs it before the agent starts.
+	setUp string
 }
 
 func (j *implementJob) skill() string   { return runrec.SkillImplement }
@@ -42,11 +40,13 @@ func (j *implementJob) schema() string  { return implementSchema }
 func (j *implementJob) tools() []string {
 	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}
 }
+func (j *implementJob) setup() string { return j.setUp }
 
 // cleanup keeps the worktree: the work in it is the bead's until it merges.
 func (j *implementJob) cleanup(*Repo) {}
 
-// prepareImplement readies the bead's worktree on its branch and gathers what
+// prepareImplement readies the bead's worktree on its branch, short of the
+// repo's setup command (the run's own goroutine runs that), and gathers what
 // the run needs: the bead, and in changes mode why it is back (the review's
 // items, the failed checks with their logs, or an update from the base, which
 // the dispatcher starts merging here).
@@ -88,11 +88,6 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
 		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
 	}
-	if fresh && in.Setup != "" {
-		if out, err := runSetup(ctx, wt, in.Setup); err != nil {
-			return nil, nil, fmt.Errorf("setup %q failed: %v: %s", in.Setup, err, oneLine(out, 400))
-		}
-	}
 	st, err := r.Git.WorktreeState(ctx, wt, "origin/"+base)
 	if err != nil {
 		return nil, nil, err
@@ -128,16 +123,11 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 			}
 		}
 	}
-	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
-}
-
-func runSetup(ctx context.Context, dir, command string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	j := &implementJob{In: in}
+	if fresh {
+		j.setUp = in.Setup
+	}
+	return j, map[string]string{"brief.md": in.Brief()}, nil
 }
 
 func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
