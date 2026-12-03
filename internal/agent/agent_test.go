@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -166,11 +168,41 @@ func TestArgsMaxTurns(t *testing.T) {
 
 func TestIsRunRejectsOtherProcesses(t *testing.T) {
 	// The test binary is not a claude process.
-	if isRun(os.Getpid(), time.Now()) {
+	if isRun(os.Getpid(), "claude", time.Now()) {
 		t.Fatal("matched a non-claude process")
 	}
 	if KillStale(filepath.Join(t.TempDir(), "missing.pid")) {
 		t.Fatal("missing pid file")
+	}
+}
+
+// KillStale stops a leftover run of whichever binary its adapter started.
+func TestKillStaleAnyAdapter(t *testing.T) {
+	bin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep binary")
+	}
+	cmd := exec.Command(bin, "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	pidFile := filepath.Join(t.TempDir(), "run.pid")
+
+	if os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); KillStale(pidFile) {
+		t.Fatal("a pid file with no binary is Claude's, and sleep is not claude")
+	}
+	writePID(pidFile, cmd.Process.Pid, bin)
+	if !KillStale(pidFile) {
+		t.Fatal("did not find the sleep run")
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the run is still alive")
 	}
 }
 

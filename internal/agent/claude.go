@@ -146,7 +146,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		return nil, err
 	}
 	if s.PIDPath != "" {
-		_ = os.WriteFile(s.PIDPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+		writePID(s.PIDPath, cmd.Process.Pid, c.bin())
 	}
 	r := &proc{cmd: cmd, log: logf, spec: s, done: make(chan struct{})}
 	go r.wait()
@@ -203,58 +203,6 @@ func (p *proc) Kill() {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		<-p.done
 	}
-}
-
-// KillStale stops a run left behind by an earlier dispatcher, from its pid
-// file. It reports whether a process was found.
-func KillStale(pidPath string) bool {
-	b, err := os.ReadFile(pidPath)
-	if err != nil {
-		return false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
-		return false
-	}
-	// After a reboot the pid may belong to something else: only signal it if
-	// it is still that run, a claude process that started when the pid file
-	// was written.
-	st, err := os.Stat(pidPath)
-	if err != nil {
-		return false
-	}
-	written := st.ModTime()
-	if !isRun(pid, written) {
-		return false
-	}
-	_ = os.Remove(pidPath)
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	for i := 0; i < 20 && isRun(pid, written); i++ {
-		time.Sleep(500 * time.Millisecond)
-	}
-	if isRun(pid, written) {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
-	return true
-}
-
-// isRun reports whether pid is a live claude process that started within a
-// minute before its pid file was written.
-func isRun(pid int, written time.Time) bool {
-	out, err := exec.Command("ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return false
-	}
-	line := strings.TrimSpace(string(out))
-	if len(line) < 24 || !strings.Contains(line[24:], "claude") {
-		return false
-	}
-	started, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(line[:24]), " "), time.Local)
-	if err != nil {
-		return false
-	}
-	d := written.Sub(started)
-	return d > -5*time.Second && d < time.Minute
 }
 
 // Ask runs a one-shot prompt with no tools.
