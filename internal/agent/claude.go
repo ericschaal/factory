@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -258,6 +259,44 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 		return "", fmt.Errorf("claude helper: %s", s)
 	}
 	return s, nil
+}
+
+// Probe sends model a one-word prompt from an empty directory with no tools.
+// A request the usage limit rejects costs nothing; one it accepts is a single
+// short turn.
+func (c *Claude) Probe(ctx context.Context, model string) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "factory-probe-")
+	if err != nil {
+		return Result{}, err
+	}
+	defer os.RemoveAll(dir)
+	logPath := filepath.Join(dir, "probe.log")
+	f, err := os.Create(logPath)
+	if err != nil {
+		return Result{}, err
+	}
+	cmd := exec.CommandContext(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
+		"--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
+	cmd.Dir = dir
+	cmd.Stdout, cmd.Stderr = f, f
+	cmd.WaitDelay = 5 * time.Second
+	runErr := cmd.Run()
+	f.Close()
+	var r Result
+	ParseLog(logPath, &r, time.Now())
+	if r.Limit {
+		return r, nil
+	}
+	if runErr != nil || r.IsError {
+		if runErr == nil {
+			runErr = errors.New(r.Text)
+		}
+		b, _ := os.ReadFile(logPath)
+		return r, &sh.Error{Cmd: "claude -p (limit probe)", Err: runErr, Stderr: string(b)}
+	}
+	return r, nil
 }
 
 // newSessionID is a random UUID, the form Claude Code takes for a session id.

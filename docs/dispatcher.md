@@ -74,6 +74,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   review by another model than the author's is a second opinion. That is a
   preference, not a rule: with no other model up, the author's reviews in a
   fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
+- **A usage limit can end early.** While a provider is at its limit, the
+  dispatcher probes it every few minutes with the model that hit it and
+  lifts the limit as soon as the probe gets through, so a limit reset by
+  hand needs no wait ([`probeLimits`](../internal/dispatch/dispatch.go));
+  `factory resume` lifts every limit at once.
 - **A stopped implement run is resumed, not redone.** When a restart or a
   usage limit stops one, the next run picks up its session on its model, in
   the worktree it left, instead of the model pick; a crash, a timeout or a

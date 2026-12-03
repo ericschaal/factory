@@ -95,6 +95,10 @@ type Backend interface {
 	// Ask runs a short one-shot prompt with no tools and returns the answer
 	// (the digest and other helper jobs).
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
+	// Probe checks, as cheaply as the provider allows, whether model is at
+	// its usage limit: Result.Limit and LimitReset say. An error means the
+	// check itself failed and says nothing about the limit.
+	Probe(ctx context.Context, model string) (Result, error)
 }
 
 // Backends returns a backend for each provider this build supports, keyed by
