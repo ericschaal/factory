@@ -268,6 +268,9 @@ func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 // the network is down); a failed call skips that piece until the next tick
 // and is never read as a transition.
 func (d *Dispatcher) Tick(ctx context.Context) {
+	// Runs that ended are applied first: a usage limit one hit must hold
+	// in the control state the starts below read.
+	d.superviseRuns(ctx)
 	ctrl, err := d.Control.Load()
 	if err != nil {
 		d.logf("control state: %v", err)
@@ -275,7 +278,6 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	}
 	d.probeLimits(ctx, ctrl)
 	d.resumeAfterLimit(ctx, ctrl)
-	d.superviseRuns(ctx)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
