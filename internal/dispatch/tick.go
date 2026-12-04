@@ -28,7 +28,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	d.heartbeat(ctx, r)
 	d.recover(ctx, r, inProgress)
-	d.dropRequested(ctx, r)
+	dropping := d.dropRequested(ctx, r)
 	d.noticeNewBeads(ctx, r)
 
 	open, err := r.BD.List(ctx, "open", "")
@@ -120,7 +120,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
 	d.closeDoneEpics(ctx, r, open)
-	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, blocked, open))
+	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
 	d.maybeRefine(ctx, r, ctrl, fetched)
 }
 
@@ -192,12 +192,13 @@ func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads
 // once; its end frees the claim (finish) and a later tick drops the bead.
 // Another claim is waited for. The lead hears once when a drop is done (a
 // dropped bead is closed and no longer listed), and once per distinct error
-// while it fails.
-func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
+// while it fails. It returns the beads it listed, as listed: those it drops
+// were not closed yet at the start of the tick.
+func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) []beads.Bead {
 	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.DropRequested)
 	if err != nil {
 		d.logf("%s: bd list drop requests: %v", r.Name, err)
-		return
+		return nil
 	}
 	for i := range bs {
 		b := &bs[i]
@@ -237,6 +238,7 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) {
 			d.send(ctx, n.Message())
 		}
 	}
+	return bs
 }
 
 // unreadable tells the lead, once, that a bead's stored state cannot be
