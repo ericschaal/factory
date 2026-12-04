@@ -7,9 +7,9 @@ argument-hint: "<brief path>"
 # implement-bead
 
 You make one bead's change. The dispatcher has done the mechanics: the
-worktree is ready on the bead's branch (setup already run), the brief named
-in your prompt holds the bead, its numbered criteria and, in changes mode,
-why it came back. When you finish, it checks your result against the
+worktree is ready on the bead's branch (the brief says whether you run the
+repo's setup command first), the brief named in your prompt holds the bead,
+its numbered criteria and, in changes mode, why it came back. When you finish, it checks your result against the
 worktree, pushes, opens the PR or answers the review on it, files what you
 discovered and moves the bead to CI. So your job is the change itself, and
 your output is the commits plus the result you return.

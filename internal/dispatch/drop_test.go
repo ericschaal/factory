@@ -607,7 +607,7 @@ func TestE2EDropStopsLiveRunAfterClaimLost(t *testing.T) {
 func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Taken", "t.txt", "t\n")
-	wt, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main")
+	wt, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +648,7 @@ func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
 func TestFinishDroppedUnclaimErrorDefersToRecover(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("UnclaimErr", "u.txt", "u\n")
-	wt, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main")
+	wt, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main")
 	if err != nil {
 		t.Fatal(err)
 	}

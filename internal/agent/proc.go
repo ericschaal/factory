@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,10 +14,12 @@ import (
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// start launches bin, in its own process group so Kill stops everything it
-// started, with its output in s.LogPath, and writes its pid file. parse reads
-// the log when the run exits.
-func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time)) (*proc, error) {
+// start launches bin with environment env, in its own process group so Kill
+// stops everything it started, with its output in s.LogPath, and writes its
+// pid file. When the run exits, blocks reads what its sandbox refused from
+// what it added to the log (see logBlocks), unless it is nil, and parse reads
+// the log.
+func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time), blocks func(io.Reader) []Block) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -24,10 +27,15 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if err != nil {
 		return nil, err
 	}
+	// A resumed run appends to the log of the turns before it.
+	logged := int64(0)
+	if fi, err := logf.Stat(); err == nil {
+		logged = fi.Size()
+	}
 	// Kill stops the run, not a context: this one is never done.
 	cmd := sh.Command(context.Background(), bin, args...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(append(os.Environ(), s.Env...), env...)
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
 		logf.Close()
@@ -36,7 +44,7 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if s.PIDPath != "" {
 		writePID(s.PIDPath, cmd.Process.Pid, bin)
 	}
-	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, done: make(chan struct{})}
+	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, logged: logged, spec: s, parse: parse, blocks: blocks, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
@@ -45,8 +53,10 @@ type proc struct {
 	cmd    *exec.Cmd
 	pgid   int // the run's process group: its leader is cmd
 	log    *os.File
+	logged int64 // the log's size when the run started
 	spec   Spec
 	parse  func(path string, r *agentrun.Result, now time.Time)
+	blocks func(io.Reader) []Block
 	done   chan struct{}
 	res    agentrun.Result
 	mu     sync.Mutex
@@ -73,6 +83,11 @@ func (p *proc) wait() {
 		if ee, ok := err.(*exec.ExitError); ok {
 			res.ExitCode = ee.ExitCode()
 		}
+	}
+	if p.blocks != nil {
+		// The lead reads these to tune the sandbox; the run's result does not
+		// depend on them.
+		_ = logBlocks(p.spec.LogPath, p.logged, p.blocks)
 	}
 	p.parse(p.spec.LogPath, &res, time.Now())
 	if res.SessionID == "" {

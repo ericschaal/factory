@@ -376,6 +376,79 @@ func behindPRIsUpdated(t *testing.T, strict bool) {
 	}
 }
 
+// Each run works in a plain clone of its own, and nothing it writes in the
+// clone's .git runs when the dispatcher takes its work: the branch is fetched
+// from the clone and pushed from the dispatcher's repository.
+func TestE2ENothingARunPlantsInItsCloneRuns(t *testing.T) {
+	h := newHarness(t, 2, true)
+	markers := t.TempDir()
+	h.tweak = func(_ contract.ImplementInput, s agent.Spec, _ *contract.Implement) {
+		if got := run(t, s.Dir, "git", "rev-parse", "--git-common-dir"); got != ".git" {
+			t.Errorf("the run's folder %s shares the .git at %s", s.Dir, got)
+		}
+		touch := func(name string) string { return "touch '" + filepath.Join(markers, name) + "'" }
+		for _, hook := range []string{"pre-push", "post-checkout", "post-merge", "reference-transaction"} {
+			writeFile(t, filepath.Join(s.Dir, ".git", "hooks", hook), "#!/bin/sh\n"+touch(hook)+"\n")
+			if err := os.Chmod(filepath.Join(s.Dir, ".git", "hooks", hook), 0o755); err != nil {
+				t.Error(err)
+			}
+		}
+		writeFile(t, filepath.Join(s.Dir, ".git", "fsmonitor.sh"), "#!/bin/sh\n"+touch("fsmonitor")+"\n")
+		if err := os.Chmod(filepath.Join(s.Dir, ".git", "fsmonitor.sh"), 0o755); err != nil {
+			t.Error(err)
+		}
+		run(t, s.Dir, "git", "config", "core.fsmonitor", filepath.Join(s.Dir, ".git", "fsmonitor.sh"))
+		run(t, s.Dir, "git", "config", "core.sshCommand", touch("ssh")+";")
+		// What the planting itself set off is the run's own doing.
+		entries, _ := os.ReadDir(markers)
+		for _, e := range entries {
+			os.Remove(filepath.Join(markers, e.Name()))
+		}
+	}
+	a := h.bead("Add a", "a.txt", "a\n")
+	b := h.bead("Add b", "b.txt", "b\n")
+	h.until("both merged", 40, h.closed(a, b))
+	if entries, _ := os.ReadDir(markers); len(entries) != 0 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("the dispatcher ran what a run planted in its clone: %v", names)
+	}
+}
+
+// The dispatcher does not run the repo's setup command: the brief hands it
+// to the run, which runs it in its sandbox, once for each new clone.
+func TestE2ESetupIsLeftToTheRun(t *testing.T) {
+	h := newHarness(t, 1, true)
+	ran := filepath.Join(t.TempDir(), "setup-ran")
+	h.r.Cfg.Commands.Setup = "touch " + ran
+	var briefs []contract.ImplementInput
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, _ *contract.Implement) { briefs = append(briefs, in) }
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "a.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	id := h.bead("Add a", "a.txt", "a\n")
+	h.until("merged", 40, h.closed(id))
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the dispatcher ran the repo's setup command")
+	}
+	if len(briefs) != 2 {
+		t.Fatalf("%d implement runs, want 2", len(briefs))
+	}
+	if !briefs[0].NewClone || !strings.Contains(briefs[0].Brief(), "Run `touch "+ran+"` in it first") {
+		t.Errorf("the first run was not told to set its new clone up:\n%s", briefs[0].Brief())
+	}
+	if briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "an earlier run ran `touch "+ran+"`") {
+		t.Errorf("the second run, in the kept clone, was told to set it up again:\n%s", briefs[1].Brief())
+	}
+}
+
 // GitHub dropped the event that starts CI: after NoChecksAfter, a PR the base
 // moved past is updated, which starts CI. The update moved the remote branch,
 // so the author's next run (CI failed on the new head) fast-forwards its
@@ -1300,7 +1373,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	wt := h.r.Git.WorktreePath(id)
 	writeFile(t, filepath.Join(wt, "h.txt"), "changed\n")
 	run(t, wt, "git", "commit", "-qam", "more")
-	run(t, wt, "git", "push", "-q")
+	run(t, wt, "git", "push", "-q", h.gh.remote, "HEAD:refs/heads/bead/"+id)
 	h.until("back to review and approved again", 10, func() bool {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Skill == runrec.SkillReview }) == 2 &&
 			h.show(id).Stage() == beads.StageMerge
@@ -2795,7 +2868,7 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 			h.until("the run to stop started", 40, func() bool { return stops.Load() == 1 && h.show(id).Status == "in_progress" })
 			h.d.Shutdown()
 			if c.dropTree {
-				h.r.Git.RemoveWorktree(h.ctx, h.r.Git.WorktreePath(id))
+				_ = h.r.Git.RemoveClone(h.ctx, h.r.Git.WorktreePath(id))
 			}
 			h.be.mu.Lock()
 			n, stopped := len(h.be.specs), h.be.specs[len(h.be.specs)-1]

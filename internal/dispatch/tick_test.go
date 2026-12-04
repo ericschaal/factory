@@ -321,9 +321,41 @@ exit 1
 	}
 }
 
-// The worktree and branches a closed bead left behind, because the cleanup
+// handedOver gives the bead a clone whose branch the dispatcher has fetched
+// and pushed, as after a done run.
+func (h *harness) handedOver(id string) string {
+	h.t.Helper()
+	wt, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.r.Git.CloneState(h.ctx, id, "bead/"+id, "origin/main"); err != nil {
+		h.t.Fatal(err)
+	}
+	run(h.t, h.repo, "git", "push", "-q", "origin", "bead/"+id)
+	return wt
+}
+
+// stuck makes the clone at path impossible to remove, and returns what makes
+// it removable again.
+func stuck(t *testing.T, path string) func() {
+	t.Helper()
+	dir := filepath.Join(path, "stuck")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "file"), "x\n")
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	free := func() { _ = os.Chmod(dir, 0o755) }
+	t.Cleanup(free)
+	return free
+}
+
+// The clone and branches a closed bead left behind, because the cleanup
 // on drop or merge failed, are removed on a later tick; one that fails again
-// is tried on the next tick. A bead that is not closed keeps its worktree.
+// is tried on the next tick. A bead that is not closed keeps its clone.
 func TestE2ELeftoverWorktreeOfClosedBeadIsCleaned(t *testing.T) {
 	h := newHarness(t, 1, false)
 	leftover := func(title string) string {
@@ -332,10 +364,7 @@ func TestE2ELeftoverWorktreeOfClosedBeadIsCleaned(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main"); err != nil {
-			t.Fatal(err)
-		}
-		run(t, h.repo, "git", "push", "-q", "origin", "bead/"+id)
+		h.handedOver(id)
 		return id
 	}
 	closed, open := leftover("Closed"), leftover("Open")
@@ -348,31 +377,30 @@ func TestE2ELeftoverWorktreeOfClosedBeadIsCleaned(t *testing.T) {
 			run(t, h.repo, "git", "ls-remote", "--heads", "origin", "bead/"+id) == ""
 	}
 
-	// A locked worktree is not removed by `worktree remove --force`, so the
-	// first cleanup fails.
-	run(t, h.repo, "git", "worktree", "lock", h.r.Git.WorktreePath(closed))
+	// The first cleanup fails.
+	free := stuck(t, h.r.Git.WorktreePath(closed))
 	h.tick()
-	if !exists(h.r.Git.WorktreePath(closed)) || branchGone(closed) {
-		t.Fatal("a locked worktree was removed")
+	if !exists(h.r.Git.WorktreePath(closed)) {
+		t.Fatal("a clone that cannot be removed was removed")
 	}
 	if !strings.Contains(h.out.String(), closed+": cleanup of a closed bead") {
 		t.Errorf("the failed cleanup was not logged:\n%s", h.out.String())
 	}
 
-	run(t, h.repo, "git", "worktree", "unlock", h.r.Git.WorktreePath(closed))
+	free()
 	h.tick()
 	if exists(h.r.Git.WorktreePath(closed)) {
-		t.Error("the closed bead's worktree is still there")
+		t.Error("the closed bead's clone is still there")
 	}
 	if !branchGone(closed) {
 		t.Error("the closed bead's branch is still there")
 	}
 	if !exists(h.r.Git.WorktreePath(open)) || branchGone(open) {
-		t.Error("the open bead's worktree or branch was removed")
+		t.Error("the open bead's clone or branch was removed")
 	}
 }
 
-// The local and remote branch of a closed bead whose worktree is already
+// The local and remote branch of a closed bead whose clone is already
 // gone, because the cleanup removed it but failed to delete the branch, are
 // removed on a later tick. A bead that is not closed keeps its branch.
 func TestE2ELeftoverBranchOfClosedBeadIsCleaned(t *testing.T) {
@@ -383,11 +411,9 @@ func TestE2ELeftoverBranchOfClosedBeadIsCleaned(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main"); err != nil {
+		if err := os.RemoveAll(h.handedOver(id)); err != nil {
 			t.Fatal(err)
 		}
-		run(t, h.repo, "git", "push", "-q", "origin", "bead/"+id)
-		run(t, h.repo, "git", "worktree", "remove", "--force", h.r.Git.WorktreePath(id))
 		return id
 	}
 	closed, open := leftover("Closed"), leftover("Open")
@@ -420,15 +446,11 @@ func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wt, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
+	wt := h.handedOver(id)
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
 		t.Fatal(err)
 	}
-	// A locked worktree is not removed by `worktree remove --force`.
-	run(t, h.repo, "git", "worktree", "lock", wt)
+	free := stuck(t, wt)
 	h.tick()
 	if h.show(id).Status != "closed" {
 		t.Fatalf("the bead was not dropped:\n%s", h.out.String())
@@ -444,10 +466,10 @@ func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
 	if n := strings.Count(h.out.String(), id+": cleanup of a closed bead"); n != 1 {
 		t.Errorf("the next tick retried the cleanup %d times, want 1:\n%s", n, h.out.String())
 	}
-	run(t, h.repo, "git", "worktree", "unlock", wt)
+	free()
 	h.tick()
 	if exists(wt) {
-		t.Error("the dropped bead's worktree is still there")
+		t.Error("the dropped bead's clone is still there")
 	}
 	if out := run(t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
 		t.Errorf("the dropped bead's branch is still there: %s", out)

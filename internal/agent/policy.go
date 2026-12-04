@@ -12,16 +12,16 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-// Policy is what a run may do, for adapters whose CLI cannot hold Claude
-// Code's tool rules itself: the adapter writes it next to the run's log and
-// names it in PolicyEnv, and `factory hook pretool` judges every tool call
-// against it before the call runs. The rules are Claude Code's.
+// Policy is what a confined run (Spec.Confined) may do, for adapters whose
+// CLI cannot hold Claude Code's tool rules itself: the adapter writes it next
+// to the run's log and names it in PolicyEnv, and `factory hook pretool`
+// judges every tool call against it before the call runs. The rules are
+// Claude Code's. A run that is not confined has its agent's sandbox instead.
 type Policy struct {
-	Dir      string   `json:"dir"`             // the run's working directory: relative paths resolve here
-	Confined bool     `json:"confined"`        // see Spec.Confined
-	Tools    []string `json:"tools,omitempty"` // a confined run's built-in tools
-	Allow    []string `json:"allow,omitempty"`
-	Deny     []string `json:"deny,omitempty"`
+	Dir   string   `json:"dir"`             // the run's working directory: relative paths resolve here
+	Tools []string `json:"tools,omitempty"` // the run's built-in tools
+	Allow []string `json:"allow,omitempty"`
+	Deny  []string `json:"deny,omitempty"`
 	// Protect are files and directories no tool may write and no command may
 	// name: the policy itself and the hook's configuration.
 	Protect []string `json:"protect,omitempty"`
@@ -30,9 +30,9 @@ type Policy struct {
 // PolicyEnv names the policy file in a run's environment.
 const PolicyEnv = "FACTORY_POLICY"
 
-// PolicyFor is the policy of a run of s.
+// PolicyFor is the policy of a confined run of s.
 func PolicyFor(s Spec, protect ...string) Policy {
-	return Policy{Dir: s.Dir, Confined: s.Confined, Tools: s.Tools, Allow: s.AllowedTools, Deny: s.DisallowedTools, Protect: protect}
+	return Policy{Dir: s.Dir, Tools: s.Tools, Allow: s.AllowedTools, Deny: s.DisallowedTools, Protect: protect}
 }
 
 // LoadPolicy reads a policy file and checks its rules.
@@ -101,21 +101,20 @@ var pathArgs = []string{"Path", "AbsolutePath", "TargetFile", "File", "Directory
 
 // Judge reports whether the call may run, and why not. A tool that needs no
 // permission (finish, agy's way of returning the result, among them) always
-// may. Any other tool needs an allow rule and no deny rule, except in an
-// unconfined run with no allow rules; a tool no rule can name has no allow
-// rule. A command runs only if every command in it would on its own.
+// may. Any other tool must be one of the run's tools, with an allow rule and
+// no deny rule; a tool no rule can name has no allow rule. A command runs
+// only if every command in it would on its own, and may not write a file by
+// redirecting, substitute a command's output or run code that cannot be
+// checked.
 func (p Policy) Judge(c ToolCall) (bool, string) {
 	fam, known := agyTools[c.Name]
 	if !known {
-		if !p.Confined && len(p.Allow) == 0 {
-			return true, ""
-		}
 		return false, c.Name + " is not one of this run's tools"
 	}
 	if fam.free {
 		return true, ""
 	}
-	if p.Confined && !p.hasTool(fam) {
+	if !p.hasTool(fam) {
 		return false, c.Name + " is not one of this run's tools"
 	}
 	var subjects []subject // what rule specifiers match: the path, or each command
@@ -147,13 +146,13 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 			}
 		}
 		sh := parseShell(line)
-		if p.Confined && sh.writes {
+		if sh.writes {
 			return false, "a confined run may not redirect output to a file"
 		}
-		if p.Confined && sh.substitutes {
+		if sh.substitutes {
 			return false, "a confined run may not use command substitution"
 		}
-		if sh.opaque && (p.Confined || len(p.Deny) > 0) {
+		if sh.opaque {
 			return false, "the command runs code that cannot be checked"
 		}
 		if len(sh.cmds) == 0 {
@@ -173,9 +172,6 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 				return false, describe(c.Name, s.text) + " is refused by " + r
 			}
 		}
-	}
-	if !p.Confined && len(p.Allow) == 0 {
-		return true, ""
 	}
 	for _, s := range subjects {
 		allowed := false

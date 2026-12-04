@@ -17,9 +17,10 @@ import (
 )
 
 // An implement run (new or changes) edits, commits and tests in the bead's
-// worktree and returns a contract.Implement. The dispatcher checks the
-// worktree against it, pushes, opens the PR or answers the review on it,
-// files the discovered beads, writes the record and moves the bead to CI.
+// clone and returns a contract.Implement. The dispatcher fetches the branch
+// from the clone into its own repository, checks it against the result,
+// pushes it from there, opens the PR or answers the review on it, files the
+// discovered beads, writes the record and moves the bead to CI.
 
 var implementSchema = schema.For[contract.Implement]()
 
@@ -28,9 +29,6 @@ type implementJob struct {
 	In  contract.ImplementInput `json:"input"`
 	out contract.Implement
 	wt  contract.Worktree
-	// setUp is the repo's setup command when the worktree is new: the run
-	// runs it before the agent starts.
-	setUp string
 }
 
 func (j *implementJob) skill() string   { return runrec.SkillImplement }
@@ -38,15 +36,15 @@ func (j *implementJob) mode() string    { return j.In.Mode }
 func (j *implementJob) workdir() string { return j.In.Worktree }
 func (j *implementJob) schema() string  { return implementSchema }
 func (j *implementJob) tools() []string {
-	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}
+	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash", "WebFetch", "WebSearch"}
 }
-func (j *implementJob) setup() string { return j.setUp }
 
-// cleanup keeps the worktree: the work in it is the bead's until it merges.
+// cleanup keeps the clone: the work in it is the bead's until it merges.
 func (j *implementJob) cleanup(*Repo) {}
 
-// prepareImplement readies the bead's worktree on its branch, short of the
-// repo's setup command (the run's own goroutine runs that), and gathers what
+// prepareImplement readies the bead's clone on its branch, short of the
+// repo's setup command (the run runs that itself, in its sandbox: the
+// dispatcher runs none of the repo's code), and gathers what
 // the run needs: the bead, and in changes mode why it is back (the review's
 // items, the failed checks with their logs, or an update from the base, which
 // the dispatcher starts merging here).
@@ -72,11 +70,11 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	_, statErr := os.Stat(r.Git.WorktreePath(b.ID))
 	fresh := os.IsNotExist(statErr)
 	base := r.Cfg.Repo.DefaultBranch
-	wt, err := r.Git.PrepareWorktree(ctx, b.ID, branch, base)
+	wt, isNew, err := r.Git.PrepareClone(ctx, b.ID, branch, base)
 	if err != nil {
 		return nil, nil, err
 	}
-	// A stopped run is resumed only in the worktree it left: in a fresh one
+	// A stopped run is resumed only in the clone it left: in a fresh one
 	// its edits are gone.
 	if fresh && s.Stopped != nil && lr.start.Session == s.Stopped.Session {
 		lr.start.Session = ""
@@ -98,7 +96,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
 		StoppedModel: stoppedModel,
 	}
-	st, err := r.Git.WorktreeState(ctx, wt, "origin/"+base)
+	st, err := r.Git.CloneState(ctx, b.ID, branch, "origin/"+base)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -123,21 +121,19 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 				}
 			}
 		case pipeline.ChangesUpdate:
-			conflicts, err := r.Git.MergeBase(ctx, wt, "origin/"+base)
+			replaced, conflicts, err := r.Git.MergeBase(ctx, b.ID, branch, "origin/"+base, isNew)
 			if err != nil {
 				return nil, nil, err
 			}
+			isNew = isNew || replaced
 			in.Merge = "clean"
 			if conflicts {
 				in.Merge = "conflicts"
 			}
 		}
 	}
-	j := &implementJob{In: in}
-	if fresh {
-		j.setUp = in.Setup
-	}
-	return j, map[string]string{"brief.md": in.Brief()}, nil
+	in.NewClone = isNew
+	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
 }
 
 func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
@@ -145,7 +141,7 @@ func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	st, err := r.Git.WorktreeState(ctx, j.In.Worktree, "origin/"+j.In.Base)
+	st, err := r.Git.CloneState(ctx, j.In.Bead.ID, j.In.Branch, "origin/"+j.In.Base)
 	if err != nil {
 		return err
 	}
@@ -160,8 +156,8 @@ func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
 // apply hands the work on. done: push, open the PR or rewrite its body and
 // answer the review on it, file the discovered beads, record, and on to CI. flaky: record the
 // claim (the CI triage reruns the jobs), and on to CI. escalate: record and
-// ask the lead; the work stays in the worktree. advanced: record and label
-// the bead tier:advanced at its stage; the work stays in the worktree.
+// ask the lead; the work stays in the clone. advanced: record and label
+// the bead tier:advanced at its stage; the work stays in the clone.
 func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
 	r, in, out := lr.repo, j.In, j.out
 	filed, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered)
@@ -173,7 +169,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		prURL = in.PR.URL
 	}
 	if out.Outcome == "done" {
-		if err := r.Git.Push(ctx, in.Worktree, in.Branch); err != nil {
+		if err := r.Git.Push(ctx, in.Branch); err != nil {
 			return failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
 		}
 		if in.PR == nil {

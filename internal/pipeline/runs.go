@@ -207,9 +207,6 @@ type Exit struct {
 	Result   agentrun.Result
 	TimedOut bool // killed at the run timeout
 	Lost     bool // the dispatcher restarted or stopped while it ran
-	// Setup is why a run that first runs the repo's setup command started no
-	// agent: setup failed or was stopped, or the agent then failed to start.
-	Setup error
 }
 
 // Outcome kinds.

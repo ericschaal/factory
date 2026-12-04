@@ -80,7 +80,7 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 			id := h.bead(c.name, "f.txt", "x\n")
 			b := h.show(id)
 			if !c.fresh {
-				if _, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main"); err != nil {
+				if _, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main"); err != nil {
 					t.Fatal(err)
 				}
 			}

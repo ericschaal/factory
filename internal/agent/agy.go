@@ -20,11 +20,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Agy runs Antigravity's CLI headless: agy -p. agy has no allow lists, and
-// its sandbox refuses the commits a worktree makes in the main repo's .git,
-// so a run proceeds on every tool call and the factory's PreToolUse hook
-// (factory hook pretool, in agy's global hooks file) judges each call
-// against the run's Policy.
+// Agy runs Antigravity's CLI headless: agy -p. A sandboxed run starts in
+// agy's own sandbox (agySandbox). agy has no allow lists, so a confined run
+// proceeds on every tool call and the factory's PreToolUse hook (factory hook
+// pretool, in agy's global hooks file) judges each call against the run's
+// Policy.
 type Agy struct {
 	Bin       string // default "agy"
 	Factory   string // the factory binary the hook runs; default this executable
@@ -45,16 +45,20 @@ func (a *Agy) Interactive(Spec) (*exec.Cmd, error) {
 	return nil, errors.ErrUnsupported
 }
 
-// alwaysProceed turns agy's own permission checks off for one run: the hook
-// is the guard.
+// alwaysProceed turns agy's own permission checks off for a confined run:
+// the hook is the guard.
 const alwaysProceed = `{"toolPermission":"always-proceed"}`
 
-// Args builds the command line for a spec and its prompt. agy runs commands
-// in the first workspace path in sorted order, so the run's directory is the
-// only one. agy -p takes the next argument as its prompt, so the prompt is
+// Args builds the command line for a spec, its prompt and its settings
+// (agySandbox, with --sandbox, or alwaysProceed). agy runs commands in the
+// first workspace path in sorted order, so the run's directory is the only
+// one. agy -p takes the next argument as its prompt, so the prompt is
 // attached to it.
-func (a *Agy) Args(s Spec, prompt string) []string {
-	args := []string{"--output-format", "stream-json", "--model", s.Model, "--add-dir", s.Dir, "--settings", alwaysProceed}
+func (a *Agy) Args(s Spec, prompt, settings string) []string {
+	args := []string{"--output-format", "stream-json", "--model", s.Model, "--add-dir", s.Dir, "--settings", settings}
+	if sandboxed(s) {
+		args = append(args, "--sandbox")
+	}
 	if s.Resume {
 		args = append(args, "--conversation", s.SessionID)
 	}
@@ -156,8 +160,8 @@ func policyPath(logPath string) string {
 	return strings.TrimSuffix(logPath, filepath.Ext(logPath)) + ".policy.json"
 }
 
-// setup makes sure the hook is in agy's hooks file before every run, since
-// the run proceeds unguarded without it, and writes the run's policy,
+// setup makes sure the hook is in agy's hooks file before a confined run,
+// since the run proceeds unguarded without it, and writes the run's policy,
 // returning the environment that names it to the hook.
 func (a *Agy) setup(s Spec, file string) ([]string, error) {
 	hooks := a.HooksFile
@@ -199,17 +203,25 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume {
 		s.SessionID = ""
 	}
+	if sandboxed(s) {
+		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + SandboxNote)
+	}
 	prompt, err := agyPrompt(s)
 	if err != nil {
 		return nil, err
 	}
-	env, err := a.setup(s, policyPath(s.LogPath))
+	settings, env := alwaysProceed, []string(nil)
+	if sandboxed(s) {
+		settings, err = agySandbox(s)
+	} else {
+		env, err = a.setup(s, policyPath(s.LogPath))
+	}
 	if err != nil {
 		return nil, err
 	}
-	return start(a.bin(), a.Args(s, prompt), s, env, func(path string, r *agentrun.Result, _ time.Time) {
+	return start(a.bin(), a.Args(s, prompt, settings), s, runEnv(s, nil, env...), func(path string, r *agentrun.Result, _ time.Time) {
 		a.exited(path, r, s.Model)
-	})
+	}, sandboxBlocks(s, agyBlocks))
 }
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from
@@ -411,7 +423,7 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 	if err != nil {
 		return "", err
 	}
-	cmd := sh.Command(ctx, a.bin(), a.Args(s, prompt)...)
+	cmd := sh.Command(ctx, a.bin(), a.Args(s, prompt, alwaysProceed)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	var stderr bytes.Buffer

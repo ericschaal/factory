@@ -28,9 +28,6 @@ type job interface {
 	workdir() string
 	schema() string
 	tools() []string
-	// setup is the command to run in workdir before the agent first starts,
-	// or "".
-	setup() string
 	// check decodes raw against the schema, holds it against the input and
 	// the state the run left, and keeps the result for apply.
 	check(ctx context.Context, r *Repo, raw []byte) error
@@ -49,10 +46,11 @@ func (f failRun) Error() string { return f.why }
 
 var errNoResult = errors.New("the run ended without returning a result")
 
-// Agents may not do what the dispatcher does for them. Pattern rules are a
-// second line: the brief and the skills say it too.
-var forbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)", "Bash(gh pr review:*)",
-	"Bash(gh pr merge:*)", "Bash(gh pr close:*)", "Bash(gh pr edit:*)", "Bash(bd:*)"}
+// Agents may not do what the dispatcher does for them: push, write to
+// GitHub or to bd. Their sandbox is what stops them (no credentials, no
+// write outside their clone); these rules refuse the plain attempt at once,
+// and agent.SandboxNote tells them why.
+var forbidden = []string{"Bash(git push:*)", "Bash(gh:*)", "Bash(bd:*)"}
 
 func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id) }
 func briefPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "brief.md") }
@@ -131,7 +129,7 @@ func (d *Dispatcher) spec(lr *liveRun, prompt string, resume bool) agent.Spec {
 	r, j := lr.repo, lr.job
 	return agent.Spec{Dir: j.workdir(), Prompt: prompt,
 		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(),
-		AddDirs: []string{r.Path, r.Git.WorktreesDir()}, AllowedTools: j.tools(), DisallowedTools: forbidden,
+		AddDirs: []string{runDir(r, lr.id)}, AllowedTools: j.tools(), DisallowedTools: forbidden,
 		PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
 }
 
@@ -166,7 +164,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 		}
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
 		lr.done = make(chan agentrun.Result, 1)
-		if serr := d.startAgent(ctx, lr, d.spec(lr, pipeline.RepairPrompt(rerr), true), ""); serr == nil {
+		if serr := d.startAgent(ctx, lr, d.spec(lr, pipeline.RepairPrompt(rerr), true)); serr == nil {
 			d.mu.Lock()
 			d.runs[lr.id] = lr
 			d.mu.Unlock()
