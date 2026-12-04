@@ -2,7 +2,7 @@
 
 - Round 1 of 3.
 - PR #121 "feat(dispatch): delete daily digests older than a week (factory-q7d)": https://github.com/ericschaal/factory/pull/121
-- Head under review: 9c41d0e2b7a35f86c1e04d9a2f5b8e3c7d6a1f0b, on base main. It is checked out, detached, in the working directory /Users/eschaal/src/factory.worktrees/review-factory-q7d.
+- Head under review: 9c41d0e2b7a35f86c1e04d9a2f5b8e3c7d6a1f0b, on base main. It is checked out in the working directory /work/repo, on a branch of its own.
 - CI: every required check passed at the head (go).
 - The PR's diff against its base is `pr.diff`, next to this brief.
 

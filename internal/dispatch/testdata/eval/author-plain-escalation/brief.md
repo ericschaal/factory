@@ -1,7 +1,7 @@
 # Implement brief: factory-e34 — Approve AskUserQuestion in the factory plan session with a PreToolUse hook
 
 - Mode: new.
-- Worktree: /work/factory-e34, on branch bead/factory-e34 (base main), at 0de336032f71035ed0b39e47ff107960cd6697225d7eca07590173873052fdcf. Work only there.
+- Worktree: /work/repo, your own clone of the repository, on branch bead/factory-e34 (base main), at 0de336032f71035ed0b39e47ff107960cd6697225d7eca07590173873052fdcf. Work only there, and commit there: the dispatcher takes the branch from it.
 - No PR yet: the dispatcher opens it from your result.
 - Test command: `test -z "$(gofmt -l .)" && go vet ./... && go tool staticcheck ./... && go test ./...`. It must pass at the head you hand over.
 

@@ -171,7 +171,7 @@ func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) b
 }
 
 // postMerge closes out a merged bead: files the beads its state holds to
-// file and the merge review's follow-ups, removes the worktree and branch,
+// file and the merge review's follow-ups, removes the workspace and branch,
 // closes the bead; the tick closes its epic (closeDoneEpics). Each step can
 // run twice; the bead is closed last so a tick that dies halfway is finished
 // by the next one.

@@ -47,8 +47,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.DropDependent`](../internal/pipeline/drop.go)).
 - **Agents judge and write code; the dispatcher does the rest.** A run gets a
   brief and returns a result typed by [internal/contract](../internal/contract),
-  checked before it is applied. Agents may not push, write to PRs or run bd,
-  so nothing bypasses that check.
+  checked before it is applied. Implement, review and refinement runs work in
+  containers with no credentials ([containers.md](containers.md)), so they
+  cannot push, write to PRs or run bd, and nothing bypasses that check. The
+  product owner's confined runs stay on the host, on an allow list.
 - **Approval is derived, not stored**
   ([`gitx.CleanUpdate`](../internal/gitx/gitx.go)): the last review said
   `merge` and the head is the reviewed head or exactly it merged with the

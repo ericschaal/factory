@@ -79,9 +79,6 @@ func TestE2ERefine(t *testing.T) {
 			return h.implement // the bead refinement made ready
 		}
 		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
-			if !slices.Equal(s.AllowedTools, []string{"Read", "Grep", "Glob"}) || !slices.Contains(s.DisallowedTools, "Bash") {
-				t.Errorf("tools: %v, refused %v", s.AllowedTools, s.DisallowedTools)
-			}
 			if !s.Resume {
 				if s.Skill != "refine-backlog" {
 					t.Errorf("skill %q", s.Skill)

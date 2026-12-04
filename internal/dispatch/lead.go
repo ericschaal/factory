@@ -353,7 +353,7 @@ func tooLateToDrop(tag string, b *beads.Bead) string {
 }
 
 // dropBead is the one drop step: close the bead's PR with a comment if it
-// is open, remove the worktree and branches, take the beads it blocks out of
+// is open, remove the workspace and branches, take the beads it blocks out of
 // the queue (unreadyDependents), close the bead as dropped for why, and strip
 // its pipeline labels: those the next tick does not need to retry the drop
 // before the close, the rest after (pipeline.DropLabelsSplit). A PR that

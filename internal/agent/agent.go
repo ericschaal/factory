@@ -34,9 +34,10 @@ type Spec struct {
 	Confined     bool
 	Tools        []string
 	SystemPrompt string // appended to the agent's system prompt
-	// Container, unless nil, runs a run that is not confined in a container;
-	// Dir, AddDirs and the tool lists then do not apply to it. agy's prompt
-	// still takes its skill from PluginDir, naming the image's paths.
+	// Container is where a run that is not confined runs; Start refuses such
+	// a run without one. Dir, AddDirs and the tool lists do not apply to it.
+	// agy's prompt still takes its skill from PluginDir, naming the image's
+	// paths. A confined run runs on the host and ignores it.
 	Container *Container
 }
 
@@ -58,16 +59,22 @@ type Backend interface {
 	// the provider's structured output for it, which the provider checks
 	// against the schema; without, the model's text.
 	Ask(ctx context.Context, dir, model, prompt, schema string) (string, error)
-	// Probe checks, as cheaply as the provider allows, whether model is at
+	// Probe checks, as cheaply as the provider allows, whether s.Model is at
 	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
-	// check itself failed and says nothing about the limit.
-	Probe(ctx context.Context, model string) (agentrun.Result, error)
+	// check itself failed and says nothing about the limit. When
+	// ProbeContained says so, it asks in s.Container, a volume with no
+	// clone; otherwise on the host.
+	Probe(ctx context.Context, s Spec) (agentrun.Result, error)
 	// Interactive builds the command for a session the lead talks to in the
 	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
 	// connects the terminal and runs it. errors.Is finds
 	// errors.ErrUnsupported when the provider has no such session.
 	Interactive(s Spec) (*exec.Cmd, error)
 }
+
+// ProbeContained reports whether provider's Probe asks in a container:
+// agy is signed in only in containers.
+func ProbeContained(provider string) bool { return provider == "agy" }
 
 // Backends returns a backend for each provider this build supports, keyed by
 // the provider prefix of a pinned model id (see agentrun.Split). The dispatcher and the

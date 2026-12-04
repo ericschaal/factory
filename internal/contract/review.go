@@ -304,7 +304,7 @@ func (in ReviewInput) Brief() string {
 	fmt.Fprintf(&b, "# Review brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
 	fmt.Fprintf(&b, "- Round %d of %d.\n", in.Round, in.MaxRounds)
 	fmt.Fprintf(&b, "- PR #%d %q: %s\n", in.PR.Number, in.PR.Title, in.PR.URL)
-	fmt.Fprintf(&b, "- Head under review: %s, on base %s. It is checked out, detached, in the working directory %s.\n", in.PR.Head, in.PR.Base, in.Worktree)
+	fmt.Fprintf(&b, "- Head under review: %s, on base %s. It is checked out in the working directory %s, on a branch of its own.\n", in.PR.Head, in.PR.Base, in.Worktree)
 	fmt.Fprintf(&b, "- CI: every required check passed at the head (%s).\n", strings.Join(in.Checks, ", "))
 	b.WriteString("- The PR's diff against its base is `pr.diff`, next to this brief.\n")
 	if in.Round > 1 {

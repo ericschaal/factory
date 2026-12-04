@@ -176,9 +176,14 @@ func (d Docker) VolumeExists(ctx context.Context, name string) (bool, error) {
 	return err == nil, err
 }
 
-// VolumeCreate creates a named volume; one that exists is kept.
-func (d Docker) VolumeCreate(ctx context.Context, name string) error {
-	_, err := d.Output(ctx, "volume", "create", name)
+// VolumeCreate creates a named volume labelled with the factory home home,
+// unless it is ""; one that exists is kept, with its labels.
+func (d Docker) VolumeCreate(ctx context.Context, name, home string) error {
+	labels, err := homeArgs(home)
+	if err != nil {
+		return err
+	}
+	_, err = d.Output(ctx, append(append([]string{"volume", "create"}, labels...), name)...)
 	return err
 }
 
@@ -191,16 +196,18 @@ func (d Docker) VolumeRemove(ctx context.Context, name string) error {
 	return err
 }
 
-// Volumes lists the named volumes whose names start with prefix.
-func (d Docker) Volumes(ctx context.Context, prefix string) ([]string, error) {
-	out, err := d.Output(ctx, "volume", "ls", "--quiet")
+// Volumes lists the named volumes whose names start with prefix, each with
+// the factory home that labels it, "" for none.
+func (d Docker) Volumes(ctx context.Context, prefix string) (map[string]string, error) {
+	out, err := d.Output(ctx, "volume", "ls", "--format", `{{.Name}}\t{{.Label "`+HomeLabel+`"}}`)
 	if err != nil {
 		return nil, err
 	}
-	var vs []string
-	for _, v := range strings.Fields(string(out)) {
-		if strings.HasPrefix(v, prefix) {
-			vs = append(vs, v)
+	vs := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		name, home, _ := strings.Cut(line, "\t")
+		if name != "" && strings.HasPrefix(name, prefix) {
+			vs[name] = home
 		}
 	}
 	return vs, nil

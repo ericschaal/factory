@@ -38,7 +38,7 @@ func TestClaudeProbe(t *testing.T) {
 		{"probe failed", "allowed.jsonl", 2, false, time.Time{}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := (&Claude{Bin: fakeClaude(t, c.log, c.code)}).Probe(context.Background(), "claude-opus-5-5")
+			r, err := (&Claude{Bin: fakeClaude(t, c.log, c.code)}).Probe(context.Background(), Spec{Model: "claude-opus-5-5"})
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err = %v, want error %v", err, c.wantErr)
 			}
