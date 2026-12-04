@@ -13,9 +13,9 @@ import (
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// start launches bin, in its own process group so Kill stops everything it
-// started, with its output in s.LogPath, and writes its pid file. parse reads
-// the log when the run exits.
+// start launches bin with environment env, in its own process group so Kill
+// stops everything it started, with its output in s.LogPath, and writes its
+// pid file. parse reads the log when the run exits.
 func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time)) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
@@ -27,7 +27,7 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	// Kill stops the run, not a context: this one is never done.
 	cmd := sh.Command(context.Background(), bin, args...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(append(os.Environ(), s.Env...), env...)
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
 		logf.Close()

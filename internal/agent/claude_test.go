@@ -210,19 +210,26 @@ func TestArgsPutPromptLast(t *testing.T) {
 }
 
 // The command line of each run the factory starts, as it was when the
-// dispatcher wrote the slash command into the prompt itself.
+// dispatcher wrote the slash command into the prompt itself. A run that is
+// not confined starts in the sandbox: its settings stand in for --add-dir and
+// for the file-editing tools.
 func TestArgs(t *testing.T) {
+	job := Spec{Dir: "/w/b-1", Model: "claude-opus-5-5", Skill: "implement-bead", Prompt: "/r/brief.md", SessionID: "s-1", JSONSchema: "{}",
+		AddDirs: []string{"/r", "/w"}, AllowedTools: []string{"Read", "Edit", "Write", "Bash"}, DisallowedTools: []string{"Bash(bd:*)"}, PluginDir: "/p"}
+	repair := Spec{Dir: "/w/b-1", Model: "claude-opus-5-5", Prompt: "Your result was rejected.", SessionID: "s-1", Resume: true, JSONSchema: "{}"}
 	for _, c := range []struct {
 		name string
 		spec Spec
 		want []string
 	}{
-		{"job", Spec{Model: "claude-opus-5-5", Skill: "implement-bead", Prompt: "/r/brief.md", SessionID: "s-1", JSONSchema: "{}",
-			AddDirs: []string{"/r", "/w"}, AllowedTools: []string{"Read"}, DisallowedTools: []string{"Bash(bd:*)"}, PluginDir: "/p"},
+		{"job", job,
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-1", "--plugin-dir", "/p",
-				"--add-dir", "/r", "--add-dir", "/w", "--json-schema", "{}", "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Read", "--", "/factory:implement-bead /r/brief.md"}},
-		{"repair turn", Spec{Model: "claude-opus-5-5", Prompt: "Your result was rejected.", SessionID: "s-1", Resume: true, JSONSchema: "{}"},
-			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--resume", "s-1", "--json-schema", "{}", "--", "Your result was rejected."}},
+				"--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(job), "--json-schema", "{}",
+				"--append-system-prompt", SandboxNote, "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Read,Bash", "--", "/factory:implement-bead /r/brief.md"}},
+		{"repair turn", repair,
+			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--resume", "s-1",
+				"--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(repair), "--json-schema", "{}",
+				"--append-system-prompt", SandboxNote, "--", "Your result was rejected."}},
 		{"headless owner", Spec{Model: "claude-opus-5-5", Skill: "plan-beads", Prompt: "plan x", SessionID: "s-2", PluginDir: "/p",
 			Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"}},
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-2", "--plugin-dir", "/p",

@@ -18,20 +18,27 @@ func TestAgyArgs(t *testing.T) {
 	a := &Agy{}
 	s := Spec{Dir: "/w/wt", Model: "gemini-4-neon-low", AddDirs: []string{"/w/repo", "/w/wts"}, JSONSchema: `{"type":"object"}`}
 	cases := []struct {
-		name   string
-		resume bool
-		want   []string
+		name     string
+		resume   bool
+		confined bool
+		want     []string
 	}{
-		{"new", false, []string{"--output-format", "stream-json", "--model", "gemini-4-neon-low", "--add-dir", "/w/wt",
+		{"sandboxed", false, false, []string{"--output-format", "stream-json", "--model", "gemini-4-neon-low", "--add-dir", "/w/wt",
+			"--settings", "{}", "--sandbox", "--json-schema", `{"type":"object"}`, "-p=-go"}},
+		{"new", false, true, []string{"--output-format", "stream-json", "--model", "gemini-4-neon-low", "--add-dir", "/w/wt",
 			"--settings", `{"toolPermission":"always-proceed"}`, "--json-schema", `{"type":"object"}`, "-p=-go"}},
-		{"resume", true, []string{"--output-format", "stream-json", "--model", "gemini-4-neon-low", "--add-dir", "/w/wt",
+		{"resume", true, true, []string{"--output-format", "stream-json", "--model", "gemini-4-neon-low", "--add-dir", "/w/wt",
 			"--settings", `{"toolPermission":"always-proceed"}`, "--conversation", "c1", "--json-schema", `{"type":"object"}`, "-p=-go"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := s
-			s.Resume, s.SessionID = c.resume, "c1"
-			if got := a.Args(s, "-go"); !slices.Equal(got, c.want) {
+			s.Resume, s.SessionID, s.Confined = c.resume, "c1", c.confined
+			settings := alwaysProceed
+			if !c.confined {
+				settings = "{}"
+			}
+			if got := a.Args(s, "-go", settings); !slices.Equal(got, c.want) {
 				t.Fatalf("Args =\n%q\nwant\n%q", got, c.want)
 			}
 		})
@@ -216,12 +223,12 @@ echo '{"event":"result","result":{"conversation_id":"c9","status":"SUCCESS","res
 	return bin
 }
 
-// Start writes the run's policy and installs the hook; the run's environment
-// names both to the hook.
+// Start writes a confined run's policy and installs the hook; the run's
+// environment names both to the hook.
 func TestAgyStart(t *testing.T) {
 	dir := t.TempDir()
 	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
-	s := Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", SessionID: "ignored", AllowedTools: []string{"Read"},
+	s := Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", SessionID: "ignored", Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"},
 		DisallowedTools: []string{"Bash(git push:*)"}, LogPath: filepath.Join(dir, "runs", "r1.log"), PIDPath: filepath.Join(dir, "r1.pid")}
 	run, err := a.Start(t.Context(), s)
 	if err != nil {
@@ -240,7 +247,7 @@ func TestAgyStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Policy{Dir: dir, Allow: []string{"Read"}, Deny: []string{"Bash(git push:*)"}, Protect: []string{policy, a.HooksFile}}
+	want := Policy{Dir: dir, Confined: true, Tools: []string{"Read"}, Allow: []string{"Read"}, Deny: []string{"Bash(git push:*)"}, Protect: []string{policy, a.HooksFile}}
 	pj, _ := json.Marshal(p)
 	wj, _ := json.Marshal(want)
 	if string(pj) != string(wj) {
@@ -258,7 +265,7 @@ func TestAgyStartReinstallsHook(t *testing.T) {
 	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
 	start := func(name string) {
 		t.Helper()
-		run, err := a.Start(t.Context(), Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", LogPath: filepath.Join(dir, name+".log")})
+		run, err := a.Start(t.Context(), Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", Confined: true, LogPath: filepath.Join(dir, name+".log")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -330,5 +337,41 @@ func TestAgyAsk(t *testing.T) {
 func TestAgyHasNoInteractiveSession(t *testing.T) {
 	if _, err := (&Agy{}).Interactive(Spec{}); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("Interactive = %v, want errors.ErrUnsupported", err)
+	}
+}
+
+// A sandboxed run starts in agy's sandbox with its own settings, and without
+// the hook's policy.
+func TestAgyStartSandboxed(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agy")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"policy=$FACTORY_POLICY\" >&2\nprintf '%s\\n' \"$@\" >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agy{Bin: bin, HooksFile: filepath.Join(dir, "hooks.json")}
+	s := Spec{Dir: dir, Model: "gemini-4-neon-low", Prompt: "go", DisallowedTools: []string{"Bash(git push:*)"},
+		LogPath: filepath.Join(dir, "runs", "r1.log")}
+	run, err := a.Start(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Wait()
+	log, _ := os.ReadFile(s.LogPath)
+	settings, err := agySandbox(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"policy=\n", "\n--sandbox\n", "\n" + settings + "\n", SandboxNote} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("the run's command line and environment lack %q:\n%s", want, log)
+		}
+	}
+	if _, err := os.Stat(a.HooksFile); err == nil {
+		t.Error("a sandboxed run installed the hook")
+	}
+
+	s.DisallowedTools = []string{"Read(/x)"}
+	if _, err := a.Start(t.Context(), s); err == nil {
+		t.Error("a run started without a rule agy cannot express")
 	}
 }
