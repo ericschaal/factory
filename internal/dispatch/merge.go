@@ -171,9 +171,10 @@ func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) b
 }
 
 // postMerge closes out a merged bead: files the beads its state holds to
-// file and the merge review's follow-ups, removes the worktree and branch, closes the bead, then its epic if
-// this was the last open child. Each step can run twice; the bead is closed
-// last so a tick that dies halfway is finished by the next one.
+// file and the merge review's follow-ups, removes the worktree and branch,
+// closes the bead; the tick closes its epic (closeDoneEpics). Each step can
+// run twice; the bead is closed last so a tick that dies halfway is finished
+// by the next one.
 func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	b, pr := v.Bead, v.PR
 	sha := ""
@@ -229,24 +230,4 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		return
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "merged", Link: pr.URL})
-
-	if b.Parent == "" {
-		if full, err := r.BD.Show(ctx, b.ID); err == nil {
-			b.Parent = full.Parent
-		}
-	}
-	if b.Parent != "" {
-		kids, err := r.BD.Children(ctx, b.Parent)
-		if err != nil {
-			return
-		}
-		for _, k := range kids {
-			if k.Status != "closed" {
-				return
-			}
-		}
-		if err := r.BD.Close(ctx, b.Parent, actorDispatcher, "Every child merged; last was "+b.ID); err == nil {
-			_ = r.Log.Add(events.Event{Bead: b.Parent, Event: events.BeadClosed, Detail: "epic complete"})
-		}
-	}
 }
