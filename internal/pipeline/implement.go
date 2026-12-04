@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/ericschaal/factory/internal/agentrun"
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 )
 
@@ -18,7 +18,7 @@ func DecideImplement(stage string, out contract.Implement) (Action, string) {
 		if out.Flaky != nil {
 			handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
 		}
-		return Move{From: stage, To: beads.StageCI}, handoff
+		return Move{From: stage, To: beadtype.StageCI}, handoff
 	case "escalate":
 		handoff := "escalated"
 		if out.Question != nil {
@@ -28,7 +28,7 @@ func DecideImplement(stage string, out contract.Implement) (Action, string) {
 	case contract.OutcomeAdvanced:
 		return HandUp{Stage: stage}, "handed up to the advanced models: " + out.Advanced
 	default:
-		return Move{From: stage, To: beads.StageCI}, strings.TrimSpace(out.Summary)
+		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
 	}
 }
 
@@ -62,7 +62,7 @@ func ChangesRun(v View, p Policy) (model, session string, ok bool) {
 // outTiered reports whether model, the author's, is below the bead's tier:
 // the bead is advanced, not pinned, and model is not an advanced one.
 func outTiered(v View, p Policy, model string) bool {
-	return v.Bead.Has(beads.TierAdvanced) && v.Bead.ModelOverride() == "" && !slices.Contains(p.Models.ImplementAdvanced, model)
+	return v.Bead.Has(beadtype.TierAdvanced) && v.Bead.ModelOverride() == "" && !slices.Contains(p.Models.ImplementAdvanced, model)
 }
 
 // resumable is the stopped implement run the next one resumes, nil for a

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -155,16 +155,16 @@ var ErrStateUnreadable = errors.New("unreadable state")
 
 // LoadState reads the state stored on a bead. ok is false when the bead has
 // none. A state this dispatcher cannot read is an error, never a guess.
-func LoadState(b *beads.Bead) (s State, ok bool, err error) {
-	raw, ok := b.Metadata[beads.MetaKey]
+func LoadState(b *beadtype.Bead) (s State, ok bool, err error) {
+	raw, ok := b.Metadata[beadtype.MetaKey]
 	if !ok || len(raw) == 0 || string(raw) == "null" {
 		return State{}, false, nil
 	}
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return State{}, true, fmt.Errorf("%s: metadata %s: %w: %v", b.ID, beads.MetaKey, ErrStateUnreadable, err)
+		return State{}, true, fmt.Errorf("%s: metadata %s: %w: %v", b.ID, beadtype.MetaKey, ErrStateUnreadable, err)
 	}
 	if s.V != StateVersion {
-		return State{}, true, fmt.Errorf("%s: metadata %s: %w: version %d, this dispatcher reads %d", b.ID, beads.MetaKey, ErrStateUnreadable, s.V, StateVersion)
+		return State{}, true, fmt.Errorf("%s: metadata %s: %w: version %d, this dispatcher reads %d", b.ID, beadtype.MetaKey, ErrStateUnreadable, s.V, StateVersion)
 	}
 	return s, true, nil
 }
@@ -215,7 +215,7 @@ func Step(s State, e Event) State {
 	case runrec.SkillImplement:
 		// An escalation or a hand-up hands nothing on: the next run still
 		// owes the review items, CI failures or update.
-		if d.Outcome != beads.NeedsHuman && !handedUp {
+		if d.Outcome != beadtype.NeedsHuman && !handedUp {
 			s.Changes = ""
 		}
 		s.HandedUp = ""
@@ -257,7 +257,7 @@ func Step(s State, e Event) State {
 		default:
 			s.Changes = ""
 		}
-		if d.Mode == runrec.ModeNoPR && d.Outcome == beads.StageImplement {
+		if d.Mode == runrec.ModeNoPR && d.Outcome == beadtype.StageImplement {
 			s.NoPR = true
 		}
 	}
@@ -327,7 +327,7 @@ func stepStalled(m Merges, d *runrec.Doc) Merges {
 	if m.Head != d.Head {
 		m = Merges{Head: d.Head}
 	}
-	if d.Outcome != beads.NeedsHuman {
+	if d.Outcome != beadtype.NeedsHuman {
 		m.Restarts++
 		m.Since = d.Ended
 	}

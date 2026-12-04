@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -104,7 +104,7 @@ func PausedBy(paused map[string]config.Limit, model string) string {
 
 // Candidate is a bead that Decide wants to start a run for.
 type Candidate struct {
-	Bead  *beads.Bead
+	Bead  *beadtype.Bead
 	Start Start
 }
 
@@ -132,9 +132,9 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 	}
 	rank := func(c Candidate) int {
 		switch c.Bead.Stage() {
-		case beads.StageReview:
+		case beadtype.StageReview:
 			return 0
-		case beads.StageChanges:
+		case beadtype.StageChanges:
 			return 1
 		}
 		return 2
@@ -161,7 +161,7 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 		if len(out) == free {
 			break
 		}
-		if c.Bead.Has(beads.DropRequested) {
+		if c.Bead.Has(beadtype.DropRequested) {
 			continue
 		}
 		if refined(c) && othersWait && refinedRuns >= 1 {
@@ -186,14 +186,14 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 // stage:implement that are not closed, whatever their status. A bead waiting
 // on the lead (blocked) or held by hand (in progress) still has an unmerged PR,
 // so its area stays busy until the bead closes.
-func BusyAreas(bs []beads.Bead) map[string]bool {
+func BusyAreas(bs []beadtype.Bead) map[string]bool {
 	busy := map[string]bool{}
 	for i := range bs {
 		b := &bs[i]
 		if b.Status == "closed" || b.Area() == "" {
 			continue
 		}
-		if s := b.Stage(); beads.InPipeline(s) && s != beads.StageImplement {
+		if s := b.Stage(); beadtype.InPipeline(s) && s != beadtype.StageImplement {
 			busy[b.Area()] = true
 		}
 	}
@@ -247,7 +247,7 @@ func LaunchFailure(err error) string {
 
 // Classify judges a finished run from the bead's state after it, never from
 // the exit code: the outcome contract is a bd write, so bd is the truth.
-func Classify(run string, after *beads.Bead, s State, e Exit) Outcome {
+func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
 	if after.Status == "in_progress" && after.Assignee == run {
 		var limit *agentrun.LimitError
 		switch {
@@ -263,7 +263,7 @@ func Classify(run string, after *beads.Bead, s State, e Exit) Outcome {
 		n := s.Failures + 1
 		return Outcome{Kind: Failed, Mode: mode, Failures: n, Escalate: n >= 2}
 	}
-	if after.Has(beads.NeedsHuman) && after.Status == "blocked" {
+	if after.Has(beadtype.NeedsHuman) && after.Status == "blocked" {
 		return Outcome{Kind: Escalated}
 	}
 	return Outcome{Kind: Advanced}

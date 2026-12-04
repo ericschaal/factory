@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -47,7 +47,7 @@ const MaxInfraReruns = 2
 type Rerun struct {
 	Head   string
 	Kind   string
-	Checks []github.Check
+	Checks []ghtype.Check
 }
 
 // WithFollowups records Beads in the bead's state (State.Found), then does
@@ -83,7 +83,7 @@ func RerunFacts(r Rerun) *runrec.Rerun {
 	return &runrec.Rerun{Kind: r.Kind, Checks: checkNames(r.Checks), Links: links}
 }
 
-func checkNames(cs []github.Check) []string {
+func checkNames(cs []ghtype.Check) []string {
 	var out []string
 	for _, c := range cs {
 		out = append(out, c.Label())
@@ -94,8 +94,8 @@ func checkNames(cs []github.Check) []string {
 // MainRedNotice is the checks to name when telling the lead the default
 // branch is red, or nil when there is nothing to tell: main is red once
 // nothing is still running there and a check failed by its code.
-func MainRedNotice(main github.CI) []string {
-	if main.State != github.CIFail {
+func MainRedNotice(main ghtype.CI) []string {
+	if main.State != ghtype.CIFail {
 		return nil
 	}
 	return checkNames(mainRed(main))
@@ -103,8 +103,8 @@ func MainRedNotice(main github.CI) []string {
 
 // mainRed is the checks that fail at the default branch's head by their
 // code: a job cancelled or timed out on main does not make main red.
-func mainRed(main github.CI) []github.Check {
-	var out []github.Check
+func mainRed(main ghtype.CI) []ghtype.Check {
+	var out []ghtype.Check
 	for _, c := range main.Failed {
 		if !c.Infra() {
 			out = append(out, c)
@@ -126,7 +126,7 @@ const MainRunLimit = time.Hour
 // MainStalledNotice is the checks to name when telling the lead that checks
 // at the default branch's head still run past MainRunLimit, or nil when
 // there is nothing to tell. age is how long ago the head was committed.
-func MainStalledNotice(main github.CI, age time.Duration) []string {
+func MainStalledNotice(main ghtype.CI, age time.Duration) []string {
 	if age <= MainRunLimit {
 		return nil
 	}
@@ -167,7 +167,7 @@ func waitForMain(v View, base string) (string, bool) {
 			}
 			waitRun = true
 		default:
-			if v.Main.State != github.CIPending || v.MainAge > MainChecksAfter {
+			if v.Main.State != ghtype.CIPending || v.MainAge > MainChecksAfter {
 				return "", false
 			}
 			waitRun = true
@@ -196,7 +196,7 @@ func TriageCI(v View, from string, p Policy) Action {
 	}
 	head := v.PR.HeadRefOid
 	infra, rerunnable := true, true
-	var code []github.Check // failed by a check, not by infrastructure
+	var code []ghtype.Check // failed by a check, not by infrastructure
 	for _, c := range v.CI.Failed {
 		infra = infra && c.Infra()
 		rerunnable = rerunnable && c.RunID() != 0
@@ -238,7 +238,7 @@ func TriageCI(v View, from string, p Policy) Action {
 // rerun that fails again leaves no bead behind. Once found they are in the
 // state and the rerun is confirmed, so a later tick finds nothing new.
 func flakyFollowups(v View) []runrec.Bead {
-	if v.PR == nil || v.CI.State != github.CIPass {
+	if v.PR == nil || v.CI.State != ghtype.CIPass {
 		return nil
 	}
 	head := v.PR.HeadRefOid
@@ -279,8 +279,8 @@ func withFlakyFollowups(v View, then Action) Action {
 }
 
 // FoundSpec is what bd files for a bead found to file.
-func FoundSpec(b runrec.Bead) beads.Spec {
-	sp := beads.Spec{Title: b.Title, Type: b.Type, Priority: b.Priority, Description: b.Description}
+func FoundSpec(b runrec.Bead) beadtype.Spec {
+	sp := beadtype.Spec{Title: b.Title, Type: b.Type, Priority: b.Priority, Description: b.Description}
 	if b.DiscoveredFrom != "" {
 		sp.Deps = []string{"discovered-from:" + b.DiscoveredFrom}
 	}
@@ -288,7 +288,7 @@ func FoundSpec(b runrec.Bead) beads.Spec {
 }
 
 // covers reports whether every check failed by code is in the claim.
-func covers(claimed []string, failed []github.Check) bool {
+func covers(claimed []string, failed []ghtype.Check) bool {
 	in := map[string]bool{}
 	for _, c := range claimed {
 		in[c] = true

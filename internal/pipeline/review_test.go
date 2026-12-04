@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -110,7 +110,7 @@ func TestDecideReview(t *testing.T) {
 		Changes: []contract.Change{{Kind: "scope", Problem: "new one"}, {Kind: "bug", Problem: "new two"}}}
 
 	rr, act := DecideReview(in, changes)
-	if m, ok := act.(Move); !ok || m.To != beads.StageChanges {
+	if m, ok := act.(Move); !ok || m.To != beadtype.StageChanges {
 		t.Fatalf("%#v", act)
 	}
 	var got []string
@@ -138,7 +138,7 @@ func TestDecideReview(t *testing.T) {
 	in.Answer = ""
 
 	rr, act = DecideReview(in, contract.Review{Verdict: "merge"})
-	if m, ok := act.(Move); !ok || m.To != beads.StageMerge || len(rr.Items) != 0 {
+	if m, ok := act.(Move); !ok || m.To != beadtype.StageMerge || len(rr.Items) != 0 {
 		t.Fatalf("merge: %#v %+v", act, rr)
 	}
 	q := &contract.Question{Ask: "?", Options: []contract.Option{{Choice: "a"}, {Choice: "b"}}, Pick: "A", Why: "w"}
@@ -150,16 +150,16 @@ func TestDecideReview(t *testing.T) {
 // A review starts only on green CI at the PR head.
 func TestDecideReviewGatesOnCI(t *testing.T) {
 	cases := []struct {
-		ci   github.CI
+		ci   ghtype.CI
 		want string
 	}{
-		{github.CI{State: "pass"}, "Start"},
-		{github.CI{State: "pending"}, "Move:stage:ci"},
-		{github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, "Move:stage:changes"},
+		{ghtype.CI{State: "pass"}, "Start"},
+		{ghtype.CI{State: "pending"}, "Move:stage:ci"},
+		{ghtype.CI{State: "fail", Failed: []ghtype.Check{{Name: "test"}}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
 		t.Run(c.ci.State, func(t *testing.T) {
-			v := View{Bead: bead("b", beads.StageReview), State: st(), PR: pr("a"), CI: c.ci, Main: github.CI{State: "pass"}}
+			v := View{Bead: bead("b", beadtype.StageReview), State: st(), PR: pr("a"), CI: c.ci, Main: ghtype.CI{State: "pass"}}
 			if got := describe(Decide(v, policy())); got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
 			}
