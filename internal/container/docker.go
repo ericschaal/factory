@@ -25,41 +25,81 @@ func (d Docker) bin() string {
 	return d.Bin
 }
 
-// run runs docker with args, stdout to w, bounded by ctx only: a build, a
-// clone or a bundle can take longer than sh.Timeout.
-func (d Docker) run(ctx context.Context, w io.Writer, args ...string) error {
+// Output caps: what a container prints is the run's to choose, so past these
+// the command is an error rather than memory or disk the host gives away.
+const (
+	MaxOutput = 1 << 20 // stdout returned by Output, and stderr of any command
+	MaxFile   = 2 << 30 // stdout written by OutputFile: a bundle
+)
+
+// capWriter writes at most left bytes to w and swallows the rest, so the
+// command never blocks on a full pipe; over records that it did.
+type capWriter struct {
+	w    io.Writer
+	left int64
+	over bool
+}
+
+func (c *capWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if int64(n) > c.left {
+		p, c.over = p[:c.left], true
+	}
+	c.left -= int64(len(p))
+	if len(p) > 0 {
+		if _, err := c.w.Write(p); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
+// run runs docker with args, at most max bytes of stdout to w, bounded by
+// ctx only: a build, a clone or a bundle can take longer than sh.Timeout.
+func (d Docker) run(ctx context.Context, w io.Writer, max int64, args ...string) error {
 	cmd := sh.Command(ctx, d.bin(), args...)
 	var errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = w, &errb
-	if err := cmd.Run(); err != nil {
+	out, stderr := &capWriter{w: w, left: max}, &capWriter{w: &errb, left: MaxOutput}
+	cmd.Stdout, cmd.Stderr = out, stderr
+	err := cmd.Run()
+	name := d.bin() + " " + strings.Join(args, " ")
+	if err != nil {
 		code := -1
 		if ee, ok := err.(*exec.ExitError); ok {
 			code = ee.ExitCode()
 		}
-		return &sh.Error{Cmd: d.bin() + " " + strings.Join(args, " "), Code: code, Stderr: errb.String(), Err: err}
+		return &sh.Error{Cmd: name, Code: code, Stderr: errb.String(), Err: err}
+	}
+	if out.over || stderr.over {
+		return &sh.Error{Cmd: name, Code: -1, Stderr: errb.String(), Err: fmt.Errorf("output past its cap (%d bytes stdout, %d stderr)", max, MaxOutput)}
 	}
 	return nil
 }
 
 // Run runs docker with args, discarding stdout, bounded by ctx only.
 func (d Docker) Run(ctx context.Context, args ...string) error {
-	return d.run(ctx, io.Discard, args...)
+	return d.run(ctx, io.Discard, MaxFile, args...)
 }
 
-// Output runs docker with args and returns its stdout, within sh.Timeout.
+// Output runs docker with args and returns its stdout, up to MaxOutput,
+// within sh.Timeout.
 func (d Docker) Output(ctx context.Context, args ...string) ([]byte, error) {
-	return sh.Run(ctx, "", nil, d.bin(), args...)
+	ctx, cancel := context.WithTimeout(ctx, sh.Timeout)
+	defer cancel()
+	var b bytes.Buffer
+	err := d.run(ctx, &b, MaxOutput, args...)
+	return b.Bytes(), err
 }
 
-// OutputFile runs docker with args and writes its stdout to file, which it
-// creates and which must not exist: a path someone else made could be a
-// link. On failure the file is removed. It is bounded by ctx only.
+// OutputFile runs docker with args and writes its stdout, up to MaxFile, to
+// file, which it creates and which must not exist: a path someone else made
+// could be a link. On failure the file is removed. It is bounded by ctx only.
 func (d Docker) OutputFile(ctx context.Context, file string, args ...string) error {
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	err = d.run(ctx, f, args...)
+	err = d.run(ctx, f, MaxFile, args...)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
