@@ -52,9 +52,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	busy := pipeline.BusyAreas(slices.Concat(inProgress, blocked, open))
 	for _, lr := range d.liveIn(r) {
-		if a := lr.bead.Area(); a != "" {
-			busy[a] = true
-		}
+		pipeline.Hold(busy, lr.bead)
 	}
 	// From here on a bead the lead asked to drop is the drop step's alone:
 	// the steps below get open and blocked without it. Busy areas above and
@@ -485,7 +483,7 @@ func (d *Dispatcher) lastStarts() map[string]time.Time {
 // candidate whose provider is at its usage limit waits. Each start is decided
 // again from its view with the starts made since, so the runs started in one
 // tick spread over a stage's models too.
-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]bool) {
+func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string) {
 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
 	if len(cands) == 0 {
 		return
