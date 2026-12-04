@@ -153,7 +153,12 @@ func (w *DockerWorkspace) Bundle(ctx context.Context, r *Repo, id, branch, baseC
 	return err == nil, infra("bundle step", err)
 }
 
+// Remove removes the workspace's containers, which a killed step or run may
+// have left holding its volume, then the volume.
 func (w *DockerWorkspace) Remove(ctx context.Context, id string) error {
+	if _, err := w.Docker.RemoveLabeled(ctx, container.RunLabel+"="+id); err != nil {
+		return infra("removing the containers of "+id, err)
+	}
 	return infra("removing volume "+container.Volume(id), w.Docker.VolumeRemove(ctx, container.Volume(id)))
 }
 
@@ -169,8 +174,8 @@ func (w *DockerWorkspace) List(ctx context.Context, prefix string) ([]string, er
 	return ids, nil
 }
 
-// Sweep removes the agent containers runs left and makes sure the runs'
-// network is there.
+// Sweep removes every container runs and steps left and makes sure the
+// runs' network is there.
 func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 	if _, err := w.Docker.RemoveLabeled(ctx, container.RunLabel); err != nil {
 		return infra("removing leftover agent containers", err)

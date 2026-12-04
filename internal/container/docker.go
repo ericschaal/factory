@@ -206,14 +206,14 @@ func (d Docker) Volumes(ctx context.Context, prefix string) ([]string, error) {
 	return vs, nil
 }
 
-// RemoveLabeled removes every container, running or not, labelled with key
-// (any value), and returns their names: the agent containers a dispatcher
-// that stopped without cleaning up left behind.
-func (d Docker) RemoveLabeled(ctx context.Context, key string) ([]string, error) {
-	if err := checkWord("label", key); err != nil {
+// RemoveLabeled removes every container, running or not, labelled with
+// label, a key (any value) or key=value, and returns their names: the
+// containers a dispatcher that stopped without cleaning up left behind.
+func (d Docker) RemoveLabeled(ctx context.Context, label string) ([]string, error) {
+	if err := checkWord("label", label); err != nil {
 		return nil, err
 	}
-	out, err := d.Output(ctx, "ps", "--all", "--filter", "label="+key, "--format", "{{.Names}}")
+	out, err := d.Output(ctx, "ps", "--all", "--filter", "label="+label, "--format", "{{.Names}}")
 	if err != nil {
 		return nil, err
 	}

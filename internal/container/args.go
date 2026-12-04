@@ -29,8 +29,7 @@ const (
 func Volume(runID string) string { return "run-" + runID }
 
 // Name is the start of the names of a run's containers; each step's carries
-// the step as a suffix, so a step whose docker CLI was killed can still be
-// removed.
+// the step as a suffix.
 func Name(runID string) string { return "factory-" + runID }
 
 // AgentName is a new name for a run's agent container. Each start of the
@@ -42,8 +41,9 @@ func AgentName(runID string) string {
 	return Name(runID) + "-agent-" + hex.EncodeToString(b)
 }
 
-// RunLabel labels a run's agent container with the run's id, so leftovers
-// can be found by run.
+// RunLabel labels each of a run's containers, its steps' and its agent's,
+// with the run's id, so what a killed dispatcher left can be found and
+// removed, by run or all at once.
 const RunLabel = "factory.run"
 
 // IsAgentName reports whether name is one AgentName makes: the check before
@@ -174,7 +174,7 @@ func (s Step) args(suffix string, o stepOpts, script string, params ...string) (
 	if o.stdin {
 		args = append(args, "--interactive")
 	}
-	args = append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--network", "none"), limits...)
+	args = append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--label", RunLabel+"="+s.RunID, "--network", "none"), limits...)
 	if o.root {
 		args = append(args, "--user", "0")
 	}

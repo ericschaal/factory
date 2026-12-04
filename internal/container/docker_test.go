@@ -421,6 +421,7 @@ func TestVolumesAndSweep(t *testing.T) {
 	label := "factory.itest-" + hex.EncodeToString(b)
 	t.Cleanup(func() {
 		_ = d.Remove(context.Background(), Name(id)+"-sweep")
+		_ = d.Remove(context.Background(), Name(id)+"-other")
 		_ = d.VolumeRemove(context.Background(), Volume(id))
 	})
 	if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
@@ -433,7 +434,14 @@ func TestVolumesAndSweep(t *testing.T) {
 	if _, err := d.Output(ctx, "create", "--name", Name(id)+"-sweep", "--label", label+"=x", probeImage, "true"); err != nil {
 		t.Fatal(err)
 	}
-	names, err := d.RemoveLabeled(ctx, label)
+	if _, err := d.Output(ctx, "create", "--name", Name(id)+"-other", "--label", label+"=y", probeImage, "true"); err != nil {
+		t.Fatal(err)
+	}
+	names, err := d.RemoveLabeled(ctx, label+"=y")
+	if err != nil || !slices.Equal(names, []string{Name(id) + "-other"}) {
+		t.Errorf("RemoveLabeled by value = %v, %v", names, err)
+	}
+	names, err = d.RemoveLabeled(ctx, label)
 	if err != nil || !slices.Equal(names, []string{Name(id) + "-sweep"}) {
 		t.Errorf("RemoveLabeled = %v, %v", names, err)
 	}

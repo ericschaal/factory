@@ -54,12 +54,12 @@ func TestStepArgs(t *testing.T) {
 	base := strings.Repeat("ab", 20)
 	s := Step{RunID: "r1", Image: "img", Limits: Limits{CPUs: 1, Memory: "1g", PIDs: 256}, Deadline: 10 * time.Minute}
 	head := func(suffix string, vol string) []string {
-		return []string{"run", "--rm", "--name", "factory-r1-" + suffix, "--network", "none",
+		return []string{"run", "--rm", "--name", "factory-r1-" + suffix, "--label", "factory.run=r1", "--network", "none",
 			"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--mount", vol}
 	}
 	entry := []string{"--entrypoint", "timeout", "img", "-s", "KILL", "600", "sh", "-c"}
 	ro := "type=volume,src=run-r1,dst=/work,readonly"
-	seedHead := []string{"run", "--rm", "--name", "factory-r1-seed", "--network", "none",
+	seedHead := []string{"run", "--rm", "--name", "factory-r1-seed", "--label", "factory.run=r1", "--network", "none",
 		"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--user", "0", "--mount", "type=volume,src=run-r1,dst=/work"}
 	with := func(edit func(*Step)) Step { c := s; edit(&c); return c }
 	type fn func() ([]string, error)
