@@ -23,24 +23,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // View is everything the dispatcher knows about one bead this tick.
 type View struct {
-	Bead  *beads.Bead
+	Bead  *beadtype.Bead
 	State State      // what the bead's records say
-	PR    *github.PR // nil: the bead has no PR
-	CI    github.CI  // the PR's checks on its current head
+	PR    *ghtype.PR // nil: the bead has no PR
+	CI    ghtype.CI  // the PR's checks on its current head
 	// Main is the checks at the default branch's head, read once per repo
 	// per tick: a check that fails there is not the PR's to fix. State ""
 	// means they were not read.
-	Main github.CI
+	Main ghtype.CI
 	// MainAge is how long ago main's head was committed, by the dispatcher's
 	// clock.
 	MainAge  time.Duration
@@ -73,7 +73,7 @@ type Approval struct {
 // Updating reports whether a clean update of the reviewed head is in flight:
 // the approval holds, but the head moved. Such a PR stays at the head of the
 // merge line until it merges or fails, so it cannot be overtaken mid-update.
-func (a Approval) Updating(pr *github.PR) bool {
+func (a Approval) Updating(pr *ghtype.PR) bool {
 	return a.Valid && pr != nil && a.Reviewed != "" && pr.HeadRefOid != a.Reviewed
 }
 
@@ -169,14 +169,14 @@ func UpdateHandoff(base string) string {
 // or ci. It is not called for beads a run holds, or for stage:merge.
 func Decide(v View, p Policy) Action {
 	b := v.Bead
-	if b.Has(beads.DropRequested) {
+	if b.Has(beadtype.DropRequested) {
 		return dropWait
 	}
-	if v.PR != nil && v.PR.State == github.PRMerged {
+	if v.PR != nil && v.PR.State == ghtype.PRMerged {
 		return PostMerge{}
 	}
 	switch b.Stage() {
-	case beads.StageImplement:
+	case beadtype.StageImplement:
 		if a := labelWithoutBackend(v, p.Backends); a != nil {
 			return a
 		}
@@ -188,7 +188,7 @@ func Decide(v View, p Policy) Action {
 			return Wait{Reason: allPaused}
 		}
 		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: model}
-	case beads.StageChanges:
+	case beadtype.StageChanges:
 		if a := labelWithoutBackend(v, p.Backends); a != nil {
 			return a
 		}
@@ -197,32 +197,32 @@ func Decide(v View, p Policy) Action {
 			return Wait{Reason: allPaused}
 		}
 		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
-	case beads.StageReview:
-		if a := prPrelude(v, beads.StageReview, p); a != nil {
+	case beadtype.StageReview:
+		if a := prPrelude(v, beadtype.StageReview, p); a != nil {
 			return a
 		}
 		// The review starts on green CI at the current head, so the reviewer
 		// never judges CI: red goes to triage, running goes back to wait.
 		switch v.CI.State {
-		case github.CIFail:
-			return ciFailed(v, beads.StageReview, p)
-		case github.CIPending:
-			return Move{From: beads.StageReview, To: beads.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
+		case ghtype.CIFail:
+			return ciFailed(v, beadtype.StageReview, p)
+		case ghtype.CIPending:
+			return Move{From: beadtype.StageReview, To: beadtype.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
 		}
 		model, ok := ReviewModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
 		return Start{Skill: runrec.SkillReview, Mode: "review", Model: model}
-	case beads.StageCI:
-		if a := prPrelude(v, beads.StageCI, p); a != nil {
+	case beadtype.StageCI:
+		if a := prPrelude(v, beadtype.StageCI, p); a != nil {
 			return a
 		}
 		switch v.CI.State {
-		case github.CIFail:
-			return ciFailed(v, beads.StageCI, p)
-		case github.CIPass:
-			return withFlakyFollowups(v, Move{From: beads.StageCI, To: beads.StageReview, Event: events.CIPassed, Detail: "→ review"})
+		case ghtype.CIFail:
+			return ciFailed(v, beadtype.StageCI, p)
+		case ghtype.CIPass:
+			return withFlakyFollowups(v, Move{From: beadtype.StageCI, To: beadtype.StageReview, Event: events.CIPassed, Detail: "→ review"})
 		}
 		return Wait{Reason: "CI running"}
 	}
@@ -237,7 +237,7 @@ func Decide(v View, p Policy) Action {
 func prPrelude(v View, stage string, p Policy) Action {
 	if v.PR == nil {
 		if !v.State.NoPR {
-			return Move{From: stage, To: beads.StageImplement, Mode: runrec.ModeNoPR,
+			return Move{From: stage, To: beadtype.StageImplement, Mode: runrec.ModeNoPR,
 				Handoff: "no PR found at " + stage + ": back to implement, so a new run opens it",
 				Event:   events.PRMissing, Detail: "no PR at " + stage + " → implement"}
 		}
@@ -263,13 +263,13 @@ func prPrelude(v View, stage string, p Policy) Action {
 // WaitingPR decides for a blocked bead past implement, waiting on the lead
 // or held by them: a PR merged or closed meanwhile closes it out the
 // same way as at any other stage; otherwise it keeps waiting, so nil.
-func WaitingPR(pr *github.PR) Action {
+func WaitingPR(pr *ghtype.PR) Action {
 	switch {
 	case pr == nil:
 		return nil
-	case pr.State == github.PRMerged:
+	case pr.State == ghtype.PRMerged:
 		return PostMerge{}
-	case pr.State == github.PRClosed:
+	case pr.State == ghtype.PRClosed:
 		return closedDrop(pr)
 	}
 	return nil
@@ -277,7 +277,7 @@ func WaitingPR(pr *github.PR) Action {
 
 // closedDrop: closing the PR is a drop. To undo, restore the branch, reopen
 // the PR, then bd reopen.
-func closedDrop(pr *github.PR) Drop {
+func closedDrop(pr *ghtype.PR) Drop {
 	return Drop{Reason: "PR " + pr.URL + " was closed without merging"}
 }
 
@@ -285,7 +285,7 @@ func closedDrop(pr *github.PR) Drop {
 // it (a failed call), so nothing else acts on it until a tick drops it.
 var dropWait = Wait{Reason: "drop requested"}
 
-func conflicting(pr *github.PR) bool { return pr != nil && pr.Mergeable == github.MergeableConflicting }
+func conflicting(pr *ghtype.PR) bool { return pr != nil && pr.Mergeable == ghtype.MergeableConflicting }
 
 func toChanges(from, base, mode, handoff, detail string) Move {
 	ev := events.CIFailed
@@ -297,10 +297,10 @@ func toChanges(from, base, mode, handoff, detail string) Move {
 	} else {
 		detail += " → changes"
 	}
-	return Move{From: from, To: beads.StageChanges, Mode: mode, Handoff: handoff, Event: ev, Detail: detail}
+	return Move{From: from, To: beadtype.StageChanges, Mode: mode, Handoff: handoff, Event: ev, Detail: detail}
 }
 
-func ciHandoff(ci github.CI) string {
+func ciHandoff(ci ghtype.CI) string {
 	var parts []string
 	for _, c := range ci.Failed {
 		parts = append(parts, fmt.Sprintf("%s (%s)", c.Label(), c.Link()))
@@ -336,27 +336,27 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 	var line []View
 	for _, v := range views {
 		id := v.Bead.ID
-		if v.Bead.Has(beads.DropRequested) {
+		if v.Bead.Has(beadtype.DropRequested) {
 			out[id] = dropWait
 			continue
 		}
-		if v.PR != nil && v.PR.State == github.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
+		if v.PR != nil && v.PR.State == ghtype.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
 			// New code since the approval: CI first, then a new review,
 			// even when the PR also conflicts.
-			out[id] = Move{From: beads.StageMerge, To: beads.StageCI, Mode: runrec.ModeMerge,
+			out[id] = Move{From: beadtype.StageMerge, To: beadtype.StageCI, Mode: runrec.ModeMerge,
 				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
 				Event:   events.ReviewStale, Detail: "head changed since review → ci"}
 			continue
 		}
-		if a := prPrelude(v, beads.StageMerge, p); a != nil {
+		if a := prPrelude(v, beadtype.StageMerge, p); a != nil {
 			out[id] = a
 			continue
 		}
 		switch {
-		case v.CI.State == github.CIFail && waitsForMain(v, p):
+		case v.CI.State == ghtype.CIFail && waitsForMain(v, p):
 			// Red because main is: it waits outside the line, so the line
 			// keeps moving and a fix for main can merge.
-			out[id] = TriageCI(v, beads.StageMerge, p)
+			out[id] = TriageCI(v, beadtype.StageMerge, p)
 		default:
 			line = append(line, v)
 		}
@@ -371,9 +371,9 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 	SortLine(line)
 	for i, v := range line {
 		id := v.Bead.ID
-		if v.CI.State == github.CIFail {
+		if v.CI.State == ghtype.CIFail {
 			if i == 0 || p.MergeQueue {
-				out[id] = ciFailed(v, beads.StageMerge, p)
+				out[id] = ciFailed(v, beadtype.StageMerge, p)
 			} else {
 				out[id] = Wait{Reason: fmt.Sprintf("merge line position %d; CI is triaged at the head", i+1)}
 			}
@@ -381,7 +381,7 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 		}
 		if p.MergeQueue {
 			switch {
-			case v.CI.State != github.CIPass:
+			case v.CI.State != ghtype.CIPass:
 				out[id] = waitChecks(v, Wait{Reason: "CI running"}, now)
 			case !p.AutoMerge:
 				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
@@ -397,7 +397,7 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 		switch {
 		case v.BaseAhead:
 			out[id] = UpdateBranch{Head: v.PR.HeadRefOid}
-		case v.CI.State != github.CIPass:
+		case v.CI.State != ghtype.CIPass:
 			out[id] = waitChecks(v, Wait{Reason: "CI running at the head of the merge line"}, now)
 		case p.AutoMerge && len(p.MergeMethods) > 0:
 			out[id] = NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
@@ -432,7 +432,7 @@ func SortLine(line []View) {
 func Stuck(views []View, p Policy, now time.Time) []View {
 	var out []View
 	for _, v := range views {
-		if v.Bead.Stage() == beads.StageMerge && v.Approval.Valid && !v.Approval.Since.IsZero() &&
+		if v.Bead.Stage() == beadtype.StageMerge && v.Approval.Valid && !v.Approval.Since.IsZero() &&
 			now.Sub(v.Approval.Since) > p.StuckAfter {
 			out = append(out, v)
 		}

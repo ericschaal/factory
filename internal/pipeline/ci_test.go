@@ -6,22 +6,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
 const macos = "rust (macos-26)"
 
-func failed(conclusion string) github.Check {
-	return github.Check{Typename: "CheckRun", Name: macos, Status: "COMPLETED", Conclusion: conclusion,
+func failed(conclusion string) ghtype.Check {
+	return ghtype.Check{Typename: "CheckRun", Name: macos, Status: "COMPLETED", Conclusion: conclusion,
 		DetailsURL: "https://github.com/o/r/actions/runs/46842742683/job/143327200199"}
 }
 
 // ciView is a red CI at head h1 with the given records before it.
 func ciView(conclusion string, records ...Event) View {
-	return View{Bead: bead("b", beads.StageCI), State: st(records...), PR: pr("h1"),
-		CI: github.CI{State: "fail", Failed: []github.Check{failed(conclusion)}}, Main: github.CI{State: "pass"}}
+	return View{Bead: bead("b", beadtype.StageCI), State: st(records...), PR: pr("h1"),
+		CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{failed(conclusion)}}, Main: ghtype.CI{State: "pass"}}
 }
 
 // onMain sets the checks named to fail at the default branch's head.
@@ -35,22 +35,22 @@ func onMain(v View, names ...string) View {
 	return v
 }
 
-func withMain(v View, main github.CI) View { v.Main = main; return v }
+func withMain(v View, main ghtype.CI) View { v.Main = main; return v }
 
 func aged(v View, age time.Duration) View { v.MainAge = age; return v }
 
-func unread(v View) View { v.Main = github.CI{}; return v }
+func unread(v View) View { v.Main = ghtype.CI{}; return v }
 
 // running is main's new head with the check not finished yet.
 func running(v View) View {
 	c := failed("")
 	c.Status = "IN_PROGRESS"
-	v.Main = github.CI{State: "pending", Pending: []github.Check{c}}
+	v.Main = ghtype.CI{State: "pending", Pending: []ghtype.Check{c}}
 	return v
 }
 
 func cancelledOnMain(v View) View {
-	v.Main = github.CI{State: "fail", Failed: []github.Check{failed("CANCELLED")}}
+	v.Main = ghtype.CI{State: "fail", Failed: []ghtype.Check{failed("CANCELLED")}}
 	return v
 }
 
@@ -67,17 +67,17 @@ func authorRec(head string, extra ...string) Event {
 }
 
 func TestMainRedNotice(t *testing.T) {
-	named := func(n, conclusion string) github.Check { c := failed(conclusion); c.Name = n; return c }
+	named := func(n, conclusion string) ghtype.Check { c := failed(conclusion); c.Name = n; return c }
 	cases := []struct {
 		name string
-		main github.CI
+		main ghtype.CI
 		want []string
 	}{
-		{"not read", github.CI{}, nil},
-		{"pass", github.CI{State: "pass"}, nil},
-		{"a failure while others run", github.CI{State: "pending", Failed: []github.Check{named("go", "FAILURE")}}, nil},
-		{"only cancelled or timed out", github.CI{State: "fail", Failed: []github.Check{named("go", "CANCELLED"), named("e2e", "TIMED_OUT")}}, nil},
-		{"failed by code", github.CI{State: "fail", Failed: []github.Check{named("go", "FAILURE"), named("e2e", "CANCELLED"), named("lint", "FAILURE")}}, []string{"go", "lint"}},
+		{"not read", ghtype.CI{}, nil},
+		{"pass", ghtype.CI{State: "pass"}, nil},
+		{"a failure while others run", ghtype.CI{State: "pending", Failed: []ghtype.Check{named("go", "FAILURE")}}, nil},
+		{"only cancelled or timed out", ghtype.CI{State: "fail", Failed: []ghtype.Check{named("go", "CANCELLED"), named("e2e", "TIMED_OUT")}}, nil},
+		{"failed by code", ghtype.CI{State: "fail", Failed: []ghtype.Check{named("go", "FAILURE"), named("e2e", "CANCELLED"), named("lint", "FAILURE")}}, []string{"go", "lint"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -92,14 +92,14 @@ func TestMainStalledNotice(t *testing.T) {
 	stuck := running(View{}).Main
 	cases := []struct {
 		name string
-		main github.CI
+		main ghtype.CI
 		age  time.Duration
 		want []string
 	}{
 		{"running inside the limit", stuck, MainRunLimit, nil},
 		{"running past the limit", stuck, MainRunLimit + time.Minute, []string{macos}},
-		{"nothing running past the limit", github.CI{State: "pass"}, MainRunLimit + time.Minute, nil},
-		{"not read", github.CI{}, MainRunLimit + time.Minute, nil},
+		{"nothing running past the limit", ghtype.CI{State: "pass"}, MainRunLimit + time.Minute, nil},
+		{"not read", ghtype.CI{}, MainRunLimit + time.Minute, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -135,12 +135,12 @@ func TestTriageCI(t *testing.T) {
 		{"main's checks not read: wait", unread(ciView("FAILURE")), "Wait"},
 		{"cancelled, main not read: wait", unread(ciView("CANCELLED")), "Wait"},
 		{"still running on main's new head: wait", running(ciView("FAILURE")), "Wait"},
-		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), github.CI{State: "pending"}), "Wait"},
-		{"main pending without the check, young: wait", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter-time.Minute), "Wait"},
-		{"main pending without the check past the limit: author", aged(withMain(ciView("FAILURE"), github.CI{State: "pending"}), MainChecksAfter+time.Minute), "Move:stage:changes"},
+		{"main's new head has no checks yet: wait", withMain(ciView("FAILURE"), ghtype.CI{State: "pending"}), "Wait"},
+		{"main pending without the check, young: wait", aged(withMain(ciView("FAILURE"), ghtype.CI{State: "pending"}), MainChecksAfter-time.Minute), "Wait"},
+		{"main pending without the check past the limit: author", aged(withMain(ciView("FAILURE"), ghtype.CI{State: "pending"}), MainChecksAfter+time.Minute), "Move:stage:changes"},
 		{"still running on main inside its limit: wait", aged(running(ciView("FAILURE")), MainRunLimit), "Wait"},
 		{"still running on main past its limit: author", aged(running(ciView("FAILURE")), MainRunLimit+time.Minute), "Move:stage:changes"},
-		{"main settled green without the check: author", withMain(ciView("FAILURE"), github.CI{State: "pass"}), "Move:stage:changes"},
+		{"main settled green without the check: author", withMain(ciView("FAILURE"), ghtype.CI{State: "pass"}), "Move:stage:changes"},
 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
 	}
 	for _, c := range cases {
@@ -168,13 +168,13 @@ func TestTriageCI(t *testing.T) {
 
 // passView is CI green at head h1 after the given records.
 func passView(stage string, records ...Event) View {
-	return View{Bead: bead("b", stage), State: st(records...), PR: pr("h1"), CI: github.CI{State: "pass"}}
+	return View{Bead: bead("b", stage), State: st(records...), PR: pr("h1"), CI: ghtype.CI{State: "pass"}}
 }
 
 // flakyRerun is the dispatcher's typed record of the flaky rerun at h1.
 func flakyRerun() Event {
 	return recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
-		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []github.Check{failed("FAILURE")}})})
+		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []ghtype.Check{failed("FAILURE")}})})
 }
 
 // found is the dispatcher's record of the flaky check's bead found at head.
@@ -193,13 +193,13 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 	}{
 		{"claimed, not rerun yet: no bead", ciView("FAILURE", claim), "Rerun:flaky"},
 		{"rerun failed: author, no bead", ciView("FAILURE", claim, flakyRerun()), "Move:stage:changes"},
-		{"rerun passed: bead, then review", passView(beads.StageCI, claim, flakyRerun()), "Followups+Move:stage:review"},
-		{"rerun record without job links passed: bead", passView(beads.StageCI, claim, rerunRec("flaky")), "Followups+Move:stage:review"},
-		{"pass with no flaky rerun: no bead", passView(beads.StageCI, claim), "Move:stage:review"},
-		{"pass after an infra rerun: no bead", passView(beads.StageCI, claim, rerunRec("infra")), "Move:stage:review"},
-		{"flaky rerun at another head: no bead", passView(beads.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},
-		{"beads already found: none again", passView(beads.StageCI, claim, flakyRerun(), found("h1")), "Move:stage:review"},
-		{"found at another head: bead", passView(beads.StageCI, claim, flakyRerun(), found("h0")), "Followups+Move:stage:review"},
+		{"rerun passed: bead, then review", passView(beadtype.StageCI, claim, flakyRerun()), "Followups+Move:stage:review"},
+		{"rerun record without job links passed: bead", passView(beadtype.StageCI, claim, rerunRec("flaky")), "Followups+Move:stage:review"},
+		{"pass with no flaky rerun: no bead", passView(beadtype.StageCI, claim), "Move:stage:review"},
+		{"pass after an infra rerun: no bead", passView(beadtype.StageCI, claim, rerunRec("infra")), "Move:stage:review"},
+		{"flaky rerun at another head: no bead", passView(beadtype.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},
+		{"beads already found: none again", passView(beadtype.StageCI, claim, flakyRerun(), found("h1")), "Move:stage:review"},
+		{"found at another head: bead", passView(beadtype.StageCI, claim, flakyRerun(), found("h0")), "Followups+Move:stage:review"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -209,7 +209,7 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 		})
 	}
 	// The merge line files it too, ahead of what it does with the PR.
-	m := passView(beads.StageMerge, claim, flakyRerun())
+	m := passView(beadtype.StageMerge, claim, flakyRerun())
 	m.Approval = Approval{Reviewed: "h1", Since: t0, Valid: true}
 	got := MergeLine([]View{m}, nil, policy(), t0)["b"]
 	if describe(got) != "Followups+ReadyToMerge" {
@@ -222,7 +222,7 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 }
 
 func TestFlakyBeadCarriesEvidence(t *testing.T) {
-	a := Decide(passView(beads.StageCI, authorRec("h1", "flaky: "+macos), flakyRerun()), policy()).(WithFollowups)
+	a := Decide(passView(beadtype.StageCI, authorRec("h1", "flaky: "+macos), flakyRerun()), policy()).(WithFollowups)
 	b := a.Beads[0]
 	if a.Head != "h1" {
 		t.Errorf("head %q, want h1", a.Head)
@@ -238,14 +238,14 @@ func TestFlakyBeadCarriesEvidence(t *testing.T) {
 func TestFlakyBeadOnlyForClaimedChecks(t *testing.T) {
 	both := recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1",
 		Rerun: &runrec.Rerun{Kind: RerunFlaky, Checks: []string{"lint", macos}}})
-	a := Decide(passView(beads.StageCI, authorRec("h1", "flaky: "+macos), both), policy()).(WithFollowups)
+	a := Decide(passView(beadtype.StageCI, authorRec("h1", "flaky: "+macos), both), policy()).(WithFollowups)
 	if len(a.Beads) != 1 || a.Beads[0].Title != "Fix flaky CI check: "+macos {
 		t.Fatalf("%+v", a.Beads)
 	}
 }
 
 func TestEvaluateWaitsForPendingBeforeFailing(t *testing.T) {
-	ci := github.Evaluate([]github.Check{failed("CANCELLED"), {Typename: "CheckRun", Name: "e2e", Status: "IN_PROGRESS"}}, nil)
+	ci := ghtype.Evaluate([]ghtype.Check{failed("CANCELLED"), {Typename: "CheckRun", Name: "e2e", Status: "IN_PROGRESS"}}, nil)
 	if ci.State != "pending" || len(ci.Failed) != 1 {
 		t.Fatalf("%+v", ci)
 	}

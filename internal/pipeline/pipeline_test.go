@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -22,8 +22,8 @@ func policy() Policy {
 		Backends: map[string]bool{"claude": true, "agy": true}}
 }
 
-func bead(id, stage string, labels ...string) *beads.Bead {
-	return &beads.Bead{ID: id, Title: id, Status: "open", Priority: 2, CreatedAt: t0, Labels: append([]string{stage}, labels...)}
+func bead(id, stage string, labels ...string) *beadtype.Bead {
+	return &beadtype.Bead{ID: id, Title: id, Status: "open", Priority: 2, CreatedAt: t0, Labels: append([]string{stage}, labels...)}
 }
 
 // rec is a record event, from "key: value" lines.
@@ -62,8 +62,8 @@ func hist(es ...Event) []Event { return es }
 // st is the state the records leave.
 func st(es ...Event) State { return fold(es...) }
 
-func pr(head string) *github.PR {
-	return &github.PR{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", HeadRefName: "bead/x", HeadRefOid: head, Mergeable: "MERGEABLE"}
+func pr(head string) *ghtype.PR {
+	return &ghtype.PR{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", HeadRefName: "bead/x", HeadRefOid: head, Mergeable: "MERGEABLE"}
 }
 
 func TestDecideCI(t *testing.T) {
@@ -72,18 +72,18 @@ func TestDecideCI(t *testing.T) {
 		v    View
 		want string
 	}{
-		{"pass", View{PR: pr("a"), CI: github.CI{State: "pass"}}, "Move:stage:review"},
-		{"fail", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}, Main: github.CI{State: "pass"}}, "Move:stage:changes"},
-		{"red, main not read", View{PR: pr("a"), CI: github.CI{State: "fail", Failed: []github.Check{{Name: "test"}}}}, "Wait"},
-		{"pending", View{PR: pr("a"), CI: github.CI{State: "pending"}}, "Wait"},
+		{"pass", View{PR: pr("a"), CI: ghtype.CI{State: "pass"}}, "Move:stage:review"},
+		{"fail", View{PR: pr("a"), CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{{Name: "test"}}}, Main: ghtype.CI{State: "pass"}}, "Move:stage:changes"},
+		{"red, main not read", View{PR: pr("a"), CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{{Name: "test"}}}}, "Wait"},
+		{"pending", View{PR: pr("a"), CI: ghtype.CI{State: "pending"}}, "Wait"},
 		{"no PR", View{}, "Move:stage:implement"},
-		{"merged by hand", View{PR: &github.PR{State: "MERGED"}}, "PostMerge"},
-		{"closed without merging", View{PR: &github.PR{State: "CLOSED"}}, "Drop"},
-		{"conflict found early", View{PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}, CI: github.CI{State: "pass"}}, "Move:stage:changes"},
+		{"merged by hand", View{PR: &ghtype.PR{State: "MERGED"}}, "PostMerge"},
+		{"closed without merging", View{PR: &ghtype.PR{State: "CLOSED"}}, "Drop"},
+		{"conflict found early", View{PR: &ghtype.PR{State: "OPEN", Mergeable: "CONFLICTING"}, CI: ghtype.CI{State: "pass"}}, "Move:stage:changes"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			c.v.Bead = bead("b", beads.StageCI)
+			c.v.Bead = bead("b", beadtype.StageCI)
 			c.v.State = st()
 			if got := describe(Decide(c.v, policy())); got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
@@ -131,12 +131,12 @@ func TestNoPR(t *testing.T) {
 		h     []Event
 		want  string
 	}{
-		{"ci, first time: back to implement", beads.StageCI, hist(), "Move:stage:implement"},
-		{"review, first time: back to implement", beads.StageReview, hist(), "Move:stage:implement"},
-		{"again after a new run: lead", beads.StageCI, hist(sentBack, author), "Escalate"},
-		{"again at review: lead", beads.StageReview, hist(sentBack, author), "Escalate"},
-		{"after the lead's answer: back to implement", beads.StageCI, hist(sentBack, author, asked, leadRec("Try again.")), "Move:stage:implement"},
-		{"the escalation itself is no send-back", beads.StageCI, hist(asked), "Move:stage:implement"},
+		{"ci, first time: back to implement", beadtype.StageCI, hist(), "Move:stage:implement"},
+		{"review, first time: back to implement", beadtype.StageReview, hist(), "Move:stage:implement"},
+		{"again after a new run: lead", beadtype.StageCI, hist(sentBack, author), "Escalate"},
+		{"again at review: lead", beadtype.StageReview, hist(sentBack, author), "Escalate"},
+		{"after the lead's answer: back to implement", beadtype.StageCI, hist(sentBack, author, asked, leadRec("Try again.")), "Move:stage:implement"},
+		{"the escalation itself is no send-back", beadtype.StageCI, hist(asked), "Move:stage:implement"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -158,7 +158,7 @@ func TestNoPR(t *testing.T) {
 }
 
 func TestConflictHandoffAsksForUpdate(t *testing.T) {
-	v := View{Bead: bead("b", beads.StageReview), State: st(), PR: &github.PR{State: "OPEN", Mergeable: "CONFLICTING"}}
+	v := View{Bead: bead("b", beadtype.StageReview), State: st(), PR: &ghtype.PR{State: "OPEN", Mergeable: "CONFLICTING"}}
 	m := Decide(v, policy()).(Move)
 	if !strings.HasPrefix(m.Handoff, "update from main") {
 		t.Fatalf("handoff %q", m.Handoff)
@@ -169,7 +169,7 @@ func TestChangesResumesAuthor(t *testing.T) {
 	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1", PR: "https://github.com/o/r/pull/7",
 		Implement: &contract.Implement{Outcome: "done"}}
 	h := hist(recW(t0, w))
-	s := Decide(View{Bead: bead("b", beads.StageChanges), State: fold(h...)}, policy()).(Start)
+	s := Decide(View{Bead: bead("b", beadtype.StageChanges), State: fold(h...)}, policy()).(Start)
 	if s.Model != "claude:claude-sonnet-5-5" || s.Session != "s-1" || s.Mode != "changes" {
 		t.Fatalf("%+v", s)
 	}
@@ -209,15 +209,15 @@ func TestImplementModel(t *testing.T) {
 		want   string
 		wantOK bool
 	}{
-		{"default", View{Bead: bead("b", beads.StageImplement), State: st()}, "claude:claude-sonnet-5-5", true},
-		{"size:m stays default", View{Bead: bead("b", beads.StageImplement, "size:m"), State: st()}, "claude:claude-sonnet-5-5", true},
-		{"retry stays default", View{Bead: bead("b", beads.StageImplement), State: crashed}, "claude:claude-sonnet-5-5", true},
-		{"advanced", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), State: st()}, "claude:claude-opus-5-5", true},
-		{"label", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
-		{"label over advanced", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced, "model:claude:claude-fable-5-2"), State: st()}, "claude:claude-fable-5-2", true},
-		{"advanced paused waits", View{Bead: bead("b", beads.StageImplement, beads.TierAdvanced), Paused: map[string]config.Limit{"claude": {}}}, "", false},
-		{"label on a paused provider", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "claude:claude-fable-5-2", true},
-		{"list paused", View{Bead: bead("b", beads.StageImplement), Paused: map[string]config.Limit{"claude": {}}}, "", false},
+		{"default", View{Bead: bead("b", beadtype.StageImplement), State: st()}, "claude:claude-sonnet-5-5", true},
+		{"size:m stays default", View{Bead: bead("b", beadtype.StageImplement, "size:m"), State: st()}, "claude:claude-sonnet-5-5", true},
+		{"retry stays default", View{Bead: bead("b", beadtype.StageImplement), State: crashed}, "claude:claude-sonnet-5-5", true},
+		{"advanced", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced), State: st()}, "claude:claude-opus-5-5", true},
+		{"label", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
+		{"label over advanced", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced, "model:claude:claude-fable-5-2"), State: st()}, "claude:claude-fable-5-2", true},
+		{"advanced paused waits", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced), Paused: map[string]config.Limit{"claude": {}}}, "", false},
+		{"label on a paused provider", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "claude:claude-fable-5-2", true},
+		{"list paused", View{Bead: bead("b", beadtype.StageImplement), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
@@ -237,17 +237,17 @@ func TestCanHandUp(t *testing.T) {
 	const sonnet, opus = "claude:claude-sonnet-5-5", "claude:claude-opus-5-5"
 	for _, c := range []struct {
 		name  string
-		b     *beads.Bead
+		b     *beadtype.Bead
 		m     config.Models
 		model string
 		want  bool
 	}{
-		{"default bead", bead("b", beads.StageImplement), two, sonnet, true},
-		{"already advanced", bead("b", beads.StageImplement, beads.TierAdvanced), two, sonnet, false},
-		{"pinned", bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), two, sonnet, false},
-		{"same lists", bead("b", beads.StageImplement), same, sonnet, false},
-		{"overlapping lists, default model", bead("b", beads.StageImplement), overlap, sonnet, true},
-		{"overlapping lists, advanced model", bead("b", beads.StageImplement), overlap, opus, false},
+		{"default bead", bead("b", beadtype.StageImplement), two, sonnet, true},
+		{"already advanced", bead("b", beadtype.StageImplement, beadtype.TierAdvanced), two, sonnet, false},
+		{"pinned", bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), two, sonnet, false},
+		{"same lists", bead("b", beadtype.StageImplement), same, sonnet, false},
+		{"overlapping lists, default model", bead("b", beadtype.StageImplement), overlap, sonnet, true},
+		{"overlapping lists, advanced model", bead("b", beadtype.StageImplement), overlap, opus, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := CanHandUp(c.b, c.m, c.model); got != c.want {
@@ -269,11 +269,11 @@ func TestChangesRunHandedUp(t *testing.T) {
 		model, sess string
 	}{
 		{"default bead resumes", nil, "claude:claude-sonnet-5-5", "s-1"},
-		{"handed up starts fresh", []string{beads.TierAdvanced}, "claude:claude-opus-5-5", ""},
-		{"pinned keeps the author", []string{beads.TierAdvanced, "model:claude:claude-sonnet-5-5"}, "claude:claude-sonnet-5-5", "s-1"},
+		{"handed up starts fresh", []string{beadtype.TierAdvanced}, "claude:claude-opus-5-5", ""},
+		{"pinned keeps the author", []string{beadtype.TierAdvanced, "model:claude:claude-sonnet-5-5"}, "claude:claude-sonnet-5-5", "s-1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			v := View{Bead: bead("b", beads.StageChanges, c.labels...), State: author}
+			v := View{Bead: bead("b", beadtype.StageChanges, c.labels...), State: author}
 			model, sess, ok := ChangesRun(v, p)
 			if !ok || model != c.model || sess != c.sess {
 				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, true", model, sess, ok, c.model, c.sess)
@@ -286,7 +286,7 @@ func TestChangesRunHandedUp(t *testing.T) {
 // starting a run that cannot launch.
 func TestDecideModelLabel(t *testing.T) {
 	author := State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
-	for _, stage := range []string{beads.StageImplement, beads.StageChanges} {
+	for _, stage := range []string{beadtype.StageImplement, beadtype.StageChanges} {
 		for _, c := range []struct {
 			name, label string
 			start       string // the Start's model; "" wants Escalate
@@ -298,7 +298,7 @@ func TestDecideModelLabel(t *testing.T) {
 		} {
 			t.Run(stage+"/"+c.name, func(t *testing.T) {
 				v := View{Bead: bead("b", stage, c.label), State: st()}
-				if stage == beads.StageChanges && c.start == "" {
+				if stage == beadtype.StageChanges && c.start == "" {
 					v.State = author // a resumable author does not hide a bad label
 				}
 				got := Decide(v, policy())
@@ -396,7 +396,7 @@ func TestReviewModel(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m := policy().Models
 			m.Review = c.review
-			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(c.h...), PR: pr("a"), Paused: c.paused}, Policy{Models: m}).(Start)
+			s, ok := Decide(View{Bead: bead("b", beadtype.StageReview), State: fold(c.h...), PR: pr("a"), Paused: c.paused}, Policy{Models: m}).(Start)
 			if !ok || s.Skill != runrec.SkillReview || s.Model != c.want || s.Session != "" {
 				t.Errorf("%+v, want a fresh review on %s", s, c.want)
 			}
@@ -414,10 +414,10 @@ func TestDecideWaitsWhenAllPaused(t *testing.T) {
 		v    View
 		want string
 	}{
-		{"implement", View{Bead: bead("b", beads.StageImplement)}, "Wait"},
-		{"changes, author paused", View{Bead: bead("b", beads.StageChanges), State: fold(author)}, "Wait"},
-		{"review", View{Bead: bead("b", beads.StageReview), State: fold(author), PR: pr("a")}, "Wait"},
-		{"review, CI running: still moves", View{Bead: bead("b", beads.StageReview), State: fold(author), PR: pr("a"), CI: github.CI{State: "pending"}}, "Move:stage:ci"},
+		{"implement", View{Bead: bead("b", beadtype.StageImplement)}, "Wait"},
+		{"changes, author paused", View{Bead: bead("b", beadtype.StageChanges), State: fold(author)}, "Wait"},
+		{"review", View{Bead: bead("b", beadtype.StageReview), State: fold(author), PR: pr("a")}, "Wait"},
+		{"review, CI running: still moves", View{Bead: bead("b", beadtype.StageReview), State: fold(author), PR: pr("a"), CI: ghtype.CI{State: "pending"}}, "Move:stage:ci"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.v.Paused = paused
@@ -432,7 +432,7 @@ func TestDecideWaitsWhenAllPaused(t *testing.T) {
 func line(id, head, reviewed string, since time.Time, valid bool) View {
 	p := pr(head)
 	p.URL = "https://github.com/o/r/pull/" + id
-	return View{Bead: bead(id, beads.StageMerge), State: st(), PR: p, CI: github.CI{State: "pass"}, Main: github.CI{State: "pass"},
+	return View{Bead: bead(id, beadtype.StageMerge), State: st(), PR: p, CI: ghtype.CI{State: "pass"}, Main: ghtype.CI{State: "pass"},
 		Approval: Approval{Reviewed: reviewed, Since: since, Valid: valid}}
 }
 
@@ -549,17 +549,17 @@ func TestMergeLineHeadBehindMain(t *testing.T) {
 func TestMergeLineNotHeldByRedMain(t *testing.T) {
 	p := policy()
 	p.AutoMerge = true
-	red := []github.Check{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}}
+	red := []ghtype.Check{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}}
 	a := line("a", "a1", "a1", t0, true)
-	a.CI = github.CI{State: "fail", Failed: red}
+	a.CI = ghtype.CI{State: "fail", Failed: red}
 	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
-	a.Main, b.Main = github.CI{State: "fail", Failed: red}, github.CI{State: "fail", Failed: red}
+	a.Main, b.Main = ghtype.CI{State: "fail", Failed: red}, ghtype.CI{State: "fail", Failed: red}
 	got := MergeLine([]View{a, b}, nil, p, t0)
 	if describe(got["a"]) != "Wait" || describe(got["b"]) != "Merge" {
 		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 	// Main is green again: a is the PR's own red, triaged at the head.
-	a.Main, b.Main = github.CI{State: "pass"}, github.CI{State: "pass"}
+	a.Main, b.Main = ghtype.CI{State: "pass"}, ghtype.CI{State: "pass"}
 	got = MergeLine([]View{a, b}, nil, p, t0)
 	if describe(got["a"]) != "Move:stage:changes" || describe(got["b"]) != "Wait" {
 		t.Fatalf("green main: a=%s b=%s", describe(got["a"]), describe(got["b"]))
@@ -587,7 +587,7 @@ func TestMergeLineConflictGoesToAuthor(t *testing.T) {
 	v := line("a", "a1", "a1", t0, true)
 	v.PR.Mergeable = "CONFLICTING"
 	m, ok := MergeLine([]View{v}, nil, policy(), t0)["a"].(Move)
-	if !ok || m.To != beads.StageChanges || !strings.HasPrefix(m.Handoff, "update from main") {
+	if !ok || m.To != beadtype.StageChanges || !strings.HasPrefix(m.Handoff, "update from main") {
 		t.Fatalf("%#v", m)
 	}
 }
@@ -620,10 +620,10 @@ func TestMergeLineAutoMergeOff(t *testing.T) {
 
 func TestMergeLineHeadFailsCI(t *testing.T) {
 	a := line("a", "a2", "a1", t0, true)
-	a.CI = github.CI{State: "fail", Failed: []github.Check{{Name: "e2e", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/9/job/1"}}}
+	a.CI = ghtype.CI{State: "fail", Failed: []ghtype.Check{{Name: "e2e", Conclusion: "FAILURE", DetailsURL: "https://github.com/o/r/actions/runs/9/job/1"}}}
 	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
 	got := MergeLine([]View{a, b}, nil, policy(), t0)
-	if m, ok := got["a"].(Move); !ok || m.To != beads.StageChanges {
+	if m, ok := got["a"].(Move); !ok || m.To != beadtype.StageChanges {
 		t.Fatalf("a failed check at the head goes to the author: %#v", got["a"])
 	}
 	if describe(got["b"]) != "Wait" {
@@ -684,11 +684,11 @@ func TestReviewApprovalKeepsFirstPlace(t *testing.T) {
 
 func TestSchedule(t *testing.T) {
 	impl := func(id, area string, prio int) Candidate {
-		b := bead(id, beads.StageImplement, "area:"+area)
+		b := bead(id, beadtype.StageImplement, "area:"+area)
 		b.Priority = prio
 		return Candidate{Bead: b, Start: Start{Mode: "new"}}
 	}
-	rev := Candidate{Bead: bead("r", beads.StageReview, "area:ui"), Start: Start{Mode: "review"}}
+	rev := Candidate{Bead: bead("r", beadtype.StageReview, "area:ui"), Start: Start{Mode: "review"}}
 	got := Schedule([]Candidate{impl("i1", "ui", 0), impl("i2", "api", 1), impl("i3", "db", 2), rev}, map[string]bool{"db": true}, Slots{Global: 3, Repo: 3})
 	var ids []string
 	for _, c := range got {
@@ -707,7 +707,7 @@ func TestSchedule(t *testing.T) {
 // run going while the lead's work waits.
 func TestScheduleRefined(t *testing.T) {
 	cand := func(id string, prio int, labels ...string) Candidate {
-		b := bead(id, beads.StageImplement, labels...)
+		b := bead(id, beadtype.StageImplement, labels...)
 		b.Priority = prio
 		return Candidate{Bead: b, Start: Start{Mode: "new"}}
 	}
@@ -740,21 +740,21 @@ func TestScheduleRefined(t *testing.T) {
 }
 
 func TestBusyAreas(t *testing.T) {
-	mk := func(id, stage, status, area string) beads.Bead {
+	mk := func(id, stage, status, area string) beadtype.Bead {
 		b := bead(id, stage, "area:"+area)
 		b.Status = status
 		return *b
 	}
-	got := BusyAreas([]beads.Bead{
-		mk("open-ci", beads.StageCI, "open", "ci"),
-		mk("blocked-review", beads.StageReview, "blocked", "lead"),
-		mk("held-merge", beads.StageMerge, "in_progress", "held"),
-		mk("blocked-changes", beads.StageChanges, "blocked", "changes"),
-		mk("blocked-implement", beads.StageImplement, "blocked", "noPR"),
-		mk("open-implement", beads.StageImplement, "open", "queued"),
-		mk("closed-merge", beads.StageMerge, "closed", "done"),
+	got := BusyAreas([]beadtype.Bead{
+		mk("open-ci", beadtype.StageCI, "open", "ci"),
+		mk("blocked-review", beadtype.StageReview, "blocked", "lead"),
+		mk("held-merge", beadtype.StageMerge, "in_progress", "held"),
+		mk("blocked-changes", beadtype.StageChanges, "blocked", "changes"),
+		mk("blocked-implement", beadtype.StageImplement, "blocked", "noPR"),
+		mk("open-implement", beadtype.StageImplement, "open", "queued"),
+		mk("closed-merge", beadtype.StageMerge, "closed", "done"),
 		mk("unstaged", "", "blocked", "unplanned"),
-		{ID: "no-area", Status: "blocked", Labels: []string{beads.StageReview}},
+		{ID: "no-area", Status: "blocked", Labels: []string{beadtype.StageReview}},
 	})
 	want := map[string]bool{"ci": true, "lead": true, "held": true, "changes": true}
 	if len(got) != len(want) {
@@ -773,7 +773,7 @@ func TestBusyAreas(t *testing.T) {
 }
 
 func TestClassify(t *testing.T) {
-	held := &beads.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
+	held := &beadtype.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
 	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
 	if o := Classify("run-2", held, st(), Exit{}); o.Kind != Failed || o.Escalate {
 		t.Errorf("first crash: %+v", o)
@@ -801,11 +801,11 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, st(), Exit{Result: agentrun.Result{Err: agentrun.ErrSessionNotFound}}); o.Kind != ResumeFailed {
 		t.Errorf("resume: %+v", o)
 	}
-	blocked := &beads.Bead{ID: "b", Status: "blocked", Labels: []string{beads.NeedsHuman, beads.StageImplement}}
+	blocked := &beadtype.Bead{ID: "b", Status: "blocked", Labels: []string{beadtype.NeedsHuman, beadtype.StageImplement}}
 	if o := Classify("run-2", blocked, st(), Exit{}); o.Kind != Escalated {
 		t.Errorf("escalated: %+v", o)
 	}
-	moved := &beads.Bead{ID: "b", Status: "open", Labels: []string{beads.StageCI}}
+	moved := &beadtype.Bead{ID: "b", Status: "open", Labels: []string{beadtype.StageCI}}
 	if o := Classify("run-2", moved, st(), Exit{}); o.Kind != Advanced {
 		t.Errorf("advanced: %+v", o)
 	}
@@ -871,7 +871,7 @@ func TestChangesRun(t *testing.T) {
 		{"a stopped run's provider has no backend: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-2"}}, nil, "claude:claude-sonnet-5-5", "s-1", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			v := View{Bead: bead("b", beads.StageChanges), State: c.s, Paused: c.paused}
+			v := View{Bead: bead("b", beadtype.StageChanges), State: c.s, Paused: c.paused}
 			if mod, s, ok := ChangesRun(v, p); mod != c.model || s != c.session || ok != c.ok {
 				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, %v", mod, s, ok, c.model, c.session, c.ok)
 			}
@@ -927,19 +927,19 @@ func TestDecideResumesStoppedRun(t *testing.T) {
 	fresh := Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-opus-5-5"}
 	for _, c := range []struct {
 		name   string
-		b      *beads.Bead
+		b      *beadtype.Bead
 		s      State
 		paused map[string]config.Limit
 		want   Action
 	}{
-		{"resumes", bead("b", beads.StageImplement), stopped, nil,
+		{"resumes", bead("b", beadtype.StageImplement), stopped, nil,
 			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},
-		{"nothing stopped", bead("b", beads.StageImplement), State{}, nil, fresh},
-		{"provider paused", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]config.Limit{"agy": {}}, fresh},
-		{"unpinned model", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
-		{"provider has no backend", bead("b", beads.StageImplement), State{Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-1"}}, nil, fresh},
-		{"label names another model", bead("b", beads.StageImplement, "model:claude:claude-opus-5-5"), stopped, nil, fresh},
-		{"label names the same model", bead("b", beads.StageImplement, "model:claude:claude-sonnet-5-5"), stopped, nil,
+		{"nothing stopped", bead("b", beadtype.StageImplement), State{}, nil, fresh},
+		{"provider paused", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]config.Limit{"agy": {}}, fresh},
+		{"unpinned model", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
+		{"provider has no backend", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-1"}}, nil, fresh},
+		{"label names another model", bead("b", beadtype.StageImplement, "model:claude:claude-opus-5-5"), stopped, nil, fresh},
+		{"label names the same model", bead("b", beadtype.StageImplement, "model:claude:claude-sonnet-5-5"), stopped, nil,
 			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

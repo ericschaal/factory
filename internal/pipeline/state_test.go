@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -112,15 +112,15 @@ func TestStepChangesAndAnswer(t *testing.T) {
 		{"review", fold(review, ev(2, runrec.Doc{Mode: runrec.ModeCrash})), ChangesReview, ""},
 		{"ci, then reruns", fold(review, ev(2, runrec.Doc{Mode: runrec.ModeCI}), ev(3, runrec.Doc{Mode: runrec.ModeRerun, Head: "h", Rerun: &runrec.Rerun{Kind: RerunInfra}})), ChangesCI, ""},
 		{"update", fold(ev(1, runrec.Doc{Mode: runrec.ModeUpdate})), ChangesUpdate, ""},
-		{"an implement run clears it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageCI})), "", ""},
+		{"an implement run clears it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageCI})), "", ""},
 		{"an escalating implement run leaves it for the run after the answer",
-			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
+			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a model label escalation leaves it for the run after the answer",
-			fold(review, ev(2, runrec.Doc{Mode: runrec.ModeModel, Outcome: beads.NeedsHuman}), answer("A.")), ChangesReview, "A."},
+			fold(review, ev(2, runrec.Doc{Mode: runrec.ModeModel, Outcome: beadtype.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a hand-up leaves it for the advanced run",
-			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, ""},
+			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, ""},
 		{"a hand-up keeps the lead's answer for the advanced run",
-			fold(review, answer("A."), ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, "A."},
+			fold(review, answer("A."), ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, "A."},
 		{"a plan run leaves it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), ChangesReview, ""},
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}
@@ -261,10 +261,10 @@ func TestNextQuestionID(t *testing.T) {
 }
 
 func TestLoadState(t *testing.T) {
-	b := func(raw string) *beads.Bead {
-		bd := &beads.Bead{ID: "b"}
+	b := func(raw string) *beadtype.Bead {
+		bd := &beadtype.Bead{ID: "b"}
 		if raw != "" {
-			bd.Metadata = map[string]json.RawMessage{beads.MetaKey: json.RawMessage(raw)}
+			bd.Metadata = map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(raw)}
 		}
 		return bd
 	}
@@ -299,7 +299,7 @@ func TestStepStopped(t *testing.T) {
 		{"stopped with no session", fold(ev(1, runrec.Doc{Mode: runrec.ModeInterrupted, Model: "claude:m"})), nil},
 		{"a crash clears it", fold(stop, ev(2, runrec.Doc{Mode: runrec.ModeCrash})), nil},
 		{"a timeout clears it", fold(stop, ev(2, runrec.Doc{Mode: runrec.ModeTimeout})), nil},
-		{"an implement run clears it", fold(stop, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beads.StageCI})), nil},
+		{"an implement run clears it", fold(stop, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageCI})), nil},
 		{"a plan run clears it", fold(stop, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), nil},
 		{"a later stop replaces it", fold(stop, ev(2, runrec.Doc{Mode: runrec.ModeInterrupted, Model: "claude:m", Session: "s-2"})), &Stopped{Model: "claude:m", Session: "s-2"}},
 	} {

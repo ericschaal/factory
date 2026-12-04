@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
 // DigestStuckAfter is how long a pipeline bead may go without a run record
@@ -20,9 +20,9 @@ const DigestStuckAfter = 24 * time.Hour
 // DigestBead is one open bead as the digest sees it: read from bd now, not
 // from the event log, so old escalations and silent beads are not missed.
 type DigestBead struct {
-	Bead     beads.Bead
+	Bead     beadtype.Bead
 	State    State
-	PR       *github.PR // for a bead at stage:ci; nil if it has none
+	PR       *ghtype.PR // for a bead at stage:ci; nil if it has none
 	PRErr    string     // why the PR could not be read, if it could not
 	Required []string   // the repo's required checks
 }
@@ -136,7 +136,7 @@ func buildSpend(evs []events.Event, date string) Spend {
 
 // lastActivity is the time of the bead's newest run record, or its creation.
 // The second result is false when the bead has no record at all.
-func lastActivity(b beads.Bead, s State) (time.Time, bool) {
+func lastActivity(b beadtype.Bead, s State) (time.Time, bool) {
 	if !s.Updated.IsZero() {
 		return s.Updated, true
 	}
@@ -149,12 +149,12 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 	var d Digest
 	for _, db := range open {
 		b := db.Bead
-		if b.Has(beads.TierAdvanced) {
+		if b.Has(beadtype.TierAdvanced) {
 			d.Advanced++
 		}
 		since, hasRecord := lastActivity(b, db.State)
 		switch {
-		case b.Has(beads.NeedsHuman):
+		case b.Has(beadtype.NeedsHuman):
 			q := ""
 			if db.State.Question != nil {
 				q = db.State.Question.Proposal
@@ -190,28 +190,28 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 // stage that does not wait on the lead or on a planning conversation's answer. An epic
 // never takes a stage (its children do), and an in_progress or blocked bead
 // is someone's work already.
-func Unplanned(b *beads.Bead) bool {
-	return b.Stage() == "" && !b.Has(beads.NeedsHuman) && b.DraftConversation() == "" && b.Type != "epic" && b.Status == "open"
+func Unplanned(b *beadtype.Bead) bool {
+	return b.Stage() == "" && !b.Has(beadtype.NeedsHuman) && b.DraftConversation() == "" && b.Type != "epic" && b.Status == "open"
 }
 
 func stuckReason(db DigestBead) string {
 	switch s := db.Bead.Stage(); s {
-	case beads.StageCI:
+	case beadtype.StageCI:
 		if db.PRErr != "" {
 			return "could not read the PR: " + db.PRErr
 		}
 		if db.PR == nil {
 			return "at CI with no PR found"
 		}
-		if m := github.Missing(db.PR.Checks, db.Required); len(m) > 0 {
+		if m := ghtype.Missing(db.PR.Checks, db.Required); len(m) > 0 {
 			return "required checks never reported: " + strings.Join(m, ", ")
 		}
 		return "CI has not finished"
-	case beads.StageReview:
+	case beadtype.StageReview:
 		return "waiting for a review"
-	case beads.StageChanges:
+	case beadtype.StageChanges:
 		return "waiting for the author to fix review or CI items"
-	case beads.StageMerge:
+	case beadtype.StageMerge:
 		return "waiting in the merge line"
 	default:
 		return "waiting for a run to implement it"

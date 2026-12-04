@@ -4,26 +4,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 func TestBacklog(t *testing.T) {
-	followUp := []beads.Dep{{DependsOn: "x-1", Type: "discovered-from"}}
-	all := []beads.Bead{
+	followUp := []beadtype.Dep{{DependsOn: "x-1", Type: "discovered-from"}}
+	all := []beadtype.Bead{
 		{ID: "f-1", Status: "deferred", Dependencies: followUp},
 		{ID: "f-2", Status: "open", Dependencies: followUp, DependentCount: 1}, // something waits on it
 		{ID: "f-3", Status: "open", Dependencies: followUp},                    // a parent
 		{ID: "c-1", Status: "open", Parent: "f-3"},
 		{ID: "i-1", Status: "deferred", CreatedBy: ActorRefine},
 		{ID: "h-1", Status: "open"}, // the lead's own
-		{ID: "q-1", Status: "open", Labels: []string{beads.StageImplement}},
+		{ID: "q-1", Status: "open", Labels: []string{beadtype.StageImplement}},
 		{ID: "w-1", Status: "in_progress", Assignee: "run-1"},
 		{ID: "e-1", Status: "open", Type: "epic"},
-		{ID: "n-1", Status: "open", Labels: []string{beads.NeedsHuman}},
+		{ID: "n-1", Status: "open", Labels: []string{beadtype.NeedsHuman}},
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
-		{ID: "d-1", Status: "open", Labels: []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(beads.StageImplement)}},
-		{ID: "d-2", Status: "deferred", Labels: []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(beads.StageImplement)}},
-		{ID: "d-3", Status: "open", Labels: []string{beads.DraftOf("c1"), beads.DraftFiled}}, // filed not ready in c1
+		{ID: "d-1", Status: "open", Labels: []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(beadtype.StageImplement)}},
+		{ID: "d-2", Status: "deferred", Labels: []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(beadtype.StageImplement)}},
+		{ID: "d-3", Status: "open", Labels: []string{beadtype.DraftOf("c1"), beadtype.DraftFiled}}, // filed not ready in c1
 	}
 	got := map[string]bool{}
 	for _, b := range Backlog(all) {
@@ -41,7 +41,7 @@ func TestBacklog(t *testing.T) {
 }
 
 func TestHashAndFingerprint(t *testing.T) {
-	b := beads.Bead{ID: "a", Title: "T", Status: "open", Labels: []string{"y", "x"}}
+	b := beadtype.Bead{ID: "a", Title: "T", Status: "open", Labels: []string{"y", "x"}}
 	c := b
 	c.Labels = []string{"x", "y"}
 	if Hash(&b) != Hash(&c) {
@@ -51,49 +51,51 @@ func TestHashAndFingerprint(t *testing.T) {
 	if Hash(&b) == Hash(&c) {
 		t.Error("an edit kept the hash")
 	}
-	one := Fingerprint([]beads.Bead{b}, 1)
-	if one == Fingerprint([]beads.Bead{c}, 1) {
+	one := Fingerprint([]beadtype.Bead{b}, 1)
+	if one == Fingerprint([]beadtype.Bead{c}, 1) {
 		t.Error("an edit kept the fingerprint")
 	}
 	queued := b
-	queued.ID, queued.Labels = "q", []string{beads.StageImplement}
-	if Fingerprint([]beads.Bead{b, queued}, 1) != one {
+	queued.ID, queued.Labels = "q", []string{beadtype.StageImplement}
+	if Fingerprint([]beadtype.Bead{b, queued}, 1) != one {
 		t.Error("a queued bead changed the fingerprint")
 	}
 	moved := queued
-	moved.Labels = []string{beads.StageReview}
-	if Fingerprint([]beads.Bead{b, moved}, 1) != one {
+	moved.Labels = []string{beadtype.StageReview}
+	if Fingerprint([]beadtype.Bead{b, moved}, 1) != one {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
 	}
 	refined := queued
-	refined.Labels = []string{beads.StageReview, Refined}
-	inFlight := Fingerprint([]beads.Bead{b, refined}, 1)
+	refined.Labels = []string{beadtype.StageReview, Refined}
+	inFlight := Fingerprint([]beadtype.Bead{b, refined}, 1)
 	if inFlight == one {
 		t.Error("a refined bead in flight kept the fingerprint")
 	}
 	refined.Status = "closed"
-	if Fingerprint([]beads.Bead{b, refined}, 1) == inFlight {
+	if Fingerprint([]beadtype.Bead{b, refined}, 1) == inFlight {
 		t.Error("the refined bead finishing kept the fingerprint")
 	}
 }
 
 func TestReadySlots(t *testing.T) {
-	mk := func(status string, labels ...string) beads.Bead { return beads.Bead{Status: status, Labels: labels} }
-	refined := mk("open", Refined, beads.StageReview)
-	lead := mk("open", beads.StageImplement)
+	mk := func(status string, labels ...string) beadtype.Bead {
+		return beadtype.Bead{Status: status, Labels: labels}
+	}
+	refined := mk("open", Refined, beadtype.StageReview)
+	lead := mk("open", beadtype.StageImplement)
 	cases := []struct {
 		name  string
-		all   []beads.Bead
+		all   []beadtype.Bead
 		slots int
 		want  int
 	}{
 		{"idle: every slot", nil, 3, 3},
-		{"idle, one refined going", []beads.Bead{refined}, 3, 2},
-		{"the lead's work going: one", []beads.Bead{lead}, 3, 1},
-		{"the lead's work and one refined: none", []beads.Bead{lead, refined}, 3, 0},
-		{"more refined than the limit", []beads.Bead{lead, refined, refined}, 3, 0},
-		{"waiting on the lead counts", []beads.Bead{mk("blocked", Refined, beads.StageChanges, beads.NeedsHuman)}, 1, 0},
-		{"closed and unstaged beads do not", []beads.Bead{mk("closed", Refined, beads.StageMerge), mk("open"), mk("deferred", Refined)}, 2, 2},
+		{"idle, one refined going", []beadtype.Bead{refined}, 3, 2},
+		{"the lead's work going: one", []beadtype.Bead{lead}, 3, 1},
+		{"the lead's work and one refined: none", []beadtype.Bead{lead, refined}, 3, 0},
+		{"more refined than the limit", []beadtype.Bead{lead, refined, refined}, 3, 0},
+		{"waiting on the lead counts", []beadtype.Bead{mk("blocked", Refined, beadtype.StageChanges, beadtype.NeedsHuman)}, 1, 0},
+		{"closed and unstaged beads do not", []beadtype.Bead{mk("closed", Refined, beadtype.StageMerge), mk("open"), mk("deferred", Refined)}, 2, 2},
 		{"a cap of 0 still allows one", nil, 0, 1},
 	}
 	for _, c := range cases {
@@ -106,8 +108,8 @@ func TestReadySlots(t *testing.T) {
 }
 
 func TestFingerprintFollowsReadySlots(t *testing.T) {
-	lead := beads.Bead{ID: "l", Status: "open", Labels: []string{beads.StageReview}}
-	if Fingerprint([]beads.Bead{lead}, 3) == Fingerprint(nil, 3) {
+	lead := beadtype.Bead{ID: "l", Status: "open", Labels: []string{beadtype.StageReview}}
+	if Fingerprint([]beadtype.Bead{lead}, 3) == Fingerprint(nil, 3) {
 		t.Error("the lead's work finishing kept the fingerprint")
 	}
 	if Fingerprint(nil, 3) == Fingerprint(nil, 1) {

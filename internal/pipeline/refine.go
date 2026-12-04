@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 )
 
@@ -30,7 +30,7 @@ const RefineEvery = time.Hour
 // a discovered-from dep) or an earlier round's idea, with no open bead
 // depending on it or under it. Queued and in-flight work, beads a planning
 // conversation holds until the lead answers, epics and beads waiting on the lead are left out.
-func Backlog(all []beads.Bead) []contract.BacklogBead {
+func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 	parents := map[string]bool{}
 	for _, b := range all {
 		if b.Parent != "" {
@@ -42,7 +42,7 @@ func Backlog(all []beads.Bead) []contract.BacklogBead {
 		if !touchable(&b) {
 			continue
 		}
-		followUp := b.CreatedBy == ActorRefine || slices.ContainsFunc(b.Dependencies, func(d beads.Dep) bool { return d.Type == "discovered-from" })
+		followUp := b.CreatedBy == ActorRefine || slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool { return d.Type == "discovered-from" })
 		out = append(out, contract.BacklogBead{ID: b.ID, Title: b.Title, Type: b.Type, Status: b.Status, Priority: b.Priority,
 			Labels: b.Labels, Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
 			Closable: followUp && b.DependentCount == 0 && !parents[b.ID], Hash: Hash(&b)})
@@ -50,9 +50,9 @@ func Backlog(all []beads.Bead) []contract.BacklogBead {
 	return out
 }
 
-func touchable(b *beads.Bead) bool {
+func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beads.NeedsHuman), b.DraftConversation() != "":
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.DraftConversation() != "":
 		return false
 	case b.Status == "deferred":
 		return true
@@ -62,7 +62,7 @@ func touchable(b *beads.Bead) bool {
 
 // Hash is a bead's content: what a move rewrites or decides on. A move is
 // applied only while the bead still has the hash the brief showed.
-func Hash(b *beads.Bead) string {
+func Hash(b *beadtype.Bead) string {
 	labels := slices.Clone(b.Labels)
 	slices.Sort(labels)
 	h := sha256.New()
@@ -76,7 +76,7 @@ func Hash(b *beads.Bead) string {
 // from the one the last round ended with, so the factory's own writes to
 // queued and in-flight beads never start one, but a refined bead finishing,
 // or the lead's work finishing, does: more may then be made ready.
-func Fingerprint(all []beads.Bead, slots int) string {
+func Fingerprint(all []beadtype.Bead, slots int) string {
 	backlog := Backlog(all)
 	keys := make([]string, 0, len(backlog)+1)
 	for _, b := range backlog {
@@ -93,7 +93,7 @@ func Fingerprint(all []beads.Bead, slots int) string {
 // flight, refinement keeps one bead going; with none, it may fill every
 // slot. Its beads still in the pipeline count against that, waiting on the
 // lead included: they still need someone's attention.
-func ReadySlots(all []beads.Bead, slots int) int {
+func ReadySlots(all []beadtype.Bead, slots int) int {
 	refined, other := 0, false
 	for _, b := range all {
 		switch {

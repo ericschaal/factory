@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
 var digestNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -25,23 +25,23 @@ func digestState(ago time.Duration, q string) State {
 }
 
 func TestBuildDigest(t *testing.T) {
-	ci := func(names ...string) *github.PR {
-		pr := &github.PR{}
+	ci := func(names ...string) *ghtype.PR {
+		pr := &ghtype.PR{}
 		for _, n := range names {
-			pr.Checks = append(pr.Checks, github.Check{Name: n, Status: "COMPLETED", Conclusion: "SUCCESS"})
+			pr.Checks = append(pr.Checks, ghtype.Check{Name: n, Status: "COMPLETED", Conclusion: "SUCCESS"})
 		}
 		return pr
 	}
-	mk := func(id, stage string, status string, extra ...string) beads.Bead {
-		return beads.Bead{ID: id, Title: id, Status: status, Labels: append([]string{stage}, extra...), CreatedAt: digestNow.Add(-1000 * time.Hour)}
+	mk := func(id, stage string, status string, extra ...string) beadtype.Bead {
+		return beadtype.Bead{ID: id, Title: id, Status: status, Labels: append([]string{stage}, extra...), CreatedAt: digestNow.Add(-1000 * time.Hour)}
 	}
 	open := []DigestBead{
-		{Bead: mk("old", "stage:review", "blocked", beads.NeedsHuman), State: digestState(100*time.Hour, "which?")},
-		{Bead: mk("older", "stage:ci", "blocked", beads.NeedsHuman), State: digestState(200*time.Hour, "")},
+		{Bead: mk("old", "stage:review", "blocked", beadtype.NeedsHuman), State: digestState(100*time.Hour, "which?")},
+		{Bead: mk("older", "stage:ci", "blocked", beadtype.NeedsHuman), State: digestState(200*time.Hour, "")},
 		{Bead: mk("ci", "stage:ci", "open"), State: digestState(30*time.Hour, ""), PR: ci("build"), Required: []string{"build", "lint"}},
 		{Bead: mk("fresh", "stage:review", "open"), State: digestState(2*time.Hour, "")},
 		{Bead: mk("running", "stage:changes", "in_progress"), State: digestState(40*time.Hour, "")},
-		{Bead: mk("queued", "stage:implement", "open", beads.TierAdvanced), State: State{}},
+		{Bead: mk("queued", "stage:implement", "open", beadtype.TierAdvanced), State: State{}},
 		{Bead: mk("unstaged", "area:x", "open"), State: digestState(90*time.Hour, "")},
 		{Bead: mk("rev", "stage:review", "open"), State: digestState(25*time.Hour, "")},
 	}
@@ -82,13 +82,13 @@ func TestBuildDigest(t *testing.T) {
 	// not stuck however stale its record; with needs-human it still waits.
 	for _, tc := range []struct {
 		name           string
-		bead           beads.Bead
+		bead           beadtype.Bead
 		waiting, stuck bool
 	}{
 		{"stale deferred", mk("x", "stage:review", "deferred"), false, false},
 		{"stale blocked without needs-human", mk("x", "stage:ci", "blocked"), false, false},
-		{"stale deferred with needs-human", mk("x", "stage:review", "deferred", beads.NeedsHuman), true, false},
-		{"stale blocked with needs-human", mk("x", "stage:ci", "blocked", beads.NeedsHuman), true, false},
+		{"stale deferred with needs-human", mk("x", "stage:review", "deferred", beadtype.NeedsHuman), true, false},
+		{"stale blocked with needs-human", mk("x", "stage:ci", "blocked", beadtype.NeedsHuman), true, false},
 		{"stale open", mk("x", "stage:review", "open"), false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,10 +111,10 @@ func TestDigestEmpty(t *testing.T) {
 }
 
 func TestMissing(t *testing.T) {
-	chk := []github.Check{{Name: "a"}}
+	chk := []ghtype.Check{{Name: "a"}}
 	for _, tc := range []struct {
 		name   string
-		checks []github.Check
+		checks []ghtype.Check
 		req    []string
 		want   string
 	}{
@@ -124,7 +124,7 @@ func TestMissing(t *testing.T) {
 		{"nothing required, one reported", chk, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := strings.Join(github.Missing(tc.checks, tc.req), ","); got != tc.want {
+			if got := strings.Join(ghtype.Missing(tc.checks, tc.req), ","); got != tc.want {
 				t.Errorf("Missing(%v,%v) = %q, want %q", tc.checks, tc.req, got, tc.want)
 			}
 		})
@@ -148,7 +148,7 @@ func TestDigestProseAndPRError(t *testing.T) {
 	if md := (Digest{}).Markdown("# Shipped today\nA\n# in flight now\nB", digestNow); !strings.Contains(md, "## In flight\nB") {
 		t.Errorf("in flight lost:\n%s", md)
 	}
-	b := beads.Bead{ID: "x", Labels: []string{"stage:ci"}, Status: "open"}
+	b := beadtype.Bead{ID: "x", Labels: []string{"stage:ci"}, Status: "open"}
 	d := BuildDigest([]DigestBead{{Bead: b, State: digestState(30*time.Hour, ""), PRErr: "gh: timeout"}}, nil, digestNow, digestNow)
 	if len(d.Stuck) != 1 || d.Stuck[0].Reason != "could not read the PR: gh: timeout" {
 		t.Errorf("stuck = %+v", d.Stuck)
@@ -158,15 +158,15 @@ func TestDigestProseAndPRError(t *testing.T) {
 func TestUnplanned(t *testing.T) {
 	for _, c := range []struct {
 		name   string
-		bead   beads.Bead
+		bead   beadtype.Bead
 		counts bool
 	}{
-		{"open stage-less", beads.Bead{Status: "open", Type: "task"}, true},
-		{"in_progress stage-less", beads.Bead{Status: "in_progress", Type: "task"}, false},
-		{"blocked stage-less without needs-human", beads.Bead{Status: "blocked", Type: "bug"}, false},
-		{"needs-human", beads.Bead{Status: "open", Type: "task", Labels: []string{beads.NeedsHuman}}, false},
-		{"epic", beads.Bead{Status: "open", Type: "epic"}, false},
-		{"staged", beads.Bead{Status: "open", Type: "task", Labels: []string{beads.StageImplement}}, false},
+		{"open stage-less", beadtype.Bead{Status: "open", Type: "task"}, true},
+		{"in_progress stage-less", beadtype.Bead{Status: "in_progress", Type: "task"}, false},
+		{"blocked stage-less without needs-human", beadtype.Bead{Status: "blocked", Type: "bug"}, false},
+		{"needs-human", beadtype.Bead{Status: "open", Type: "task", Labels: []string{beadtype.NeedsHuman}}, false},
+		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, false},
+		{"staged", beadtype.Bead{Status: "open", Type: "task", Labels: []string{beadtype.StageImplement}}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Unplanned(&c.bead); got != c.counts {
