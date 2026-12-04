@@ -53,6 +53,31 @@ func TestStepFailures(t *testing.T) {
 	}
 }
 
+func TestStepInfra(t *testing.T) {
+	infra := ev(1, runrec.Doc{Mode: runrec.ModeInterrupted, Infra: true})
+	limit := ev(2, runrec.Doc{Mode: runrec.ModeInterrupted})
+	crash := ev(3, runrec.Doc{Mode: runrec.ModeCrash})
+	found := ev(4, runrec.Doc{Mode: runrec.ModeFound, Found: []runrec.Bead{{Title: "x"}}})
+	cases := []struct {
+		name string
+		s    State
+		want int
+	}{
+		{"runtime failures in a row count", fold(infra, infra, infra), 3},
+		{"another interruption starts over", fold(infra, infra, limit, infra), 1},
+		{"a failure starts over", fold(infra, crash), 0},
+		{"bookkeeping leaves it", fold(infra, found, infra), 2},
+		{"the lead's answer starts over", fold(infra, infra, answer("Try again.")), 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.s.Infra != c.want {
+				t.Errorf("%d, want %d", c.s.Infra, c.want)
+			}
+		})
+	}
+}
+
 // Beads found to file stay in the state, once per title and whatever the
 // bead does meanwhile, until a record says they were filed. Recording them
 // leaves the bead's own facts as they are.

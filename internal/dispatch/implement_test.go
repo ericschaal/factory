@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -121,7 +122,7 @@ func TestPrepareImplementHalfMadeWorkspaceIsNew(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Half made", "f.txt", "x\n")
 	b := h.show(id)
-	h.ws.failClone = func(string) bool { return true }
+	h.ws.failClone = func(string) error { return errors.New("clone step: killed") }
 	start := func() (*liveRun, *implementJob, error) {
 		lr := &liveRun{id: "run-" + id, repo: h.r, bead: b,
 			start: pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}}

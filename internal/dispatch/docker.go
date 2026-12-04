@@ -47,7 +47,8 @@ const (
 	bundleDeadline = 10 * time.Minute
 )
 
-// infra marks err as the runtime's fault when pipeline.InfraFailure says so.
+// infra marks err, from a docker command that runs nothing of a run's or a
+// repo's, as the runtime's fault when pipeline.InfraFailure says so.
 func infra(what string, err error) error {
 	if err == nil {
 		return nil
@@ -55,6 +56,29 @@ func infra(what string, err error) error {
 	var se *sh.Error
 	if errors.As(err, &se) && pipeline.InfraFailure(se.Code, se.Stderr) {
 		return fmt.Errorf("%s: %w: %w", what, pipeline.ErrInfra, err)
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// stepInfra marks err, from a docker command that ran a step or a build, as
+// the runtime's fault when pipeline.StepInfraFailure says so: its stderr is
+// the step's too, so the daemon is asked whether it answers.
+func (w *DockerWorkspace) stepInfra(ctx context.Context, what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var se *sh.Error
+	if errors.As(err, &se) {
+		answers := true
+		if se.Code != 125 {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			_, derr := w.Docker.Output(ctx, "version", "--format", "{{.Server.Version}}")
+			cancel()
+			answers = derr == nil
+		}
+		if pipeline.StepInfraFailure(se.Code, answers) {
+			return fmt.Errorf("%s: %w: %w", what, pipeline.ErrInfra, err)
+		}
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
@@ -83,7 +107,7 @@ func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base s
 	}
 	out, err := w.Docker.Output(ctx, args...)
 	if err != nil {
-		return false, infra("clone step", err)
+		return false, w.stepInfra(ctx, "clone step", err)
 	}
 	return container.ParseClone(out)
 }
@@ -99,7 +123,7 @@ func (w *DockerWorkspace) Merge(ctx context.Context, r *Repo, id, base, baseComm
 	}
 	out, err := w.Docker.Output(ctx, args...)
 	if err != nil {
-		return "", infra("merge step", err)
+		return "", w.stepInfra(ctx, "merge step", err)
 	}
 	return container.ParseMerge(out)
 }
@@ -137,7 +161,7 @@ func (w *DockerWorkspace) Clean(ctx context.Context, r *Repo, id string) (bool, 
 	}
 	out, err := w.Docker.Output(ctx, args...)
 	if err != nil {
-		return false, infra("clean step", err)
+		return false, w.stepInfra(ctx, "clean step", err)
 	}
 	return container.ParseClean(out)
 }
@@ -152,7 +176,7 @@ func (w *DockerWorkspace) Bundle(ctx context.Context, r *Repo, id, branch, baseC
 		return false, "", err
 	}
 	if err := w.Docker.OutputFile(ctx, file, args...); err != nil {
-		return false, "", infra("bundle step", err)
+		return false, "", w.stepInfra(ctx, "bundle step", err)
 	}
 	f, err := os.Open(file)
 	if err != nil {
@@ -268,10 +292,10 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 	}
 	dockerfile := filepath.Join(factoryCtx, "Dockerfile")
 	if recipe.Default() {
-		return repoImage(r), infra("building the default image", w.Docker.Build(ctx, repoImage(r), dockerfile, factoryCtx, nil, "default"))
+		return repoImage(r), w.stepInfra(ctx, "building the default image", w.Docker.Build(ctx, repoImage(r), dockerfile, factoryCtx, nil, "default"))
 	}
 	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
-		return "", infra("building "+BaseImage, err)
+		return "", w.stepInfra(ctx, "building "+BaseImage, err)
 	}
-	return repoImage(r), infra("building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
+	return repoImage(r), w.stepInfra(ctx, "building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
 }

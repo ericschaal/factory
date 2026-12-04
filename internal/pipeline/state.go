@@ -40,6 +40,9 @@ type State struct {
 	// An interruption leaves it as it is; anything else, the lead's answer
 	// included, starts it over.
 	Failures int `json:"failures,omitempty"`
+	// Infra counts the runs in a row the container runtime failed
+	// (InfraQuestion); any other record or an answer starts it over.
+	Infra int `json:"infra,omitempty"`
 	// Changes is why the bead is at stage:changes: ChangesReview, ChangesCI,
 	// ChangesUpdate or "".
 	Changes string `json:"changes,omitempty"`
@@ -176,7 +179,7 @@ func Step(s State, e Event) State {
 		if a := strings.TrimSpace(e.Answer); a != "" {
 			s.Answer = joinAnswer(s.Answer, a)
 		}
-		s.Failures, s.NoPR, s.Reruns.Infra = 0, false, 0
+		s.Failures, s.NoPR, s.Reruns.Infra, s.Infra = 0, false, 0, 0
 		s.Review.Answered = s.Review.Changes
 		s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
 		return s
@@ -193,6 +196,11 @@ func Step(s State, e Event) State {
 	if dispatcher && (d.Mode == runrec.ModeFound || d.Mode == runrec.ModeFiled) {
 		// Bookkeeping on what to file: nothing happened to the bead itself.
 		return stepFound(s, d)
+	}
+	infra := s.Infra
+	s.Infra = 0
+	if dispatcher && d.Mode == runrec.ModeInterrupted && d.Infra {
+		s.Infra = infra + 1
 	}
 	s.Stopped = nil
 	if dispatcher && d.Mode == runrec.ModeInterrupted && d.Session != "" && d.Model != "" {

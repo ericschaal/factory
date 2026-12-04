@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,9 +27,9 @@ type fakeWorkspace struct {
 	mu   sync.Mutex
 	// bundles counts the bundles written, by workspace.
 	bundles map[string]int
-	// failClone, when set, fails the clone step of the workspaces it names
-	// after the volume is made, as a clone step that docker killed does.
-	failClone func(id string) bool
+	// failClone, when set, fails the clone step of workspace id with the
+	// error it returns, after the volume is made, as a killed step does.
+	failClone func(id string) error
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
@@ -82,8 +81,10 @@ func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base strin
 	if _, err := os.Stat(dir); err == nil {
 		return false, nil
 	}
-	if w.failClone != nil && w.failClone(id) {
-		return false, errors.New("clone step: killed")
+	if w.failClone != nil {
+		if err := w.failClone(id); err != nil {
+			return false, err
+		}
 	}
 	tmp := filepath.Join(w.dir(id), ".clone")
 	_ = os.RemoveAll(tmp)

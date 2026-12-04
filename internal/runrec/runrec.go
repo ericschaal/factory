@@ -57,6 +57,8 @@ type Doc struct {
 	Implement *contract.Implement    `json:"implement,omitempty"`
 	Rerun     *Rerun                 `json:"rerun,omitempty"`
 	MergeTry  *MergeTry              `json:"merge_try,omitempty"`
+	// Infra marks an interruption by the container runtime.
+	Infra bool `json:"infra,omitempty"`
 	// Found are the beads found to file (mode found), or those filed (mode
 	// filed).
 	Found []Bead `json:"found,omitempty"`
@@ -99,6 +101,7 @@ type Write struct {
 	Rerun                                                        *Rerun
 	MergeTry                                                     *MergeTry
 	Found                                                        []Bead
+	Infra                                                        bool
 }
 
 // Doc is the record's document.
@@ -106,7 +109,7 @@ func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found}
+		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Infra: w.Infra}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}

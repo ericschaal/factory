@@ -633,7 +633,7 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 		t.Errorf("tick on a blocked bead: %v", err)
 	}
 	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
-	h.d.releaseRun(h.ctx, lr, pipeline.State{}, "open", runrec.ModeCrash, "x", nil)
+	h.d.releaseRun(h.ctx, lr, pipeline.State{}, "open", runrec.ModeCrash, "x", nil, false)
 	b := h.show(id)
 	if _, ok, _ := pipeline.LoadState(b); ok || len(h.records(id)) != 0 || b.Status != "blocked" {
 		t.Errorf("a refused write left something: %+v %d records", b, len(h.records(id)))
@@ -3081,5 +3081,50 @@ func TestE2EUnreadableBranchGoesBackToTheRun(t *testing.T) {
 	}
 	if repairs != 1 {
 		t.Errorf("%d repair turns, want 1", repairs)
+	}
+}
+
+// Docker failing every run of a bead is retried pipeline.MaxInfra times,
+// then the lead is asked: a broken runtime does not retry on every tick.
+func TestE2EContainerFailingOnGoesToTheLead(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{ExitCode: 125, Err: errors.New("docker: Error response from daemon")}
+		}
+	}
+	id := h.bead("Broken docker", "d.txt", "d\n")
+	h.until("escalated", 3*pipeline.MaxInfra, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	recs := h.records(id)
+	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted && r.Infra }); n != pipeline.MaxInfra {
+		t.Errorf("%d runtime interruptions recorded, want %d", n, pipeline.MaxInfra)
+	}
+	if n := count(recs, failed); n != 0 {
+		t.Errorf("%d failure records, want 0", n)
+	}
+	if q := recs[len(recs)-1].Question.Text(); !strings.Contains(q, "Docker could not run") {
+		t.Errorf("the question does not name docker: %s", q)
+	}
+}
+
+// Docker failing a step before the agent starts counts as the runtime's too.
+func TestE2EContainerFailureAtLaunchIsInterrupted(t *testing.T) {
+	h := newHarness(t, 1, true)
+	var broken atomic.Bool
+	broken.Store(true)
+	h.ws.failClone = func(string) error {
+		if broken.Swap(false) {
+			return fmt.Errorf("clone step: %w: exit status 125", pipeline.ErrInfra)
+		}
+		return nil
+	}
+	id := h.bead("Infra at launch", "j.txt", "j\n")
+	h.until("handed over", 15, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	recs := h.records(id)
+	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted && r.Infra }); n != 1 {
+		t.Errorf("%d runtime interruptions recorded, want 1", n)
+	}
+	if n := count(recs, failed); n != 0 {
+		t.Errorf("%d failure records, want 0", n)
 	}
 }
