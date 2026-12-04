@@ -20,7 +20,7 @@ import (
 // the decision behind it, for when the lead asks to hear more.
 type Question struct {
 	ID       string   `json:"id,omitempty" schema:"-"`
-	Proposal string   `json:"proposal" min:"1" max:"240" desc:"What you will do if the lead says OK, and what it achieves, in at most two short plain sentences: \"I'll do X so that Y.\" No function, type, file or check names and no commits: the lead reads it on a phone without the code. Do not end with \"OK?\"."`
+	Proposal string   `json:"proposal" min:"1" max:"240" desc:"What you will do if the lead says OK, and what it achieves, in at most two short plain sentences: \"I'll do X so that Y.\" No names from the code or its tooling of any kind, and no commits: say what the thing does instead, since the lead reads it on a phone without the code. Do not end with \"OK?\"."`
 	Ask      string   `json:"ask" min:"1" desc:"For a lead who asks for more: the decision and why it needs them, in a sentence or two."`
 	Options  []Option `json:"options" min:"2" max:"3" desc:"Two or three paths, in order, one of them the proposal; they are lettered A, B, C for you."`
 	Pick     string   `json:"pick" enum:"A,B,C" desc:"The option the proposal takes."`
