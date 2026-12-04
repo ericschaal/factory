@@ -13,6 +13,9 @@ on:
       - internal/dispatch/testdata/eval/**
       - .github/workflows/evals.yml
 
+permissions:
+  contents: read
+
 jobs:
   evals:
     runs-on: ubuntu-latest
