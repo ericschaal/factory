@@ -2,7 +2,7 @@
 
 - Round 1 of 3.
 - PR #60 "refactor(log): move the follow loop's offset reading into events.ReadFrom (factory-t61.10)": https://github.com/ericschaal/factory/pull/60
-- Head under review: 11a3636807b3d19d2a6d412f830fe8eabac85581179ba402a731e03b29edeafd, on base main. It is checked out, detached, in the working directory /Users/eschaal/src/factory.worktrees/review-factory-t61.10.
+- Head under review: 11a3636807b3d19d2a6d412f830fe8eabac85581179ba402a731e03b29edeafd, on base main. It is checked out in the working directory /work/repo, on a branch of its own.
 - CI: every required check passed at the head (go).
 - The PR's diff against its base is `pr.diff`, next to this brief.
 
