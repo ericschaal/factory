@@ -1,0 +1,81 @@
+diff --git a/internal/pipeline/checks.go b/internal/pipeline/checks.go
+new file mode 100644
+index 0000000..4e7a1c2
+--- /dev/null
++++ b/internal/pipeline/checks.go
+@@ -0,0 +1,17 @@
++package pipeline
++
++import (
++	"slices"
++
++	"github.com/ericschaal/factory/internal/github"
++)
++
++// CheckNames names each check once, sorted, however often it was rerun.
++func CheckNames(checks []github.Check) []string {
++	var out []string
++	for _, c := range checks {
++		out = append(out, c.Label())
++	}
++	slices.Sort(out)
++	return slices.Compact(out)
++}
+diff --git a/internal/pipeline/checks_test.go b/internal/pipeline/checks_test.go
+new file mode 100644
+index 0000000..b19d3e8
+--- /dev/null
++++ b/internal/pipeline/checks_test.go
+@@ -0,0 +1,31 @@
++package pipeline
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/ericschaal/factory/internal/github"
++)
++
++func TestCheckNames(t *testing.T) {
++	check := func(name string) github.Check { return github.Check{Name: name} }
++	cases := []struct {
++		name string
++		in   []github.Check
++		want []string
++	}{
++		{"none", nil, nil},
++		{"one", []github.Check{check("go")}, []string{"go"}},
++		{"sorted", []github.Check{check("go"), check("evals")}, []string{"evals", "go"}},
++		{"rerun", []github.Check{check("go"), check("evals"), check("go")}, []string{"evals", "go"}},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			if got := CheckNames(c.in); !slices.Equal(got, c.want) {
++				t.Errorf("CheckNames() = %v, want %v", got, c.want)
++			}
++		})
++	}
++}
+diff --git a/internal/dispatch/review.go b/internal/dispatch/review.go
+index 6c2d8a1..f04b7e9 100644
+--- a/internal/dispatch/review.go
++++ b/internal/dispatch/review.go
+@@ -76,7 +76,7 @@ func (j *reviewJob) brief(r *Repo, pr *github.PR) contract.ReviewIn {
+ 		Head:      pr.Head,
+ 		Round:     j.round,
+-		Checks:    checkLabels(pr.Checks),
++		Checks:    pipeline.CheckNames(pr.Checks),
+ 		Diff:      j.diffPath,
+ 	}
+ }
+diff --git a/internal/dispatch/digest.go b/internal/dispatch/digest.go
+index 41c2a7e..5a90d3c 100644
+--- a/internal/dispatch/digest.go
++++ b/internal/dispatch/digest.go
+@@ -101,7 +101,7 @@ func (r *Repo) digestLine(b beads.Bead, pr *github.PR) string {
+ 	if pr == nil {
+ 		return b.ID + " " + b.Title
+ 	}
+-	return fmt.Sprintf("%s %s (CI: %s)", b.ID, b.Title, strings.Join(checkLabels(pr.Checks), ", "))
++	return fmt.Sprintf("%s %s (CI: %s)", b.ID, b.Title, strings.Join(pipeline.CheckNames(pr.Checks), ", "))
+ }
