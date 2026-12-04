@@ -59,7 +59,7 @@ func TestKillAfterExitKillsTheGroup(t *testing.T) {
 	p, err := start(bin, nil, Spec{LogPath: filepath.Join(dir, "run.log")}, nil, func(string, *agentrun.Result, time.Time) {
 		close(parsing)
 		<-release
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

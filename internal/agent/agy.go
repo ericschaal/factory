@@ -221,7 +221,7 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	}
 	return start(a.bin(), a.Args(s, prompt, settings), s, runEnv(s, nil, env...), func(path string, r *agentrun.Result, _ time.Time) {
 		a.exited(path, r, s.Model)
-	})
+	}, sandboxBlocks(s, agyBlocks))
 }
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from

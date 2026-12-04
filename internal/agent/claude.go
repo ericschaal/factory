@@ -153,7 +153,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
-	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog)
+	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog, sandboxBlocks(s, claudeBlocks))
 }
 
 // Parse reads a run's stream-json log.
