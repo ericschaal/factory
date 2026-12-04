@@ -25,6 +25,21 @@ func (r *Repo) SyncMirror(ctx context.Context, mirror string) error {
 	if !filepath.IsAbs(mirror) {
 		return fmt.Errorf("mirror %s: not an absolute path", mirror)
 	}
+	format, err := r.git(ctx, "rev-parse", "--show-object-format")
+	if err != nil {
+		return err
+	}
+	m := &Repo{Dir: mirror}
+	// A mirror made with another object format than this repository's
+	// cannot fetch from it; it holds nothing but what it fetched, so it is
+	// made again.
+	if dirExists(mirror) {
+		if got, err := m.git(ctx, "rev-parse", "--show-object-format"); err != nil || got != format {
+			if err := os.RemoveAll(mirror); err != nil {
+				return err
+			}
+		}
+	}
 	if !dirExists(mirror) {
 		if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
 			return err
@@ -33,7 +48,7 @@ func (r *Repo) SyncMirror(ctx context.Context, mirror string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := r.git(ctx, "init", "--quiet", "--bare", tmp); err != nil {
+		if _, err := r.git(ctx, "init", "--quiet", "--bare", "--object-format="+format, tmp); err != nil {
 			os.RemoveAll(tmp)
 			return err
 		}
@@ -42,8 +57,7 @@ func (r *Repo) SyncMirror(ctx context.Context, mirror string) error {
 			return err
 		}
 	}
-	m := &Repo{Dir: mirror}
-	_, err := m.git(ctx, "fetch", "--quiet", "--prune", "--no-tags", resolved(r.Dir),
+	_, err = m.git(ctx, "fetch", "--quiet", "--prune", "--no-tags", resolved(r.Dir),
 		"+refs/remotes/origin/*:refs/heads/*", "^refs/remotes/origin/HEAD",
 		"+"+MirrorReviewRefs+"*:refs/heads/factory/review/*")
 	return err

@@ -199,3 +199,44 @@ func TestIdentity(t *testing.T) {
 		t.Errorf("Identity without config = %s <%s>", n, e)
 	}
 }
+
+func TestSyncMirrorObjectFormat(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			host := filepath.Join(t.TempDir(), "repo")
+			run(t, t.TempDir(), "init", "--quiet", "-b", "main", "--object-format="+format, host)
+			configure(t, host)
+			commit(t, host, "start", map[string]string{"a.txt": "a\n"})
+			origin := filepath.Join(t.TempDir(), "origin.git")
+			run(t, host, "init", "--quiet", "--bare", "--object-format="+format, origin)
+			run(t, host, "remote", "add", "origin", origin)
+			run(t, host, "push", "--quiet", "origin", "main")
+			run(t, host, "fetch", "--quiet", "origin")
+			r := &Repo{Dir: host}
+
+			// A mirror left with the other format is made again.
+			other := map[string]string{"sha1": "sha256", "sha256": "sha1"}[format]
+			mirror := filepath.Join(t.TempDir(), "mirrors", "repo")
+			run(t, t.TempDir(), "init", "--quiet", "--bare", "--object-format="+other, mirror)
+			if err := r.SyncMirror(ctx, mirror); err != nil {
+				t.Fatal(err)
+			}
+			if got := run(t, mirror, "rev-parse", "--show-object-format"); got != format {
+				t.Errorf("mirror object format %s, want %s", got, format)
+			}
+			if got, want := run(t, mirror, "rev-parse", "refs/heads/main"), run(t, host, "rev-parse", "origin/main"); got != want {
+				t.Errorf("mirror main at %s, want %s", got, want)
+			}
+			// A mirror of the right format is kept.
+			run(t, mirror, "config", "factory.kept", "yes")
+			if err := r.SyncMirror(ctx, mirror); err != nil {
+				t.Fatal(err)
+			}
+			if got := run(t, mirror, "config", "factory.kept"); got != "yes" {
+				t.Errorf("a mirror of the right format was made again")
+			}
+		})
+	}
+}
