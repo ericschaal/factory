@@ -186,8 +186,10 @@ func TestRetroFilingRetry(t *testing.T) {
 	d, tr, be, _ := retroRig(t, answer)
 	tr.fail = 1
 	ctx := context.Background()
-	if _, err := d.runRetro(ctx); err == nil || len(tr.issues) != 0 || len(d.retro.pending) != 2 {
-		t.Fatalf("err %v, issues %d, pending %d", err, len(tr.issues), len(d.retro.pending))
+	d.maybeRetro(ctx)
+	d.retro.wg.Wait()
+	if len(tr.issues) != 0 || len(d.retro.pending) != 2 || !d.retro.next.Equal(d.Now().Add(retroRefile)) {
+		t.Fatalf("issues %d, pending %d, next %v", len(tr.issues), len(d.retro.pending), d.retro.next)
 	}
 	if _, err := d.runRetro(ctx); err != nil || len(tr.issues) != 2 || len(be.prompts) != 1 || d.retro.pending != nil {
 		t.Errorf("retry: err %v, issues %d, prompts %d, pending %d", err, len(tr.issues), len(be.prompts), len(d.retro.pending))

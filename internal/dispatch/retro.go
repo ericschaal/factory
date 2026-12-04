@@ -47,8 +47,13 @@ type retroState struct {
 	pending []pipeline.RetroAction
 }
 
-// retroRetry is how long a failed retro waits.
-const retroRetry = time.Hour
+// A failed retro waits retroRetry, so a usage limit or a bad answer does
+// not spend a model call every tick. Findings judged but not filed wait only
+// retroRefile: filing them asks no model, and they live in memory alone.
+const (
+	retroRetry  = time.Hour
+	retroRefile = 5 * time.Minute
+)
 
 // maybeRetro starts the daily retro when retro_issues is set and the last one
 // is RetroEvery old. The newest retro marker on GitHub says when that was.
@@ -70,6 +75,9 @@ func (d *Dispatcher) maybeRetro(ctx context.Context) {
 		if err != nil {
 			d.logf("retro: %v", err)
 			next = d.Now().Add(retroRetry)
+			if len(s.pending) > 0 {
+				next = d.Now().Add(retroRefile)
+			}
 		}
 		s.mu.Lock()
 		s.busy, s.next = false, next
