@@ -17,9 +17,13 @@ func TestDigestNotice(t *testing.T) {
 	prysm := pipeline.Digest{Closed: 3,
 		Waiting: []pipeline.Waiting{{ID: "p-1", Title: "Add CSV export", Since: now.Add(-50 * time.Hour)}},
 		Stuck:   []pipeline.StuckBead{{ID: "p-2", Title: "Fix login", Since: now.Add(-30 * time.Hour)}}}
-	ds := []repoDigest{{"prysm", prysm}, {"factory", pipeline.Digest{Closed: 12}}}
+	ds := []repoDigest{
+		{"prysm", prysm},
+		{"factory", pipeline.Digest{Closed: 12}},
+		{"broken", pipeline.Digest{Closed: 2, Spend: pipeline.Spend{USD: 1.5}, BeadsErr: "bd: exit 1"}},
+	}
 	got := digestNotice(ds, nil, now).Message().Text
-	want := "<b>📋 Digest</b>\nprysm: 3 closed, 1 waiting on you, 1 stuck\nfactory: 12 closed\nWaiting on you 2d 2h: Add CSV export (p-1)\nStuck 30h: Fix login (p-2)"
+	want := "<b>📋 Digest</b>\nprysm: 3 closed, 1 waiting on you, 1 stuck\nfactory: 12 closed\nbroken: 2 closed, $1.50 in tokens, could not read beads\nWaiting on you 2d 2h: Add CSV export (p-1)\nStuck 30h: Fix login (p-2)"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}

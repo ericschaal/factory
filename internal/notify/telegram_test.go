@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestTelegram(t *testing.T) {
@@ -122,6 +123,64 @@ func TestTokenNotInOnError(t *testing.T) {
 	}
 }
 
+// htmlPage answers every call with a long HTML error page holding the token,
+// with a marker near its end; the library copies such a body into its error.
+func htmlPage(t *testing.T) *httptest.Server {
+	t.Helper()
+	page := "<html><body>" + strings.Repeat("<p>Bad Gateway SECRET</p>", 200) + "END-OF-PAGE</body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		w.Write([]byte(page))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func checkCapped(t *testing.T, err error) {
+	t.Helper()
+	msg := err.Error()
+	if len(msg) > maxErrLen || !strings.HasSuffix(msg, truncatedMark) {
+		t.Errorf("message of %d bytes not cut to %d: %q", len(msg), maxErrLen, msg)
+	}
+	if strings.Contains(msg, "END-OF-PAGE") || strings.Contains(msg, "SECRET") {
+		t.Errorf("body or token leaked: %q", msg)
+	}
+}
+
+func TestLongBodyCappedInSend(t *testing.T) {
+	srv := htmlPage(t)
+	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: srv.URL}
+	err := tg.Send(context.Background(), Message{Text: "x"})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	checkCapped(t, err)
+	if !strings.HasPrefix(err.Error(), "telegram sendMessage: ") {
+		t.Errorf("prefix lost: %q", err.Error())
+	}
+}
+
+func TestLongBodyCappedInOnError(t *testing.T) {
+	srv := htmlPage(t)
+	errs := make(chan error, 1)
+	tg := &Telegram{Token: "SECRET", ChatID: 42, BaseURL: srv.URL,
+		OnError: func(err error) {
+			select {
+			case errs <- err:
+			default:
+			}
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tg.Replies(ctx)
+	select {
+	case err := <-errs:
+		checkCapped(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no polling error reported")
+	}
+}
+
 // TestUpdateNotInOnError serves two updates that do not decode, one without an
 // id and one with, each carrying a marker from another chat.
 func TestUpdateNotInOnError(t *testing.T) {
@@ -223,6 +282,11 @@ func TestScrubbedKeepsChain(t *testing.T) {
 			target:  errNotFound,
 			wantMsg: "getUpdates: not found",
 		},
+		"long message": {
+			err:     fmt.Errorf("SECRET %s: %w", strings.Repeat("x", maxErrLen), errNotFound),
+			target:  errNotFound,
+			wantMsg: "<token> " + strings.Repeat("x", maxErrLen-len("<token> ")-len(truncatedMark)) + truncatedMark,
+		},
 	}
 	tg := &Telegram{Token: "SECRET"}
 	for name, tc := range tests {
@@ -236,6 +300,29 @@ func TestScrubbedKeepsChain(t *testing.T) {
 			}
 			if !errors.Is(got, tc.target) {
 				t.Errorf("errors.Is(%v, %v) = false", got, tc.target)
+			}
+		})
+	}
+}
+
+func TestTruncated(t *testing.T) {
+	keep := maxErrLen - len(truncatedMark)
+	tests := map[string]struct {
+		msg, want string
+	}{
+		"short":        {msg: "short", want: "short"},
+		"at cap":       {msg: strings.Repeat("a", maxErrLen), want: strings.Repeat("a", maxErrLen)},
+		"over cap":     {msg: strings.Repeat("a", maxErrLen+1), want: strings.Repeat("a", keep) + truncatedMark},
+		"mid-rune cut": {msg: strings.Repeat("a", keep-1) + "é" + strings.Repeat("a", maxErrLen), want: strings.Repeat("a", keep-1) + truncatedMark},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := truncated(tc.msg)
+			if got != tc.want {
+				t.Errorf("truncated() = %q, want %q", got, tc.want)
+			}
+			if len(got) > maxErrLen || !utf8.ValidString(got) {
+				t.Errorf("%q: %d bytes or invalid UTF-8", got, len(got))
 			}
 		})
 	}
