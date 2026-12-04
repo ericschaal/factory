@@ -46,9 +46,6 @@ const (
 // Evaluate is ghtype.Evaluate.
 func Evaluate(checks []Check, required []string) CI { return ghtype.Evaluate(checks, required) }
 
-// Missing is ghtype.Missing.
-func Missing(checks []Check, required []string) []string { return ghtype.Missing(checks, required) }
-
 // Client runs gh in one repo's checkout. gh resolves the repo and the login.
 type Client struct {
 	Dir string

@@ -196,28 +196,6 @@ func (c Check) RunID() int64 {
 // Describe returns "#N" for logs.
 func (p *PR) Describe() string { return fmt.Sprintf("#%d", p.Number) }
 
-// Missing returns the required check names that have not reported on the
-// head. With no required names, a head with no checks at all is "(any check)".
-func Missing(checks []Check, required []string) []string {
-	if len(required) == 0 {
-		if len(checks) == 0 {
-			return []string{"(any check)"}
-		}
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, c := range checks {
-		seen[c.Label()] = true
-	}
-	var out []string
-	for _, n := range required {
-		if !seen[n] {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
 // Issue is a GitHub issue with its comments, as gh issue list reports it.
 type Issue struct {
 	Number   int            `json:"number"`
