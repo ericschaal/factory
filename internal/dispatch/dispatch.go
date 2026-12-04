@@ -128,6 +128,9 @@ type Dispatcher struct {
 	exited   chan struct{} // a run's process ended: tick now, not at the next interval
 	lastTick time.Time
 	digestAt map[string]time.Time // last digest attempt per repo
+	// unobservedLast is, by repo, the stage:merge beads that failed to
+	// observe on its last tick (pipeline.MergeHeldNotice).
+	unobservedLast map[string][]string
 	// Backlog refinement: rounds going, by repo, and each repo's last round.
 	refines    map[string]*refineRun
 	refineLast map[string]pipeline.LastRefine
@@ -154,7 +157,8 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	return &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
-		refines: map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}, plans: map[string]*livePlan{},
+		unobservedLast: map[string][]string{},
+		refines:        map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{}, plans: map[string]*livePlan{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 }
 
