@@ -90,7 +90,7 @@ func TestClosedAs(t *testing.T) {
 		{"dropped", DroppedReason(LeadDrop), ClosedDropped},
 		{"dropped before close reasons", "Dropped by the lead", ClosedDropped},
 		{"PR closed before close reasons", "PR https://github.com/o/r/pull/7 was closed without merging", ClosedDropped},
-		{"epic", "Every child merged; last was x", ""},
+		{"epic", EpicReason, ""},
 		{"by hand", "done", ""},
 	}
 	for _, c := range cases {
