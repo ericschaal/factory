@@ -305,7 +305,8 @@ func (in ReviewInput) anchored() bool {
 }
 
 // Brief renders the input as the review run reads it. The diffs are files
-// next to it: pr.diff, and since.diff once the review is anchored.
+// next to it: pr.diff, and since.diff when the input names the last reviewed
+// head.
 func (in ReviewInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
@@ -314,9 +315,12 @@ func (in ReviewInput) Brief() string {
 	fmt.Fprintf(&b, "- Head under review: %s, on base %s. It is checked out in the working directory %s, on a branch of its own.\n", in.PR.Head, in.PR.Base, in.Worktree)
 	fmt.Fprintf(&b, "- CI: every required check passed at the head (%s).\n", strings.Join(in.Checks, ", "))
 	b.WriteString("- The PR's diff against its base is `pr.diff`, next to this brief.\n")
-	if in.anchored() {
+	switch {
+	case in.LastReviewed != "":
 		fmt.Fprintf(&b, "- Last reviewed head: %s. The PR's own changes since then are `since.diff` (a merge of %s is left out). Files: %s.\n",
 			in.LastReviewed, in.PR.Base, list(in.ChangedSince))
+	case in.anchored():
+		b.WriteString("- Last reviewed head: unavailable, so you have only `pr.diff`, and every file the PR changes counts as changed since the last review.\n")
 	}
 	fmt.Fprintf(&b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
 	if d := strings.TrimSpace(in.Bead.Design); d != "" {
