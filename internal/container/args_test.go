@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildArgs(t *testing.T) {
@@ -51,6 +52,14 @@ func check(t *testing.T, got []string, err error, want []string, errWant string)
 
 func TestStepArgs(t *testing.T) {
 	base := strings.Repeat("ab", 20)
+	s := Step{RunID: "r1", Image: "img", Limits: Limits{CPUs: 1, Memory: "1g", PIDs: 256}, Deadline: 10 * time.Minute}
+	head := func(suffix string, vol string) []string {
+		return []string{"run", "--rm", "--name", "factory-r1-" + suffix, "--network", "none",
+			"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--mount", vol}
+	}
+	entry := []string{"--entrypoint", "timeout", "img", "-s", "KILL", "600", "sh", "-c"}
+	ro := "type=volume,src=run-r1,dst=/work,readonly"
+	with := func(edit func(*Step)) Step { c := s; edit(&c); return c }
 	type fn func() ([]string, error)
 	for name, c := range map[string]struct {
 		f    fn
@@ -58,33 +67,29 @@ func TestStepArgs(t *testing.T) {
 		err  string
 	}{
 		"clone": {
-			f: func() ([]string, error) { return CloneArgs("img", "r1", "/m/repo.git", "bead/x", "main") },
-			want: []string{"run", "--rm", "--name", "factory-r1-clone", "--network", "none",
-				"--mount", "type=volume,src=run-r1,dst=/work",
-				"--mount", "type=bind,src=/m/repo.git,dst=/mirror,readonly",
-				"--entrypoint", "sh", "img", "-c", cloneScript, "sh", "bead/x", "main"},
+			f: func() ([]string, error) { return CloneArgs(s, "/m/repo.git", "bead/x", "main") },
+			want: slices.Concat(head("clone", "type=volume,src=run-r1,dst=/work"),
+				[]string{"--mount", "type=bind,src=/m/repo.git,dst=/mirror,readonly"},
+				entry, []string{cloneScript, "sh", "bead/x", "main"}),
 		},
-		"state": {
-			f: func() ([]string, error) { return StateArgs("img", "r1", "bead/x", base) },
-			want: []string{"run", "--rm", "--name", "factory-r1-state", "--network", "none",
-				"--mount", "type=volume,src=run-r1,dst=/work,readonly",
-				"--entrypoint", "sh", "img", "-c", stateScript, "sh", "bead/x", base},
+		"clean": {
+			f:    func() ([]string, error) { return CleanArgs(s) },
+			want: slices.Concat(head("clean", ro), entry, []string{cleanScript, "sh"}),
 		},
 		"bundle": {
-			f: func() ([]string, error) { return BundleArgs("img", "r1", "bead/x", base) },
-			want: []string{"run", "--rm", "--name", "factory-r1-bundle", "--network", "none",
-				"--mount", "type=volume,src=run-r1,dst=/work,readonly",
-				"--entrypoint", "sh", "img", "-c", bundleScript, "sh", "bead/x", base},
+			f:    func() ([]string, error) { return BundleArgs(s, "bead/x", base) },
+			want: slices.Concat(head("bundle", ro), entry, []string{bundleScript, "sh", "bead/x", base}),
 		},
-		"clone without mirror": {f: func() ([]string, error) { return CloneArgs("img", "r1", "", "b", "main") }, err: "needs the mirror"},
-		"relative mirror":      {f: func() ([]string, error) { return CloneArgs("img", "r1", "m", "b", "main") }, err: "not an absolute path"},
-		"bad run id":           {f: func() ([]string, error) { return StateArgs("img", "../x", "b", base) }, err: "run id"},
-		"branch as option":     {f: func() ([]string, error) { return BundleArgs("img", "r1", "--all", base) }, err: "an option"},
-		"branch as range":      {f: func() ([]string, error) { return BundleArgs("img", "r1", "main..x", base) }, err: "a range"},
-		"named base":           {f: func() ([]string, error) { return StateArgs("img", "r1", "b", "main") }, err: "not a commit id"},
-		"remote base":          {f: func() ([]string, error) { return BundleArgs("img", "r1", "b", "origin/main") }, err: "not a commit id"},
-		"short base":           {f: func() ([]string, error) { return BundleArgs("img", "r1", "b", "abc123") }, err: "not a commit id"},
-		"image as option":      {f: func() ([]string, error) { return StateArgs("--privileged", "r1", "b", base) }, err: "an option"},
+		"clone without mirror": {f: func() ([]string, error) { return CloneArgs(s, "", "b", "main") }, err: "needs the mirror"},
+		"relative mirror":      {f: func() ([]string, error) { return CloneArgs(s, "m", "b", "main") }, err: "not an absolute path"},
+		"bad run id":           {f: func() ([]string, error) { return CleanArgs(with(func(s *Step) { s.RunID = "../x" })) }, err: "run id"},
+		"image as option":      {f: func() ([]string, error) { return CleanArgs(with(func(s *Step) { s.Image = "--privileged" })) }, err: "an option"},
+		"no limits":            {f: func() ([]string, error) { return CleanArgs(with(func(s *Step) { s.Limits = Limits{} })) }, err: "every limit"},
+		"no deadline":          {f: func() ([]string, error) { return CleanArgs(with(func(s *Step) { s.Deadline = 0 })) }, err: "deadline"},
+		"branch as option":     {f: func() ([]string, error) { return BundleArgs(s, "--all", base) }, err: "an option"},
+		"branch as range":      {f: func() ([]string, error) { return BundleArgs(s, "main..x", base) }, err: "a range"},
+		"named base":           {f: func() ([]string, error) { return BundleArgs(s, "b", "main") }, err: "not a commit id"},
+		"short base":           {f: func() ([]string, error) { return BundleArgs(s, "b", "abc123") }, err: "not a commit id"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := c.f()
@@ -155,37 +160,24 @@ func TestAgentArgs(t *testing.T) {
 	}
 }
 
-func TestParseState(t *testing.T) {
-	sha := strings.Repeat("a1", 20)
+func TestParseClean(t *testing.T) {
 	for name, c := range map[string]struct {
 		in   string
-		want State
-		err  string
+		want bool
+		err  bool
 	}{
-		"clean":         {in: `{"head":"` + sha + `","clean":true,"ahead":2}` + "\n", want: State{Head: sha, Clean: true, Ahead: 2}},
-		"dirty":         {in: `{"head":"` + sha + `","clean":false,"ahead":0}`, want: State{Head: sha, Ahead: 0}},
-		"sha256":        {in: `{"head":"` + sha + sha[:24] + `","clean":true,"ahead":1}`, want: State{Head: sha + sha[:24], Clean: true, Ahead: 1}},
-		"short head":    {in: `{"head":"abc","clean":true,"ahead":1}`, err: "not a commit id"},
-		"ref as head":   {in: `{"head":"refs/heads/x","clean":true,"ahead":1}`, err: "not a commit id"},
-		"negative":      {in: `{"head":"` + sha + `","clean":true,"ahead":-1}`, err: "ahead -1"},
-		"extra field":   {in: `{"head":"` + sha + `","clean":true,"ahead":1,"x":1}`, err: "unknown field"},
-		"two values":    {in: `{"head":"` + sha + `","clean":true,"ahead":1} {}`, err: "more than one"},
-		"not json":      {in: `fatal: not a git repository`, err: "invalid character"},
-		"string number": {in: `{"head":"` + sha + `","clean":true,"ahead":"1"}`, err: "cannot unmarshal"},
+		"clean":      {in: "true\n", want: true},
+		"dirty":      {in: "false\n"},
+		"no newline": {in: "true", err: true},
+		"extra":      {in: "true\nfalse\n", err: true},
+		"git error":  {in: "fatal: not a git repository\n", err: true},
+		"empty":      {in: "", err: true},
+		"json":       {in: `{"clean":true}`, err: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := ParseState([]byte(c.in))
-			if c.err != "" {
-				if err == nil || !strings.Contains(err.Error(), c.err) {
-					t.Fatalf("err = %v, want %q", err, c.err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != c.want {
-				t.Errorf("got %+v, want %+v", got, c.want)
+			got, err := ParseClean([]byte(c.in))
+			if (err != nil) != c.err || got != c.want {
+				t.Errorf("ParseClean(%q) = %v, %v", c.in, got, err)
 			}
 		})
 	}

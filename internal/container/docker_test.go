@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 // testImage is a small image with git, set up as the factory's images are
@@ -119,7 +121,7 @@ func TestRunSteps(t *testing.T) {
 	id := "itest-" + hex.EncodeToString(b)
 	agent := Name(id) + "-agent"
 	t.Cleanup(func() {
-		for _, s := range []string{"clone", "state", "bundle", "agent"} {
+		for _, s := range []string{"clone", "clean", "bundle", "agent"} {
 			if err := d.Remove(context.Background(), Name(id)+"-"+s); err != nil {
 				t.Error(err)
 			}
@@ -131,8 +133,9 @@ func TestRunSteps(t *testing.T) {
 	if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
 		t.Fatal(err)
 	}
+	s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
 
-	clone, err := CloneArgs(testImage, id, mirror, "bead/x", "main")
+	clone, err := CloneArgs(s, mirror, "bead/x", "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +143,14 @@ func TestRunSteps(t *testing.T) {
 		if err := d.Run(ctx, clone...); err != nil {
 			t.Fatal(err)
 		}
+	}
+	bundleArgs, err := BundleArgs(s, "bead/x", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "run.bundle")
+	if err := d.OutputFile(ctx, file, bundleArgs...); sh.Code(err) != BundleNoCommits {
+		t.Fatalf("bundle with no commits: %v, want exit %d", err, BundleNoCommits)
 	}
 
 	// The agent commits, tags, and leaves a file uncommitted.
@@ -154,27 +165,18 @@ echo junk > untracked`
 		t.Fatal(err)
 	}
 
-	stateArgs, err := StateArgs(testImage, id, "bead/x", base)
+	cleanArgs, err := CleanArgs(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := d.Output(ctx, stateArgs...)
+	out, err := d.Output(ctx, cleanArgs...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := ParseState(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Ahead != 1 || st.Clean {
-		t.Errorf("state = %+v, want 1 ahead and not clean", st)
+	if clean, err := ParseClean(out); err != nil || clean {
+		t.Errorf("clean = %v, %v; want false", clean, err)
 	}
 
-	bundleArgs, err := BundleArgs(testImage, id, "bead/x", base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "run.bundle")
 	if err := d.OutputFile(ctx, file, bundleArgs...); err != nil {
 		t.Fatal(err)
 	}
@@ -186,11 +188,12 @@ echo junk > untracked`
 	// out through HOME; docker is done with it.
 	t.Setenv("HOME", t.TempDir())
 	ref := "refs/factory/run/" + id
-	if err := (&gitx.Repo{Dir: host}).FetchBundle(ctx, file, "bead/x", ref); err != nil {
+	repo := &gitx.Repo{Dir: host}
+	if err := repo.FetchBundle(ctx, file, "bead/x", ref); err != nil {
 		t.Fatal(err)
 	}
-	if got := gitIn(t, host, "rev-parse", ref); got != st.Head {
-		t.Errorf("%s = %s, want the run's head %s", ref, got, st.Head)
+	if n, err := repo.Ahead(ctx, base, ref); err != nil || n != 1 {
+		t.Errorf("%s is %d past base (%v), want 1", ref, n, err)
 	}
 	if tags := gitIn(t, host, "tag", "--list"); tags != "" {
 		t.Errorf("tags arrived: %q", tags)

@@ -42,6 +42,9 @@ func TestFetchBundle(t *testing.T) {
 	if got := run(t, host.Dir, "rev-parse", "refs/factory/run/1"); got != sha {
 		t.Errorf("refs/factory/run/1 = %s, want %s", got, sha)
 	}
+	if n, err := host.Ahead(context.Background(), "main", "refs/factory/run/1"); err != nil || n != 1 {
+		t.Errorf("Ahead = %d, %v; want 1", n, err)
+	}
 	if tags := run(t, host.Dir, "tag", "--list"); tags != "" {
 		t.Errorf("tags arrived: %q", tags)
 	}

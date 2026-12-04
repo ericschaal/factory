@@ -1,7 +1,6 @@
 package container
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Where a run's containers see things.
@@ -90,36 +90,78 @@ func BuildArgs(tag, dockerfile, contextDir string, buildArgs map[string]string, 
 	return append(args, contextDir), nil
 }
 
-// step is a run step that needs no network: a container named for the run
-// and step, the run volume (read-only unless rw), the mirror when not "", and
-// sh running script with params as $1….
-func step(image, runID, suffix, mirror string, rw bool, script string, params ...string) ([]string, error) {
-	if err := checkRunID(runID); err != nil {
+// Limits caps a container's resources.
+type Limits struct {
+	CPUs   float64 // cores
+	Memory string  // docker's notation, e.g. 8g
+	PIDs   int
+}
+
+func (l Limits) args() ([]string, error) {
+	if l.CPUs <= 0 || l.PIDs <= 0 {
+		return nil, fmt.Errorf("limits %+v: every limit is needed", l)
+	}
+	if err := checkWord("memory", l.Memory); err != nil {
 		return nil, err
 	}
-	if err := checkWord("image", image); err != nil {
+	return []string{
+		"--cpus", strconv.FormatFloat(l.CPUs, 'f', -1, 64),
+		"--memory", l.Memory,
+		"--pids-limit", strconv.Itoa(l.PIDs),
+	}, nil
+}
+
+// Step is what each step of a run but the agent's needs. The steps run git
+// in the run's clone, whose config the agent wrote, so each one is capped
+// and killed at its deadline.
+type Step struct {
+	RunID    string
+	Image    string
+	Limits   Limits
+	Deadline time.Duration
+}
+
+// args runs script in sh with params as $1…, in a container named for the
+// run and step, with no network, the run volume (read-only unless rw), and
+// the mirror when not "".
+func (s Step) args(suffix, mirror string, rw bool, script string, params ...string) ([]string, error) {
+	if err := checkRunID(s.RunID); err != nil {
 		return nil, err
 	}
-	vol := "type=volume,src=" + Volume(runID) + ",dst=" + WorkDir
+	if err := checkWord("image", s.Image); err != nil {
+		return nil, err
+	}
+	if s.Deadline < time.Second {
+		return nil, fmt.Errorf("step deadline %s: under a second", s.Deadline)
+	}
+	limits, err := s.Limits.args()
+	if err != nil {
+		return nil, err
+	}
+	vol := "type=volume,src=" + Volume(s.RunID) + ",dst=" + WorkDir
 	if !rw {
 		vol += ",readonly"
 	}
-	args := []string{"run", "--rm", "--name", Name(runID) + "-" + suffix, "--network", "none", "--mount", vol}
+	args := append([]string{"run", "--rm", "--name", Name(s.RunID) + "-" + suffix, "--network", "none"}, limits...)
+	args = append(args, "--mount", vol)
 	if mirror != "" {
 		if err := checkAbs("mirror", mirror); err != nil {
 			return nil, err
 		}
 		args = append(args, "--mount", "type=bind,src="+mirror+",dst="+MirrorDir+",readonly")
 	}
-	// The entrypoint is set so an image's own cannot get in the way.
-	args = append(args, "--entrypoint", "sh", image, "-c", script, "sh")
+	// timeout is the entrypoint, so the image's own cannot get in the way and
+	// the deadline holds in the container even when the docker CLI is gone.
+	secs := strconv.Itoa(int(s.Deadline / time.Second))
+	args = append(args, "--entrypoint", "timeout", s.Image, "-s", "KILL", secs, "sh", "-c", script, "sh")
 	return append(args, params...), nil
 }
 
 // cloneScript clones the mirror into the run volume and checks out branch
-// ($1), from the mirror's branch if it has one, else from base ($2). A clone
-// that already exists is kept, so the step can repeat; a new one is made
-// beside it and moved in place, so a killed step leaves none half made.
+// ($1), from the mirror's branch if it has one, else from the base branch
+// ($2). A clone that already exists is kept, so the step can repeat; a new
+// one is made beside it and moved in place, so a killed step leaves none half
+// made.
 const cloneScript = `set -eu
 [ -d ` + RepoDir + ` ] && exit 0
 rm -rf ` + WorkDir + `/.clone
@@ -133,67 +175,75 @@ fi
 cd / && mv ` + WorkDir + `/.clone ` + RepoDir
 
 // CloneArgs clones the host's bare mirror of the repo into the run volume, on
-// branch, which starts at base when the mirror lacks it.
-func CloneArgs(image, runID, mirror, branch, base string) ([]string, error) {
-	if err := checkRefs(branch, base); err != nil {
+// branch, which starts at the mirror's baseBranch when the mirror lacks it.
+func CloneArgs(s Step, mirror, branch, baseBranch string) ([]string, error) {
+	if err := checkRefs(branch, baseBranch); err != nil {
 		return nil, err
 	}
 	if mirror == "" {
 		return nil, errors.New("clone needs the mirror")
 	}
-	return step(image, runID, "clone", mirror, true, cloneScript, branch, base)
+	return s.args("clone", mirror, true, cloneScript, branch, baseBranch)
 }
 
-// git, in the read-only steps, runs without the hooks or fsmonitor the run
-// may have configured, and takes no optional locks it could not write.
-const readGit = `g() { GIT_OPTIONAL_LOCKS=0 git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+// readGit defines g, git for the read-only steps: without the hooks or
+// fsmonitor the run may have configured, with no transport at all, so a
+// promisor remote it set cannot start a fetch, and taking no optional locks
+// it could not write. Other config the run wrote (filters, say) still runs,
+// inside the step's container.
+const readGit = `g() { GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never "$@"; }
 cd ` + RepoDir + `
 `
 
-// stateScript prints branch's ($1) head, whether the worktree is clean, and
-// how many commits it has past base ($2).
-const stateScript = `set -eu
-` + readGit + `head=$(g rev-parse --verify --quiet "refs/heads/$1^{commit}")
-ahead=$(g rev-list --count "$2..$head")
-status=$(g status --porcelain)
-if [ -z "$status" ]; then clean=true; else clean=false; fi
-printf '{"head":"%s","clean":%s,"ahead":%s}\n' "$head" "$clean" "$ahead"`
+// cleanScript prints whether the clone has nothing uncommitted.
+const cleanScript = `set -eu
+` + readGit + `status=$(g status --porcelain)
+if [ -z "$status" ]; then echo true; else echo false; fi`
 
-// StateArgs prints the run's State as JSON on stdout (see ParseState), from a
-// container with no network and the run volume read-only. base is a commit
-// id: any name would be resolved in the run's clone, where the run can move
-// it.
-func StateArgs(image, runID, branch, base string) ([]string, error) {
-	if err := checkCommitBase(branch, base); err != nil {
-		return nil, err
-	}
-	return step(image, runID, "state", "", false, stateScript, branch, base)
+// CleanArgs prints "true" when the run's clone has nothing uncommitted, else
+// "false" (see ParseClean), from a container with no network and the run
+// volume read-only. It is a hint from the run, not a fact: the run's own
+// config decides what git status shows.
+func CleanArgs(s Step) ([]string, error) {
+	return s.args("clean", "", false, cleanScript)
 }
+
+// ParseClean reads the clean step's output.
+func ParseClean(b []byte) (bool, error) {
+	switch string(b) {
+	case "true\n":
+		return true, nil
+	case "false\n":
+		return false, nil
+	}
+	return false, fmt.Errorf("clean step: unexpected output %q", b)
+}
+
+// BundleNoCommits is the bundle step's exit code when the branch has no
+// commits past the base: git makes no empty bundle.
+const BundleNoCommits = 3
 
 // bundleScript writes a bundle of base ($2) to branch ($1) on stdout, naming
 // the branch in full so a tag of the same name never stands in for it.
 const bundleScript = `set -eu
-` + readGit + `g bundle create --quiet - "$2..refs/heads/$1"`
+` + readGit + `[ "$(g rev-list --count "$2..refs/heads/$1")" = 0 ] && exit 3
+g bundle create --quiet - "$2..refs/heads/$1"`
 
-// BundleArgs writes a git bundle of base..branch to stdout, from a container
-// with no network and the run volume read-only. The host writes stdout to a
-// file it creates itself (Docker.OutputFile) and fetches that
-// (gitx.Repo.FetchBundle): nothing the run wrote reaches the host's git but
-// that stream. git refuses an empty bundle, so check State.Ahead first. base
-// is a commit id, as for StateArgs.
-func BundleArgs(image, runID, branch, base string) ([]string, error) {
-	if err := checkCommitBase(branch, base); err != nil {
+// BundleArgs writes a git bundle of baseCommit..branch to stdout, from a
+// container with no network and the run volume read-only, or exits
+// BundleNoCommits. The host writes stdout to a file it creates itself
+// (Docker.OutputFile) and fetches that (gitx.Repo.FetchBundle): nothing the
+// run wrote reaches the host's git but that stream, and the host reads the
+// branch's head and commits from what it fetched. baseCommit is a commit id:
+// a name would be resolved in the run's clone, where the run can move it.
+func BundleArgs(s Step, branch, baseCommit string) ([]string, error) {
+	if !hexRe.MatchString(baseCommit) {
+		return nil, fmt.Errorf("base %q: not a commit id", baseCommit)
+	}
+	if err := checkRefs(branch, baseCommit); err != nil {
 		return nil, err
 	}
-	return step(image, runID, "bundle", "", false, bundleScript, branch, base)
-}
-
-// checkCommitBase is checkRefs with base a full commit id.
-func checkCommitBase(branch, base string) error {
-	if !hexRe.MatchString(base) {
-		return fmt.Errorf("base %q: not a commit id", base)
-	}
-	return checkRefs(branch, base)
+	return s.args("bundle", "", false, bundleScript, branch, baseCommit)
 }
 
 // checkRefs refuses a branch or base that git would read as an option or as
@@ -208,41 +258,6 @@ func checkRefs(branch, base string) error {
 		}
 	}
 	return nil
-}
-
-// State is what the state step reports of a run's clone.
-type State struct {
-	Head  string `json:"head"`  // the branch's commit
-	Clean bool   `json:"clean"` // nothing uncommitted, untracked included
-	Ahead int    `json:"ahead"` // commits past base
-}
-
-// ParseState reads the state step's output. The run could have changed
-// what it prints, so anything but a well-formed State is an error.
-func ParseState(b []byte) (State, error) {
-	var s State
-	dec := json.NewDecoder(strings.NewReader(string(b)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil {
-		return State{}, fmt.Errorf("run state: %w", err)
-	}
-	if dec.More() {
-		return State{}, errors.New("run state: more than one value")
-	}
-	if !hexRe.MatchString(s.Head) {
-		return State{}, fmt.Errorf("run state: head %q is not a commit id", s.Head)
-	}
-	if s.Ahead < 0 {
-		return State{}, fmt.Errorf("run state: ahead %d", s.Ahead)
-	}
-	return s, nil
-}
-
-// Limits caps an agent container's resources.
-type Limits struct {
-	CPUs   float64 // cores
-	Memory string  // docker's notation, e.g. 8g
-	PIDs   int
 }
 
 // Mount is one more mount for the agent container: a named volume, or a
@@ -314,23 +329,17 @@ func AgentArgs(a Agent) ([]string, error) {
 	if err := checkAbs("mirror", a.Mirror); err != nil {
 		return nil, err
 	}
-	if a.Limits.CPUs <= 0 || a.Limits.PIDs <= 0 {
-		return nil, fmt.Errorf("limits %+v: every limit is needed", a.Limits)
-	}
-	if err := checkWord("memory", a.Limits.Memory); err != nil {
+	limits, err := a.Limits.args()
+	if err != nil {
 		return nil, err
 	}
 	if len(a.Cmd) == 0 {
 		return nil, errors.New("agent: no command")
 	}
-	args := []string{
-		"run", "--rm", "--init", "--name", Name(a.RunID), "--network", Network,
-		"--cpus", strconv.FormatFloat(a.Limits.CPUs, 'f', -1, 64),
-		"--memory", a.Limits.Memory,
-		"--pids-limit", strconv.Itoa(a.Limits.PIDs),
-		"--mount", "type=volume,src=" + Volume(a.RunID) + ",dst=" + WorkDir,
-		"--mount", "type=bind,src=" + a.Mirror + ",dst=" + MirrorDir + ",readonly",
-	}
+	args := append([]string{"run", "--rm", "--init", "--name", Name(a.RunID), "--network", Network}, limits...)
+	args = append(args,
+		"--mount", "type=volume,src="+Volume(a.RunID)+",dst="+WorkDir,
+		"--mount", "type=bind,src="+a.Mirror+",dst="+MirrorDir+",readonly")
 	if a.Brief != "" {
 		if err := checkAbs("brief", a.Brief); err != nil {
 			return nil, err

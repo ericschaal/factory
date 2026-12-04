@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/sh"
@@ -66,6 +67,16 @@ func (r *Repo) FetchBundle(ctx context.Context, file, branch, ref string) error 
 		return &sh.Error{Cmd: "git " + strings.Join(args, " "), Code: cmd.ProcessState.ExitCode(), Stderr: errb.String(), Err: err}
 	}
 	return nil
+}
+
+// Ahead counts the commits ref has that base lacks: what a run made, read
+// from what was fetched rather than from the run.
+func (r *Repo) Ahead(ctx context.Context, base, ref string) (int, error) {
+	out, err := r.git(ctx, "rev-list", "--count", base+".."+ref)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
 }
 
 // checkBundleHeader refuses a file that does not start as a git bundle does:
