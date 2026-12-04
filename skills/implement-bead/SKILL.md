@@ -66,8 +66,9 @@ The brief says why the bead is back:
   failed for a reason unrelated to your change and looks flaky (it fails on
   the base branch too, or it tests code your diff does not touch, and the
   failure is a timeout or race), change nothing and return `flaky` with the
-  checks and your evidence. The dispatcher files a bead for the flake and
-  reruns the jobs.
+  checks and your evidence. The dispatcher reruns the failed jobs first and
+  files a bead for the flake only if the rerun passes; if it fails again,
+  the bead comes back to you.
 - **Update from the base branch**: the dispatcher has merged it in, or
   stopped on conflicts. Resolve them inside the bead's scope (escalate if one
   needs a decision outside it), commit the merge, run the tests. No rebase.
