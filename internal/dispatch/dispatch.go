@@ -12,7 +12,8 @@
 //	     ├─ observe  one View per pipeline bead (bd and its state, PR, CI, git)
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
-//	     └─ start    pipeline.Schedule under the caps, then claim and launch
+//	     ├─ start    pipeline.Schedule under the caps, then claim and launch
+//	     └─ clean    worktrees and branches closed beads left (pipeline.Leftovers)
 package dispatch
 
 import (
