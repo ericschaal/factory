@@ -186,6 +186,17 @@ func symlinkedClone(t *testing.T) (dir, baseSHA string) {
 	return dir, baseSHA
 }
 
+// cloneOrigin clones dir's origin remote into a fresh temporary directory so a
+// test can advance the remote independently of dir.
+func cloneOrigin(t *testing.T, dir string) string {
+	t.Helper()
+	remote := run(t, dir, "remote", "get-url", "origin")
+	other := filepath.Join(t.TempDir(), "other")
+	run(t, filepath.Dir(other), "clone", "--quiet", remote, other)
+	configure(t, other)
+	return other
+}
+
 func TestPrepareWorktree(t *testing.T) {
 	needGit(t)
 	ctx := context.Background()
@@ -219,6 +230,22 @@ func TestPrepareWorktree(t *testing.T) {
 		prepare(t, &Repo{Dir: dir}, baseSHA)
 	})
 
+	t.Run("creates the branch from origin/branch", func(t *testing.T) {
+		dir, _ := symlinkedClone(t)
+		other := cloneOrigin(t, dir)
+		run(t, other, "checkout", "--quiet", "-b", "bead/bead-1")
+		remoteSHA := commit(t, other, "remote work", map[string]string{"r.txt": "r\n"})
+		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
+		// Advance origin/main past the fork point so falling through to
+		// origin/main would not fast-forward to origin/bead/bead-1.
+		run(t, other, "checkout", "--quiet", "main")
+		commit(t, other, "main moves", map[string]string{"m.txt": "m\n"})
+		run(t, other, "push", "--quiet", "origin", "main")
+		run(t, dir, "fetch", "--quiet", "origin")
+
+		prepare(t, &Repo{Dir: dir}, remoteSHA)
+	})
+
 	t.Run("reuses the existing worktree", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
 		r := &Repo{Dir: dir}
@@ -238,6 +265,56 @@ func TestPrepareWorktree(t *testing.T) {
 			t.Fatal(err)
 		}
 		prepare(t, r, work)
+	})
+
+	t.Run("fast-forwards an existing worktree behind origin/branch", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path := prepare(t, r, baseSHA)
+		run(t, path, "push", "--quiet", "origin", "bead/bead-1")
+
+		other := cloneOrigin(t, dir)
+		run(t, other, "checkout", "--quiet", "-b", "bead/bead-1", "origin/bead/bead-1")
+		remoteSHA := commit(t, other, "remote update", map[string]string{"r.txt": "r\n"})
+		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
+		run(t, dir, "fetch", "--quiet", "origin")
+
+		if again := prepare(t, r, remoteSHA); again != path {
+			t.Errorf("second call path = %q, want %q", again, path)
+		}
+	})
+
+	t.Run("errors when local branch and origin/branch diverged", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path := prepare(t, r, baseSHA)
+		configure(t, path)
+		commit(t, path, "local work", map[string]string{"local.txt": "l\n"})
+
+		other := cloneOrigin(t, dir)
+		run(t, other, "checkout", "--quiet", "-b", "bead/bead-1")
+		commit(t, other, "remote work", map[string]string{"remote.txt": "r\n"})
+		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
+		run(t, dir, "fetch", "--quiet", "origin")
+
+		got, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+		if err == nil || !strings.Contains(err.Error(), "cannot fast-forward") {
+			t.Errorf("PrepareWorktree = %q, %v; want error containing %q", got, err, "cannot fast-forward")
+		}
+	})
+
+	t.Run("keeps HEAD when worktree is ahead of origin/branch", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path := prepare(t, r, baseSHA)
+		configure(t, path)
+		run(t, path, "push", "--quiet", "origin", "bead/bead-1")
+		run(t, dir, "fetch", "--quiet", "origin")
+		localSHA := commit(t, path, "local work", map[string]string{"local.txt": "l\n"})
+
+		if again := prepare(t, r, localSHA); again != path {
+			t.Errorf("second call path = %q, want %q", again, path)
+		}
 	})
 }
 
