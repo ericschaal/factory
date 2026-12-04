@@ -54,8 +54,11 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   Repos without one use the default image ([container/Dockerfile](../container/Dockerfile)).
   A recipe Dockerfile builds on `factory-base`, the Dockerfile's `base`
   stage, which the factory builds first: `FROM factory-base` gives it the
-  agents and their plugin. The recipe is read from the base branch, never
-  from a run's branch.
+  agents and their plugin. A recipe's image gets them copied in from
+  `factory-base` ([container/layer.Dockerfile](../container/layer.Dockerfile)),
+  which needs a Debian or Ubuntu image: any other fails to build, saying
+  so, and wants a Dockerfile recipe instead. The recipe is read from the
+  base branch, never from a run's branch.
 - **The firewall lives below docker.** Runs share a bridge network with no
   traffic between containers, and iptables rules on the docker host
   ([container/firewall.sh](../container/firewall.sh)) keep every container,

@@ -239,7 +239,8 @@ func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 }
 
 // Image tags. A repo's recipe Dockerfile builds FROM BaseImage, which carries
-// the agent CLIs and the repo's factory plugin.
+// the agent CLIs and the repo's factory plugin; a recipe's image gets them
+// copied in from it (factory.LayerDockerfile).
 const BaseImage = "factory-base"
 
 func repoImage(r *Repo) string {
@@ -306,9 +307,6 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 			return "", err
 		}
 	}
-	if recipe.Image != "" {
-		return recipe.Image, nil
-	}
 	factoryCtx := filepath.Join(tmp, "factory")
 	if err := os.MkdirAll(factoryCtx, 0o755); err != nil {
 		return "", err
@@ -330,6 +328,14 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 	defer w.baseMu.Unlock()
 	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
 		return "", w.stepInfra(ctx, "building "+BaseImage, err)
+	}
+	if recipe.Image != "" {
+		layer := filepath.Join(factoryCtx, "layer.Dockerfile")
+		if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
+			return "", err
+		}
+		args := map[string]string{"RECIPE_IMAGE": recipe.Image, "BASE": BaseImage}
+		return repoImage(r), w.stepInfra(ctx, "adding the agents to the recipe's image "+recipe.Image, w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
 	}
 	return repoImage(r), w.stepInfra(ctx, "building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
 }
