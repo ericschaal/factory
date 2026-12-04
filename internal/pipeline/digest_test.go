@@ -110,22 +110,39 @@ func TestDigestEmpty(t *testing.T) {
 	}
 }
 
-func TestMissing(t *testing.T) {
-	chk := []ghtype.Check{{Name: "a"}}
+func TestStuckReasonCI(t *testing.T) {
+	check := func(name, status, conclusion string) ghtype.Check {
+		return ghtype.Check{Typename: "CheckRun", Name: name, Status: status, Conclusion: conclusion}
+	}
+	pass := func(name string) ghtype.Check { return check(name, "COMPLETED", "SUCCESS") }
+	fail := func(name string) ghtype.Check { return check(name, "COMPLETED", "FAILURE") }
+	running := func(name string) ghtype.Check { return check(name, "IN_PROGRESS", "") }
+	pr := func(checks ...ghtype.Check) *ghtype.PR { return &ghtype.PR{Checks: checks} }
+
+	bead := beadtype.Bead{ID: "x", Labels: []string{beadtype.StageCI}, Status: "open"}
 	for _, tc := range []struct {
-		name   string
-		checks []ghtype.Check
-		req    []string
-		want   string
+		name  string
+		pr    *ghtype.PR
+		prErr string
+		req   []string
+		want  string
 	}{
-		{"one required not reported", chk, []string{"a", "b"}, "b"},
-		{"all required reported", chk, []string{"a"}, ""},
-		{"nothing required, nothing reported", nil, nil, "(any check)"},
-		{"nothing required, one reported", chk, nil, ""},
+		{"PR error", nil, "gh: timeout", nil, "could not read the PR: gh: timeout"},
+		{"no PR", nil, "", nil, "at CI with no PR found"},
+		{"missing", pr(pass("build")), "", []string{"build", "lint"}, "required checks never reported: lint"},
+		{"missing takes precedence", pr(fail("build"), running("e2e")), "", []string{"build", "e2e", "lint"}, "required checks never reported: lint"},
+		{"failed", pr(pass("lint"), fail("build")), "", []string{"lint", "build"}, "checks failed: build"},
+		{"multiple failed", pr(fail("build"), fail("lint")), "", []string{"build", "lint"}, "checks failed: build, lint"},
+		{"pending", pr(pass("lint"), running("build")), "", []string{"lint", "build"}, "checks still running: build"},
+		{"failed and pending", pr(fail("build"), running("e2e")), "", []string{"build", "e2e"}, "checks failed: build; checks still running: e2e"},
+		{"status context failed", pr(ghtype.Check{Typename: "StatusContext", Context: "ci/legacy", State: "FAILURE"}), "", nil, "checks failed: ci/legacy"},
+		{"no checks reported", &ghtype.PR{}, "", nil, "CI has not finished"},
+		{"all passing fallback", pr(pass("build")), "", []string{"build"}, "CI has not finished"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := strings.Join(ghtype.Missing(tc.checks, tc.req), ","); got != tc.want {
-				t.Errorf("Missing(%v,%v) = %q, want %q", tc.checks, tc.req, got, tc.want)
+			got := stuckReason(DigestBead{Bead: bead, PR: tc.pr, PRErr: tc.prErr, Required: tc.req})
+			if got != tc.want {
+				t.Errorf("stuckReason = %q, want %q", got, tc.want)
 			}
 		})
 	}
