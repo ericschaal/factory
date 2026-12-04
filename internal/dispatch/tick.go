@@ -188,10 +188,10 @@ func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads
 
 // dropRequested carries out the drop requests on beads in any status but
 // closed, before anything else is observed, so nothing merges, moves or
-// starts on a bead the lead dropped. A live run holding the bead is stopped,
-// once; its end frees the claim (finish) and a later tick drops the bead.
-// Another claim is waited for. The lead hears once when a drop is done (a
-// dropped bead is closed and no longer listed), and once per distinct error
+// starts on a bead the lead dropped. Any live run on the bead is stopped,
+// once; its end frees any claim it holds (finish) and a later tick drops the
+// bead. Another claim is waited for. The lead hears once when a drop is done
+// (a dropped bead is closed and no longer listed), and once per distinct error
 // while it fails. It returns the beads it listed, as listed: those it drops
 // were not closed yet at the start of the tick.
 func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) []beads.Bead {
@@ -202,14 +202,16 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) []beads.Bead {
 	}
 	for i := range bs {
 		b := &bs[i]
-		lr := d.runOf(r, b)
-		switch pipeline.DropRequest(b, lr != nil) {
+		live := d.runsOn(r, b.ID)
+		switch pipeline.DropRequest(b, len(live) > 0) {
 		case pipeline.DropNow:
 		case pipeline.DropStopRun:
-			if !lr.dropped {
-				lr.dropped = true
-				d.logf("%s %s: drop requested, stopping run %s", r.Name, b.ID, lr.id)
-				go lr.run.Kill()
+			for _, lr := range live {
+				if !lr.dropped {
+					lr.dropped = true
+					d.logf("%s %s: drop requested, stopping run %s", r.Name, b.ID, lr.id)
+					go lr.run.Kill()
+				}
 			}
 			continue
 		default:
