@@ -1194,3 +1194,28 @@ func TestE2EDropStripsLabelsAndLogsRequest(t *testing.T) {
 		t.Errorf("bead.filed after drop = %+v, want only the original 1", got)
 	}
 }
+
+// A queued bead whose blocker is still open cannot start however many slots
+// are free, so status counts it as waiting on a dependency, apart from the
+// beads waiting for a slot.
+func TestE2EStatusQueuedOnDependency(t *testing.T) {
+	h := newHarness(t, 1, false)
+	blocker, err := h.bd.Create(h.ctx, "eric", "Blocker", "task", "2", "test bead", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.bead("Free", "f.txt", "f\n")
+	dep, err := h.bd.Create(h.ctx, "eric", "Blocked", "task", "2", "test bead", []string{blocker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement}}); err != nil {
+		t.Fatal(err)
+	}
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
+	for _, want := range []string{"  1 more bead(s) waiting for an agent slot\n", "  1 bead(s) waiting on a dependency\n"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("status lacks %q:\n%s", want, st)
+		}
+	}
+}
