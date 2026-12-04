@@ -241,6 +241,16 @@ func (r *Repo) BranchWorktrees(ctx context.Context) ([]Worktree, error) {
 	return wts, nil
 }
 
+// BeadBranches lists the local branches under bead/, by their short names
+// (bead/<id>).
+func (r *Repo) BeadBranches(ctx context.Context) ([]string, error) {
+	out, err := r.git(ctx, "for-each-ref", "--format=%(refname:short)", "refs/heads/bead/")
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}
+
 // RemoveBead removes the bead's worktree and its local and remote branch. Each
 // step tolerates the thing already being gone, so it can run twice.
 func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
