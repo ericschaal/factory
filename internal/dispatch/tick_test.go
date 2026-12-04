@@ -219,6 +219,8 @@ func TestTickRepoBusyAreasListsBlockedOnly(t *testing.T) {
 			writeJSON("blocked.json", tc.blocked)
 			writeJSON("open.json", tc.open)
 			writeJSON("ready.json", []beads.Bead{candUI, candAPI})
+			writeJSON("show-t-ui.json", []beads.Bead{candUI})
+			writeJSON("show-t-api.json", []beads.Bead{candAPI})
 
 			callsPath := filepath.Join(dir, "calls.log")
 			bin := filepath.Join(dir, "bd")
@@ -227,6 +229,10 @@ echo "$*" >> "` + callsPath + `"
 cmd="$1"
 if [ "$cmd" = "ready" ]; then
 	cat "` + dir + `/ready.json"
+	exit 0
+fi
+if [ "$cmd" = "show" ] && [ -f "` + dir + `/show-$2.json" ]; then
+	cat "` + dir + `/show-$2.json"
 	exit 0
 fi
 if [ "$cmd" = "list" ]; then

@@ -160,11 +160,11 @@ func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pi
 	d.merge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, events.MergeQueued)
 }
 
-// dropRequestedNow reads bead id again and says whether it must not be
-// merged: it has a drop request, or cannot be read. factory drop writes its
+// dropRequestedNow reads bead id again and says whether it must be left
+// alone: it has a drop request, or cannot be read. factory drop writes its
 // request from another process, maybe after this tick listed the bead, so
-// merge and enqueue ask just before GitHub; the next tick carries out the
-// drop.
+// merge and enqueue ask just before GitHub, and startRun before it claims;
+// the next tick carries out the drop.
 func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) bool {
 	b, err := r.BD.Show(ctx, id)
 	return err != nil || b.Has(beads.DropRequested)

@@ -787,3 +787,34 @@ func TestMergeSkipsDropRequestedAfterSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// factory drop can write its request after a tick listed a ready bead;
+// startRun reads the bead again and starts no run, so the next tick drops it.
+func TestStartRunSkipsDropRequestedAfterSnapshot(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Late request", "late.txt", "late\n")
+	b := h.show(id)
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	if b.Has(beads.DropRequested) {
+		t.Fatal("the snapshot already has the request")
+	}
+	h.d.startRun(h.ctx, h.r, b, pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5"}, s)
+	if n := len(h.d.liveRuns()); n != 0 {
+		t.Fatalf("%d live runs, want none", n)
+	}
+	if n := len(h.be.specs); n != 0 {
+		t.Errorf("%d runs started", n)
+	}
+	if got := h.starts(id, "implement-bead new"); len(got) != 0 {
+		t.Errorf("run.started logged: %v", got)
+	}
+	if b := h.show(id); b.Status != "open" || b.Assignee != "" {
+		t.Fatalf("bead %s, assignee %q; want open and unclaimed", b.Status, b.Assignee)
+	}
+	h.tick()
+	h.assertDroppedUnpushed(id)
+}
