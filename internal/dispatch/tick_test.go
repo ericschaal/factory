@@ -372,6 +372,46 @@ func TestE2ELeftoverWorktreeOfClosedBeadIsCleaned(t *testing.T) {
 	}
 }
 
+// The local and remote branch of a closed bead whose worktree is already
+// gone, because the cleanup removed it but failed to delete the branch, are
+// removed on a later tick. A bead that is not closed keeps its branch.
+func TestE2ELeftoverBranchOfClosedBeadIsCleaned(t *testing.T) {
+	h := newHarness(t, 1, false)
+	leftover := func(title string) string {
+		t.Helper()
+		id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main"); err != nil {
+			t.Fatal(err)
+		}
+		run(t, h.repo, "git", "push", "-q", "origin", "bead/"+id)
+		run(t, h.repo, "git", "worktree", "remove", "--force", h.r.Git.WorktreePath(id))
+		return id
+	}
+	closed, open := leftover("Closed"), leftover("Open")
+	if err := h.bd.Close(h.ctx, closed, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	local := func(id string) bool {
+		t.Helper()
+		return run(t, h.repo, "git", "branch", "--list", "bead/"+id) != ""
+	}
+	remote := func(id string) bool {
+		t.Helper()
+		return run(t, h.repo, "git", "ls-remote", "--heads", "origin", "bead/"+id) != ""
+	}
+
+	h.tick()
+	if local(closed) || remote(closed) {
+		t.Errorf("the closed bead's branch is still there:\n%s", h.out.String())
+	}
+	if !local(open) || !remote(open) {
+		t.Error("the open bead's branch was removed")
+	}
+}
+
 // A drop whose cleanup fails is retried on the next tick, not again in the
 // tick that dropped the bead.
 func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
