@@ -30,6 +30,8 @@ type Choice struct {
 	// nothing else.
 	Text string
 	Step ChoiceStep
+	// Grant is a label the answer adds to the bead (contract.Option.Grant).
+	Grant string
 }
 
 // Choose reads the lead's press on the latest question in s: "ok" for the
@@ -50,6 +52,7 @@ func Choose(s State, choice string) (c Choice, ok bool) {
 		}
 		c.Text = "Go with " + choice + ": " + o.Choice + "."
 	}
+	c.Grant = o.Grant
 	switch o.Lead {
 	case contract.LeadTakes:
 		c.Step = ChoiceHold

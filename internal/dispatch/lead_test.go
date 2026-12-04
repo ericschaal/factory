@@ -312,3 +312,22 @@ func TestE2EStaleNoQuestionStop(t *testing.T) {
 		t.Errorf("Stop of the open escalation: reply %q, labels %v", reply, h.show(id).Labels)
 	}
 }
+
+// Allow on the held-workflow question is one tap: the factory marks the bead
+// as changing CI workflows in the same write that reopens it.
+func TestE2EWorkflowAllowGrants(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Edit CI", "a.txt", "a\n")
+	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(),
+		Question: pipeline.WorkflowQuestion([]string{".github/workflows/ci.yml"})}
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec.Question, "")
+	h.tap(h.n.messages()[len(h.n.messages())-1], "Tell me more")
+	h.tap(h.n.messages()[len(h.n.messages())-1], "B")
+	b := h.show(id)
+	if b.Status != "open" || b.Has(beads.NeedsHuman) || !b.Has(pipeline.AllowWorkflows) {
+		t.Errorf("after Allow: status %s, labels %v; want open with %s", b.Status, b.Labels, pipeline.AllowWorkflows)
+	}
+}

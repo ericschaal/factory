@@ -165,7 +165,11 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string
 		return fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
 			tag, id, strings.TrimPrefix(b.Stage(), "stage:"))
 	}
-	return d.answer(ctx, r, id, c.Text)
+	msg, err := answer(ctx, r, id, c.Text, c.Grant)
+	if err != nil {
+		return fmt.Sprintf("%s: %v", tag, err)
+	}
+	return msg
 }
 
 // chosen writes u, the lead's choice text that does not reopen bead b, in a
@@ -257,6 +261,12 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 // press of the same answer finds it open and writes nothing. The answer is
 // then left as a comment, for people.
 func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
+	return answer(ctx, r, id, text, "")
+}
+
+// answer is Answer, adding label grant (if any) to the bead in the same
+// write: an option the factory carries out for the lead.
+func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -270,6 +280,9 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
 	}
 	u := beads.Update{IfStatus: "blocked", Status: "open", Remove: []string{beads.NeedsHuman},
 		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})}
+	if grant != "" {
+		u.Add = []string{grant}
+	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {
 			return "", fmt.Errorf("not waiting on you any more: answered already?")

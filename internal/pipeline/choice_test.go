@@ -37,6 +37,9 @@ func TestChoose(t *testing.T) {
 			Choice{Text: "Go with A: a.", Step: ChoiceAnswer}, true},
 		{"ok with no pick", State{Question: q("", contract.LeadActs, "")}, "ok",
 			Choice{Text: "OK: I'll do it.", Step: ChoiceAnswer}, true},
+		{"an option the factory carries out", State{Question: &contract.Question{Proposal: "I'll do it.", Pick: "A",
+			Options: []contract.Option{{Choice: "a"}, {Choice: "b", Grant: "allow:github"}}}}, "B",
+			Choice{Text: "Go with B: b.", Step: ChoiceAnswer, Grant: "allow:github"}, true},
 		{"no such option", State{Question: q("A", "", "")}, "C", Choice{}, false},
 		{"no question", State{}, "ok", Choice{}, false},
 	} {
