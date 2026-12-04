@@ -312,7 +312,7 @@ func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err
 // error. It returns main's checks and the age of its head.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
 	branch := r.Cfg.Repo.DefaultBranch
-	ci, head, err := r.mainChecks(ctx)
+	ci, head, age, err := r.mainChecks(ctx, d.Now())
 	if err != nil {
 		d.logf("%s: checks on %s: %v", r.Name, branch, err)
 		day := d.Now().Format("2006-01-02")
@@ -324,7 +324,6 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 		}
 		return ci, 0
 	}
-	age := d.Now().Sub(head.CommittedAt)
 	sha := head.Oid
 	at := sha[:min(12, len(sha))]
 	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
@@ -346,13 +345,18 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 	return ci, age
 }
 
-// mainChecks reads the default branch's head and judges its checks.
-func (r *Repo) mainChecks(ctx context.Context) (github.CI, *github.Commit, error) {
+// mainChecks reads the default branch's head, judges its checks and gives
+// the head's age at now (pipeline.MainHeadAge).
+func (r *Repo) mainChecks(ctx context.Context, now time.Time) (github.CI, *github.Commit, time.Duration, error) {
 	c, err := r.GH.Checks(ctx, r.Cfg.Repo.DefaultBranch)
 	if err != nil {
-		return github.CI{}, nil, err
+		return github.CI{}, nil, 0, err
 	}
-	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, nil
+	r.mainMu.Lock()
+	age, seen := pipeline.MainHeadAge(r.mainHead, c.Oid, c.CommittedAt, now)
+	r.mainHead = seen
+	r.mainMu.Unlock()
+	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, age, nil
 }
 
 // closeOutWaiting closes out a blocked bead, waiting on the lead or held by

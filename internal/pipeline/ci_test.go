@@ -339,3 +339,32 @@ func TestEvaluateWaitsForPendingBeforeFailing(t *testing.T) {
 		t.Fatalf("%+v", ci)
 	}
 }
+
+func TestMainHeadAge(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		prev      MainHead
+		sha       string
+		committed time.Time
+		want      time.Duration
+		wantSeen  time.Time
+	}{
+		{"old commit seen just now", MainHead{}, "a", now.Add(-2 * time.Hour), 0, now},
+		{"fresh commit counts from the commit", MainHead{Sha: "a", Seen: now.Add(-10 * time.Minute)}, "a", now.Add(-5 * time.Minute), 5 * time.Minute, now.Add(-10 * time.Minute)},
+		{"same sha on a later tick grows", MainHead{Sha: "a", Seen: now.Add(-40 * time.Minute)}, "a", now.Add(-3 * time.Hour), 40 * time.Minute, now.Add(-40 * time.Minute)},
+		{"new sha resets", MainHead{Sha: "a", Seen: now.Add(-40 * time.Minute)}, "b", now.Add(-3 * time.Hour), 0, now},
+		{"commit clock ahead", MainHead{}, "a", now.Add(time.Minute), -time.Minute, now},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			age, rec := MainHeadAge(c.prev, c.sha, c.committed, now)
+			if age != c.want {
+				t.Errorf("age = %v, want %v", age, c.want)
+			}
+			if want := (MainHead{Sha: c.sha, Seen: c.wantSeen}); rec != want {
+				t.Errorf("record = %+v, want %+v", rec, want)
+			}
+		})
+	}
+}

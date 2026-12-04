@@ -77,6 +77,13 @@ type Repo struct {
 
 	rules *github.Rules // read from GitHub at start and after a refused merge
 
+	// mainHead is main's head sha and when this process first saw it, read
+	// by the tick and the lead's merge list (mainChecks). It is not kept
+	// across restarts: after one, the age counts from the restart, so red
+	// PRs wait at most pipeline.MainChecksAfter longer, the safe direction.
+	mainMu   sync.Mutex
+	mainHead pipeline.MainHead
+
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)
 }

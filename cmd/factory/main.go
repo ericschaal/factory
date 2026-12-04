@@ -154,7 +154,7 @@ func (statusCmd) Run(ctx context.Context) error {
 		return err
 	}
 	loadRules(ctx, repos, os.Stderr)
-	fmt.Println(dispatch.Status(ctx, g, config.DefaultControl(), repos))
+	fmt.Println(dispatch.Status(ctx, g, config.DefaultControl(), repos, time.Now()))
 	return nil
 }
 
