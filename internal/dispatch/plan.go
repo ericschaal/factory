@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/filelock"
@@ -91,7 +92,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tstage")
+	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tstage\trisks")
 	var warnings []string
 	for _, pb := range p.Order() {
 		branch := "" // the branch this bead adopts
@@ -128,7 +129,11 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		} else {
 			mode = "groom"
 			var stale []string // labels the plan replaces
-			for _, l := range []string{"size:s", "size:m", beads.TierAdvanced} {
+			replaced := []string{"size:s", "size:m", beads.TierAdvanced}
+			for _, rk := range beadtype.Risks {
+				replaced = append(replaced, beadtype.RiskLabel(rk.Name))
+			}
+			for _, l := range replaced {
 				if !slices.Contains(spec.Labels, l) {
 					stale = append(stale, l)
 				}
@@ -179,7 +184,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		if lint := r.BD.Lint(ctx, id); lint != "" {
 			warnings = append(warnings, lint)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", id, pb.Title, pb.Size, pb.Priority, outcome)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", id, pb.Title, pb.Size, pb.Priority, outcome, riskList(spec.Labels))
 	}
 	tw.Flush()
 	if len(p.Withdraw) > 0 {
@@ -189,6 +194,14 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
 		b.WriteString("\nbd lint:\n" + strings.Join(warnings, "\n") + "\n")
 	}
 	return b.String(), nil
+}
+
+// riskList is the risks labels carry, for a table cell: "-" for none.
+func riskList(labels []string) string {
+	if w := beadtype.RiskWords(labels); len(w) > 0 {
+		return strings.Join(w, "; ")
+	}
+	return "-"
 }
 
 // gateWord says where the gate puts a bead: its stage, draft, or none.
@@ -403,10 +416,10 @@ func AskGo(ctx context.Context, r *Repo, conv string, in *bufio.Reader, out io.W
 		if !d.Has(beads.Draft) {
 			ready = "not ready"
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\n", d.ID, ready, d.Title)
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", d.ID, ready, d.Title, riskList(d.Labels))
 	}
 	tw.Flush()
-	fmt.Fprint(out, "Type go to queue the drafts; anything else discards them all: ")
+	fmt.Fprint(out, "Type go to queue the drafts and allow the risks they list; anything else discards them all: ")
 	line, _ := in.ReadString('\n') // a read error is no answer
 	a := pipeline.ReadAnswer(line)
 	if a == pipeline.NoAnswer {

@@ -81,6 +81,12 @@ implementable as written:
    an area that has broken before. Not for size alone. It runs on the
    advanced models; say why on a design line starting `Advanced:`. Most
    beads are not advanced.
+8. **Risks**: what the change needs the lead to allow, from the plan's
+   list: it edits CI workflows (anything under `.github/`), changes or
+   migrates stored data, adds a dependency, touches security, or deletes
+   data. Name every one that applies; the lead sees them when they queue
+   the bead, and queueing allows exactly those. A change that needs a risk
+   it was not queued with stops and waits for the lead.
 
 A bead that is not there yet is filed with `ready: false` and waits for more
 planning.

@@ -8,7 +8,7 @@
 // closed (no extra properties) and every field is required unless its json
 // tag says omitempty. Struct tags add constraints:
 //
-//	enum:"a,b,c"   string must be one of these
+//	enum:"a,b,c"   string, or each string of a slice, must be one of these
 //	min:"1"        int minimum, or minimum string length, or minimum items
 //	max:"4"        int maximum, or maximum items
 //	pattern:"^x"   string must match the regular expression
@@ -99,7 +99,11 @@ func constrain(s map[string]any, f field) {
 		s["description"] = d
 	}
 	if e := f.tag.Get("enum"); e != "" {
-		s["enum"] = strings.Split(e, ",")
+		t := s // on a slice, each item must be one of them
+		if items, ok := s["items"].(map[string]any); ok {
+			t = items
+		}
+		t["enum"] = strings.Split(e, ",")
 	}
 	if p := f.tag.Get("pattern"); p != "" {
 		s["pattern"] = p
