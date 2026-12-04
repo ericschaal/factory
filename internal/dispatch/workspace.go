@@ -23,10 +23,10 @@ import (
 type Workspace interface {
 	// Exists reports whether workspace id exists.
 	Exists(ctx context.Context, id string) (bool, error)
-	// Clone creates workspace id, unless it exists, with a clone of r.Mirror
-	// on branch, which starts at the mirror's base branch when the mirror
-	// lacks it. A clone that exists is kept.
-	Clone(ctx context.Context, r *Repo, id, branch, base string) error
+	// Clone gives workspace id, made if need be, a clone of r.Mirror on
+	// branch, which starts at the mirror's base branch when the mirror lacks
+	// it, and reports whether it made the clone: one that exists is kept.
+	Clone(ctx context.Context, r *Repo, id, branch, base string) (bool, error)
 	// Merge merges baseCommit, the head of base in the mirror, into the
 	// workspace's branch, as name <email>: container.MergeClean,
 	// MergeConflicts (left for the run to resolve) or MergeUpToDate.
@@ -165,8 +165,8 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// leftoverWorkspaces is pipeline.Leftovers for bead workspaces: of the beads
-// with one, those closed. lookUp reads a bead's status into status.
+// leftoverWorkspaces is pipeline.LeftoverWorkspaces of the repo's bead
+// workspaces. lookUp reads a bead's status into status.
 func (d *Dispatcher) leftoverWorkspaces(ctx context.Context, r *Repo, status map[string]string, lookUp func(string)) []string {
 	ids, err := d.Workspace.List(ctx, wsPrefix(r)+"bead.")
 	if err != nil {
@@ -179,5 +179,5 @@ func (d *Dispatcher) leftoverWorkspaces(ctx context.Context, r *Repo, status map
 		lookUp(b)
 		beadsWith = append(beadsWith, b)
 	}
-	return pipeline.Leftovers(beadsWith, status)
+	return pipeline.LeftoverWorkspaces(beadsWith, status)
 }

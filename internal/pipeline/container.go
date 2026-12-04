@@ -50,7 +50,7 @@ type Reuse int
 const (
 	ReuseNew     Reuse = iota // there is none: clone a new one
 	ReuseKeep                 // keep it: its branch has everything origin's has
-	ReuseReplace              // replace it with a new clone: origin moved on and it has nothing of its own uncommitted
+	ReuseForward              // fast-forward its branch to origin's, which moved on from it, as GitHub's update of a branch does
 	ReuseRefuse               // neither: it would lose work (WorkspaceFacts.Refusal says why)
 )
 
@@ -65,10 +65,11 @@ type WorkspaceFacts struct {
 }
 
 // DecideReuse keeps a bead's workspace across runs (a resumed or retried run
-// keeps its work) unless origin's branch moved past it, as GitHub's update
-// of a branch does: then a run would build on a stale branch and its push be
-// refused, so a workspace with nothing uncommitted is replaced by a new clone
-// and one with uncommitted work, or whose branch diverged, is refused.
+// keeps its work and session) unless origin's branch moved past it, as
+// GitHub's update of a branch does: then a run would build on a stale branch
+// and its push be refused, so a workspace with nothing uncommitted is
+// fast-forwarded to origin's branch and one with uncommitted work, or whose
+// branch diverged, is refused.
 func DecideReuse(f WorkspaceFacts) Reuse {
 	switch {
 	case !f.Exists:
@@ -76,9 +77,25 @@ func DecideReuse(f WorkspaceFacts) Reuse {
 	case !f.RemoteHas || f.RemoteIn:
 		return ReuseKeep
 	case f.HeadIn && f.Clean:
-		return ReuseReplace
+		return ReuseForward
 	}
 	return ReuseRefuse
+}
+
+// LeftoverWorkspaces picks, from the beads that have a workspace, those
+// whose workspace goes: a closed bead's. A bead keeps its workspace from its
+// first run until it closes, through its review and CI rounds, so each
+// round's run finds its clone, its setup and its session; the removal on
+// merge or drop may fail, and this is its retry. status is as for
+// Leftovers: a bead not in it keeps its workspace.
+func LeftoverWorkspaces(beads []string, status map[string]string) []string {
+	var out []string
+	for _, b := range beads {
+		if status[b] == "closed" {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // Refusal says why DecideReuse refused f.

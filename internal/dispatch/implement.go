@@ -84,9 +84,9 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
-	// A stopped run is resumed only in the workspace it left: in a new one
-	// its edits and its session are gone.
-	if isNew && s.Stopped != nil && lr.start.Session == s.Stopped.Session {
+	// A session is resumed only in the workspace it ran in, which holds it:
+	// a new one has none.
+	if isNew {
 		lr.start.Session = ""
 	}
 	var stoppedModel string
@@ -146,62 +146,76 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 }
 
 // readyWorkspace makes sure bead has a workspace with branch checked out,
-// keeping the one it has unless pipeline.DecideReuse says otherwise, and
-// returns the branch's head there, read on the host, and whether the
-// workspace is new. A new one starts at origin's branch, else at baseAt, the
-// base branch's head, which its baseRef records.
+// keeping the one it has as pipeline.DecideReuse says, and returns the
+// branch's head there, read on the host, and whether the workspace is new:
+// one without an earlier run's work or session. A new one starts at origin's
+// branch, else at baseAt, the base branch's head, which its baseRef records.
 func (d *Dispatcher) readyWorkspace(ctx context.Context, r *Repo, bead, branch, base, baseAt string) (string, bool, error) {
 	ws := beadWS(r, bead)
 	exists, err := d.Workspace.Exists(ctx, ws)
 	if err != nil {
 		return "", false, err
 	}
-	remote := "refs/remotes/origin/" + branch
-	remoteHead, remoteErr := r.Git.Head(ctx, remote)
-	if exists {
-		// A clone step that stopped halfway left a volume and no clone: the
-		// step makes one, and keeps one that is there.
-		if err := d.Workspace.Clone(ctx, r, ws, branch, base); err != nil {
-			return "", false, err
-		}
-		head, err := d.harvest(ctx, r, bead, branch)
-		if err != nil {
-			return "", false, err
-		}
-		f := pipeline.WorkspaceFacts{Exists: true, RemoteHas: remoteErr == nil}
-		if f.RemoteHas {
-			if f.RemoteIn, err = r.Git.IsAncestor(ctx, remoteHead, head); err != nil {
-				return "", false, err
-			}
-			if f.HeadIn, err = r.Git.IsAncestor(ctx, head, remoteHead); err != nil {
-				return "", false, err
-			}
-			if !f.RemoteIn && f.HeadIn {
-				if f.Clean, err = d.Workspace.Clean(ctx, r, ws); err != nil {
-					return "", false, err
-				}
-			}
-		}
-		switch pipeline.DecideReuse(f) {
-		case pipeline.ReuseKeep:
-			return head, false, nil
-		case pipeline.ReuseRefuse:
-			return "", false, errors.New(f.Refusal(branch))
-		}
-		if err := d.removeBeadWorkspace(ctx, r, bead); err != nil {
-			return "", false, err
-		}
-	}
-	if err := r.Git.UpdateRef(ctx, baseRef(bead), baseAt); err != nil {
+	remoteHead, remoteErr := r.Git.Head(ctx, "refs/remotes/origin/"+branch)
+	// A workspace whose clone step stopped halfway has none: the step makes
+	// one then, as for a new workspace.
+	made, err := d.Workspace.Clone(ctx, r, ws, branch, base)
+	if err != nil {
 		return "", false, err
 	}
-	if err := d.Workspace.Clone(ctx, r, ws, branch, base); err != nil {
+	if exists && !made {
+		head, err := d.reuseWorkspace(ctx, r, bead, branch, remoteHead, remoteErr == nil)
+		return head, false, err
+	}
+	// The clone came from the mirror just synced, whose base branch is at
+	// baseAt.
+	if err := r.Git.UpdateRef(ctx, baseRef(bead), baseAt); err != nil {
 		return "", false, err
 	}
 	if remoteErr == nil {
 		return remoteHead, true, nil
 	}
 	return baseAt, true, nil
+}
+
+// reuseWorkspace readies bead's existing workspace for a run as
+// pipeline.DecideReuse says, given origin's branch head remoteHead, if
+// remoteHas, and returns the branch's head there.
+func (d *Dispatcher) reuseWorkspace(ctx context.Context, r *Repo, bead, branch, remoteHead string, remoteHas bool) (string, error) {
+	ws := beadWS(r, bead)
+	head, err := d.harvest(ctx, r, bead, branch)
+	if err != nil {
+		return "", err
+	}
+	f := pipeline.WorkspaceFacts{Exists: true, RemoteHas: remoteHas}
+	if f.RemoteHas {
+		if f.RemoteIn, err = r.Git.IsAncestor(ctx, remoteHead, head); err != nil {
+			return "", err
+		}
+		if f.HeadIn, err = r.Git.IsAncestor(ctx, head, remoteHead); err != nil {
+			return "", err
+		}
+		if !f.RemoteIn && f.HeadIn {
+			if f.Clean, err = d.Workspace.Clean(ctx, r, ws); err != nil {
+				return "", err
+			}
+		}
+	}
+	switch pipeline.DecideReuse(f) {
+	case pipeline.ReuseRefuse:
+		return "", errors.New(f.Refusal(branch))
+	case pipeline.ReuseForward:
+		name, email := r.Git.Identity(ctx)
+		merged, err := d.Workspace.Merge(ctx, r, ws, branch, remoteHead, name, email)
+		if err != nil {
+			return "", err
+		}
+		if merged == container.MergeConflicts {
+			return "", fmt.Errorf("the bead's workspace did not fast-forward to origin/%s", branch)
+		}
+		return d.harvest(ctx, r, bead, branch)
+	}
+	return head, nil
 }
 
 func (j *implementJob) check(ctx context.Context, d *Dispatcher, r *Repo, raw []byte) error {
@@ -240,14 +254,9 @@ func (j *implementJob) state(ctx context.Context, d *Dispatcher, r *Repo) (contr
 	return contract.Worktree{Head: head, Clean: clean, Ahead: ahead}, nil
 }
 
-// apply hands the work on. done: push, open the PR or rewrite its body and
-// answer the review on it, file the discovered beads, record, and on to CI;
-// a change to .github/ the bead does not allow goes to the lead instead,
-// with nothing pushed. flaky: record the claim (the CI triage reruns the
-// jobs), and on to CI. escalate: record and ask the lead; the work stays in
-// the workspace. advanced: record and label the bead tier:advanced at its
-// stage; the work stays in the workspace. A bead on its way to CI has
-// handed its work over, so its workspace goes.
+// apply files the discovered beads and acts on the result as
+// pipeline.DecideImplement says; a done result moving on is pushed first,
+// and opens the PR or rewrites its body and answers the review on it.
 func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
 	r, in, out := lr.repo, j.In, j.out
 	filed, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered)
@@ -280,6 +289,10 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		// have moved that.
 		if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
 			return failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+		}
+		// The workspace has what it pushed: the next harvest bundles from there.
+		if err := r.Git.UpdateRef(ctx, baseRef(in.Bead.ID), j.wt.Head); err != nil {
+			return err
 		}
 		if in.PR == nil {
 			pr, err := r.GH.FindPR(ctx, in.Branch)
@@ -316,11 +329,6 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		Handoff: handoff, Question: question, Implement: &out}
 	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
 		return err
-	}
-	if m, ok := act.(pipeline.Move); ok && m.To == beads.StageCI {
-		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
-			d.logf("%s %s: removing the workspace of work handed over: %v", r.Name, lr.bead.ID, err)
-		}
 	}
 	if out.Outcome == contract.OutcomeAdvanced {
 		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Advanced, 300)})

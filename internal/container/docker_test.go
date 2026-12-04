@@ -140,9 +140,13 @@ func TestRunSteps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // the second finds the clone and keeps it
-		if err := d.Run(ctx, clone...); err != nil {
+	for _, want := range []bool{true, false} { // the second finds the clone and keeps it
+		out, err := d.Output(ctx, clone...)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if made, err := ParseClone(out); err != nil || made != want {
+			t.Errorf("clone made %v, %v; want %v", made, err, want)
 		}
 	}
 	bundleArgs, err := BundleArgs(s, "bead/x", base)

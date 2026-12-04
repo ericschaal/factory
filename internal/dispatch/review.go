@@ -144,7 +144,8 @@ func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head st
 	if err := r.syncMirror(ctx); err != nil {
 		return err
 	}
-	return d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Cfg.Repo.DefaultBranch)
+	_, err := d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Cfg.Repo.DefaultBranch)
+	return err
 }
 
 // passed names the checks that gate the review: the required ones, or every

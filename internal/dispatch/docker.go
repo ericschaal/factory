@@ -68,19 +68,23 @@ func (w *DockerWorkspace) Exists(ctx context.Context, id string) (bool, error) {
 	return ok, infra("volume "+container.Volume(id), err)
 }
 
-func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base string) error {
+func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base string) (bool, error) {
 	s, err := w.step(ctx, r, id, cloneDeadline)
 	if err != nil {
-		return err
+		return false, err
 	}
 	args, err := container.CloneArgs(s, r.Mirror, branch, base)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := w.Docker.VolumeCreate(ctx, container.Volume(id)); err != nil {
-		return infra("creating volume "+container.Volume(id), err)
+		return false, infra("creating volume "+container.Volume(id), err)
 	}
-	return infra("clone step", w.Docker.Run(ctx, args...))
+	out, err := w.Docker.Output(ctx, args...)
+	if err != nil {
+		return false, infra("clone step", err)
+	}
+	return container.ParseClone(out)
 }
 
 func (w *DockerWorkspace) Merge(ctx context.Context, r *Repo, id, base, baseCommit, name, email string) (string, error) {

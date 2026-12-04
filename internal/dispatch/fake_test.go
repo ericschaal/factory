@@ -409,6 +409,22 @@ func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error
 	f.mu.Lock()
 	f.runs = append(f.runs, r)
 	f.mu.Unlock()
+	// In a workspace the agent keeps its sessions there, as Claude Code does
+	// in the run volume: a resume in a new workspace finds none.
+	if dir := fakeSessions(s.Dir); dir != "" {
+		mark := filepath.Join(dir, session)
+		if _, err := os.Stat(mark); s.Resume && err != nil {
+			close(r.done)
+			r.res = agentrun.Result{SessionID: session, Err: agentrun.ErrSessionNotFound}
+			return r, nil
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(mark, nil, 0o644); err != nil {
+			return nil, err
+		}
+	}
 	// Scripts run on this goroutine, not the test's, so they are not marked
 	// t.Helper: a helper's failure would be reported at the next line.
 	// t.Fatal there ends the goroutine with runtime.Goexit, so done is closed
@@ -538,8 +554,17 @@ func (n *fakeNotifier) hasButton(label string) bool {
 
 func run(t *testing.T, dir string, name string, args ...string) string {
 	t.Helper()
+	return runEnv(t, dir, nil, name, args...)
+}
+
+// runEnv is run with env added to the test's environment.
+func runEnv(t *testing.T, dir string, env []string, name string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)

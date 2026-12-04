@@ -81,7 +81,7 @@ func (h *harness) workspace(id string) {
 	if err := h.r.Git.UpdateRef(h.ctx, baseRef(id), base); err != nil {
 		h.t.Fatal(err)
 	}
-	if err := h.ws.Clone(h.ctx, h.r, beadWS(h.r, id), "bead/"+id, "main"); err != nil {
+	if _, err := h.ws.Clone(h.ctx, h.r, beadWS(h.r, id), "bead/"+id, "main"); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -295,7 +295,8 @@ func result(v any) agentrun.Result {
 // prepared and returns a typed result. The dispatcher pushes and opens the PR.
 func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
 	in := h.job(s).Implement.In
-	git := func(args ...string) string { return run(h.t, s.Dir, "git", args...) }
+	// The clone has no identity: the run's comes from its environment.
+	git := func(args ...string) string { return runEnv(h.t, s.Dir, s.Env, "git", args...) }
 	out := contract.Implement{Outcome: "done", Title: "feat: " + in.Bead.ID, Summary: "fake run",
 		Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
 	switch {
@@ -452,8 +453,8 @@ func TestE2ENothingARunPlantsInItsCloneRuns(t *testing.T) {
 
 // The dispatcher does not run the repo's setup command: the brief hands it
 // to the run, which runs it in its container, once for each new clone. A
-// bead's clone goes when it is handed over, so a round of changes after a
-// review starts in a new one.
+// bead keeps its clone through review, so the round of changes after one
+// finds it set up.
 func TestE2ESetupIsLeftToTheRun(t *testing.T) {
 	h := newHarness(t, 1, true)
 	ran := filepath.Join(t.TempDir(), "setup-ran")
@@ -479,8 +480,8 @@ func TestE2ESetupIsLeftToTheRun(t *testing.T) {
 	if !briefs[0].NewClone || !strings.Contains(briefs[0].Brief(), "Run `touch "+ran+"` in it first") {
 		t.Errorf("the first run was not told to set its new clone up:\n%s", briefs[0].Brief())
 	}
-	if !briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "Run `touch "+ran+"` in it first") {
-		t.Errorf("the second run, after the handover, was not told to set its new clone up:\n%s", briefs[1].Brief())
+	if briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "an earlier run ran `touch "+ran+"`") {
+		t.Errorf("the second run, in the kept clone, was told to set it up again:\n%s", briefs[1].Brief())
 	}
 }
 
@@ -3050,7 +3051,7 @@ func TestE2EContainerFailureIsInterrupted(t *testing.T) {
 	if n := count(recs, failed); n != 0 {
 		t.Errorf("%d failure records, want 0", n)
 	}
-	if h.ws.exists(beadWS(h.r, id)) {
-		t.Error("the bead's workspace outlived its handover")
+	if !h.ws.exists(beadWS(h.r, id)) {
+		t.Error("the bead's workspace went at its handover")
 	}
 }

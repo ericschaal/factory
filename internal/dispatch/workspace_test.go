@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,24 +14,46 @@ import (
 	"github.com/ericschaal/factory/internal/container"
 )
 
-// fakeWorkspace keeps each workspace in a folder of its own and plays the
-// container steps with plain git there: what the e2e tests run on instead of
-// docker. Its git runs as the steps' does, without the clone's hooks or
-// fsmonitor, so what a run plants in its clone never runs here either. The
-// bundles it writes are real, so the dispatcher's fetch, push and reads of
-// the host repo are what they are with docker.
+// fakeWorkspace keeps each workspace in a folder of its own, its volume,
+// and plays the container steps with plain git there: what the e2e tests
+// run on instead of docker. As in a run volume, the clone is in repo/, the
+// inputs in .factory/ and the agent's sessions in sessions/, so a new
+// workspace has none of an earlier one's. Its git runs as the steps' does,
+// without the clone's hooks or fsmonitor and with no identity in the clone,
+// so what a run plants in its clone never runs here either. The bundles it
+// writes are real, so the dispatcher's fetch, push and reads of the host
+// repo are what they are with docker.
 type fakeWorkspace struct {
 	root string
 	mu   sync.Mutex
 	// bundles counts the bundles written, by workspace.
 	bundles map[string]int
+	// failClone, when set, fails the clone step of the workspaces it names
+	// after the volume is made, as a clone step that docker killed does.
+	failClone func(id string) bool
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
 	return &fakeWorkspace{root: root, bundles: map[string]int{}}
 }
 
+// dir is workspace id's volume.
 func (w *fakeWorkspace) dir(id string) string { return filepath.Join(w.root, id) }
+
+func (w *fakeWorkspace) repo(id string) string { return filepath.Join(w.dir(id), "repo") }
+
+// volumeMark marks a folder as a fake workspace's volume.
+const volumeMark = ".volume"
+
+// fakeSessions is where a fake agent run in dir, a workspace's clone, keeps
+// its sessions, or "" when dir is no workspace's.
+func fakeSessions(dir string) string {
+	vol := filepath.Dir(dir)
+	if _, err := os.Stat(filepath.Join(vol, volumeMark)); err != nil {
+		return ""
+	}
+	return filepath.Join(vol, "sessions")
+}
 
 // stepGit runs git in dir as the workspace's steps do.
 func stepGit(dir string, args ...string) (string, error) {
@@ -48,33 +71,37 @@ func (w *fakeWorkspace) Exists(_ context.Context, id string) (bool, error) {
 	return err == nil, nil
 }
 
-func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base string) error {
-	dir := w.dir(id)
-	if _, err := os.Stat(dir); err == nil {
-		return nil
+func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base string) (bool, error) {
+	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
+		return false, err
 	}
-	tmp := dir + ".clone"
+	if err := os.WriteFile(filepath.Join(w.dir(id), volumeMark), nil, 0o644); err != nil {
+		return false, err
+	}
+	dir := w.repo(id)
+	if _, err := os.Stat(dir); err == nil {
+		return false, nil
+	}
+	if w.failClone != nil && w.failClone(id) {
+		return false, errors.New("clone step: killed")
+	}
+	tmp := filepath.Join(w.dir(id), ".clone")
 	_ = os.RemoveAll(tmp)
-	if _, err := stepGit(w.root, "clone", "--quiet", "--no-checkout", r.Mirror, tmp); err != nil {
-		return err
+	if _, err := stepGit(w.dir(id), "clone", "--quiet", "--no-checkout", r.Mirror, tmp); err != nil {
+		return false, err
 	}
 	start := "origin/" + base
 	if _, err := stepGit(tmp, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
 		start = "origin/" + branch
 	}
-	for _, args := range [][]string{
-		{"checkout", "--quiet", "--no-track", "-b", branch, start},
-		{"config", "user.name", "Run"}, {"config", "user.email", "run@example.com"},
-	} {
-		if _, err := stepGit(tmp, args...); err != nil {
-			return err
-		}
+	if _, err := stepGit(tmp, "checkout", "--quiet", "--no-track", "-b", branch, start); err != nil {
+		return false, err
 	}
-	return os.Rename(tmp, dir)
+	return true, os.Rename(tmp, dir)
 }
 
 func (w *fakeWorkspace) Merge(_ context.Context, r *Repo, id, base, baseCommit, name, email string) (string, error) {
-	dir := w.dir(id)
+	dir := w.repo(id)
 	g := func(args ...string) (string, error) {
 		return stepGit(dir, append([]string{"-c", "user.name=" + name, "-c", "user.email=" + email}, args...)...)
 	}
@@ -96,26 +123,42 @@ func (w *fakeWorkspace) Merge(_ context.Context, r *Repo, id, base, baseCommit, 
 	return "", fmt.Errorf("merge in %s failed", dir)
 }
 
-func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *agent.Spec, _ []string) error {
-	spec.Dir = w.dir(id)
+// Prepare delivers the inputs into the volume, as the input step does.
+func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *agent.Spec, inputs []string) error {
+	for _, f := range inputs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		dst := w.InputPath(id, f)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, b, 0o644); err != nil {
+			return err
+		}
+	}
+	spec.Dir = w.repo(id)
 	return nil
 }
 
-func (w *fakeWorkspace) RepoDir(id string) string { return w.dir(id) }
+func (w *fakeWorkspace) RepoDir(id string) string { return w.repo(id) }
 
-func (w *fakeWorkspace) InputPath(_, file string) string { return file }
+func (w *fakeWorkspace) InputPath(id, file string) string {
+	return filepath.Join(w.dir(id), ".factory", filepath.Base(file))
+}
 
 func (w *fakeWorkspace) Clean(_ context.Context, _ *Repo, id string) (bool, error) {
-	out, err := stepGit(w.dir(id), "status", "--porcelain")
+	out, err := stepGit(w.repo(id), "status", "--porcelain")
 	if err != nil {
 		return false, err
 	}
-	_, merging := stepGit(w.dir(id), "rev-parse", "-q", "--verify", "MERGE_HEAD")
+	_, merging := stepGit(w.repo(id), "rev-parse", "-q", "--verify", "MERGE_HEAD")
 	return out == "" && merging != nil, nil
 }
 
 func (w *fakeWorkspace) Bundle(_ context.Context, _ *Repo, id, branch, baseCommit, file string) (bool, error) {
-	dir := w.dir(id)
+	dir := w.repo(id)
 	n, err := stepGit(dir, "rev-list", "--count", baseCommit+"..refs/heads/"+branch)
 	if err != nil {
 		return false, err
@@ -141,7 +184,7 @@ func (w *fakeWorkspace) List(_ context.Context, prefix string) ([]string, error)
 	}
 	var ids []string
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) && !strings.HasSuffix(e.Name(), ".clone") {
+		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
 			ids = append(ids, e.Name())
 		}
 	}

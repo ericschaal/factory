@@ -56,7 +56,7 @@ func TestDecideReuse(t *testing.T) {
 		"none":                     {f: WorkspaceFacts{}, want: ReuseNew},
 		"no remote branch":         {f: WorkspaceFacts{Exists: true}, want: ReuseKeep},
 		"has origin's commits":     {f: WorkspaceFacts{Exists: true, RemoteHas: true, RemoteIn: true}, want: ReuseKeep},
-		"behind, clean":            {f: WorkspaceFacts{Exists: true, RemoteHas: true, HeadIn: true, Clean: true}, want: ReuseReplace},
+		"behind, clean":            {f: WorkspaceFacts{Exists: true, RemoteHas: true, HeadIn: true, Clean: true}, want: ReuseForward},
 		"behind, uncommitted work": {f: WorkspaceFacts{Exists: true, RemoteHas: true, HeadIn: true}, want: ReuseRefuse},
 		"diverged":                 {f: WorkspaceFacts{Exists: true, RemoteHas: true, Clean: true}, want: ReuseRefuse},
 	} {
@@ -71,6 +71,24 @@ func TestDecideReuse(t *testing.T) {
 	}
 	if r := (WorkspaceFacts{}).Refusal("b"); !strings.Contains(r, "diverged") {
 		t.Errorf("refusal for a diverged branch: %s", r)
+	}
+}
+
+func TestLeftoverWorkspaces(t *testing.T) {
+	status := map[string]string{"c": "closed", "o": "open", "p": "in_progress", "b": "blocked"}
+	for name, c := range map[string]struct {
+		beads, want []string
+	}{
+		"closed goes":           {beads: []string{"c"}, want: []string{"c"}},
+		"open, at work or held": {beads: []string{"o", "p", "b"}},
+		"unread is kept":        {beads: []string{"x"}},
+		"mixed":                 {beads: []string{"o", "c", "x"}, want: []string{"c"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := LeftoverWorkspaces(c.beads, status); !slices.Equal(got, c.want) {
+				t.Errorf("LeftoverWorkspaces(%v) = %v, want %v", c.beads, got, c.want)
+			}
+		})
 	}
 }
 

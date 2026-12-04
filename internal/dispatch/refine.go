@@ -139,7 +139,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		err = d.Workspace.Remove(ctx, ws)
 	}
 	if err == nil {
-		err = d.Workspace.Clone(ctx, r, ws, r.Cfg.Repo.DefaultBranch, r.Cfg.Repo.DefaultBranch)
+		_, err = d.Workspace.Clone(ctx, r, ws, r.Cfg.Repo.DefaultBranch, r.Cfg.Repo.DefaultBranch)
 	}
 	if err != nil {
 		d.logf("%s: refinement: %v", r.Name, err)

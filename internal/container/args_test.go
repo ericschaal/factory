@@ -215,6 +215,25 @@ func TestAgentName(t *testing.T) {
 	}
 }
 
+func TestParseClone(t *testing.T) {
+	for name, c := range map[string]struct {
+		in        string
+		made, err bool
+	}{
+		"made":      {in: "made\n", made: true},
+		"kept":      {in: "kept\n"},
+		"empty":     {in: "", err: true},
+		"two lines": {in: "kept\nmade\n", err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := ParseClone([]byte(c.in))
+			if (err != nil) != c.err || made != c.made {
+				t.Errorf("ParseClone(%q) = %v, %v", c.in, made, err)
+			}
+		})
+	}
+}
+
 func TestParseMerge(t *testing.T) {
 	for name, c := range map[string]struct {
 		in, want string

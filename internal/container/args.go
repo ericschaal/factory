@@ -191,20 +191,32 @@ func (s Step) args(suffix string, o stepOpts, script string, params ...string) (
 
 // cloneScript clones the mirror into the run volume and checks out branch
 // ($1), from the mirror's branch if it has one, else from the base branch
-// ($2). A clone that already exists is kept, so the step can repeat; a new
-// one is made beside it and moved in place, so a killed step leaves none half
-// made.
+// ($2), and prints made. A clone that already exists is kept, and the step
+// prints kept, so it can repeat; a new one is made beside it and moved in
+// place, so a killed step leaves none half made.
 const cloneScript = `set -eu
-[ -d ` + RepoDir + ` ] && exit 0
+[ -d ` + RepoDir + ` ] && { echo kept; exit 0; }
 rm -rf ` + WorkDir + `/.clone
-git clone --quiet --no-checkout ` + MirrorDir + ` ` + WorkDir + `/.clone
+git clone --quiet --no-checkout ` + MirrorDir + ` ` + WorkDir + `/.clone >&2
 cd ` + WorkDir + `/.clone
 if git rev-parse --verify --quiet "refs/remotes/origin/$1" >/dev/null; then
-  git checkout --quiet --no-track -b "$1" "origin/$1"
+  git checkout --quiet --no-track -b "$1" "origin/$1" >&2
 else
-  git checkout --quiet --no-track -b "$1" "origin/$2"
+  git checkout --quiet --no-track -b "$1" "origin/$2" >&2
 fi
-cd / && mv ` + WorkDir + `/.clone ` + RepoDir
+cd / && mv ` + WorkDir + `/.clone ` + RepoDir + `
+echo made`
+
+// ParseClone reads the clone step's output: whether it made the clone.
+func ParseClone(b []byte) (bool, error) {
+	switch string(b) {
+	case "made\n":
+		return true, nil
+	case "kept\n":
+		return false, nil
+	}
+	return false, fmt.Errorf("clone step: unexpected output %q", b)
+}
 
 // CloneArgs clones the host's bare mirror of the repo into the run volume, on
 // branch, which starts at the mirror's baseBranch when the mirror lacks it.
