@@ -113,6 +113,8 @@ type Dispatcher struct {
 	Timeout  time.Duration
 	Now      func() time.Time
 	Control  config.ControlFile // pause, cap and usage limits
+	// Tracker reads and files the retro's issues; nil is the gh CLI.
+	Tracker Tracker
 
 	mu       sync.Mutex
 	runs     map[string]*liveRun
@@ -131,6 +133,7 @@ type Dispatcher struct {
 	probedAt map[string]time.Time
 	probes   map[string]context.CancelFunc
 	probeWG  sync.WaitGroup
+	retro    retroState
 }
 
 // New fills in defaults.
@@ -303,6 +306,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 		d.tickRepo(ctx, r, ctrl)
 	}
 	d.maybeDigest(ctx)
+	d.maybeRetro(ctx)
 }
 
 // resumeAfterLimit clears each scope's usage limit once it has reset. The

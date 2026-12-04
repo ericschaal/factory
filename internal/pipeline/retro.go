@@ -1,0 +1,453 @@
+package pipeline
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github/ghtype"
+)
+
+// The daily retro reads the event logs of every repo the factory serves for
+// friction that recurs, and files what it finds as issues on the factory's
+// own repo. Code decides everything here; the model only names the patterns
+// in a summary it is given and writes their issues.
+const (
+	// RetroEvery is how long after the newest retro marker the next retro is due.
+	RetroEvery = 24 * time.Hour
+	// RetroWindow is how far back the retro reads: enough to see a pattern.
+	RetroWindow = 7 * 24 * time.Hour
+	// RetroMax is the most findings one retro files.
+	RetroMax = 3
+	// RetroLabel marks the retro's issues.
+	RetroLabel = "retro"
+	// RetroKeepClosed is how long a closed retro issue keeps its pattern from
+	// being filed again: the lead closed it as fixed or as not worth it.
+	RetroKeepClosed = 14 * 24 * time.Hour
+	// RetroCostly is what a bead must cost in the window to count as friction
+	// on cost alone.
+	RetroCostly = 5.0
+	// retroItems caps the summary the model reads.
+	retroItems = 120
+)
+
+// friction are the events that count as friction on a bead or a repo. A
+// review verdict counts only when it asks for changes.
+var friction = map[string]bool{
+	events.Escalated: true, events.RunRetried: true, events.RunCrashed: true, events.HandedUp: true,
+	events.CIFailed: true, events.CIRerun: true, events.CIRestart: true, events.CINone: true,
+	events.PRConflict: true, events.ReviewStale: true, events.DropRequested: true, events.DropFailed: true,
+	events.MergeRefused: true, events.MergeStuck: true, events.MergeHeld: true, events.StateUnreadable: true,
+	events.MainRed: true, events.MainUnreadable: true, events.MainStalled: true,
+}
+
+// noted are the friction events whose detail says why, in an agent's or the
+// dispatcher's words: worth showing the model, from a public repo only.
+var noted = map[string]bool{
+	events.Escalated: true, events.HandedUp: true, events.RunRetried: true, events.RunCrashed: true,
+	events.MergeRefused: true, events.DropFailed: true,
+}
+
+// RetroRepo is one repo's event log for the retro. Public says whether its
+// titles and details may go into the factory's public tracker; a private
+// repo shows only counts, under a made-up name.
+type RetroRepo struct {
+	Name   string
+	Public bool
+	Events []events.Event
+}
+
+// RetroItem is the friction on one bead, or on one repo where no bead is
+// involved (a red main), over the window.
+type RetroItem struct {
+	ID, Repo, Title string
+	Counts          map[string]int // friction event → times
+	Rounds          int            // review rounds that asked for changes
+	USD             float64
+	Notes           []string // why, from the details; public repos only
+	Last            time.Time
+	// New: friction after the last retro. A finding must cite a new item,
+	// so the same evidence is never reported twice.
+	New bool
+}
+
+func (it RetroItem) weight() int {
+	n := it.Rounds
+	for _, c := range it.Counts {
+		n += c
+	}
+	return n
+}
+
+// RetroItems condenses the repos' events from since onwards (the window) to
+// the items that show friction, the new ones first, then the heaviest. An
+// item is new when it has friction after last, the newest retro marker.
+func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
+	var out []RetroItem
+	private := 0
+	for _, r := range repos {
+		name := r.Name
+		if !r.Public {
+			private++
+			name = fmt.Sprintf("private-%d", private)
+		}
+		byID := map[string]*RetroItem{}
+		var order []string
+		alias := map[string]string{} // a private repo's bead ids → b1, b2, …
+		item := func(e events.Event) *RetroItem {
+			id := e.Bead
+			if id == "" {
+				id = name + ":" + e.Event
+			} else if !r.Public {
+				if alias[id] == "" {
+					alias[id] = fmt.Sprintf("%s/b%d", name, len(alias)+1)
+				}
+				id = alias[id]
+			}
+			it := byID[id]
+			if it == nil {
+				it = &RetroItem{ID: id, Repo: name, Counts: map[string]int{}}
+				byID[id] = it
+				order = append(order, id)
+			}
+			if r.Public && e.Title != "" {
+				it.Title = e.Title
+			}
+			return it
+		}
+		for _, e := range r.Events {
+			if e.Time.Before(since) {
+				continue
+			}
+			changes := e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
+			if e.Usage != nil && e.Bead != "" {
+				item(e).USD += e.Usage.CostUSD
+			}
+			if !friction[e.Event] && !changes {
+				continue
+			}
+			it := item(e)
+			if changes {
+				it.Rounds++
+			} else {
+				it.Counts[e.Event]++
+			}
+			if e.Time.After(it.Last) {
+				it.Last = e.Time
+			}
+			if e.Time.After(last) {
+				it.New = true
+			}
+			if r.Public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
+				it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
+			}
+		}
+		for _, id := range order {
+			it := byID[id]
+			if it.weight() == 0 && it.USD < RetroCostly {
+				continue
+			}
+			out = append(out, *it)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b RetroItem) int {
+		if a.New != b.New {
+			if a.New {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(b.weight(), a.weight()), cmp.Compare(b.USD, a.USD))
+	})
+	if len(out) > retroItems {
+		out = out[:retroItems]
+	}
+	return out
+}
+
+// AnyNew reports whether any item has friction since the last retro: with
+// none, there is nothing to ask the model.
+func AnyNew(items []RetroItem) bool {
+	return slices.ContainsFunc(items, func(it RetroItem) bool { return it.New })
+}
+
+// RetroSummary renders the items for the model, one line each.
+func RetroSummary(items []RetroItem) string {
+	var b strings.Builder
+	for _, it := range items {
+		fmt.Fprintf(&b, "- %s [%s]", it.ID, it.Repo)
+		if it.Title != "" {
+			fmt.Fprintf(&b, " %q", it.Title)
+		}
+		keys := make([]string, 0, len(it.Counts))
+		for k := range it.Counts {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, " %s×%d", k, it.Counts[k])
+		}
+		if it.Rounds > 0 {
+			fmt.Fprintf(&b, " changes-rounds×%d", it.Rounds)
+		}
+		if it.USD > 0 {
+			fmt.Fprintf(&b, " $%.2f", it.USD)
+		}
+		fmt.Fprintf(&b, " last %s", it.Last.UTC().Format("2006-01-02"))
+		if it.New {
+			b.WriteString(" NEW")
+		}
+		b.WriteString("\n")
+		for _, n := range it.Notes {
+			fmt.Fprintf(&b, "    %s\n", n)
+		}
+	}
+	return b.String()
+}
+
+// RetroIssue is one of the retro's own issues, read back from GitHub.
+type RetroIssue struct {
+	Number   int
+	Title    string
+	Body     string
+	Open     bool
+	ClosedAt time.Time
+	URL      string
+	Key      string    // the pattern it tracks, from its marker
+	Last     time.Time // its newest retro marker, in its body or a comment
+	// Cited is every item the issue and its retro comments already name.
+	Cited map[string]bool
+}
+
+// retroMarker ends every issue body and comment the retro writes. It is how
+// the retro finds its own work again: the pattern's key and when it wrote.
+var (
+	retroMarker = regexp.MustCompile(`<!-- factory-retro key=([a-z0-9-]+) at=(\S+) -->`)
+	// retroCited is the line that lists the items an issue or comment cites.
+	retroCited = regexp.MustCompile(`(?m)^Items: (.*)$`)
+)
+
+func marker(key string, at time.Time) string {
+	return fmt.Sprintf("<!-- factory-retro key=%s at=%s -->", key, at.UTC().Format(time.RFC3339))
+}
+
+// RetroIssues reads the retro's issues from gh's list: each one's key and
+// newest marker, and the newest marker of all, when the last retro ran.
+// Only markers in the issue's body or its author's comments count.
+func RetroIssues(list []ghtype.Issue) (out []RetroIssue, last time.Time) {
+	for _, is := range list {
+		ri := RetroIssue{Number: is.Number, Title: is.Title, Body: is.Body, Open: is.State == "OPEN", ClosedAt: is.ClosedAt, URL: is.URL, Cited: map[string]bool{}}
+		read := func(s string) {
+			for _, m := range retroCited.FindAllStringSubmatch(s, -1) {
+				for _, id := range strings.Split(m[1], ", ") {
+					ri.Cited[strings.TrimSpace(id)] = true
+				}
+			}
+			for _, m := range retroMarker.FindAllStringSubmatch(s, -1) {
+				at, err := time.Parse(time.RFC3339, m[2])
+				if err != nil {
+					continue
+				}
+				if ri.Key == "" {
+					ri.Key = m[1]
+				}
+				if at.After(ri.Last) {
+					ri.Last = at
+				}
+			}
+		}
+		read(is.Body)
+		for _, c := range is.Comments {
+			if c.Author.Login == is.Author.Login {
+				read(c.Body)
+			}
+		}
+		if ri.Key == "" {
+			continue // labelled by hand, not the retro's
+		}
+		if ri.Last.After(last) {
+			last = ri.Last
+		}
+		out = append(out, ri)
+	}
+	return out, last
+}
+
+// RetroSince is the issues the retro wrote to after since, newest first.
+func RetroSince(issues []RetroIssue, since time.Time) []RetroIssue {
+	var out []RetroIssue
+	for _, is := range issues {
+		if is.Last.After(since) {
+			out = append(out, is)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b RetroIssue) int { return b.Last.Compare(a.Last) })
+	return out
+}
+
+// RetroDue reports whether a retro should run: none ran within RetroEvery.
+func RetroDue(last, now time.Time) bool { return now.Sub(last) >= RetroEvery }
+
+// RetroIssuesSummary renders the retro's issues for the model: open ones it
+// may add to, recently closed ones it must not file again.
+func RetroIssuesSummary(issues []RetroIssue, now time.Time) string {
+	var b strings.Builder
+	for _, is := range issues {
+		switch {
+		case is.Open:
+			fmt.Fprintf(&b, "- #%d open key=%s %q\n    %s\n", is.Number, is.Key, is.Title, clip(retroMarker.ReplaceAllString(is.Body, ""), 500))
+		case now.Sub(is.ClosedAt) < RetroKeepClosed:
+			fmt.Fprintf(&b, "- #%d closed by the lead key=%s %q\n", is.Number, is.Key, is.Title)
+		}
+	}
+	if b.Len() == 0 {
+		return "(none)\n"
+	}
+	return b.String()
+}
+
+// RetroFinding is one pattern as the model reports it. Issue 0 files a new
+// issue with Title and Body; otherwise the finding adds its items to that
+// issue, and Title and Body are ignored.
+type RetroFinding struct {
+	Key   string   `json:"key"`
+	Issue int      `json:"issue"`
+	Title string   `json:"title"`
+	Body  string   `json:"body"`
+	Items []string `json:"items"`
+}
+
+// RetroAction is a finding the dispatcher files: a new issue when Issue is 0,
+// else a comment on it. Body ends with the marker. A comment is written by
+// code, not the model: the new items the issue does not name yet, so it
+// never restates the issue.
+type RetroAction struct {
+	Issue      int
+	Key, Title string
+	Body       string
+	Items      []string
+	IssueTitle string // the title of the issue commented on
+	IssueURL   string
+}
+
+var retroKey = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,39}$`)
+
+// PlanRetro checks the model's answer and turns it into at most RetroMax
+// actions, written at now. A finding is dropped, with the reason in dropped,
+// when its key is malformed, it cites no new item, it names an issue that is
+// not an open retro issue, or its pattern was closed by the lead lately. A
+// new finding whose key an open issue already tracks becomes a comment on it.
+// An answer that is not the JSON asked for is an error.
+func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, now time.Time) (acts []RetroAction, dropped []string, err error) {
+	var got struct {
+		Findings []RetroFinding `json:"findings"`
+	}
+	answer = strings.TrimSpace(answer)
+	answer = strings.TrimPrefix(strings.TrimPrefix(answer, "```json"), "```")
+	answer = strings.TrimSpace(strings.TrimSuffix(answer, "```"))
+	if err := json.Unmarshal([]byte(answer), &got); err != nil {
+		return nil, nil, fmt.Errorf("retro answer is not the JSON asked for: %w", err)
+	}
+	byItem := map[string]RetroItem{}
+	for _, it := range items {
+		byItem[it.ID] = it
+	}
+	byNumber, byKey := map[int]RetroIssue{}, map[string]RetroIssue{}
+	for _, is := range issues {
+		byNumber[is.Number] = is
+		if prev, ok := byKey[is.Key]; !ok || (is.Open && !prev.Open) {
+			byKey[is.Key] = is
+		}
+	}
+	done := map[string]bool{}
+	for _, f := range got.Findings {
+		drop := func(why string) { dropped = append(dropped, fmt.Sprintf("%q: %s", f.Key, why)) }
+		if !retroKey.MatchString(f.Key) {
+			drop("malformed key")
+			continue
+		}
+		var cited []RetroItem
+		fresh := false
+		for _, id := range f.Items {
+			if it, ok := byItem[id]; ok && !slices.ContainsFunc(cited, func(c RetroItem) bool { return c.ID == id }) {
+				cited = append(cited, it)
+				fresh = fresh || it.New
+			}
+		}
+		if !fresh {
+			drop("cites no friction since the last retro")
+			continue
+		}
+		a := RetroAction{Key: f.Key}
+		if f.Issue == 0 {
+			if is, ok := byKey[f.Key]; ok && is.Open {
+				f.Issue = is.Number
+			} else if ok && now.Sub(is.ClosedAt) < RetroKeepClosed {
+				drop(fmt.Sprintf("#%d tracked it and was closed lately", is.Number))
+				continue
+			}
+		}
+		if f.Issue != 0 {
+			is, ok := byNumber[f.Issue]
+			if !ok || !is.Open {
+				drop(fmt.Sprintf("#%d is not an open retro issue", f.Issue))
+				continue
+			}
+			a.Issue, a.Key, a.IssueTitle, a.IssueURL = is.Number, is.Key, is.Title, is.URL
+			cited = slices.DeleteFunc(cited, func(it RetroItem) bool { return !it.New || is.Cited[it.ID] })
+			if len(cited) == 0 {
+				drop(fmt.Sprintf("nothing #%d does not already name", is.Number))
+				continue
+			}
+		} else {
+			a.Title = clip(Defang(f.Title), 100)
+			if a.Title == "" || strings.TrimSpace(f.Body) == "" {
+				drop("no title or body")
+				continue
+			}
+		}
+		if done[a.Key] {
+			drop("a second finding on the same pattern")
+			continue
+		}
+		if len(acts) == RetroMax {
+			drop(fmt.Sprintf("over the %d a day", RetroMax))
+			continue
+		}
+		done[a.Key] = true
+		for _, it := range cited {
+			a.Items = append(a.Items, it.ID)
+		}
+		if a.Issue != 0 {
+			a.Body = "Seen again since the last retro:\n\n" + Defang(RetroSummary(cited))
+		} else {
+			a.Body = clip(Defang(f.Body), 3000)
+		}
+		a.Body += "\nItems: " + strings.Join(a.Items, ", ") + "\n\n" + marker(a.Key, now)
+		acts = append(acts, a)
+	}
+	return acts, dropped, nil
+}
+
+var mention = regexp.MustCompile(`@([A-Za-z0-9])`)
+
+// Defang makes model text safe to file: no @mention pings anyone and no HTML
+// comment can forge or hide a retro marker.
+func Defang(s string) string {
+	s = strings.NewReplacer("<!--", "&lt;!--", "-->", "--&gt;").Replace(s)
+	return mention.ReplaceAllString(s, "@\u200b$1")
+}
+
+// clip cuts s to n runes.
+func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}

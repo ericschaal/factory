@@ -30,6 +30,7 @@ type (
 	Check    = ghtype.Check
 	CheckKey = ghtype.CheckKey
 	CI       = ghtype.CI
+	Issue    = ghtype.Issue
 )
 
 const (
@@ -243,6 +244,46 @@ func (c *Client) EditBody(ctx context.Context, number int, body string) error {
 func (c *Client) Comment(ctx context.Context, number int, body string) error {
 	_, err := c.gh(ctx, []byte(body), "pr", "comment", strconv.Itoa(number), "--body-file", "-")
 	return err
+}
+
+// Issues lists the issues on repo ("owner/name") that this account opened
+// with label, open and closed, newest first, with their comments. Anyone may
+// label an issue on a public repo, so only the account's own count.
+func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error) {
+	var out []Issue
+	err := c.ghJSON(ctx, &out, "issue", "list", "-R", repo, "--label", label, "--author", "@me",
+		"--state", "all", "--limit", "100", "--json", "number,title,body,state,url,closedAt,author,comments")
+	return out, err
+}
+
+// EnsureLabel creates label on repo, or updates it if it exists.
+func (c *Client) EnsureLabel(ctx context.Context, repo, label, description string) error {
+	_, err := c.gh(ctx, nil, "label", "create", label, "-R", repo, "--force", "--description", description)
+	return err
+}
+
+// CreateIssue opens an issue on repo with label and returns its URL.
+func (c *Client) CreateIssue(ctx context.Context, repo, label, title, body string) (string, error) {
+	out, err := c.gh(ctx, []byte(body), "issue", "create", "-R", repo, "--label", label, "--title", title, "--body-file", "-")
+	return lastField(out, "issue create", err)
+}
+
+// CommentIssue comments on an issue of repo and returns the comment's URL.
+func (c *Client) CommentIssue(ctx context.Context, repo string, number int, body string) (string, error) {
+	out, err := c.gh(ctx, []byte(body), "issue", "comment", strconv.Itoa(number), "-R", repo, "--body-file", "-")
+	return lastField(out, "issue comment", err)
+}
+
+// lastField is the URL gh prints last.
+func lastField(out []byte, cmd string, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	f := strings.Fields(string(out))
+	if len(f) == 0 {
+		return "", fmt.Errorf("github: gh %s printed no URL", cmd)
+	}
+	return f[len(f)-1], nil
 }
 
 // bodies returns the bodies of a PR's comments or reviews (field), oldest

@@ -18,7 +18,7 @@ func TestDigestNotice(t *testing.T) {
 		Waiting: []pipeline.Waiting{{ID: "p-1", Title: "Add CSV export", Since: now.Add(-50 * time.Hour)}},
 		Stuck:   []pipeline.StuckBead{{ID: "p-2", Title: "Fix login", Since: now.Add(-30 * time.Hour)}}}
 	ds := []repoDigest{{"prysm", prysm}, {"factory", pipeline.Digest{Closed: 12}}}
-	got := digestNotice(ds, now).Message().Text
+	got := digestNotice(ds, nil, now).Message().Text
 	want := "<b>📋 Digest</b>\nprysm: 3 closed, 1 waiting on you, 1 stuck\nfactory: 12 closed\nWaiting on you 2d 2h: Add CSV export (p-1)\nStuck 30h: Fix login (p-2)"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
@@ -26,7 +26,7 @@ func TestDigestNotice(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		prysm.Waiting = append(prysm.Waiting, prysm.Waiting[0])
 	}
-	if got := digestNotice([]repoDigest{{"prysm", prysm}}, now).Message().Text; !strings.HasSuffix(got, "\nand 5 more") || strings.Count(got, "\n") != 5 {
+	if got := digestNotice([]repoDigest{{"prysm", prysm}}, nil, now).Message().Text; !strings.HasSuffix(got, "\nand 5 more") || strings.Count(got, "\n") != 5 {
 		t.Errorf("a long digest is not cut to three beads:\n%s", got)
 	}
 }
