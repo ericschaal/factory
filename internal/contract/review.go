@@ -19,7 +19,7 @@ type ReviewInput struct {
 	Checks    []string    `json:"checks"` // the checks that passed at PR.Head
 	Worktree  string      `json:"worktree"`
 	Changed   []string    `json:"changed"` // files the PR changes
-	// From round 2: the last reviewed head, the files the PR itself changed
+	// On a re-review: the last reviewed head, the files the PR itself changed
 	// since then (not what a merge of the base brought in), and the earlier
 	// review's open items.
 	LastReviewed string   `json:"last_reviewed,omitempty"`
@@ -166,11 +166,12 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 			add("%s/file: %q does not exist at the reviewed head %s (use a repo-relative path)", p, c.File, short(in.PR.Head))
 			continue
 		}
-		// From round 2, new scope, structure, test and rule items are only for
-		// code the PR changed since the last review: what the earlier round
-		// saw and passed stays passed. Bugs and unmet criteria are always fair.
-		if in.Round > 1 && !changedSince[c.File] && c.Kind != "bug" && c.Kind != "criterion" {
-			add("%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier round passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
+		// Once a review is anchored, new scope, structure, test and rule items
+		// are only for code the PR changed since the last review: what the
+		// earlier review saw and passed stays passed, whatever its verdict.
+		// Bugs and unmet criteria are always fair.
+		if in.anchored() && !changedSince[c.File] && c.Kind != "bug" && c.Kind != "criterion" {
+			add("%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier review passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
 		}
 	}
 	if r.Verdict != "merge" && len(r.Followups) > 0 {
@@ -297,8 +298,14 @@ func (rr ReviewRecord) Body(in ReviewInput, marker string) string {
 	return b.String()
 }
 
+// anchored reports whether the review follows an earlier one: a later round,
+// or a re-review after a merge or escalate verdict, which spends no round.
+func (in ReviewInput) anchored() bool {
+	return in.Round > 1 || in.LastReviewed != ""
+}
+
 // Brief renders the input as the review run reads it. The diffs are files
-// next to it: pr.diff, and since.diff from round 2.
+// next to it: pr.diff, and since.diff once the review is anchored.
 func (in ReviewInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
@@ -307,7 +314,7 @@ func (in ReviewInput) Brief() string {
 	fmt.Fprintf(&b, "- Head under review: %s, on base %s. It is checked out in the working directory %s, on a branch of its own.\n", in.PR.Head, in.PR.Base, in.Worktree)
 	fmt.Fprintf(&b, "- CI: every required check passed at the head (%s).\n", strings.Join(in.Checks, ", "))
 	b.WriteString("- The PR's diff against its base is `pr.diff`, next to this brief.\n")
-	if in.Round > 1 {
+	if in.anchored() {
 		fmt.Fprintf(&b, "- Last reviewed head: %s. The PR's own changes since then are `since.diff` (a merge of %s is left out). Files: %s.\n",
 			in.LastReviewed, in.PR.Base, list(in.ChangedSince))
 	}
