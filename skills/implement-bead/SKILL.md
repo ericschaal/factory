@@ -44,6 +44,16 @@ the dispatcher does those from your result, after checking it.
   bigger than that, or than the bead, is an escalation with the restructure
   you propose. Commit the refactor before the behaviour change and name it in
   `choices`.
+- **Replace, don't add beside.** Before writing new code, check whether
+  something that exists already does the job: a helper in the repo, the
+  standard library, or a newer version of a dependency or tool the repo
+  uses (a small upgrade is in scope, a large one is an escalation). After
+  the change, search for every name the new code replaces and delete what
+  nothing else uses, wherever it lives, with the tests that only cover it;
+  move their cases that still apply to the new code's test. Keep the old
+  path only when the bead asks for it, or when it is exported API that
+  other repos may call or reads data the old code already stored. If you
+  cannot tell, escalate.
 - Fix review items and failing checks the same way: at the cause, not the
   symptom the reviewer or the test pointed at.
 - Test the changed behaviour. A bug fix comes with a test that fails without
