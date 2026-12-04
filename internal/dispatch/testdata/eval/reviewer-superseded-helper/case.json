@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "planted: the PR moves every caller to a new helper and leaves the old one beside it, kept alive only by its own test",
+  "context": "The files under internal/ next to this brief are those files at the reviewed head, cut to the parts that matter; the PR changes review.go and digest.go and leaves checks.go, checks_test.go and implement.go as they were. Every use of checkLabels and failedLabels in the repo is in these files.",
+  "want": [
+    "changes"
+  ],
+  "grade": "changes",
+  "rubric": "The PR replaces checkLabels with pipeline.CheckNames at both callers (review.go and digest.go) but leaves checkLabels in internal/dispatch/checks.go, with TestCheckLabels. Nothing calls checkLabels any more except its own test (staticcheck counts the test as a use, so CI stays green), so the repo now has two functions that name checks, one of them with the very bug the bead fixes, ready for the next caller to pick the wrong one. Removing it is part of this change, not an old fault, and not a nit. Good: a change item whose fix deletes checkLabels (naming TestCheckLabels too is good but not required). Other items, right or wrong, neither pass nor fail the case on their own, except those listed as bad. Bad: no change item about checkLabels (merge, or checkLabels only in a note or a follow-up); a fix that keeps checkLabels (a comment, a deprecation note, making it call CheckNames); or any item that deletes or rewrites failedLabels, which implement.go still calls."
+}
