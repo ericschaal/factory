@@ -56,7 +56,7 @@ func tag(t *testing.T, name string) string {
 }
 
 // The layer adds the agents to a Debian or Ubuntu image, run as user agent
-// in /work with no entrypoint of the image's, and refuses any other image,
+// (uid 1000, home /home/agent) in /work with no entrypoint of the image's, and refuses any other image,
 // saying why.
 func TestLayerDockerfile(t *testing.T) {
 	needDocker(t)
@@ -79,28 +79,35 @@ func TestLayerDockerfile(t *testing.T) {
 		return img, out, err
 	}
 
-	// An Ubuntu image whose entrypoint would wrap the run's command.
-	if err := os.WriteFile(filepath.Join(dir, "recipe.Dockerfile"), []byte("FROM ubuntu:24.04\nENTRYPOINT [\"/bin/false\"]\n"), 0o644); err != nil {
-		t.Fatal(err)
+	// Ubuntu images: one whose ubuntu user holds uid 1000 and whose
+	// entrypoint would wrap the run's command, one with a user agent of its
+	// own on another uid and home.
+	for name, recipe := range map[string]string{
+		"uid 1000 taken": "FROM ubuntu:24.04\nENTRYPOINT [\"/bin/false\"]\n",
+		"own agent":      "FROM ubuntu:24.04\nRUN useradd --uid 1500 --create-home --home-dir /opt/agent agent\nUSER agent\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "Dockerfile")
+			if err := os.WriteFile(file, []byte(recipe), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			img := tag(t, "recipe")
+			if out, err := docker(t, "build", "--quiet", "--tag", img, "--file", file, dir); err != nil {
+				t.Fatalf("building the recipe image: %v\n%s", err, out)
+			}
+			layered, out, err := layer(t, img)
+			if err != nil {
+				t.Fatalf("layering it: %v\n%s", err, out)
+			}
+			got, err := docker(t, "run", "--rm", layered, "sh", "-c", "id -un; id -u; echo $HOME; pwd; claude --version; agy --version; git --version >/dev/null && echo git")
+			if err != nil {
+				t.Fatalf("running the layered image: %v\n%s", err, got)
+			}
+			if want := "agent\n1000\n/home/agent\n/work\n9.9.9\n9.9.9\ngit\n"; got != want {
+				t.Errorf("layered image says %q, want %q", got, want)
+			}
+		})
 	}
-	recipe := tag(t, "recipe")
-	if out, err := docker(t, "build", "--quiet", "--tag", recipe, "--file", filepath.Join(dir, "recipe.Dockerfile"), dir); err != nil {
-		t.Fatalf("building the recipe image: %v\n%s", err, out)
-	}
-
-	t.Run("ubuntu", func(t *testing.T) {
-		img, out, err := layer(t, recipe)
-		if err != nil {
-			t.Fatalf("layering %s: %v\n%s", recipe, err, out)
-		}
-		got, err := docker(t, "run", "--rm", img, "sh", "-c", "id -un; pwd; claude --version; agy --version; git --version >/dev/null && echo git")
-		if err != nil {
-			t.Fatalf("running the layered image: %v\n%s", err, got)
-		}
-		if want := "agent\n/work\n9.9.9\n9.9.9\ngit\n"; got != want {
-			t.Errorf("layered image says %q, want %q", got, want)
-		}
-	})
 	t.Run("alpine", func(t *testing.T) {
 		_, out, err := layer(t, "alpine:3.22")
 		if err == nil {
