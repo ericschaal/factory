@@ -106,7 +106,7 @@ func TestAgentArgs(t *testing.T) {
 			Cmd:    []string{"claude", "-p", "hi"},
 		}
 	}
-	head := []string{"run", "--rm", "--init", "--name", "factory-r1", "--network", "factory-runs",
+	head := []string{"run", "--rm", "--init", "--name", "factory-r1", "--network", "factory-runs", "--cap-drop", "NET_RAW",
 		"--cpus", "2.5", "--memory", "8g", "--pids-limit", "4096",
 		"--mount", "type=volume,src=run-r1,dst=/work",
 		"--mount", "type=bind,src=/m/repo.git,dst=/mirror,readonly"}

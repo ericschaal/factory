@@ -294,7 +294,9 @@ type Agent struct {
 
 // AgentArgs runs the agent CLI on the factory's network with the run volume,
 // the mirror read-only, a's volume subfolders, and only the environment a
-// names. No host folder but the mirror is mounted.
+// names. No host folder but the mirror is mounted, and it gets docker's default
+// capabilities less NET_RAW, which with sudo would let it forge packets on
+// the bridge: never privileges, added capabilities or the docker socket.
 func AgentArgs(a Agent) ([]string, error) {
 	if err := checkRunID(a.RunID); err != nil {
 		return nil, err
@@ -312,7 +314,7 @@ func AgentArgs(a Agent) ([]string, error) {
 	if len(a.Cmd) == 0 {
 		return nil, errors.New("agent: no command")
 	}
-	args := append([]string{"run", "--rm", "--init", "--name", Name(a.RunID), "--network", Network}, limits...)
+	args := append([]string{"run", "--rm", "--init", "--name", Name(a.RunID), "--network", Network, "--cap-drop", "NET_RAW"}, limits...)
 	args = append(args,
 		"--mount", "type=volume,src="+Volume(a.RunID)+",dst="+WorkDir,
 		"--mount", "type=bind,src="+a.Mirror+",dst="+MirrorDir+",readonly")
