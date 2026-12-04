@@ -11,7 +11,6 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -236,38 +235,6 @@ func TestE2EAskGo(t *testing.T) {
 	}
 	if !h.gone(ids["New B"]) {
 		t.Errorf("anything but go discards:\n%s", out.String())
-	}
-}
-
-// A headless plan's drafts are under its run id, with no lock in the plans
-// dir: while it runs they are its own, and once it ended factory plan offers
-// them, saying the Telegram buttons settle them too.
-func TestE2EAskGoHeadless(t *testing.T) {
-	h := newHarness(t, 0, true)
-	dir := t.TempDir()
-	run := runrec.RunPrefix + "plan-1"
-	_ = h.r.Log.Add(events.Event{Run: run, Event: events.PlanStarted, Detail: "add CSV export"})
-	ids, err := h.applyIn(run, contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if left, _ := Leftover(h.ctx, h.r, dir); len(left) != 0 {
-		t.Errorf("a running headless plan's drafts are leftovers: %v", left)
-	}
-
-	_ = h.r.Log.Add(events.Event{Run: run, Event: events.PlanEnded, Detail: "id title"})
-	left, _ := Leftover(h.ctx, h.r, dir)
-	if !slices.Equal(left, []string{run}) {
-		t.Fatalf("leftovers %v", left)
-	}
-	var out strings.Builder
-	if err := AskGo(h.ctx, h.r, run, bufio.NewReader(strings.NewReader("")), &out); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Telegram plan \"add CSV export\"", "Go and Discard buttons on Telegram settle them as well", ids["New A"]} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("no %q in:\n%s", want, out.String())
-		}
 	}
 }
 

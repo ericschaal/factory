@@ -49,12 +49,9 @@ func (lr *liveRun) spent() *agentrun.Usage {
 	return &u
 }
 
-const planMarkerExt = ".running"
-
-func runsDir(r *Repo) string                   { return filepath.Join(r.Path, ".factory", "runs") }
-func logPath(r *Repo, id string) string        { return filepath.Join(runsDir(r), id+".log") }
-func pidPath(r *Repo, id string) string        { return filepath.Join(runsDir(r), id+".pid") }
-func planMarkerPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+planMarkerExt) }
+func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
+func logPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".log") }
+func pidPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".pid") }
 
 // superviseRuns advances each run's awake time, kills runs past the timeout,
 // and reaps the ones that ended.
@@ -575,22 +572,11 @@ func (d *Dispatcher) Shutdown() {
 		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
 	}
 	d.stopRefines()
-	d.stopPlans()
 	d.stopProbes()
 }
 
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > n {
-		s = s[:n] + "…"
-	}
-	return s
-}
-
-// clip shortens a multi-line message to n bytes, keeping its lines
-// (Telegram's limit is 4096).
-func clip(s string, n int) string {
-	s = strings.TrimSpace(s)
 	if len(s) > n {
 		s = s[:n] + "…"
 	}

@@ -8,17 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
-	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
-	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
@@ -38,16 +33,6 @@ func repoKey(name string) string {
 	return hex.EncodeToString(sum[:4])
 }
 
-// planData is a Go or Discard button on a headless plan's reply. It names
-// the plan by its run id alone, which settlePlan finds in a repo's log, so
-// the data stays inside Telegram's 64 bytes whatever the repo is called.
-func planData(run string, goAhead bool) string {
-	if goAhead {
-		return "plan|" + run + "|go"
-	}
-	return "plan|" + run + "|discard"
-}
-
 // HandleReply acts on one message or button press from the lead.
 func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	reply := func(s string) { d.send(ctx, notify.Message{Text: s}) }
@@ -58,9 +43,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
 		if len(p) == 3 && p[0] == "plan" {
-			if p[2] == "go" || p[2] == "discard" {
-				reply(d.settlePlan(ctx, p[1], p[2] == "go"))
-			}
+			reply("Planning moved to the terminal: what a plan filed waits in the Backlog; select a card with factory select <id>.")
 			return
 		}
 		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
@@ -110,9 +93,9 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 		about(d.repo(name), bead, d.answer(ctx, d.repo(name), bead, text))
 		return
 	}
-	// A new message (not a reply) is a planning request.
+	// A new message (not a reply) is not planned here.
 	if text != "" && rep.ReplyTo == "" && !strings.HasPrefix(text, "/") {
-		d.plan(ctx, text)
+		reply("I plan only in the terminal now: run factory plan in the repo, then select the cards it files with factory select <id>.")
 	}
 }
 
@@ -492,263 +475,6 @@ func (d *Dispatcher) mergedFirst(ctx context.Context, r *Repo, v pipeline.View) 
 	}
 	d.postMerge(ctx, r, v)
 	return nil
-}
-
-// plan turns a free-text message into beads with a headless plan-beads run.
-// With several repos the message starts with the repo name: "prysm: ...".
-// The run is a planning conversation named by its run id: what it files
-// ready is a draft, and the reply's Go and Discard buttons settle them.
-func (d *Dispatcher) plan(ctx context.Context, text string) {
-	if len(d.Repos) == 0 {
-		return
-	}
-	r := d.Repos[0]
-	if len(d.Repos) > 1 {
-		name, rest, ok := strings.Cut(text, ":")
-		if r = d.repo(strings.TrimSpace(name)); !ok || r == nil {
-			d.send(ctx, notify.Message{Text: "Which repo? Start the message with its name, like \"" + d.Repos[0].Name + ": add CSV export\"."})
-			return
-		}
-		text = strings.TrimSpace(rest)
-	}
-	model := r.Cfg.Models.Plan.First()
-	// The lead's pause does not hold a plan they ask for; a usage limit does,
-	// as the run would stop at it at once.
-	if c, err := d.Control.Load(); err != nil {
-		d.logf("control state: %v", err)
-	} else if why := d.limited(c, model); why != "" {
-		d.send(ctx, notify.Message{Text: "Not planning: " + why + ". Send it again after that."})
-		return
-	}
-	id := newID(runrec.RunPrefix+"plan-", d.Now())
-	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
-	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
-	marker := planMarkerPath(r, id)
-	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
-		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
-		return
-	}
-	if err := os.WriteFile(marker, nil, 0o644); err != nil {
-		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
-		return
-	}
-	run, err := d.start(ctx, model, spec)
-	if err != nil {
-		_ = os.Remove(marker)
-		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
-		return
-	}
-	d.mu.Lock()
-	d.plans[id] = &livePlan{run: run}
-	d.mu.Unlock()
-	_ = r.Log.Add(events.Event{Run: id, Event: events.PlanStarted, Detail: oneLine(text, 160)})
-	d.planWG.Add(1)
-	go func() {
-		defer d.planWG.Done()
-		// One deadline for the whole plan, repair turns included.
-		limit := time.AfterFunc(d.Timeout, func() { d.stopPlan(id, fmt.Sprintf("it ran past the %s time limit", d.Timeout)) })
-		defer limit.Stop()
-		// Not the dispatcher's context: Shutdown stops the run with Kill and
-		// waits, so a plan being applied finishes and the reply is sent.
-		ctx := context.Background()
-		text := d.planned(ctx, r, run, model, spec, id)
-		m := notify.Message{}
-		if all, err := Drafts(ctx, r); err != nil {
-			text += "\nCould not list the plan's drafts: " + err.Error()
-		} else if len(all[id]) > 0 {
-			text += "\nGo queues the drafts. Discard deletes the beads this plan filed and leaves the ones it groomed not ready."
-			m.Options = []notify.Option{{Label: "Go", Data: planData(id, true)}, {Label: "Discard", Data: planData(id, false)}}
-		}
-		m.Text = "[" + r.Name + "] " + clip(text, 3500)
-		d.send(ctx, m)
-		d.mu.Lock()
-		delete(d.plans, id)
-		d.mu.Unlock()
-		first, _, _ := strings.Cut(text, "\n")
-		_ = r.Log.Add(events.Event{Run: id, Event: events.PlanEnded, Detail: oneLine(first, 160)})
-		_ = os.Remove(marker)
-	}()
-}
-
-// livePlan is a headless plan going: its current turn's run, and why it was
-// stopped, "" while it may go on.
-type livePlan struct {
-	run  agent.Run
-	stop string
-}
-
-// setPlanRun makes run the plan's current turn. A plan already stopped has
-// the new turn killed at once.
-func (d *Dispatcher) setPlanRun(id string, run agent.Run) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	p := d.plans[id]
-	if p == nil {
-		return
-	}
-	p.run = run
-	if p.stop != "" {
-		go run.Kill()
-	}
-}
-
-// stopPlan kills the plan's current turn and starts no other; why is the
-// first reason given.
-func (d *Dispatcher) stopPlan(id, why string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	p := d.plans[id]
-	if p == nil {
-		return
-	}
-	if p.stop == "" {
-		p.stop = why
-	}
-	go p.run.Kill()
-}
-
-// planStopped is why the plan was stopped, "" if it was not.
-func (d *Dispatcher) planStopped(id string) string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if p := d.plans[id]; p != nil {
-		return p.stop
-	}
-	return ""
-}
-
-// stopPlans stops the plans going and waits for each to reply and end itself
-// in the event log, so a restart does not report them again.
-func (d *Dispatcher) stopPlans() {
-	d.mu.Lock()
-	ids := make([]string, 0, len(d.plans))
-	for id := range d.plans {
-		ids = append(ids, id)
-	}
-	d.mu.Unlock()
-	for _, id := range ids {
-		d.stopPlan(id, "the dispatcher stopped while it ran")
-	}
-	d.planWG.Wait()
-}
-
-// recoverPlans tells the lead about each plan a dispatcher that stopped
-// without Shutdown left running (pipeline.LostPlans), stops its process if it
-// is still there, ends it in the event log, and removes its marker.
-func (d *Dispatcher) recoverPlans(ctx context.Context) {
-	d.mu.Lock()
-	live := map[string]bool{}
-	for id := range d.plans {
-		live[id] = true
-	}
-	d.mu.Unlock()
-	for _, r := range d.Repos {
-		evs, err := events.Read(events.Path(r.Path))
-		if err != nil {
-			d.logf("%s: plans left by a restart: %v", r.Name, err)
-			continue
-		}
-		files, _ := filepath.Glob(filepath.Join(runsDir(r), runrec.RunPrefix+"plan-*"+planMarkerExt))
-		markers := map[string]bool{}
-		for _, p := range files {
-			markers[strings.TrimSuffix(filepath.Base(p), planMarkerExt)] = true
-		}
-		for _, e := range pipeline.LostPlans(evs, live, markers) {
-			agent.KillStale(pidPath(r, e.Run))
-			_ = os.Remove(pidPath(r, e.Run))
-			_ = r.Log.Add(events.Event{Run: e.Run, Event: events.PlanEnded, Detail: "lost: the dispatcher stopped while it ran"})
-			_ = os.Remove(planMarkerPath(r, e.Run))
-			d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning \"" + e.Detail + "\" was interrupted: the dispatcher stopped while it ran. Send it again to plan it.\nLog: " + logPath(r, e.Run)})
-		}
-	}
-}
-
-// planned waits for a headless planning run on model, a pinned id, repairs
-// a rejected plan in the same session up to pipeline.MaxRepairs times,
-// applies it as conversation conv, and says what happened.
-func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, model string, spec agent.Spec, conv string) string {
-	for turn := 0; ; turn++ {
-		res := run.Wait()
-		var limit *agentrun.LimitError
-		if errors.As(res.Err, &limit) {
-			d.pauseForLimit(ctx, model, limit)
-			return "Planning stopped at a usage limit: " + limit.Line
-		}
-		if why := d.planStopped(conv); why != "" && res.Structured == nil {
-			return "Planning stopped: " + why + ". Send it again to plan it.\nLog: " + spec.LogPath
-		}
-		err := errNoResult
-		var p contract.Plan
-		if res.Structured != nil {
-			p, err = CheckPlan(ctx, r, res.Structured, conv)
-		}
-		if err == nil {
-			table, err := ApplyPlan(ctx, r, p, model, res.SessionID, conv)
-			msg := table
-			if err != nil {
-				msg += "\nStopped: " + err.Error()
-			}
-			if p.Question != nil {
-				msg += "\n" + p.Question.Text()
-			}
-			return msg
-		}
-		if turn == pipeline.MaxRepairs {
-			return "Planning failed: the plan was rejected after " + fmt.Sprint(turn) + " repair turns: " + oneLine(err.Error(), 600) + "\nLog: " + spec.LogPath
-		}
-		if errors.Is(err, errNoResult) {
-			err = nil
-		}
-		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
-		if run, err = d.start(ctx, model, spec); err != nil {
-			return "Planning failed: " + err.Error()
-		}
-		d.setPlanRun(conv, run)
-	}
-}
-
-// settlePlan carries out the lead's Go or Discard on the headless plan run
-// (SettleDrafts). Its repo is the one whose log has the plan's start. A plan
-// that holds no drafts any more was settled already, by an earlier tap or by
-// factory plan, and the reply says how, from the log.
-func (d *Dispatcher) settlePlan(ctx context.Context, run string, goAhead bool) string {
-	for _, r := range d.Repos {
-		evs, err := events.Read(events.Path(r.Path))
-		if err != nil {
-			return "[" + r.Name + "] " + err.Error()
-		}
-		if !slices.ContainsFunc(evs, func(e events.Event) bool { return e.Run == run && e.Event == events.PlanStarted }) {
-			continue
-		}
-		all, err := Drafts(ctx, r)
-		if err != nil {
-			return "[" + r.Name + "] " + err.Error()
-		}
-		if len(all[run]) == 0 {
-			return "[" + r.Name + "] " + settledWord(evs, run)
-		}
-		done, err := SettleDrafts(ctx, r, run, goAhead)
-		if err != nil {
-			done += "Stopped: " + err.Error() + "\n"
-		}
-		return "[" + r.Name + "] " + strings.TrimSpace(done)
-	}
-	return "No plan " + run + " in any repo's log."
-}
-
-// settledWord says how plan run's drafts were settled, from the last answer
-// logged for it.
-func settledWord(evs []events.Event, run string) string {
-	for i := len(evs) - 1; i >= 0; i-- {
-		if e := evs[i]; e.Run == run && e.Event == events.PlanSettled {
-			did := "queued"
-			if e.Detail != settledGo {
-				did = "discarded"
-			}
-			return fmt.Sprintf("This plan's drafts were already %s (%s); nothing changed.", did, e.Time.Local().Format("Mon 15:04"))
-		}
-	}
-	return "This plan holds no drafts any more; nothing changed."
 }
 
 // Pause sets or clears the pause switch. Running agents finish their bead.
