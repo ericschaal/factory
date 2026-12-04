@@ -84,8 +84,12 @@ func (c *Claude) InteractiveArgs(s Spec) []string {
 	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", prompt(s))
 }
 
-// Interactive is Claude Code started with InteractiveArgs.
+// Interactive is Claude Code started with InteractiveArgs, on the host: an
+// unconfined spec is refused.
 func (c *Claude) Interactive(s Spec) (*exec.Cmd, error) {
+	if !s.Confined {
+		return nil, errUncontained
+	}
 	bin, err := exec.LookPath(c.bin())
 	if err != nil {
 		return nil, err
