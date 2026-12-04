@@ -76,6 +76,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		if errors.Is(err, pipeline.ErrStateUnreadable) {
 			d.unreadable(ctx, r, b, err)
 		}
+		if v.Bead != nil { // the state was read; filing needs nothing else
+			v.State, _ = d.fileFound(ctx, r, v)
+		}
 		if err != nil {
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			continue
@@ -394,17 +397,15 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	p := d.policy(r)
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
-		s, err := r.state(ctx, c.Bead)
-		if err != nil {
-			continue
-		}
+		// The view's state, not the listed bead's: this tick may have
+		// written it since (fileFound).
 		v := views[c.Bead.ID]
 		v.LastStart = d.lastStarts()
 		start, ok := pipeline.Decide(v, p).(pipeline.Start)
 		if !ok {
 			continue
 		}
-		d.startRun(ctx, r, c.Bead, start, s)
+		d.startRun(ctx, r, c.Bead, start, v.State)
 	}
 }
 
@@ -468,7 +469,14 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Rerun:
 		d.rerun(ctx, r, v, a)
 	case pipeline.WithFollowups:
-		d.fileBeads(ctx, r, b, a.Head, a.Beads)
+		s, err := d.recordFound(ctx, r, v, a)
+		if err != nil {
+			// Found again next tick: nothing was recorded.
+			d.logf("%s %s: record beads to file: %v", r.Name, b.ID, err)
+			return
+		}
+		v.State = s
+		v.State, _ = d.fileFound(ctx, r, v)
 		d.act(ctx, r, v, a.Then)
 	case pipeline.ReadyToMerge:
 		ev.Event, ev.Detail = events.ReadyToMerge, a.Head
@@ -535,23 +543,13 @@ func (d *Dispatcher) noticePR(r *Repo, b *beads.Bead, pr *github.PR) {
 	}
 }
 
-// rerun reruns the failed jobs of each workflow run behind the failed
-// checks, then records it: the record is what counts reruns per head.
+// rerun records the rerun on the bead, then reruns the failed jobs of each
+// workflow run behind the failed checks. The record counts reruns per head
+// (pipeline.TriageCI), so it comes first: a rerun GitHub refuses still
+// counts, and a run refused every time ends with the lead asked. Without the
+// record nothing is rerun; the next tick decides again.
 func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Rerun) {
 	b := v.Bead
-	done := map[int64]bool{}
-	for _, c := range a.Checks {
-		id := c.RunID()
-		if id == 0 || done[id] {
-			continue
-		}
-		if err := r.GH.RerunFailed(ctx, id); err != nil {
-			// Usually the run has jobs still going; the next tick tries again.
-			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
-			return
-		}
-		done[id] = true
-	}
 	names := make([]string, 0, len(a.Checks))
 	for _, c := range a.Checks {
 		names = append(names, c.Label())
@@ -567,65 +565,101 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		Rerun:   pipeline.RerunFacts(a)}
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
-		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
+		d.logf("%s %s: rerun record, nothing rerun: %v", r.Name, b.ID, err)
+		return
+	}
+	done := map[int64]bool{}
+	for _, c := range a.Checks {
+		id := c.RunID()
+		if id == 0 || done[id] {
+			continue
+		}
+		done[id] = true
+		if err := r.GH.RerunFailed(ctx, id); err != nil {
+			d.logf("%s %s: rerun %d: %v", r.Name, b.ID, id, err)
+		}
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
 }
 
-// fileBeads files the beads found on bead b at PR head, each at most once
-// per head (the event log remembers it, so closing the filed bead does not
-// file it again) and not while one is open under the same title. A failure
-// is logged and leaves the bead to the next tick.
-func (d *Dispatcher) fileBeads(ctx context.Context, r *Repo, b *beads.Bead, head string, bs []pipeline.NewBead) {
-	filed := func(nb pipeline.NewBead) events.Event {
-		return events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: "follow-up at " + head + ": " + nb.Title}
+// recordFound records on the bead the beads a found to file, and returns
+// the state after it.
+func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, a pipeline.WithFollowups) (pipeline.State, error) {
+	now := d.Now()
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeFound, Outcome: v.Bead.Stage(),
+		PR: v.State.PR, Head: a.Head, Started: now, Ended: now, Found: a.Beads,
+		Handoff: "CI passed after the rerun of checks the author judged flaky, so the flake is confirmed"}
+	if v.PR != nil {
+		w.PR = v.PR.URL
 	}
-	var todo []pipeline.NewBead
-	for _, nb := range bs {
-		ev := filed(nb)
-		if !r.Log.Seen(ev.Bead, ev.Event, ev.Detail) {
-			todo = append(todo, nb)
-		}
-	}
-	if len(todo) == 0 {
-		return
+	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"})
+}
+
+// fileFound files the beads the bead's state holds to file (State.Found),
+// counting one already open under the same title as filed, and records
+// those filed so they leave the state. One that fails to file stays there
+// for a later tick. It returns the state after, and whether nothing is left
+// to file.
+func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (pipeline.State, bool) {
+	b := v.Bead
+	if len(v.State.Found) == 0 {
+		return v.State, true
 	}
 	open, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		d.logf("%s %s: list beads to file follow-ups: %v", r.Name, b.ID, err)
-		return
+		return v.State, false
 	}
 	have := map[string]bool{}
 	for _, x := range open {
 		have[x.Title] = true
 	}
-	for _, nb := range todo {
-		if have[nb.Title] {
-			continue
+	var filed []runrec.Bead
+	for _, nb := range v.State.Found {
+		if !have[nb.Title] {
+			id, err := r.BD.File(ctx, actorDispatcher, pipeline.FoundSpec(nb))
+			if err != nil {
+				d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
+				continue
+			}
+			_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
 		}
-		var deps []string
-		if nb.DiscoveredFrom != "" {
-			deps = []string{"discovered-from:" + nb.DiscoveredFrom}
-		}
-		if _, err := r.BD.Create(ctx, actorDispatcher, nb.Title, nb.Type, nb.Priority, nb.Description, deps); err != nil {
-			d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
-			continue
-		}
-		_ = r.Log.Add(filed(nb))
+		filed = append(filed, nb)
 	}
+	if len(filed) == 0 {
+		return v.State, false
+	}
+	now := d.Now()
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeFiled, Outcome: b.Stage(),
+		PR: v.State.PR, Started: now, Ended: now, Found: filed}
+	s, err := d.step(ctx, r, b.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
+	if err != nil {
+		// Filed all the same: the next try finds them open.
+		d.logf("%s %s: record beads filed: %v", r.Name, b.ID, err)
+		return v.State, len(filed) == len(v.State.Found)
+	}
+	return s, len(s.Found) == 0
 }
 
-// noChecks restarts CI on a PR head whose checks stalled, or tells the lead. It
-// updates the branch from the base once per head (the new head starts CI);
-// when there is nothing to update, or the update failed, the lead hears of
-// it once per head: the bead keeps waiting, and a push starts CI again.
+// noChecks restarts CI on a PR head whose checks stalled, or tells the lead.
+// When pipeline.RestartCI says so, it updates the branch from the base (the
+// new head starts CI) and records the restart; a conflict sends the bead to
+// its author. An update that failed records nothing, so the next tick tries
+// it again. Otherwise the lead hears of it once per head: the bead keeps
+// waiting, and a push starts CI again.
 func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
 	if pipeline.RestartCI(v) {
-		ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update tried at " + head, Link: v.PR.URL}
-		if ok, _ := r.Log.Once(ev); ok && d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI, which stopped reporting") {
+		err := r.GH.UpdateBranch(ctx, v.PR.Number)
+		switch {
+		case err == nil:
+			d.restarted(ctx, r, v)
+			return
+		case isConflict(err):
+			d.updateConflicts(ctx, r, v)
 			return
 		}
+		d.logf("%s %s: update branch to restart CI, trying again next tick: %v", r.Name, b.ID, err)
 	}
 	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL}); ok {
 		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,

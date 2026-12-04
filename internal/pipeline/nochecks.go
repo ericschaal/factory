@@ -50,11 +50,13 @@ func NoChecks(v View, now time.Time) bool {
 		ChecksStalled(v.CI) && !since.IsZero() && now.Sub(since) > NoChecksAfter
 }
 
-// RestartCI reports whether a head with no checks (NoChecks) is brought up
-// to date with the base: the new head starts CI. With nothing to update, no
-// generic trigger keeps the head, so the lead is told instead.
+// RestartCI reports whether a PR head with no checks running is brought up
+// to date with the base: the new head starts CI. It is not when the base has
+// nothing to add, since no generic trigger keeps the head, nor when a CI
+// restart since the lead's latest answer left the PR at this head: the
+// restart did not help, so the lead is told instead.
 func RestartCI(v View) bool {
-	return v.BaseAhead
+	return v.BaseAhead && v.State.MergesAt(v.PR.HeadRefOid).Restarts == 0
 }
 
 // RestartChecks: bring the PR, whose checks stopped reporting at Head, up to
@@ -82,7 +84,7 @@ func waitChecks(v View, wait Wait, now time.Time) Action {
 	if since.IsZero() || now.Sub(since) <= NoChecksAfter {
 		return wait
 	}
-	if m.Restarts == 0 && RestartCI(v) {
+	if RestartCI(v) {
 		return RestartChecks{Head: head}
 	}
 	waited := now.Sub(since).Round(time.Minute)

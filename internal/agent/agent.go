@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"os/exec"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -55,6 +56,11 @@ type Backend interface {
 	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
 	// check itself failed and says nothing about the limit.
 	Probe(ctx context.Context, model string) (agentrun.Result, error)
+	// Interactive builds the command for a session the lead talks to in the
+	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
+	// connects the terminal and runs it. errors.Is finds
+	// errors.ErrUnsupported when the provider has no such session.
+	Interactive(s Spec) (*exec.Cmd, error)
 }
 
 // Backends returns a backend for each provider this build supports, keyed by

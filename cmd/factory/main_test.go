@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/dispatch"
 )
 
@@ -103,15 +104,35 @@ func TestCwdRepoReportsAMissingWorkingDirectory(t *testing.T) {
 	}
 }
 
-func TestClaudePlanModel(t *testing.T) {
-	for _, c := range []struct{ id, want string }{
-		{"claude:claude-opus-5-5", "claude-opus-5-5"},
-		{"codex:gpt-5", ""},
+// factory plan starts models.plan's provider's interactive session with
+// the provider's own model id, and says in one line when there is none.
+func TestOwnerCommand(t *testing.T) {
+	backends := map[string]agent.Backend{"claude": &agent.Claude{Bin: "/bin/sh"}, "agy": &agent.Agy{}}
+	for _, c := range []struct{ name, id, model, err string }{
+		{"claude", "claude:claude-opus-5-5", "claude-opus-5-5", ""},
+		{"agy has no interactive session", "agy:gemini-4-neon", "", "agy has no interactive session"},
+		{"no backend", "codex:gpt-5", "", `no "codex" provider`},
 	} {
-		t.Run(c.id, func(t *testing.T) {
-			got, err := claudePlanModel(c.id)
-			if got != c.want || (err == nil) != (c.want != "") {
-				t.Errorf("claudePlanModel(%q) = %q, %v; want %q", c.id, got, err, c.want)
+		t.Run(c.name, func(t *testing.T) {
+			var model string
+			cmd, err := ownerCommand(backends, c.id, func(m string) agent.Spec {
+				model = m
+				return agent.Spec{Dir: "/repo", Model: m, Env: []string{"K=v"}}
+			})
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) || strings.Contains(err.Error(), "\n") {
+					t.Fatalf("ownerCommand(%q) = %v; want one line saying %q", c.id, err, c.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if model != c.model || !slices.Contains(cmd.Args, c.model) {
+				t.Errorf("session for model %q, args %q; want %q", model, cmd.Args, c.model)
+			}
+			if cmd.Dir != "/repo" || !slices.Contains(cmd.Env, "K=v") {
+				t.Errorf("dir %q, env has K=v: %t; want the spec's", cmd.Dir, slices.Contains(cmd.Env, "K=v"))
 			}
 		})
 	}

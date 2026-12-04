@@ -24,22 +24,30 @@ func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 // nothing is written. A comment that fails after it is logged, not retried.
 // A question in w is given the id it is asked under, for its buttons.
 func (d *Dispatcher) commit(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update) error {
+	_, err := d.step(ctx, r, id, actor, s, w, u)
+	return err
+}
+
+// step is commit, returning the state it wrote, for a caller that acts on
+// the bead again in the same tick: a later commit from s would undo w.
+func (d *Dispatcher) step(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update) (pipeline.State, error) {
 	return r.commit(ctx, id, actor, s, w, u, d.Now(), func(err error) {
 		d.logf("%s %s: record comment (the state is written): %v", r.Name, id, err)
 	})
 }
 
-// commit is Dispatcher.commit at time now; logComment hears a failed comment.
-func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update, now time.Time, logComment func(error)) error {
+// commit is Dispatcher.step at time now; logComment hears a failed comment.
+func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update, now time.Time, logComment func(error)) (pipeline.State, error) {
 	if w.Question != nil {
 		q := *w.Question
 		q.ID = s.NextQuestionID()
 		w.Question = &q
 	}
 	doc := w.Doc()
-	u.State = pipeline.Step(s, pipeline.Event{At: now, Record: &doc})
+	next := pipeline.Step(s, pipeline.Event{At: now, Record: &doc})
+	u.State = next
 	if err := r.BD.Update(ctx, id, actor, u); err != nil {
-		return err
+		return s, err
 	}
 	if r.onRecord != nil {
 		r.onRecord(id, doc)
@@ -47,5 +55,5 @@ func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w
 	if err := r.BD.Comment(ctx, id, actor, w.String()); err != nil {
 		logComment(err)
 	}
-	return nil
+	return next, nil
 }

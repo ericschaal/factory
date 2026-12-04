@@ -521,20 +521,17 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 
 // plan opens an interactive product owner in the current repo: plan-beads
 // with the repo's plan model, confined to planning (dispatch.OwnerSession).
-// With no goal the skill asks what to plan. Claude runs as a child with the
-// terminal; what it files ready is a draft, and when it ends the lead says
-// go to queue the drafts or anything else to discard them. Drafts of an
-// earlier conversation nobody answered for are asked about first.
-// models.plan must be a Claude model.
+// With no goal the skill asks what to plan. The provider's interactive
+// session runs as a child with the terminal; what it files ready is a draft,
+// and when it ends the lead says go to queue the drafts or anything else to
+// discard them. Drafts of an earlier conversation nobody answered for are
+// asked about first.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
 		return err
 	}
-	model, err := claudePlanModel(cfg.Models.Plan.First())
-	if err != nil {
-		return err
-	}
+	id := cfg.Models.Plan.First()
 	r := dispatch.NewRepo(repo, cfg)
 	in := bufio.NewReader(os.Stdin)
 	// Ctrl-C at a go question ends factory and leaves the drafts for next time.
@@ -545,12 +542,16 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	bin, err := exec.LookPath("claude")
+	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
+	conv := dispatch.NewConversation()
+	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
+		s := dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans)
+		s.Env = []string{dispatch.ConversationEnv + "=" + conv}
+		return s
+	})
 	if err != nil {
 		return err
 	}
-	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
-	conv := dispatch.NewConversation()
 	lock, err := dispatch.LockConversation(plans, conv)
 	if err != nil {
 		return err
@@ -565,15 +566,11 @@ func plan(ctx context.Context, goal string) error {
 			return err
 		}
 	}
-	cmd := exec.Command(bin, (&agent.Claude{}).InteractiveArgs(
-		dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans))...)
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), dispatch.ConversationEnv+"="+conv)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	terminated, err := runOwner(cmd)
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("claude did not run: %w", err)
+		return fmt.Errorf("the %s session did not run: %w", id, err)
 	}
 	if terminated {
 		return errors.New("stopped by SIGTERM; the next factory plan asks about this conversation's drafts")
@@ -581,10 +578,10 @@ func plan(ctx context.Context, goal string) error {
 	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
 }
 
-// runOwner runs the interactive Claude child and waits for it. The child
+// runOwner runs the interactive child and waits for it. The child
 // stays in factory's process group, the terminal's foreground one, so it can
 // read the terminal and gets Ctrl-C from it: factory catches Ctrl-C too, so
-// it does not end factory, and handles it (not ignores it), so Claude still
+// it does not end factory, and handles it (not ignores it), so the child still
 // gets it. A SIGTERM sent to factory alone is passed on to the child, which
 // would otherwise outlive it. It reports whether factory got one.
 func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
@@ -609,14 +606,20 @@ func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
 	}
 }
 
-// claudePlanModel is Claude's own id for models.plan, the pinned id id. The
-// interactive session is Claude Code, so another provider is refused.
-func claudePlanModel(id string) (string, error) {
+// ownerCommand is the interactive session for models.plan, the pinned id id,
+// from its provider's backend, with s the session for the provider's own
+// model id.
+func ownerCommand(backends map[string]agent.Backend, id string, s func(model string) agent.Spec) (*exec.Cmd, error) {
 	provider, model := agentrun.Split(id)
-	if provider != "claude" {
-		return "", fmt.Errorf("factory plan runs Claude Code, but models.plan is %q; set it to a claude: model", id)
+	be, ok := backends[provider]
+	if !ok {
+		return nil, fmt.Errorf("models.plan is %q, and this build has no %q provider", id, provider)
 	}
-	return model, nil
+	cmd, err := be.Interactive(s(model))
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil, fmt.Errorf("models.plan is %q, and %s has no interactive session for factory plan; set models.plan to a model of a provider that has one", id, provider)
+	}
+	return cmd, err
 }
 
 // planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks

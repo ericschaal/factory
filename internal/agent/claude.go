@@ -83,6 +83,18 @@ func (c *Claude) InteractiveArgs(s Spec) []string {
 	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", prompt(s))
 }
 
+// Interactive is Claude Code started with InteractiveArgs.
+func (c *Claude) Interactive(s Spec) (*exec.Cmd, error) {
+	bin, err := exec.LookPath(c.bin())
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(bin, c.InteractiveArgs(s)...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	return cmd, nil
+}
+
 // refuseAsks is Claude Code settings with a PermissionRequest hook that
 // refuses every permission prompt except the AskUserQuestion dialog.
 var refuseAsks = func() string {

@@ -158,15 +158,12 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		// apply it rather than throw the work away. Its provider's backend
 		// reads the log; a lost run keeps only what it used.
 		if j, model := loadJob(r, b.Assignee); j != nil {
-			provider, id := agentrun.Split(model)
+			provider, _ := agentrun.Split(model)
 			if be, err := d.providerBackend(provider); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
 			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); killed || res.Structured == nil {
 				e.Result.Usage = res.Usage
 			} else {
-				if id == "" { // a job saved before models were pinned
-					model += res.Model
-				}
 				lr.job, lr.session = j, res.SessionID
 				lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: model}
 				e = pipeline.Exit{Result: res}

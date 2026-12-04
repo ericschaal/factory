@@ -177,6 +177,12 @@ func flakyRerun() Event {
 		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []github.Check{failed("FAILURE")}})})
 }
 
+// found is the dispatcher's record of the flaky check's bead found at head.
+func found(head string) Event {
+	return recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeFound, Head: head,
+		Found: []runrec.Bead{{Title: "Fix flaky CI check: " + macos, Type: "bug", Priority: 2}}})
+}
+
 // "Fix flaky CI check" is filed only once the rerun passes at that head.
 func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 	claim := authorRec("h1", "flaky: "+macos)
@@ -192,6 +198,8 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 		{"pass with no flaky rerun: no bead", passView(beads.StageCI, claim), "Move:stage:review"},
 		{"pass after an infra rerun: no bead", passView(beads.StageCI, claim, rerunRec("infra")), "Move:stage:review"},
 		{"flaky rerun at another head: no bead", passView(beads.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},
+		{"beads already found: none again", passView(beads.StageCI, claim, flakyRerun(), found("h1")), "Move:stage:review"},
+		{"found at another head: bead", passView(beads.StageCI, claim, flakyRerun(), found("h0")), "Followups+Move:stage:review"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

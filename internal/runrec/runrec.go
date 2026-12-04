@@ -31,10 +31,12 @@ const (
 	ModeMerge       = "merge"       // merge gate sent the bead back, or escalated
 	ModeRerun       = "rerun"       // failed CI jobs were rerun at a head
 	ModeMergeTry    = "merge-try"   // a merge asked at a head left the PR open
-	ModeStalled     = "stalled"     // checks stopped reporting at a merge-line head: CI restarted, or escalated
+	ModeStalled     = "stalled"     // checks stopped reporting at a PR head: CI restarted, or escalated
 	ModeUpdate      = "update"      // the PR conflicts with the base branch: the author merges it in
 	ModeNoPR        = "no-pr"       // a bead past implement had no PR: sent back to implement
 	ModeModel       = "model"       // the bead's model: label has no agent backend: escalated
+	ModeFound       = "found"       // CI passed after a flaky rerun: beads found to file
+	ModeFiled       = "filed"       // beads found earlier were filed
 )
 
 // Doc is a record.
@@ -55,6 +57,18 @@ type Doc struct {
 	Implement *contract.Implement    `json:"implement,omitempty"`
 	Rerun     *Rerun                 `json:"rerun,omitempty"`
 	MergeTry  *MergeTry              `json:"merge_try,omitempty"`
+	// Found are the beads found to file (mode found), or those filed (mode
+	// filed).
+	Found []Bead `json:"found,omitempty"`
+}
+
+// Bead is a bead the dispatcher files.
+type Bead struct {
+	Title          string `json:"title"`
+	Type           string `json:"type"`
+	Priority       int    `json:"priority"`
+	Description    string `json:"description"`
+	DiscoveredFrom string `json:"discovered_from,omitempty"`
 }
 
 // Rerun is what a rerun record keeps: why, and which checks.
@@ -84,6 +98,7 @@ type Write struct {
 	Implement                                                    *contract.Implement
 	Rerun                                                        *Rerun
 	MergeTry                                                     *MergeTry
+	Found                                                        []Bead
 }
 
 // Doc is the record's document.
@@ -91,7 +106,7 @@ func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry}
+		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}
@@ -169,6 +184,10 @@ func headline(d Doc) string {
 		return "GitHub accepted the merge; the PR is still open"
 	case ModeStalled:
 		return "Checks stopped reporting"
+	case ModeFound:
+		return "Found beads to file: " + titles(d.Found)
+	case ModeFiled:
+		return "Filed beads: " + titles(d.Found)
 	case ModeRerun:
 		if d.Rerun != nil {
 			return fmt.Sprintf("Reran CI jobs (%s): %s", d.Rerun.Kind, strings.Join(d.Rerun.Checks, ", "))
@@ -176,4 +195,12 @@ func headline(d Doc) string {
 		return "Reran CI jobs"
 	}
 	return "Dispatcher: " + d.Mode
+}
+
+func titles(bs []Bead) string {
+	out := make([]string, 0, len(bs))
+	for _, b := range bs {
+		out = append(out, b.Title)
+	}
+	return strings.Join(out, ", ")
 }

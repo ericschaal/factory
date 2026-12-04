@@ -325,3 +325,10 @@ func TestAgyAsk(t *testing.T) {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
 }
+
+// The factory starts agy only headless, so factory plan cannot run on it.
+func TestAgyHasNoInteractiveSession(t *testing.T) {
+	if _, err := (&Agy{}).Interactive(Spec{}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Interactive = %v, want errors.ErrUnsupported", err)
+	}
+}
