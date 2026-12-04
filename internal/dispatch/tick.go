@@ -74,16 +74,17 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			continue
 		}
 		v, err := d.observe(ctx, r, b, needsGitHub)
-		if errors.Is(err, pipeline.ErrStateUnreadable) {
-			d.unreadable(ctx, r, b, err)
-		}
 		if v.Bead != nil { // the state was read; filing needs nothing else
 			v.State, _ = d.fileFound(ctx, r, v)
 		}
 		if err != nil {
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
-			if stage == beads.StageMerge {
+			switch {
+			case stage == beads.StageMerge:
 				unobserved = append(unobserved, b.ID)
+				d.mergeHeld(ctx, r, b, err)
+			case errors.Is(err, pipeline.ErrStateUnreadable):
+				d.unreadable(ctx, r, b, err)
 			}
 			continue
 		}
@@ -279,6 +280,25 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
 			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}}.Message())
 	}
+}
+
+// mergeHeld tells the lead, once per distinct error, that a stage:merge bead
+// could not be observed and so holds the repo's merge line
+// (pipeline.MergeLine). It stands in for unreadable on such a bead, so the
+// lead gets one notice, with the way to start the bead over when its state
+// is what cannot be read.
+func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
+	detail := oneLine(err.Error(), 160)
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail}); !ok {
+		return
+	}
+	fix := "Fix the cause, or drop it: factory drop " + b.ID
+	if errors.Is(err, pipeline.ErrStateUnreadable) {
+		fix = fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", b.ID, beads.MetaKey, b.ID)
+	}
+	d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+		Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
+		Body: []string{fix}}.Message())
 }
 
 // dropFailed logs a drop that failed and tells the lead once per distinct
