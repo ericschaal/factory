@@ -210,6 +210,37 @@ func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 	return "", nil
 }
 
+// Worktree is a worktree registered under WorktreesDir with a branch checked
+// out.
+type Worktree struct {
+	Name   string // its folder's name: the bead id for a bead's worktree
+	Branch string // the branch checked out, without refs/heads/
+}
+
+// BranchWorktrees lists the worktrees registered under WorktreesDir that have
+// a branch checked out, as git lists them: detached ones (review, refine) are
+// left out, and one whose folder is gone is listed until `worktree prune`.
+func (r *Repo) BranchWorktrees(ctx context.Context) ([]Worktree, error) {
+	out, err := r.git(ctx, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	dir := resolved(r.WorktreesDir())
+	var wts []Worktree
+	var path string
+	for _, ln := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(ln, "worktree "); ok {
+			path = p
+		}
+		b, ok := strings.CutPrefix(ln, "branch refs/heads/")
+		if !ok || resolved(filepath.Dir(path)) != dir {
+			continue
+		}
+		wts = append(wts, Worktree{Name: filepath.Base(path), Branch: b})
+	}
+	return wts, nil
+}
+
 // RemoveBead removes the bead's worktree and its local and remote branch. Each
 // step tolerates the thing already being gone, so it can run twice.
 func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
