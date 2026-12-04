@@ -1,0 +1,305 @@
+// Package board serves the lead's board: every repo's beads by column, live,
+// with the lead's two moves, select and drop. It listens on the loopback
+// interface only, and every call that reads beads or moves one carries a
+// key that only the terminal that started it printed.
+package board
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// Repo is one repo as the board reads and moves its beads.
+type Repo interface {
+	Name() string
+	// Beads are the repo's beads on the board.
+	Beads(ctx context.Context) ([]pipeline.BoardBead, error)
+	// Select is the lead's yes on a Backlog bead as they saw it (seen); a
+	// bead that changed since is refused with pipeline.ErrStale.
+	Select(ctx context.Context, id, seen string) (string, error)
+	// Drop asks the dispatcher to drop a bead.
+	Drop(ctx context.Context, id string) (string, error)
+	// Stamp changes whenever the repo's event log does.
+	Stamp() string
+}
+
+// KeyHeader carries the key on every API call but the event stream.
+const KeyHeader = "X-Factory-Key"
+
+// Every is how often the event stream looks for a change.
+var Every = time.Second
+
+// fresh is how long one read of every repo's beads serves the board.
+const fresh = time.Second
+
+// Server is the board for repos, serving the page in page.
+type Server struct {
+	repos map[string]Repo
+	names []string
+	page  fs.FS
+	key   string
+	host  string // 127.0.0.1:port, set by Listen
+
+	mu     sync.Mutex
+	cached []byte
+	at     time.Time
+}
+
+// New is the board for repos, with a fresh key. page holds index.html and
+// its assets.
+func New(repos []Repo, page fs.FS) (*Server, error) {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		return nil, err
+	}
+	s := &Server{repos: map[string]Repo{}, page: page, key: hex.EncodeToString(k)}
+	for _, r := range repos {
+		s.repos[r.Name()] = r
+		s.names = append(s.names, r.Name())
+	}
+	return s, nil
+}
+
+// Listen takes a random port on the loopback interface and returns the
+// listener and the URL to open, the key in its fragment: a browser never
+// sends a fragment, so the key is in no request line or log.
+func (s *Server) Listen() (net.Listener, string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, "", err
+	}
+	s.host = l.Addr().String()
+	return l, "http://" + s.host + "/#key=" + s.key, nil
+}
+
+// Handler routes the page and the API.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/board", s.keyed(s.board))
+	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("POST /api/select", s.keyed(s.posted(s.selectBead)))
+	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
+	mux.Handle("GET /", http.FileServerFS(s.page))
+	return s.hosted(mux)
+}
+
+// hosted refuses a request for any other host than the one it listens on,
+// so a page on another site that resolves its own name to 127.0.0.1 (DNS
+// rebinding) reads nothing.
+func (s *Server) hosted(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.host == "" || r.Host != s.host {
+			http.Error(w, "wrong host", http.StatusMisdirectedRequest)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		h.ServeHTTP(w, r)
+	})
+}
+
+// keyed refuses a call without the key.
+func (s *Server) keyed(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(KeyHeader)), []byte(s.key)) != 1 {
+			http.Error(w, "no key", http.StatusUnauthorized)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// posted refuses a move that is not JSON from the board's own page.
+func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "http://"+s.host {
+			http.Error(w, "wrong origin", http.StatusForbidden)
+			return
+		}
+		if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t != "application/json" {
+			http.Error(w, "send JSON", http.StatusUnsupportedMediaType)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		h(w, r)
+	}
+}
+
+// RepoBeads are one repo's beads, or why they could not be read.
+type RepoBeads struct {
+	Name  string               `json:"name"`
+	Beads []pipeline.BoardBead `json:"beads"`
+	Error string               `json:"error,omitempty"`
+}
+
+// View is the whole board.
+type View struct {
+	Columns []string    `json:"columns"`
+	Repos   []RepoBeads `json:"repos"`
+}
+
+// board answers with every repo's beads, read at most once a second
+// however many pages ask: each read is a bd list per repo beside the
+// dispatcher.
+func (s *Server) board(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cached == nil || time.Since(s.at) > fresh {
+		v := View{Columns: pipeline.Columns}
+		for _, n := range s.names {
+			bs, err := s.repos[n].Beads(r.Context())
+			rb := RepoBeads{Name: n, Beads: bs}
+			if err != nil {
+				rb.Error = err.Error()
+			}
+			if rb.Beads == nil {
+				rb.Beads = []pipeline.BoardBead{}
+			}
+			v.Repos = append(v.Repos, rb)
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.cached, s.at = b, time.Now()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(s.cached)
+}
+
+// stale drops the cached board after a move, so the next read shows it.
+func (s *Server) stale() {
+	s.mu.Lock()
+	s.cached = nil
+	s.mu.Unlock()
+}
+
+// events streams a bare "changed" whenever an event log changes. It
+// carries nothing about the beads, so it needs no key: EventSource cannot
+// send one in a header, and a key in its URL would sit in logs.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "no streaming", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	last := s.stamps()
+	fmt.Fprint(w, "retry: 3000\n\n")
+	fl.Flush()
+	tick, beat := time.NewTicker(Every), time.NewTicker(15*time.Second)
+	defer tick.Stop()
+	defer beat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tick.C:
+			if now := s.stamps(); now != last {
+				last = now
+				s.stale()
+				fmt.Fprint(w, "data: changed\n\n")
+				fl.Flush()
+			}
+		case <-beat.C:
+			fmt.Fprint(w, ": beat\n\n")
+			fl.Flush()
+		}
+	}
+}
+
+func (s *Server) stamps() string {
+	var b strings.Builder
+	for _, n := range s.names {
+		b.WriteString(n + "=" + s.repos[n].Stamp() + "\n")
+	}
+	return b.String()
+}
+
+// move is a select or drop from the page.
+type move struct {
+	Repo string `json:"repo"`
+	ID   string `json:"id"`
+	Seen string `json:"seen"`
+}
+
+// result is a move's answer: what was done, or why not.
+type result struct {
+	Message string `json:"message,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Stale   bool   `json:"stale,omitempty"`
+}
+
+func (s *Server) read(w http.ResponseWriter, r *http.Request) (Repo, move, bool) {
+	var m move
+	if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+		reply(w, http.StatusBadRequest, result{Error: "bad move: " + err.Error()})
+		return nil, m, false
+	}
+	repo, ok := s.repos[m.Repo]
+	if !ok || m.ID == "" {
+		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", m.ID, m.Repo)})
+		return nil, m, false
+	}
+	return repo, m, true
+}
+
+func (s *Server) selectBead(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	if m.Seen == "" {
+		reply(w, http.StatusBadRequest, result{Error: "select needs the bead as you saw it"})
+		return
+	}
+	msg, err := repo.Select(r.Context(), m.ID, m.Seen)
+	s.stale()
+	switch {
+	case errors.Is(err, pipeline.ErrStale):
+		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+	case err != nil:
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+	default:
+		reply(w, http.StatusOK, result{Message: msg})
+	}
+}
+
+func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	msg, err := repo.Drop(r.Context(), m.ID)
+	s.stale()
+	if err != nil {
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, result{Message: msg})
+}
+
+func reply(w http.ResponseWriter, code int, res result) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(res)
+}

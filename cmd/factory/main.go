@@ -11,6 +11,7 @@
 //	factory drop <id>         ask the dispatcher to drop a bead
 //	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
 //	factory select <id>...    select ready Backlog beads into the pipeline, allowing the risks they name
+//	factory board             serve the board on this machine: every bead by column; drag a ready one to select it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
@@ -23,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -37,6 +40,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/board"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
@@ -45,6 +49,7 @@ import (
 	"github.com/ericschaal/factory/internal/initrepo"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/plugin"
+	"github.com/ericschaal/factory/web"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -62,6 +67,7 @@ type cli struct {
 	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
 	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
 	Select selectCmd `cmd:"" help:"Select ready Backlog beads into the pipeline, allowing the risks they name."`
+	Board  boardCmd  `cmd:"" help:"Serve the board on this machine until you stop it: every bead by column, live; select or drop from it."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
 	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
@@ -261,7 +267,7 @@ func (c selectCmd) Run(ctx context.Context) error {
 		r, err := repoFor(ctx, repos, id)
 		if err == nil {
 			var msg string
-			if msg, err = dispatch.Select(ctx, r, id); err == nil {
+			if msg, err = dispatch.Select(ctx, r, id, ""); err == nil {
 				fmt.Println(msg)
 				continue
 			}
@@ -271,6 +277,44 @@ func (c selectCmd) Run(ctx context.Context) error {
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("not selected: %s", strings.Join(failed, " "))
+	}
+	return nil
+}
+
+type boardCmd struct{}
+
+// Run serves the board on a random loopback port and prints its link, with
+// the key in it, in this terminal only. The key lives as long as this
+// process: stopping it locks every page it served.
+func (boardCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	var rs []board.Repo
+	for _, r := range repos {
+		rs = append(rs, dispatch.BoardRepo(r))
+	}
+	s, err := board.New(rs, web.Page)
+	if err != nil {
+		return err
+	}
+	l, url, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	fmt.Printf("The board is at\n\n  %s\n\nOpen it in your browser; the link carries its key, so share it with no one. Ctrl-C stops it.\n", url)
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
 	return nil
 }

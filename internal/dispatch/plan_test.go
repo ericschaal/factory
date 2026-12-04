@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -11,8 +12,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -103,7 +106,7 @@ func TestE2ESelect(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "deferred"}); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Select(h.ctx, h.r, id)
+	out, err := Select(h.ctx, h.r, id, "")
 	if err != nil || !strings.Contains(out, "Allowed: it adds a dependency") {
 		t.Fatalf("select: %q, %v", out, err)
 	}
@@ -117,15 +120,40 @@ func TestE2ESelect(t *testing.T) {
 	if evs := h.refineEvents(events.BeadSelected); len(evs) != 1 {
 		t.Errorf("%d bead.selected events, want 1", len(evs))
 	}
-	if _, err := Select(h.ctx, h.r, id); err == nil || !strings.Contains(err.Error(), "already selected") {
+	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already selected") {
 		t.Errorf("second select: %v", err)
 	}
-	if _, err := Select(h.ctx, h.r, ids["Not ready"]); err == nil || !strings.Contains(err.Error(), "not ready") {
+	if _, err := Select(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Errorf("select of a bead not ready: %v", err)
 	}
 	a.ID = id
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err == nil || !strings.Contains(err.Error(), "was selected") {
 		t.Errorf("groom after select: %v", err)
+	}
+}
+
+// A bead that changed after the lead saw it on the board is refused, so a
+// risk added since is never allowed unseen; the view of the bead as it is
+// now selects it.
+func TestE2ESelectRefusesAStaleView(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["New A"]
+	seen := pipeline.Hash(h.show(id))
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beadtype.RiskLabel("security")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Select(h.ctx, h.r, id, seen); !errors.Is(err, pipeline.ErrStale) {
+		t.Fatalf("select of a stale view: %v", err)
+	}
+	if b := h.show(id); b.Stage() != "" {
+		t.Errorf("a stale select wrote a stage: %v", b.Labels)
+	}
+	if out, err := Select(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil || !strings.Contains(out, "touches security") {
+		t.Errorf("select of the current view: %q, %v", out, err)
 	}
 }
 
@@ -141,7 +169,7 @@ func TestE2ESelectRechecksTheBar(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{"size:s"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Select(h.ctx, h.r, id); err == nil || !strings.Contains(err.Error(), "no size") {
+	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "no size") {
 		t.Errorf("select: %v", err)
 	}
 	if b := h.show(id); b.Stage() != "" {
@@ -169,7 +197,7 @@ func TestE2ESelectAdopts(t *testing.T) {
 	if pr, _ := h.gh.FindPR(h.ctx, "outside"); pr != nil || h.show(id).Adopts() != "outside" {
 		t.Fatalf("filed: PR %+v, labels %v", pr, h.show(id).Labels)
 	}
-	if _, err := Select(h.ctx, h.r, id); err != nil {
+	if _, err := Select(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	o := h.show(id)
@@ -206,7 +234,7 @@ func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	h.gh.mu.Lock()
 	h.gh.findErr = "network down"
 	h.gh.mu.Unlock()
-	if _, err := Select(h.ctx, h.r, id); err == nil {
+	if _, err := Select(h.ctx, h.r, id, ""); err == nil {
 		t.Fatal("select went on without the PR")
 	}
 	if b := h.show(id); b.Stage() != "" || !b.Has(beads.Ready) {
@@ -217,7 +245,7 @@ func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	h.gh.findErr = ""
 	h.gh.find(strconv.Itoa(pr.Number)).state = "CLOSED"
 	h.gh.mu.Unlock()
-	if _, err := Select(h.ctx, h.r, id); err == nil || !strings.Contains(err.Error(), "is closed") {
+	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "is closed") {
 		t.Errorf("select: %v", err)
 	}
 	if b := h.show(id); b.Stage() != "" {
