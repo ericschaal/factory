@@ -136,14 +136,9 @@ func TestProbeLimits(t *testing.T) {
 			if len(d.probes) != 0 {
 				t.Errorf("probes still marked as going: %v", d.probes)
 			}
-			// Each probe ran in a workspace of its own, removed once it ended.
-			for _, dir := range fb.probeDirs {
-				if dir == "" {
-					t.Errorf("a probe ran outside a workspace")
-				}
-			}
+			// claude's probe asks on the host.
 			if left, _ := ws.List(context.Background(), ""); len(left) != 0 {
-				t.Errorf("workspaces left after the probe: %v", left)
+				t.Errorf("workspaces made for claude's probe: %v", left)
 			}
 		})
 	}
@@ -263,8 +258,7 @@ func TestShutdownStopsProbes(t *testing.T) {
 		ended = true
 		return agentrun.Result{}, nil
 	}}
-	d := New(&config.Global{}, []*Repo{{Name: "r"}}, map[string]agent.Backend{"claude": fb}, nil, nil)
-	d.Workspace = newFakeWorkspace(t.TempDir())
+	d := New(&config.Global{}, nil, map[string]agent.Backend{"claude": fb}, nil, nil)
 	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 	snapshot, err := d.Control.Update(func(c *config.Control) {
 		c.Limits = map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}
@@ -335,10 +329,11 @@ func TestProbeAfterRestart(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			repo := t.TempDir()
 			ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			ws := newFakeWorkspace(t.TempDir())
 			dispatcher := func(fb *fakeBackend) *Dispatcher {
 				return &Dispatcher{Control: ctrl, Now: func() time.Time { return now }, Out: io.Discard,
 					Repos:    []*Repo{{Name: "r", Path: repo, Cfg: cfg, Log: events.Open(repo, "r")}},
-					Backends: map[string]agent.Backend{"agy": fb}, Workspace: newFakeWorkspace(t.TempDir()), probedAt: map[string]time.Time{}}
+					Backends: map[string]agent.Backend{"agy": fb}, Workspace: ws, probedAt: map[string]time.Time{}}
 			}
 			c.set(dispatcher(&fakeBackend{}))
 
@@ -352,6 +347,13 @@ func TestProbeAfterRestart(t *testing.T) {
 			d.probeWG.Wait()
 			if len(fb.probes) != 1 || fb.probes[0] != c.wantProbe {
 				t.Errorf("probes %v, want one of %s", fb.probes, c.wantProbe)
+			}
+			// agy's probe asks in a workspace of its own, removed once it ends.
+			if len(fb.probeDirs) != 1 || fb.probeDirs[0] == "" {
+				t.Errorf("probe workspaces %q, want one", fb.probeDirs)
+			}
+			if left, _ := ws.List(context.Background(), ""); len(left) != 0 {
+				t.Errorf("workspaces left after the probe: %v", left)
 			}
 		})
 	}

@@ -59,9 +59,9 @@ type Backend interface {
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
 	// Probe checks, as cheaply as the provider allows, whether s.Model is at
 	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
-	// check itself failed and says nothing about the limit. s.Container,
-	// with a volume and no clone, is where a provider whose runs sign in
-	// only in containers asks.
+	// check itself failed and says nothing about the limit. When
+	// ProbeContained says so, it asks in s.Container, a volume with no
+	// clone; otherwise on the host.
 	Probe(ctx context.Context, s Spec) (agentrun.Result, error)
 	// Interactive builds the command for a session the lead talks to in the
 	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
@@ -69,6 +69,10 @@ type Backend interface {
 	// errors.ErrUnsupported when the provider has no such session.
 	Interactive(s Spec) (*exec.Cmd, error)
 }
+
+// ProbeContained reports whether provider's Probe asks in a container:
+// agy is signed in only in containers.
+func ProbeContained(provider string) bool { return provider == "agy" }
 
 // Backends returns a backend for each provider this build supports, keyed by
 // the provider prefix of a pinned model id (see agentrun.Split). The dispatcher and the
