@@ -231,9 +231,11 @@ const readGit = `g() { GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOC
 cd ` + RepoDir + `
 `
 
-// cleanScript prints whether the clone has nothing uncommitted.
+// cleanScript prints whether the clone has nothing uncommitted: no changes
+// and no merge left to commit.
 const cleanScript = `set -eu
-` + readGit + `status=$(g status --porcelain)
+` + readGit + `if g rev-parse -q --verify MERGE_HEAD >/dev/null; then echo false; exit 0; fi
+status=$(g status --porcelain)
 if [ -z "$status" ]; then echo true; else echo false; fi`
 
 // CleanArgs prints "true" when the run's clone has nothing uncommitted, else
