@@ -1219,3 +1219,21 @@ func TestE2EStatusQueuedOnDependency(t *testing.T) {
 		}
 	}
 }
+
+// A queued bead whose area a blocked bead's PR holds waits on that bead, not
+// on an agent slot.
+func TestE2EStatusQueuedOnArea(t *testing.T) {
+	h := newHarness(t, 1, false)
+	holder := h.bead("Holder", "h.txt", "h\n", "area:ui")
+	if err := h.bd.Update(h.ctx, holder, "eric", beads.Update{Status: "blocked", Add: []string{beads.StageReview}, Remove: []string{beads.StageImplement}}); err != nil {
+		t.Fatal(err)
+	}
+	h.bead("Waiter", "w.txt", "w\n", "area:ui")
+	h.bead("Free", "f.txt", "f\n", "area:api")
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
+	for _, want := range []string{"  1 more bead(s) waiting for an agent slot\n", "  1 bead(s) waiting on area:ui, held by " + holder} {
+		if !strings.Contains(st, want) {
+			t.Errorf("status lacks %q:\n%s", want, st)
+		}
+	}
+}

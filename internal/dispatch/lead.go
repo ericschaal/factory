@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -856,6 +857,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
 		}
+		// The beads the tick reads for busy areas, with a working run's.
+		holders := pipeline.AreaHolders(all)
 		// The tick drops deferred beads too, so they show while dropping.
 		deferred, err := r.BD.List(ctx, "deferred", beads.DropRequested)
 		if err != nil {
@@ -879,6 +882,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			isReady[x.ID] = true
 		}
 		queued, depWait, unplanned := 0, 0, 0
+		areaWait := map[string]int{} // area -> beads that wait on its holder
 		for _, x := range all {
 			stage := x.Stage()
 			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
@@ -895,6 +899,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			if state == "queued" && pr == "" { // not started: counted, not listed
 				if readyErr == nil && !isReady[x.ID] {
 					depWait++
+				} else if pipeline.AreaWait(&x, holders) != "" {
+					areaWait[x.Area()]++
 				} else {
 					queued++
 				}
@@ -911,6 +917,9 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		}
 		if depWait > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on a dependency\n", depWait)
+		}
+		for _, a := range slices.Sorted(maps.Keys(areaWait)) {
+			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", areaWait[a], a, holders[a])
 		}
 		if unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)
