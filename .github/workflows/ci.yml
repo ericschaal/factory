@@ -10,13 +10,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # This repo uses SHA-256 object names, which actions/checkout cannot
-      # fetch, so clone the branch by name.
+      # fetch, so clone the branch by name. On pull_request events, merge the
+      # base branch so the workflow and the code come from the same merge.
       - name: checkout
         env:
           TOKEN: ${{ github.token }}
           REF: ${{ github.head_ref || github.ref_name }}
+          BASE: ${{ github.base_ref }}
           REPO: ${{ github.repository }}
-        run: git clone --quiet --depth 1 --branch "$REF" "https://x-access-token:${TOKEN}@github.com/${REPO}.git" .
+        run: |
+          set -euo pipefail
+          url="https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          if [ -z "${BASE:-}" ]; then
+            git clone --quiet --depth 1 --branch "$REF" "$url" .
+            exit 0
+          fi
+          git clone --quiet --single-branch --branch "$REF" "$url" .
+          git fetch --quiet origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
+          if ! git -c user.name=ci -c user.email=ci@example.com merge --no-edit "origin/${BASE}"; then
+            if [ -n "$(git ls-files -u)" ]; then
+              echo "::error::Branch '${REF}' conflicts with its base '${BASE}' and must be brought up to date." >&2
+            fi
+            exit 1
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
