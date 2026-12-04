@@ -16,7 +16,7 @@ import (
 // CLI cannot hold Claude Code's tool rules itself: the adapter writes it next
 // to the run's log and names it in PolicyEnv, and `factory hook pretool`
 // judges every tool call against it before the call runs. The rules are
-// Claude Code's. A run that is not confined has its agent's sandbox instead.
+// Claude Code's. A run that is not confined runs in a container instead.
 type Policy struct {
 	Dir   string   `json:"dir"`             // the run's working directory: relative paths resolve here
 	Tools []string `json:"tools,omitempty"` // the run's built-in tools

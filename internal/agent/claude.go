@@ -34,7 +34,7 @@ func (c *Claude) bin() string {
 	return "claude"
 }
 
-// Args builds the command line for a spec.
+// Args builds the command line for a spec that runs on the host.
 func (c *Claude) Args(s Spec) []string {
 	args := []string{"-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
 	if s.Resume {
@@ -45,18 +45,8 @@ func (c *Claude) Args(s Spec) []string {
 	if s.PluginDir != "" {
 		args = append(args, "--plugin-dir", s.PluginDir)
 	}
-	if sandboxed(s) {
-		// Hooks and MCP servers run outside the sandbox, so the run loads none
-		// from its folder, where it could have written them. --add-dir would
-		// make s.AddDirs writable in the sandbox: the settings let it read them.
-		args = append(args, "--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(s))
-		// The settings hold the file tools to the run's folders.
-		s.AllowedTools = slices.DeleteFunc(slices.Clone(s.AllowedTools), func(t string) bool { return isFileEdit(t) || isFileRead(t) })
-		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + SandboxNote)
-	} else {
-		for _, d := range s.AddDirs {
-			args = append(args, "--add-dir", d)
-		}
+	for _, d := range s.AddDirs {
+		args = append(args, "--add-dir", d)
 	}
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
@@ -149,16 +139,21 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 
 // Start launches the run and writes its pid file. A new run gets a session
 // id chosen here unless s names one, so the result has it even when the run
-// dies before its log does. A run with a Container starts in it.
+// dies before its log does. A run that is not confined starts in its
+// Container; a confined one on the host.
 func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
+	in, err := placed(s)
+	if err != nil {
+		return nil, err
+	}
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
-	if contained(s) {
+	if in {
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
 		return startIn(ctx, s, claudeCmd(s), claudeVars, nil, nil, parseLog)
 	}
-	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog, sandboxBlocks(s, claudeBlocks), "")
+	return start(c.bin(), c.Args(s), s, append(os.Environ(), s.Env...), parseLog, "")
 }
 
 // claudeVars are set in a container run's container. Claude Code keeps its

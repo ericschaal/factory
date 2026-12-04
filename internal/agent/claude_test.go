@@ -209,27 +209,14 @@ func TestArgsPutPromptLast(t *testing.T) {
 	}
 }
 
-// The command line of each run the factory starts, as it was when the
-// dispatcher wrote the slash command into the prompt itself. A run that is
-// not confined starts in the sandbox: its settings stand in for --add-dir and
-// for the file tools.
+// The command line of each run the factory starts on the host, as it was
+// when the dispatcher wrote the slash command into the prompt itself.
 func TestArgs(t *testing.T) {
-	job := Spec{Dir: "/w/b-1", Model: "claude-opus-5-5", Skill: "implement-bead", Prompt: "/r/brief.md", SessionID: "s-1", JSONSchema: "{}",
-		AddDirs: []string{"/r", "/w"}, AllowedTools: []string{"Read", "Edit", "Write", "Bash"}, DisallowedTools: []string{"Bash(bd:*)"}, PluginDir: "/p"}
-	repair := Spec{Dir: "/w/b-1", Model: "claude-opus-5-5", Prompt: "Your result was rejected.", SessionID: "s-1", Resume: true, JSONSchema: "{}"}
 	for _, c := range []struct {
 		name string
 		spec Spec
 		want []string
 	}{
-		{"job", job,
-			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-1", "--plugin-dir", "/p",
-				"--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(job), "--json-schema", "{}",
-				"--append-system-prompt", SandboxNote, "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Bash", "--", "/factory:implement-bead /r/brief.md"}},
-		{"repair turn", repair,
-			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--resume", "s-1",
-				"--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(repair), "--json-schema", "{}",
-				"--append-system-prompt", SandboxNote, "--", "Your result was rejected."}},
 		{"headless owner", Spec{Model: "claude-opus-5-5", Skill: "plan-beads", Prompt: "plan x", SessionID: "s-2", PluginDir: "/p",
 			Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"}},
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-2", "--plugin-dir", "/p",
@@ -330,11 +317,11 @@ func TestStartReportsSession(t *testing.T) {
 		}
 		return r.Wait()
 	}
-	a, b := start(Spec{Model: "m", Prompt: "p"}), start(Spec{Model: "m", Prompt: "p"})
+	a, b := start(Spec{Model: "m", Prompt: "p", Confined: true}), start(Spec{Model: "m", Prompt: "p", Confined: true})
 	if len(a.SessionID) != 36 || a.SessionID == b.SessionID {
 		t.Errorf("new sessions %q and %q", a.SessionID, b.SessionID)
 	}
-	if got := start(Spec{Model: "m", Prompt: "p", SessionID: "s-1", Resume: true}).SessionID; got != "s-1" {
+	if got := start(Spec{Model: "m", Prompt: "p", Confined: true, SessionID: "s-1", Resume: true}).SessionID; got != "s-1" {
 		t.Errorf("resumed session %q, want s-1", got)
 	}
 }

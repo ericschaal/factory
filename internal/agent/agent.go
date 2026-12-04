@@ -34,9 +34,10 @@ type Spec struct {
 	Confined     bool
 	Tools        []string
 	SystemPrompt string // appended to the agent's system prompt
-	// Container, unless nil, runs a run that is not confined in a container;
-	// Dir, AddDirs and the tool lists then do not apply to it. agy's prompt
-	// still takes its skill from PluginDir, naming the image's paths.
+	// Container is where a run that is not confined runs; Start refuses such
+	// a run without one. Dir, AddDirs and the tool lists do not apply to it.
+	// agy's prompt still takes its skill from PluginDir, naming the image's
+	// paths. A confined run runs on the host and ignores it.
 	Container *Container
 }
 

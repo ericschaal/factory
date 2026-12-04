@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,18 @@ const ContainerNote = "You run in a throwaway container, in your own clone of th
 // the host: its allowed commands read bd and GitHub with the lead's
 // credentials.
 func contained(s Spec) bool { return s.Container != nil && !s.Confined }
+
+// errUncontained refuses a run that is neither confined nor in a container:
+// it may use a shell freely, and only a container holds it.
+var errUncontained = errors.New("a run that is not confined runs only in a container, and this one has none")
+
+// placed is contained(s), or errUncontained for a run that may run nowhere.
+func placed(s Spec) (bool, error) {
+	if !s.Confined && s.Container == nil {
+		return false, errUncontained
+	}
+	return contained(s), nil
+}
 
 // stepDeadline bounds each short step that runs before the agent.
 const stepDeadline = 2 * time.Minute
@@ -143,7 +156,7 @@ func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container
 	if err := s.Container.deliver(ctx); err != nil {
 		return nil, err
 	}
-	return start("docker", args, s, env, parse, nil, name)
+	return start("docker", args, s, env, parse, name)
 }
 
 // removeTimeout bounds removing a container, so Kill and a restart never
