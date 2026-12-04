@@ -59,7 +59,18 @@ func TestFetchBundleRefuses(t *testing.T) {
 	if err := os.Symlink(bundle, link); err != nil {
 		t.Fatal(err)
 	}
+	// A regular file git would follow to another repository.
+	gitdir := filepath.Join(tmp, "gitdir.bundle")
+	if err := os.WriteFile(gitdir, []byte("gitdir: "+dir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(tmp, "empty.bundle")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct{ file, branch, ref, want string }{
+		"gitdir file":    {gitdir, "main", "refs/factory/a", "not a git bundle"},
+		"empty file":     {empty, "bead/x", "refs/factory/a", "not a git bundle"},
 		"directory":      {dir, "bead/x", "refs/factory/a", "not a regular file"},
 		"symlink":        {link, "bead/x", "refs/factory/a", "not a regular file"},
 		"relative":       {"run.bundle", "bead/x", "refs/factory/a", "not an absolute path"},

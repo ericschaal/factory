@@ -3,6 +3,7 @@ package gitx
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,9 @@ func (r *Repo) FetchBundle(ctx context.Context, file, branch, ref string) error 
 	}
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("bundle %s: not a regular file", file)
+	}
+	if err := checkBundleHeader(file); err != nil {
+		return err
 	}
 	if !strings.HasPrefix(ref, "refs/factory/") {
 		return fmt.Errorf("ref %s: not under refs/factory/", ref)
@@ -60,6 +64,22 @@ func (r *Repo) FetchBundle(ctx context.Context, file, branch, ref string) error 
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
 		return &sh.Error{Cmd: "git " + strings.Join(args, " "), Code: cmd.ProcessState.ExitCode(), Stderr: errb.String(), Err: err}
+	}
+	return nil
+}
+
+// checkBundleHeader refuses a file that does not start as a git bundle does:
+// git takes any path it can open as a repository, a "gitdir: …" file
+// pointing at another one included.
+func checkBundleHeader(file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	head := make([]byte, len("# v2 git bundle\n"))
+	if _, err := io.ReadFull(f, head); err != nil || (string(head) != "# v2 git bundle\n" && string(head) != "# v3 git bundle\n") {
+		return fmt.Errorf("bundle %s: not a git bundle", file)
 	}
 	return nil
 }
