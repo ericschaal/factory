@@ -59,11 +59,12 @@ type Check struct {
 	TargetURL    string `json:"targetUrl"`
 }
 
-// checkKey tells checks apart: two workflows may each have a job of the same
+// CheckKey tells checks apart: two workflows may each have a job of the same
 // name, while a rerun of a job has its key and replaces it.
-type checkKey struct{ workflow, label string }
+type CheckKey struct{ workflow, label string }
 
-func (c Check) key() checkKey { return checkKey{c.WorkflowName, c.Label()} }
+// Key returns c's workflow and label key.
+func (c Check) Key() CheckKey { return CheckKey{c.WorkflowName, c.Label()} }
 
 // Label returns the check's name.
 func (c Check) Label() string {
@@ -116,11 +117,11 @@ type CI struct {
 // one per workflow. No checks at all is pending, never green: CI may not have
 // reported yet.
 func Evaluate(checks []Check, required []string) CI {
-	latest := map[checkKey]Check{}
-	byName := map[string][]checkKey{}
+	latest := map[CheckKey]Check{}
+	byName := map[string][]CheckKey{}
 	var order []string
 	for _, c := range checks {
-		k := c.key()
+		k := c.Key()
 		if _, seen := latest[k]; !seen {
 			if _, named := byName[k.label]; !named {
 				order = append(order, k.label)

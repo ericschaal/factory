@@ -150,16 +150,16 @@ func waitForMain(v View, base string) (string, bool) {
 		return "the checks on " + base + " were not read", true
 	}
 	const red, running = 1, 2
-	on := map[string]int{}
+	on := map[ghtype.CheckKey]int{}
 	for _, c := range v.Main.Pending {
-		on[c.Label()] = running
+		on[c.Key()] = running
 	}
 	for _, c := range mainRed(v.Main) {
-		on[c.Label()] = red
+		on[c.Key()] = red
 	}
 	waitRun := false
 	for _, c := range v.CI.Failed {
-		switch on[c.Label()] {
+		switch on[c.Key()] {
 		case red:
 		case running:
 			if v.MainAge > MainRunLimit {
