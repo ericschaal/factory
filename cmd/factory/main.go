@@ -132,11 +132,19 @@ func (statusCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range repos {
-		_ = r.LoadRules(ctx) // without them the repo is read as strict
-	}
+	loadRules(ctx, repos, os.Stderr)
 	fmt.Println(dispatch.Status(ctx, g, config.DefaultControl(), repos))
 	return nil
+}
+
+// loadRules reads each repo's branch rules, warning on w for a repo whose
+// rules cannot be read: without them it is read as strict.
+func loadRules(ctx context.Context, repos []*dispatch.Repo, w io.Writer) {
+	for _, r := range repos {
+		if err := r.LoadRules(ctx); err != nil {
+			fmt.Fprintf(w, "%s: could not read branch rules, shown as strict: %v\n", r.Name, err)
+		}
+	}
 }
 
 type pauseCmd struct{}
