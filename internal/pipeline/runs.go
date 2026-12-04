@@ -204,6 +204,9 @@ type Exit struct {
 	Result   agentrun.Result
 	TimedOut bool // killed at the run timeout
 	Lost     bool // the dispatcher restarted or stopped while it ran
+	// Infra: the container runtime failed to run the agent (InfraExit), the
+	// factory's fault, not the run's.
+	Infra bool
 }
 
 // Outcome kinds.
@@ -229,11 +232,16 @@ type Outcome struct {
 // run never started, and a later tick may start it.
 var ErrNetwork = errors.New("network call failed")
 
+// ErrInfra marks an error of the container runtime (InfraFailure): docker is
+// down, or a network, image or volume it needs is missing.
+var ErrInfra = errors.New("container runtime failed")
+
 // LaunchFailure is the outcome kind of a run whose launch failed with err:
-// Interrupted when a network call failed or the dispatcher is stopping,
-// which is not the run's fault and counts no failure; else Failed.
+// Interrupted when a network call or the container runtime failed or the
+// dispatcher is stopping, which is not the run's fault and counts no
+// failure; else Failed.
 func LaunchFailure(err error) string {
-	if errors.Is(err, ErrNetwork) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, ErrNetwork) || errors.Is(err, ErrInfra) || errors.Is(err, context.Canceled) {
 		return Interrupted
 	}
 	return Failed
@@ -247,7 +255,7 @@ func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
 		switch {
 		case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
 			return Outcome{Kind: ResumeFailed}
-		case errors.As(e.Result.Err, &limit) || e.Lost:
+		case errors.As(e.Result.Err, &limit) || e.Lost || e.Infra:
 			return Outcome{Kind: Interrupted, Mode: runrec.ModeInterrupted}
 		}
 		mode := runrec.ModeCrash

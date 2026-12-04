@@ -1,0 +1,128 @@
+package pipeline
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/ericschaal/factory/internal/contract"
+)
+
+// ---- runs in containers ----
+
+// InfraExit reports whether an agent run that ended with code and no result
+// never ran: docker run exits 125 when docker itself fails (no daemon, a
+// missing image, network or volume), before the agent starts.
+func InfraExit(code int, hasResult bool) bool { return code == 125 && !hasResult }
+
+// infraSigns are what the docker CLI says when the runtime, not the step,
+// failed.
+var infraSigns = []string{
+	"cannot connect to the docker daemon",
+	"is the docker daemon running",
+	"no such image",
+	"pull access denied",
+	"manifest unknown",
+	"no such volume",
+	"network factory-runs not found",
+	"error response from daemon",
+}
+
+// InfraFailure reports whether a docker command that exited with code and
+// printed stderr failed for the runtime's sake rather than the step's own:
+// exit 125 is docker's, and the daemon's own errors are named in stderr.
+func InfraFailure(code int, stderr string) bool {
+	if code == 125 {
+		return true
+	}
+	s := strings.ToLower(stderr)
+	for _, sign := range infraSigns {
+		if strings.Contains(s, sign) {
+			return true
+		}
+	}
+	return false
+}
+
+// Reuse is what to do with a workspace a bead already has before a run.
+type Reuse int
+
+const (
+	ReuseNew     Reuse = iota // there is none: clone a new one
+	ReuseKeep                 // keep it: its branch has everything origin's has
+	ReuseReplace              // replace it with a new clone: origin moved on and it has nothing of its own uncommitted
+	ReuseRefuse               // neither: it would lose work (WorkspaceFacts.Refusal says why)
+)
+
+// WorkspaceFacts is what the host knows of a bead's workspace: its branch's
+// head as fetched from it, and how that head relates to origin's branch.
+type WorkspaceFacts struct {
+	Exists    bool
+	RemoteHas bool // origin has the branch
+	RemoteIn  bool // origin's branch is in the workspace's head
+	HeadIn    bool // the workspace's head is in origin's branch
+	Clean     bool // the workspace's hint that nothing is uncommitted
+}
+
+// DecideReuse keeps a bead's workspace across runs (a resumed or retried run
+// keeps its work) unless origin's branch moved past it, as GitHub's update
+// of a branch does: then a run would build on a stale branch and its push be
+// refused, so a workspace with nothing uncommitted is replaced by a new clone
+// and one with uncommitted work, or whose branch diverged, is refused.
+func DecideReuse(f WorkspaceFacts) Reuse {
+	switch {
+	case !f.Exists:
+		return ReuseNew
+	case !f.RemoteHas || f.RemoteIn:
+		return ReuseKeep
+	case f.HeadIn && f.Clean:
+		return ReuseReplace
+	}
+	return ReuseRefuse
+}
+
+// Refusal says why DecideReuse refused f.
+func (f WorkspaceFacts) Refusal(branch string) string {
+	if f.HeadIn {
+		return fmt.Sprintf("the bead's workspace cannot fast-forward to origin/%s: it has uncommitted changes", branch)
+	}
+	return fmt.Sprintf("the bead's workspace cannot fast-forward to origin/%s: they diverged", branch)
+}
+
+// AllowWorkflows is the bead label that lets a run's change touch .github/.
+const AllowWorkflows = "allow:github"
+
+// GuardWorkflows returns the files under .github/ in touched, the files a
+// PR changes, unless the bead's labels allow it: workflows run with the
+// repository's secrets on GitHub, so a change to them is the lead's to allow.
+func GuardWorkflows(touched, labels []string) []string {
+	if slices.Contains(labels, AllowWorkflows) {
+		return nil
+	}
+	var out []string
+	for _, f := range touched {
+		if f == ".github" || strings.HasPrefix(f, ".github/") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// WorkflowQuestion asks the lead about a change to files under .github/
+// that GuardWorkflows held back.
+func WorkflowQuestion(files []string) *contract.Question {
+	shown := files
+	if len(shown) > 5 {
+		shown = append(slices.Clone(shown[:5]), fmt.Sprintf("and %d more", len(files)-5))
+	}
+	return &contract.Question{
+		Proposal: "The change edits the repository's CI workflows, which run with its secrets. I'll take those edits out and hand the rest over.",
+		Ask:      "The run's commits change " + strings.Join(shown, ", ") + ", and only a bead labelled " + AllowWorkflows + " may change .github/. Nothing was pushed.",
+		Options: []contract.Option{
+			{Choice: "Take the workflow edits out", Consequence: "the next run reverts them and hands over the rest."},
+			{Choice: "Allow them: label the bead " + AllowWorkflows + ", then answer", Consequence: "the next run hands the change over as it is.", Lead: contract.LeadActs},
+		},
+		Pick: "A",
+		Why:  "a workflow change is rarely what a bead is for, and it runs with the repository's secrets.",
+	}
+}

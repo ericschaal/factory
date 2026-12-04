@@ -23,6 +23,7 @@ func TestLaunchFailure(t *testing.T) {
 		{"fetch failed", fmt.Errorf("git fetch: %w: %w", ErrNetwork, errors.New("exit status 128")), Interrupted},
 		{"network, wrapped twice", fmt.Errorf("prepare: %w", fmt.Errorf("find PR: %w", ErrNetwork)), Interrupted},
 		{"dispatcher stopping", fmt.Errorf("git fetch: %w", context.Canceled), Interrupted},
+		{"docker down", fmt.Errorf("clone step: %w: %w", ErrInfra, errors.New("exit status 125")), Interrupted},
 		{"setup failed", errors.New(`setup "make" failed: exit status 2`), Failed},
 		{"unknown provider", errors.New(`unknown provider "missing"`), Failed},
 		{"deadline is no network mark", context.DeadlineExceeded, Failed},
