@@ -166,6 +166,53 @@ func TestImplementBriefUnpushedCommits(t *testing.T) {
 	}
 }
 
+func TestImplementBriefStoppedModel(t *testing.T) {
+	const needle = "stopped at a usage limit"
+	cases := []struct {
+		name  string
+		mode  string
+		model string
+		want  []string // parts that must appear on one line; nil: no such line
+	}{
+		{"no stopped run", "new", "", nil},
+		{"whitespace stopped model", "new", "  \t\n ", nil},
+		{"new run took over", "new", "claude:claude-sonnet-5-5",
+			[]string{"A run on claude:claude-sonnet-5-5 stopped at a usage limit", "commits", "edits", "in the worktree"}},
+		{"changes run took over", "changes", "agy:gemini-4",
+			[]string{"A run on agy:gemini-4 stopped at a usage limit", "commits", "edits", "in the worktree"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := implementInput(c.mode)
+			in.StoppedModel = c.model
+			brief := in.Brief()
+			var matches []string
+			for _, ln := range strings.Split(brief, "\n") {
+				if strings.Contains(ln, needle) {
+					matches = append(matches, ln)
+				}
+			}
+			if c.want == nil {
+				if len(matches) > 0 {
+					t.Errorf("brief has stopped-run line(s) %q:\n%s", matches, brief)
+				}
+				return
+			}
+			if len(matches) != 1 {
+				t.Fatalf("got %d stopped-run lines (%q), want 1:\n%s", len(matches), matches, brief)
+			}
+			rest := matches[0]
+			for _, w := range c.want {
+				i := strings.Index(rest, w)
+				if i < 0 {
+					t.Fatalf("line %q lacks %q after the earlier parts", matches[0], w)
+				}
+				rest = rest[i+len(w):]
+			}
+		})
+	}
+}
+
 func TestPRBodyAndReply(t *testing.T) {
 	in := implementInput("new")
 	r := done(in, "0123456789abcdef")
