@@ -112,6 +112,18 @@ func (d *Dispatcher) runOf(r *Repo, b *beads.Bead) *liveRun {
 	return nil
 }
 
+// runsOn is every live run of this dispatcher in r on bead id, whether or not
+// it still holds the bead's claim.
+func (d *Dispatcher) runsOn(r *Repo, id string) []*liveRun {
+	var out []*liveRun
+	for _, lr := range d.liveIn(r) {
+		if lr.bead.ID == id {
+			out = append(out, lr)
+		}
+	}
+	return out
+}
+
 func (d *Dispatcher) liveIn(r *Repo) []*liveRun {
 	var out []*liveRun
 	for _, lr := range d.liveRuns() {
@@ -358,7 +370,9 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 		d.logf("%s %s: release dropped run %s, recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
 		return
 	}
-	r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
+	if len(d.runsOn(r, lr.bead.ID)) == 0 {
+		r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
+	}
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
 		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id), Usage: lr.spent()})
 }

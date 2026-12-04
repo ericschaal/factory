@@ -20,9 +20,10 @@ const (
 	// hand, or a run recover has not freed yet); the drop waits until it is
 	// released, so no branch is deleted under it.
 	DropWaitRun
-	// DropStopRun: a live run of this dispatcher holds the bead; stop it.
-	// Its end frees the claim without applying anything, and a later tick
-	// drops the bead.
+	// DropStopRun: a live run of this dispatcher is running on the bead
+	// (whether or not it still holds the claim); stop it. Its end frees any
+	// claim it holds without applying anything, and a later tick drops the
+	// bead.
 	DropStopRun
 	// DropClosed: the bead is closed already, dropped, merged or otherwise.
 	DropClosed
@@ -32,7 +33,7 @@ const (
 const LeadDrop = "the lead asked for it"
 
 // DropRequest decides a bead with a drop request, from the bead as listed
-// just now; live says whether its claim is a live run of this dispatcher.
+// just now; live says whether this dispatcher has a live run on the bead.
 func DropRequest(b *beadtype.Bead, live bool) DropStep {
 	switch {
 	case b.Status == "closed":

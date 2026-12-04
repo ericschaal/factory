@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -463,6 +464,109 @@ func TestE2EDropStopsLiveRun(t *testing.T) {
 	}
 	if h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 1 {
 		t.Errorf("events %d, notices %d; want one of each", h.closedEvents(id, "dropped"), h.dropNotices())
+	}
+}
+
+// A drop request on a bead with a live run whose claim was cleared or taken
+// over still stops the run once and leaves the worktree intact until the run
+// ends; once the run ends and no other claim holds the bead, a later tick
+// drops it.
+func TestE2EDropStopsLiveRunAfterClaimLost(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   string
+		assignee string
+		waits    bool // after the run ends, DropWaitRun holds until the claim is released
+	}{
+		{"claim cleared", "open", "", false},
+		{"another assignee", "in_progress", "eric", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			release := make(chan struct{})
+			closeRelease := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(closeRelease)
+			h.be.script = func(agent.Spec) script {
+				return func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agentrun.Result {
+					<-killed
+					<-release
+					return h.implement(ctx, s, killed)
+				}
+			}
+			id := h.bead("Unclaimed", "u.txt", "u\n")
+			h.d.Tick(h.ctx)
+			h.be.mu.Lock()
+			runs := slices.Clone(h.be.runs)
+			h.be.mu.Unlock()
+			if len(runs) != 1 {
+				t.Fatalf("%d runs started, want 1", len(runs))
+			}
+			fr := runs[0]
+			lr := h.d.liveRuns()[0]
+			wt := h.r.Git.WorktreePath(id)
+			if !exists(wt) {
+				t.Fatalf("worktree %s missing before drop", wt)
+			}
+			if err := h.bd.Update(h.ctx, id, lr.id, beads.Update{Status: "open", Assignee: beads.Ptr("")}); err != nil {
+				t.Fatal(err)
+			}
+			if c.status != "open" || c.assignee != "" {
+				if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: c.status, Assignee: beads.Ptr(c.assignee)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.request(id)
+
+			h.d.Tick(h.ctx)
+			h.d.Tick(h.ctx)
+			for deadline := time.Now().Add(5 * time.Second); fr.kills.Load() == 0 && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if n := fr.kills.Load(); n != 1 {
+				t.Fatalf("Kill called %d times over two ticks, want 1", n)
+			}
+			if b := h.show(id); b.Status != c.status || b.Assignee != c.assignee || !b.Has(beads.DropRequested) {
+				t.Fatalf("bead after drop tick: status %s, assignee %q, labels %v; want %s / %q with drop-requested",
+					b.Status, b.Assignee, b.Labels, c.status, c.assignee)
+			}
+			if !exists(wt) {
+				t.Fatalf("worktree %s removed while its run is still alive", wt)
+			}
+
+			closeRelease()
+			for deadline := time.Now().Add(5 * time.Second); len(lr.done) == 0 && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			h.d.reapRuns(h.ctx)
+			if recs := h.records(id); len(recs) != 0 {
+				t.Errorf("records written for the stopped run: %+v", recs)
+			}
+			if c.waits {
+				h.tick()
+				if b := h.show(id); b.Status != c.status || b.Assignee != c.assignee {
+					t.Fatalf("bead dropped while held by %q: status %s, assignee %q", c.assignee, b.Status, b.Assignee)
+				}
+				if !exists(wt) {
+					t.Fatalf("worktree %s removed while held by %q", wt, c.assignee)
+				}
+				if err := h.bd.Update(h.ctx, id, c.assignee, beads.Update{Status: "open", Assignee: beads.Ptr("")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.tick()
+			h.assertDroppedUnpushed(id)
+			if n := fr.kills.Load(); n != 1 {
+				t.Errorf("Kill called %d times in all, want 1", n)
+			}
+			if len(h.be.specs) != 1 {
+				t.Errorf("%d runs started, want 1", len(h.be.specs))
+			}
+			if h.closedEvents(id, "dropped") != 1 || h.dropNotices() != 1 {
+				t.Errorf("events %d, notices %d; want one of each", h.closedEvents(id, "dropped"), h.dropNotices())
+			}
+		})
 	}
 }
 

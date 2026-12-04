@@ -17,7 +17,12 @@ func TestDropRequest(t *testing.T) {
 		{"blocked on the lead", "blocked", "", false, DropNow},
 		{"deferred", "deferred", "", false, DropNow},
 		{"a live run holds it", "in_progress", "factory-run-1", true, DropStopRun},
+		{"a live run, claim cleared", "open", "", true, DropStopRun},
+		{"a live run, assignee cleared", "in_progress", "", true, DropStopRun},
+		{"a live run, another assignee", "in_progress", "eric", true, DropStopRun},
 		{"a dead run holds it", "in_progress", "factory-run-1", false, DropWaitRun},
+		{"in_progress, no assignee", "in_progress", "", false, DropWaitRun},
+		{"open, assigned", "open", "eric", false, DropWaitRun},
 		{"held by hand", "in_progress", "eric", false, DropWaitRun},
 		{"closed", "closed", "", false, DropClosed},
 	}
