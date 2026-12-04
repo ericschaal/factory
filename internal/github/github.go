@@ -253,6 +253,49 @@ func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error
 	return out, err
 }
 
+// PRSummary is a PR as a list shows it.
+type PRSummary struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	HeadRefName string `json:"headRefName"`
+	URL         string `json:"url"`
+}
+
+// PRList lists this repo's PRs in state (open, closed, merged or all), newest
+// first, at most limit.
+func (c *Client) PRList(ctx context.Context, state string, limit int) ([]PRSummary, error) {
+	var out []PRSummary
+	err := c.ghJSON(ctx, &out, "pr", "list", "--state", state, "--limit", strconv.Itoa(limit),
+		"--json", "number,title,state,headRefName,url")
+	return out, err
+}
+
+// PRDiff is a PR's diff.
+func (c *Client) PRDiff(ctx context.Context, number int) (string, error) {
+	out, err := c.gh(ctx, nil, "pr", "diff", strconv.Itoa(number))
+	return string(out), err
+}
+
+// IssueList lists this repo's issues in state (open, closed or all), newest
+// first, at most limit, without their comments.
+func (c *Client) IssueList(ctx context.Context, state string, limit int) ([]Issue, error) {
+	var out []Issue
+	err := c.ghJSON(ctx, &out, "issue", "list", "--state", state, "--limit", strconv.Itoa(limit),
+		"--json", "number,title,state,url,author")
+	return out, err
+}
+
+// IssueView reads one of this repo's issues with its comments.
+func (c *Client) IssueView(ctx context.Context, number int) (*Issue, error) {
+	var out Issue
+	if err := c.ghJSON(ctx, &out, "issue", "view", strconv.Itoa(number),
+		"--json", "number,title,body,state,url,closedAt,author,comments"); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // EnsureLabel creates label on repo, or updates it if it exists.
 func (c *Client) EnsureLabel(ctx context.Context, repo, label, description string) error {
 	_, err := c.gh(ctx, nil, "label", "create", label, "-R", repo, "--force", "--description", description)

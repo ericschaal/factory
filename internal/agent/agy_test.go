@@ -387,8 +387,8 @@ func TestStartRefusesUncontained(t *testing.T) {
 			}
 		})
 	}
-	if _, err := (&Claude{Bin: bin}).Interactive(Spec{Dir: dir, Model: "m"}); !errors.Is(err, errUncontained) {
-		t.Errorf("Interactive = %v, want errUncontained", err)
+	if _, err := (&Claude{Bin: bin}).Interactive(Spec{Dir: dir, Model: "m", Confined: true}); !errors.Is(err, errUncontained) {
+		t.Errorf("Interactive with no sandbox = %v, want errUncontained", err)
 	}
 	if _, err := os.Stat(bin + ".ran"); err == nil {
 		t.Error("the agent ran")

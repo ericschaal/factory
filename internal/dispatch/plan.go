@@ -19,9 +19,9 @@ import (
 	"github.com/ericschaal/factory/internal/schema"
 )
 
-// The product owner's cards go through one door: a contract.Plan, checked
+// The product owner's beads go through one door: a contract.Plan, checked
 // whole against the beads that exist, then filed or groomed into the Backlog
-// here. Filing never selects: a ready card waits in the Backlog until the
+// here. Filing never selects: a ready bead waits in the Backlog until the
 // lead selects it (Select), which is the one yes that puts work in the
 // pipeline.
 
@@ -50,7 +50,7 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) 
 	return p, p.Check(byID, byTitle)
 }
 
-// ApplyPlan files and grooms a checked plan's cards into the Backlog,
+// ApplyPlan files and grooms a checked plan's beads into the Backlog,
 // parents and deps first, writes a run record on each, and returns a table
 // of what it did with any lint warnings. model and session say who planned
 // ("interactive" when a person drove the session).
@@ -68,7 +68,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tready\trisks")
 	var warnings []string
 	for _, pb := range p.Order() {
-		branch := "" // the branch this card adopts when selected
+		branch := "" // the branch this bead adopts when selected
 		if p.Adopt != nil && p.Adopt.Key == pb.Key {
 			branch = p.Adopt.Branch
 		}
@@ -124,7 +124,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
 			}
 			u.IfStatus = cur.Status
-			// The plan's gate replaces the one the card had.
+			// The plan's gate replaces the one the bead had.
 			for _, l := range cur.Labels {
 				if (l == beads.Ready || cur.Adopts() != "" && l == beads.AdoptLabel(cur.Adopts())) && !slices.Contains(gate, l) {
 					u.Remove = append(u.Remove, l)
@@ -154,9 +154,9 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 	return b.String(), nil
 }
 
-// Select is the lead's yes on a Backlog card: if it may be selected
+// Select is the lead's yes on a Backlog bead: if it may be selected
 // (pipeline.Selectable), it takes its stage, and the risks it names are
-// allowed, in one guarded write; a card that adopts a branch has the
+// allowed, in one guarded write; a bead that adopts a branch has the
 // branch's PR found or opened first. It says what it did.
 func Select(ctx context.Context, r *Repo, id string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
@@ -229,9 +229,9 @@ func adopt(ctx context.Context, r *Repo, branch, id, title, description, accepta
 	return r.GH.CreatePR(ctx, branch, r.Cfg.Repo.DefaultBranch, title, body)
 }
 
-// ReadyCards lists the Backlog cards waiting for the lead's select, with the
+// ReadyBeads lists the Backlog beads waiting for the lead's select, with the
 // risks selecting each allows; "" when there are none.
-func ReadyCards(ctx context.Context, r *Repo) (string, error) {
+func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	bs, err := r.BD.List(ctx, "open,deferred", "")
 	if err != nil {
 		return "", err
