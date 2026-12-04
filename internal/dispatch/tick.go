@@ -592,15 +592,15 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind
 	d.send(ctx, n.Message())
 }
 
-// noticeNewBeads logs bead.filed for beads created since the log began.
+// noticeNewBeads logs bead.filed once per bead created since the log began.
 func (d *Dispatcher) noticeNewBeads(ctx context.Context, r *Repo) {
 	all, err := r.BD.List(ctx, "", "")
 	if err != nil {
 		return
 	}
 	for _, b := range all {
-		if b.CreatedAt.After(r.Log.First) {
-			_, _ = r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: strings.Join(b.Labels, " ")})
+		if b.CreatedAt.After(r.Log.First) && !b.Has(beads.DropRequested) && !r.Log.SeenEvent(b.ID, events.BeadFiled) {
+			_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: strings.Join(b.Labels, " ")})
 		}
 	}
 }

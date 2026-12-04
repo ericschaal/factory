@@ -54,6 +54,7 @@ const (
 	MergeRefused    = "merge.refused"
 	MergeStuck      = "merge.stuck"
 	StateUnreadable = "state.unreadable"
+	DropRequested   = "drop.requested"
 	DropFailed      = "drop.failed"
 	PlanStarted     = "plan.started"
 	PlanEnded       = "plan.ended"   // a headless plan run ended: its reply went to the lead, or it was lost to a restart
@@ -92,6 +93,8 @@ type Log struct {
 	Tee io.Writer
 	// seen indexes bead/event/detail for Once, seeded from the file.
 	seen map[string]bool
+	// seenEvent indexes bead/event (any detail) for SeenEvent, seeded from the file.
+	seenEvent map[string]bool
 	// starts is the time of each model's latest run.started, seeded from
 	// the file.
 	starts map[string]time.Time
@@ -99,11 +102,12 @@ type Log struct {
 	First time.Time
 }
 
-func key(e Event) string { return e.Bead + "\x00" + e.Event + "\x00" + e.Detail }
+func key(e Event) string              { return e.Bead + "\x00" + e.Event + "\x00" + e.Detail }
+func eventKey(bead, ev string) string { return bead + "\x00" + ev }
 
 // Open returns the log for a repo.
 func Open(repoPath, repoName string) *Log {
-	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
+	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
 	evs, _ := Read(l.path)
 	for i, e := range evs {
 		if i == 0 {
@@ -118,6 +122,7 @@ func Open(repoPath, repoName string) *Log {
 // shared yet.
 func (l *Log) index(e Event) {
 	l.seen[key(e)] = true
+	l.seenEvent[eventKey(e.Bead, e.Event)] = true
 	if e.Event == RunStarted && e.Model != "" && e.Time.After(l.starts[e.Model]) {
 		l.starts[e.Model] = e.Time
 	}
@@ -135,6 +140,14 @@ func (l *Log) Seen(bead, event, detail string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.seen[key(Event{Bead: bead, Event: event, Detail: detail})]
+}
+
+// SeenEvent reports whether an event with the same bead and name is in the
+// log, with any detail.
+func (l *Log) SeenEvent(bead, event string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seenEvent[eventKey(bead, event)]
 }
 
 // Once adds e unless the log already has the same bead, name and detail. It

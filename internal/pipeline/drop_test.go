@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -78,6 +79,43 @@ func TestDropPR(t *testing.T) {
 			}
 			if got := DropPR(p, LeadDrop); got != c.want {
 				t.Errorf("got %#v, want %#v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestDropLabels(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{name: "none"},
+		{
+			name:   "stage and drop-requested",
+			labels: []string{"area:cli", beadtype.StageImplement, beadtype.DropRequested, "size:s"},
+			want:   []string{beadtype.StageImplement, beadtype.DropRequested},
+		},
+		{
+			name:   "waiting on the lead",
+			labels: []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested, beadtype.TierAdvanced},
+			want:   []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested},
+		},
+		{
+			name:   "multiple stage labels",
+			labels: []string{beadtype.StageImplement, beadtype.StageCI},
+			want:   []string{beadtype.StageImplement, beadtype.StageCI},
+		},
+		{
+			name:   "non-pipeline labels kept",
+			labels: []string{"area:ui", "size:m", beadtype.TierAdvanced, Refined},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := DropLabels(&beadtype.Bead{Labels: c.labels})
+			if !slices.Equal(got, c.want) {
+				t.Errorf("DropLabels(%v) = %v, want %v", c.labels, got, c.want)
 			}
 		})
 	}

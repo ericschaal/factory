@@ -320,8 +320,9 @@ func Drop(ctx context.Context, r *Repo, id string) (string, error) {
 }
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
-// request on it in one update. live says whether a claim is a live run of
-// the caller. It returns the bead as read and what DropRequest decided.
+// request on it in one update and logs drop.requested when it was not already
+// requested. live says whether a claim is a live run of the caller. It
+// returns the bead as read and what DropRequest decided.
 func requestDrop(ctx context.Context, r *Repo, id string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -333,6 +334,9 @@ func requestDrop(ctx context.Context, r *Repo, id string, live func(*beads.Bead)
 	}
 	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
 		return nil, 0, err
+	}
+	if !b.Has(beads.DropRequested) {
+		_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.DropRequested, Detail: b.Stage()})
 	}
 	return b, step, nil
 }
@@ -350,7 +354,8 @@ func tooLateToDrop(tag string, b *beads.Bead) string {
 
 // dropBead is the one drop step: close the bead's PR with a comment if it
 // is open, remove the worktree and branches, take the beads it blocks out of
-// the queue (unreadyDependents), close the bead as dropped for why. A PR that
+// the queue (unreadyDependents), close the bead as dropped for why, and strip
+// its pipeline labels. A PR that
 // merged first is closed out as merged instead, and dropped is false; unless
 // stateErr says v.State was not read, as the close-out would file none of its
 // follow-ups: then the bead is left alone, request and all, and the lead told
@@ -390,6 +395,11 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	}
 	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
 		return false, nil, err
+	}
+	if remove := pipeline.DropLabels(b); len(remove) > 0 {
+		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: remove}); err != nil {
+			d.logf("%s %s: strip labels: %v", r.Name, b.ID, err)
+		}
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
 	return true, dependents, nil
