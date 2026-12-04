@@ -1,0 +1,164 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/container"
+)
+
+// Container runs a run's agent in a throwaway Docker container
+// (docs/containers.md) instead of on the host. The container is the
+// boundary, so the agent runs with every permission and no tool lists, and
+// no host path in the Spec reaches it: it works in the clone at
+// container.RepoDir of the run's volume, which Start refuses to run without.
+type Container struct {
+	Image   string
+	RunID   string // names the run's volume and containers
+	Mirror  string // host folder of the repo's bare mirror
+	Limits  container.Limits
+	EnvFile string // host file of the model's credentials, KEY=value lines; or ""
+	// AgyAuth is a docker volume holding a signed-in ~/.gemini, copied into
+	// an agy run's volume at each start; or "".
+	AgyAuth string
+	// Inputs are host files delivered to container.InputDir, by their base
+	// names, which must differ, before the agent starts: a prompt names them
+	// there.
+	Inputs []string
+}
+
+// contained reports whether s runs in a container. A confined run stays on
+// the host: its allowed commands read bd and GitHub with the lead's
+// credentials.
+func contained(s Spec) bool { return s.Container != nil && !s.Confined }
+
+// stepDeadline bounds each short step that runs before the agent.
+const stepDeadline = 2 * time.Minute
+
+func (c *Container) step() container.Step {
+	return container.Step{RunID: c.RunID, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
+}
+
+// check refuses a run whose volume is missing, since mounting it would
+// make it empty, or whose inputs would land on the same file.
+func (c *Container) check(ctx context.Context) error {
+	seen := map[string]string{}
+	for _, f := range c.Inputs {
+		if other, ok := seen[filepath.Base(f)]; ok {
+			return fmt.Errorf("inputs %s and %s would both be %s in the run", other, f, filepath.Base(f))
+		}
+		seen[filepath.Base(f)] = f
+	}
+	vol := container.Volume(c.RunID)
+	ok, err := container.Docker{}.VolumeExists(ctx, vol)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("run %s has no volume %s: clone the run into it first", c.RunID, vol)
+	}
+	return nil
+}
+
+// deliver writes c.Inputs into the run volume.
+func (c *Container) deliver(ctx context.Context) error {
+	for _, f := range c.Inputs {
+		args, err := container.InputArgs(c.step(), filepath.Base(f))
+		if err != nil {
+			return err
+		}
+		in, err := os.Open(f)
+		if err != nil {
+			return err
+		}
+		err = container.Docker{}.RunInput(ctx, in, args...)
+		in.Close()
+		if err != nil {
+			return fmt.Errorf("delivering %s to the run: %w", f, err)
+		}
+	}
+	return nil
+}
+
+// dockerArgs is the docker command line that runs cmd as s's agent in the
+// container name, with vars (KEY=value) and s.Env set in it and mounts
+// added. The values travel in the docker CLI's environment (containerEnv):
+// the command line names them only.
+func dockerArgs(s Spec, name string, cmd, vars []string, mounts []container.SubpathMount) ([]string, error) {
+	c := s.Container
+	var names []string
+	for _, kv := range slices.Concat(vars, s.Env) {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			return nil, fmt.Errorf("env %q: want KEY=value", kv)
+		}
+		if !slices.Contains(names, k) {
+			names = append(names, k)
+		}
+	}
+	return container.AgentArgs(container.Agent{RunID: c.RunID, Name: name, Image: c.Image, Mirror: c.Mirror,
+		Env: names, EnvFile: c.EnvFile, Mounts: mounts, Limits: c.Limits, Cmd: cmd})
+}
+
+// containerEnv is the docker CLI's environment for s's agent: what docker
+// needs of the dispatcher's, and the values dockerArgs names.
+func containerEnv(s Spec, vars []string) ([]string, error) {
+	return container.HostEnv(os.Environ(), slices.Concat(vars, s.Env))
+}
+
+// startIn checks s's container, runs prepare unless it is nil, delivers s's
+// inputs and starts its agent in its container, with its output in
+// s.LogPath as on the host.
+func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
+	name := container.AgentName(s.Container.RunID)
+	args, err := dockerArgs(s, name, cmd, vars, mounts)
+	if err != nil {
+		return nil, err
+	}
+	env, err := containerEnv(s, vars)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Container.check(ctx); err != nil {
+		return nil, err
+	}
+	if prepare != nil {
+		if err := prepare(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.Container.deliver(ctx); err != nil {
+		return nil, err
+	}
+	return start("docker", args, s, env, parse, nil, name)
+}
+
+// removeTimeout bounds removing a container, so Kill and a restart never
+// wait long on a docker that does not answer.
+const removeTimeout = 15 * time.Second
+
+// removeContainer stops and removes the agent container name, and reports
+// whether there was one: docker prints the name of a container it removed.
+// One that is gone, or that --rm is removing already, is not an error.
+func removeContainer(name string) (bool, error) {
+	if !container.IsAgentName(name) {
+		return false, fmt.Errorf("container %q: not a run's agent container", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+	out, err := container.Docker{}.Output(ctx, "rm", "--force", name)
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "no such container") || strings.Contains(msg, "already in progress") {
+			return false, nil
+		}
+		return false, err
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}

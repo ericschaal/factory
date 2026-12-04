@@ -8,14 +8,44 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// Docker runs the docker CLI, against its current context.
+// Docker runs the docker CLI, against its current context, in HostEnv.
 type Docker struct {
-	Bin string // "" is docker on PATH
+	Bin string   // "" is docker on PATH
+	Env []string // more KEY=value for the CLI, such as values a container is passed by name
+}
+
+// hostEnv are the variables of the dispatcher the docker CLI keeps: where to
+// find docker and its context, config and certificates. The rest of the
+// dispatcher's environment, its tokens among it, stays behind.
+var hostEnv = []string{"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
+
+// HostEnv is the docker CLI's environment: the variables of environ (in
+// os.Environ's form) that docker needs, then extra. An extra variable that
+// would change how docker runs is an error.
+func HostEnv(environ, extra []string) ([]string, error) {
+	var env []string
+	for _, kv := range environ {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(hostEnv, k) {
+			env = append(env, kv)
+		}
+	}
+	for _, kv := range extra {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || !envRe.MatchString(k) {
+			return nil, fmt.Errorf("env %q: want KEY=value", kv)
+		}
+		if slices.Contains(hostEnv, k) || strings.HasPrefix(k, "DOCKER_") {
+			return nil, fmt.Errorf("env %s: the docker CLI's own", k)
+		}
+		env = append(env, kv)
+	}
+	return env, nil
 }
 
 func (d Docker) bin() string {
@@ -54,14 +84,20 @@ func (c *capWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// run runs docker with args, at most max bytes of stdout to w, bounded by
-// ctx only: a build, a clone or a bundle can take longer than sh.Timeout.
-func (d Docker) run(ctx context.Context, w io.Writer, max int64, args ...string) error {
+// run runs docker with args, stdin from in unless it is nil, at most max
+// bytes of stdout to w, bounded by ctx only: a build, a clone or a bundle can
+// take longer than sh.Timeout.
+func (d Docker) run(ctx context.Context, in io.Reader, w io.Writer, max int64, args ...string) error {
+	env, err := HostEnv(os.Environ(), d.Env)
+	if err != nil {
+		return err
+	}
 	cmd := sh.Command(ctx, d.bin(), args...)
+	cmd.Env, cmd.Stdin = env, in
 	var errb bytes.Buffer
 	out, stderr := &capWriter{w: w, left: max}, &capWriter{w: &errb, left: MaxOutput}
 	cmd.Stdout, cmd.Stderr = out, stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	name := d.bin() + " " + strings.Join(args, " ")
 	if err != nil {
 		code := -1
@@ -78,7 +114,13 @@ func (d Docker) run(ctx context.Context, w io.Writer, max int64, args ...string)
 
 // Run runs docker with args, discarding stdout, bounded by ctx only.
 func (d Docker) Run(ctx context.Context, args ...string) error {
-	return d.run(ctx, io.Discard, MaxFile, args...)
+	return d.run(ctx, nil, io.Discard, MaxFile, args...)
+}
+
+// RunInput runs docker with args and in as its stdin, discarding stdout,
+// bounded by ctx only.
+func (d Docker) RunInput(ctx context.Context, in io.Reader, args ...string) error {
+	return d.run(ctx, in, io.Discard, MaxFile, args...)
 }
 
 // Output runs docker with args and returns its stdout, up to MaxOutput,
@@ -87,7 +129,7 @@ func (d Docker) Output(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, sh.Timeout)
 	defer cancel()
 	var b bytes.Buffer
-	err := d.run(ctx, &b, MaxOutput, args...)
+	err := d.run(ctx, nil, &b, MaxOutput, args...)
 	return b.Bytes(), err
 }
 
@@ -99,7 +141,7 @@ func (d Docker) OutputFile(ctx context.Context, file string, args ...string) err
 	if err != nil {
 		return err
 	}
-	err = d.run(ctx, f, MaxFile, args...)
+	err = d.run(ctx, nil, f, MaxFile, args...)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -122,6 +164,16 @@ func (d Docker) Build(ctx context.Context, tag, dockerfile, contextDir string, b
 func (d Docker) ImageExists(ctx context.Context, image string) bool {
 	_, err := d.Output(ctx, "image", "inspect", "--format", "{{.Id}}", image)
 	return err == nil
+}
+
+// VolumeExists reports whether the named volume exists. A container that
+// mounts a missing one gets it made, empty, so callers check first.
+func (d Docker) VolumeExists(ctx context.Context, name string) (bool, error) {
+	_, err := d.Output(ctx, "volume", "inspect", "--format", "{{.Name}}", name)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such volume") {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // VolumeCreate creates a named volume; one that exists is kept.

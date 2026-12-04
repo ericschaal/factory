@@ -14,27 +14,56 @@ import (
 )
 
 // writePID writes a run's pid file: its pid, then the binary the adapter
-// started, so KillStale knows the process to look for whatever the adapter.
-func writePID(path string, pid int, bin string) {
-	_ = os.WriteFile(path, []byte(fmt.Sprintf("%d\n%s\n", pid, filepath.Base(bin))), 0o644)
+// started, so KillStale knows the process to look for whatever the adapter,
+// then the run's container when it has one.
+func writePID(path string, pid int, bin, ctr string) {
+	b := fmt.Sprintf("%d\n%s\n", pid, filepath.Base(bin))
+	if ctr != "" {
+		b += ctr + "\n"
+	}
+	_ = os.WriteFile(path, []byte(b), 0o644)
 }
 
 // KillStale stops a run left behind by an earlier dispatcher, from its pid
-// file. It reports whether a process was found.
+// file, and removes its container. It reports whether a process or a
+// container was found.
 func KillStale(pidPath string) bool {
 	b, err := os.ReadFile(pidPath)
 	if err != nil {
 		return false
 	}
-	pidLine, bin, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-	pid, err := strconv.Atoi(strings.TrimSpace(pidLine))
-	if err != nil || pid <= 0 {
-		return false
+	lines := strings.SplitN(strings.TrimSpace(string(b)), "\n", 3)
+	for len(lines) < 3 {
+		lines = append(lines, "")
 	}
+	pidLine, bin, ctr := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2])
 	// A pid file from before adapters recorded their binary was Claude's.
-	if bin = strings.TrimSpace(bin); bin == "" {
+	if bin == "" {
 		bin = "claude"
 	}
+	found := false
+	if pid, err := strconv.Atoi(pidLine); err == nil && pid > 0 {
+		found = killStale(pidPath, pid, bin)
+	}
+	if ctr == "" {
+		if found {
+			_ = os.Remove(pidPath)
+		}
+		return found
+	}
+	// The container may outlive its docker CLI, so it goes whether or not
+	// the CLI was found, and the pid file stays until it has: a later call
+	// tries again.
+	removed, err := removeContainer(ctr)
+	if err == nil {
+		_ = os.Remove(pidPath)
+	}
+	return found || removed
+}
+
+// killStale stops the process pid of a run's pid file if it is still that
+// run, and reports whether it was.
+func killStale(pidPath string, pid int, bin string) bool {
 	// After a reboot the pid may belong to something else: only signal it if
 	// it is still that run, a process of the adapter's binary that started
 	// when the pid file was written.
@@ -46,7 +75,6 @@ func KillStale(pidPath string) bool {
 	if !isRun(pid, bin, written) {
 		return false
 	}
-	_ = os.Remove(pidPath)
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	for i := 0; i < 20 && isRun(pid, bin, written); i++ {
 		time.Sleep(500 * time.Millisecond)

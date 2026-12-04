@@ -42,7 +42,7 @@ func TestKillStaleAnyAdapter(t *testing.T) {
 	if os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); KillStale(pidFile) {
 		t.Fatal("a pid file with no binary is Claude's, and sleep is not claude")
 	}
-	writePID(pidFile, cmd.Process.Pid, bin)
+	writePID(pidFile, cmd.Process.Pid, bin, "")
 	if !KillStale(pidFile) {
 		t.Fatal("did not find the sleep run")
 	}

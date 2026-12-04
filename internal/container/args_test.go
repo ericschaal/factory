@@ -59,6 +59,8 @@ func TestStepArgs(t *testing.T) {
 	}
 	entry := []string{"--entrypoint", "timeout", "img", "-s", "KILL", "600", "sh", "-c"}
 	ro := "type=volume,src=run-r1,dst=/work,readonly"
+	seedHead := []string{"run", "--rm", "--name", "factory-r1-seed", "--network", "none",
+		"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--user", "0", "--mount", "type=volume,src=run-r1,dst=/work"}
 	with := func(edit func(*Step)) Step { c := s; edit(&c); return c }
 	type fn func() ([]string, error)
 	for name, c := range map[string]struct {
@@ -80,6 +82,25 @@ func TestStepArgs(t *testing.T) {
 			f:    func() ([]string, error) { return BundleArgs(s, "bead/x", base) },
 			want: slices.Concat(head("bundle", ro), entry, []string{bundleScript, "sh", "bead/x", base}),
 		},
+		"input": {
+			f: func() ([]string, error) { return InputArgs(s, "brief.md") },
+			want: slices.Concat([]string{"run", "--interactive"}, head("input", "type=volume,src=run-r1,dst=/work")[1:],
+				entry, []string{inputScript, "sh", "brief.md"}),
+		},
+		"seed with a sign-in": {
+			f: func() ([]string, error) { return SeedArgs(s, "factory-agy-gemini") },
+			want: slices.Concat(seedHead,
+				[]string{"--mount", "type=volume,src=factory-agy-gemini,dst=/auth,readonly"},
+				entry, []string{seedScript, "sh"}),
+		},
+		"seed without": {
+			f:    func() ([]string, error) { return SeedArgs(s, "") },
+			want: slices.Concat(seedHead, entry, []string{seedScript, "sh"}),
+		},
+		"input in a folder":    {f: func() ([]string, error) { return InputArgs(s, "a/b") }, err: "file name"},
+		"input up":             {f: func() ([]string, error) { return InputArgs(s, "..") }, err: "file name"},
+		"input as option":      {f: func() ([]string, error) { return InputArgs(s, "-x") }, err: "file name"},
+		"auth volume a mount":  {f: func() ([]string, error) { return SeedArgs(s, "v,dst=/x") }, err: "comma"},
 		"clone without mirror": {f: func() ([]string, error) { return CloneArgs(s, "", "b", "main") }, err: "needs the mirror"},
 		"relative mirror":      {f: func() ([]string, error) { return CloneArgs(s, "m", "b", "main") }, err: "not an absolute path"},
 		"bad run id":           {f: func() ([]string, error) { return CleanArgs(with(func(s *Step) { s.RunID = "../x" })) }, err: "run id"},
@@ -101,12 +122,13 @@ func TestStepArgs(t *testing.T) {
 func TestAgentArgs(t *testing.T) {
 	base := func() Agent {
 		return Agent{
-			RunID: "r1", Image: "factory-default", Mirror: "/m/repo.git",
+			RunID: "r1", Name: "factory-r1-agent-0123abcd", Image: "factory-default", Mirror: "/m/repo.git",
 			Limits: Limits{CPUs: 2.5, Memory: "8g", PIDs: 4096},
 			Cmd:    []string{"claude", "-p", "hi"},
 		}
 	}
-	head := []string{"run", "--rm", "--init", "--name", "factory-r1", "--network", "factory-runs", "--cap-drop", "NET_RAW",
+	head := []string{"run", "--rm", "--init", "--name", "factory-r1-agent-0123abcd", "--label", "factory.run=r1",
+		"--network", "factory-runs", "--cap-drop", "NET_RAW",
 		"--cpus", "2.5", "--memory", "8g", "--pids-limit", "4096",
 		"--mount", "type=volume,src=run-r1,dst=/work",
 		"--mount", "type=bind,src=/m/repo.git,dst=/mirror,readonly"}
@@ -138,6 +160,9 @@ func TestAgentArgs(t *testing.T) {
 		"no command":        {edit: func(a *Agent) { a.Cmd = nil }, err: "no command"},
 		"relative mirror":   {edit: func(a *Agent) { a.Mirror = "m" }, err: "not an absolute path"},
 		"run id with slash": {edit: func(a *Agent) { a.RunID = "a/b" }, err: "run id"},
+		"no name":           {edit: func(a *Agent) { a.Name = "" }, err: "not a name AgentName"},
+		"another run's":     {edit: func(a *Agent) { a.Name = "factory-r2-agent-0123abcd" }, err: "not a name AgentName"},
+		"the bare run name": {edit: func(a *Agent) { a.Name = "factory-r1" }, err: "not a name AgentName"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := base()
@@ -148,6 +173,32 @@ func TestAgentArgs(t *testing.T) {
 				if slices.Contains(got, bad) {
 					t.Errorf("args have %s", bad)
 				}
+			}
+		})
+	}
+}
+
+func TestAgentName(t *testing.T) {
+	a, b := AgentName("r1"), AgentName("r1")
+	if a == b {
+		t.Errorf("two starts got the same name %s", a)
+	}
+	for name, c := range map[string]struct {
+		in   string
+		want bool
+	}{
+		"made":              {in: a, want: true},
+		"run id with dots":  {in: AgentName("plan-2026.12.04"), want: true},
+		"compose container": {in: "factory-web-1"},
+		"bare run name":     {in: "factory-r1"},
+		"a step's":          {in: "factory-r1-seed"},
+		"option":            {in: "--all"},
+		"short suffix":      {in: "factory-r1-agent-0123"},
+		"upper case suffix": {in: "factory-r1-agent-0123ABCD"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := IsAgentName(c.in); got != c.want {
+				t.Errorf("IsAgentName(%q) = %v, want %v", c.in, got, c.want)
 			}
 		})
 	}
