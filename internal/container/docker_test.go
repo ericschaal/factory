@@ -329,6 +329,70 @@ func TestHostEnv(t *testing.T) {
 	}
 }
 
+// pin pins the docker context name for the rest of the test.
+func pin(t *testing.T, name string) {
+	t.Helper()
+	pinned.Store(&name)
+	t.Cleanup(func() { pinned.Store(nil) })
+}
+
+func TestHostEnvPinned(t *testing.T) {
+	for name, c := range map[string]struct {
+		environ, want []string
+	}{
+		"context set":       {environ: []string{"PATH=/bin", "DOCKER_CONTEXT=colima"}, want: []string{"PATH=/bin", "DOCKER_CONTEXT=colima-factory"}},
+		"context unset":     {environ: []string{"PATH=/bin"}, want: []string{"PATH=/bin", "DOCKER_CONTEXT=colima-factory"}},
+		"DOCKER_HOST":       {environ: []string{"DOCKER_HOST=tcp://x", "DOCKER_CONTEXT=colima"}, want: []string{"DOCKER_HOST=tcp://x", "DOCKER_CONTEXT=colima"}},
+		"DOCKER_HOST empty": {environ: []string{"DOCKER_HOST="}, want: []string{"DOCKER_HOST=", "DOCKER_CONTEXT=colima-factory"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pin(t, "colima-factory")
+			got, err := HostEnv(c.environ, nil)
+			check(t, got, err, c.want, "")
+		})
+	}
+}
+
+// TestPinContext runs a stand-in for docker that shows the context in a file
+// and records the DOCKER_CONTEXT each other call gets: one made after the
+// current context changed still gets the pinned one.
+func TestPinContext(t *testing.T) {
+	dir := t.TempDir()
+	current, seen := filepath.Join(dir, "current"), filepath.Join(dir, "seen")
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"context show\" ]; then cat " + current + "; exit 0; fi\nprintf '%s' \"$DOCKER_CONTEXT\" > " + seen + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(current, []byte("colima-factory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "")
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Cleanup(func() { pinned.Store(nil) })
+	d := Docker{Bin: bin}
+	ctx := context.Background()
+	name, err := PinContext(ctx, d)
+	if err != nil || name != "colima-factory" {
+		t.Fatalf("PinContext = %q, %v", name, err)
+	}
+	if err := os.WriteFile(current, []byte("colima\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Run(ctx, "ps"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(seen); err != nil || string(got) != "colima-factory" {
+		t.Errorf("DOCKER_CONTEXT after the switch = %q, %v; want colima-factory", got, err)
+	}
+
+	t.Setenv("DOCKER_HOST", "tcp://x")
+	pinned.Store(nil)
+	if name, err := PinContext(ctx, d); err != nil || name != "" || pinned.Load() != nil {
+		t.Errorf("PinContext with DOCKER_HOST = %q, %v; want nothing pinned", name, err)
+	}
+}
+
 // TestMergeStep merges the base into a run's clone for real: a clean merge,
 // one already done, and one that stops on conflicts and stays stopped.
 func TestMergeStep(t *testing.T) {
