@@ -151,7 +151,7 @@ func TestOwnerCommand(t *testing.T) {
 			var model string
 			cmd, err := ownerCommand(backends, c.id, func(m string) agent.Spec {
 				model = m
-				return agent.Spec{Dir: "/repo", Model: m, Env: []string{"K=v"}, Confined: true}
+				return agent.Spec{Dir: "/repo", Model: m, Env: []string{"K=v"}, Sandbox: &agent.Sandbox{}}
 			})
 			if c.err != "" {
 				if err == nil || !strings.Contains(err.Error(), c.err) || strings.Contains(err.Error(), "\n") {
@@ -169,50 +169,6 @@ func TestOwnerCommand(t *testing.T) {
 				t.Errorf("dir %q, env has K=v: %t; want the spec's", cmd.Dir, slices.Contains(cmd.Env, "K=v"))
 			}
 		})
-	}
-}
-
-// Nothing the plan session may run selects a card: its bd, git and gh
-// commands only read, and factory beads apply takes a plan and --schema, no
-// more, and files into the Backlog only. Selecting is the lead's.
-func TestOwnerSessionCannotSelect(t *testing.T) {
-	reads := []string{"bd show", "bd list", "bd ready", "bd comments", "git log", "git show", "git diff", "git status",
-		"git grep", "git ls-files", "git blame", "git rev-parse", "gh pr list", "gh pr view", "gh pr diff", "factory beads apply --schema"}
-	s := dispatch.OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
-	for _, rule := range s.AllowedTools {
-		cmd, bash := strings.CutPrefix(rule, "Bash(")
-		cmd = strings.TrimSuffix(strings.TrimSuffix(cmd, ")"), ":*")
-		switch {
-		case !bash && (rule == "Read" || rule == "Grep" || rule == "Glob" || rule == "Edit(//home/plans/repo/**)"):
-		case bash && slices.Contains(reads, cmd):
-		case bash && cmd == "factory beads apply":
-		default:
-			t.Errorf("%s: not known to leave the pipeline alone; show it cannot select a card before allowing it", rule)
-		}
-	}
-	if !slices.Contains(s.DisallowedTools, "Bash(bd comments add:*)") {
-		t.Error("bd comments add is allowed")
-	}
-	var c cli
-	k := newParser(&c, context.Background())
-	var apply *kong.Node
-	for _, n := range k.Model.Children {
-		for _, m := range n.Children {
-			if n.Name == "beads" && m.Name == "apply" {
-				apply = m
-			}
-		}
-	}
-	if apply == nil {
-		t.Fatal("no beads apply command")
-	}
-	var flags []string
-	for _, f := range apply.Flags {
-		flags = append(flags, f.Name)
-	}
-	if slices.Sort(flags); !slices.Equal(flags, []string{"schema"}) || len(apply.Children) != 0 || len(apply.Positional) != 1 {
-		t.Errorf("factory beads apply takes %v, %d subcommands, %d args; a way to select must not be one of them",
-			flags, len(apply.Children), len(apply.Positional))
 	}
 }
 

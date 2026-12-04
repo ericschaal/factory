@@ -2519,7 +2519,7 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 
 // The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
-// branch adopted once the lead selects its card, which the pipeline then
+// branch adopted once the lead selects its bead, which the pipeline then
 // reviews and merges.
 func TestE2EPlanApply(t *testing.T) {
 	h := newHarness(t, 1, true)

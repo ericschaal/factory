@@ -9,8 +9,8 @@
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory drop <id>         ask the dispatcher to drop a bead
-//	factory plan [goal]       talk with the product owner in this repo; it files cards into the Backlog
-//	factory select <id>...    select ready Backlog cards into the pipeline, allowing the risks they name
+//	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
+//	factory select <id>...    select ready Backlog beads into the pipeline, allowing the risks they name
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
@@ -41,9 +41,11 @@ import (
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/initrepo"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/plugin"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // cli is the command line: one struct per command, each with its own --help.
@@ -58,12 +60,13 @@ type cli struct {
 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
 	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
-	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files cards into the Backlog."`
-	Select selectCmd `cmd:"" help:"Select ready Backlog cards into the pipeline, allowing the risks they name."`
+	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
+	Select selectCmd `cmd:"" help:"Select ready Backlog beads into the pipeline, allowing the risks they name."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
 	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
 	Hook   hookCmd   `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
+	MCP    mcpCmd    `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`
 }
 
 func main() {
@@ -243,10 +246,10 @@ func (c dropCmd) Run(ctx context.Context) error {
 }
 
 type selectCmd struct {
-	IDs []string `arg:"" name:"id" help:"Backlog card ids."`
+	IDs []string `arg:"" name:"id" help:"Backlog bead ids."`
 }
 
-// Run selects each card in turn and says what it did; a card that cannot
+// Run selects each bead in turn and says what it did; a bead that cannot
 // be selected is reported and the rest still go.
 func (c selectCmd) Run(ctx context.Context) error {
 	_, repos, err := load(ctx, false)
@@ -529,6 +532,24 @@ func (c doctorCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+type mcpCmd struct {
+	Repo string `required:"" help:"The repo's path, fixed for the server's life."`
+}
+
+// Run serves the door on stdin and stdout until the session ends. The repo
+// comes from the command line factory plan wrote, never from a tool call.
+func (c mcpCmd) Run(ctx context.Context) error {
+	cfg, err := config.LoadRepo(c.Repo)
+	if err != nil {
+		return err
+	}
+	s, err := dispatch.Door(dispatch.NewRepo(c.Repo, cfg), &github.Client{Dir: c.Repo})
+	if err != nil {
+		return err
+	}
+	return s.Run(ctx, &mcp.StdioTransport{})
+}
+
 type hookCmd struct {
 	Pretool pretoolCmd `cmd:"" help:"Judge the tool call on stdin against the policy file named in FACTORY_POLICY; allow everything without one."`
 }
@@ -551,7 +572,7 @@ type applyCmd struct {
 
 // Run checks the whole plan against the repo's beads first, so a rejected
 // plan writes nothing; the errors say what to fix. It files into the
-// Backlog only: the lead selects ready cards with factory select.
+// Backlog only: the lead selects ready beads with factory select.
 func (c applyCmd) Run(ctx context.Context) error {
 	if c.Schema {
 		fmt.Println(dispatch.PlanSchema)
@@ -604,10 +625,11 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 }
 
 // plan opens an interactive product owner in the current repo: plan-beads
-// with the repo's plan model, confined to planning (dispatch.OwnerSession).
+// with the repo's plan model, in the sandbox, with the door to this repo's
+// beads and GitHub (dispatch.OwnerSession).
 // With no goal the skill asks what to plan. The provider's interactive
-// session runs as a child with the terminal and files cards into the
-// Backlog; when it ends, the ready cards waiting for the lead are listed.
+// session runs as a child with the terminal and files beads into the
+// Backlog; when it ends, the ready beads waiting for the lead are listed.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
@@ -621,14 +643,15 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
-	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
-		return dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans)
-	})
+	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(plans, 0o755); err != nil {
+	door := []string{self, "mcp", "--repo", repo}
+	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
+		return dispatch.OwnerSession(repo, model, dir, planPrompt(goal), door)
+	})
+	if err != nil {
 		return err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -640,7 +663,7 @@ func plan(ctx context.Context, goal string) error {
 	if terminated {
 		return errors.New("stopped by SIGTERM")
 	}
-	ready, err := dispatch.ReadyCards(ctx, r)
+	ready, err := dispatch.ReadyBeads(ctx, r)
 	fmt.Print(ready)
 	return err
 }

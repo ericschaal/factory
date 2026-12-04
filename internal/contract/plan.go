@@ -8,8 +8,8 @@ import (
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
-// Plan is what the product owner files into the Backlog: new cards, cards
-// groomed in place, and an optional branch a card adopts when the lead
+// Plan is what the product owner files into the Backlog: new beads, beads
+// groomed in place, and an optional branch a bead adopts when the lead
 // selects it. The product owner hands it to `factory beads apply`, which
 // checks it whole before anything is written. Filing never selects.
 type Plan struct {
@@ -51,7 +51,7 @@ type Existing struct {
 
 // Check holds a structurally valid plan against the beads that exist: every
 // bead meets the bar it claims, references resolve, deps have no cycle,
-// nothing is filed twice, and only Backlog cards nobody works on are
+// nothing is filed twice, and only Backlog beads nobody works on are
 // groomed. byID and byTitle (lower-cased) index the open and recently closed
 // beads.
 func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error {
@@ -271,8 +271,8 @@ func (b PlannedBead) Labels() []string {
 	return out
 }
 
-// Gate are the labels that mark a card the lead may select: Ready, and the
-// branch it adopts when selected (adopt, "" for none). A card not ready gets
+// Gate are the labels that mark a bead the lead may select: Ready, and the
+// branch it adopts when selected (adopt, "" for none). A bead not ready gets
 // none.
 func (b PlannedBead) Gate(adopt string) []string {
 	if !b.Ready {

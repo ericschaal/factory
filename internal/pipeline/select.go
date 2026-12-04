@@ -8,19 +8,19 @@ import (
 )
 
 // Dispatchable reports whether the dispatcher works on the bead: its stage
-// is in the pipeline. A Backlog card has none until the lead selects it.
+// is in the pipeline. A Backlog bead has none until the lead selects it.
 func Dispatchable(b *beadtype.Bead) bool { return beadtype.InPipeline(b.Stage()) }
 
-// Selectable is the stage selecting the Backlog card b gives it
+// Selectable is the stage selecting the Backlog bead b gives it
 // (stage:implement, or stage:ci when it adopts a branch), or why it cannot
-// be selected. The planner marks a card ready when it meets the bar; the
-// card may have been edited by hand since, so what the bar asks of a bead
+// be selected. The planner marks a bead ready when it meets the bar; the
+// bead may have been edited by hand since, so what the bar asks of a bead
 // is checked again here.
 func Selectable(b *beadtype.Bead) (stage string, err error) {
 	var why []string
 	switch {
 	case b.Type == "epic":
-		return "", fmt.Errorf("it is an epic; select its cards instead")
+		return "", fmt.Errorf("it is an epic; select its beads instead")
 	case b.Stage() != "":
 		return "", fmt.Errorf("it is already selected (%s)", b.Stage())
 	case b.Status != "open" && b.Status != "deferred":
