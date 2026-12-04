@@ -114,6 +114,7 @@ func TestParseAgyLog(t *testing.T) {
 	}{
 		{"typed.jsonl", "918c3351-21ca-4312-b301-68774b5b367c", "{\"pwd\":\"/tmp/agyprobe.CYe2\"}\n", `{"pwd":"/tmp/agyprobe.CYe2"}`, false, false},
 		{"resumed.jsonl", "918c3351-21ca-4312-b301-68774b5b367c", "{\"pwd\":\"/tmp/agyprobe.CYe2\"}\n", `{"pwd":"/tmp/agyprobe.CYe2"}`, false, false},
+		{"resumed-run.jsonl", "918c3351-21ca-4312-b301-68774b5b367c", "{\"pwd\":\"/tmp/agyprobe.CYe2\"}\n", `{"pwd":"/tmp/agyprobe.CYe2"}`, false, false},
 		{"not-found.jsonl", "00000000-1111-2222-3333-444444444444", `conversation "00000000-1111-2222-3333-444444444444" not found`, "", true, true},
 	}
 	for _, c := range cases {
@@ -131,6 +132,40 @@ func TestParseAgyLog(t *testing.T) {
 			}
 			if c.file != "not-found.jsonl" && r.Model != "gemini-4-neon-low" {
 				t.Fatalf("model %q", r.Model)
+			}
+		})
+	}
+}
+
+// Usage sums the log's steps: each turn once, though agy's result lines add
+// up the whole conversation. Output is output_tokens, which holds thinking.
+func TestParseAgyLogUsage(t *testing.T) {
+	cases := []struct {
+		file string
+		want agentrun.Usage
+	}{
+		// A fresh run: its last result line's usage.
+		{"typed.jsonl", agentrun.Usage{Input: 14737, Output: 635, CacheRead: 10548, NoPrice: true}},
+		// A repair turn appended to the run's own log: both turns, once each,
+		// which is the last result line's usage.
+		{"resumed.jsonl", agentrun.Usage{Input: 30571, Output: 720, CacheRead: 10548, NoPrice: true}},
+		// A run that resumed an earlier run's conversation in its own log:
+		// its turn only, not the result line's 30571 input tokens.
+		{"resumed-run.jsonl", agentrun.Usage{Input: 30571 - 14737, Output: 720 - 635, CacheRead: 0, NoPrice: true}},
+		// No tokens: no usage at all.
+		{"not-found.jsonl", agentrun.Usage{}},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			f, err := os.Open(filepath.Join("testdata", "agy", c.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			var r agentrun.Result
+			parseAgyLog(f, &r)
+			if r.Usage != c.want {
+				t.Fatalf("usage = %+v, want %+v", r.Usage, c.want)
 			}
 		})
 	}
