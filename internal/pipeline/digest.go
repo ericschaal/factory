@@ -203,8 +203,19 @@ func stuckReason(db DigestBead) string {
 		if db.PR == nil {
 			return "at CI with no PR found"
 		}
-		if m := ghtype.Missing(db.PR.Checks, db.Required); len(m) > 0 {
-			return "required checks never reported: " + strings.Join(m, ", ")
+		ci := ghtype.Evaluate(db.PR.Checks, db.Required)
+		if len(ci.Missing) > 0 {
+			return "required checks never reported: " + strings.Join(ci.Missing, ", ")
+		}
+		var parts []string
+		if len(ci.Failed) > 0 {
+			parts = append(parts, "checks failed: "+strings.Join(checkNames(ci.Failed), ", "))
+		}
+		if len(ci.Pending) > 0 {
+			parts = append(parts, "checks still running: "+strings.Join(checkNames(ci.Pending), ", "))
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "; ")
 		}
 		return "CI has not finished"
 	case beadtype.StageReview:
