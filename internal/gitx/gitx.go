@@ -1,5 +1,5 @@
-// Package gitx holds the git operations the dispatcher needs: worktrees for
-// runs, and the facts the merge line reads (ancestry, clean updates).
+// Package gitx holds the git operations the dispatcher needs: a clone for
+// each run, and the facts the merge line reads (ancestry, clean updates).
 package gitx
 
 import (
@@ -18,6 +18,7 @@ import (
 // Repo is a main checkout.
 type Repo struct {
 	Dir string
+	env []string // more KEY=value for git
 }
 
 func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
@@ -31,18 +32,18 @@ func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
 // repo whose core.hooksPath points at a tracked folder lets a run write the
 // hooks they would otherwise execute (pre-push, post-merge, post-checkout).
 func (r *Repo) gitRaw(ctx context.Context, args ...string) (string, error) {
-	out, err := sh.Run(ctx, r.Dir, nil, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
+	out, err := sh.RunEnv(ctx, r.Dir, r.env, nil, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
 	return string(out), err
 }
 
-// WorktreesDir is where bead worktrees live: ../<repo>.worktrees, next to the
-// main checkout, as implement-bead expects.
+// WorktreesDir is where the runs' clones live: ../<repo>.worktrees, next to
+// the main checkout.
 func (r *Repo) WorktreesDir() string {
 	d := filepath.Clean(r.Dir)
 	return filepath.Join(filepath.Dir(d), filepath.Base(d)+".worktrees")
 }
 
-// WorktreePath is a bead's worktree.
+// WorktreePath is a bead's clone.
 func (r *Repo) WorktreePath(bead string) string { return filepath.Join(r.WorktreesDir(), bead) }
 
 // Fetch fetches origin.
@@ -103,66 +104,244 @@ func firstLine(s string) string {
 	return l
 }
 
-// PrepareWorktree makes sure the bead's branch is checked out in a worktree and
-// returns its path, with symlinks resolved as git lists it, so a created and a
-// reused worktree come back as the same string. It reuses an existing worktree for the branch (a retried
-// run keeps its work), then a local branch, then the remote branch, and
-// otherwise creates branch from origin/<base>. It then fast-forwards the
-// branch to origin/<branch>; a branch that diverged from it is an error.
-func (r *Repo) PrepareWorktree(ctx context.Context, bead, branch, base string) (string, error) {
-	path, err := r.prepareWorktree(ctx, bead, branch, base)
-	if err != nil {
-		return "", err
+// PrepareClone makes sure the bead has a clone of its own with branch checked
+// out, and returns its path, with symlinks resolved, and whether the clone
+// is new. It keeps an existing clone (a retried run keeps its work) unless
+// origin/<branch> has moved past it: then a clone with nothing uncommitted
+// is replaced by a new one, and one with uncommitted changes, or whose
+// branch diverged from origin/<branch>, is an error. A new clone starts at
+// the local branch, else origin/<branch>, else origin/<base>.
+//
+// A run writes its clone's config and hooks, so git never runs in a clone a
+// run has had, only in a new one: the clone's branch is read by fetching it
+// (git upload-pack runs no hook and follows no dangerous setting of the
+// repository it serves), and its files are compared from this repository.
+func (r *Repo) PrepareClone(ctx context.Context, bead, branch, base string) (path string, isNew bool, err error) {
+	if head, _ := r.git(ctx, "symbolic-ref", "-q", "HEAD"); head == "refs/heads/"+branch {
+		return "", false, fmt.Errorf("branch %s is checked out in the main checkout", branch)
 	}
-	// GitHub may have moved the branch (an update from the base), and a run
-	// that builds on a stale branch has its push refused.
-	// Skipped when the branch already has it, so a worktree left mid-merge
-	// by an interrupted run is kept as it is.
+	path = r.WorktreePath(bead)
 	remote := "origin/" + branch
-	if !r.hasRef(ctx, "refs/remotes/"+remote) {
-		return path, nil
+	hasRemote := r.hasRef(ctx, "refs/remotes/"+remote)
+	admin, err := r.worktreeAdmin(ctx, path)
+	if err != nil {
+		return "", false, err
 	}
-	wt := &Repo{Dir: path}
-	if has, err := wt.IsAncestor(ctx, remote, "HEAD"); err != nil || has {
-		return path, err
+	switch {
+	case admin != "":
+		if err := r.retireWorktree(ctx, path, admin); err != nil {
+			return "", false, err
+		}
+	case isClone(path):
+		head, err := r.harvest(ctx, path, branch)
+		if err != nil {
+			return "", false, err
+		}
+		if !hasRemote {
+			return resolved(path), false, nil
+		}
+		// GitHub may have moved the branch (an update from the base), and a
+		// run that builds on a stale branch has its push refused.
+		if has, err := r.IsAncestor(ctx, remote, head); err != nil || has {
+			return resolved(path), false, err
+		}
+		if behind, err := r.IsAncestor(ctx, head, remote); err != nil {
+			return "", false, err
+		} else if !behind {
+			return "", false, fmt.Errorf("%s cannot fast-forward to %s: they diverged", path, remote)
+		}
+		if clean, err := r.cloneClean(ctx, path, head); err != nil {
+			return "", false, err
+		} else if !clean {
+			return "", false, fmt.Errorf("%s cannot fast-forward to %s: it has uncommitted changes", path, remote)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return "", false, err
+		}
+	case dirExists(path):
+		return "", false, fmt.Errorf("%s exists and is not a clone of %s", path, branch)
 	}
-	if _, err := wt.git(ctx, "merge", "--ff-only", "--quiet", remote); err != nil {
-		return "", fmt.Errorf("%s cannot fast-forward to %s: %v", path, remote, err)
+	start := "origin/" + base
+	switch local := r.hasRef(ctx, "refs/heads/"+branch); {
+	case local && hasRemote:
+		start = "refs/heads/" + branch
+		if has, err := r.IsAncestor(ctx, remote, start); err != nil {
+			return "", false, err
+		} else if !has {
+			if behind, err := r.IsAncestor(ctx, start, remote); err != nil {
+				return "", false, err
+			} else if !behind {
+				return "", false, fmt.Errorf("branch %s cannot fast-forward to %s: they diverged", branch, remote)
+			}
+			start = remote
+		}
+	case local:
+		start = "refs/heads/" + branch
+	case hasRemote:
+		start = remote
 	}
-	return path, nil
+	if err := r.clone(ctx, path, start, branch); err != nil {
+		return "", false, err
+	}
+	return resolved(path), true, nil
 }
 
-func (r *Repo) prepareWorktree(ctx context.Context, bead, branch, base string) (string, error) {
-	if p, err := r.worktreeFor(ctx, branch); err != nil {
-		return "", err
-	} else if p != "" {
-		return p, nil
+// startRefs is where clone leaves the commit a new clone starts at, for the
+// clone to fetch: a commit no ref names cannot be fetched.
+const startRefs = "refs/factory/start/"
+
+// clone makes a new clone of this repository at path, with rev checked out:
+// on branch, or detached when branch is "". Its origin is this repository,
+// as last fetched from its own origin: the clone's origin/<x> is this
+// repository's origin/<x>. Its objects are its own copies.
+func (r *Repo) clone(ctx context.Context, path, rev, branch string) error {
+	sha, err := r.git(ctx, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("no commit %s to clone: %w", rev, err)
 	}
-	// Drop registrations whose folder is gone: they would keep the branch
-	// checked out and the path taken, so `worktree add` would refuse both.
-	if _, err := r.git(ctx, "worktree", "prune"); err != nil {
-		return "", err
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
-	path := r.WorktreePath(bead)
-	if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
-		return "", fmt.Errorf("%s exists and is not a worktree of %s", path, branch)
+	ref := startRefs + filepath.Base(path)
+	if _, err := r.git(ctx, "update-ref", ref, sha); err != nil {
+		return err
 	}
-	if err := os.MkdirAll(r.WorktreesDir(), 0o755); err != nil {
-		return "", err
+	defer func() { _, _ = r.git(context.WithoutCancel(ctx), "update-ref", "-d", ref) }()
+	if _, err := r.git(ctx, "init", "--quiet", path); err != nil {
+		return err
 	}
-	var err error
-	switch {
-	case r.hasRef(ctx, "refs/heads/"+branch):
-		_, err = r.git(ctx, "worktree", "add", path, branch)
-	case r.hasRef(ctx, "refs/remotes/origin/"+branch):
-		_, err = r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+branch)
-	default:
-		_, err = r.git(ctx, "worktree", "add", "-b", branch, path, "origin/"+base)
+	c := &Repo{Dir: path}
+	steps := [][]string{
+		{"remote", "add", "origin", resolved(r.Dir)},
+		{"config", "remote.origin.fetch", "+refs/remotes/origin/*:refs/remotes/origin/*"},
+		{"fetch", "--quiet", "origin"},
+		{"fetch", "--quiet", "origin", ref},
 	}
+	// The identity this repository commits with, when only its own config
+	// gives one.
+	for _, key := range []string{"user.name", "user.email"} {
+		if v, err := r.git(ctx, "config", "--local", "--get", key); err == nil && v != "" {
+			steps = append(steps, []string{"config", key, v})
+		}
+	}
+	if branch != "" {
+		steps = append(steps, []string{"checkout", "--quiet", "-b", branch, sha})
+	} else {
+		steps = append(steps, []string{"checkout", "--quiet", "--detach", sha})
+	}
+	for _, args := range steps {
+		if _, err := c.git(ctx, args...); err != nil {
+			_ = os.RemoveAll(path)
+			return fmt.Errorf("clone for %s: %w", filepath.Base(path), err)
+		}
+	}
+	return nil
+}
+
+// harvest brings branch as the clone at path has it into this repository's
+// branch of the same name, and returns its head.
+func (r *Repo) harvest(ctx context.Context, path, branch string) (string, error) {
+	ref := "refs/heads/" + branch
+	if _, err := r.git(ctx, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", path, "+"+ref+":"+ref); err != nil {
+		return "", fmt.Errorf("reading %s from %s: %w", branch, path, err)
+	}
+	return r.Head(ctx, ref)
+}
+
+// cloneClean reports whether the files of the clone at path are those of
+// commit head, with nothing else that git would list, and no merge is in
+// progress. git compares them from this repository, with an index of its
+// own, so nothing the clone's .git says is followed.
+func (r *Repo) cloneClean(ctx context.Context, path, head string) (bool, error) {
+	if _, err := os.Stat(filepath.Join(path, ".git", "MERGE_HEAD")); err == nil {
+		return false, nil
+	}
+	gitDir, err := r.git(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false, err
+	}
+	tmp, err := os.MkdirTemp("", "factory-index-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(tmp)
+	w := &Repo{Dir: path, env: []string{"GIT_DIR=" + gitDir, "GIT_WORK_TREE=" + path, "GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}}
+	if _, err := w.git(ctx, "read-tree", head); err != nil {
+		return false, err
+	}
+	// The index is head's tree: what differs from it in the files, and what
+	// is in the files and not in it. A submodule has a .git of its own, which
+	// git would otherwise follow.
+	_, _ = w.git(ctx, "update-index", "-q", "--refresh", "--ignore-submodules")
+	changed, err := w.git(ctx, "diff-files", "--name-only", "--ignore-submodules=all")
+	if err != nil || changed != "" {
+		return false, err
+	}
+	untracked, err := w.git(ctx, "ls-files", "--others", "--exclude-standard")
+	return untracked == "", err
+}
+
+// isClone reports whether path is a repository of its own, and
+// isLinkedWorktree whether it is a worktree linked to another's: runs had
+// those before they had clones.
+func isClone(path string) bool { return dirExists(filepath.Join(path, ".git")) }
+
+func isLinkedWorktree(path string) bool {
+	st, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil && st.Mode().IsRegular()
+}
+
+// worktreeAdmin is this repository's own record (its folder under
+// .git/worktrees) of a worktree linked at path, or "" when it has none. What
+// path/.git says does not count: a run writes it.
+func (r *Repo) worktreeAdmin(ctx context.Context, path string) (string, error) {
+	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return "", err
 	}
-	return resolved(path), nil
+	records, err := filepath.Glob(filepath.Join(common, "worktrees", "*", "gitdir"))
+	if err != nil {
+		return "", err
+	}
+	for _, rec := range records {
+		b, err := os.ReadFile(rec)
+		if err != nil {
+			continue
+		}
+		if resolved(filepath.Dir(strings.TrimSpace(string(b)))) == resolved(path) {
+			return filepath.Dir(rec), nil
+		}
+	}
+	return "", nil
+}
+
+// retireWorktree removes the linked worktree at path, which this repository
+// records in admin and whose commits it already has. One with uncommitted
+// changes is an error. A run has had the worktree, so git never reads its
+// .git: its head and a merge in progress are read from admin.
+func (r *Repo) retireWorktree(ctx context.Context, path, admin string) error {
+	b, err := os.ReadFile(filepath.Join(admin, "HEAD"))
+	if err != nil {
+		return err
+	}
+	head := strings.TrimSpace(string(b))
+	if ref, ok := strings.CutPrefix(head, "ref: "); ok {
+		if head, err = r.Head(ctx, ref); err != nil {
+			return err
+		}
+	}
+	clean, err := r.cloneClean(ctx, path, head)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(admin, "MERGE_HEAD")); !clean || err == nil {
+		return fmt.Errorf("%s is a linked worktree with uncommitted changes: commit or discard them, and the next run replaces it with a clone", path)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	_, err = r.git(ctx, "worktree", "prune")
+	return err
 }
 
 // CommitTime is the committer date of sha.
@@ -183,9 +362,9 @@ func (r *Repo) hasRef(ctx context.Context, ref string) bool {
 	return err == nil
 }
 
-// worktreeFor returns the path of the worktree that has branch checked out,
-// with symlinks resolved. A worktree whose folder is gone does not count:
-// git still lists it until `worktree prune`.
+// worktreeFor returns the path of the linked worktree that has branch
+// checked out, with symlinks resolved, or "". One whose folder is gone does
+// not count: git still lists it until `worktree prune`.
 func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 	out, err := r.git(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -197,48 +376,48 @@ func (r *Repo) worktreeFor(ctx context.Context, branch string) (string, error) {
 			path = p
 		}
 		if b, ok := strings.CutPrefix(ln, "branch "); ok && b == "refs/heads/"+branch {
-			wt := resolved(path)
-			if wt == resolved(r.Dir) {
-				return "", fmt.Errorf("branch %s is checked out in the main checkout", branch)
+			if wt := resolved(path); wt != resolved(r.Dir) && dirExists(wt) {
+				return wt, nil
 			}
-			if !dirExists(wt) {
-				return "", nil
-			}
-			return wt, nil
+			return "", nil
 		}
 	}
 	return "", nil
 }
 
-// Worktree is a worktree registered under WorktreesDir with a branch checked
-// out.
-type Worktree struct {
-	Name   string // its folder's name: the bead id for a bead's worktree
-	Branch string // the branch checked out, without refs/heads/
+// BeadClone is a folder under WorktreesDir that is not a detached checkout.
+type BeadClone struct {
+	Name   string // its folder's name: the bead id for a bead's clone
+	Branch string // the branch checked out, without refs/heads/; "" when the folder has no HEAD
 }
 
-// BranchWorktrees lists the worktrees registered under WorktreesDir that have
-// a branch checked out, as git lists them: detached ones (review, refine) are
-// left out, and one whose folder is gone is listed until `worktree prune`.
-func (r *Repo) BranchWorktrees(ctx context.Context) ([]Worktree, error) {
-	out, err := r.git(ctx, "worktree", "list", "--porcelain")
-	if err != nil {
+// BeadClones lists the folders under WorktreesDir, by what their HEAD files
+// say: detached ones (review, refine) are left out, and one with no HEAD (a
+// clone whose removal stopped halfway) is listed without a branch.
+func (r *Repo) BeadClones() ([]BeadClone, error) {
+	entries, err := os.ReadDir(r.WorktreesDir())
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	dir := resolved(r.WorktreesDir())
-	var wts []Worktree
-	var path string
-	for _, ln := range strings.Split(out, "\n") {
-		if p, ok := strings.CutPrefix(ln, "worktree "); ok {
-			path = p
-		}
-		b, ok := strings.CutPrefix(ln, "branch refs/heads/")
-		if !ok || resolved(filepath.Dir(path)) != dir {
+	var out []BeadClone
+	for _, e := range entries {
+		if !e.IsDir() {
 			continue
 		}
-		wts = append(wts, Worktree{Name: filepath.Base(path), Branch: b})
+		path := filepath.Join(r.WorktreesDir(), e.Name())
+		gitDir := filepath.Join(path, ".git")
+		if isLinkedWorktree(path) {
+			b, _ := os.ReadFile(gitDir)
+			gitDir = strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+		}
+		head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+		branch, onBranch := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
+		if err == nil && !onBranch {
+			continue
+		}
+		out = append(out, BeadClone{Name: e.Name(), Branch: branch})
 	}
-	return wts, nil
+	return out, nil
 }
 
 // BeadBranches lists the local branches under bead/, by their short names
@@ -251,12 +430,12 @@ func (r *Repo) BeadBranches(ctx context.Context) ([]string, error) {
 	return strings.Split(out, "\n"), nil
 }
 
-// RemoveBead removes the bead's worktree and its local and remote branch. Each
+// RemoveBead removes the bead's clone and its local and remote branch. Each
 // step tolerates the thing already being gone, so it can run twice.
 func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
 	var errs []error
-	// A registration whose folder is gone would keep the branch from being
-	// deleted, and worktreeFor skips it.
+	// A linked worktree, from before runs had clones, would keep the branch
+	// from being deleted; so would a registration whose folder is gone.
 	if _, err := r.git(ctx, "worktree", "prune"); err != nil {
 		errs = append(errs, err)
 	}
@@ -265,10 +444,8 @@ func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
 			errs = append(errs, err)
 		}
 	}
-	if p := r.WorktreePath(bead); dirExists(p) {
-		if _, err := r.git(ctx, "worktree", "remove", "--force", p); err != nil {
-			errs = append(errs, err)
-		}
+	if err := r.RemoveClone(ctx, r.WorktreePath(bead)); err != nil {
+		errs = append(errs, err)
 	}
 	if branch != "" && r.hasRef(ctx, "refs/heads/"+branch) {
 		if _, err := r.git(ctx, "branch", "-D", branch); err != nil {
@@ -312,24 +489,23 @@ func (r *Repo) RefinePath() string {
 	return filepath.Join(r.WorktreesDir(), "refine")
 }
 
-// CheckoutDetached puts a fresh detached worktree of sha at path, replacing
-// any left there.
-func (r *Repo) CheckoutDetached(ctx context.Context, path, sha string) error {
-	r.RemoveWorktree(ctx, path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// CheckoutDetached puts a new clone at path with rev checked out, detached,
+// replacing any left there.
+func (r *Repo) CheckoutDetached(ctx context.Context, path, rev string) error {
+	if err := r.RemoveClone(ctx, path); err != nil {
 		return err
 	}
-	_, err := r.git(ctx, "worktree", "add", "--detach", "--force", path, sha)
-	return err
+	return r.clone(ctx, path, rev, "")
 }
 
-// RemoveWorktree removes a worktree and its folder; a missing one is fine.
-func (r *Repo) RemoveWorktree(ctx context.Context, path string) {
-	if dirExists(path) {
+// RemoveClone removes a run's folder, a clone or a linked worktree from
+// before runs had clones; a missing one is fine.
+func (r *Repo) RemoveClone(ctx context.Context, path string) error {
+	if isLinkedWorktree(path) {
 		_, _ = r.git(ctx, "worktree", "remove", "--force", path)
-		_ = os.RemoveAll(path)
+		_, _ = r.git(ctx, "worktree", "prune")
 	}
-	_, _ = r.git(ctx, "worktree", "prune")
+	return os.RemoveAll(path)
 }
 
 // PRBase is the commit a PR's diff starts from: where head left base.
@@ -370,29 +546,27 @@ func (r *Repo) Changed(ctx context.Context, from, to string) ([]string, error) {
 	return strings.Split(out, "\n"), nil
 }
 
-// State is what a worktree's git says after a run.
+// State is what a run left in its clone.
 type State struct {
-	Head  string // HEAD sha
+	Head  string // the branch's head
 	Clean bool   // nothing uncommitted and no merge in progress
-	Ahead int    // commits on HEAD that base lacks
+	Ahead int    // commits on the branch that base lacks
 }
 
-// WorktreeState reads a worktree's head, whether it is clean, and how far it
+// CloneState brings branch from the bead's clone into this repository and
+// reads its head, whether the clone's files are clean at it, and how far it
 // is ahead of base.
-func (r *Repo) WorktreeState(ctx context.Context, dir, base string) (State, error) {
-	w := &Repo{Dir: dir}
+func (r *Repo) CloneState(ctx context.Context, bead, branch, base string) (State, error) {
 	var s State
 	var err error
-	if s.Head, err = w.git(ctx, "rev-parse", "HEAD"); err != nil {
+	path := r.WorktreePath(bead)
+	if s.Head, err = r.harvest(ctx, path, branch); err != nil {
 		return s, err
 	}
-	status, err := w.git(ctx, "status", "--porcelain")
-	if err != nil {
+	if s.Clean, err = r.cloneClean(ctx, path, s.Head); err != nil {
 		return s, err
 	}
-	_, merging := w.git(ctx, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-	s.Clean = status == "" && merging != nil
-	n, err := w.git(ctx, "rev-list", "--count", base+"..HEAD")
+	n, err := r.git(ctx, "rev-list", "--count", base+".."+s.Head)
 	if err != nil {
 		return s, err
 	}
@@ -400,23 +574,54 @@ func (r *Repo) WorktreeState(ctx context.Context, dir, base string) (State, erro
 	return s, nil
 }
 
-// MergeBase starts merging base into the worktree's branch. It reports
-// whether the merge stopped on conflicts, which it leaves in place.
-func (r *Repo) MergeBase(ctx context.Context, dir, base string) (conflicts bool, err error) {
-	w := &Repo{Dir: dir}
+// MergeBase has base merged into the branch in the bead's clone, and reports
+// whether the clone was replaced by a new one for it and whether the merge
+// stopped on conflicts, which it leaves in place. isNew says the clone was
+// made just now. git merges only in a new clone, so one a run has had is
+// replaced first, which needs it to have nothing uncommitted; one left
+// mid-merge by an interrupted run is kept as it is, and one that has base
+// already is left alone.
+func (r *Repo) MergeBase(ctx context.Context, bead, branch, base string, isNew bool) (replaced, conflicts bool, err error) {
+	path := r.WorktreePath(bead)
+	if _, err := os.Stat(filepath.Join(path, ".git", "MERGE_HEAD")); err == nil && !isNew {
+		return false, true, nil
+	}
+	head, err := r.harvest(ctx, path, branch)
+	if err != nil {
+		return false, false, err
+	}
+	if has, err := r.IsAncestor(ctx, base, head); err != nil || has {
+		return false, false, err
+	}
+	if !isNew {
+		if clean, err := r.cloneClean(ctx, path, head); err != nil {
+			return false, false, err
+		} else if !clean {
+			return false, false, fmt.Errorf("%s has uncommitted changes, so %s cannot be merged into it", path, base)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return false, false, err
+		}
+		if err := r.clone(ctx, path, head, branch); err != nil {
+			return false, false, err
+		}
+		replaced = true
+	}
+	w := &Repo{Dir: path}
 	_, err = w.git(ctx, "merge", "--no-edit", base)
 	if err == nil {
-		return false, nil
+		return replaced, false, nil
 	}
 	if _, merging := w.git(ctx, "rev-parse", "-q", "--verify", "MERGE_HEAD"); merging == nil {
-		return true, nil
+		return replaced, true, nil
 	}
-	return false, err
+	return replaced, false, err
 }
 
-// Push pushes the worktree's HEAD to branch on origin, never forced. A
-// rejection (the remote has commits HEAD lacks) is an error.
-func (r *Repo) Push(ctx context.Context, dir, branch string) error {
-	_, err := (&Repo{Dir: dir}).git(ctx, "push", "--quiet", "--set-upstream", "origin", "HEAD:refs/heads/"+branch)
+// Push pushes this repository's branch to origin, never forced. A rejection
+// (the remote has commits the branch lacks) is an error.
+func (r *Repo) Push(ctx context.Context, branch string) error {
+	ref := "refs/heads/" + branch
+	_, err := r.git(ctx, "push", "--quiet", "origin", ref+":"+ref)
 	return err
 }

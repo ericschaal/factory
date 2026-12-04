@@ -173,7 +173,7 @@ func (d *Dispatcher) stopRefines() {
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, wt, charter string, all []beads.Bead, slots int) {
 	defer d.refineWG.Done()
 	notice, failure, res, applied := d.refineRound(ctx, r, id, wt, charter, all, slots)
-	r.Git.RemoveWorktree(ctx, wt)
+	_ = r.Git.RemoveClone(ctx, wt)
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
@@ -229,7 +229,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter s
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	model := r.Cfg.Models.Plan.First()
-	spec := agent.Spec{Dir: wt, Skill: "refine-backlog", Prompt: briefPath(r, id),
+	spec := agent.Spec{Dir: wt, Skill: "refine-backlog", Prompt: briefPath(r, id), AddDirs: []string{runDir(r, id)},
 		AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	for turn := 0; ; turn++ {

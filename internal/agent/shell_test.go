@@ -178,8 +178,8 @@ func TestParseShellBypasses(t *testing.T) {
 			if got.opaque != c.opaque {
 				t.Errorf("parseShell(%q).opaque = %v, want %v (commands: %q)", c.line, got.opaque, c.opaque, got.commands)
 			}
-			if ok, why := implementPolicy.Judge(run(c.line)); ok {
-				t.Fatalf("implementPolicy.Judge(%q) allowed, want refused (commands: %q, opaque: %v)", c.line, got.commands, got.opaque)
+			if ok, why := shellPolicy.Judge(run(c.line)); ok {
+				t.Fatalf("shellPolicy.Judge(%q) allowed, want refused (commands: %q, opaque: %v)", c.line, got.commands, got.opaque)
 			} else if why == "" {
 				t.Fatal("a refusal must say why")
 			}
@@ -192,9 +192,7 @@ func TestParseShellAllowedAndConfined(t *testing.T) {
 		name string
 		line string
 	}{
-		{"brief test command", `test -z "$(gofmt -l .)" && go vet ./... && go tool staticcheck ./... && go test ./...`},
 		{"git commit with quoted var", `git commit -m "$msg"`},
-		{"git commit with quoted heredoc subst", "git commit -m \"$(cat <<'EOF'\nfeat: hello\nEOF\n)\""},
 		{"git -C quoted var", `git -C "$dir" status`},
 		{"git -c user.name quoted var", `git -c user.name="$name" commit -m "hi"`},
 		{"git log quoted ref", `git log "$ref"`},
@@ -216,12 +214,12 @@ func TestParseShellAllowedAndConfined(t *testing.T) {
 		{"bash -eo -c safe command", "bash -eo pipefail -c 'git status'"},
 		{"zsh --emulate -c safe command", "zsh --emulate sh -c 'git status'"},
 		{"empty heredoc", "cat <<EOF\nEOF"},
-		{"comment only in implement", "# just a comment"},
+		{"comment only", "# just a comment"},
 	}
 	for _, c := range allowed {
 		t.Run("allow/"+c.name, func(t *testing.T) {
-			if ok, why := implementPolicy.Judge(run(c.line)); !ok {
-				t.Fatalf("implementPolicy.Judge(%q) refused (%s), want allowed", c.line, why)
+			if ok, why := shellPolicy.Judge(run(c.line)); !ok {
+				t.Fatalf("shellPolicy.Judge(%q) refused (%s), want allowed", c.line, why)
 			}
 		})
 	}
@@ -238,7 +236,7 @@ func TestParseShellAllowedAndConfined(t *testing.T) {
 		{"append-all redirect", ownerPolicy, "git log &>> /tmp/x"},
 		{"dynamic redirect target", ownerPolicy, `git log > "$f"`},
 		{"dynamic dup target", ownerPolicy, "git log >&$fd"},
-		{"comment only in refine", refinePolicy, "# just a comment"},
+		{"comment only without a shell", readPolicy, "# just a comment"},
 		{"comment only in owner", ownerPolicy, "# just a comment"},
 		{"bare time in owner", ownerPolicy, "git log && time"},
 		{"test clause in owner", ownerPolicy, "[[ -f go.mod ]]"},
@@ -259,6 +257,7 @@ func TestParseShellAllowedAndConfined(t *testing.T) {
 func TestDenyDynamicGlobAndExact(t *testing.T) {
 	p := Policy{
 		Dir:   "/w",
+		Tools: []string{"Bash"},
 		Allow: []string{"Bash"},
 		Deny:  []string{"Bash(npm run *:test)", "Bash(git push)", "Bash(git * push:*)"},
 	}

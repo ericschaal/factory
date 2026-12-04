@@ -45,8 +45,7 @@ type shellWord struct {
 }
 
 // maxShellDepth bounds nested substitutions, eval and shell -c scripts; deeper
-// nesting marks the command opaque so policies with deny rules or confinement
-// refuse it.
+// nesting marks the command opaque, so the policy refuses it.
 const maxShellDepth = 8
 
 // parseShell parses a command line with mvdan.cc/sh/v3/syntax and extracts

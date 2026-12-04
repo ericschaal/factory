@@ -244,3 +244,39 @@ func TestPRBodyAndReply(t *testing.T) {
 		t.Errorf("reply:\n%s", reply)
 	}
 }
+
+// The brief hands the repo's setup command to the run: it runs it first in a
+// new clone, and is told an earlier run did in a kept one.
+func TestImplementBriefSetup(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    string
+		newClone bool
+		want     string // part of the setup line; "": no such line
+	}{
+		{"no setup command", "", true, ""},
+		{"new clone", "make deps", true, "this clone is new and not set up. Run `make deps` in it first"},
+		{"kept clone", "make deps", false, "an earlier run ran `make deps` in this clone"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := implementInput("new")
+			in.Setup, in.NewClone = c.setup, c.newClone
+			var lines []string
+			for _, ln := range strings.Split(in.Brief(), "\n") {
+				if strings.HasPrefix(ln, "- Setup") {
+					lines = append(lines, ln)
+				}
+			}
+			if c.want == "" {
+				if len(lines) != 0 {
+					t.Errorf("brief has a setup line: %q", lines)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], c.want) {
+				t.Errorf("setup lines = %q, want one with %q", lines, c.want)
+			}
+		})
+	}
+}

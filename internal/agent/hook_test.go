@@ -24,7 +24,7 @@ func writePolicy(t *testing.T, p Policy) string {
 }
 
 func TestPreToolUse(t *testing.T) {
-	policy := writePolicy(t, reviewPolicy)
+	policy := writePolicy(t, ownerPolicy)
 	cases := []struct {
 		name, policy, input, want string
 	}{

@@ -44,8 +44,18 @@ func (c *Claude) Args(s Spec) []string {
 	if s.PluginDir != "" {
 		args = append(args, "--plugin-dir", s.PluginDir)
 	}
-	for _, d := range s.AddDirs {
-		args = append(args, "--add-dir", d)
+	if sandboxed(s) {
+		// Hooks and MCP servers run outside the sandbox, so the run loads none
+		// from its folder, where it could have written them. --add-dir would
+		// make s.AddDirs writable in the sandbox: the settings let it read them.
+		args = append(args, "--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(s))
+		// The settings hold the file tools to the run's folders.
+		s.AllowedTools = slices.DeleteFunc(slices.Clone(s.AllowedTools), func(t string) bool { return isFileEdit(t) || isFileRead(t) })
+		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + SandboxNote)
+	} else {
+		for _, d := range s.AddDirs {
+			args = append(args, "--add-dir", d)
+		}
 	}
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
@@ -143,7 +153,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
-	return start(c.bin(), c.Args(s), s, nil, parseLog)
+	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog, sandboxBlocks(s, claudeBlocks))
 }
 
 // Parse reads a run's stream-json log.
