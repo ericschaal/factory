@@ -46,16 +46,22 @@ Go through the request with this list and note each gap:
 - **Risk.** Does it touch anything on the risk list below?
 - **Worth.** Might the lead not want part of it once they see what it costs?
 
-How to build it is yours, never a gap: the approach, the files, names, tests
-and edge cases go into the card's design. The lead has not read the code and
-you have.
+How to build it is yours, never a gap: the approach, the files, names,
+where a section or option goes, tests and edge cases go into the card's
+design. So is anything the repo's rules or existing behaviour already
+settle: follow them and say so on the card. The lead has not read the code
+and you have.
 
 ## Ask in rounds
 
 Ask only about goal, scope and risk, and only what reading could not settle.
-Put all of a round's questions in one plain message, numbered, so the
-lead can answer them together, each with why it
-matters and what you recommend:
+Before you ask, file what you have: each card that needs no answer as
+ready, and each card that waits on one as not ready, with its questions in a
+`## Open questions` section of its description. A question then outlives
+the conversation if the lead walks away, and their answer grooms the card.
+
+Put all of a round's questions in one plain message, numbered, so the lead
+can answer them together, each with why it matters and what you recommend:
 
 > 1. Should the export include archived projects? It decides whether the
 >    query filters on status. I recommend leaving them out, as the screen
@@ -65,12 +71,12 @@ matters and what you recommend:
 > Reply "ok" to take every recommendation, or answer by number.
 
 "ok" accepts every recommendation; an answer by number overrides just that
-one. Ask at most five questions in all, over at most two rounds. Whatever is
-still open after that goes on its card as an open question, and the card is
-filed not ready. A request with no gaps gets no questions: plan it.
+one. Ask at most five questions in all, over at most two rounds; whatever is
+still open after that stays on its card. A request with no gaps gets no
+questions: plan it.
 
-Record each answer on the card it shapes, in the description or design, so
-the implementer never needs the conversation.
+Record each answer on the card it shapes, in the description or design, and
+take the question off it, so the implementer never needs the conversation.
 
 ## Slice
 
