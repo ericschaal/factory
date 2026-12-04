@@ -74,21 +74,26 @@ func ReviewModel(v View, m config.Models) (model string, ok bool) {
 }
 
 // labelWithoutBackend asks the lead about a bead whose model: label no run
-// can start on: it names no provider, or one not in backends. nil when the
-// bead has no label or its provider has a backend.
+// can start on: it names no provider, one not in backends, or no model id.
+// nil when the bead has no label or its label names a model on a backend.
 func labelWithoutBackend(v View, backends map[string]bool) Action {
 	model := v.Bead.ModelOverride()
 	if model == "" {
 		return nil
 	}
-	provider, _ := agentrun.Split(model)
-	if backends[provider] {
+	provider, id := agentrun.Split(model)
+	if provider != "" && backends[provider] && id != "" {
 		return nil
 	}
 	label := "model:" + model
-	why := fmt.Sprintf("its provider %q has no agent backend in this dispatcher", provider)
-	if provider == "" {
+	var why string
+	switch {
+	case provider == "":
 		why = "it names no provider (provider:model), so no agent backend can run it"
+	case !backends[provider]:
+		why = fmt.Sprintf("its provider %q has no agent backend in this dispatcher", provider)
+	default:
+		why = "it names no model id after the provider (provider:model)"
 	}
 	return Escalate{Mode: runrec.ModeModel, Handoff: label + ": " + why,
 		Question: &contract.Question{
