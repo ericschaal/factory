@@ -227,7 +227,7 @@ func DefaultRepo() *Repo {
 		Backend:           "claude",
 		Plan:              ModelList{"claude:claude-opus-5-5"},
 		Implement:         ModelList{"claude:claude-opus-5-5"},
-		ImplementAdvanced: ModelList{"claude:claude-opus-5-5"},
+		ImplementAdvanced: ModelList{"claude:claude-fable-5-2"},
 		Review:            ModelList{"claude:claude-opus-5-5"},
 		Helper:            ModelList{"claude:claude-haiku-5-5"},
 	}
