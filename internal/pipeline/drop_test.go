@@ -137,7 +137,7 @@ func TestDropRequestedIsSkipped(t *testing.T) {
 				head := line("a", "a1", "a1", t0, true)
 				head.Bead.Labels = append(head.Bead.Labels, beads.DropRequested)
 				next := line("b", "b1", "b1", t0.Add(1), true)
-				got := MergeLine([]View{head, next}, p, t0)
+				got := MergeLine([]View{head, next}, nil, p, t0)
 				if got["a"] != dropWait {
 					t.Errorf("drop-requested head: got %#v", got["a"])
 				}

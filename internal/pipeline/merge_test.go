@@ -93,10 +93,10 @@ func TestMergeLineAsksNextMerge(t *testing.T) {
 	p.AutoMerge = true
 	v := line("a", "h1", "h1", t0, true)
 	v.State = fold(try(0, "h1", ""))
-	if got := describe(MergeLine([]View{v}, p, t0.Add(time.Minute))["a"]); got != "Wait" {
+	if got := describe(MergeLine([]View{v}, nil, p, t0.Add(time.Minute))["a"]); got != "Wait" {
 		t.Errorf("accepted merge inside the deadline: %s, want Wait", got)
 	}
-	if got := describe(MergeLine([]View{v}, p, t0.Add(MergeDeadline))["a"]); got != "Merge" {
+	if got := describe(MergeLine([]View{v}, nil, p, t0.Add(MergeDeadline))["a"]); got != "Merge" {
 		t.Errorf("accepted merge past the deadline: %s, want Merge", got)
 	}
 }
@@ -107,7 +107,7 @@ func TestMergeLineQueueEjection(t *testing.T) {
 	p := policy()
 	p.MergeQueue, p.AutoMerge = true, true
 	v := line("a", "h1", "h1", t0, true)
-	at := func(m time.Duration) string { return describe(MergeLine([]View{v}, p, t0.Add(m))["a"]) }
+	at := func(m time.Duration) string { return describe(MergeLine([]View{v}, nil, p, t0.Add(m))["a"]) }
 	if got := at(0); got != "Enqueue" {
 		t.Fatalf("first: %s, want Enqueue", got)
 	}

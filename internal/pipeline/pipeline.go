@@ -326,7 +326,12 @@ func ciHandoff(ci github.CI) string {
 // conflict goes back to the author. A PR whose failed checks all fail on main
 // too waits outside the line, so main's red does not hold it: a fix for main
 // can still merge.
-func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
+//
+// unobserved are the stage:merge beads whose view could not be read this
+// tick. Any of them may hold the head, so while there are some the whole
+// line waits: nothing is merged, updated or handed to the queue, and a bead's
+// own facts above are still acted on.
+func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[string]Action {
 	out := map[string]Action{}
 	var line []View
 	for _, v := range views {
@@ -355,6 +360,13 @@ func MergeLine(views []View, p Policy, now time.Time) map[string]Action {
 		default:
 			line = append(line, v)
 		}
+	}
+	if len(unobserved) > 0 {
+		held := Wait{Reason: "merge line held: " + strings.Join(unobserved, ", ") + " could not be observed"}
+		for _, v := range line {
+			out[v.Bead.ID] = held
+		}
+		return out
 	}
 	SortLine(line)
 	for i, v := range line {

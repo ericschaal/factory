@@ -187,7 +187,7 @@ func TestMergeLineStalledChecks(t *testing.T) {
 			if c.headAt >= 0 {
 				v.HeadAt = t0.Add(time.Duration(c.headAt) * time.Minute)
 			}
-			got := MergeLine([]View{v}, p, t0.Add(time.Duration(c.at)*time.Minute))["a"]
+			got := MergeLine([]View{v}, nil, p, t0.Add(time.Duration(c.at)*time.Minute))["a"]
 			if describe(got) != c.want {
 				t.Fatalf("%s (%+v), want %s", describe(got), got, c.want)
 			}
@@ -212,7 +212,7 @@ func TestMergeLineStalledChecksQuestion(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			v := line("a", "h1", "h1", t0, true)
 			v.CI, v.HeadAt = github.CI{State: "pending", Missing: c.missing}, t0
-			e, ok := MergeLine([]View{v}, policy(), t0.Add(NoChecksAfter+time.Minute))["a"].(Escalate)
+			e, ok := MergeLine([]View{v}, nil, policy(), t0.Add(NoChecksAfter+time.Minute))["a"].(Escalate)
 			if !ok || e.Question == nil || e.Mode != runrec.ModeStalled {
 				t.Fatalf("%+v, want an escalation with a question", e)
 			}
@@ -233,7 +233,7 @@ func TestMergeQueueStalledChecks(t *testing.T) {
 	p.MergeQueue, p.AutoMerge = true, true
 	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
 	b.CI, b.HeadAt = github.CI{State: "pending", Missing: []string{"e2e"}}, t0
-	got := MergeLine([]View{a, b}, p, t0.Add(NoChecksAfter+time.Minute))
+	got := MergeLine([]View{a, b}, nil, p, t0.Add(NoChecksAfter+time.Minute))
 	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Escalate" {
 		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
