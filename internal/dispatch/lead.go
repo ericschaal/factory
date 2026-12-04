@@ -408,8 +408,10 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 // unreadyDependents takes stage:implement off each bead that b blocks and
 // nothing has started (pipeline.DropDependent), in a write guarded on it
 // still being open and unassigned, while b is still open and so still blocks
-// them. A dependent claimed in between is left as it is. It returns a line
-// for each bead put back and each left, for the lead to re-plan or drop.
+// them. A dependent claimed in between is left as it is. Each put-back is
+// logged (events.BeadUnreadied), so a retry of a drop that failed later still
+// names it. It returns a line for each bead put back and each left, for the
+// lead to re-plan or drop.
 func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Bead) ([]string, error) {
 	blocked, err := r.BD.Blocks(ctx, b.ID)
 	if err != nil {
@@ -421,8 +423,12 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 		if err != nil {
 			return nil, err
 		}
-		step := pipeline.DropDependent(dep)
-		if step == pipeline.DependentUnready {
+		step := pipeline.DropDependent(dep, r.Log.Seen(dep.ID, events.BeadUnreadied, b.ID))
+		putBack := fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title)
+		switch step {
+		case pipeline.DependentUnreadied:
+			lines = append(lines, putBack)
+		case pipeline.DependentUnready:
 			// bd's guards need a field to write: the status, unchanged.
 			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{beads.StageImplement}}
 			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
@@ -431,7 +437,10 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			case err != nil:
 				return nil, err
 			default:
-				lines = append(lines, fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title))
+				if err := r.Log.Add(events.Event{Bead: dep.ID, Title: dep.Title, Event: events.BeadUnreadied, Detail: b.ID}); err != nil {
+					d.logf("%s %s: log: %v", r.Name, dep.ID, err)
+				}
+				lines = append(lines, putBack)
 			}
 		}
 		if step == pipeline.DependentLeave {
