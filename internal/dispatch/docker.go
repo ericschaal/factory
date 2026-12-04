@@ -1,0 +1,258 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	factory "github.com/ericschaal/factory"
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/container"
+	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/sh"
+)
+
+// DockerWorkspace keeps each workspace in a docker volume (container.Volume)
+// and runs each of its steps in a container with no network
+// (docs/containers.md). Its image is built per repo, from the repo's recipe
+// at the head of its default branch as the host repo has it.
+type DockerWorkspace struct {
+	Docker        container.Docker
+	Limits        container.Limits
+	ClaudeEnvFile string // Claude's sign-in, KEY=value lines
+	AgyAuth       string // docker volume with agy's signed-in ~/.gemini
+
+	mu     sync.Mutex
+	images map[string]string // by repo and default-branch head: the image built
+}
+
+// NewDockerWorkspace is a DockerWorkspace with the settings c.
+func NewDockerWorkspace(c config.Containers) *DockerWorkspace {
+	return &DockerWorkspace{Limits: container.Limits{CPUs: c.CPUs, Memory: c.Memory, PIDs: c.PIDs},
+		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume}
+}
+
+// Step deadlines. Clone and bundle grow with the repo; the rest are small.
+const (
+	cloneDeadline  = 15 * time.Minute
+	mergeDeadline  = 5 * time.Minute
+	readDeadline   = 2 * time.Minute
+	bundleDeadline = 10 * time.Minute
+)
+
+// infra marks err as the runtime's fault when pipeline.InfraFailure says so.
+func infra(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var se *sh.Error
+	if errors.As(err, &se) && pipeline.InfraFailure(se.Code, se.Stderr) {
+		return fmt.Errorf("%s: %w: %w", what, pipeline.ErrInfra, err)
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+func (w *DockerWorkspace) step(ctx context.Context, r *Repo, id string, deadline time.Duration) (container.Step, error) {
+	img, err := w.image(ctx, r)
+	return container.Step{RunID: id, Image: img, Limits: w.Limits, Deadline: deadline}, err
+}
+
+func (w *DockerWorkspace) Exists(ctx context.Context, id string) (bool, error) {
+	ok, err := w.Docker.VolumeExists(ctx, container.Volume(id))
+	return ok, infra("volume "+container.Volume(id), err)
+}
+
+func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base string) error {
+	s, err := w.step(ctx, r, id, cloneDeadline)
+	if err != nil {
+		return err
+	}
+	args, err := container.CloneArgs(s, r.Mirror, branch, base)
+	if err != nil {
+		return err
+	}
+	if err := w.Docker.VolumeCreate(ctx, container.Volume(id)); err != nil {
+		return infra("creating volume "+container.Volume(id), err)
+	}
+	return infra("clone step", w.Docker.Run(ctx, args...))
+}
+
+func (w *DockerWorkspace) Merge(ctx context.Context, r *Repo, id, base, baseCommit, name, email string) (string, error) {
+	s, err := w.step(ctx, r, id, mergeDeadline)
+	if err != nil {
+		return "", err
+	}
+	args, err := container.MergeArgs(s, r.Mirror, base, baseCommit, name, email)
+	if err != nil {
+		return "", err
+	}
+	out, err := w.Docker.Output(ctx, args...)
+	if err != nil {
+		return "", infra("merge step", err)
+	}
+	return container.ParseMerge(out)
+}
+
+func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider string, spec *agent.Spec, inputs []string) error {
+	img, err := w.image(ctx, r)
+	if err != nil {
+		return err
+	}
+	c := &agent.Container{Image: img, RunID: id, Mirror: r.Mirror, Limits: w.Limits, Inputs: inputs}
+	switch provider {
+	case "claude":
+		c.EnvFile = w.ClaudeEnvFile
+	case "agy":
+		c.AgyAuth = w.AgyAuth
+	}
+	spec.Container, spec.Dir = c, container.RepoDir
+	return nil
+}
+
+func (w *DockerWorkspace) RepoDir(string) string { return container.RepoDir }
+
+func (w *DockerWorkspace) InputPath(_, file string) string {
+	return container.InputDir + "/" + filepath.Base(file)
+}
+
+func (w *DockerWorkspace) Clean(ctx context.Context, r *Repo, id string) (bool, error) {
+	s, err := w.step(ctx, r, id, readDeadline)
+	if err != nil {
+		return false, err
+	}
+	args, err := container.CleanArgs(s)
+	if err != nil {
+		return false, err
+	}
+	out, err := w.Docker.Output(ctx, args...)
+	if err != nil {
+		return false, infra("clean step", err)
+	}
+	return container.ParseClean(out)
+}
+
+func (w *DockerWorkspace) Bundle(ctx context.Context, r *Repo, id, branch, baseCommit, file string) (bool, error) {
+	s, err := w.step(ctx, r, id, bundleDeadline)
+	if err != nil {
+		return false, err
+	}
+	args, err := container.BundleArgs(s, branch, baseCommit)
+	if err != nil {
+		return false, err
+	}
+	err = w.Docker.OutputFile(ctx, file, args...)
+	if sh.Code(err) == container.BundleNoCommits {
+		return false, nil
+	}
+	return err == nil, infra("bundle step", err)
+}
+
+func (w *DockerWorkspace) Remove(ctx context.Context, id string) error {
+	return infra("removing volume "+container.Volume(id), w.Docker.VolumeRemove(ctx, container.Volume(id)))
+}
+
+func (w *DockerWorkspace) List(ctx context.Context, prefix string) ([]string, error) {
+	vs, err := w.Docker.Volumes(ctx, container.Volume(prefix))
+	if err != nil {
+		return nil, infra("listing volumes", err)
+	}
+	ids := make([]string, len(vs))
+	for i, v := range vs {
+		ids[i] = strings.TrimPrefix(v, container.Volume(""))
+	}
+	return ids, nil
+}
+
+// Sweep removes the agent containers runs left and makes sure the runs'
+// network is there.
+func (w *DockerWorkspace) Sweep(ctx context.Context) error {
+	if _, err := w.Docker.RemoveLabeled(ctx, container.RunLabel); err != nil {
+		return infra("removing leftover agent containers", err)
+	}
+	return infra("network "+container.Network, w.Docker.NetworkEnsure(ctx, container.Network))
+}
+
+// Image tags. A repo's recipe Dockerfile builds FROM BaseImage, which carries
+// the agent CLIs and the repo's factory plugin.
+const BaseImage = "factory-base"
+
+func repoImage(r *Repo) string {
+	return "factory-repo-" + strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
+}
+
+// image is the image r's runs use, built (docker's layer cache makes a
+// rebuild cheap) once per head of r's default branch: from the repo's recipe
+// there, or the factory's default image. The recipe and its build context
+// are read from the host repo at that head, never from a run.
+func (w *DockerWorkspace) image(ctx context.Context, r *Repo) (string, error) {
+	head, err := r.Git.Head(ctx, "refs/remotes/origin/"+r.Cfg.Repo.DefaultBranch)
+	if err != nil {
+		return "", err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := r.Name + "@" + head
+	if img, ok := w.images[key]; ok {
+		return img, nil
+	}
+	img, err := w.build(ctx, r, head)
+	if err != nil {
+		return "", err
+	}
+	if w.images == nil {
+		w.images = map[string]string{}
+	}
+	w.images[key] = img
+	return img, nil
+}
+
+func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (string, error) {
+	tmp, err := os.MkdirTemp("", "factory-image-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	recipe := container.Recipe{}
+	if r.Git.HasPath(ctx, head, container.RecipePath) {
+		src := filepath.Join(tmp, "repo")
+		if err := os.Mkdir(src, 0o755); err != nil {
+			return "", err
+		}
+		if err := r.Git.Archive(ctx, head, src); err != nil {
+			return "", err
+		}
+		if recipe, err = container.LoadRecipe(src); err != nil {
+			return "", err
+		}
+	}
+	if recipe.Image != "" {
+		return recipe.Image, nil
+	}
+	factoryCtx := filepath.Join(tmp, "factory")
+	if err := os.MkdirAll(factoryCtx, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(factoryCtx, "Dockerfile"), factory.Dockerfile, 0o644); err != nil {
+		return "", err
+	}
+	if r.PluginDir == "" {
+		return "", errors.New("the repo has no factory plugin to put in its image")
+	}
+	if err := os.CopyFS(filepath.Join(factoryCtx, "plugin"), os.DirFS(r.PluginDir)); err != nil {
+		return "", err
+	}
+	dockerfile := filepath.Join(factoryCtx, "Dockerfile")
+	if recipe.Default() {
+		return repoImage(r), infra("building the default image", w.Docker.Build(ctx, repoImage(r), dockerfile, factoryCtx, nil, "default"))
+	}
+	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
+		return "", infra("building "+BaseImage, err)
+	}
+	return repoImage(r), infra("building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
+}

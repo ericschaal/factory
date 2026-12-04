@@ -156,7 +156,7 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 	}
 }
 
-// cleanLeftovers removes the worktree and branches of each closed bead
+// cleanLeftovers removes the workspace, worktree and branches of each closed bead
 // whose worktree is still there (pipeline.Leftovers), and the branches of
 // each closed bead whose local bead/<id> branch outlived its worktree
 // (pipeline.LeftoverBranches): the cleanup on drop or merge failed. listed
@@ -208,12 +208,19 @@ func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads
 	for _, id := range pipeline.LeftoverBranches(branches, hasWorktree, status) {
 		d.removeLeftover(ctx, r, id, "bead/"+id)
 	}
+	for _, id := range d.leftoverWorkspaces(ctx, r, status, lookUp) {
+		if err := d.removeBeadWorkspace(ctx, r, id); err != nil {
+			d.logf("%s %s: cleanup of a closed bead's workspace, trying again next tick: %v", r.Name, id, err)
+			continue
+		}
+		d.logf("%s %s: removed the closed bead's workspace", r.Name, id)
+	}
 }
 
 // removeLeftover removes a closed bead's worktree and branches, logging a
 // failure for the next tick to retry.
 func (d *Dispatcher) removeLeftover(ctx context.Context, r *Repo, id, branch string) {
-	if err := r.Git.RemoveBead(ctx, id, branch); err != nil {
+	if err := d.removeBead(ctx, r, id, branch); err != nil {
 		d.logf("%s %s: cleanup of a closed bead, trying again next tick: %v", r.Name, id, err)
 		return
 	}

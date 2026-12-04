@@ -387,7 +387,7 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	if pr != nil {
 		branch, link = pr.HeadRefName, pr.URL
 	}
-	if err := r.Git.RemoveBead(ctx, b.ID, branch); err != nil {
+	if err := d.removeBead(ctx, r, b.ID, branch); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}
 	dependents, err = d.unreadyDependents(ctx, r, b)

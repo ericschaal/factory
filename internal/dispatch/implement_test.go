@@ -80,9 +80,7 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 			id := h.bead(c.name, "f.txt", "x\n")
 			b := h.show(id)
 			if !c.fresh {
-				if _, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main"); err != nil {
-					t.Fatal(err)
-				}
+				h.workspace(id)
 			}
 			lr := &liveRun{
 				id:   "run-" + id,

@@ -217,16 +217,16 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) 
 	lr.job = j
 	lr.session = lr.start.Session
 	resume := lr.session != ""
-	spec := d.spec(lr, briefPath(lr.repo, lr.id), resume)
+	spec, err := d.spec(ctx, lr, "", true, resume)
+	if err != nil {
+		return err
+	}
 	spec.Skill = j.skill()
 	return d.startAgent(ctx, lr, spec)
 }
 
 // startAgent starts the run's agent process.
 func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spec) error {
-	if err := os.MkdirAll(lr.repo.Git.WorktreesDir(), 0o755); err != nil {
-		return err
-	}
 	run, err := d.start(ctx, lr.start.Model, spec)
 	if err != nil {
 		return err
@@ -282,8 +282,9 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	}
 	var limit *agentrun.LimitError
 	isLimit := errors.As(e.Result.Err, &limit)
+	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
 	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
-		!e.TimedOut && !e.Lost && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
+		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
 		d.finishJob(ctx, lr, s, e)
 		return
 	}
@@ -312,8 +313,11 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		return // the new process owns the pid file
 	case pipeline.Interrupted:
 		why := "the dispatcher stopped while it ran"
-		if isLimit {
+		switch {
+		case isLimit:
 			why = "usage limit: " + limit.Line
+		case e.Infra:
+			why = "docker could not run the agent (exit 125); see its log"
 		}
 		// The record's session is what the next run resumes: only an
 		// implement run's, whose work is in the bead's worktree.
@@ -354,9 +358,12 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 		d.logf("%s %s: release dropped run %s, recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
 		return
 	}
-	// On ErrGuard the claim is not this run's, so the clone is not either.
+	// On ErrGuard the claim is not this run's, so the workspace is not
+	// either.
 	if err == nil && len(d.runsOn(r, lr.bead.ID)) == 0 {
-		_ = r.Git.RemoveClone(ctx, r.Git.WorktreePath(lr.bead.ID))
+		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
+			d.logf("%s %s: removing the dropped bead's workspace: %v", r.Name, lr.bead.ID, err)
+		}
 	}
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
 		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id), Usage: lr.spent()})

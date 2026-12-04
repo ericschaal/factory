@@ -222,7 +222,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		}
 	}
 
-	if err := r.Git.RemoveBead(ctx, b.ID, pr.HeadRefName); err != nil {
+	if err := d.removeBead(ctx, r, b.ID, pr.HeadRefName); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}
 	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.MergedReason(pr.URL, sha)); err != nil {

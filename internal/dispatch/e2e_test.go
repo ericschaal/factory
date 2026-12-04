@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,6 +41,7 @@ type harness struct {
 	gh    *fakeGitHub
 	be    *fakeBackend
 	n     *fakeNotifier
+	ws    *fakeWorkspace
 	d     *Dispatcher
 	r     *Repo
 	bd    *beads.Client
@@ -57,6 +59,31 @@ type harness struct {
 	global  *config.Global
 	recMu   sync.Mutex
 	recs    map[string][]runrec.Doc // records committed, by bead
+}
+
+// wsDir is bead id's workspace.
+func (h *harness) wsDir(id string) string { return h.ws.dir(beadWS(h.r, id)) }
+
+// workspace creates bead id's workspace as a first run does, on branch
+// bead/<id> from main.
+func (h *harness) workspace(id string) {
+	h.t.Helper()
+	if err := h.r.Git.Fetch(h.ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.r.syncMirror(h.ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	base, err := h.r.Git.Head(h.ctx, "origin/main")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.r.Git.UpdateRef(h.ctx, baseRef(id), base); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.ws.Clone(h.ctx, h.r, beadWS(h.r, id), "bead/"+id, "main"); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
@@ -93,7 +120,9 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 		}
 		return h.implement
 	}}
-	h.r = &Repo{Name: "t", Path: repo, Cfg: cfg, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t")}
+	h.r = &Repo{Name: "t", Path: repo, Cfg: cfg, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t"),
+		Mirror: filepath.Join(root, "mirrors", "t")}
+	h.ws = newFakeWorkspace(filepath.Join(root, "workspaces"))
 	h.recs = map[string][]runrec.Doc{}
 	h.r.onRecord = func(id string, d runrec.Doc) {
 		h.recMu.Lock()
@@ -102,6 +131,10 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	}
 	h.global = &config.Global{RepoCap: capN, AutoMerge: autoMerge}
 	h.d = New(h.global, []*Repo{h.r}, map[string]agent.Backend{"claude": h.be}, h.n, &h.out)
+	h.d.Workspace = h.ws
+	if err := h.d.sweepWorkspaces(h.ctx); err != nil {
+		t.Fatal(err)
+	}
 	h.d.Control = config.ControlFile(filepath.Join(root, "home", "state.json"))
 	if err := h.d.Control.Save(&config.Control{Cap: capN}); err != nil {
 		t.Fatal(err)
@@ -368,7 +401,7 @@ func behindPRIsUpdated(t *testing.T, strict bool) {
 	if !strings.Contains(main, "a.txt") || !strings.Contains(main, "b.txt") {
 		t.Errorf("main lacks a merged file: %s", main)
 	}
-	if _, err := os.Stat(h.r.Git.WorktreePath(a)); !os.IsNotExist(err) {
+	if _, err := os.Stat(h.wsDir(a)); !os.IsNotExist(err) {
 		t.Errorf("worktree for %s not removed", a)
 	}
 	if !strings.Contains(h.n.texts(), "✅ Merged") {
@@ -418,7 +451,9 @@ func TestE2ENothingARunPlantsInItsCloneRuns(t *testing.T) {
 }
 
 // The dispatcher does not run the repo's setup command: the brief hands it
-// to the run, which runs it in its sandbox, once for each new clone.
+// to the run, which runs it in its container, once for each new clone. A
+// bead's clone goes when it is handed over, so a round of changes after a
+// review starts in a new one.
 func TestE2ESetupIsLeftToTheRun(t *testing.T) {
 	h := newHarness(t, 1, true)
 	ran := filepath.Join(t.TempDir(), "setup-ran")
@@ -444,8 +479,8 @@ func TestE2ESetupIsLeftToTheRun(t *testing.T) {
 	if !briefs[0].NewClone || !strings.Contains(briefs[0].Brief(), "Run `touch "+ran+"` in it first") {
 		t.Errorf("the first run was not told to set its new clone up:\n%s", briefs[0].Brief())
 	}
-	if briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "an earlier run ran `touch "+ran+"`") {
-		t.Errorf("the second run, in the kept clone, was told to set it up again:\n%s", briefs[1].Brief())
+	if !briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "Run `touch "+ran+"` in it first") {
+		t.Errorf("the second run, after the handover, was not told to set its new clone up:\n%s", briefs[1].Brief())
 	}
 }
 
@@ -836,7 +871,7 @@ func TestE2ETakenOverBeadClosedOutWhenPRCloses(t *testing.T) {
 			if st := h.gh.find("1").state; st != "MERGED" {
 				h.t.Errorf("PR state %s, want MERGED", st)
 			}
-			if wt := h.r.Git.WorktreePath(id); exists(wt) {
+			if wt := h.wsDir(id); exists(wt) {
 				h.t.Errorf("worktree %s still exists", wt)
 			}
 		}},
@@ -1370,10 +1405,13 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 		t.Fatalf("status does not open with the PR to merge:\n%s", st)
 	}
 	// Someone pushes new code after the review.
-	wt := h.r.Git.WorktreePath(id)
+	wt := filepath.Join(t.TempDir(), "hand")
+	run(t, "", "git", "clone", "-q", "-b", "bead/"+id, h.gh.remote, wt)
+	run(t, wt, "git", "config", "user.name", "Hand")
+	run(t, wt, "git", "config", "user.email", "hand@example.com")
 	writeFile(t, filepath.Join(wt, "h.txt"), "changed\n")
 	run(t, wt, "git", "commit", "-qam", "more")
-	run(t, wt, "git", "push", "-q", h.gh.remote, "HEAD:refs/heads/bead/"+id)
+	run(t, wt, "git", "push", "-q", "origin", "HEAD:refs/heads/bead/"+id)
 	h.until("back to review and approved again", 10, func() bool {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Skill == runrec.SkillReview }) == 2 &&
 			h.show(id).Stage() == beads.StageMerge
@@ -1426,9 +1464,6 @@ func TestE2EQueuedMergeWaitsForMerged(t *testing.T) {
 		t.Fatalf("PR state %s while queued, want OPEN", pr.State)
 	}
 	run(t, h.gh.remote, "git", "rev-parse", "--verify", "refs/heads/"+pr.HeadRefName)
-	if _, err := os.Stat(h.r.Git.WorktreePath(id)); err != nil {
-		t.Errorf("worktree removed while queued: %v", err)
-	}
 	evs, _ := events.Read(events.Path(h.repo))
 	for _, e := range evs {
 		if e.Bead == id && e.Event == events.PRMerged {
@@ -2142,7 +2177,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 			t.Errorf("follow-up %q not filed %s after merge", title, status)
 		}
 	}
-	if _, err := os.Stat(h.r.Git.ReviewPath(id)); !os.IsNotExist(err) {
+	if _, err := os.Stat(h.ws.dir(reviewWS(h.r, id))); !os.IsNotExist(err) {
 		t.Errorf("review checkout left behind")
 	}
 }
@@ -2399,8 +2434,8 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 	if b := h.show(id); b.Status == "closed" {
 		t.Fatalf("closed although follow-ups could not be checked")
 	}
-	if _, err := os.Stat(h.r.Git.WorktreePath(id)); err != nil {
-		t.Errorf("worktree removed although follow-ups could not be checked: %v", err)
+	if out := run(t, "", "git", "ls-remote", h.gh.remote, "refs/heads/bead/"+id); out == "" {
+		t.Error("branch removed although follow-ups could not be checked")
 	}
 
 	if err := os.Remove(flag); err != nil {
@@ -2868,7 +2903,7 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 			h.until("the run to stop started", 40, func() bool { return stops.Load() == 1 && h.show(id).Status == "in_progress" })
 			h.d.Shutdown()
 			if c.dropTree {
-				_ = h.r.Git.RemoveClone(h.ctx, h.r.Git.WorktreePath(id))
+				_ = h.d.removeBeadWorkspace(h.ctx, h.r, id)
 			}
 			h.be.mu.Lock()
 			n, stopped := len(h.be.specs), h.be.specs[len(h.be.specs)-1]
@@ -2968,5 +3003,54 @@ func TestE2EStoppedFixRoundIsPushedByTheNext(t *testing.T) {
 	mu.Unlock()
 	if in.Start != sha || in.PR == nil || in.PR.Head == sha || !strings.Contains(in.Brief(), "The worktree has commits the PR") {
 		t.Errorf("next round's input: start %s, PR %+v, want start %s ahead of the PR, said in the brief", in.Start, in.PR, sha)
+	}
+}
+
+// A run that changes .github/ hands nothing over unless its bead allows it:
+// the lead is asked, and nothing is pushed.
+func TestE2EWorkflowChangeNeedsTheLabel(t *testing.T) {
+	h := newHarness(t, 2, true)
+	guarded := h.bead("Workflow", ".github/workflows/ci.yml", "on: push\n")
+	allowed := h.bead("Allowed workflow", ".github/workflows/ok.yml", "on: push\n", pipeline.AllowWorkflows)
+	h.until("guarded escalated, allowed handed over", 15, func() bool {
+		return h.show(guarded).Has(beads.NeedsHuman) && h.show(allowed).Stage() != beads.StageImplement
+	})
+	recs := h.records(guarded)
+	if q := recs[len(recs)-1].Question.Text(); !strings.Contains(q, ".github/workflows/ci.yml") {
+		t.Errorf("the question does not name the workflow: %s", q)
+	}
+	if out := run(t, "", "git", "ls-remote", h.gh.remote, "refs/heads/bead/"+guarded); out != "" {
+		t.Errorf("the guarded branch was pushed: %s", out)
+	}
+	if out := run(t, "", "git", "ls-remote", h.gh.remote, "refs/heads/bead/"+allowed); out == "" {
+		t.Error("the allowed branch was not pushed")
+	}
+}
+
+// Docker failing to run the agent (exit 125, no result) is no failure of
+// the run: it is recorded interrupted and the bead runs again.
+func TestE2EContainerFailureIsInterrupted(t *testing.T) {
+	h := newHarness(t, 1, true)
+	var broken atomic.Bool
+	broken.Store(true)
+	h.be.script = func(agent.Spec) script {
+		if broken.Swap(false) {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				return agentrun.Result{ExitCode: 125, Err: errors.New("docker: Error response from daemon")}
+			}
+		}
+		return h.implement
+	}
+	id := h.bead("Infra", "i.txt", "i\n")
+	h.until("handed over", 15, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	recs := h.records(id)
+	if n := count(recs, func(r runrec.Doc) bool { return r.Mode == runrec.ModeInterrupted }); n != 1 {
+		t.Errorf("%d interrupted records, want 1", n)
+	}
+	if n := count(recs, failed); n != 0 {
+		t.Errorf("%d failure records, want 0", n)
+	}
+	if h.ws.exists(beadWS(h.r, id)) {
+		t.Error("the bead's workspace outlived its handover")
 	}
 }

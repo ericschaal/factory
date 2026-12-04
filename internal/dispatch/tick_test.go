@@ -276,6 +276,7 @@ exit 1
 			}
 			var out bytes.Buffer
 			d := New(&config.Global{RepoCap: 2}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &out)
+			d.Workspace = newFakeWorkspace(t.TempDir())
 			d.Now = func() time.Time { return time.Unix(0, 0) }
 
 			d.tickRepo(context.Background(), r, &config.Control{Cap: 2})

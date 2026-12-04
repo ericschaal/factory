@@ -127,12 +127,19 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	// Refinement judges beads against the code, so it reads origin's default
-	// branch as fetched now, not the lead's checkout, which may be behind.
-	// A failure keeps a forced request for the next tick.
-	wt := r.Git.RefinePath()
+	// branch as fetched now, not the lead's checkout, which may be behind,
+	// in a new workspace of its own. A failure keeps a forced request for
+	// the next tick.
+	ws := refineWS(r)
 	err = r.fetch(ctx)
 	if err == nil {
-		err = r.Git.CheckoutDetached(ctx, wt, "origin/"+r.Cfg.Repo.DefaultBranch)
+		err = r.syncMirror(ctx)
+	}
+	if err == nil {
+		err = d.Workspace.Remove(ctx, ws)
+	}
+	if err == nil {
+		err = d.Workspace.Clone(ctx, r, ws, r.Cfg.Repo.DefaultBranch, r.Cfg.Repo.DefaultBranch)
 	}
 	if err != nil {
 		d.logf("%s: refinement: %v", r.Name, err)
@@ -149,7 +156,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	d.mu.Unlock()
 	d.noteRefine(r, events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)})
 	d.refineWG.Add(1)
-	go d.refine(context.Background(), r, id, wt, string(charter), all, slots)
+	go d.refine(context.Background(), r, id, ws, string(charter), all, slots)
 }
 
 // refineRun is a round going: its current agent run, once started.
@@ -168,13 +175,15 @@ func (d *Dispatcher) stopRefines() {
 	d.refineWG.Wait()
 }
 
-// refine runs one round in the worktree wt, applies it, ends it in the event
+// refine runs one round in the workspace ws, applies it, ends it in the event
 // log with the backlog's fingerprint as it is now (so its own writes do not
 // start another), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, wt, charter string, all []beads.Bead, slots int) {
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) {
 	defer d.refineWG.Done()
-	notice, failure, res, applied := d.refineRound(ctx, r, id, wt, charter, all, slots)
-	_ = r.Git.RemoveClone(ctx, wt)
+	notice, failure, res, applied := d.refineRound(ctx, r, id, ws, charter, all, slots)
+	if err := d.Workspace.Remove(ctx, ws); err != nil {
+		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
+	}
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
@@ -214,7 +223,7 @@ var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetc
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
 	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), Ready: pipeline.ReadySlots(all, slots)}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
@@ -230,9 +239,12 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter s
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	model := r.Cfg.Models.Plan.First()
-	spec := agent.Spec{Dir: wt, Skill: "refine-backlog", Prompt: briefPath(r, id), AddDirs: []string{runDir(r, id)},
+	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)), AddDirs: []string{runDir(r, id)},
 		AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
+	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
+		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
+	}
 	for turn := 0; ; turn++ {
 		run, err := d.start(ctx, model, spec)
 		if err != nil {

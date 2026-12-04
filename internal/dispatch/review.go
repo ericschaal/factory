@@ -3,20 +3,19 @@ package dispatch
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/schema"
 )
 
-// A review run reads the brief in a detached checkout of the PR head and
-// returns a contract.Review. The dispatcher applies it: the GitHub review, the
+// A review run reads the brief in a fresh workspace cloned at the PR head
+// and returns a contract.Review. The dispatcher applies it: the GitHub review, the
 // run record and the stage move.
 
 var reviewSchema = schema.For[contract.Review]()
@@ -34,10 +33,22 @@ func (j *reviewJob) schema() string  { return reviewSchema }
 func (j *reviewJob) tools() []string {
 	return []string{"Read", "Grep", "Glob", "Bash", "WebFetch", "WebSearch"}
 }
-func (j *reviewJob) cleanup(r *Repo) { _ = r.Git.RemoveClone(context.Background(), j.In.Worktree) }
+func (j *reviewJob) workspace(r *Repo) string { return reviewWS(r, j.In.Bead.ID) }
+func (j *reviewJob) inputs() []string {
+	if j.In.LastReviewed != "" {
+		return []string{"brief.md", "pr.diff", "since.diff"}
+	}
+	return []string{"brief.md", "pr.diff"}
+}
+func (j *reviewJob) cleanup(d *Dispatcher, r *Repo) {
+	if err := d.Workspace.Remove(context.Background(), j.workspace(r)); err != nil {
+		d.logf("%s %s: removing the review's workspace: %v", r.Name, j.In.Bead.ID, err)
+	}
+}
 
-// prepareReview gathers the review's input and checks out the PR head. Its
-// files are the brief and the diffs.
+// prepareReview gathers the review's input and clones the PR head into a
+// new workspace of the review's own, never the author's. Its files are the
+// brief and the diffs.
 func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.State) (*reviewJob, map[string]string, error) {
 	r := lr.repo
 	b, err := r.BD.Show(ctx, lr.bead.ID)
@@ -55,8 +66,12 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		return nil, nil, err
 	}
 	head, base := pr.HeadRefOid, "origin/"+r.Cfg.Repo.DefaultBranch
-	wt := r.Git.ReviewPath(b.ID)
-	if err := r.Git.CheckoutDetached(ctx, wt, head); err != nil {
+	ws := reviewWS(r, b.ID)
+	if err := d.cloneReview(ctx, r, b.ID, ws, head); err != nil {
+		return nil, nil, err
+	}
+	rules, _, err := r.Git.Show(ctx, head, "AGENTS.md")
+	if err != nil {
 		return nil, nil, err
 	}
 	from, err := r.Git.PRBase(ctx, head, base)
@@ -78,12 +93,12 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		Round:     rh.Round,
 		MaxRounds: rh.MaxRounds,
 		Checks:    passed(pr.Checks, r.Cfg.Repo.RequiredChecks),
-		Worktree:  wt,
+		Worktree:  d.Workspace.RepoDir(ws),
 		Changed:   changed,
 		Earlier:   rh.Earlier,
 		NextItem:  rh.NextItem,
 		Answer:    s.Answer,
-		Rules:     readRules(wt),
+		Rules:     rules,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {
@@ -112,14 +127,24 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	return &reviewJob{In: in}, files, nil
 }
 
-// readRules is the repo's AGENTS.md in a checkout, "" if it has none.
-// CLAUDE.md is not read: Claude Code loads it by itself.
-func readRules(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
-	if err != nil {
-		return ""
+// cloneReview makes ws a new workspace cloned at head: the mirror gets head
+// as a branch of its own for the clone, so the review sees exactly the head
+// it judges whatever the PR's branch does meanwhile. The rules a run reads
+// (the repo's AGENTS.md; Claude Code loads CLAUDE.md by itself) come from
+// the host repo at head, not from the workspace.
+func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head string) error {
+	if err := d.Workspace.Remove(ctx, ws); err != nil {
+		return err
 	}
-	return string(b)
+	staged := gitx.MirrorReviewRefs + bead
+	if err := r.Git.UpdateRef(ctx, staged, head); err != nil {
+		return err
+	}
+	defer func() { _ = r.Git.DeleteRef(context.WithoutCancel(ctx), staged) }()
+	if err := r.syncMirror(ctx); err != nil {
+		return err
+	}
+	return d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Cfg.Repo.DefaultBranch)
 }
 
 // passed names the checks that gate the review: the required ones, or every
@@ -137,26 +162,23 @@ func passed(checks []github.Check, required []string) []string {
 	return out
 }
 
-func (j *reviewJob) check(_ context.Context, _ *Repo, raw []byte) error {
+func (j *reviewJob) check(ctx context.Context, _ *Dispatcher, r *Repo, raw []byte) error {
 	rev, err := schema.Decode[contract.Review](raw)
 	if err != nil {
 		return err
 	}
-	if err := rev.Check(j.In, inCheckout(j.In.Worktree)); err != nil {
+	if err := rev.Check(j.In, atHead(ctx, r, j.In.PR.Head)); err != nil {
 		return err
 	}
 	j.rev = rev
 	return nil
 }
 
-// inCheckout reports whether a repo-relative path exists in a checkout.
-func inCheckout(dir string) func(string) bool {
+// atHead reports whether a repo-relative path exists at head, in the host
+// repo.
+func atHead(ctx context.Context, r *Repo, head string) func(string) bool {
 	return func(f string) bool {
-		if filepath.IsAbs(f) || strings.Contains(f, "..") {
-			return false
-		}
-		_, err := os.Stat(filepath.Join(dir, f))
-		return err == nil
+		return !strings.Contains(f, "..") && r.Git.HasPath(ctx, head, f)
 	}
 }
 

@@ -71,6 +71,9 @@ type Repo struct {
 	Git       *gitx.Repo
 	Log       *events.Log
 	PluginDir string
+	// Mirror is the repo's bare mirror, the clone runs start from
+	// (gitx.Repo.SyncMirror).
+	Mirror string
 
 	rules *github.Rules // read from GitHub at start and after a refused merge
 
@@ -101,8 +104,10 @@ type Dispatcher struct {
 	Global   *config.Global
 	Repos    []*Repo
 	Backends map[string]agent.Backend // by provider, the prefix of a pinned model id
-	Notifier notify.Notifier
-	Out      io.Writer // human-readable progress; nil discards
+	// Workspace is where unconfined runs (implement, review, refine) work.
+	Workspace Workspace
+	Notifier  notify.Notifier
+	Out       io.Writer // human-readable progress; nil discards
 
 	Interval time.Duration
 	Timeout  time.Duration
@@ -179,6 +184,12 @@ func lockFile(path string) (*os.File, error) {
 func (d *Dispatcher) Run(ctx context.Context) error {
 	if err := d.checkBackends(); err != nil {
 		return err
+	}
+	if d.Workspace == nil {
+		return errors.New("no workspace for runs")
+	}
+	if err := d.sweepWorkspaces(ctx); err != nil {
+		return fmt.Errorf("cleaning up after stopped runs: %w", err)
 	}
 	for _, r := range d.Repos {
 		d.loadRules(ctx, r)
