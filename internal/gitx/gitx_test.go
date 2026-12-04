@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -387,6 +388,37 @@ func TestPrepareClone(t *testing.T) {
 		}
 		if path := prepare(t, r, work, true); !isClone(path) {
 			t.Error("the linked worktree is still there")
+		}
+	})
+
+	t.Run("replaces a linked worktree whose folder is gone", func(t *testing.T) {
+		for _, relative := range []bool{false, true} {
+			t.Run(fmt.Sprintf("relative paths %v", relative), func(t *testing.T) {
+				dir, _ := symlinkedClone(t)
+				r := &Repo{Dir: dir}
+				wt := r.WorktreePath("bead-1")
+				if relative {
+					run(t, dir, "config", "worktree.useRelativePaths", "true")
+				}
+				run(t, dir, "worktree", "add", "--quiet", "-b", "bead/bead-1", wt, "origin/main")
+				rec, err := os.ReadFile(filepath.Join(dir, ".git", "worktrees", "bead-1", "gitdir"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if relative && filepath.IsAbs(strings.TrimSpace(string(rec))) {
+					t.Skip("this git does not support worktree.useRelativePaths")
+				}
+				work := commit(t, wt, "work", map[string]string{"b.txt": "b\n"})
+				if err := os.RemoveAll(wt); err != nil {
+					t.Fatal(err)
+				}
+				if path := prepare(t, r, work, true); !isClone(path) {
+					t.Error("the new folder is not a clone")
+				}
+				if list := run(t, dir, "worktree", "list", "--porcelain"); strings.Contains(list, "bead-1") {
+					t.Errorf("git still lists the linked worktree:\n%s", list)
+				}
+			})
 		}
 	})
 }

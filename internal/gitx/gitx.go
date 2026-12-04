@@ -308,7 +308,12 @@ func (r *Repo) worktreeAdmin(ctx context.Context, path string) (string, error) {
 		if err != nil {
 			continue
 		}
-		if resolved(filepath.Dir(strings.TrimSpace(string(b)))) == resolved(path) {
+		// With worktree.useRelativePaths, the record is relative to its folder.
+		gitdir := strings.TrimSpace(string(b))
+		if !filepath.IsAbs(gitdir) {
+			gitdir = filepath.Join(filepath.Dir(rec), gitdir)
+		}
+		if resolved(filepath.Dir(gitdir)) == resolved(path) {
 			return filepath.Dir(rec), nil
 		}
 	}
@@ -318,8 +323,13 @@ func (r *Repo) worktreeAdmin(ctx context.Context, path string) (string, error) {
 // retireWorktree removes the linked worktree at path, which this repository
 // records in admin and whose commits it already has. One with uncommitted
 // changes is an error. A run has had the worktree, so git never reads its
-// .git: its head and a merge in progress are read from admin.
+// .git: its head and a merge in progress are read from admin. One whose
+// folder is gone has nothing left to lose, so only its record is pruned.
 func (r *Repo) retireWorktree(ctx context.Context, path, admin string) error {
+	if !dirExists(path) {
+		_, err := r.git(ctx, "worktree", "prune")
+		return err
+	}
 	b, err := os.ReadFile(filepath.Join(admin, "HEAD"))
 	if err != nil {
 		return err
@@ -459,13 +469,18 @@ func (r *Repo) RemoveBead(ctx context.Context, bead, branch string) error {
 	return errors.Join(errs...)
 }
 
-// resolved is p with symlinks resolved, or cleaned when it cannot be resolved
-// (a worktree whose folder was deleted is still listed by git).
+// resolved is p with symlinks resolved. When p does not exist (a worktree
+// whose folder was deleted is still listed by git), its nearest existing
+// parent is resolved and the rest joined to it.
 func resolved(p string) string {
+	p = filepath.Clean(p)
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
 	}
-	return filepath.Clean(p)
+	if parent := filepath.Dir(p); parent != p {
+		return filepath.Join(resolved(parent), filepath.Base(p))
+	}
+	return p
 }
 
 func dirExists(p string) bool {
