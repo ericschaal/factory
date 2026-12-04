@@ -1,7 +1,7 @@
 # factory
 
-A Go dispatcher and CLI (`cmd/factory`, `internal/…`) plus the Claude Code
-skills it runs (`skills/`, `shared/`). How it fits together is in
+A Go dispatcher and CLI (`cmd/factory`, `internal/…`) plus the skills its
+agents run (`skills/`, `shared/`). How it fits together is in
 [docs/dispatcher.md](docs/dispatcher.md).
 
 - Check: `gofmt -l .` prints nothing, `go vet ./...`,
