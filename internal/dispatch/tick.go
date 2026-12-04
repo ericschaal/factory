@@ -56,6 +56,11 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			busy[a] = true
 		}
 	}
+	// From here on a bead the lead asked to drop is the drop step's alone:
+	// the steps below get open and blocked without it. Busy areas above and
+	// the leftover cleanup at the end still count it: its PR and worktree
+	// are there until the drop closes it.
+	queued, waiting := pipeline.Undropped(open), pipeline.Undropped(blocked)
 	p := d.policy(r)
 	mainCI, mainAge := d.observeMain(ctx, r)
 	paused := pipeline.InForce(ctrl.Limits, d.Now())
@@ -63,10 +68,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	views := map[string]pipeline.View{}
 	var merge []pipeline.View
 	var unobserved []string // stage:merge beads whose view failed: they hold the line
-	for i := range open {
-		b := &open[i]
+	for i := range queued {
+		b := &queued[i]
 		stage := b.Stage()
-		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) || b.Has(beads.DropRequested) {
+		if !pipeline.Dispatchable(b) || b.Has(beads.NeedsHuman) {
 			continue
 		}
 		needsGitHub := stage != beads.StageImplement
@@ -117,10 +122,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
 	}
 	if fetched {
-		d.closeOutWaiting(ctx, r, blocked)
+		d.closeOutWaiting(ctx, r, waiting)
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
-	d.closeDoneEpics(ctx, r, open)
+	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
 	d.maybeRefine(ctx, r, ctrl, fetched)
 }
@@ -369,7 +374,7 @@ func (r *Repo) mainChecks(ctx context.Context) (github.CI, *github.Commit, error
 func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []beads.Bead) {
 	for i := range blocked {
 		b := &blocked[i]
-		if s := b.Stage(); s == "" || s == beads.StageImplement || b.Has(beads.DropRequested) {
+		if s := b.Stage(); s == "" || s == beads.StageImplement {
 			continue
 		}
 		s, err := r.state(ctx, b)

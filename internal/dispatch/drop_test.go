@@ -249,6 +249,61 @@ func TestE2EDropBeatsMerge(t *testing.T) {
 	}
 }
 
+// A bead whose drop fails stays with the drop step: no other step of the
+// tick acts on it, though it is still open and listed. Here bd refuses every
+// close and every update that takes a stage off, so neither drop goes
+// through, yet no run starts on the queued bead and the epic, all of whose
+// children are closed, is not closed as done. Once bd works, both are dropped.
+func TestE2EFailedDropHidesBeadFromOtherSteps(t *testing.T) {
+	h := newHarness(t, 1, false)
+	queued := h.bead("Queued", "q.txt", "q\n")
+	epic := h.epic("Finished")
+	kid := h.bead("Kid", "k.txt", "k\n")
+	h.child(kid, epic)
+	if err := h.bd.Close(h.ctx, kid, "eric", "done by hand"); err != nil {
+		t.Fatal(err)
+	}
+	h.request(queued)
+	h.request(epic)
+
+	calls := filepath.Join(t.TempDir(), "calls")
+	bin := filepath.Join(t.TempDir(), "bd")
+	body := "#!/bin/sh\necho \"$*\" >> " + calls + "\nup=\nfor a; do\n" +
+		"  [ \"$a\" = close ] && { echo 'database is locked' >&2; exit 1; }\n" +
+		"  [ \"$a\" = update ] && up=1\n" +
+		"  [ -n \"$up\" ] && [ \"$a\" = " + beads.StageImplement + " ] && { echo 'database is locked' >&2; exit 1; }\n" +
+		"done\nexec bd \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	working := h.r.BD
+	h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+	h.tick()
+	h.tick()
+	for _, id := range []string{queued, epic} {
+		if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) {
+			t.Fatalf("%s while bd fails: status %s, labels %v; want open with its request\n%s", id, b.Status, b.Labels, h.out.String())
+		}
+	}
+	if n := len(h.be.specs); n != 0 {
+		t.Errorf("%d runs started on a bead being dropped", n)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(log), pipeline.EpicReason) {
+		t.Errorf("the epic being dropped was closed as done:\n%s", log)
+	}
+
+	h.r.BD = working
+	h.tick()
+	h.assertDroppedUnpushed(queued)
+	if b := h.show(epic); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+		t.Errorf("epic %s, closed %q; want dropped\n%s", b.Status, b.CloseReason, h.out.String())
+	}
+}
+
 // A PR that merged before the drop, found when the drop reads it or when it
 // closes it, closes the bead out as merged; the lead is told the merge came
 // first.

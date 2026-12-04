@@ -161,9 +161,6 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 		if len(out) == free {
 			break
 		}
-		if c.Bead.Has(beadtype.DropRequested) {
-			continue
-		}
 		if refined(c) && othersWait && refinedRuns >= 1 {
 			continue
 		}

@@ -29,8 +29,8 @@ const RefineEvery = time.Hour
 // bead, and says which of them it may close: a review follow-up (it carries
 // a discovered-from dep) or an earlier round's idea, with no open bead
 // depending on it or under it. Queued and in-flight work, beads a planning
-// conversation holds until the lead answers, epics, beads waiting on the lead
-// and beads the lead asked to drop are left out.
+// conversation holds until the lead answers, epics and beads waiting on the
+// lead are left out.
 func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 	parents := map[string]bool{}
 	for _, b := range all {
@@ -53,7 +53,7 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 
 func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.DropRequested), b.DraftConversation() != "":
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.DraftConversation() != "":
 		return false
 	case b.Status == "deferred":
 		return true
