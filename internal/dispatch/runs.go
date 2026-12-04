@@ -510,6 +510,15 @@ func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *age
 		until = d.Now().Add(LimitProbe)
 	}
 	set := pipeline.ScopeLimits(model, limit, until)
+	// A probe going for one of these scopes asked before this run's answer:
+	// stopped before the update below, it cannot lift what the run found.
+	d.mu.Lock()
+	for s := range set {
+		if cancel := d.probes[s]; cancel != nil {
+			cancel()
+		}
+	}
+	d.mu.Unlock()
 	c, err := d.Control.Update(func(c *config.Control) {
 		if c.Limits == nil {
 			c.Limits = map[string]config.Limit{}

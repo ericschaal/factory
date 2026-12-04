@@ -373,7 +373,11 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 // probeLimit probes scope with model and lifts its limit when it no longer
 // holds: a limit can end before its reset time. A failed or stopped probe
 // changes nothing. The limit is lifted only if it still ends at probed, as
-// when the probe started, so a later limit a run set meanwhile stands.
+// when the probe started, so a later limit a run set meanwhile stands. A
+// run that confirms the same reset time leaves no such trace, so
+// pauseForLimit stops the probe instead; ctx is read under the control
+// file's lock because that stop comes just before pauseForLimit's own
+// update.
 func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed time.Time) {
 	defer d.probeWG.Done()
 	defer func() {
@@ -403,12 +407,12 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 		return
 	}
 	var limit *agentrun.LimitError
-	if errors.As(res.Err, &limit) || ctx.Err() != nil {
+	if errors.As(res.Err, &limit) {
 		return
 	}
 	lifted := false
 	if _, err := d.Control.Update(func(c *config.Control) {
-		if c.Limits[scope].Until.Equal(probed) {
+		if ctx.Err() == nil && c.Limits[scope].Until.Equal(probed) {
 			delete(c.Limits, scope)
 			lifted = true
 		}
