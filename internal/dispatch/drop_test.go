@@ -550,6 +550,15 @@ func TestE2EDropUnreadiesDependents(t *testing.T) {
 	if len(h.be.specs) != 0 {
 		t.Errorf("%d runs started", len(h.be.specs))
 	}
+	// The put-back is on record, read back from the file, for a retry of the
+	// drop; the dependent left as it was is not.
+	log := events.Open(h.r.Path, "t")
+	if !log.Seen(queued, events.BeadUnreadied, id) {
+		t.Errorf("no %s event for %s from the drop of %s", events.BeadUnreadied, queued, id)
+	}
+	if log.Seen(started, events.BeadUnreadied, id) {
+		t.Errorf("%s event for %s, which was left as it was", events.BeadUnreadied, started)
+	}
 	var notice string
 	for _, m := range strings.Split(h.n.texts(), "\n---\n") {
 		if strings.Contains(m, "🗑 Dropped") {
@@ -560,6 +569,42 @@ func TestE2EDropUnreadiesDependents(t *testing.T) {
 		if !strings.Contains(notice, want) {
 			t.Errorf("drop notice lacks %q:\n%s", want, notice)
 		}
+	}
+}
+
+// A drop that stopped after putting a dependent back, before closing the
+// bead, still names that dependent when the next tick finishes it; a
+// dependent that never had a stage is still left out.
+func TestE2EDropRetryNamesPutBackDependents(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Base", "b.txt", "b\n")
+	dependent := func(title string) string {
+		t.Helper()
+		dep, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", []string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dep
+	}
+	putBack, neverStaged := dependent("Put back"), dependent("Never staged")
+	// What the first try left: the stage gone and its record.
+	if err := h.r.Log.Add(events.Event{Bead: putBack, Event: events.BeadUnreadied, Detail: id}); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	var notice string
+	for _, m := range strings.Split(h.n.texts(), "\n---\n") {
+		if strings.Contains(m, "🗑 Dropped") {
+			notice = html.UnescapeString(m)
+		}
+	}
+	if want := "Not ready any more, as it builds on this: " + putBack; !strings.Contains(notice, want) {
+		t.Errorf("drop notice lacks %q:\n%s", want, notice)
+	}
+	if strings.Contains(notice, neverStaged) {
+		t.Errorf("drop notice names %s, which never had a stage:\n%s", neverStaged, notice)
 	}
 }
 

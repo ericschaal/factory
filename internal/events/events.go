@@ -55,6 +55,7 @@ const (
 	MergeStuck      = "merge.stuck"
 	StateUnreadable = "state.unreadable"
 	DropFailed      = "drop.failed"
+	BeadUnreadied   = "bead.unreadied" // a drop took stage:implement off a bead it blocks; Detail is the dropped bead
 	PlanStarted     = "plan.started"
 	PlanEnded       = "plan.ended"   // a headless plan run ended: its reply went to the lead, or it was lost to a restart
 	PlanSettled     = "plan.settled" // the lead answered a planning conversation: go or discard

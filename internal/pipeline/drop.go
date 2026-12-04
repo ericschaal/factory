@@ -61,8 +61,8 @@ func DropPR(pr *ghtype.PR, why string) Action {
 type DependentStep int
 
 const (
-	// DependentSkip: closed, or unclaimed with no stage; nothing will build
-	// it, so nothing to do or say.
+	// DependentSkip: closed, or unclaimed with no stage that this drop did
+	// not take off; nothing will build it, so nothing to do or say.
 	DependentSkip DependentStep = iota
 	// DependentUnready: open, unclaimed, at stage:implement; the stage comes
 	// off, so it is not ready until the lead re-plans it.
@@ -70,16 +70,23 @@ const (
 	// DependentLeave: claimed, waiting, or past stage:implement; it is left
 	// as it is and named to the lead.
 	DependentLeave
+	// DependentUnreadied: open, unclaimed, with no stage, and an earlier try
+	// of this drop took stage:implement off; nothing to write, but it is
+	// named to the lead as put back.
+	DependentUnreadied
 )
 
 // DropDependent decides a bead that a dropped bead blocks, from the bead as
-// read just now.
-func DropDependent(b *beadtype.Bead) DependentStep {
+// read just now; putBack says whether an earlier try of this drop took its
+// stage:implement off.
+func DropDependent(b *beadtype.Bead, putBack bool) DependentStep {
 	switch {
 	case b.Status == "closed":
 		return DependentSkip
 	case b.Status == "open" && b.Assignee == "" && b.Stage() == beadtype.StageImplement:
 		return DependentUnready
+	case b.Status == "open" && b.Assignee == "" && b.Stage() == "" && putBack:
+		return DependentUnreadied
 	case b.Assignee == "" && b.Stage() == "":
 		return DependentSkip
 	}
