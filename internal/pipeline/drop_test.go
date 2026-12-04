@@ -35,23 +35,29 @@ func TestDropRequest(t *testing.T) {
 func TestDropDependent(t *testing.T) {
 	cases := []struct {
 		name, status, assignee, stage string
+		putBack                       bool
 		want                          DependentStep
 	}{
-		{"queued", "open", "", beadtype.StageImplement, DependentUnready},
-		{"claimed", "in_progress", "factory-run-1", beadtype.StageImplement, DependentLeave},
-		{"held by hand", "in_progress", "eric", beadtype.StageImplement, DependentLeave},
-		{"waiting on the lead", "blocked", "", beadtype.StageImplement, DependentLeave},
-		{"deferred at implement", "deferred", "", beadtype.StageImplement, DependentLeave},
-		{"in review", "open", "", beadtype.StageReview, DependentLeave},
-		{"no stage", "open", "", "", DependentSkip},
-		{"no stage, held by hand", "in_progress", "eric", "", DependentLeave},
-		{"closed", "closed", "", beadtype.StageImplement, DependentSkip},
+		{"queued", "open", "", beadtype.StageImplement, false, DependentUnready},
+		{"queued again since put back", "open", "", beadtype.StageImplement, true, DependentUnready},
+		{"put back", "open", "", "", true, DependentUnreadied},
+		{"put back, claimed since", "in_progress", "factory-run-1", "", true, DependentLeave},
+		{"put back, closed since", "closed", "", "", true, DependentSkip},
+		{"claimed", "in_progress", "factory-run-1", beadtype.StageImplement, false, DependentLeave},
+		{"held by hand", "in_progress", "eric", beadtype.StageImplement, false, DependentLeave},
+		{"waiting on the lead", "blocked", "", beadtype.StageImplement, false, DependentLeave},
+		{"deferred at implement", "deferred", "", beadtype.StageImplement, false, DependentLeave},
+		{"in review", "open", "", beadtype.StageReview, false, DependentLeave},
+		{"never staged", "open", "", "", false, DependentSkip},
+		{"never staged, deferred", "deferred", "", "", false, DependentSkip},
+		{"no stage, held by hand", "in_progress", "eric", "", false, DependentLeave},
+		{"closed", "closed", "", beadtype.StageImplement, false, DependentSkip},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			b := bead("b", c.stage)
 			b.Status, b.Assignee = c.status, c.assignee
-			if got := DropDependent(b); got != c.want {
+			if got := DropDependent(b, c.putBack); got != c.want {
 				t.Errorf("got %d, want %d", got, c.want)
 			}
 		})
