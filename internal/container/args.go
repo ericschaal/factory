@@ -20,7 +20,6 @@ const (
 	WorkDir   = "/work"      // the run volume
 	RepoDir   = "/work/repo" // the run's clone, in the run volume
 	MirrorDir = "/mirror"    // the repo's bare mirror, read-only
-	BriefDir  = "/brief"     // the run's brief, read-only
 )
 
 // Volume is the name of a run's volume.
@@ -260,47 +259,25 @@ func checkRefs(branch, base string) error {
 	return nil
 }
 
-// Mount is one more mount for the agent container: a named volume, or a
-// subfolder of one (Subpath), or a host folder (Bind).
-type Mount struct {
-	Source   string // volume name, or host path when Bind
-	Target   string
-	Subpath  string // volume only
-	Bind     bool
-	ReadOnly bool
+// SubpathMount mounts a subfolder of a named volume into the agent
+// container, such as agy's ~/.gemini from a volume of agent CLI state.
+type SubpathMount struct {
+	Volume  string
+	Subpath string
+	Target  string
 }
 
-func (m Mount) arg() (string, error) {
+func (m SubpathMount) arg() (string, error) {
+	if err := checkWord("mount volume", m.Volume); err != nil {
+		return "", err
+	}
+	if err := checkWord("mount subpath", m.Subpath); err != nil {
+		return "", err
+	}
 	if err := checkAbs("mount target", m.Target); err != nil {
 		return "", err
 	}
-	typ := "volume"
-	if m.Bind {
-		typ = "bind"
-		if err := checkAbs("mount source", m.Source); err != nil {
-			return "", err
-		}
-		// A docker socket in the container is the host.
-		if strings.HasSuffix(m.Source, ".sock") {
-			return "", fmt.Errorf("mount source %s: a socket", m.Source)
-		}
-		if m.Subpath != "" {
-			return "", errors.New("mount: a subpath is for volumes")
-		}
-	} else if err := checkWord("mount source", m.Source); err != nil {
-		return "", err
-	}
-	s := "type=" + typ + ",src=" + m.Source + ",dst=" + m.Target
-	if m.Subpath != "" {
-		if err := checkWord("mount subpath", m.Subpath); err != nil {
-			return "", err
-		}
-		s += ",volume-subpath=" + m.Subpath
-	}
-	if m.ReadOnly {
-		s += ",readonly"
-	}
-	return s, nil
+	return "type=volume,src=" + m.Volume + ",dst=" + m.Target + ",volume-subpath=" + m.Subpath, nil
 }
 
 // Agent is the agent step of a run.
@@ -308,17 +285,16 @@ type Agent struct {
 	RunID   string
 	Image   string
 	Mirror  string   // host folder of the repo's bare mirror
-	Brief   string   // host folder of the run's brief, or ""
 	Env     []string // names of variables passed from the docker CLI's environment
 	EnvFile string   // or ""
-	Mounts  []Mount
+	Mounts  []SubpathMount
 	Limits  Limits
 	Cmd     []string
 }
 
 // AgentArgs runs the agent CLI on the factory's network with the run volume,
-// the mirror and the brief, and only the environment a names. It never gets
-// the docker socket, privileges or capabilities.
+// the mirror read-only, a's volume subfolders, and only the environment a
+// names. No host folder but the mirror is mounted.
 func AgentArgs(a Agent) ([]string, error) {
 	if err := checkRunID(a.RunID); err != nil {
 		return nil, err
@@ -340,12 +316,6 @@ func AgentArgs(a Agent) ([]string, error) {
 	args = append(args,
 		"--mount", "type=volume,src="+Volume(a.RunID)+",dst="+WorkDir,
 		"--mount", "type=bind,src="+a.Mirror+",dst="+MirrorDir+",readonly")
-	if a.Brief != "" {
-		if err := checkAbs("brief", a.Brief); err != nil {
-			return nil, err
-		}
-		args = append(args, "--mount", "type=bind,src="+a.Brief+",dst="+BriefDir+",readonly")
-	}
 	for _, name := range a.Env {
 		if !envRe.MatchString(name) {
 			return nil, fmt.Errorf("env %q: a name only, the value comes from the environment", name)

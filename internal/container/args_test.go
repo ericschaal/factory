@@ -118,32 +118,25 @@ func TestAgentArgs(t *testing.T) {
 		err  string
 	}{
 		"minimal": {edit: func(*Agent) {}, want: with()},
-		"brief, env, env file and a volume subpath": {
+		"env, env file and a volume subpath": {
 			edit: func(a *Agent) {
-				a.Brief = "/runs/r1/brief"
 				a.Env = []string{"ANTHROPIC_API_KEY", "DISABLE_AUTOUPDATER"}
 				a.EnvFile = "/runs/r1/env"
-				a.Mounts = []Mount{
-					{Source: "factory-auth", Subpath: "gemini", Target: "/home/agent/.gemini"},
-					{Source: "/Users/me/cache dir", Target: "/cache", Bind: true, ReadOnly: true},
-				}
+				a.Mounts = []SubpathMount{{Volume: "factory-auth", Subpath: "gemini", Target: "/home/agent/.gemini"}}
 			},
 			want: with(
-				"--mount", "type=bind,src=/runs/r1/brief,dst=/brief,readonly",
 				"--env", "ANTHROPIC_API_KEY", "--env", "DISABLE_AUTOUPDATER",
 				"--env-file", "/runs/r1/env",
-				"--mount", "type=volume,src=factory-auth,dst=/home/agent/.gemini,volume-subpath=gemini",
-				"--mount", "type=bind,src=/Users/me/cache dir,dst=/cache,readonly"),
+				"--mount", "type=volume,src=factory-auth,dst=/home/agent/.gemini,volume-subpath=gemini"),
 		},
 		"env value":         {edit: func(a *Agent) { a.Env = []string{"TOKEN=secret"} }, err: "a name only"},
-		"docker socket":     {edit: func(a *Agent) { a.Mounts = []Mount{{Source: "/var/run/docker.sock", Target: "/s", Bind: true}} }, err: "a socket"},
-		"comma in mount":    {edit: func(a *Agent) { a.Mounts = []Mount{{Source: "v", Target: "/x,readonly=false"}} }, err: "comma"},
-		"subpath on bind":   {edit: func(a *Agent) { a.Mounts = []Mount{{Source: "/a", Target: "/b", Subpath: "c", Bind: true}} }, err: "subpath is for volumes"},
-		"relative target":   {edit: func(a *Agent) { a.Mounts = []Mount{{Source: "v", Target: "x"}} }, err: "not an absolute path"},
+		"comma in mount":    {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Subpath: "s", Target: "/x,readonly=false"}} }, err: "comma"},
+		"no subpath":        {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Target: "/x"}} }, err: "mount subpath"},
+		"relative target":   {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Subpath: "s", Target: "x"}} }, err: "not an absolute path"},
 		"no limits":         {edit: func(a *Agent) { a.Limits = Limits{} }, err: "every limit"},
 		"no memory limit":   {edit: func(a *Agent) { a.Limits.Memory = "" }, err: "memory"},
 		"no command":        {edit: func(a *Agent) { a.Cmd = nil }, err: "no command"},
-		"relative brief":    {edit: func(a *Agent) { a.Brief = "brief" }, err: "not an absolute path"},
+		"relative mirror":   {edit: func(a *Agent) { a.Mirror = "m" }, err: "not an absolute path"},
 		"run id with slash": {edit: func(a *Agent) { a.RunID = "a/b" }, err: "run id"},
 	} {
 		t.Run(name, func(t *testing.T) {
