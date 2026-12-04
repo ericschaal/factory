@@ -33,13 +33,10 @@ type implementJob struct {
 	wt  contract.Worktree
 }
 
-func (j *implementJob) skill() string   { return runrec.SkillImplement }
-func (j *implementJob) mode() string    { return j.In.Mode }
-func (j *implementJob) workdir() string { return j.In.Worktree }
-func (j *implementJob) schema() string  { return implementSchema }
-func (j *implementJob) tools() []string {
-	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash", "WebFetch", "WebSearch"}
-}
+func (j *implementJob) skill() string            { return runrec.SkillImplement }
+func (j *implementJob) mode() string             { return j.In.Mode }
+func (j *implementJob) workdir() string          { return j.In.Worktree }
+func (j *implementJob) schema() string           { return implementSchema }
 func (j *implementJob) workspace(r *Repo) string { return beadWS(r, j.In.Bead.ID) }
 func (j *implementJob) inputs() []string         { return []string{"brief.md"} }
 
