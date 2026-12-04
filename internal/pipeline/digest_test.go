@@ -322,6 +322,17 @@ func TestBuildSpend(t *testing.T) {
 			start("r2", "implement-bead new", today), end("r2", "b", "interrupted: the dispatcher stopped while it ran", &agentrun.Usage{CacheRead: 9, Unpriced: true}),
 		}, Spend{USD: 0.5, ByKind: []Share{{"new work", 0.5}}, Top: Share{`a "T a"`, 0.5}, Stopped: 0.5, Unpriced: 1},
 			`$0.50 at API prices (new work $0.50). Most on a "T a", $0.50. $0.50 on runs that were stopped. 1 stopped run reported no cost`},
+		// Runs on agents that report no cost are counted, not priced at $0,
+		// and are not stopped runs, even when stopped.
+		{"runs with no price", []events.Event{
+			start("r1", "implement-bead new", today), end("r1", "a", "stage:ci after 9m", usd(1)),
+			start("r2", "review-pr review", today), end("r2", "b", "stage:changes after 3m", &agentrun.Usage{Input: 9, NoPrice: true}),
+			start("r3", "implement-bead new", today), end("r3", "b", "interrupted: the dispatcher stopped while it ran", &agentrun.Usage{Input: 9, NoPrice: true}),
+		}, Spend{USD: 1, ByKind: []Share{{"new work", 1}}, Top: Share{`a "T a"`, 1}, NoPrice: 2},
+			`$1.00 at API prices (new work $1.00). Most on a "T a", $1.00. 2 runs on models that report no cost`},
+		{"only runs with no price", []events.Event{
+			start("r1", "review-pr review", today), end("r1", "a", "stage:changes after 3m", &agentrun.Usage{Input: 9, NoPrice: true}),
+		}, Spend{NoPrice: 1}, `1 run on a model that reports no cost`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := buildSpend(tt.evs, date)

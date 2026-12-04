@@ -352,6 +352,11 @@ type agyLine struct {
 	Init           *struct {
 		Model string `json:"model"`
 	} `json:"init"`
+	Step *struct {
+		ConversationID string     `json:"conversation_id"`
+		Index          int        `json:"step_index"`
+		Usage          *agyTokens `json:"usage"`
+	} `json:"step_update"`
 	Result *struct {
 		ConversationID string          `json:"conversation_id"`
 		Status         string          `json:"status"` // "SUCCESS" or "ERROR"
@@ -361,10 +366,28 @@ type agyLine struct {
 	} `json:"result"`
 }
 
+// agyTokens is a step's token usage. total_tokens is input_tokens plus
+// output_tokens, so output_tokens already holds thinking_tokens.
+type agyTokens struct {
+	Input     int64 `json:"input_tokens"`
+	Output    int64 `json:"output_tokens"`
+	CacheRead int64 `json:"cache_read_tokens"`
+}
+
+// agyStep names a step of a conversation.
+type agyStep struct {
+	conversation string
+	index        int
+}
+
 // parseAgyLog reads an agy stream-json log and fills in the result fields.
-// A resumed turn appends to the log, so only the last turn counts.
+// A resumed turn appends to the log, so only the last turn's result counts.
+// Usage is summed over the steps in the log, each step once: a result line's
+// usage adds up the whole conversation, including turns of earlier runs
+// whose logs this is not. agy reports no cost, so usage is marked NoPrice.
 func parseAgyLog(in io.Reader, r *agentrun.Result) {
 	var last *agyLine
+	steps := map[agyStep]agyTokens{}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -380,9 +403,19 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 				}
 			case l.Event == "result" && l.Result != nil:
 				last = &l
+			case l.Step != nil && l.Step.Usage != nil:
+				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = *l.Step.Usage
 			}
 		}
 	}
+	var u agentrun.Usage
+	for _, s := range steps {
+		u.Input += s.Input
+		u.Output += s.Output
+		u.CacheRead += s.CacheRead
+	}
+	u.NoPrice = u != (agentrun.Usage{})
+	r.Usage = u
 	r.Structured = nil
 	if last != nil {
 		res := last.Result

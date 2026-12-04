@@ -62,6 +62,9 @@ type Spend struct {
 	// Unpriced counts the runs stopped before they reported any cost.
 	Stopped  float64
 	Unpriced int
+	// NoPrice counts the runs on agents that report no cost; they are in no
+	// share, so their $0 is not read as their cost.
+	NoPrice int
 }
 
 // Share is the cost of one kind of run, or of one bead.
@@ -95,6 +98,10 @@ func buildSpend(evs []events.Event, date string) Spend {
 			kind[e.Run] = runKind(e.Detail)
 		}
 		if e.Usage == nil || e.Time.Local().Format("2006-01-02") != date {
+			continue
+		}
+		if e.Usage.NoPrice {
+			sp.NoPrice++
 			continue
 		}
 		usd := e.Usage.CostUSD
@@ -299,29 +306,39 @@ func (d Digest) NumbersMarkdown() string {
 }
 
 // Line is the spend in one line: the total at API prices, by kind of run,
-// the bead that cost the most, and what stopped runs cost.
+// the bead that cost the most, what stopped runs cost, and the runs with no
+// cost to show.
 func (sp Spend) Line() string {
-	if sp.USD == 0 && sp.Unpriced == 0 {
+	if sp.USD == 0 && sp.Unpriced == 0 && sp.NoPrice == 0 {
 		return "none reported"
 	}
-	var kinds []string
-	for _, k := range sp.ByKind {
-		kinds = append(kinds, fmt.Sprintf("%s $%.2f", k.Label, k.USD))
+	var parts []string
+	if len(sp.ByKind) > 0 {
+		var kinds []string
+		for _, k := range sp.ByKind {
+			kinds = append(kinds, fmt.Sprintf("%s $%.2f", k.Label, k.USD))
+		}
+		parts = append(parts, fmt.Sprintf("$%.2f at API prices (%s)", sp.USD, strings.Join(kinds, ", ")))
 	}
-	line := fmt.Sprintf("$%.2f at API prices (%s)", sp.USD, strings.Join(kinds, ", "))
 	if sp.Top.Label != "" {
-		line += fmt.Sprintf(". Most on %s, $%.2f", sp.Top.Label, sp.Top.USD)
+		parts = append(parts, fmt.Sprintf("Most on %s, $%.2f", sp.Top.Label, sp.Top.USD))
 	}
 	if sp.Stopped > 0 {
-		line += fmt.Sprintf(". $%.2f on runs that were stopped", sp.Stopped)
+		parts = append(parts, fmt.Sprintf("$%.2f on runs that were stopped", sp.Stopped))
 	}
 	switch {
 	case sp.Unpriced == 1:
-		line += ". 1 stopped run reported no cost"
+		parts = append(parts, "1 stopped run reported no cost")
 	case sp.Unpriced > 1:
-		line += fmt.Sprintf(". %d stopped runs reported no cost", sp.Unpriced)
+		parts = append(parts, fmt.Sprintf("%d stopped runs reported no cost", sp.Unpriced))
 	}
-	return line
+	switch {
+	case sp.NoPrice == 1:
+		parts = append(parts, "1 run on a model that reports no cost")
+	case sp.NoPrice > 1:
+		parts = append(parts, fmt.Sprintf("%d runs on models that report no cost", sp.NoPrice))
+	}
+	return strings.Join(parts, ". ")
 }
 
 var atxHeading = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)
