@@ -286,7 +286,10 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 		}
 		writeFile(h.t, filepath.Join(s.Dir, f[0]), f[1])
 		git("add", ".")
-		git("commit", "-qm", "feat: "+in.Bead.ID)
+		// A run after the lead's answer finds the work committed already.
+		if git("status", "--porcelain") != "" {
+			git("commit", "-qm", "feat: "+in.Bead.ID)
+		}
 	}
 	for _, c := range in.Criteria {
 		out.Criteria = append(out.Criteria, contract.Evidence{N: c.N, Evidence: "fake test"})
@@ -698,6 +701,52 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 	h.until("ran again", 5, func() bool { return len(runs()) > n })
 	if got, want := runs()[n], chose+"\n\nUse the other API."; got != want {
 		t.Errorf("the run after the answer got %q, want %q", got, want)
+	}
+}
+
+// A branch that changes .github/ is not pushed for a bead that is not about
+// CI: the lead is asked, with the files. Once they label the bead area:ci
+// and answer, the next run's branch is pushed.
+func TestE2ECIChangeWaitsForTheLead(t *testing.T) {
+	h := newHarness(t, 1, true)
+	const file = ".github/workflows/leak.yml"
+	id := h.bead("Speed up CI", file, "on: pull_request\n")
+	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	unpushed := func() {
+		t.Helper()
+		if out, err := h.gh.git("rev-parse", "--verify", "--quiet", "refs/heads/bead/"+id); err == nil {
+			t.Fatalf("the branch was pushed at %s", out)
+		}
+		h.gh.mu.Lock()
+		defer h.gh.mu.Unlock()
+		if p := h.gh.find("bead/" + id); p != nil {
+			t.Fatalf("a PR was opened: %+v", p)
+		}
+	}
+	unpushed()
+	if got := h.press(id, "more"); !strings.Contains(got, file) {
+		t.Errorf("Tell me more does not name the file:\n%s", got)
+	}
+	recs := h.records(id)
+	if last := recs[len(recs)-1]; last.Skill != runrec.SkillImplement || last.Outcome != beads.NeedsHuman || !strings.Contains(last.Handoff, file) {
+		t.Errorf("the run's record: %+v", last)
+	}
+
+	// Labelling alone starts nothing: the lead still answers.
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.AreaCI}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.press(id, "B"); !strings.Contains(got, "noted") {
+		t.Errorf("B replied %q", got)
+	}
+	h.startsNone(2)
+	unpushed()
+	if _, err := Answer(h.ctx, h.r, id, "Labelled."); err != nil {
+		t.Fatal(err)
+	}
+	h.until("merged", 30, h.closed(id))
+	if got, err := h.gh.git("ls-tree", "-r", "--name-only", "main"); err != nil || !strings.Contains(got, file) {
+		t.Errorf("main lacks %s: %v\n%s", file, err, got)
 	}
 }
 

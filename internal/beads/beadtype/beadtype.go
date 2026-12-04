@@ -25,6 +25,9 @@ const (
 	// The planner sets it on a bead it judges hard; an implementer sets it,
 	// once, by handing the bead up.
 	TierAdvanced = "tier:advanced"
+	// AreaCI marks a bead that is about CI: only its runs may change what
+	// GitHub runs with the repository's secrets.
+	AreaCI = "area:ci"
 )
 
 // Stages are the stages a bead moves through once planned, in pipeline

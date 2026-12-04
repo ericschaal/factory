@@ -158,7 +158,8 @@ func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {
 }
 
 // apply hands the work on. done: push, open the PR or rewrite its body and
-// answer the review on it, file the discovered beads, record, and on to CI. flaky: record the
+// answer the review on it, file the discovered beads, record, and on to CI;
+// a branch pipeline.PushHold holds is not pushed, and the lead is asked. flaky: record the
 // claim (the CI triage reruns the jobs), and on to CI. escalate: record and
 // ask the lead; the work stays in the worktree. advanced: record and label
 // the bead tier:advanced at its stage; the work stays in the worktree.
@@ -172,7 +173,18 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	if in.PR != nil {
 		prURL = in.PR.URL
 	}
+	var changed []string
 	if out.Outcome == "done" {
+		if changed, err = r.Git.BranchPaths(ctx, "origin/"+in.Base, j.wt.Head); err != nil {
+			return err
+		}
+	}
+	act, handoff := pipeline.DecideImplement(lr.bead, out, changed)
+	var question *contract.Question
+	if ask, ok := act.(pipeline.Escalate); ok {
+		question = ask.Question
+	}
+	if _, handedOn := act.(pipeline.Move); handedOn && out.Outcome == "done" {
 		if err := r.Git.Push(ctx, in.Worktree, in.Branch); err != nil {
 			return failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
 		}
@@ -206,10 +218,9 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 			}
 		}
 	}
-	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), out)
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
-		Handoff: handoff, Question: out.Question, Implement: &out}
+		Handoff: handoff, Question: question, Implement: &out}
 	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
 		return err
 	}

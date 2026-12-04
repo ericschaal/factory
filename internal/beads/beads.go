@@ -32,6 +32,7 @@ const (
 	NeedsHuman     = beadtype.NeedsHuman
 	DropRequested  = beadtype.DropRequested
 	TierAdvanced   = beadtype.TierAdvanced
+	AreaCI         = beadtype.AreaCI
 	Draft          = beadtype.Draft
 	DraftFiled     = beadtype.DraftFiled
 	MetaKey        = beadtype.MetaKey

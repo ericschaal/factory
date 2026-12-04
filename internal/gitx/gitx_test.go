@@ -477,3 +477,45 @@ func TestBeadBranches(t *testing.T) {
 		t.Errorf("BeadBranches = %v, want %v", got, want)
 	}
 }
+
+func TestBranchPaths(t *testing.T) {
+	needGit(t)
+	dir := newRepo(t)
+	ctx := context.Background()
+	write := func(msg string, files map[string]string) string {
+		t.Helper()
+		for name := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return commit(t, dir, msg, files)
+	}
+	base := write("init", map[string]string{"a.txt": "a\n", ".github/workflows/ci.yml": "on: push\n", ".github/workflows/old.yml": "on: push\n"})
+	run(t, dir, "checkout", "--quiet", "-b", "bead/x")
+	write("work", map[string]string{"b.txt": "b\n", ".github/workflows/é.yml": "on: push\n"})
+	run(t, dir, "mv", ".github/workflows/old.yml", "moved.yml")
+	run(t, dir, "commit", "--quiet", "-m", "move")
+	// The base moves on after the branch left it; the branch then merges it.
+	run(t, dir, "checkout", "--quiet", "main")
+	write("main moves", map[string]string{".github/workflows/ci.yml": "on: pull_request\n"})
+	run(t, dir, "checkout", "--quiet", "bead/x")
+	r := &Repo{Dir: dir}
+	want := []string{".github/workflows/old.yml", ".github/workflows/é.yml", "b.txt", "moved.yml"}
+	check := func(when string) {
+		t.Helper()
+		got, err := r.BranchPaths(ctx, "main", "HEAD")
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: BranchPaths = %q, %v; want %q", when, got, err, want)
+		}
+	}
+	check("behind the base")
+	run(t, dir, "merge", "--quiet", "--no-edit", "main")
+	check("after merging the base")
+	if got, err := r.BranchPaths(ctx, base, base); err != nil || len(got) != 0 {
+		t.Errorf("no change: BranchPaths = %q, %v", got, err)
+	}
+	if _, err := r.BranchPaths(ctx, "main", "no-such-ref"); err == nil {
+		t.Error("an unknown head gave no error")
+	}
+}
