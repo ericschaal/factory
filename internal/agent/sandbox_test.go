@@ -67,7 +67,12 @@ func TestClaudeSandbox(t *testing.T) {
 	// The file tools edit the run's folder and read, outside it, only what
 	// the run names, the plugin, temp and the caches.
 	tmp := realPath(os.TempDir())
-	want := []string{"Edit(/" + dir + "/**)", "Read(//r/**)", "Read(//p/**)", "Read(/" + tmp + "/**)", "Read(/" + realPath("/tmp") + "/**)", "Read(/" + cacheDir() + "/**)"}
+	want := []string{"Edit(/" + dir + "/**)", "Read(//r/**)", "Read(//p/**)", "Read(/" + tmp + "/**)"}
+	// On Linux the temp folder is /tmp itself.
+	if realPath("/tmp") != tmp {
+		want = append(want, "Read(/"+realPath("/tmp")+"/**)")
+	}
+	want = append(want, "Read(/"+cacheDir()+"/**)")
 	if !slices.Equal(got.Permissions.Allow, want) {
 		t.Errorf("allow = %q, want %q", got.Permissions.Allow, want)
 	}
