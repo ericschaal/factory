@@ -107,8 +107,26 @@ func TestNoChecksLine(t *testing.T) {
 }
 
 func TestRestartCI(t *testing.T) {
-	if !RestartCI(View{BaseAhead: true}) || RestartCI(View{}) {
-		t.Error("CI restarts only by updating a branch the base moved past")
+	cases := []struct {
+		name      string
+		baseAhead bool
+		events    []Event
+		want      bool
+	}{
+		{"the base moved past the head", true, nil, true},
+		{"nothing to update", false, nil, false},
+		{"a restart left the PR at this head", true, []Event{restart(1, "h1")}, false},
+		{"a restart at another head", true, []Event{restart(1, "h0")}, true},
+		{"the lead answered since the restart", true, []Event{restart(1, "h1"), answerAt(2)}, true},
+		{"a question is no restart", true, []Event{stalled(1, "h1")}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			v := View{PR: pr("h1"), BaseAhead: c.baseAhead, State: fold(c.events...)}
+			if got := RestartCI(v); got != c.want {
+				t.Errorf("got %v", got)
+			}
+		})
 	}
 }
 

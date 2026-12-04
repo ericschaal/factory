@@ -53,6 +53,55 @@ func TestStepFailures(t *testing.T) {
 	}
 }
 
+// Beads found to file stay in the state, once per title and whatever the
+// bead does meanwhile, until a record says they were filed. Recording them
+// leaves the bead's own facts as they are.
+func TestStepFound(t *testing.T) {
+	bead := func(title string) runrec.Bead { return runrec.Bead{Title: title, Type: "bug", Priority: 2} }
+	found := func(m int, head string, bs ...runrec.Bead) Event {
+		return ev(m, runrec.Doc{Mode: runrec.ModeFound, Head: head, Found: bs})
+	}
+	filed := func(m int, bs ...runrec.Bead) Event { return ev(m, runrec.Doc{Mode: runrec.ModeFiled, Found: bs}) }
+	flaky := ev(1, runrec.Doc{Mode: runrec.ModeRerun, Head: "h1", Rerun: &runrec.Rerun{Kind: RerunFlaky, Checks: []string{"a"}}})
+	stopped := ev(1, runrec.Doc{Mode: runrec.ModeInterrupted, Model: "m", Session: "s"})
+	crash := ev(1, runrec.Doc{Mode: runrec.ModeCrash})
+	review := ev(3, runrec.Doc{Skill: runrec.SkillReview, PR: "p", Review: &contract.ReviewRecord{Verdict: "changes"}})
+	titles := func(s State) []string {
+		var out []string
+		for _, b := range s.Found {
+			out = append(out, b.Title)
+		}
+		return out
+	}
+	cases := []struct {
+		name      string
+		s         State
+		found     []string
+		confirmed bool
+	}{
+		{"found at the flaky rerun's head", fold(flaky, found(2, "h1", bead("a"))), []string{"a"}, true},
+		{"found at another head confirms nothing", fold(flaky, found(2, "h2", bead("a"))), []string{"a"}, false},
+		{"once per title", fold(found(1, "h1", bead("a")), found(2, "h1", bead("a"), bead("b"))), []string{"a", "b"}, false},
+		{"kept through other records", fold(found(1, "h1", bead("a")), review, answer("OK")), []string{"a"}, false},
+		{"filed ones leave", fold(found(1, "h1", bead("a"), bead("b")), filed(2, bead("a"))), []string{"b"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := titles(c.s); !slices.Equal(got, c.found) {
+				t.Errorf("found %v, want %v", got, c.found)
+			}
+			if c.s.Reruns.Confirmed != c.confirmed {
+				t.Errorf("confirmed %v, want %v", c.s.Reruns.Confirmed, c.confirmed)
+			}
+		})
+	}
+	ci := ev(1, runrec.Doc{Mode: runrec.ModeCI})
+	s := fold(ci, crash, stopped, found(2, "h1", bead("a")), filed(3, bead("a")))
+	if s.Stopped == nil || s.Failures != 1 || s.Changes != ChangesCI {
+		t.Errorf("recording what to file changed the bead's facts: %+v", s)
+	}
+}
+
 func TestStepChangesAndAnswer(t *testing.T) {
 	review := ev(1, runrec.Doc{Skill: runrec.SkillReview, PR: "p", Review: &contract.ReviewRecord{Verdict: "changes"}})
 	cases := []struct {
