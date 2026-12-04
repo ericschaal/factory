@@ -98,4 +98,7 @@ type Usage struct {
 	// Unpriced: a turn was stopped before it reported its cost. CostUSD
 	// leaves it out, and the tokens hold what its messages showed so far.
 	Unpriced bool `json:"unpriced,omitempty"`
+	// NoPrice: the agent reports no cost at all, so CostUSD is 0 whatever
+	// the tokens.
+	NoPrice bool `json:"no_price,omitempty"`
 }
