@@ -23,6 +23,9 @@ import (
 type Workspace interface {
 	// Exists reports whether workspace id exists.
 	Exists(ctx context.Context, id string) (bool, error)
+	// Make makes workspace id, if need be, with no clone in it: for an agent
+	// command that needs no repo, such as a usage-limit probe.
+	Make(ctx context.Context, id string) error
 	// Clone gives workspace id, made if need be, a clone of r.Mirror on
 	// branch, which starts at the mirror's base branch when the mirror lacks
 	// it, and reports whether it made the clone: one that exists is kept.
@@ -67,6 +70,9 @@ func wsPrefix(r *Repo) string {
 func beadWS(r *Repo, bead string) string   { return wsPrefix(r) + pipeline.WorkspaceBead + bead }
 func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + pipeline.WorkspaceReview + bead }
 func refineWS(r *Repo) string              { return wsPrefix(r) + pipeline.WorkspaceRefine }
+func probeWS(r *Repo, scope string) string {
+	return wsPrefix(r) + pipeline.WorkspaceProbe + strings.Trim(wsName.ReplaceAllString(scope, "-"), "-.")
+}
 
 // Host refs of a bead's workspace: headRef holds its branch's head as last
 // fetched from it; baseRef what a bundle of its branch starts from, a commit
@@ -150,9 +156,36 @@ func (d *Dispatcher) prepareSpec(ctx context.Context, r *Repo, id, ws, model str
 	return d.Workspace.Prepare(ctx, r, ws, provider, spec, files)
 }
 
+// probeSpec readies spec to probe the usage limit on scope in a new
+// workspace of the first repo's, with no clone: any repo's image has the
+// agents. It returns what removes the workspace.
+func (d *Dispatcher) probeSpec(ctx context.Context, scope, provider string, spec *agent.Spec) (func(), error) {
+	if len(d.Repos) == 0 {
+		return nil, errors.New("no repo to probe in")
+	}
+	r := d.Repos[0]
+	ws := probeWS(r, scope)
+	remove := func() {
+		if err := d.Workspace.Remove(context.WithoutCancel(ctx), ws); err != nil {
+			d.logf("limit probe %s: removing its workspace: %v", scope, err)
+		}
+	}
+	if err := d.Workspace.Remove(ctx, ws); err != nil {
+		return nil, err
+	}
+	if err := d.Workspace.Make(ctx, ws); err != nil {
+		return nil, err
+	}
+	if err := d.Workspace.Prepare(ctx, r, ws, provider, spec, nil); err != nil {
+		remove()
+		return nil, err
+	}
+	return remove, nil
+}
+
 // sweepWorkspaces removes, at the dispatcher's start, what stopped runs left:
-// agent containers, and every repo's review and refinement workspaces, which
-// no run resumes; and every workspace of a repo no longer registered
+// agent containers, and every repo's review, refinement and probe
+// workspaces, which no run resumes; and every workspace of a repo no longer registered
 // (pipeline.UnregisteredWorkspaces), which no dispatcher runs in again.
 func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	if err := d.Workspace.Sweep(ctx); err != nil {
@@ -166,7 +199,7 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	for _, r := range d.Repos {
 		prefixes = append(prefixes, wsPrefix(r))
 		for _, id := range all {
-			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || id == refineWS(r) {
+			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceProbe) || id == refineWS(r) {
 				gone = append(gone, id)
 			}
 		}

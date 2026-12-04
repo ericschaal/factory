@@ -219,8 +219,10 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 
 // Probe sends model a one-word prompt from an empty directory with no tools.
 // A request the usage limit rejects costs nothing; one it accepts is a single
-// short turn.
-func (c *Claude) Probe(ctx context.Context, model string) (agentrun.Result, error) {
+// short turn. It runs on the host, signed in as the confined runs are:
+// s.Container is not used.
+func (c *Claude) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
+	model := s.Model
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "factory-probe-")

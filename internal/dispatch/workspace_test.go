@@ -73,6 +73,13 @@ func (w *fakeWorkspace) Exists(_ context.Context, id string) (bool, error) {
 	return err == nil, nil
 }
 
+func (w *fakeWorkspace) Make(_ context.Context, id string) error {
+	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(w.dir(id), volumeMark), nil, 0o644)
+}
+
 func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base string) (bool, error) {
 	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
 		return false, err
@@ -208,7 +215,7 @@ func (w *fakeWorkspace) exists(id string) bool {
 // registered repo's bead workspaces and anything not shaped like a workspace.
 func TestSweepWorkspaces(t *testing.T) {
 	ws := newFakeWorkspace(t.TempDir())
-	for _, id := range []string{"t.bead.t-1", "t.review.t-1", "t.refine", "gone.bead.g-1", "gone.refine", "r1"} {
+	for _, id := range []string{"t.bead.t-1", "t.review.t-1", "t.probe.claude", "t.refine", "gone.bead.g-1", "gone.refine", "r1"} {
 		if err := os.MkdirAll(ws.dir(id), 0o755); err != nil {
 			t.Fatal(err)
 		}

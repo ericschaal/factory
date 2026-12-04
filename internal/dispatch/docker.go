@@ -106,6 +106,10 @@ func (w *DockerWorkspace) Exists(ctx context.Context, id string) (bool, error) {
 	return ok, infra("volume "+container.Volume(id), err)
 }
 
+func (w *DockerWorkspace) Make(ctx context.Context, id string) error {
+	return infra("creating volume "+container.Volume(id), w.Docker.VolumeCreate(ctx, container.Volume(id)))
+}
+
 func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base string) (bool, error) {
 	s, err := w.step(ctx, r, id, cloneDeadline)
 	if err != nil {

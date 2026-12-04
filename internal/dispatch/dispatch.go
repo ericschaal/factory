@@ -383,7 +383,15 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 		d.logf("limit probe %s: %v", scope, err)
 		return
 	}
-	res, err := b.Probe(ctx, id)
+	provider, _ := agentrun.Split(model)
+	spec := agent.Spec{Model: id}
+	remove, err := d.probeSpec(ctx, scope, provider, &spec)
+	if err != nil {
+		d.logf("limit probe %s: %v", scope, err)
+		return
+	}
+	res, err := b.Probe(ctx, spec)
+	remove()
 	if err != nil {
 		d.logf("limit probe %s: %v", scope, err)
 		return

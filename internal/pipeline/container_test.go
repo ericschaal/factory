@@ -188,7 +188,7 @@ func TestUnregisteredWorkspaces(t *testing.T) {
 		ids, want []string
 	}{
 		"a registered repo's are kept": {ids: []string{"factory.bead.f-1", "factory.review.f-1", "factory.refine", "my.app.bead.m-2.1"}},
-		"a gone repo's go":             {ids: []string{"old.bead.o-1", "old.review.o-1.3", "old.refine"}, want: []string{"old.bead.o-1", "old.review.o-1.3", "old.refine"}},
+		"a gone repo's go":             {ids: []string{"old.bead.o-1", "old.review.o-1.3", "old.probe.claude", "old.refine"}, want: []string{"old.bead.o-1", "old.review.o-1.3", "old.probe.claude", "old.refine"}},
 		"a gone repo with dots":        {ids: []string{"my.bead.m-1"}, want: []string{"my.bead.m-1"}},
 		"a gone repo named like a kind": {ids: []string{"bead.bead.b-1", "factory.x.refine"},
 			want: []string{"bead.bead.b-1", "factory.x.refine"}},

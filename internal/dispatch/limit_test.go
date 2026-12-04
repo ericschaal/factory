@@ -98,9 +98,10 @@ func TestProbeLimits(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			repo := t.TempDir()
 			fb := &fakeBackend{}
+			ws := newFakeWorkspace(t.TempDir())
 			d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Now: func() time.Time { return now }, Out: io.Discard,
 				Repos:    []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}},
-				Backends: map[string]agent.Backend{"claude": fb},
+				Backends: map[string]agent.Backend{"claude": fb}, Workspace: ws,
 				probedAt: map[string]time.Time{"claude": now.Add(-c.probedAgo)}}
 			if c.probe != nil {
 				fb.probe = c.probe(d)
@@ -134,6 +135,15 @@ func TestProbeLimits(t *testing.T) {
 			}
 			if len(d.probes) != 0 {
 				t.Errorf("probes still marked as going: %v", d.probes)
+			}
+			// Each probe ran in a workspace of its own, removed once it ended.
+			for _, dir := range fb.probeDirs {
+				if dir == "" {
+					t.Errorf("a probe ran outside a workspace")
+				}
+			}
+			if left, _ := ws.List(context.Background(), ""); len(left) != 0 {
+				t.Errorf("workspaces left after the probe: %v", left)
 			}
 		})
 	}
@@ -177,7 +187,7 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	d := &Dispatcher{Global: &config.Global{}, Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")),
 		Now: func() time.Time { return now }, Out: out,
 		Repos:    []*Repo{{Name: "r", Path: repo, BD: bd, Log: events.Open(repo, "r")}},
-		Backends: map[string]agent.Backend{"claude": fb},
+		Backends: map[string]agent.Backend{"claude": fb}, Workspace: newFakeWorkspace(t.TempDir()),
 		probedAt: map[string]time.Time{}}
 	t.Cleanup(d.stopProbes)
 	if _, err := d.Control.Update(func(c *config.Control) {
@@ -253,7 +263,8 @@ func TestShutdownStopsProbes(t *testing.T) {
 		ended = true
 		return agentrun.Result{}, nil
 	}}
-	d := New(&config.Global{}, nil, map[string]agent.Backend{"claude": fb}, nil, nil)
+	d := New(&config.Global{}, []*Repo{{Name: "r"}}, map[string]agent.Backend{"claude": fb}, nil, nil)
+	d.Workspace = newFakeWorkspace(t.TempDir())
 	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 	snapshot, err := d.Control.Update(func(c *config.Control) {
 		c.Limits = map[string]config.Limit{"claude": {Until: until, Model: "claude:claude-opus-5-5"}}
@@ -327,7 +338,7 @@ func TestProbeAfterRestart(t *testing.T) {
 			dispatcher := func(fb *fakeBackend) *Dispatcher {
 				return &Dispatcher{Control: ctrl, Now: func() time.Time { return now }, Out: io.Discard,
 					Repos:    []*Repo{{Name: "r", Path: repo, Cfg: cfg, Log: events.Open(repo, "r")}},
-					Backends: map[string]agent.Backend{"agy": fb}, probedAt: map[string]time.Time{}}
+					Backends: map[string]agent.Backend{"agy": fb}, Workspace: newFakeWorkspace(t.TempDir()), probedAt: map[string]time.Time{}}
 			}
 			c.set(dispatcher(&fakeBackend{}))
 

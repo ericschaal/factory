@@ -43,9 +43,11 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   over unless the bead is labelled `allow:github`; otherwise the lead is
   asked ([`pipeline.GuardWorkflows`](../internal/pipeline/container.go)).
 - **There is no switch back to the host.** `factory run` refuses to start
-  until `factory doctor` passes. One agy call is not contained yet: the
-  probe of a paused quota between runs (`Agy.Probe`) runs agy on the host,
-  signed in there; the quota check after a run runs in the run's container.
+  until `factory doctor` passes, and an unconfined run with no container
+  is refused ([`placed`](../internal/agent/container.go)). Agy signs in
+  only in containers, so the probe of its paused quota between runs runs
+  in a workspace of its own with no clone, removed after it
+  ([`probeSpec`](../internal/dispatch/workspace.go)).
 - **A repo's recipe adds tools, never permissions.** Its
   `.devcontainer/devcontainer.json` names an image or a Dockerfile; the
   runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).

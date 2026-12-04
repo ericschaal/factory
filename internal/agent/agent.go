@@ -57,10 +57,12 @@ type Backend interface {
 	// Ask runs a short one-shot prompt with no tools and returns the answer
 	// (the digest and other helper jobs).
 	Ask(ctx context.Context, dir, model, prompt string) (string, error)
-	// Probe checks, as cheaply as the provider allows, whether model is at
+	// Probe checks, as cheaply as the provider allows, whether s.Model is at
 	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
-	// check itself failed and says nothing about the limit.
-	Probe(ctx context.Context, model string) (agentrun.Result, error)
+	// check itself failed and says nothing about the limit. s.Container,
+	// with a volume and no clone, is where a provider whose runs sign in
+	// only in containers asks.
+	Probe(ctx context.Context, s Spec) (agentrun.Result, error)
 	// Interactive builds the command for a session the lead talks to in the
 	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
 	// connects the terminal and runs it. errors.Is finds

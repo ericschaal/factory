@@ -152,11 +152,12 @@ func LeftoverWorkspaces(beads []string, status map[string]string) []string {
 }
 
 // Workspace kinds: what follows its repo's prefix in a workspace's id. A
-// bead's and a review's go on with the bead they are for; a repo has one
-// refinement workspace.
+// bead's and a review's go on with the bead they are for, a usage-limit
+// probe's with its scope; a repo has one refinement workspace.
 const (
 	WorkspaceBead   = "bead."
 	WorkspaceReview = "review."
+	WorkspaceProbe  = "probe."
 	WorkspaceRefine = "refine"
 )
 
@@ -166,7 +167,7 @@ func workspaceKind(rest string) bool {
 	if rest == WorkspaceRefine {
 		return true
 	}
-	for _, k := range []string{WorkspaceBead, WorkspaceReview} {
+	for _, k := range []string{WorkspaceBead, WorkspaceReview, WorkspaceProbe} {
 		if s, ok := strings.CutPrefix(rest, k); ok && s != "" {
 			return true
 		}
