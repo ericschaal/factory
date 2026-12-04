@@ -39,8 +39,12 @@ type BacklogBead struct {
 	Description string   `json:"description,omitempty"`
 	Design      string   `json:"design,omitempty"`
 	Criteria    string   `json:"criteria,omitempty"`
-	// Closable: a review follow-up or an earlier round's idea, with nothing
-	// depending on it. Anything else is only ever suggested for closing.
+	// Own: the factory filed it, as a follow-up or an earlier round's idea.
+	// Only an own bead may be made ready; the lead's beads wait for the
+	// lead's select.
+	Own bool `json:"own"`
+	// Closable: an own bead with nothing depending on it. Anything else is
+	// only ever suggested for closing.
 	Closable bool `json:"closable"`
 	// Hash is the bead's content when the brief was written.
 	Hash string `json:"-"`
@@ -56,7 +60,7 @@ type Refine struct {
 // Move is one change to a backlog bead.
 type Move struct {
 	ID     string  `json:"id" min:"1" desc:"A bead in the brief's backlog."`
-	Action string  `json:"action" enum:"ready,update,defer,close" desc:"ready: spec it fully and queue it. update: rewrite its spec or priority, leave it waiting. defer: set it aside. close: only a closable bead."`
+	Action string  `json:"action" enum:"ready,update,defer,close" desc:"ready: spec it fully and queue it; only a bead the factory filed, size s, with no risk. update: rewrite its spec or priority, leave it waiting. defer: set it aside. close: only a closable bead."`
 	Reason string  `json:"reason" min:"1" desc:"Why, in one line the lead reads in the report."`
 	Spec   *Respec `json:"spec,omitempty" desc:"The bead as it should be: required for ready and update, absent otherwise."`
 }
@@ -115,6 +119,12 @@ func (r Refine) Check(in RefineInput) error {
 		switch m.Action {
 		case "ready":
 			ready++
+			if !b.Own {
+				add("%s: %s was filed by the lead, and only the lead selects it; update it and leave it waiting", at, m.ID)
+			}
+			if m.Spec != nil && m.Spec.Size != "s" {
+				add("%s/spec/size: the factory selects only size s beads; split it or leave it for the lead", at)
+			}
 			if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
 				add("%s: %s names a risk (it %s); only the lead's select allows a risk, so leave it for the lead", at, m.ID, strings.Join(risks, "; it "))
 			}
@@ -189,8 +199,11 @@ func (in RefineInput) Brief() string {
 	fmt.Fprintf(&b, "## Charter\n\n%s\n\n## Backlog (%d beads you may touch)\n", strings.TrimSpace(in.Charter), len(in.Backlog))
 	for _, x := range in.Backlog {
 		closable := ""
-		if x.Closable {
-			closable = ", closable"
+		switch {
+		case x.Closable:
+			closable = ", the factory's, closable"
+		case x.Own:
+			closable = ", the factory's"
 		}
 		fmt.Fprintf(&b, "\n### %s — %s\n\n%s, P%d, %s%s", x.ID, x.Title, x.Type, x.Priority, x.Status, closable)
 		if len(x.Labels) > 0 {
