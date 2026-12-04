@@ -1619,6 +1619,42 @@ func (h *harness) headOf(id string) string {
 	return pr.HeadRefOid
 }
 
+// A stage:merge bead whose PR cannot be read may be the head of the merge
+// line: for that tick no other PR is merged or updated past it. Once it is
+// read again, both merge.
+func TestE2EUnobservedBeadHoldsTheMergeLine(t *testing.T) {
+	h := newHarness(t, 2, false)
+	a := h.bead("Add a", "a.txt", "a\n")
+	b := h.bead("Add b", "b.txt", "b\n")
+	// Auto-merge off: only the head of the line is ready to merge.
+	ready := func(id string) bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) }
+	h.until("both in the merge line, one at its head", 40, func() bool {
+		return h.show(a).Stage() == beads.StageMerge && h.show(b).Stage() == beads.StageMerge && (ready(a) || ready(b))
+	})
+	head := a
+	if ready(b) {
+		head = b
+	}
+	s, _, _ := pipeline.LoadState(h.show(head))
+	h.global.AutoMerge = true
+	h.gh.mu.Lock()
+	h.gh.prErr = s.PR
+	h.gh.mu.Unlock()
+	h.tick()
+	h.gh.mu.Lock()
+	for _, p := range h.gh.prs {
+		if p.state != "OPEN" {
+			t.Errorf("PR #%d is %s while %s could not be observed", p.number, p.state, head)
+		}
+	}
+	if h.gh.updates != 0 {
+		t.Errorf("%d branch updates while %s could not be observed", h.gh.updates, head)
+	}
+	h.gh.prErr = ""
+	h.gh.mu.Unlock()
+	h.until("both merged", 20, h.closed(a, b))
+}
+
 // Area scheduling: a bead does not start while another with its area has a PR in flight.
 func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
 	h := newHarness(t, 2, false)
