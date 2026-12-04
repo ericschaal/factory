@@ -89,10 +89,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   `factory resume` lifts every limit at once.
 - **A stopped implement run is resumed, not redone.** When a restart or a
   usage limit stops one, the next run picks up its session on its model, in
-  the worktree it left, instead of the model pick; a crash, a timeout or a
-  missing worktree starts fresh, and reviews always do
+  the workspace it left, instead of the model pick; a crash, a timeout or a
+  missing workspace starts fresh, and reviews always do
   ([`pipeline.Step`](../internal/pipeline/state.go)).
-- **A run is judged by the bead's state, never by its exit code**
+- **A run is judged by the bead's state, never by its exit code**, save
+  docker's own failure to run it, which is an interruption
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into specs
   (plan-beads); in `factory plan` and in a plan asked for on Telegram, what
