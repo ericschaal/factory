@@ -36,7 +36,7 @@ func (j *implementJob) mode() string    { return j.In.Mode }
 func (j *implementJob) workdir() string { return j.In.Worktree }
 func (j *implementJob) schema() string  { return implementSchema }
 func (j *implementJob) tools() []string {
-	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}
+	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash", "WebFetch", "WebSearch"}
 }
 
 // cleanup keeps the clone: the work in it is the bead's until it merges.

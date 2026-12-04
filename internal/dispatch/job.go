@@ -46,10 +46,11 @@ func (f failRun) Error() string { return f.why }
 
 var errNoResult = errors.New("the run ended without returning a result")
 
-// Agents may not do what the dispatcher does for them. Pattern rules are a
-// second line: the brief and the skills say it too.
-var forbidden = []string{"Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)", "Bash(gh pr review:*)",
-	"Bash(gh pr merge:*)", "Bash(gh pr close:*)", "Bash(gh pr edit:*)", "Bash(bd:*)"}
+// Agents may not do what the dispatcher does for them: push, write to
+// GitHub or to bd. Their sandbox is what stops them (no credentials, no
+// write outside their clone); these rules refuse the plain attempt at once,
+// and agent.SandboxNote tells them why.
+var forbidden = []string{"Bash(git push:*)", "Bash(gh:*)", "Bash(bd:*)"}
 
 func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id) }
 func briefPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "brief.md") }
