@@ -74,6 +74,37 @@ func TestParseFreeText(t *testing.T) {
 	}
 }
 
+func TestUsageErrorExits2OnStderr(t *testing.T) {
+	tests := map[string][]string{
+		"missing argument": {"cap"},
+		"unknown flag":     {"status", "--nope"},
+		"unknown command":  {"nope"},
+	}
+	for name, args := range tests {
+		t.Run(name, func(t *testing.T) {
+			var c cli
+			var stdout, stderr strings.Builder
+			type exited struct{ code int }
+			k := newParser(&c, context.Background(),
+				kong.Writers(&stdout, &stderr),
+				kong.Exit(func(code int) { panic(exited{code}) }))
+			defer func() {
+				if e, ok := recover().(exited); !ok || e.code != 2 {
+					t.Errorf("%q: want exit 2, got %+v", args, e)
+				}
+				if stdout.Len() != 0 {
+					t.Errorf("%q: stdout %q, want nothing", args, stdout.String())
+				}
+				if got := stderr.String(); !strings.Contains(got, "Usage: factory") || !strings.Contains(got, "factory: error:") {
+					t.Errorf("%q: stderr %q, want the usage and the error", args, got)
+				}
+			}()
+			_, err := parse(k, args)
+			exitOnParseError(k, err)
+		})
+	}
+}
+
 func TestPlanPromptAlwaysStartsTheSkill(t *testing.T) {
 	if got := planPrompt(""); got != "" {
 		t.Errorf("no goal: %q", got)

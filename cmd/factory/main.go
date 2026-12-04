@@ -67,7 +67,7 @@ func main() {
 	var c cli
 	k := newParser(&c, ctx)
 	kc, err := parse(k, os.Args[1:])
-	k.FatalIfErrorf(err)
+	exitOnParseError(k, err)
 	if err := kc.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "factory:", err)
 		os.Exit(1)
@@ -78,8 +78,25 @@ func newParser(c *cli, ctx context.Context, opts ...kong.Option) *kong.Kong {
 	return kong.Must(c, append([]kong.Option{
 		kong.Name("factory"),
 		kong.Description("Runs the dispatcher and its controls."),
-		kong.UsageOnError(),
 		kong.BindTo(ctx, (*context.Context)(nil))}, opts...)...)
+}
+
+// exitOnParseError ends factory when parse failed. A usage error (missing
+// argument, unknown flag or command) prints the usage and the error on
+// stderr and exits 2, as Unix tools do, so stdout stays clean for pipes.
+func exitOnParseError(k *kong.Kong, err error) {
+	var parseErr *kong.ParseError
+	if !errors.As(err, &parseErr) {
+		k.FatalIfErrorf(err)
+		return
+	}
+	// PrintUsage writes to the parser's Stdout; --help exits inside parse,
+	// before this, so it still prints to stdout.
+	k.Stdout = k.Stderr
+	_ = parseErr.Context.PrintUsage(false)
+	fmt.Fprintln(k.Stderr)
+	k.Errorf("%s", err)
+	k.Exit(2)
 }
 
 // parse reads args into the cli behind k. The answer text is free text, so
