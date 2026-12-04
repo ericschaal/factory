@@ -49,9 +49,12 @@ func (lr *liveRun) spent() *agentrun.Usage {
 	return &u
 }
 
-func runsDir(r *Repo) string            { return filepath.Join(r.Path, ".factory", "runs") }
-func logPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".log") }
-func pidPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".pid") }
+const planMarkerExt = ".running"
+
+func runsDir(r *Repo) string                   { return filepath.Join(r.Path, ".factory", "runs") }
+func logPath(r *Repo, id string) string        { return filepath.Join(runsDir(r), id+".log") }
+func pidPath(r *Repo, id string) string        { return filepath.Join(runsDir(r), id+".pid") }
+func planMarkerPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+planMarkerExt) }
 
 // superviseRuns advances each run's awake time, kills runs past the timeout,
 // and reaps the ones that ended.

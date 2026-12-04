@@ -523,8 +523,18 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	id := newID(runrec.RunPrefix+"plan-", d.Now())
 	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
 	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
+	marker := planMarkerPath(r, id)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
+		return
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
+		return
+	}
 	run, err := d.start(ctx, model, spec)
 	if err != nil {
+		_ = os.Remove(marker)
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
@@ -556,6 +566,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.mu.Unlock()
 		first, _, _ := strings.Cut(text, "\n")
 		_ = r.Log.Add(events.Event{Run: id, Event: events.PlanEnded, Detail: oneLine(first, 160)})
+		_ = os.Remove(marker)
 	}()
 }
 
@@ -623,7 +634,7 @@ func (d *Dispatcher) stopPlans() {
 
 // recoverPlans tells the lead about each plan a dispatcher that stopped
 // without Shutdown left running (pipeline.LostPlans), stops its process if it
-// is still there, and ends it in the event log.
+// is still there, ends it in the event log, and removes its marker.
 func (d *Dispatcher) recoverPlans(ctx context.Context) {
 	d.mu.Lock()
 	live := map[string]bool{}
@@ -637,15 +648,16 @@ func (d *Dispatcher) recoverPlans(ctx context.Context) {
 			d.logf("%s: plans left by a restart: %v", r.Name, err)
 			continue
 		}
-		pids, _ := filepath.Glob(filepath.Join(runsDir(r), runrec.RunPrefix+"plan-*.pid"))
-		pidFile := map[string]bool{}
-		for _, p := range pids {
-			pidFile[strings.TrimSuffix(filepath.Base(p), ".pid")] = true
+		files, _ := filepath.Glob(filepath.Join(runsDir(r), runrec.RunPrefix+"plan-*"+planMarkerExt))
+		markers := map[string]bool{}
+		for _, p := range files {
+			markers[strings.TrimSuffix(filepath.Base(p), planMarkerExt)] = true
 		}
-		for _, e := range pipeline.LostPlans(evs, live, pidFile) {
+		for _, e := range pipeline.LostPlans(evs, live, markers) {
 			agent.KillStale(pidPath(r, e.Run))
 			_ = os.Remove(pidPath(r, e.Run))
 			_ = r.Log.Add(events.Event{Run: e.Run, Event: events.PlanEnded, Detail: "lost: the dispatcher stopped while it ran"})
+			_ = os.Remove(planMarkerPath(r, e.Run))
 			d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning \"" + e.Detail + "\" was interrupted: the dispatcher stopped while it ran. Send it again to plan it.\nLog: " + logPath(r, e.Run)})
 		}
 	}
