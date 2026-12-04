@@ -94,6 +94,14 @@ func TestProbeLimits(t *testing.T) {
 				return agentrun.Result{}, nil
 			}
 		}, LimitCheck, true, until.Add(time.Hour)},
+		// The probe's "no limit" predates the run's limit with the same
+		// reset time, which leaves Until as the probe found it.
+		{"limit confirmed during the probe", func(d *Dispatcher) probeFunc {
+			return func(context.Context, string) (agentrun.Result, error) {
+				d.pauseForLimit(context.Background(), "claude:claude-opus-5-5", &agentrun.LimitError{Reset: until})
+				return agentrun.Result{}, nil
+			}
+		}, LimitCheck, true, until},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo := t.TempDir()
