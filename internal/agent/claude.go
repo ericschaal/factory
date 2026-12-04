@@ -155,6 +155,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 		s.SessionID = newSessionID()
 	}
 	if contained(s) {
+		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
 		return startIn(ctx, s, claudeCmd(s), claudeVars, nil, nil, parseLog)
 	}
 	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog, sandboxBlocks(s, claudeBlocks), "")

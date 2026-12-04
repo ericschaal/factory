@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -208,7 +209,10 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume {
 		s.SessionID = ""
 	}
-	exited := func(path string, r *agentrun.Result, _ time.Time) { a.exited(path, r, s.Model) }
+	if contained(s) {
+		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
+	}
+	exited := func(path string, r *agentrun.Result, _ time.Time) { a.exited(path, r, s) }
 	if contained(s) {
 		return a.startIn(ctx, s, exited)
 	}
@@ -302,8 +306,9 @@ func (a *Agy) Parse(logPath string, now time.Time) agentrun.Result {
 }
 
 // exited reads a finished run's log and, when the run failed, agy's quota
-// for model: agy's own errors do not say a limit stopped the run.
-func (a *Agy) exited(path string, r *agentrun.Result, model string) {
+// for s's model: agy's own errors do not say a limit stopped the run. A run
+// in a container asks agy there, signed in as the run was.
+func (a *Agy) exited(path string, r *agentrun.Result, s Spec) {
 	if f, err := os.Open(path); err == nil {
 		parseAgyLog(f, r)
 		f.Close()
@@ -313,13 +318,27 @@ func (a *Agy) exited(path string, r *agentrun.Result, model string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := a.usage(ctx)
+	usage := a.usage
+	if contained(s) {
+		usage = func(ctx context.Context) ([]byte, error) { return usageIn(ctx, s) }
+	}
+	out, err := usage(ctx)
 	if err != nil {
 		return
 	}
-	if limit := UsageLimit(out, model); limit != nil {
+	if limit := UsageLimit(out, s.Model); limit != nil {
 		r.Err = errors.Join(r.Err, limit)
 	}
+}
+
+// usageIn runs agy usage --json in a container of s's run, with agy's home
+// from the run volume: the host has no agy sign-in of its own.
+func usageIn(ctx context.Context, s Spec) ([]byte, error) {
+	args, err := dockerArgs(s, container.AgentName(s.Container.RunID), []string{"agy", "usage", "--json"}, agyVars, agyHome(s.Container))
+	if err != nil {
+		return nil, err
+	}
+	return container.Docker{Env: slices.Concat(agyVars, s.Env)}.Output(ctx, args...)
 }
 
 // usage runs agy usage --json.
