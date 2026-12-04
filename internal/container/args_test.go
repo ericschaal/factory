@@ -50,6 +50,7 @@ func check(t *testing.T, got []string, err error, want []string, errWant string)
 }
 
 func TestStepArgs(t *testing.T) {
+	base := strings.Repeat("ab", 20)
 	type fn func() ([]string, error)
 	for name, c := range map[string]struct {
 		f    fn
@@ -64,23 +65,26 @@ func TestStepArgs(t *testing.T) {
 				"--entrypoint", "sh", "img", "-c", cloneScript, "sh", "bead/x", "main"},
 		},
 		"state": {
-			f: func() ([]string, error) { return StateArgs("img", "r1", "bead/x", "abc123") },
+			f: func() ([]string, error) { return StateArgs("img", "r1", "bead/x", base) },
 			want: []string{"run", "--rm", "--name", "factory-r1-state", "--network", "none",
 				"--mount", "type=volume,src=run-r1,dst=/work,readonly",
-				"--entrypoint", "sh", "img", "-c", stateScript, "sh", "bead/x", "abc123"},
+				"--entrypoint", "sh", "img", "-c", stateScript, "sh", "bead/x", base},
 		},
 		"bundle": {
-			f: func() ([]string, error) { return BundleArgs("img", "r1", "bead/x", "abc123") },
+			f: func() ([]string, error) { return BundleArgs("img", "r1", "bead/x", base) },
 			want: []string{"run", "--rm", "--name", "factory-r1-bundle", "--network", "none",
 				"--mount", "type=volume,src=run-r1,dst=/work,readonly",
-				"--entrypoint", "sh", "img", "-c", bundleScript, "sh", "bead/x", "abc123"},
+				"--entrypoint", "sh", "img", "-c", bundleScript, "sh", "bead/x", base},
 		},
 		"clone without mirror": {f: func() ([]string, error) { return CloneArgs("img", "r1", "", "b", "main") }, err: "needs the mirror"},
 		"relative mirror":      {f: func() ([]string, error) { return CloneArgs("img", "r1", "m", "b", "main") }, err: "not an absolute path"},
-		"bad run id":           {f: func() ([]string, error) { return StateArgs("img", "../x", "b", "main") }, err: "run id"},
-		"branch as option":     {f: func() ([]string, error) { return BundleArgs("img", "r1", "--all", "main") }, err: "an option"},
-		"base as range":        {f: func() ([]string, error) { return BundleArgs("img", "r1", "b", "main..x") }, err: "a range"},
-		"image as option":      {f: func() ([]string, error) { return StateArgs("--privileged", "r1", "b", "main") }, err: "an option"},
+		"bad run id":           {f: func() ([]string, error) { return StateArgs("img", "../x", "b", base) }, err: "run id"},
+		"branch as option":     {f: func() ([]string, error) { return BundleArgs("img", "r1", "--all", base) }, err: "an option"},
+		"branch as range":      {f: func() ([]string, error) { return BundleArgs("img", "r1", "main..x", base) }, err: "a range"},
+		"named base":           {f: func() ([]string, error) { return StateArgs("img", "r1", "b", "main") }, err: "not a commit id"},
+		"remote base":          {f: func() ([]string, error) { return BundleArgs("img", "r1", "b", "origin/main") }, err: "not a commit id"},
+		"short base":           {f: func() ([]string, error) { return BundleArgs("img", "r1", "b", "abc123") }, err: "not a commit id"},
+		"image as option":      {f: func() ([]string, error) { return StateArgs("--privileged", "r1", "b", base) }, err: "an option"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := c.f()

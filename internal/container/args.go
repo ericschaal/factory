@@ -155,13 +155,16 @@ cd ` + RepoDir + `
 const stateScript = `set -eu
 ` + readGit + `head=$(g rev-parse --verify --quiet "refs/heads/$1^{commit}")
 ahead=$(g rev-list --count "$2..$head")
-if [ -z "$(g status --porcelain)" ]; then clean=true; else clean=false; fi
+status=$(g status --porcelain)
+if [ -z "$status" ]; then clean=true; else clean=false; fi
 printf '{"head":"%s","clean":%s,"ahead":%s}\n' "$head" "$clean" "$ahead"`
 
 // StateArgs prints the run's State as JSON on stdout (see ParseState), from a
-// container with no network and the run volume read-only.
+// container with no network and the run volume read-only. base is a commit
+// id: any name would be resolved in the run's clone, where the run can move
+// it.
 func StateArgs(image, runID, branch, base string) ([]string, error) {
-	if err := checkRefs(branch, base); err != nil {
+	if err := checkCommitBase(branch, base); err != nil {
 		return nil, err
 	}
 	return step(image, runID, "state", "", false, stateScript, branch, base)
@@ -176,12 +179,21 @@ const bundleScript = `set -eu
 // with no network and the run volume read-only. The host writes stdout to a
 // file it creates itself (Docker.OutputFile) and fetches that
 // (gitx.Repo.FetchBundle): nothing the run wrote reaches the host's git but
-// that stream. git refuses an empty bundle, so check State.Ahead first.
+// that stream. git refuses an empty bundle, so check State.Ahead first. base
+// is a commit id, as for StateArgs.
 func BundleArgs(image, runID, branch, base string) ([]string, error) {
-	if err := checkRefs(branch, base); err != nil {
+	if err := checkCommitBase(branch, base); err != nil {
 		return nil, err
 	}
 	return step(image, runID, "bundle", "", false, bundleScript, branch, base)
+}
+
+// checkCommitBase is checkRefs with base a full commit id.
+func checkCommitBase(branch, base string) error {
+	if !hexRe.MatchString(base) {
+		return fmt.Errorf("base %q: not a commit id", base)
+	}
+	return checkRefs(branch, base)
 }
 
 // checkRefs refuses a branch or base that git would read as an option or as
