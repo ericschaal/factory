@@ -65,7 +65,7 @@ func PushHold(b *beadtype.Bead, changed []string) *Escalate {
 	}
 	return &Escalate{Handoff: "not pushed: the branch changes .github/ and the bead is not labelled " + beadtype.AreaCI + ": " + files,
 		Question: &contract.Question{
-			Proposal: "I'll have the next run take the changes to the CI files out of the branch, so the rest of the work can be pushed.",
+			Proposal: "I'll have the next run take every change under .github/ out of the branch, so the rest of the work can be pushed.",
 			Ask: "The run changed files under .github/, which GitHub runs with the repository's secrets once the branch is pushed, and the bead is not labelled " +
 				beadtype.AreaCI + ", so I did not push it. The files: " + files + ".",
 			Options: []contract.Option{

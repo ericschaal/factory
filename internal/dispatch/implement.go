@@ -175,6 +175,11 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	}
 	var changed []string
 	if out.Outcome == "done" {
+		// The run could write the local origin/<base>, the shared .git being
+		// its to commit through: read the base from the remote again.
+		if err := r.fetch(ctx); err != nil {
+			return err
+		}
 		if changed, err = r.Git.BranchPaths(ctx, "origin/"+in.Base, j.wt.Head); err != nil {
 			return err
 		}

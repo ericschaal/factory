@@ -750,6 +750,45 @@ func TestE2ECIChangeWaitsForTheLead(t *testing.T) {
 	}
 }
 
+// A run that moves the local origin/main onto its own .github/ commit, so
+// that the branch seems to change nothing there, is held all the same. On the
+// lead's OK the next run takes the change out, and the rest is pushed.
+func TestE2ECIChangeTakenOutOnOK(t *testing.T) {
+	h := newHarness(t, 1, true)
+	const file = ".github/workflows/leak.yml"
+	id := h.bead("Speed up CI", file, "on: pull_request\n")
+	var answers []string
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if in.Mode != "new" || s.Resume {
+			return
+		}
+		git := func(args ...string) string { return run(t, s.Dir, "git", args...) }
+		answers = append(answers, in.Answer)
+		if in.Answer == "" {
+			git("update-ref", "refs/remotes/origin/main", "HEAD")
+			writeFile(t, filepath.Join(s.Dir, "rest.txt"), "rest\n")
+			git("add", ".")
+		} else {
+			git("rm", "-q", file)
+		}
+		git("commit", "-qm", "more: "+in.Bead.ID)
+		out.Tested = git("rev-parse", "HEAD")
+	}
+	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if out, err := h.gh.git("rev-parse", "--verify", "--quiet", "refs/heads/bead/"+id); err == nil {
+		t.Fatalf("the branch was pushed at %s", out)
+	}
+	h.press(id, "ok")
+	h.until("merged", 30, h.closed(id))
+	got, err := h.gh.git("ls-tree", "-r", "--name-only", "main")
+	if err != nil || strings.Contains(got, file) || !strings.Contains(got, "rest.txt") {
+		t.Errorf("main should hold rest.txt and not %s: %v\n%s", file, err, got)
+	}
+	if len(answers) != 2 || !strings.Contains(answers[1], ".github/") {
+		t.Errorf("the runs' answers from the lead: %q", answers)
+	}
+}
+
 // Take it over hands the bead to the lead: blocked without needs-human, and
 // no run starts on it.
 func TestE2ETakeItOverHoldsTheBead(t *testing.T) {
