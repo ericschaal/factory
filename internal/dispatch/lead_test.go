@@ -112,7 +112,7 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
 		t.Fatal(err)
 	}
-	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now())
 	want := "Needs you\n  answer " + id + ` "Asks": I'll split it in two.  ` + pr
 	if !strings.Contains(st, want) || strings.Contains(st, "Split it?") {
 		t.Fatalf("status = \n%s", st)

@@ -90,7 +90,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	cmd := strings.Fields(text + " ")[0]
 	switch cmd {
 	case "/status":
-		reply(Status(ctx, d.Global, d.Control, d.Repos))
+		reply(Status(ctx, d.Global, d.Control, d.Repos, d.Now()))
 		return
 	case "/pause":
 		reply(Pause(d.Control, d.Repos, true))
@@ -782,7 +782,7 @@ func renderNeedsYou(items []leadItem) string {
 // needsYou lists what waits on the lead in one repo: beads blocked on a
 // question, and the PR at the head of the merge line when it is ready and
 // auto-merge is off (the same two cases the lead is notified about).
-func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) []leadItem {
+func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, now time.Time) []leadItem {
 	var items []leadItem
 	var merge []pipeline.View
 	for i := range all {
@@ -808,14 +808,11 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 	if len(merge) == 0 {
 		return items
 	}
-	mainCI, head, err := r.mainChecks(ctx) // unread: red PRs wait, as in a tick
+	mainCI, _, age, _ := r.mainChecks(ctx, now) // unread: red PRs wait, as in a tick
 	for i := range merge {
-		merge[i].Main = mainCI
-		if err == nil {
-			merge[i].MainAge = time.Since(head.CommittedAt)
-		}
+		merge[i].Main, merge[i].MainAge = mainCI, age
 	}
-	acts := pipeline.MergeLine(merge, nil, r.policy(autoMerge), time.Now())
+	acts := pipeline.MergeLine(merge, nil, r.policy(autoMerge), now)
 	for _, v := range merge {
 		if _, ok := pipeline.Final(acts[v.Bead.ID]).(pipeline.ReadyToMerge); ok {
 			items = append(items, leadItem{Bead: v.Bead.ID, Title: v.Bead.Title,
@@ -827,8 +824,9 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
 
 // Status opens with what needs the lead, then describes live runs and the
 // merge line. It reads beads, GitHub and the control state, so the CLI and the
-// bot share it. The caller loads each repo's branch rules first (LoadRules).
-func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repos []*Repo) string {
+// bot share it, each with its clock's now. The caller loads each repo's
+// branch rules first (LoadRules).
+func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repos []*Repo, now time.Time) string {
 	var b strings.Builder
 	if c, err := ctrl.Load(); err == nil {
 		state := "running"
@@ -839,7 +837,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			state = "paused"
 		}
 		var limits []string
-		for s, l := range pipeline.InForce(c.Limits, time.Now()) {
+		for s, l := range pipeline.InForce(c.Limits, now) {
 			limits = append(limits, s+" usage limit until "+l.Until.Local().Format("Mon 15:04"))
 		}
 		slices.Sort(limits)
@@ -866,7 +864,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			continue
 		}
 		all = append(all, deferred...)
-		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
+		items = append(items, r.needsYou(ctx, all, g.AutoMerge, now)...)
 		rank := map[string]int{}
 		for i, s := range beads.Stages {
 			rank[s] = i // sorted high first: merge first, implement last

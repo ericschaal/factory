@@ -46,6 +46,7 @@ type fakeGitHub struct {
 	mainRed  bool                                  // check "test" fails at main's head
 	mainRun  bool                                  // check "test" still runs at main's head
 	mainErr  string                                // Checks fails with this, when set
+	mainOld  time.Duration                         // main's head was committed this long ago
 	reads    int                                   // Checks calls
 	queued   bool                                  // Merge accepts without merging, as a merge queue does
 	queues   int                                   // merges accepted while queued
@@ -352,7 +353,7 @@ func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, erro
 	if g.mainRun {
 		c.Status, c.Conclusion = "IN_PROGRESS", ""
 	}
-	return &github.Commit{Oid: sha, CommittedAt: time.Now(), Checks: []github.Check{c}}, nil
+	return &github.Commit{Oid: sha, CommittedAt: time.Now().Add(-g.mainOld), Checks: []github.Check{c}}, nil
 }
 
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {

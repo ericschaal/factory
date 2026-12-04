@@ -41,8 +41,9 @@ type View struct {
 	// per tick: a check that fails there is not the PR's to fix. State ""
 	// means they were not read.
 	Main ghtype.CI
-	// MainAge is how long ago main's head was committed, by the dispatcher's
-	// clock.
+	// MainAge is the age of main's head (MainHeadAge): from when the
+	// dispatcher first saw it at the head, or from its commit if that is
+	// later, by the dispatcher's clock.
 	MainAge  time.Duration
 	Approval Approval
 	// Observed at stage merge, and at stage ci when the PR head has no

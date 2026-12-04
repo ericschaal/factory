@@ -823,7 +823,7 @@ func TestE2ETakeItOverHoldsTheBead(t *testing.T) {
 	held()
 	h.startsNone(3)
 	held()
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, fmt.Sprintf("%-9s %s", "held", id)) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, fmt.Sprintf("%-9s %s", "held", id)) {
 		t.Errorf("status does not list it as held:\n%s", st)
 	}
 	if got := h.press(id, "A"); !strings.Contains(got, "not waiting on you") {
@@ -1402,7 +1402,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 		t.Fatalf("ready notice not sent exactly once: %s", h.n.texts())
 	}
 	want := "Needs you\n  merge #1 " + id + ` "Hand"  ` + h.gh.url(1)
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, want) {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, want) {
 		t.Fatalf("status does not open with the PR to merge:\n%s", st)
 	}
 	// Someone pushes new code after the review.
@@ -1419,7 +1419,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	})
 	h.gh.mergeByHand(t, 1)
 	h.until("closed after hand merge", 5, h.closed(id))
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "Nothing needs you") {
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "Nothing needs you") {
 		t.Fatalf("status lists something after the merge:\n%s", st)
 	}
 }
@@ -1838,7 +1838,7 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 			if _, err := h.bd.Create(h.ctx, "eric", "An epic", "epic", "2", "children take the stages", nil); err != nil {
 				t.Fatal(err)
 			}
-			if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
+			if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
 				t.Fatalf("status does not count the unplanned bead:\n%s", st)
 			}
 			// The first bead finishes; a held bead is closed by its holder.
@@ -2112,6 +2112,25 @@ func TestE2EStalledMainStopsHoldingPRs(t *testing.T) {
 	}
 	if !strings.Contains(h.n.texts(), "test.") {
 		t.Errorf("notice does not name the check:\n%s", h.n.texts())
+	}
+}
+
+// A commit made long ago and pushed straight to main: its age counts from
+// when the dispatcher first saw it, so a PR failing a check main still runs
+// waits, and the lead hears nothing of stalled checks.
+func TestE2EOldCommitOnMainHoldsPRs(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRun = true
+	h.gh.mainOld = 2 * pipeline.MainRunLimit
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("old main", "om.txt", "om\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+	h.tick()
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }); n != 0 {
+		t.Fatalf("sent to the author while main's newly seen head still runs the check")
+	}
+	if strings.Contains(h.n.texts(), "checks still run on main") {
+		t.Fatalf("stalled notice for a head just seen:\n%s", h.n.texts())
 	}
 }
 
