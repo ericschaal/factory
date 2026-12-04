@@ -43,7 +43,10 @@ type Global struct {
 	AutoMerge bool `toml:"auto_merge"`
 	// Local time for the daily digest, "HH:MM". Empty turns it off.
 	DigestAt string `toml:"digest_at"`
-	Telegram struct {
+	// The GitHub repo ("owner/name") the daily retro files the factory's
+	// friction on, as issues. Empty turns the retro off.
+	RetroIssues string `toml:"retro_issues"`
+	Telegram    struct {
 		ChatID int64 `toml:"chat_id"`
 	} `toml:"telegram"`
 	Containers Containers  `toml:"containers"`
@@ -102,6 +105,11 @@ repo_cap = 1
 auto_merge = false
 # Local time for the daily digest. Empty turns it off.
 digest_at = "18:00"
+# The daily retro reads every repo's event log for friction that recurs and
+# files it as issues on this GitHub repo ("owner/name"), which the digest
+# links. Only the repo's own beads are named; other repos show as counts.
+# Empty turns it off.
+retro_issues = ""
 
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.

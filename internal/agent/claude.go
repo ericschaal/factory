@@ -201,10 +201,14 @@ func (c *Claude) Parse(logPath string, now time.Time) agentrun.Result {
 }
 
 // Ask runs a one-shot prompt with no tools.
-func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, error) {
+func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--", prompt)
+	args := []string{"-p", "--model", model, "--tools", ""}
+	if schema != "" {
+		args = append(args, "--output-format", "json", "--json-schema", schema)
+	}
+	cmd := sh.Command(ctx, c.bin(), append(args, "--", prompt)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -218,7 +222,17 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt string) (string, er
 	if isLimit(s) && len(s) < 300 {
 		return "", fmt.Errorf("claude helper: %s", s)
 	}
-	return s, nil
+	if schema == "" {
+		return s, nil
+	}
+	var res resultLine
+	if err := json.Unmarshal(out, &res); err != nil {
+		return "", fmt.Errorf("claude helper: %w", err)
+	}
+	if res.IsError || len(res.Structured) == 0 || string(res.Structured) == "null" {
+		return "", fmt.Errorf("claude helper: no structured output (%s): %s", res.Subtype, res.Result)
+	}
+	return string(res.Structured), nil
 }
 
 // Probe sends model a one-word prompt from an empty directory with no tools.

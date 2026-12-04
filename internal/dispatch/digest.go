@@ -60,7 +60,7 @@ func (d *Dispatcher) maybeDigest(ctx context.Context) {
 			}
 		}
 		if len(ds) > 0 {
-			d.send(ctx, digestNotice(ds, d.Now()).Message())
+			d.send(ctx, digestNotice(ds, d.retroToday(ctx), d.Now()).Message())
 		}
 	}()
 }
@@ -135,7 +135,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	be, model, err := d.backend(r.Cfg.Models.Helper.First())
 	var prose string
 	if err == nil {
-		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")))
+		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")), "")
 	}
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
@@ -156,6 +156,21 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	return &dg
 }
 
+// retroToday is the retro issues filed or added to in the last day, for the
+// digest to link; none when the retro is off or GitHub cannot be read.
+func (d *Dispatcher) retroToday(ctx context.Context) []pipeline.RetroIssue {
+	if d.Global.RetroIssues == "" {
+		return nil
+	}
+	list, err := d.tracker().Issues(ctx, d.Global.RetroIssues, pipeline.RetroLabel)
+	if err != nil {
+		d.logf("digest: retro issues: %v", err)
+		return nil
+	}
+	issues, _ := pipeline.RetroIssues(list)
+	return pipeline.RetroSince(issues, d.Now().Add(-pipeline.RetroEvery))
+}
+
 // digestListed is how many waiting or stuck beads the digest notice names.
 const digestListed = 3
 
@@ -165,9 +180,9 @@ type repoDigest struct {
 }
 
 // digestNotice is the day in a few lines: a count line per repo, then the
-// first few beads that wait on the lead or are stuck. The full digests stay in
-// their files.
-func digestNotice(ds []repoDigest, now time.Time) notify.Notice {
+// first few beads that wait on the lead or are stuck, then the retro's issues
+// of the day. The full digests stay in their files.
+func digestNotice(ds []repoDigest, retro []pipeline.RetroIssue, now time.Time) notify.Notice {
 	n := notify.Notice{Kind: notify.Digest}
 	var items []string
 	for _, d := range ds {
@@ -193,5 +208,8 @@ func digestNotice(ds []repoDigest, now time.Time) notify.Notice {
 		items = append(items[:digestListed], fmt.Sprintf("and %d more", more))
 	}
 	n.Body = append(n.Body, items...)
+	for _, is := range retro {
+		n.Body = append(n.Body, fmt.Sprintf("Retro: %s %s", is.Title, is.URL))
+	}
 	return n
 }

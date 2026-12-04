@@ -117,3 +117,19 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.
+- **The factory looks back at itself, if asked.** With `retro_issues` set in
+  the global config, a daily retro reads every repo's event log for friction
+  that recurs and files it as issues on that repo, which the digest links
+  ([internal/dispatch/retro.go](../internal/dispatch/retro.go)). The
+  [retro skill](../skills/retro/SKILL.md) is a process engineer's kaizen: it
+  ranks the friction, keeps what recurs and says how to check a fix held. It
+  sees the logs, not the source, so it names no cause; each event carries
+  the factory commit that wrote it, and each issue links the commits its
+  friction happened on. It keeps no state: the markers on its own issues say
+  when it last ran, which pattern each tracks and which beads it named. Code
+  turns the log into a short summary, skips the model when nothing went
+  wrong since the last retro, drops any finding that cites nothing new,
+  names an issue it was not given or repeats a pattern the lead closed, and
+  writes the evidence and every comment itself
+  ([`pipeline.PlanRetro`](../internal/pipeline/retro.go)). Only the factory
+  repo's own beads are named; other repos show as counts.

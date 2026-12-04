@@ -394,3 +394,37 @@ func TestTransient(t *testing.T) {
 		}
 	})
 }
+
+func TestIssues(t *testing.T) {
+	c, f := newFake(t, map[string]string{
+		"issue\\ list*":    `[{"number":3,"title":"T","state":"OPEN","author":{"login":"me"},"comments":[{"author":{"login":"me"},"body":"b"}]}]`,
+		"label\\ create*":  "",
+		"issue\\ create*":  "Creating issue\nhttps://github.com/o/f/issues/4\n",
+		"issue\\ comment*": "https://github.com/o/f/issues/3#issuecomment-1\n",
+	})
+	got, err := c.Issues(ctx, "o/f", "retro")
+	if err != nil || len(got) != 1 || got[0].Comments[0].Author.Login != "me" {
+		t.Fatalf("Issues = %+v, %v", got, err)
+	}
+	if err := c.EnsureLabel(ctx, "o/f", "retro", "d"); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := c.CreateIssue(ctx, "o/f", "retro", "Title", "the body"); err != nil || u != "https://github.com/o/f/issues/4" {
+		t.Errorf("CreateIssue = %q, %v", u, err)
+	}
+	if f.stdin() != "the body" {
+		t.Errorf("the body did not go on stdin: %q", f.stdin())
+	}
+	if u, err := c.CommentIssue(ctx, "o/f", 3, "c"); err != nil || !strings.HasSuffix(u, "issuecomment-1") {
+		t.Errorf("CommentIssue = %q, %v", u, err)
+	}
+	want := []string{
+		"issue list -R o/f --label retro --author @me --state all --limit 100 --json number,title,body,state,url,closedAt,author,comments",
+		"label create retro -R o/f --force --description d",
+		"issue create -R o/f --label retro --title Title --body-file -",
+		"issue comment 3 -R o/f --body-file -",
+	}
+	if got := f.calls(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("calls\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

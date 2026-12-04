@@ -55,8 +55,10 @@ type Backend interface {
 	// not start (left by a restart).
 	Parse(logPath string, now time.Time) agentrun.Result
 	// Ask runs a short one-shot prompt with no tools and returns the answer
-	// (the digest and other helper jobs).
-	Ask(ctx context.Context, dir, model, prompt string) (string, error)
+	// (the digest and other helper jobs). With a JSON Schema, the answer is
+	// the provider's structured output for it, which the provider checks
+	// against the schema; without, the model's text.
+	Ask(ctx context.Context, dir, model, prompt, schema string) (string, error)
 	// Probe checks, as cheaply as the provider allows, whether s.Model is at
 	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
 	// check itself failed and says nothing about the limit. When

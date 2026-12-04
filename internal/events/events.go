@@ -10,6 +10,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +82,55 @@ type Event struct {
 	Model  string    `json:"model,omitempty"`
 	// Usage is what the run used, on the one event that ends it.
 	Usage *agentrun.Usage `json:"usage,omitempty"`
+	// Version is the factory build that wrote the event (Build), so friction
+	// can be traced to the revision that caused it.
+	Version string `json:"version,omitempty"`
+}
+
+// Build is this binary's factory revision: the commit it was built from,
+// short, with "+dirty" for uncommitted changes, else the module version.
+// Empty when the build carries neither, as in tests.
+var Build = build()
+
+func build() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	var rev, dirty string
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			if s.Value == "true" {
+				dirty = "+dirty"
+			}
+		}
+	}
+	if len(rev) > 12 {
+		rev = rev[:12]
+	}
+	if rev != "" {
+		return rev + dirty
+	}
+	return Revision(bi.Main.Version)
+}
+
+// pseudo is a Go pseudo-version, which `go install …@latest` of a commit
+// stamps: its last part is the commit.
+var pseudo = regexp.MustCompile(`^v\d+\.\d+\.\d+-(?:\w+\.)?(?:0\.)?\d{14}-([0-9a-f]{12})(?:\+dirty)?$`)
+
+// Revision is the factory revision a module version names: the commit of a
+// pseudo-version, else the version itself, "" for a development build.
+func Revision(version string) string {
+	if m := pseudo.FindStringSubmatch(version); m != nil {
+		return m[1]
+	}
+	if version == "(devel)" {
+		return ""
+	}
+	return version
 }
 
 // Path is the repo's event log.
@@ -171,6 +222,9 @@ func (l *Log) Add(e Event) error {
 		e.Time = l.now()
 	}
 	e.Repo = l.repo
+	if e.Version == "" {
+		e.Version = Build
+	}
 	l.index(e)
 	b, err := json.Marshal(e)
 	if err != nil {

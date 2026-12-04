@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"time"
 )
 
 // PR states, as gh reports PR.State.
@@ -215,4 +216,29 @@ func Missing(checks []Check, required []string) []string {
 		}
 	}
 	return out
+}
+
+// Issue is a GitHub issue with its comments, as gh issue list reports it.
+type Issue struct {
+	Number   int            `json:"number"`
+	Title    string         `json:"title"`
+	Body     string         `json:"body"`
+	State    string         `json:"state"` // "OPEN" or "CLOSED"
+	URL      string         `json:"url"`
+	ClosedAt time.Time      `json:"closedAt"`
+	Author   Login          `json:"author"`
+	Comments []IssueComment `json:"comments"`
+}
+
+// IssueComment is one comment on an issue.
+type IssueComment struct {
+	Author    Login     `json:"author"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+	URL       string    `json:"url"`
+}
+
+// Login is a GitHub account as gh reports an author.
+type Login struct {
+	Login string `json:"login"`
 }

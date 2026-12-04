@@ -449,7 +449,7 @@ func (f *fakeBackend) Parse(logPath string, now time.Time) agentrun.Result {
 	return (&agent.Claude{}).Parse(logPath, now)
 }
 
-func (f *fakeBackend) Ask(context.Context, string, string, string) (string, error) {
+func (f *fakeBackend) Ask(context.Context, string, string, string, string) (string, error) {
 	return "## Shipped\nNone.", nil
 }
 
