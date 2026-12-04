@@ -34,7 +34,6 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
-	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
@@ -473,7 +472,7 @@ type doctorCmd struct {
 
 func (c doctorCmd) Run(ctx context.Context) error {
 	if c.ColimaYAML {
-		_, err := os.Stdout.Write(factory.Colima)
+		_, err := os.Stdout.Write(container.ColimaProfile())
 		return err
 	}
 	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stdout) {

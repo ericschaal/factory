@@ -1,6 +1,7 @@
 package container
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -75,8 +76,12 @@ func TestColimaProfile(t *testing.T) {
 			Location string `yaml:"location"`
 			Writable bool   `yaml:"writable"`
 		} `yaml:"mounts"`
+		Provision []struct {
+			Mode   string `yaml:"mode"`
+			Script string `yaml:"script"`
+		} `yaml:"provision"`
 	}
-	if err := yaml.Unmarshal(factory.Colima, &p); err != nil {
+	if err := yaml.Unmarshal(ColimaProfile(), &p); err != nil {
 		t.Fatal(err)
 	}
 	if p.VMType != "vz" || p.MountType != "virtiofs" || p.Runtime != "docker" {
@@ -85,14 +90,23 @@ func TestColimaProfile(t *testing.T) {
 	if len(p.Mounts) != 1 || p.Mounts[0].Location != "~/.factory/mirrors" || p.Mounts[0].Writable {
 		t.Errorf("mounts = %+v, want only ~/.factory/mirrors, read-only", p.Mounts)
 	}
-	rules, err := Firewall()
-	if err != nil {
-		t.Fatal(err)
+	if len(p.Provision) != 1 || p.Provision[0].Mode != "system" || p.Provision[0].Script != string(factory.Firewall) {
+		t.Errorf("provision = %+v, want the firewall script as a system step", p.Provision)
 	}
+}
+
+func TestFirewall(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not on PATH")
+	}
+	cmd := exec.Command("sh", "-n")
+	cmd.Stdin = strings.NewReader(string(factory.Firewall))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sh -n: %v\n%s", err, out)
+	}
+	rules := string(factory.Firewall)
 	for _, want := range []string{
-		"iptables -N DOCKER-USER",
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10",
-		"'br+' docker0",
 		`iptables -C DOCKER-USER -i "$i" -d "$n" -j REJECT 2>/dev/null || iptables -I DOCKER-USER -i "$i" -d "$n" -j REJECT`,
 		`iptables -C INPUT -i "$i" -j REJECT 2>/dev/null || iptables -I INPUT -i "$i" -j REJECT`,
 	} {

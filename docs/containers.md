@@ -21,19 +21,20 @@ factory drives the `docker` CLI only ([internal/container](../internal/container
   runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).
   Repos without one use the default image ([container/Dockerfile](../container/Dockerfile)).
 - **The firewall lives below docker.** Runs share a bridge network with no
-  traffic between containers, and iptables rules on the docker host keep
-  every container, `docker build` included, off private addresses and the
-  host itself. `factory doctor` checks it from inside a container.
+  traffic between containers, and iptables rules on the docker host
+  ([container/firewall.sh](../container/firewall.sh)) keep every container,
+  `docker build` included, off private addresses and the host itself.
+  `factory doctor` checks it from inside a container.
 
 ## Set up the runtime
 
 **Mac:** a dedicated [Colima](https://github.com/abiosoft/colima) profile,
-`factory`, whose VM shares only `~/.factory/mirrors`, read-only, and sets the
-firewall on every boot ([container/colima-factory.yaml](../container/colima-factory.yaml);
+`factory`, whose VM shares only `~/.factory/mirrors`, read-only, and runs the
+firewall script on every boot ([container/colima-factory.yaml](../container/colima-factory.yaml);
 size its CPU, memory and disk for your run slots). `factory doctor` prints
 the commands that create it.
 
-**Linux:** plain Docker, with the same firewall rules on the host, which
-`factory doctor` prints. Rootless Docker is not verified yet.
+**Linux:** plain Docker, with the firewall script run on the host at every
+boot. Rootless Docker is not verified yet.
 
 Then run `factory doctor` until every check says ok.

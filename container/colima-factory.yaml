@@ -1,5 +1,6 @@
 # The Colima profile agent runs use on a Mac (colima start factory).
-# `factory doctor --colima-yaml` prints it; `factory doctor` checks the result.
+# `factory doctor --colima-yaml` prints it with a provision step that runs
+# firewall.sh on every boot; `factory doctor` checks the result.
 
 # Size these for your run slots: the VM holds every run's container at once,
 # each with the CPU and memory limits the factory gives it.
@@ -11,26 +12,7 @@ vmType: vz
 mountType: virtiofs
 runtime: docker
 
-# Only the repos' bare mirrors, read-only: the VM, and so every container,
-# sees nothing else of the Mac.
+# Only the repos' bare mirrors, read-only.
 mounts:
   - location: ~/.factory/mirrors
     writable: false
-
-# Runs on every boot. No container, an agent run or a docker build, reaches
-# a private address, the Mac or the VM itself; the internet and DNS still
-# work. Docker leaves the DOCKER-USER chain to us; each rule is checked (-C)
-# before it is inserted, so a reboot adds nothing twice.
-provision:
-  - mode: system
-    script: |
-      #!/bin/sh
-      iptables -N DOCKER-USER 2>/dev/null || true
-      for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
-        for i in 'br+' docker0; do
-          iptables -C DOCKER-USER -i "$i" -d "$n" -j REJECT 2>/dev/null || iptables -I DOCKER-USER -i "$i" -d "$n" -j REJECT
-        done
-      done
-      for i in 'br+' docker0; do
-        iptables -C INPUT -i "$i" -j REJECT 2>/dev/null || iptables -I INPUT -i "$i" -j REJECT
-      done

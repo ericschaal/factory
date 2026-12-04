@@ -2,12 +2,9 @@ package container
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 
 	factory "github.com/ericschaal/factory"
 )
@@ -18,24 +15,19 @@ const DefaultImage = "factory-default"
 // probeImage is what the probe runs in when the default image is not built.
 const probeImage = "busybox:1.37"
 
-// Firewall is the provision script of the embedded Colima profile: the
-// firewall rules that keep containers off the host and the local network.
-func Firewall() (string, error) {
-	var p struct {
-		Provision []struct {
-			Mode   string `yaml:"mode"`
-			Script string `yaml:"script"`
-		} `yaml:"provision"`
-	}
-	if err := yaml.Unmarshal(factory.Colima, &p); err != nil {
-		return "", err
-	}
-	for _, s := range p.Provision {
-		if s.Mode == "system" && s.Script != "" {
-			return s.Script, nil
+// ColimaProfile is the Colima profile for agent runs, with the firewall
+// script as a provision step that runs on every boot.
+func ColimaProfile() []byte {
+	var b strings.Builder
+	b.Write(factory.Colima)
+	b.WriteString("\nprovision:\n  - mode: system\n    script: |\n")
+	for _, line := range strings.SplitAfter(string(factory.Firewall), "\n") {
+		if strings.TrimSpace(line) != "" {
+			b.WriteString("      ")
 		}
+		b.WriteString(line)
 	}
-	return "", errors.New("colima profile: no system provision script")
+	return []byte(b.String())
 }
 
 // Doctor checks that the docker runtime here can run agents safely: the
@@ -108,13 +100,8 @@ containers off the Mac and the local network:
   colima start factory
   docker context use colima-factory`
 	}
-	rules, err := Firewall()
-	if err != nil {
-		return "fix: " + err.Error()
-	}
 	return `
-Start docker, and add these firewall rules as root, now and at every boot,
-so containers stay off the host and the local network:
+Start docker, and run this script as root, now and at every boot:
 
-` + rules
+` + string(factory.Firewall)
 }
