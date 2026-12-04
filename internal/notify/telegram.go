@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -67,12 +68,43 @@ func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
 	return b, nil
 }
 
-// scrubbed keeps the token out of error messages and logs.
+// maxErrLen caps the length of an error message leaving the package: the
+// library copies a whole non-JSON response body, such as a proxy's HTML
+// error page, into its error.
+const maxErrLen = 300
+
+// truncatedMark ends a message cut to maxErrLen.
+const truncatedMark = "… (truncated)"
+
+// scrubbed keeps the token out of error messages and logs, and cuts the
+// message to maxErrLen.
 func (t *Telegram) scrubbed(err error) error {
-	if err == nil || t.Token == "" {
+	if err == nil {
+		return nil
+	}
+	orig := err.Error()
+	msg := orig
+	if t.Token != "" {
+		msg = strings.ReplaceAll(msg, t.Token, "<token>")
+	}
+	msg = truncated(msg)
+	if msg == orig {
 		return err
 	}
-	return &scrubbedErr{msg: strings.ReplaceAll(err.Error(), t.Token, "<token>"), err: err}
+	return &scrubbedErr{msg: msg, err: err}
+}
+
+// truncated cuts msg on a rune boundary so that, with truncatedMark, it
+// fits in maxErrLen bytes.
+func truncated(msg string) string {
+	if len(msg) <= maxErrLen {
+		return msg
+	}
+	n := maxErrLen - len(truncatedMark)
+	for n > 0 && !utf8.RuneStart(msg[n]) {
+		n--
+	}
+	return msg[:n] + truncatedMark
 }
 
 // decodeUpdatePrefix starts the errors go-telegram/bot's getUpdates reports
@@ -99,8 +131,9 @@ func withoutUpdate(err error) error {
 	return &scrubbedErr{msg: head + ", " + decodeErr.Error(), err: err}
 }
 
-// scrubbedErr shows a message without the token or a raw update but still
-// unwraps to the original error, so errors.Is and errors.As reach it.
+// scrubbedErr shows a message without the token or a raw update, or cut
+// short, but still unwraps to the original error, so errors.Is and errors.As
+// reach it.
 type scrubbedErr struct {
 	msg string
 	err error
@@ -136,7 +169,7 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 	}
 	sent, err := b.SendMessage(ctx, p)
 	if err != nil {
-		return fmt.Errorf("telegram sendMessage: %w", t.scrubbed(err))
+		return t.scrubbed(fmt.Errorf("telegram sendMessage: %w", err))
 	}
 	if p.ReplyParameters == nil && m.Thread != "" {
 		if err := t.setThreadRoot(m.Thread, sent.ID); err != nil {
