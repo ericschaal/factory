@@ -1,6 +1,7 @@
 package container
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/gitx"
-	"github.com/ericschaal/factory/internal/sh"
 )
 
 // testImage is a small image with git, set up as the factory's images are
@@ -154,9 +154,13 @@ func TestRunSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(t.TempDir(), "run.bundle")
-	if err := d.OutputFile(ctx, file, bundleArgs...); sh.Code(err) != BundleNoCommits {
-		t.Fatalf("bundle with no commits: %v, want exit %d", err, BundleNoCommits)
+	if err := d.OutputFile(ctx, file, bundleArgs...); err != nil {
+		t.Fatal(err)
 	}
+	if b, _ := os.ReadFile(file); !bytes.Equal(b, []byte("no commits "+base+"\n")) {
+		t.Fatalf("bundle with no commits wrote %q", b)
+	}
+	os.Remove(file)
 
 	// The agent commits, tags, and leaves a file uncommitted.
 	work := `set -e; cd /work/repo

@@ -269,23 +269,28 @@ func ParseClean(b []byte) (bool, error) {
 	return false, fmt.Errorf("clean step: unexpected output %q", b)
 }
 
-// BundleNoCommits is the bundle step's exit code when the branch has no
-// commits past the base: git makes no empty bundle.
-const BundleNoCommits = 3
+// noCommits starts what the bundle step writes when the branch has no
+// commits past the base, for git makes no empty bundle: then the branch's
+// head follows.
+const noCommits = "no commits "
 
 // bundleScript writes a bundle of base ($2) to branch ($1) on stdout, naming
 // the branch in full so a tag of the same name never stands in for it.
 const bundleScript = `set -eu
-` + readGit + `[ "$(g rev-list --count "$2..refs/heads/$1")" = 0 ] && exit 3
+` + readGit + `if [ "$(g rev-list --count "$2..refs/heads/$1")" = 0 ]; then
+  at=$(g rev-parse --verify "refs/heads/$1^{commit}")
+  echo "` + noCommits + `$at"; exit 0
+fi
 g bundle create --quiet - "$2..refs/heads/$1"`
 
 // BundleArgs writes a git bundle of baseCommit..branch to stdout, from a
-// container with no network and the run volume read-only, or exits
-// BundleNoCommits. The host writes stdout to a file it creates itself
-// (Docker.OutputFile) and fetches that (gitx.Repo.FetchBundle): nothing the
-// run wrote reaches the host's git but that stream, and the host reads the
-// branch's head and commits from what it fetched. baseCommit is a commit id:
-// a name would be resolved in the run's clone, where the run can move it.
+// container with no network and the run volume read-only, or, when branch
+// has no commits past baseCommit, a line naming its head (see NoCommits).
+// The host writes stdout to a file it creates itself (Docker.OutputFile)
+// and fetches that (gitx.Repo.FetchBundle): nothing the run wrote reaches
+// the host's git but that stream, and the host reads the branch's head and
+// commits from what it fetched. baseCommit is a commit id: a name would be
+// resolved in the run's clone, where the run can move it.
 func BundleArgs(s Step, branch, baseCommit string) ([]string, error) {
 	if !hexRe.MatchString(baseCommit) {
 		return nil, fmt.Errorf("base %q: not a commit id", baseCommit)
@@ -294,6 +299,18 @@ func BundleArgs(s Step, branch, baseCommit string) ([]string, error) {
 		return nil, err
 	}
 	return s.args("bundle", stepOpts{}, bundleScript, branch, baseCommit)
+}
+
+// NoCommits reads the start of what the bundle step wrote: when it is no
+// bundle but the line saying the branch has no commits past the base, the
+// branch's head as the run's clone has it, and true.
+func NoCommits(b []byte) (string, bool) {
+	at, ok := strings.CutPrefix(string(b), noCommits)
+	at, nl := strings.CutSuffix(at, "\n")
+	if !ok || !nl || !hexRe.MatchString(at) {
+		return "", false
+	}
+	return at, true
 }
 
 // checkRefs refuses a branch or base that git would read as an option or as

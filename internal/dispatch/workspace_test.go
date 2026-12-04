@@ -157,22 +157,23 @@ func (w *fakeWorkspace) Clean(_ context.Context, _ *Repo, id string) (bool, erro
 	return out == "" && merging != nil, nil
 }
 
-func (w *fakeWorkspace) Bundle(_ context.Context, _ *Repo, id, branch, baseCommit, file string) (bool, error) {
+func (w *fakeWorkspace) Bundle(_ context.Context, _ *Repo, id, branch, baseCommit, file string) (bool, string, error) {
 	dir := w.repo(id)
 	n, err := stepGit(dir, "rev-list", "--count", baseCommit+"..refs/heads/"+branch)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if n == "0" {
-		return false, nil
+		at, err := stepGit(dir, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
+		return false, at, err
 	}
 	if _, err := stepGit(dir, "bundle", "create", "--quiet", file, baseCommit+"..refs/heads/"+branch); err != nil {
-		return false, err
+		return false, "", err
 	}
 	w.mu.Lock()
 	w.bundles[id]++
 	w.mu.Unlock()
-	return true, nil
+	return true, "", nil
 }
 
 func (w *fakeWorkspace) Remove(_ context.Context, id string) error { return os.RemoveAll(w.dir(id)) }

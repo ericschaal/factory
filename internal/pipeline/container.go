@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -80,6 +82,27 @@ func DecideReuse(f WorkspaceFacts) Reuse {
 		return ReuseForward
 	}
 	return ReuseRefuse
+}
+
+// NoCommitsHead is the head of a run's branch whose bundle from base had no
+// commits: base itself, when the workspace says the branch is there. A
+// branch the run moved back behind base, or reports anywhere else, is the
+// run's to fix: the dispatcher has nothing of it to push.
+func NoCommitsHead(branch, base, at string) (string, error) {
+	if at != base {
+		return "", fmt.Errorf("branch %s is at %s, which has nothing past %s, the commit it is to build on: it was moved back; put it back on top of that commit", branch, at, base)
+	}
+	return base, nil
+}
+
+// RetryHarvest reports whether err, a failure to read a run's work from its
+// workspace, is no fault of the run's (the container runtime failed, or the
+// dispatcher's context ended), so reading it again later may succeed. Any
+// other failure (the branch gone, a step that failed or ran out its time in
+// the run's clone, a bundle that fails its checks or is too big) is the
+// run's to fix.
+func RetryHarvest(err error) bool {
+	return errors.Is(err, ErrInfra) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // LeftoverWorkspaces picks, from the beads that have a workspace, those

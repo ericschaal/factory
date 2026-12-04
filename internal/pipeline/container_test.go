@@ -1,6 +1,9 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +74,50 @@ func TestDecideReuse(t *testing.T) {
 	}
 	if r := (WorkspaceFacts{}).Refusal("b"); !strings.Contains(r, "diverged") {
 		t.Errorf("refusal for a diverged branch: %s", r)
+	}
+}
+
+func TestNoCommitsHead(t *testing.T) {
+	base, behind := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	for name, c := range map[string]struct {
+		at   string
+		want string
+		err  bool
+	}{
+		"at the base":     {at: base, want: base},
+		"moved back":      {at: behind, err: true},
+		"reported empty":  {at: "", err: true},
+		"reported a name": {at: "HEAD", err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := NoCommitsHead("bead/x", base, c.at)
+			if got != c.want || (err != nil) != c.err {
+				t.Errorf("NoCommitsHead(%q) = %q, %v", c.at, got, err)
+			}
+		})
+	}
+}
+
+func TestRetryHarvest(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"docker failed":        {err: fmt.Errorf("bundle step: %w: exit 125", ErrInfra), want: true},
+		"dispatcher stopping":  {err: fmt.Errorf("fetch: %w", context.Canceled), want: true},
+		"dispatcher deadline":  {err: fmt.Errorf("fetch: %w", context.DeadlineExceeded), want: true},
+		"branch deleted":       {err: errors.New("bundling t-1's work: exit status 128: fatal: bad revision")},
+		"bundle step exit 128": {err: errors.New("bundle step: exit status 128")},
+		"failed fsck":          {err: errors.New("fetching t-1's work: fatal: fsck error in packed object")},
+		"over MaxFile":         {err: errors.New("bundle step: output over 1073741824 bytes")},
+		"step deadline":        {err: errors.New("bundle step: exit status 137")},
+		"moved back":           {err: errors.New("branch bead/x is at cdcd…, which has nothing past abab…")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := RetryHarvest(c.err); got != c.want {
+				t.Errorf("RetryHarvest(%v) = %v, want %v", c.err, got, c.want)
+			}
+		})
 	}
 }
 

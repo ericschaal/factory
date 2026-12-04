@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,20 +142,29 @@ func (w *DockerWorkspace) Clean(ctx context.Context, r *Repo, id string) (bool, 
 	return container.ParseClean(out)
 }
 
-func (w *DockerWorkspace) Bundle(ctx context.Context, r *Repo, id, branch, baseCommit, file string) (bool, error) {
+func (w *DockerWorkspace) Bundle(ctx context.Context, r *Repo, id, branch, baseCommit, file string) (bool, string, error) {
 	s, err := w.step(ctx, r, id, bundleDeadline)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	args, err := container.BundleArgs(s, branch, baseCommit)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	err = w.Docker.OutputFile(ctx, file, args...)
-	if sh.Code(err) == container.BundleNoCommits {
-		return false, nil
+	if err := w.Docker.OutputFile(ctx, file, args...); err != nil {
+		return false, "", infra("bundle step", err)
 	}
-	return err == nil, infra("bundle step", err)
+	f, err := os.Open(file)
+	if err != nil {
+		return false, "", err
+	}
+	defer f.Close()
+	start := make([]byte, 128)
+	n, _ := io.ReadFull(f, start)
+	if at, ok := container.NoCommits(start[:n]); ok {
+		return false, at, nil
+	}
+	return true, "", nil
 }
 
 // Remove removes the workspace's containers, which a killed step or run may

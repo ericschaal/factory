@@ -215,6 +215,29 @@ func TestAgentName(t *testing.T) {
 	}
 }
 
+func TestNoCommits(t *testing.T) {
+	sha := strings.Repeat("ab", 20)
+	for name, c := range map[string]struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		"no commits":   {in: "no commits " + sha + "\n", want: sha, ok: true},
+		"a bundle":     {in: "# v2 git bundle\n" + sha + " refs/heads/b\n"},
+		"no newline":   {in: "no commits " + sha},
+		"not a commit": {in: "no commits HEAD\n"},
+		"more after":   {in: "no commits " + sha + "\nx\n"},
+		"empty":        {in: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			at, ok := NoCommits([]byte(c.in))
+			if at != c.want || ok != c.ok {
+				t.Errorf("NoCommits(%q) = %q, %v; want %q, %v", c.in, at, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
 func TestParseClone(t *testing.T) {
 	for name, c := range map[string]struct {
 		in        string

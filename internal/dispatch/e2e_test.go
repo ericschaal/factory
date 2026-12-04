@@ -3055,3 +3055,31 @@ func TestE2EContainerFailureIsInterrupted(t *testing.T) {
 		t.Error("the bead's workspace went at its handover")
 	}
 }
+
+// A run whose branch cannot be read from its workspace (here it deleted it)
+// is told so in a repair turn, not retried until it can be.
+func TestE2EUnreadableBranchGoesBackToTheRun(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Lost branch", "l.txt", "l\n")
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, _ *contract.Implement) {
+		if !s.Resume {
+			run(t, s.Dir, "git", "checkout", "-q", "--detach")
+			run(t, s.Dir, "git", "branch", "-q", "-D", in.Branch)
+			return
+		}
+		run(t, s.Dir, "git", "checkout", "-q", "-b", in.Branch)
+	}
+	h.until("handed over", 15, func() bool { return h.show(id).Stage() != beads.StageImplement })
+	if recs := h.records(id); recs[0].Outcome != beads.StageCI {
+		t.Errorf("first record %+v, want the run handed over", recs[0])
+	}
+	repairs := 0
+	for _, s := range h.be.specs {
+		if s.Resume && strings.Contains(s.Prompt, "refs/heads/bead/"+id) {
+			repairs++
+		}
+	}
+	if repairs != 1 {
+		t.Errorf("%d repair turns, want 1", repairs)
+	}
+}

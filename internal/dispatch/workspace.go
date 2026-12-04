@@ -42,9 +42,10 @@ type Workspace interface {
 	// the run's own config decides what git shows, so it is never a fact.
 	Clean(ctx context.Context, r *Repo, id string) (bool, error)
 	// Bundle writes a git bundle of baseCommit..branch from workspace id to
-	// file, which it creates, and reports false, writing none, when branch
-	// has no commits past baseCommit.
-	Bundle(ctx context.Context, r *Repo, id, branch, baseCommit, file string) (bool, error)
+	// file, which it creates, and reports true; when branch has no commits
+	// past baseCommit it writes none and returns branch's head, as the
+	// workspace has it.
+	Bundle(ctx context.Context, r *Repo, id, branch, baseCommit, file string) (bool, string, error)
 	// Remove removes workspace id; one that is gone is fine.
 	Remove(ctx context.Context, id string) error
 	// List lists the workspaces whose ids start with prefix.
@@ -81,15 +82,16 @@ func (r *Repo) syncMirror(ctx context.Context) error {
 	return r.Git.SyncMirror(ctx, r.Mirror)
 }
 
-// harvestErr is a failure to read a run's work from its workspace: the
-// result may be fine, so it is checked again later, not repaired.
+// harvestErr is a failure to read a run's work from its workspace. One
+// pipeline.RetryHarvest finds no fault of the run's is tried again later;
+// any other, the run's branch gone or unreadable, goes back to the run.
 type harvestErr struct{ error }
 
 func (h harvestErr) Unwrap() error { return h.error }
 
 // harvest fetches the branch of bead's workspace into headRef and returns
-// its head, read from the host repo. A branch with no commits past the
-// workspace's base has the base as its head.
+// its head, read from the host repo, or pipeline.NoCommitsHead when it has
+// no commits past the workspace's base.
 func (d *Dispatcher) harvest(ctx context.Context, r *Repo, bead, branch string) (string, error) {
 	base, err := r.Git.Head(ctx, baseRef(bead))
 	if err != nil {
@@ -101,12 +103,16 @@ func (d *Dispatcher) harvest(ctx context.Context, r *Repo, bead, branch string) 
 	}
 	defer os.RemoveAll(tmp)
 	file := filepath.Join(tmp, "run.bundle")
-	commits, err := d.Workspace.Bundle(ctx, r, beadWS(r, bead), branch, base, file)
+	commits, at, err := d.Workspace.Bundle(ctx, r, beadWS(r, bead), branch, base, file)
 	if err != nil {
 		return "", fmt.Errorf("bundling %s's work: %w", bead, err)
 	}
 	if !commits {
-		return base, r.Git.UpdateRef(ctx, headRef(bead), base)
+		head, err := pipeline.NoCommitsHead(branch, base, at)
+		if err != nil {
+			return "", err
+		}
+		return head, r.Git.UpdateRef(ctx, headRef(bead), head)
 	}
 	if err := r.Git.FetchBundle(ctx, file, branch, headRef(bead)); err != nil {
 		return "", fmt.Errorf("fetching %s's work: %w", bead, err)

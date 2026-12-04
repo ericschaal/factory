@@ -154,7 +154,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 		err = lr.job.check(ctx, d, r, e.Result.Structured)
 	}
 	var herr harvestErr
-	if errors.As(err, &herr) {
+	if errors.As(err, &herr) && pipeline.RetryHarvest(err) {
 		d.retryApply(lr, e.Result, err)
 		return
 	}
