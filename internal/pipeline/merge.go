@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -62,4 +63,16 @@ func mergeEscalation(m Merges, now time.Time) Escalate {
 				m.Count, now.Sub(m.First).Round(time.Minute)),
 			Options: options,
 			Pick:    "A", Why: "the change was reviewed and is green."}}
+}
+
+// MergeHeldNotice is whether the lead hears that a stage:merge bead could not
+// be observed (err), given whether it also failed to observe on the previous
+// tick. A network error or an unfetched head usually clears by the next tick,
+// so it is told only when it recurs; any other error is told at once. The
+// bead holds the merge line either way.
+func MergeHeldNotice(err error, failedBefore bool) bool {
+	if errors.Is(err, ErrNetwork) || errors.Is(err, ErrHeadNotFetched) {
+		return failedBefore
+	}
+	return true
 }

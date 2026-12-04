@@ -1778,6 +1778,49 @@ func TestE2EUnobservedBeadHoldsTheMergeLine(t *testing.T) {
 	h.until("both merged", 20, h.closed(a, b))
 }
 
+// A stage:merge bead whose PR read fails with an error GitHub did not
+// answer holds the merge line from the first tick, but the lead hears of it
+// only when it fails again on the next tick.
+func TestE2ETransientUnobservedBeadTellsTheLeadOnRecurrence(t *testing.T) {
+	h := newHarness(t, 2, false)
+	a := h.bead("Add a", "a.txt", "a\n")
+	b := h.bead("Add b", "b.txt", "b\n")
+	ready := func(id string) bool { return h.r.Log.Seen(id, events.ReadyToMerge, h.headOf(id)) }
+	h.until("both in the merge line, one at its head", 40, func() bool {
+		return h.show(a).Stage() == beads.StageMerge && h.show(b).Stage() == beads.StageMerge && (ready(a) || ready(b))
+	})
+	head := a
+	if ready(b) {
+		head = b
+	}
+	s, _, _ := pipeline.LoadState(h.show(head))
+	held := func() int { return strings.Count(h.n.texts(), "no PR in t merges until it is fixed") }
+	setErr := func(url string) {
+		h.gh.mu.Lock()
+		h.gh.prErr, h.gh.prErrText = url, "HTTP 502: bad gateway"
+		h.gh.mu.Unlock()
+	}
+	h.global.AutoMerge = true
+	setErr(s.PR)
+	h.tick()
+	if n := held(); n != 0 {
+		t.Fatalf("%d merge-held notices after one transient failure, want 0:\n%s", n, h.n.texts())
+	}
+	h.gh.mu.Lock()
+	for _, p := range h.gh.prs {
+		if p.state != "OPEN" {
+			t.Errorf("PR #%d is %s while %s could not be observed", p.number, p.state, head)
+		}
+	}
+	h.gh.mu.Unlock()
+	h.tick()
+	if n := held(); n != 1 {
+		t.Fatalf("%d merge-held notices after two transient failures in a row, want 1:\n%s", n, h.n.texts())
+	}
+	setErr("")
+	h.until("both merged", 20, h.closed(a, b))
+}
+
 // Area scheduling: a bead does not start while another with its area has a PR in flight.
 func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
 	h := newHarness(t, 2, false)

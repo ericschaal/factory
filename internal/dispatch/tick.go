@@ -66,6 +66,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	views := map[string]pipeline.View{}
 	var merge []pipeline.View
 	var unobserved []string // stage:merge beads whose view failed: they hold the line
+	unobservedBefore := d.unobservedLast[r.Name]
 	for i := range queued {
 		b := &queued[i]
 		stage := b.Stage()
@@ -85,7 +86,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			switch {
 			case stage == beads.StageMerge:
 				unobserved = append(unobserved, b.ID)
-				d.mergeHeld(ctx, r, b, err)
+				if pipeline.MergeHeldNotice(err, slices.Contains(unobservedBefore, b.ID)) {
+					d.mergeHeld(ctx, r, b, err)
+				}
 			case errors.Is(err, pipeline.ErrStateUnreadable):
 				d.unreadable(ctx, r, b, err)
 			}
@@ -108,6 +111,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.noChecks(ctx, r, v)
 		}
 	}
+	d.unobservedLast[r.Name] = unobserved
 	for id, a := range pipeline.MergeLine(merge, unobserved, p, d.Now()) {
 		for _, v := range merge {
 			if v.Bead.ID == id {
@@ -411,7 +415,7 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	base := "origin/" + r.Cfg.Repo.DefaultBranch
 	head := v.PR.HeadRefOid
 	if !r.Git.Exists(ctx, head) {
-		return v, fmt.Errorf("PR head %s is not fetched yet", head)
+		return v, fmt.Errorf("PR head %s: %w", head, pipeline.ErrHeadNotFetched)
 	}
 	merge := b.Stage() == beads.StageMerge
 	if merge || (b.Stage() == beads.StageCI && pipeline.ChecksStalled(v.CI)) {
