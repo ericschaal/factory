@@ -59,6 +59,8 @@ func TestStepArgs(t *testing.T) {
 	}
 	entry := []string{"--entrypoint", "timeout", "img", "-s", "KILL", "600", "sh", "-c"}
 	ro := "type=volume,src=run-r1,dst=/work,readonly"
+	seedHead := []string{"run", "--rm", "--name", "factory-r1-seed", "--network", "none",
+		"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--user", "0", "--mount", "type=volume,src=run-r1,dst=/work"}
 	with := func(edit func(*Step)) Step { c := s; edit(&c); return c }
 	type fn func() ([]string, error)
 	for name, c := range map[string]struct {
@@ -80,6 +82,25 @@ func TestStepArgs(t *testing.T) {
 			f:    func() ([]string, error) { return BundleArgs(s, "bead/x", base) },
 			want: slices.Concat(head("bundle", ro), entry, []string{bundleScript, "sh", "bead/x", base}),
 		},
+		"input": {
+			f: func() ([]string, error) { return InputArgs(s, "brief.md") },
+			want: slices.Concat([]string{"run", "--interactive"}, head("input", "type=volume,src=run-r1,dst=/work")[1:],
+				entry, []string{inputScript, "sh", "brief.md"}),
+		},
+		"seed with a sign-in": {
+			f: func() ([]string, error) { return SeedArgs(s, "factory-agy-gemini") },
+			want: slices.Concat(seedHead,
+				[]string{"--mount", "type=volume,src=factory-agy-gemini,dst=/auth,readonly"},
+				entry, []string{seedScript, "sh"}),
+		},
+		"seed without": {
+			f:    func() ([]string, error) { return SeedArgs(s, "") },
+			want: slices.Concat(seedHead, entry, []string{seedScript, "sh"}),
+		},
+		"input in a folder":    {f: func() ([]string, error) { return InputArgs(s, "a/b") }, err: "file name"},
+		"input up":             {f: func() ([]string, error) { return InputArgs(s, "..") }, err: "file name"},
+		"input as option":      {f: func() ([]string, error) { return InputArgs(s, "-x") }, err: "file name"},
+		"auth volume a mount":  {f: func() ([]string, error) { return SeedArgs(s, "v,dst=/x") }, err: "comma"},
 		"clone without mirror": {f: func() ([]string, error) { return CloneArgs(s, "", "b", "main") }, err: "needs the mirror"},
 		"relative mirror":      {f: func() ([]string, error) { return CloneArgs(s, "m", "b", "main") }, err: "not an absolute path"},
 		"bad run id":           {f: func() ([]string, error) { return CleanArgs(with(func(s *Step) { s.RunID = "../x" })) }, err: "run id"},

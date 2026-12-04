@@ -17,9 +17,10 @@ const (
 	// Network is the bridge agent containers run on, with no traffic between
 	// them; the firewall keeps it off the host and the LAN (factory doctor).
 	Network   = "factory-runs"
-	WorkDir   = "/work"      // the run volume
-	RepoDir   = "/work/repo" // the run's clone, in the run volume
-	MirrorDir = "/mirror"    // the repo's bare mirror, read-only
+	WorkDir   = "/work"           // the run volume
+	RepoDir   = "/work/repo"      // the run's clone, in the run volume
+	MirrorDir = "/mirror"         // the repo's bare mirror, read-only
+	PluginDir = "/factory/plugin" // the factory plugin, in the factory's images
 )
 
 // Volume is the name of a run's volume.
@@ -120,10 +121,17 @@ type Step struct {
 	Deadline time.Duration
 }
 
+// stepOpts is what sets one step's container apart.
+type stepOpts struct {
+	rw     bool     // the run volume read-write
+	stdin  bool     // stdin open, for the step to read
+	mounts []string // more --mount values, each checked by the step's builder
+	root   bool     // as root, not the image's user
+}
+
 // args runs script in sh with params as $1…, in a container named for the
-// run and step, with no network, the run volume (read-only unless rw), and
-// the mirror when not "".
-func (s Step) args(suffix, mirror string, rw bool, script string, params ...string) ([]string, error) {
+// run and step, with no network and the run volume (read-only unless o.rw).
+func (s Step) args(suffix string, o stepOpts, script string, params ...string) ([]string, error) {
 	if err := checkRunID(s.RunID); err != nil {
 		return nil, err
 	}
@@ -138,16 +146,20 @@ func (s Step) args(suffix, mirror string, rw bool, script string, params ...stri
 		return nil, err
 	}
 	vol := "type=volume,src=" + Volume(s.RunID) + ",dst=" + WorkDir
-	if !rw {
+	if !o.rw {
 		vol += ",readonly"
 	}
-	args := append([]string{"run", "--rm", "--name", Name(s.RunID) + "-" + suffix, "--network", "none"}, limits...)
+	args := []string{"run"}
+	if o.stdin {
+		args = append(args, "--interactive")
+	}
+	args = append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--network", "none"), limits...)
+	if o.root {
+		args = append(args, "--user", "0")
+	}
 	args = append(args, "--mount", vol)
-	if mirror != "" {
-		if err := checkAbs("mirror", mirror); err != nil {
-			return nil, err
-		}
-		args = append(args, "--mount", "type=bind,src="+mirror+",dst="+MirrorDir+",readonly")
+	for _, m := range o.mounts {
+		args = append(args, "--mount", m)
 	}
 	// timeout is the entrypoint, so the image's own cannot get in the way and
 	// the deadline holds in the container even when the docker CLI is gone.
@@ -182,7 +194,11 @@ func CloneArgs(s Step, mirror, branch, baseBranch string) ([]string, error) {
 	if mirror == "" {
 		return nil, errors.New("clone needs the mirror")
 	}
-	return s.args("clone", mirror, true, cloneScript, branch, baseBranch)
+	if err := checkAbs("mirror", mirror); err != nil {
+		return nil, err
+	}
+	o := stepOpts{rw: true, mounts: []string{"type=bind,src=" + mirror + ",dst=" + MirrorDir + ",readonly"}}
+	return s.args("clone", o, cloneScript, branch, baseBranch)
 }
 
 // readGit defines g, git for the read-only steps: without the hooks or
@@ -204,7 +220,7 @@ if [ -z "$status" ]; then echo true; else echo false; fi`
 // volume read-only. It is a hint from the run, not a fact: the run's own
 // config decides what git status shows.
 func CleanArgs(s Step) ([]string, error) {
-	return s.args("clean", "", false, cleanScript)
+	return s.args("clean", stepOpts{}, cleanScript)
 }
 
 // ParseClean reads the clean step's output.
@@ -242,7 +258,7 @@ func BundleArgs(s Step, branch, baseCommit string) ([]string, error) {
 	if err := checkRefs(branch, baseCommit); err != nil {
 		return nil, err
 	}
-	return s.args("bundle", "", false, bundleScript, branch, baseCommit)
+	return s.args("bundle", stepOpts{}, bundleScript, branch, baseCommit)
 }
 
 // checkRefs refuses a branch or base that git would read as an option or as
@@ -257,6 +273,63 @@ func checkRefs(branch, base string) error {
 		}
 	}
 	return nil
+}
+
+// InputDir is where a run's input files are delivered in the run volume.
+const InputDir = WorkDir + "/.factory"
+
+// inputScript writes stdin to the input file $1, in a file beside it moved
+// in place, so a killed step leaves no half-written input.
+const inputScript = `set -eu
+mkdir -p ` + InputDir + `
+cat > "` + InputDir + `/.$1.part"
+mv "` + InputDir + `/.$1.part" "` + InputDir + `/$1"`
+
+// InputArgs writes the step's stdin to InputDir/name in the run volume, from
+// a container with no network: the way a host file reaches a run, since no
+// host folder but the mirror is mounted in it.
+func InputArgs(s Step, name string) ([]string, error) {
+	if !runIDRe.MatchString(name) || name == "." || name == ".." {
+		return nil, fmt.Errorf("input %q: want a file name of letters, digits, _ . -", name)
+	}
+	return s.args("input", stepOpts{rw: true, stdin: true}, inputScript, name)
+}
+
+// Where agy's home lives: a subfolder of the run volume, mounted as the
+// agent's ~/.gemini, so a later run of the session finds its conversation.
+const (
+	AgyHome       = "agy-home"
+	AgyHomeTarget = "/home/agent/.gemini"
+	authDir       = "/auth"
+)
+
+// seedScript makes agy's home in the run volume, a copy of the sign-in at
+// /auth when it is mounted. A home that exists is kept, so the step can
+// repeat and a run keeps its conversations; a new one is made beside it and
+// moved in place, so a killed step leaves none half made. It runs as root,
+// since the sign-in may belong to another user than the image's, and gives
+// the copy to user agent.
+const seedScript = `set -eu
+[ -d ` + WorkDir + `/` + AgyHome + ` ] && exit 0
+rm -rf ` + WorkDir + `/.` + AgyHome + `
+mkdir ` + WorkDir + `/.` + AgyHome + `
+if [ -d ` + authDir + ` ]; then cp -a ` + authDir + `/. ` + WorkDir + `/.` + AgyHome + `/; fi
+chown -R agent:agent ` + WorkDir + `/.` + AgyHome + `
+mv ` + WorkDir + `/.` + AgyHome + ` ` + WorkDir + `/` + AgyHome
+
+// SeedArgs makes agy's home in the run volume, at AgyHome, unless it exists:
+// a copy of the signed-in ~/.gemini in the volume auth, or empty when auth
+// is "". The agent's container mounts it with a SubpathMount, which needs it
+// to exist.
+func SeedArgs(s Step, auth string) ([]string, error) {
+	o := stepOpts{rw: true, root: true}
+	if auth != "" {
+		if err := checkWord("auth volume", auth); err != nil {
+			return nil, err
+		}
+		o.mounts = []string{"type=volume,src=" + auth + ",dst=" + authDir + ",readonly"}
+	}
+	return s.args("seed", o, seedScript)
 }
 
 // SubpathMount mounts a subfolder of a named volume into the agent

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,107 @@ echo junk > untracked`
 	}
 	if tags := gitIn(t, host, "tag", "--list"); tags != "" {
 		t.Errorf("tags arrived: %q", tags)
+	}
+}
+
+// TestSeedAndInput seeds agy's home in a run volume from a sign-in volume,
+// delivers an input file, and checks that the agent, as user agent, reads
+// both and can write its home through the subpath mount.
+func TestSeedAndInput(t *testing.T) {
+	d := needDocker(t)
+	ctx := context.Background()
+	build := t.TempDir()
+	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(testDockerfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	id := "itest-" + hex.EncodeToString(b)
+	auth := "factory-itest-auth-" + hex.EncodeToString(b)
+	t.Cleanup(func() {
+		for _, s := range []string{"seed", "input", "agent"} {
+			if err := d.Remove(context.Background(), Name(id)+"-"+s); err != nil {
+				t.Error(err)
+			}
+		}
+		for _, v := range []string{Volume(id), auth} {
+			if err := d.VolumeRemove(context.Background(), v); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	// A sign-in made in another image: files of another user, the token readable by it alone.
+	if err := d.Run(ctx, "run", "--rm", "--network", "none", "--user", "0", "--mount", "type=volume,src="+auth+",dst=/a",
+		"--entrypoint", "sh", testImage, "-c", "echo signed-in > /a/token && chmod 600 /a/token && chown -R 1001:1001 /a"); err != nil {
+		t.Fatal(err)
+	}
+	s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
+	seed, err := SeedArgs(s, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second finds the home and keeps it
+		if err := d.Run(ctx, seed...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input, err := InputArgs(s, "brief.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"old brief\n", "the brief\n"} { // a later input replaces the file
+		if err := d.RunInput(ctx, strings.NewReader(text), input...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home, err := SubpathMount{Volume: Volume(id), Subpath: AgyHome, Target: AgyHomeTarget}.arg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.Output(ctx, "run", "--rm", "--name", Name(id)+"-agent", "--network", "none",
+		"--mount", "type=volume,src="+Volume(id)+",dst=/work", "--mount", home,
+		"--entrypoint", "sh", testImage, "-c",
+		"cat "+AgyHomeTarget+"/token "+InputDir+"/brief.md && echo conversation > "+AgyHomeTarget+"/c && ls -A "+InputDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "signed-in\nthe brief\nbrief.md\n"; string(out) != want {
+		t.Errorf("the agent saw %q, want %q", out, want)
+	}
+	// The run's own state survives a later seed.
+	if err := d.Run(ctx, seed...); err != nil {
+		t.Fatal(err)
+	}
+	out, err = d.Output(ctx, "run", "--rm", "--name", Name(id)+"-agent", "--network", "none", "--mount", home,
+		"--entrypoint", "cat", testImage, AgyHomeTarget+"/c")
+	if err != nil || string(out) != "conversation\n" {
+		t.Errorf("agy's home after a second seed: %q, %v", out, err)
+	}
+}
+
+func TestHostEnv(t *testing.T) {
+	environ := []string{"PATH=/bin", "HOME=/h", "GH_TOKEN=secret", "DOCKER_CONTEXT=colima-factory", "SSH_AUTH_SOCK=/s", "PATHX=1"}
+	keep := []string{"PATH=/bin", "HOME=/h", "DOCKER_CONTEXT=colima-factory"}
+	for name, c := range map[string]struct {
+		extra []string
+		want  []string
+		err   string
+	}{
+		"nothing more":      {want: keep},
+		"values for a run":  {extra: []string{"CLAUDE_CONFIG_DIR=/work/.claude-config", "EMPTY="}, want: append(slices.Clone(keep), "CLAUDE_CONFIG_DIR=/work/.claude-config", "EMPTY=")},
+		"PATH again":        {extra: []string{"PATH=/evil"}, err: "docker CLI's own"},
+		"a docker variable": {extra: []string{"DOCKER_HOST=tcp://x"}, err: "docker CLI's own"},
+		"no value":          {extra: []string{"FOO"}, err: "KEY=value"},
+		"bad name":          {extra: []string{"A B=1"}, err: "KEY=value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := HostEnv(environ, c.extra)
+			check(t, got, err, c.want, c.err)
+		})
 	}
 }
