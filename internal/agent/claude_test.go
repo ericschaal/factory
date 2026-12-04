@@ -111,6 +111,20 @@ func TestParseLogLastTurn(t *testing.T) {
 	}
 }
 
+// A run killed before its first result still names its session, so the
+// next run can resume it.
+func TestParseLogStoppedBeforeResult(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "run.log")
+	os.WriteFile(p, []byte(`{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s-1"}
+{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5}},"session_id":"s-1"}
+`), 0o644)
+	var r agentrun.Result
+	parseLog(p, &r, time.Now())
+	if r.SessionID != "s-1" || r.Structured != nil || r.Usage.Input != 10 {
+		t.Fatalf("%+v", r)
+	}
+}
+
 func TestParseLogStructured(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
 	// A run, then a repair turn resumed into the same log: the last result wins.
