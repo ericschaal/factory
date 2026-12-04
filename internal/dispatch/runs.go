@@ -356,21 +356,21 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 
 // finishDropped ends a run on a bead the lead asked to drop: nothing it did
 // is applied, no failure is counted and the lead hears nothing. Its claim is
-// freed, guarded on the run still holding it, and its worktree removed, so
-// the next tick drops the bead. A claim bd could not free is left for recover
-// to end the same way.
+// freed, guarded on the run still holding it; when it still held the claim,
+// its worktree is removed so the next tick drops the bead. On beads.ErrGuard
+// (the claim was already cleared or taken over) the worktree is left alone,
+// and the run's end is still logged. Any other error leaves the claim for
+// recover to end the same way without logging an end.
 func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 	r := lr.repo
 	defer d.cleanupRun(lr)
 	err := d.unclaim(ctx, lr)
-	if errors.Is(err, beads.ErrGuard) {
-		return // the claim is not this run's: the worktree is not either
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, beads.ErrGuard) {
 		d.logf("%s %s: release dropped run %s, recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
 		return
 	}
-	if len(d.runsOn(r, lr.bead.ID)) == 0 {
+	// On ErrGuard the claim is not this run's, so the worktree is not either.
+	if err == nil && len(d.runsOn(r, lr.bead.ID)) == 0 {
 		r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
 	}
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
