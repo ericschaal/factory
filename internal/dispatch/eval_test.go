@@ -197,7 +197,7 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
 			t.Fatal(err)
 		}
 	}
-	verdict, err := rig.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(c.Rubric, graded))
+	verdict, err := rig.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(c.Rubric, graded), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ type gradeStub struct {
 	models []string
 }
 
-func (g *gradeStub) Ask(_ context.Context, _, model, _ string) (string, error) {
+func (g *gradeStub) Ask(_ context.Context, _, model, _, _ string) (string, error) {
 	g.models = append(g.models, model)
 	return "PASS", nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/github/ghtype"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // fakeTracker keeps issues in memory, as gh would report them.
@@ -73,7 +74,10 @@ type askBackend struct {
 	prompts []string
 }
 
-func (a *askBackend) Ask(_ context.Context, _, _, prompt string) (string, error) {
+func (a *askBackend) Ask(_ context.Context, _, _, prompt, schema string) (string, error) {
+	if schema != pipeline.RetroSchema {
+		return "", errors.New("the retro asks without its schema")
+	}
 	a.prompts = append(a.prompts, prompt)
 	return a.answer, nil
 }

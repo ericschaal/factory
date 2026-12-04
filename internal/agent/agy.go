@@ -495,7 +495,7 @@ func (a *Agy) Probe(ctx context.Context, model string) (agentrun.Result, error) 
 }
 
 // Ask runs a one-shot prompt under a confined policy with no tools.
-func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error) {
+func (a *Agy) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	tmp, err := os.MkdirTemp("", "factory-agy-ask-")
@@ -503,7 +503,7 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true}
+	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
 	env, err := a.setup(s, filepath.Join(tmp, "ask.policy.json"))
 	if err != nil {
 		return "", err
@@ -518,6 +518,12 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt string) (string, error
 	parseAgyLog(bytes.NewReader(out), &r)
 	if err != nil || r.IsError {
 		return "", &sh.Error{Cmd: "agy -p (helper)", Err: fmt.Errorf("%v %s", err, r.Text), Stderr: stderr.String()}
+	}
+	if schema != "" {
+		if r.Structured == nil {
+			return "", fmt.Errorf("agy helper: no structured output: %s", r.Text)
+		}
+		return string(r.Structured), nil
 	}
 	return strings.TrimSpace(r.Text), nil
 }

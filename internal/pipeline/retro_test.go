@@ -132,7 +132,6 @@ func TestPlanRetro(t *testing.T) {
 		err          bool
 	}{
 		{"new issue", `{"findings":[{"key":"slow-ci","title":"CI is slow","problem":"p","check":"k","items":["f-1","f-2"]}]}`, []string{"new slow-ci"}, 0, false},
-		{"fenced", "```json\n" + `{"findings":[{"key":"slow-ci","title":"t","problem":"p","check":"k","items":["f-1"]}]}` + "\n```", []string{"new slow-ci"}, 0, false},
 		{"none", `{"findings":[]}`, nil, 0, false},
 		{"prose", `Here is what I found`, nil, 0, true},
 		{"comment", `{"findings":[{"key":"x-y-z","issue":7,"title":"ignored","items":["f-3"]}]}`, []string{"#7"}, 0, false},
@@ -145,11 +144,11 @@ func TestPlanRetro(t *testing.T) {
 		{"closed issue", `{"findings":[{"key":"abc","issue":8,"problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
 		{"only old items", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["f-2"]}]}`, nil, 1, false},
 		{"unknown items", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["zz"]}]}`, nil, 1, false},
-		{"bad key", `{"findings":[{"key":"Bad Key","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"bad key", `{"findings":[{"key":"Bad Key","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 0, true},
 		{"no check", `{"findings":[{"key":"abc","title":"t","problem":"p","items":["f-1"]}]}`, nil, 1, false},
 		{"no title", `{"findings":[{"key":"abc","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
 		{"same pattern twice", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"abc","title":"t","problem":"p","check":"k","items":["f-3"]}]}`, []string{"new abc"}, 1, false},
-		{"at most three", `{"findings":[{"key":"aaa","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"bbb","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ccc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ddd","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, []string{"new aaa", "new bbb", "new ccc"}, 1, false},
+		{"at most three", `{"findings":[{"key":"aaa","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"bbb","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ccc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ddd","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			acts, dropped, err := PlanRetro(tc.answer, items, issues, "o/f", retroNow)

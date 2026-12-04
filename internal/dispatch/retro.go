@@ -163,7 +163,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	answer, err := be.Ask(ctx, dir, id, prompt)
+	answer, err := be.Ask(ctx, dir, id, prompt, pipeline.RetroSchema)
 	if err != nil {
 		return time.Time{}, err
 	}

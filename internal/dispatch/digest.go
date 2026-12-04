@@ -135,7 +135,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	be, model, err := d.backend(r.Cfg.Models.Helper.First())
 	var prose string
 	if err == nil {
-		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")))
+		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")), "")
 	}
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)

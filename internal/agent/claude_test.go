@@ -338,3 +338,29 @@ func TestStartReportsSession(t *testing.T) {
 		t.Errorf("resumed session %q, want s-1", got)
 	}
 }
+
+// Ask with a schema returns the structured output, and fails without one.
+func TestClaudeAskSchema(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := `#!/bin/sh
+echo "$@" > '` + filepath.Join(dir, "args") + `'
+if [ -n "$FAKE_EMPTY" ]; then echo '{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,"result":""}'; exit 0; fi
+echo '{"type":"result","subtype":"success","result":"{\"n\":4}","structured_output":{"n":4}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &Claude{Bin: bin}
+	got, err := c.Ask(t.Context(), dir, "m", "hi", `{"type":"object"}`)
+	if err != nil || got != `{"n":4}` {
+		t.Fatalf("Ask = %q, %v", got, err)
+	}
+	if args, _ := os.ReadFile(filepath.Join(dir, "args")); !strings.Contains(string(args), `--output-format json --json-schema {"type":"object"} -- hi`) {
+		t.Errorf("args %s", args)
+	}
+	t.Setenv("FAKE_EMPTY", "1")
+	if got, err := c.Ask(t.Context(), dir, "m", "hi", `{"type":"object"}`); err == nil {
+		t.Errorf("Ask with no structured output = %q", got)
+	}
+}

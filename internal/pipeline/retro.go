@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github/ghtype"
+	"github.com/ericschaal/factory/internal/schema"
 )
 
 // The daily retro reads the event logs of every repo the factory serves for
@@ -24,8 +24,6 @@ const (
 	RetroEvery = 24 * time.Hour
 	// RetroWindow is how far back the retro reads: enough to see a pattern.
 	RetroWindow = 7 * 24 * time.Hour
-	// RetroMax is the most findings one retro files.
-	RetroMax = 3
 	// RetroLabel marks the retro's issues.
 	RetroLabel = "retro"
 	// RetroKeepClosed is how long a closed retro issue keeps its pattern from
@@ -338,13 +336,21 @@ func RetroIssuesSummary(issues []RetroIssue, now time.Time) string {
 // files a new issue from the rest; otherwise the finding adds its items to
 // that issue and the rest is ignored.
 type RetroFinding struct {
-	Key     string   `json:"key"`
-	Issue   int      `json:"issue"`
-	Items   []string `json:"items"`
-	Title   string   `json:"title"`
-	Problem string   `json:"problem"`
-	Check   string   `json:"check"`
+	Key     string   `json:"key" pattern:"^[a-z0-9][a-z0-9-]{2,39}$" desc:"A short kebab-case name for the pattern, such as review-rounds-on-most-beads. Keep it stable: the same pattern gets the same key tomorrow."`
+	Issue   int      `json:"issue,omitempty" min:"0" desc:"0 for a new issue; else the number of the open retro issue that tracks the pattern, and the fields after items are ignored, since code writes the comment."`
+	Items   []string `json:"items" min:"1" desc:"The ids of the friction lines that show the pattern, at least one of them NEW."`
+	Title   string   `json:"title,omitempty" desc:"What goes wrong, in a sentence a person scanning issues understands."`
+	Problem string   `json:"problem,omitempty" desc:"What happens and what it costs, in two or three sentences, with the numbers from the lines, in the words of the notes where they say why."`
+	Check   string   `json:"check,omitempty" desc:"How to tell next week that a fix worked, in terms of these lines: which friction should drop, and on what kind of bead."`
 }
+
+// RetroAnswer is what the retro skill returns.
+type RetroAnswer struct {
+	Findings []RetroFinding `json:"findings" max:"3" desc:"The recurring patterns, the costliest first. None is a fine answer."`
+}
+
+// RetroSchema is the JSON Schema the retro's answer must match.
+var RetroSchema = schema.For[RetroAnswer]()
 
 // RetroAction is a finding the dispatcher files: a new issue when Issue is 0,
 // else a comment on it. Body ends with the marker. A comment is written by
@@ -359,26 +365,19 @@ type RetroAction struct {
 	IssueURL   string
 }
 
-var retroKey = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,39}$`)
-
-// PlanRetro checks the model's answer and turns it into at most RetroMax
-// actions, written at now. A finding is dropped, with the reason in dropped,
-// when its key is malformed, it cites no new item, it names an issue that is
-// not an open retro issue, or its pattern was closed by the lead lately; a
-// new issue also needs a title, a problem and a check. A new finding whose
+// PlanRetro checks the model's answer and turns it into actions, written at
+// now. A finding is dropped, with the reason in dropped, when it cites no new
+// item, it names an issue that is not an open retro issue, or its pattern was
+// closed by the lead lately; a new issue also needs a title, a problem and a
+// check. A new finding whose
 // key an open issue already tracks becomes a comment on it. Every body names
 // the factory commits its friction happened on, linked to their source on
-// repo, so whoever fixes it sees the code as it was. An answer that is not
-// the JSON asked for is an error.
+// repo, so whoever fixes it sees the code as it was. An answer that does not
+// match RetroSchema is an error.
 func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo string, now time.Time) (acts []RetroAction, dropped []string, err error) {
-	var got struct {
-		Findings []RetroFinding `json:"findings"`
-	}
-	answer = strings.TrimSpace(answer)
-	answer = strings.TrimPrefix(strings.TrimPrefix(answer, "```json"), "```")
-	answer = strings.TrimSpace(strings.TrimSuffix(answer, "```"))
-	if err := json.Unmarshal([]byte(answer), &got); err != nil {
-		return nil, nil, fmt.Errorf("retro answer is not the JSON asked for: %w", err)
+	got, err := schema.Decode[RetroAnswer]([]byte(answer))
+	if err != nil {
+		return nil, nil, fmt.Errorf("retro answer: %w", err)
 	}
 	byItem := map[string]RetroItem{}
 	for _, it := range items {
@@ -394,10 +393,6 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo strin
 	done := map[string]bool{}
 	for _, f := range got.Findings {
 		drop := func(why string) { dropped = append(dropped, fmt.Sprintf("%q: %s", f.Key, why)) }
-		if !retroKey.MatchString(f.Key) {
-			drop("malformed key")
-			continue
-		}
 		var cited []RetroItem
 		fresh := false
 		for _, id := range f.Items {
@@ -442,10 +437,6 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo strin
 		}
 		if done[a.Key] {
 			drop("a second finding on the same pattern")
-			continue
-		}
-		if len(acts) == RetroMax {
-			drop(fmt.Sprintf("over the %d a day", RetroMax))
 			continue
 		}
 		done[a.Key] = true
