@@ -32,17 +32,31 @@ var credentialPaths = []string{"~/.ssh", "~/.config/gh", "~/.git-credentials", "
 	// counterpart.
 	"~/Library/Keychains", "~/.local/share/keyrings"}
 
-// credentials is credentialPaths as absolute paths with symlinks resolved,
-// since the macOS sandbox matches real paths.
+// credentials is credentialPaths as absolute paths, and where gh, git and
+// the keyring look instead when the XDG variables a run keeps move them.
+// Each is there as it is named and with its symlinks resolved, since the
+// macOS sandbox matches real paths.
 func credentials() []string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
+	out := []string{}
+	add := func(p string) {
+		for _, p := range []string{filepath.Clean(p), realPath(p)} {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
 	}
-	home = realPath(home)
-	var out []string
-	for _, p := range credentialPaths {
-		out = append(out, filepath.Join(home, strings.TrimPrefix(p, "~/")))
+	if home, err := os.UserHomeDir(); err == nil {
+		home = realPath(home)
+		for _, p := range credentialPaths {
+			add(filepath.Join(home, strings.TrimPrefix(p, "~/")))
+		}
+	}
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		add(filepath.Join(d, "gh"))
+		add(filepath.Join(d, "git", "credentials"))
+	}
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		add(filepath.Join(d, "keyrings"))
 	}
 	return out
 }
@@ -85,6 +99,10 @@ func runEnv(s Spec, login []string, extra ...string) []string {
 		env = nil
 		for _, kv := range os.Environ() {
 			k, _, _ := strings.Cut(kv, "=")
+			// The hook's variables are a confined run's, given in extra.
+			if k == PolicyEnv || k == BinEnv {
+				continue
+			}
 			if slices.Contains(passedEnv, k) || slices.Contains(login, k) ||
 				slices.ContainsFunc(passedPrefixes, func(p string) bool { return strings.HasPrefix(k, p) }) {
 				env = append(env, kv)

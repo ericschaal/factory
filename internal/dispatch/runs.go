@@ -54,8 +54,7 @@ func logPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".
 func pidPath(r *Repo, id string) string { return filepath.Join(runsDir(r), id+".pid") }
 
 // superviseRuns advances each run's awake time, kills runs past the timeout,
-// and reaps the ones that ended. Time in setup does not count: setup has its
-// own timeout.
+// and reaps the ones that ended.
 func (d *Dispatcher) superviseRuns(ctx context.Context) {
 	now := d.Now()
 	delta := time.Duration(0)

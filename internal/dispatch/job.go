@@ -129,7 +129,7 @@ func (d *Dispatcher) spec(lr *liveRun, prompt string, resume bool) agent.Spec {
 	r, j := lr.repo, lr.job
 	return agent.Spec{Dir: j.workdir(), Prompt: prompt,
 		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(),
-		AddDirs: []string{r.Path, r.Git.WorktreesDir()}, AllowedTools: j.tools(), DisallowedTools: forbidden,
+		AddDirs: []string{runDir(r, lr.id)}, AllowedTools: j.tools(), DisallowedTools: forbidden,
 		PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
 }
 

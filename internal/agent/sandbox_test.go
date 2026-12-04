@@ -87,6 +87,41 @@ func TestClaudeSandbox(t *testing.T) {
 	}
 }
 
+// Credentials are denied where the XDG variables a run keeps move them, and
+// by the real path of one that is a symlink.
+func TestCredentialsElsewhere(t *testing.T) {
+	h := home(t)
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(h, ".config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(h, ".config", "gh")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "/x/cfg")
+	t.Setenv("XDG_DATA_HOME", "/x/data")
+	var got struct {
+		Sandbox struct {
+			Filesystem struct{ DenyRead []string }
+		}
+		Permissions struct{ Deny []string }
+	}
+	if err := json.Unmarshal([]byte(claudeSandbox(Spec{Dir: t.TempDir()})), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(h, ".config", "gh"), elsewhere, "/x/cfg/gh", "/x/cfg/git/credentials", "/x/data/keyrings"} {
+		if !slices.Contains(got.Sandbox.Filesystem.DenyRead, p) {
+			t.Errorf("commands may read %s: denyRead = %q", p, got.Sandbox.Filesystem.DenyRead)
+		}
+		if !slices.Contains(got.Permissions.Deny, "Read(/"+p+"/**)") {
+			t.Errorf("the Read tool may read %s: deny = %q", p, got.Permissions.Deny)
+		}
+	}
+}
+
 func TestAgySandbox(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -127,6 +162,7 @@ func TestAgySandbox(t *testing.T) {
 
 func TestRunEnv(t *testing.T) {
 	for k, v := range map[string]string{"GH_TOKEN": "t", "GITHUB_TOKEN": "t", "SSH_AUTH_SOCK": "/s", "GEMINI_API_KEY": "k",
+		PolicyEnv: "/other/run.policy.json", BinEnv: "/other/factory",
 		"ANTHROPIC_API_KEY": "a", "FACTORY_HOME": "/f", "LC_ALL": "C", "LANG": "C", "GOCACHE": "/lead/cache"} {
 		t.Setenv(k, v)
 	}
@@ -136,7 +172,7 @@ func TestRunEnv(t *testing.T) {
 	}
 
 	env := runEnv(Spec{Env: []string{"FACTORY_RUN_ID=r1"}}, claudeLogin, "X=1")
-	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "GEMINI_API_KEY"} {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "GEMINI_API_KEY", PolicyEnv, BinEnv} {
 		if named(env, k) {
 			t.Errorf("a sandboxed run has %s", k)
 		}
@@ -157,9 +193,10 @@ func TestRunEnv(t *testing.T) {
 		t.Error("a run has another agent's login")
 	}
 
-	// A confined run reads bd and GitHub with the lead's credentials.
-	env = runEnv(Spec{Confined: true}, nil)
-	if !has(env, "GH_TOKEN=t") || !has(env, "GOCACHE=/lead/cache") {
+	// A confined run reads bd and GitHub with the lead's credentials, and is
+	// given its hook's variables.
+	env = runEnv(Spec{Confined: true}, nil, PolicyEnv+"=/p.json")
+	if !has(env, "GH_TOKEN=t") || !has(env, "GOCACHE=/lead/cache") || env[len(env)-1] != PolicyEnv+"=/p.json" {
 		t.Errorf("a confined run lost the dispatcher's environment: %q", env)
 	}
 }
