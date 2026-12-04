@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -509,8 +510,18 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 	id := newID(runrec.RunPrefix+"plan-", d.Now())
 	spec := ownerSpec(r.Path, r.PluginDir, "plan "+text)
 	spec.JSONSchema, spec.LogPath, spec.PIDPath = PlanSchema, logPath(r, id), pidPath(r, id)
+	marker := planMarkerPath(r, id)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
+		return
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
+		return
+	}
 	run, err := d.start(ctx, model, spec)
 	if err != nil {
+		_ = os.Remove(marker)
 		d.send(ctx, notify.Message{Text: "Could not start planning: " + err.Error()})
 		return
 	}
@@ -542,6 +553,7 @@ func (d *Dispatcher) plan(ctx context.Context, text string) {
 		d.mu.Unlock()
 		first, _, _ := strings.Cut(text, "\n")
 		_ = r.Log.Add(events.Event{Run: id, Event: events.PlanEnded, Detail: oneLine(first, 160)})
+		_ = os.Remove(marker)
 	}()
 }
 
@@ -609,7 +621,7 @@ func (d *Dispatcher) stopPlans() {
 
 // recoverPlans tells the lead about each plan a dispatcher that stopped
 // without Shutdown left running (pipeline.LostPlans), stops its process if it
-// is still there, and ends it in the event log.
+// is still there, ends it in the event log, and removes its marker.
 func (d *Dispatcher) recoverPlans(ctx context.Context) {
 	d.mu.Lock()
 	live := map[string]bool{}
@@ -623,15 +635,16 @@ func (d *Dispatcher) recoverPlans(ctx context.Context) {
 			d.logf("%s: plans left by a restart: %v", r.Name, err)
 			continue
 		}
-		pids, _ := filepath.Glob(filepath.Join(runsDir(r), runrec.RunPrefix+"plan-*.pid"))
-		pidFile := map[string]bool{}
-		for _, p := range pids {
-			pidFile[strings.TrimSuffix(filepath.Base(p), ".pid")] = true
+		files, _ := filepath.Glob(filepath.Join(runsDir(r), runrec.RunPrefix+"plan-*"+planMarkerExt))
+		markers := map[string]bool{}
+		for _, p := range files {
+			markers[strings.TrimSuffix(filepath.Base(p), planMarkerExt)] = true
 		}
-		for _, e := range pipeline.LostPlans(evs, live, pidFile) {
+		for _, e := range pipeline.LostPlans(evs, live, markers) {
 			agent.KillStale(pidPath(r, e.Run))
 			_ = os.Remove(pidPath(r, e.Run))
 			_ = r.Log.Add(events.Event{Run: e.Run, Event: events.PlanEnded, Detail: "lost: the dispatcher stopped while it ran"})
+			_ = os.Remove(planMarkerPath(r, e.Run))
 			d.send(ctx, notify.Message{Text: "[" + r.Name + "] Planning \"" + e.Detail + "\" was interrupted: the dispatcher stopped while it ran. Send it again to plan it.\nLog: " + logPath(r, e.Run)})
 		}
 	}
@@ -854,6 +867,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
 		}
+		// The beads the tick reads for busy areas, with a working run's.
+		holders := pipeline.AreaHolders(all)
 		// The tick drops deferred beads too, so they show while dropping.
 		deferred, err := r.BD.List(ctx, "deferred", beads.DropRequested)
 		if err != nil {
@@ -877,6 +892,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			isReady[x.ID] = true
 		}
 		queued, depWait, unplanned := 0, 0, 0
+		areaWait := map[string]int{} // area -> beads that wait on its holder
 		for _, x := range all {
 			stage := x.Stage()
 			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
@@ -893,6 +909,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			if state == "queued" && pr == "" { // not started: counted, not listed
 				if readyErr == nil && !isReady[x.ID] {
 					depWait++
+				} else if pipeline.AreaWait(&x, holders) != "" {
+					areaWait[x.Area()]++
 				} else {
 					queued++
 				}
@@ -909,6 +927,9 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		}
 		if depWait > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on a dependency\n", depWait)
+		}
+		for _, a := range slices.Sorted(maps.Keys(areaWait)) {
+			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", areaWait[a], a, holders[a])
 		}
 		if unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)

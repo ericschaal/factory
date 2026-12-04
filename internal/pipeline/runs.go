@@ -122,7 +122,7 @@ type Slots struct {
 // waits for the first PR to merge, then starts from the new base branch.
 // busyAreas are the areas in flight before this tick. A bead with a drop
 // request never starts.
-func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate {
+func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candidate {
 	free := s.Global
 	if s.Repo < free {
 		free = s.Repo
@@ -179,22 +179,60 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
 	return out
 }
 
-// BusyAreas are the areas with a PR in flight: those of beads past
-// stage:implement that are not closed, whatever their status. A bead waiting
-// on the lead (blocked) or held by hand (in progress) still has an unmerged PR,
-// so its area stays busy until the bead closes.
-func BusyAreas(bs []beadtype.Bead) map[string]bool {
-	busy := map[string]bool{}
+// BusyAreas maps each area with a PR in flight to the lowest ID of a bead
+// holding it: beads past stage:implement that are not closed, whatever their
+// status. A bead waiting on the lead (blocked) or held by hand (in progress)
+// still has an unmerged PR, so its area stays busy until the bead closes.
+func BusyAreas(bs []beadtype.Bead) map[string]string {
+	busy := map[string]string{}
 	for i := range bs {
 		b := &bs[i]
-		if b.Status == "closed" || b.Area() == "" {
+		if b.Status == "closed" {
 			continue
 		}
 		if s := b.Stage(); beadtype.InPipeline(s) && s != beadtype.StageImplement {
-			busy[b.Area()] = true
+			Hold(busy, b)
 		}
 	}
 	return busy
+}
+
+// AreaHolders is BusyAreas plus the areas of beads a run is working on (in
+// progress, assigned to a run): the busy areas as seen from the beads alone,
+// without the dispatcher's live runs.
+func AreaHolders(bs []beadtype.Bead) map[string]string {
+	busy := BusyAreas(bs)
+	for i := range bs {
+		if b := &bs[i]; b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runrec.RunPrefix) {
+			Hold(busy, b)
+		}
+	}
+	return busy
+}
+
+// Hold records b as holding its area in busy, keeping the lowest ID when
+// several beads hold one area. A bead with no area holds nothing.
+func Hold(busy map[string]string, b *beadtype.Bead) {
+	a := b.Area()
+	if a == "" {
+		return
+	}
+	if h, ok := busy[a]; !ok || b.ID < h {
+		busy[a] = b.ID
+	}
+}
+
+// AreaWait returns the bead holding the area a queued bead b waits on: b
+// would start new work (stage:implement), and another bead holds its area.
+// It returns "" when b does not wait on its area.
+func AreaWait(b *beadtype.Bead, holders map[string]string) string {
+	if b.Stage() != beadtype.StageImplement || b.Area() == "" {
+		return ""
+	}
+	if h := holders[b.Area()]; h != b.ID {
+		return h
+	}
+	return ""
 }
 
 // ---- run outcomes ----
@@ -231,6 +269,10 @@ type Outcome struct {
 // ErrNetwork marks a launch error from a fetch or another network call: the
 // run never started, and a later tick may start it.
 var ErrNetwork = errors.New("network call failed")
+
+// ErrHeadNotFetched marks a PR head the local clone does not have: it was
+// pushed after this tick's fetch, and a later fetch brings it.
+var ErrHeadNotFetched = errors.New("PR head is not fetched yet")
 
 // ErrInfra marks an error of the container runtime (InfraFailure): docker is
 // down, or a network, image or volume it needs is missing.
@@ -273,11 +315,12 @@ func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
 
 // LostPlans are the headless plan runs in evs, a repo's event log, that a
 // restart left behind: started, never ended, not live in this dispatcher, and
-// with a pid file still there (pidFile, by run id). Only the dispatcher that
-// started a run removes its pid file when the process ends, so a plan that
-// ended under the old dispatcher has none, logged end or not. It returns
-// their plan.started events, in log order.
-func LostPlans(evs []events.Event, live, pidFile map[string]bool) []events.Event {
+// with a running marker still there (marker, by run id). The marker lasts
+// until plan.ended is logged rather than only while the agent process runs, so
+// a crash after the process exits is still caught, while an old unended start
+// with no marker is ignored. It returns their plan.started events, in log
+// order.
+func LostPlans(evs []events.Event, live, marker map[string]bool) []events.Event {
 	ended := map[string]bool{}
 	for _, e := range evs {
 		if e.Event == events.PlanEnded {
@@ -286,7 +329,7 @@ func LostPlans(evs []events.Event, live, pidFile map[string]bool) []events.Event
 	}
 	var out []events.Event
 	for _, e := range evs {
-		if e.Event == events.PlanStarted && !ended[e.Run] && !live[e.Run] && pidFile[e.Run] {
+		if e.Event == events.PlanStarted && !ended[e.Run] && !live[e.Run] && marker[e.Run] {
 			out = append(out, e)
 		}
 	}
