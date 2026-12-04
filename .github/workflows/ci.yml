@@ -46,9 +46,17 @@ jobs:
           git config --global user.email ci@example.com
       - run: bd version && dolt version
       # Verbose, and failing if bd was missing, so the log shows the
-      # end-to-end tests ran.
+      # end-to-end tests ran. On failure, the markers -v buries far above the
+      # tail are listed again at the end.
       - name: go test
         run: |
           set -o pipefail
-          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log"
+          status=0
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo
+            echo '=== failures ==='
+            grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
+            exit "$status"
+          fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
