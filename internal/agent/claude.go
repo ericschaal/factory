@@ -315,6 +315,10 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 					if rl.Model != "" {
 						r.Model = rl.Model
 					}
+					// A turn stopped before its result leaves its session here.
+					if rl.SessionID != "" {
+						r.SessionID = rl.SessionID
+					}
 				case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
 					rejectedUntil = rl.RateLimitInfo.ResetsAt
 				}
