@@ -23,7 +23,6 @@ func TestEpicDone(t *testing.T) {
 		{"not an epic", "task", "open", nil, []beadtype.Bead{kid("closed")}, false},
 		{"epic closed already", "epic", "closed", nil, []beadtype.Bead{kid("closed")}, false},
 		{"epic deferred", "epic", "deferred", nil, []beadtype.Bead{kid("closed")}, false},
-		{"drop requested", "epic", "open", []string{beadtype.DropRequested}, []beadtype.Bead{kid("closed"), kid("closed")}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

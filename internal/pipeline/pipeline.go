@@ -169,9 +169,6 @@ func UpdateHandoff(base string) string {
 // or ci. It is not called for beads a run holds, or for stage:merge.
 func Decide(v View, p Policy) Action {
 	b := v.Bead
-	if b.Has(beadtype.DropRequested) {
-		return dropWait
-	}
 	if v.PR != nil && v.PR.State == ghtype.PRMerged {
 		return PostMerge{}
 	}
@@ -281,10 +278,6 @@ func closedDrop(pr *ghtype.PR) Drop {
 	return Drop{Reason: "PR " + pr.URL + " was closed without merging"}
 }
 
-// dropWait is a drop-requested bead outside the drop step: the step left
-// it (a failed call), so nothing else acts on it until a tick drops it.
-var dropWait = Wait{Reason: "drop requested"}
-
 func conflicting(pr *ghtype.PR) bool { return pr != nil && pr.Mergeable == ghtype.MergeableConflicting }
 
 func toChanges(from, base, mode, handoff, detail string) Move {
@@ -336,10 +329,6 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 	var line []View
 	for _, v := range views {
 		id := v.Bead.ID
-		if v.Bead.Has(beadtype.DropRequested) {
-			out[id] = dropWait
-			continue
-		}
 		if v.PR != nil && v.PR.State == ghtype.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
 			// New code since the approval: CI first, then a new review,
 			// even when the PR also conflicts.

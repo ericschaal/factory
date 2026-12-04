@@ -120,6 +120,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
 		return
 	}
+	all = pipeline.Undropped(all) // the tick's drop step has them
 	slots := min(ctrl.Cap, d.Global.RepoCap)
 	n.Fingerprint, n.ReadySlots = pipeline.Fingerprint(all, slots), pipeline.ReadySlots(all, slots)
 	if !pipeline.RefineDue(n) {

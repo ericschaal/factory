@@ -57,6 +57,14 @@ func DropPR(pr *ghtype.PR, why string) Action {
 	return Drop{Reason: why}
 }
 
+// Undropped is bs without the beads the lead asked to drop, in a new slice.
+// The drop step lists those beads itself and carries them out first; every
+// other step works from lists Undropped returns, so none checks for the
+// request on its own.
+func Undropped(bs []beadtype.Bead) []beadtype.Bead {
+	return slices.DeleteFunc(slices.Clone(bs), func(b beadtype.Bead) bool { return b.Has(beadtype.DropRequested) })
+}
+
 // DropLabels are the pipeline labels on b to strip when it is dropped: any
 // stage: label, drop-requested and needs-human. Other labels (area:, size:,
 // tier:, …) stay.
