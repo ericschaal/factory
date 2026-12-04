@@ -109,6 +109,8 @@ func TestFirewall(t *testing.T) {
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10",
 		`iptables -C DOCKER-USER -i "$i" -d "$n" -j REJECT 2>/dev/null || iptables -I DOCKER-USER -i "$i" -d "$n" -j REJECT`,
 		`iptables -C INPUT -i "$i" -j REJECT 2>/dev/null || iptables -I INPUT -i "$i" -j REJECT`,
+		`iptables -C INPUT -i "$i" -p "$p" --dport 53 -j ACCEPT 2>/dev/null || iptables -I INPUT -i "$i" -p "$p" --dport 53 -j ACCEPT`,
+		"for i in 'br-+' docker0",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("firewall lacks %q", want)
