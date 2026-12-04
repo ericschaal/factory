@@ -232,16 +232,33 @@ func TestSeedAndInput(t *testing.T) {
 			}
 		}
 	})
-	// A sign-in made in another image: files of another user, the token readable by it alone.
-	if err := d.Run(ctx, "run", "--rm", "--network", "none", "--user", "0", "--mount", "type=volume,src="+auth+",dst=/a",
-		"--entrypoint", "sh", testImage, "-c", "echo signed-in > /a/token && chmod 600 /a/token && chown -R 1001:1001 /a"); err != nil {
+	if ok, err := d.VolumeExists(ctx, auth); ok || err != nil {
+		t.Fatalf("VolumeExists before it is made = %v, %v", ok, err)
+	}
+	if err := d.VolumeCreate(ctx, auth); err != nil {
 		t.Fatal(err)
+	}
+	if ok, err := d.VolumeExists(ctx, auth); !ok || err != nil {
+		t.Fatalf("VolumeExists = %v, %v", ok, err)
 	}
 	s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
 	seed, err := SeedArgs(s, auth)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := d.Run(ctx, seed...); err == nil || !strings.Contains(err.Error(), "sign-in volume is empty") {
+		t.Fatalf("seed from an empty sign-in: %v", err)
+	}
+	// signIn writes a sign-in as one made in another image leaves it: files
+	// of another user, the token readable by it alone.
+	signIn := func(token string) {
+		t.Helper()
+		if err := d.Run(ctx, "run", "--rm", "--network", "none", "--user", "0", "--mount", "type=volume,src="+auth+",dst=/a",
+			"--entrypoint", "sh", testImage, "-c", "echo "+token+" > /a/token && chmod 600 /a/token && chown -R 1001:1001 /a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn("signed-in")
 	for range 2 { // the second finds the home and keeps it
 		if err := d.Run(ctx, seed...); err != nil {
 			t.Fatal(err)
@@ -270,13 +287,14 @@ func TestSeedAndInput(t *testing.T) {
 	if want := "signed-in\nthe brief\nbrief.md\n"; string(out) != want {
 		t.Errorf("the agent saw %q, want %q", out, want)
 	}
-	// The run's own state survives a later seed.
+	// A later seed brings a new sign-in, and the run keeps its conversation.
+	signIn("signed-in-again")
 	if err := d.Run(ctx, seed...); err != nil {
 		t.Fatal(err)
 	}
 	out, err = d.Output(ctx, "run", "--rm", "--name", Name(id)+"-agent", "--network", "none", "--mount", home,
-		"--entrypoint", "cat", testImage, AgyHomeTarget+"/c")
-	if err != nil || string(out) != "conversation\n" {
+		"--entrypoint", "cat", testImage, AgyHomeTarget+"/token", AgyHomeTarget+"/c")
+	if err != nil || string(out) != "signed-in-again\nconversation\n" {
 		t.Errorf("agy's home after a second seed: %q, %v", out, err)
 	}
 }

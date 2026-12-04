@@ -166,6 +166,16 @@ func (d Docker) ImageExists(ctx context.Context, image string) bool {
 	return err == nil
 }
 
+// VolumeExists reports whether the named volume exists. A container that
+// mounts a missing one gets it made, empty, so callers check first.
+func (d Docker) VolumeExists(ctx context.Context, name string) (bool, error) {
+	_, err := d.Output(ctx, "volume", "inspect", "--format", "{{.Name}}", name)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such volume") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // VolumeCreate creates a named volume; one that exists is kept.
 func (d Docker) VolumeCreate(ctx context.Context, name string) error {
 	_, err := d.Output(ctx, "volume", "create", name)

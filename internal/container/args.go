@@ -324,24 +324,27 @@ const (
 	authDir       = "/auth"
 )
 
-// seedScript makes agy's home in the run volume, a copy of the sign-in at
-// /auth when it is mounted. A home that exists is kept, so the step can
-// repeat and a run keeps its conversations; a new one is made beside it and
-// moved in place, so a killed step leaves none half made. It runs as root,
+// seedScript makes agy's home in the run volume unless it exists, and copies
+// the sign-in at /auth, when it is mounted, over it: every seed, so a new
+// sign-in reaches a resumed run, which keeps its conversations. An empty
+// sign-in is an error, not a home that never signs in. It runs as root,
 // since the sign-in may belong to another user than the image's, and gives
-// the copy to user agent.
+// the home to user agent.
 const seedScript = `set -eu
-[ -d ` + WorkDir + `/` + AgyHome + ` ] && exit 0
-rm -rf ` + WorkDir + `/.` + AgyHome + `
-mkdir ` + WorkDir + `/.` + AgyHome + `
-if [ -d ` + authDir + ` ]; then cp -a ` + authDir + `/. ` + WorkDir + `/.` + AgyHome + `/; fi
-chown -R agent:agent ` + WorkDir + `/.` + AgyHome + `
-mv ` + WorkDir + `/.` + AgyHome + ` ` + WorkDir + `/` + AgyHome
+h=` + WorkDir + `/` + AgyHome + `
+if [ -d ` + authDir + ` ] && [ -z "$(ls -A ` + authDir + `)" ]; then
+  echo "the agy sign-in volume is empty: sign in to agy into it" >&2
+  exit 1
+fi
+mkdir -p "$h"
+if [ -d ` + authDir + ` ]; then cp -a ` + authDir + `/. "$h/"; fi
+chown -R agent:agent "$h"`
 
-// SeedArgs makes agy's home in the run volume, at AgyHome, unless it exists:
-// a copy of the signed-in ~/.gemini in the volume auth, or empty when auth
-// is "". The agent's container mounts it with a SubpathMount, which needs it
-// to exist.
+// SeedArgs makes agy's home in the run volume, at AgyHome, and copies the
+// signed-in ~/.gemini in the volume auth over it, unless auth is "". The
+// agent's container mounts the home with a SubpathMount, which needs it to
+// exist. A missing auth volume would be made, empty, by docker: the caller
+// checks that it exists.
 func SeedArgs(s Step, auth string) ([]string, error) {
 	o := stepOpts{rw: true, root: true}
 	if auth != "" {

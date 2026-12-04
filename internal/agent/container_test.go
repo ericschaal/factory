@@ -157,7 +157,8 @@ func TestContained(t *testing.T) {
 // which then runs until it is signalled. rm prints the name it was given, as
 // docker does for a container it removed, except for runs named for what
 // goes otherwise: gone (no container), nosuch (docker's error for a missing
-// container) and down (docker cannot be reached).
+// container) and down (docker cannot be reached). Volumes named with
+// "missing" do not exist.
 func standInDocker(t *testing.T) (calls, env string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -166,6 +167,8 @@ func standInDocker(t *testing.T) (calls, env string) {
 echo "$*" | tr '\n' ' ' | sed 's/ $//' >> ` + calls + `
 echo >> ` + calls + `
 case "$1" in
+volume)
+  case "$*" in *missing*) echo "Error response from daemon: get x: no such volume" >&2; exit 1 ;; esac ;;
 rm)
   case "$3" in
   factory-gone-*) ;;
@@ -241,9 +244,10 @@ func TestKillRemovesTheContainer(t *testing.T) {
 		}
 	}
 	// The run's exit removes the container; Kill does not again.
-	if len(got) != 3 || !strings.HasPrefix(got[0], "run --interactive --rm --name factory-r1-input ") ||
-		!strings.HasPrefix(got[1], "run --rm --init --name "+name+" --label factory.run=r1 ") || rms != 1 ||
-		strings.Contains(got[1], "GH_TOKEN") {
+	if len(got) != 4 || got[0] != "volume inspect --format {{.Name}} run-r1" ||
+		!strings.HasPrefix(got[1], "run --interactive --rm --name factory-r1-input ") ||
+		!strings.HasPrefix(got[2], "run --rm --init --name "+name+" --label factory.run=r1 ") || rms != 1 ||
+		strings.Contains(got[2], "GH_TOKEN") {
 		t.Errorf("docker calls:\n%s", strings.Join(got, "\n"))
 	}
 	if _, err := os.Stat(pidPath); err == nil {
@@ -262,6 +266,46 @@ func TestKillRemovesTheContainer(t *testing.T) {
 				t.Errorf("the docker CLI got %s from the dispatcher", k)
 			}
 		}
+	}
+}
+
+// Start refuses a container run before it starts anything that would make
+// a volume: without the run's volume, with an agy sign-in volume that does
+// not exist, or with two inputs that would land on one file.
+func TestStartRefuses(t *testing.T) {
+	calls, _ := standInDocker(t)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a", "brief.md"), filepath.Join(dir, "b", "brief.md")
+	for name, c := range map[string]struct {
+		be   Backend
+		edit func(*Container)
+		err  string
+		ran  []string // the docker calls made
+	}{
+		"no run volume": {be: &Claude{}, edit: func(c *Container) { c.RunID = "missing-r1" }, err: "no volume run-missing-r1",
+			ran: []string{"volume inspect --format {{.Name}} run-missing-r1"}},
+		"no sign-in volume": {be: &Agy{}, edit: func(c *Container) { c.AgyAuth = "missing-auth" }, err: "missing-auth does not exist",
+			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
+		"inputs on one file": {be: &Claude{}, edit: func(c *Container) { c.Inputs = []string{a, b} }, err: "would both be brief.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			ctr := testContainer()
+			c.edit(ctr)
+			_, err := c.be.Start(context.Background(), Spec{Model: "m", Prompt: "p", Container: ctr, LogPath: filepath.Join(t.TempDir(), "run.log")})
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("Start: %v, want %q", err, c.err)
+			}
+			got := readLines(t, calls)
+			if len(c.ran) == 0 {
+				c.ran = []string{""}
+			}
+			if !slices.Equal(got, c.ran) {
+				t.Errorf("docker calls %q, want %q", got, c.ran)
+			}
+		})
 	}
 }
 

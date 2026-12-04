@@ -17,7 +17,7 @@ import (
 // (docs/containers.md) instead of on the host. The container is the
 // boundary, so the agent runs with every permission and no tool lists, and
 // no host path in the Spec reaches it: it works in the clone at
-// container.RepoDir of the run's volume, which must exist.
+// container.RepoDir of the run's volume, which Start refuses to run without.
 type Container struct {
 	Image   string
 	RunID   string // names the run's volume and containers
@@ -25,10 +25,11 @@ type Container struct {
 	Limits  container.Limits
 	EnvFile string // host file of the model's credentials, KEY=value lines; or ""
 	// AgyAuth is a docker volume holding a signed-in ~/.gemini, copied into
-	// an agy run's volume the first time; or "".
+	// an agy run's volume at each start; or "".
 	AgyAuth string
 	// Inputs are host files delivered to container.InputDir, by their base
-	// name, before the agent starts: a prompt names them there.
+	// names, which must differ, before the agent starts: a prompt names them
+	// there.
 	Inputs []string
 }
 
@@ -42,6 +43,27 @@ const stepDeadline = 2 * time.Minute
 
 func (c *Container) step() container.Step {
 	return container.Step{RunID: c.RunID, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
+}
+
+// check refuses a run whose volume is missing, since mounting it would
+// make it empty, or whose inputs would land on the same file.
+func (c *Container) check(ctx context.Context) error {
+	seen := map[string]string{}
+	for _, f := range c.Inputs {
+		if other, ok := seen[filepath.Base(f)]; ok {
+			return fmt.Errorf("inputs %s and %s would both be %s in the run", other, f, filepath.Base(f))
+		}
+		seen[filepath.Base(f)] = f
+	}
+	vol := container.Volume(c.RunID)
+	ok, err := container.Docker{}.VolumeExists(ctx, vol)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("run %s has no volume %s: clone the run into it first", c.RunID, vol)
+	}
+	return nil
 }
 
 // deliver writes c.Inputs into the run volume.
@@ -90,9 +112,10 @@ func containerEnv(s Spec, vars []string) ([]string, error) {
 	return container.HostEnv(os.Environ(), slices.Concat(vars, s.Env))
 }
 
-// startIn delivers s's inputs and starts its agent in its container, with
-// its output in s.LogPath as on the host.
-func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
+// startIn checks s's container, runs prepare unless it is nil, delivers s's
+// inputs and starts its agent in its container, with its output in
+// s.LogPath as on the host.
+func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
 	name := container.AgentName(s.Container.RunID)
 	args, err := dockerArgs(s, name, cmd, vars, mounts)
 	if err != nil {
@@ -101,6 +124,14 @@ func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container
 	env, err := containerEnv(s, vars)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.Container.check(ctx); err != nil {
+		return nil, err
+	}
+	if prepare != nil {
+		if err := prepare(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.Container.deliver(ctx); err != nil {
 		return nil, err

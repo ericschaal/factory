@@ -260,20 +260,34 @@ func (a *Agy) ContainerArgs(s Spec, name, prompt string) ([]string, error) {
 }
 
 // startIn starts a run in its container, once agy's home is in the run
-// volume.
+// volume with the current sign-in.
 func (a *Agy) startIn(ctx context.Context, s Spec, exited func(string, *agentrun.Result, time.Time)) (Run, error) {
 	prompt, err := agyPromptAt(s, container.PluginDir)
 	if err != nil {
 		return nil, err
 	}
-	seed, err := container.SeedArgs(s.Container.step(), s.Container.AgyAuth)
-	if err != nil {
-		return nil, err
+	c := s.Container
+	seed := func(ctx context.Context) error {
+		d := container.Docker{}
+		if c.AgyAuth != "" {
+			ok, err := d.VolumeExists(ctx, c.AgyAuth)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("agy sign-in volume %s does not exist", c.AgyAuth)
+			}
+		}
+		args, err := container.SeedArgs(c.step(), c.AgyAuth)
+		if err != nil {
+			return err
+		}
+		if err := d.Run(ctx, args...); err != nil {
+			return fmt.Errorf("making agy's home in the run: %w", err)
+		}
+		return nil
 	}
-	if err := (container.Docker{}).Run(ctx, seed...); err != nil {
-		return nil, fmt.Errorf("making agy's home in the run: %w", err)
-	}
-	return startIn(ctx, s, agyCmd(s, prompt), agyVars, agyHome(s.Container), exited)
+	return startIn(ctx, s, agyCmd(s, prompt), agyVars, agyHome(c), seed, exited)
 }
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from
