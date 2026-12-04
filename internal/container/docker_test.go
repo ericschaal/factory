@@ -360,7 +360,8 @@ func TestPinContext(t *testing.T) {
 	dir := t.TempDir()
 	current, seen := filepath.Join(dir, "current"), filepath.Join(dir, "seen")
 	bin := filepath.Join(dir, "docker")
-	script := "#!/bin/sh\nif [ \"$1 $2\" = \"context show\" ]; then cat " + current + "; exit 0; fi\nprintf '%s' \"$DOCKER_CONTEXT\" > " + seen + "\n"
+	// Like docker, context show names $DOCKER_CONTEXT when it is set.
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"context show\" ]; then if [ -n \"$DOCKER_CONTEXT\" ]; then echo \"$DOCKER_CONTEXT\"; else cat " + current + "; fi; exit 0; fi\nprintf '%s' \"$DOCKER_CONTEXT\" > " + seen + "\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -384,6 +385,10 @@ func TestPinContext(t *testing.T) {
 	}
 	if got, err := os.ReadFile(seen); err != nil || string(got) != "colima-factory" {
 		t.Errorf("DOCKER_CONTEXT after the switch = %q, %v; want colima-factory", got, err)
+	}
+	// Doctor names the context it checks with context show through Output.
+	if out, err := d.Output(ctx, "context", "show"); err != nil || strings.TrimSpace(string(out)) != "colima-factory" {
+		t.Errorf("context show after the switch = %q, %v; want colima-factory", out, err)
 	}
 
 	t.Setenv("DOCKER_HOST", "tcp://x")
