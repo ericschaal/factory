@@ -1,0 +1,18 @@
+# The Colima profile agent runs use on a Mac (colima start factory).
+# `factory doctor --colima-yaml` prints it with a provision step that runs
+# firewall.sh on every boot; `factory doctor` checks the result.
+
+# Size these for your run slots: the VM holds every run's container at once,
+# each with the CPU and memory limits the factory gives it.
+cpu: 4
+memory: 8
+disk: 100
+
+vmType: vz
+mountType: virtiofs
+runtime: docker
+
+# Only the repos' bare mirrors, read-only.
+mounts:
+  - location: ~/.factory/mirrors
+    writable: false
