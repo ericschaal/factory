@@ -97,11 +97,19 @@ func (r *Repo) HasPath(ctx context.Context, rev, path string) bool {
 // Touched lists the files that differ between two commits, a rename as both
 // its paths.
 func (r *Repo) Touched(ctx context.Context, from, to string) ([]string, error) {
-	out, err := r.git(ctx, "diff", "--name-only", "--no-renames", from, to)
-	if err != nil || out == "" {
+	// -z: without it git quotes a name with unusual bytes, which would then
+	// not start with the folder it is in.
+	out, err := r.gitRaw(ctx, "-c", "core.quotePath=false", "diff", "-z", "--name-only", "--no-renames", from, to)
+	if err != nil {
 		return nil, err
 	}
-	return strings.Split(out, "\n"), nil
+	var files []string
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
 }
 
 // Archive writes the tree of rev into dir, which must be empty.

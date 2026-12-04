@@ -139,6 +139,34 @@ func TestShowAndTouched(t *testing.T) {
 	}
 }
 
+// Touched names files as they are, whatever bytes they hold: a quoted name
+// would not start with its folder.
+func TestTouchedNames(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	for name, file := range map[string]string{
+		"plain":     ".github/workflows/ci.yml",
+		"non-ascii": ".github/workflows/dé.yml",
+		"quote":     ".github/workflows/a\"b.yml",
+		"newline":   ".github/workflows/a\nb.yml",
+		"tab":       ".github/workflows/a\tb.yml",
+		"space":     ".github/workflows/a b.yml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			from := commit(t, dir, "start", map[string]string{"README": "x\n"})
+			if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			to := commit(t, dir, "add", map[string]string{file: "on: push\n"})
+			got, err := (&Repo{Dir: dir}).Touched(ctx, from, to)
+			if err != nil || !slices.Equal(got, []string{file}) {
+				t.Errorf("Touched = %q, %v; want %q", got, err, file)
+			}
+		})
+	}
+}
+
 func TestArchive(t *testing.T) {
 	needGit(t)
 	dir := newRepo(t)
