@@ -1,7 +1,7 @@
 // Package door is the planner's one way to bd and GitHub. The planner runs
 // in Claude Code's sandbox, where its shell can read the repo and nothing
 // else; this MCP server runs outside it, for one repo fixed when it starts,
-// and offers reads of cards and GitHub and the filing of a checked plan.
+// and offers reads of beads and GitHub and the filing of a checked plan.
 // Nothing here selects, drops, answers or writes to GitHub.
 package door
 
@@ -17,7 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 )
 
-// Backlog is the repo's cards.
+// Backlog is the repo's beads.
 type Backlog interface {
 	List(ctx context.Context, status, label string) ([]beads.Bead, error)
 	Show(ctx context.Context, id string) (*beads.Bead, error)
@@ -39,22 +39,22 @@ type GitHub interface {
 }
 
 // Tools are the door's tool names, all of them.
-var Tools = []string{"list_cards", "show_card", "file_cards", "list_prs", "show_pr", "pr_diff", "list_issues", "show_issue"}
+var Tools = []string{"list_beads", "show_bead", "file_beads", "list_prs", "show_pr", "pr_diff", "list_issues", "show_issue"}
 
 // maxText is the most text a tool returns, so one diff cannot fill the
 // planner's context.
 const maxText = 60000
 
-// beadID is what a card id looks like; anything else, such as a flag, never
+// beadID is what a bead id looks like; anything else, such as a flag, never
 // reaches bd's command line.
 var beadID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-type listCardsIn struct {
+type listBeadsIn struct {
 	Status string `json:"status,omitempty" jsonschema:"open (the default: not closed), closed, or all"`
 }
 
 type idIn struct {
-	ID string `json:"id" jsonschema:"the card's id"`
+	ID string `json:"id" jsonschema:"the bead's id"`
 }
 
 type stateIn struct {
@@ -66,7 +66,7 @@ type numberIn struct {
 	Number int `json:"number" jsonschema:"the PR's or issue's number"`
 }
 
-type card struct {
+type bead struct {
 	*beads.Bead
 	Comments []beads.Note `json:"comments,omitempty"`
 }
@@ -77,12 +77,12 @@ type pr struct {
 	Reviews  []string `json:"reviews,omitempty"`
 }
 
-// Server is the door for one repo's cards and GitHub. planSchema is the
-// JSON Schema of the plan file_cards takes.
+// Server is the door for one repo's beads and GitHub. planSchema is the
+// JSON Schema of the plan file_beads takes.
 func Server(b Backlog, gh GitHub, planSchema string) (*mcp.Server, error) {
 	s := mcp.NewServer(&mcp.Implementation{Name: "factory", Version: "1"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "list_cards", Description: "List the repo's cards (beads): id, title, status, priority, labels. A card with no stage: label is in the Backlog; 'ready' marks one the lead may select."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in listCardsIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_beads", Description: "List the repo's beads: id, title, status, priority, labels. A bead with no stage: label is in the Backlog; 'ready' marks one the lead may select."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in listBeadsIn) (*mcp.CallToolResult, any, error) {
 			status := ""
 			switch in.Status {
 			case "", "open":
@@ -96,24 +96,24 @@ func Server(b Backlog, gh GitHub, planSchema string) (*mcp.Server, error) {
 			bs, err := b.List(ctx, status, "")
 			return jsonResult(bs, err)
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "show_card", Description: "Show one card in full: description, design, acceptance criteria, labels, dependencies, and its comments."},
+	mcp.AddTool(s, &mcp.Tool{Name: "show_bead", Description: "Show one bead in full: description, design, acceptance criteria, labels, dependencies, and its comments."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 			if !beadID.MatchString(in.ID) {
-				return nil, nil, fmt.Errorf("%q is not a card id", in.ID)
+				return nil, nil, fmt.Errorf("%q is not a bead id", in.ID)
 			}
 			bd, err := b.Show(ctx, in.ID)
 			if err != nil {
 				return nil, nil, err
 			}
 			ns, err := b.Comments(ctx, in.ID)
-			return jsonResult(card{bd, ns}, err)
+			return jsonResult(bead{bd, ns}, err)
 		})
 	var schema map[string]any
 	if err := json.Unmarshal([]byte(planSchema), &schema); err != nil {
 		return nil, fmt.Errorf("the plan's schema: %w", err)
 	}
-	s.AddTool(&mcp.Tool{Name: "file_cards", InputSchema: schema,
-		Description: "File and groom cards into the Backlog: the plan is checked whole against the bar and the cards that exist, and a rejected plan writes nothing; its errors say what to fix. Filing never selects a card: the lead does."},
+	s.AddTool(&mcp.Tool{Name: "file_beads", InputSchema: schema,
+		Description: "File and groom beads into the Backlog: the plan is checked whole against the bar and the beads that exist, and a rejected plan writes nothing; its errors say what to fix. Filing never selects a bead: the lead does."},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			out, err := b.File(ctx, req.Params.Arguments)
 			if err != nil {

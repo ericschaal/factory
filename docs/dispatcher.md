@@ -97,10 +97,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **A run is judged by the bead's state, never by its exit code**, save
   docker's own failure to run it, which is an interruption
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
-- **The product owner plans and refines.** It turns requests into cards
+- **The product owner plans and refines.** It turns requests into beads
   (plan-beads, in `factory plan`) and files them into the Backlog, where
-  they wait with no stage. Selecting a ready card (`factory select`) is the
-  lead's one yes: it gives the card its stage and allows the risks the card
+  they wait with no stage. Selecting a ready bead (`factory select`) is the
+  lead's one yes: it gives the bead its stage and allows the risks the bead
   names, and the planner cannot do it
   ([`pipeline.Selectable`](../internal/pipeline/select.go)).
   It keeps the backlog in shape

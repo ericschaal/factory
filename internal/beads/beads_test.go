@@ -70,7 +70,7 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	if _, err := c.Show(t.Context(), "t-nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Show(unknown id) error = %v, want ErrNotFound", err)
 	}
-	id, err := c.Create(t.Context(), "eric", "A card", "task", "2", "why", nil)
+	id, err := c.Create(t.Context(), "eric", "A bead", "task", "2", "why", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

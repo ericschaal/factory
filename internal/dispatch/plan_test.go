@@ -67,9 +67,9 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	}
 	h.tick()
 	if b := h.show(ids["New A"]); b.Assignee != "" || b.Status != "open" {
-		t.Errorf("a run took a Backlog card: %+v", b)
+		t.Errorf("a run took a Backlog bead: %+v", b)
 	}
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "2 card(s) ready in the Backlog") ||
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "2 bead(s) ready in the Backlog") ||
 		!strings.Contains(st, "1 bead(s) with no stage, waiting for planning") {
 		t.Errorf("status:\n%s", st)
 	}
@@ -81,12 +81,12 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	if b := h.show(old); b.Has(beads.Ready) {
 		t.Errorf("groomed not ready: %v", b.Labels)
 	}
-	if out, err := ReadyCards(h.ctx, h.r); err != nil || !strings.Contains(out, ids["New A"]) || strings.Contains(out, old) {
-		t.Errorf("ready cards: %q, %v", out, err)
+	if out, err := ReadyBeads(h.ctx, h.r); err != nil || !strings.Contains(out, ids["New A"]) || strings.Contains(out, old) {
+		t.Errorf("ready beads: %q, %v", out, err)
 	}
 }
 
-// Selecting is the lead's yes: a ready card takes its stage once, opens if
+// Selecting is the lead's yes: a ready bead takes its stage once, opens if
 // deferred, and says the risks it allows; after that the planner cannot
 // groom it.
 func TestE2ESelect(t *testing.T) {
@@ -121,7 +121,7 @@ func TestE2ESelect(t *testing.T) {
 		t.Errorf("second select: %v", err)
 	}
 	if _, err := Select(h.ctx, h.r, ids["Not ready"]); err == nil || !strings.Contains(err.Error(), "not ready") {
-		t.Errorf("select of a card not ready: %v", err)
+		t.Errorf("select of a bead not ready: %v", err)
 	}
 	a.ID = id
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err == nil || !strings.Contains(err.Error(), "was selected") {
@@ -129,7 +129,7 @@ func TestE2ESelect(t *testing.T) {
 	}
 }
 
-// A card edited by hand in the Backlog until it no longer meets the bar
+// A bead edited by hand in the Backlog until it no longer meets the bar
 // cannot be selected.
 func TestE2ESelectRechecksTheBar(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -149,7 +149,7 @@ func TestE2ESelectRechecksTheBar(t *testing.T) {
 	}
 }
 
-// A card that adopts a branch opens no PR when filed; selecting it adopts
+// A bead that adopts a branch opens no PR when filed; selecting it adopts
 // the branch and puts it at CI.
 func TestE2ESelectAdopts(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -182,7 +182,7 @@ func TestE2ESelectAdopts(t *testing.T) {
 	}
 }
 
-// Selecting a card whose branch's PR was closed meanwhile is refused and
+// Selecting a bead whose branch's PR was closed meanwhile is refused and
 // writes nothing; a transient error does too, and a later select retries.
 func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -225,9 +225,9 @@ func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	}
 }
 
-// The lead drops a card that was never selected: it closes, and is no
+// The lead drops a bead that was never selected: it closes, and is no
 // longer ready.
-func TestE2EDropBacklogCard(t *testing.T) {
+func TestE2EDropBacklogBead(t *testing.T) {
 	h := newHarness(t, 0, true)
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
 	if err != nil {
@@ -237,9 +237,9 @@ func TestE2EDropBacklogCard(t *testing.T) {
 	if _, err := Drop(h.ctx, h.r, id); err != nil {
 		t.Fatal(err)
 	}
-	h.until("the card closed", 5, h.closed(id))
+	h.until("the bead closed", 5, h.closed(id))
 	if b := h.show(id); b.Has(beads.Ready) {
-		t.Errorf("a dropped card is still ready: %v", b.Labels)
+		t.Errorf("a dropped bead is still ready: %v", b.Labels)
 	}
 }
 
@@ -264,7 +264,7 @@ func TestE2EDoorFiles(t *testing.T) {
 	defer cs.Close()
 	file := func(p contract.Plan) (string, bool) {
 		t.Helper()
-		res, err := cs.CallTool(h.ctx, &mcp.CallToolParams{Name: "file_cards", Arguments: p})
+		res, err := cs.CallTool(h.ctx, &mcp.CallToolParams{Name: "file_beads", Arguments: p})
 		if err != nil {
 			t.Fatal(err)
 		}

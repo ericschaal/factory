@@ -114,7 +114,7 @@ func TestPlanOrderAndLabels(t *testing.T) {
 	}
 }
 
-// Filing never selects: a ready card is marked ready (and with the branch
+// Filing never selects: a ready bead is marked ready (and with the branch
 // it adopts when selected), and never gets a stage.
 func TestPlanGate(t *testing.T) {
 	ready, notReady := bead("a"), bead("n", func(b *PlannedBead) { b.Ready = false })

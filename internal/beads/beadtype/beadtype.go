@@ -71,7 +71,7 @@ func InPipeline(label string) bool {
 	return slices.Contains(Stages, label)
 }
 
-// A Backlog card (a bead with no stage) the planner judged to meet the bar
+// A Backlog bead (a bead with no stage) the planner judged to meet the bar
 // carries Ready: the lead may select it into the pipeline. One that adopts
 // a branch on select also carries AdoptLabel(the branch).
 const (
@@ -79,7 +79,7 @@ const (
 	adopt = "adopt:"
 )
 
-// AdoptLabel is the label naming the branch a card adopts when selected.
+// AdoptLabel is the label naming the branch a bead adopts when selected.
 func AdoptLabel(branch string) string { return adopt + branch }
 
 // Bead is the part of `bd show --json` the dispatcher reads.
@@ -137,7 +137,7 @@ func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "a
 // ModelOverride returns the model: label value, "" if none.
 func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
 
-// Adopts is the branch the card adopts when selected, "" for none.
+// Adopts is the branch the bead adopts when selected, "" for none.
 func (b *Bead) Adopts() string { return strings.TrimPrefix(b.prefixed(adopt), adopt) }
 
 func (b *Bead) prefixed(p string) string {

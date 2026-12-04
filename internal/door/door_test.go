@@ -20,12 +20,12 @@ type fakeBacklog struct {
 }
 
 func (f *fakeBacklog) List(_ context.Context, status, _ string) ([]beads.Bead, error) {
-	return []beads.Bead{{ID: "c-1", Title: "A card", Status: "open"}}, nil
+	return []beads.Bead{{ID: "c-1", Title: "A bead", Status: "open"}}, nil
 }
 
 func (f *fakeBacklog) Show(_ context.Context, id string) (*beads.Bead, error) {
 	f.shown = append(f.shown, id)
-	return &beads.Bead{ID: id, Title: "A card", Description: "why"}, nil
+	return &beads.Bead{ID: id, Title: "A bead", Description: "why"}, nil
 }
 
 func (f *fakeBacklog) Comments(context.Context, string) ([]beads.Note, error) {
@@ -37,7 +37,7 @@ func (f *fakeBacklog) File(_ context.Context, plan []byte) (string, error) {
 	if strings.Contains(string(plan), "bad") {
 		return "", errors.New("the plan was rejected; nothing was written")
 	}
-	return "id  title\nc-2 New card\n", nil
+	return "id  title\nc-2 New bead\n", nil
 }
 
 type fakeGitHub struct{}
@@ -137,12 +137,12 @@ func TestCalls(t *testing.T) {
 		want       string // in the text
 		fails      bool
 	}{
-		{"list cards", "list_cards", map[string]any{}, "c-1", false},
-		{"list cards, bad status", "list_cards", map[string]any{"status": "--all"}, "open, closed or all", true},
-		{"show a card with comments", "show_card", map[string]any{"id": "c-1"}, "answered: CSV first", false},
-		{"show a flag", "show_card", map[string]any{"id": "--json"}, "not a card id", true},
-		{"file", "file_cards", map[string]any{"beads": []any{}}, "c-2 New card", false},
-		{"file rejected", "file_cards", map[string]any{"beads": []any{"bad"}}, "rejected", true},
+		{"list beads", "list_beads", map[string]any{}, "c-1", false},
+		{"list beads, bad status", "list_beads", map[string]any{"status": "--all"}, "open, closed or all", true},
+		{"show a bead with comments", "show_bead", map[string]any{"id": "c-1"}, "answered: CSV first", false},
+		{"show a flag", "show_bead", map[string]any{"id": "--json"}, "not a bead id", true},
+		{"file", "file_beads", map[string]any{"beads": []any{}}, "c-2 New bead", false},
+		{"file rejected", "file_beads", map[string]any{"beads": []any{"bad"}}, "rejected", true},
 		{"list PRs", "list_prs", map[string]any{"state": "merged"}, "A PR", false},
 		{"list PRs, too many", "list_prs", map[string]any{"limit": 500}, "limit is 1 to 100", true},
 		{"show a PR", "show_pr", map[string]any{"number": 3}, "a review", false},

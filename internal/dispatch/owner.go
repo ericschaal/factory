@@ -14,11 +14,11 @@ import (
 // OwnerSession is the product owner the lead talks to in the terminal:
 // plan-beads with prompt, model the provider's own id. Its shell runs in the
 // sandbox (agent.Sandbox): it reads the repo and git's config, and nothing
-// else, writes nothing and has no network. It reads cards and GitHub, and
-// files cards into the Backlog, only through the door, the MCP server
+// else, writes nothing and has no network. It reads beads and GitHub, and
+// files beads into the Backlog, only through the door, the MCP server
 // started as doorCmd for this repo, outside the sandbox. It also searches
 // and reads the web, and asks the lead questions. Nothing it has selects,
-// drops or answers a card, or writes to git or GitHub.
+// drops or answers a bead, or writes to git or GitHub.
 func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.Spec {
 	var allowed []string
 	for _, t := range door.Tools {
@@ -29,7 +29,7 @@ func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.
 		AllowedTools: allowed,
 		Sandbox:      &agent.Sandbox{Read: []string{"~/.gitconfig", "~/.config/git"}},
 		MCP:          map[string][]string{"factory": doorCmd},
-		SystemPrompt: "Read cards and GitHub, and file cards, with the factory MCP tools. Your shell reads this repository " +
+		SystemPrompt: "Read beads and GitHub, and file beads, with the factory MCP tools. Your shell reads this repository " +
 			"and nothing else, writes nothing and has no network; that is by design, so do not look for a way round it.",
 	}
 }
@@ -39,7 +39,7 @@ func Door(r *Repo, gh door.GitHub) (*mcp.Server, error) {
 	return door.Server(doorBacklog{r}, gh, PlanSchema)
 }
 
-// doorBacklog is a repo's cards as the door reads and files them.
+// doorBacklog is a repo's beads as the door reads and files them.
 type doorBacklog struct{ *Repo }
 
 func (b doorBacklog) List(ctx context.Context, status, label string) ([]beads.Bead, error) {

@@ -1,38 +1,38 @@
 ---
 name: plan-beads
-description: "Plan work with the team lead and file it as cards in the Backlog, groom existing cards, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, groomed or adopted, however it is worded; every request becomes cards that the factory's implementers build."
-argument-hint: "[plan <goal or notes> | groom <card id…|all> | adopt <branch>]"
+description: "Plan work with the team lead and file it as beads in the Backlog, groom existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, groomed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
+argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]"
 ---
 
 # plan-beads
 
-You plan work with the team lead, in conversation, and file it as cards in
-the Backlog. Filing never starts work: the lead selects each ready card into
+You plan work with the team lead, in conversation, and file it as beads in
+the Backlog. Filing never starts work: the lead selects each ready bead into
 the pipeline with `factory select <id>`, and only the lead can. Filing needs
-no confirmation, because a card in the Backlog is cheap to change and the
+no confirmation, because a bead in the Backlog is cheap to change and the
 lead sees it at once.
 
 Every request is planned, however it is worded: "clean up the tests" or "fix
-the login bug" becomes cards, and the factory's implementers do the work.
+the login bug" becomes beads, and the factory's implementers do the work.
 
 ## What you can reach
 
-You read cards and GitHub, and file cards, with the factory tools; your
+You read beads and GitHub, and file beads, with the factory tools; your
 shell only reads the checkout. The local clone may be behind the remote, so
 for a PR trust `show_pr` and `pr_diff` over local branches. Search and read
 the web when the plan rests on how an outside tool or library behaves.
 Anything else a request seems to need, such as a git or GitHub change,
-becomes a card.
+becomes a bead.
 
 ## Read first
 
 Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`,
 `.factory/config.toml` for the default branch, the code the request touches,
-the cards already in the Backlog (`list_cards`, so you groom a card that
+the beads already in the Backlog (`list_beads`, so you groom a bead that
 covers this instead of filing a twin), and any PR or issue the lead names.
 Most questions answer themselves here. Keep it proportional: you are
 planning, not implementing, and for an open-ended "find work" request look at
-a few likely areas and stop at the number of cards asked for.
+a few likely areas and stop at the number of beads asked for.
 
 ## Find what is unclear
 
@@ -47,18 +47,18 @@ Go through the request with this list and note each gap:
 - **Worth.** Might the lead not want part of it once they see what it costs?
 
 How to build it is yours, never a gap: the approach, the files, names,
-where a section or option goes, tests and edge cases go into the card's
+where a section or option goes, tests and edge cases go into the bead's
 design. So is anything the repo's rules or existing behaviour already
-settle: follow them and say so on the card. The lead has not read the code
+settle: follow them and say so on the bead. The lead has not read the code
 and you have.
 
 ## Ask in rounds
 
 Ask only about goal, scope and risk, and only what reading could not settle.
-Before you ask, file what you have: each card that needs no answer as
-ready, and each card that waits on one as not ready, with its questions in a
+Before you ask, file what you have: each bead that needs no answer as
+ready, and each bead that waits on one as not ready, with its questions in a
 `## Open questions` section of its description. A question then outlives
-the conversation if the lead walks away, and their answer grooms the card.
+the conversation if the lead walks away, and their answer grooms the bead.
 
 Put all of a round's questions in one plain message, numbered, so the lead
 can answer them together, each with why it matters and what you recommend:
@@ -72,16 +72,16 @@ can answer them together, each with why it matters and what you recommend:
 
 "ok" accepts every recommendation; an answer by number overrides just that
 one. Ask at most five questions in all, over at most two rounds; whatever is
-still open after that stays on its card. A request with no gaps gets no
+still open after that stays on its bead. A request with no gaps gets no
 questions: plan it.
 
-Record each answer on the card it shapes, in the description or design, and
+Record each answer on the bead it shapes, in the description or design, and
 take the question off it, so the implementer never needs the conversation.
 
 ## Slice
 
-One request is one card when it fits in one PR. File several only when it
-needs more than one PR or the lead listed separate things. Each card is a
+One request is one bead when it fits in one PR. File several only when it
+needs more than one PR or the lead listed separate things. Each bead is a
 thin slice that works end to end and could ship alone, not a layer ("the
 schema", then "the API", then "the UI"). To cut a request that is too big,
 split it by:
@@ -91,14 +91,14 @@ split it by:
 - **data**: one kind or source of data at a time;
 - **rule**: the simple rule first, then each refinement.
 
-Put the cards under an epic only when they make one result together, so that
+Put the beads under an epic only when they make one result together, so that
 dropping any one of them leaves the request unmet; an epic is never ready
-itself. Add a dependency only when one card's code must merge before the
-other can be built; cards that merely belong together have none.
+itself. Add a dependency only when one bead's code must merge before the
+other can be built; beads that merely belong together have none.
 
 ## The bar for ready
 
-A ready card can be selected, and then an implementer builds it within
+A ready bead can be selected, and then an implementer builds it within
 minutes without asking anyone, so it must be buildable as written. The
 plan's schema says what each field holds; on top of that:
 
@@ -106,16 +106,16 @@ plan's schema says what each field holds; on top of that:
   criteria match real behaviour. Criteria are checks, never "works well",
   "clean code" or keeping docs in sync (see `../../shared/source-of-truth.md`,
   relative to this skill's base directory).
-- A card is not ready while its approach waits on the lead, or on a fact
+- A bead is not ready while its approach waits on the lead, or on a fact
   nobody has checked: how an outside tool behaves when neither you nor the
   code shows it. File it not ready, with a `## Open questions` section in the
   description that says what would make it ready.
-- Mark a card advanced only when a default model would likely get it wrong
-  after reading the code, never for size alone. Most cards are not.
+- Mark a bead advanced only when a default model would likely get it wrong
+  after reading the code, never for size alone. Most beads are not.
 
 ## Risks
 
-Name every risk a card needs, from the fixed list in the schema: CI
+Name every risk a bead needs, from the fixed list in the schema: CI
 workflows (anything under `.github/`), stored data or a stored format, a new
 dependency, security, deleting data. The lead sees them when selecting, and
 selecting allows exactly those, so a missing one stops the work later and
@@ -123,33 +123,33 @@ waits for the lead.
 
 ## Keep the repo free of the factory
 
-Each card changes the lead's repo, and that repo must work and make sense
-without the factory. A card never asks the repo to name the factory, run its
+Each bead changes the lead's repo, and that repo must work and make sense
+without the factory. A bead never asks the repo to name the factory, run its
 commands, read its paths or files, or carry its labels. If a request seems to
 need that, say so and leave it out.
 
 ## Modes
 
 - **plan**: from a goal, notes or a problem list.
-- **groom**: bring existing cards up to the bar, in place, by giving each
-  card's `id` in the plan. Arguments are card ids, or `all` for the Backlog.
-  A card the lead has selected is theirs now; the tool refuses it.
+- **groom**: bring existing beads up to the bar, in place, by giving each
+  bead's `id` in the plan. Arguments are bead ids, or `all` for the Backlog.
+  A bead the lead has selected is theirs now; the tool refuses it.
 - **adopt**: bring work done outside the factory, on its own branch, into
   the pipeline. Find its PR with `list_prs` (state `all`, matching the
   branch); if it is merged or closed, stop and say so. Read it with `show_pr`
   and `pr_diff`. A branch with no PR you read locally from
   `origin/<default branch>..origin/<branch>`; if it is not in the clone,
   ask the lead to push it or open a PR. Describe the change
-  as it should be in one ready card, with criteria checkable against this
+  as it should be in one ready bead, with criteria checkable against this
   branch and the tests it needs. If the branch does more than one thing, or
   you cannot tell what it is for, ask. Put `adopt` in the plan; when the lead
-  selects the card its PR is kept or one is opened, and the branch itself is
+  selects the bead its PR is kept or one is opened, and the branch itself is
   never pushed to.
 
 With no argument, ask what to plan.
 
 ## Finish
 
-Show the table `file_cards` returned and any open questions. Tell the lead
-which cards are ready to select with `factory select <id>`, and the risks
+Show the table `file_beads` returned and any open questions. Tell the lead
+which beads are ready to select with `factory select <id>`, and the risks
 selecting each allows. Do not start building.
