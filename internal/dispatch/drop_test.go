@@ -1230,7 +1230,7 @@ func TestE2EStatusQueuedOnArea(t *testing.T) {
 	}
 	h.bead("Waiter", "w.txt", "w\n", "area:ui")
 	h.bead("Free", "f.txt", "f\n", "area:api")
-	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
+	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now())
 	for _, want := range []string{"  1 more bead(s) waiting for an agent slot\n", "  1 bead(s) waiting on area:ui, held by " + holder} {
 		if !strings.Contains(st, want) {
 			t.Errorf("status lacks %q:\n%s", want, st)
