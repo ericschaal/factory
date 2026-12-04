@@ -9,3 +9,9 @@ import "embed"
 //
 //go:embed .claude-plugin all:skills shared
 var Plugin embed.FS
+
+// Colima is the Colima profile agent runs use on a Mac. Its provision script
+// is the firewall a Linux host needs too.
+//
+//go:embed container/colima-factory.yaml
+var Colima []byte

@@ -37,6 +37,7 @@ func TestParseFreeText(t *testing.T) {
 		{[]string{"cap", "3"}, func(c cli) bool { return c.Cap.N == 3 }},
 		{[]string{"hook", "pretool"}, func(c cli) bool { return true }},
 		{[]string{"drop", "x"}, func(c cli) bool { return c.Drop.ID == "x" }},
+		{[]string{"doctor", "--colima-yaml"}, func(c cli) bool { return c.Doctor.ColimaYAML }},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {

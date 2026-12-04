@@ -12,6 +12,7 @@
 //	factory plan [goal]       talk with the product owner in this repo
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
+//	factory doctor            check that docker keeps agent runs off the host and the LAN
 //	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
 package main
 
@@ -26,16 +27,19 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/alecthomas/kong"
+	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/initrepo"
@@ -58,6 +62,7 @@ type cli struct {
 	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
+	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
 	Hook   hookCmd   `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
 }
 
@@ -460,6 +465,21 @@ func (c logCmd) Run(ctx context.Context) error {
 
 func sortEvents(evs []events.Event) {
 	slices.SortStableFunc(evs, func(a, b events.Event) int { return a.Time.Compare(b.Time) })
+}
+
+type doctorCmd struct {
+	ColimaYAML bool `name:"colima-yaml" help:"Print the Colima profile for agent runs on a Mac and exit."`
+}
+
+func (c doctorCmd) Run(ctx context.Context) error {
+	if c.ColimaYAML {
+		_, err := os.Stdout.Write(factory.Colima)
+		return err
+	}
+	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stdout) {
+		return errors.New("doctor: a check failed")
+	}
+	return nil
 }
 
 type hookCmd struct {

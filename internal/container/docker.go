@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -141,7 +142,7 @@ func (d Docker) NetworkGateway(ctx context.Context, name string) (string, error)
 		return "", err
 	}
 	for _, f := range strings.Fields(string(out)) {
-		if !strings.Contains(f, ":") { // IPv4 only
+		if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
 			return f, nil
 		}
 	}
