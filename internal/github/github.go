@@ -26,9 +26,10 @@ import (
 // The PR and check data lives in ghtype, which starts no processes; these
 // names keep the package's callers unchanged.
 type (
-	PR    = ghtype.PR
-	Check = ghtype.Check
-	CI    = ghtype.CI
+	PR       = ghtype.PR
+	Check    = ghtype.Check
+	CheckKey = ghtype.CheckKey
+	CI       = ghtype.CI
 )
 
 const (

@@ -49,6 +49,34 @@ func running(v View) View {
 	return v
 }
 
+func inWorkflow(v View, workflow, name string) View {
+	v.CI.Failed[0].WorkflowName = workflow
+	v.CI.Failed[0].Name = name
+	return v
+}
+
+func onMainIn(v View, workflow, name string) View {
+	c := failed("FAILURE")
+	c.WorkflowName = workflow
+	c.Name = name
+	v.Main.Failed = append(v.Main.Failed, c)
+	v.Main.State = "fail"
+	return v
+}
+
+func runningIn(v View, workflow, name string) View {
+	c := failed("")
+	c.WorkflowName = workflow
+	c.Name = name
+	c.Status = "IN_PROGRESS"
+	v.Main = ghtype.CI{State: "pending", Pending: []ghtype.Check{c}}
+	return v
+}
+
+func statusFail(ctx string) ghtype.Check {
+	return ghtype.Check{Typename: "StatusContext", Context: ctx, State: "FAILURE", TargetURL: "https://ci.example.com/1"}
+}
+
 func cancelledOnMain(v View) View {
 	v.Main = ghtype.CI{State: "fail", Failed: []ghtype.Check{failed("CANCELLED")}}
 	return v
@@ -142,6 +170,11 @@ func TestTriageCI(t *testing.T) {
 		{"still running on main past its limit: author", aged(running(ciView("FAILURE")), MainRunLimit+time.Minute), "Move:stage:changes"},
 		{"main settled green without the check: author", withMain(ciView("FAILURE"), ghtype.CI{State: "pass"}), "Move:stage:changes"},
 		{"main only cancelled it: author", cancelledOnMain(ciView("FAILURE")), "Move:stage:changes"},
+		{"fails on main only in another workflow: author", onMainIn(inWorkflow(ciView("FAILURE"), "A", "build"), "B", "build"), "Move:stage:changes"},
+		{"fails on main in the same workflow: wait", onMainIn(inWorkflow(ciView("FAILURE"), "A", "build"), "A", "build"), "Wait"},
+		{"still running on main in the same workflow inside its limit: wait", aged(runningIn(inWorkflow(ciView("FAILURE"), "A", "build"), "A", "build"), MainRunLimit), "Wait"},
+		{"still running on main only in another workflow past MainChecksAfter: author", aged(runningIn(inWorkflow(ciView("FAILURE"), "A", "build"), "B", "build"), MainChecksAfter+time.Minute), "Move:stage:changes"},
+		{"status context fails on main too: wait", withMain(View{Bead: bead("b", beadtype.StageCI), PR: pr("h1"), CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{statusFail("ci/legacy")}}}, ghtype.CI{State: "fail", Failed: []ghtype.Check{statusFail("ci/legacy")}}), "Wait"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
