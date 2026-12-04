@@ -890,6 +890,20 @@ func TestE2EUsageLimitPausesOnlyItsQuota(t *testing.T) {
 	if got := h.starts(id, "implement-bead new"); len(got) != 2 || got[0] != "other:model-a" || got[1] != "other:model-b" {
 		t.Errorf("implement runs on %v, want other:model-a, then other:model-b", got)
 	}
+	other.mu.Lock()
+	var takeoverSpec agent.Spec
+	for _, sp := range other.specs {
+		if sp.Model == "model-b" && sp.JSONSchema != reviewSchema {
+			takeoverSpec = sp
+		}
+	}
+	other.mu.Unlock()
+	if takeoverSpec.Dir == "" {
+		t.Fatalf("no implement run recorded for model-b")
+	}
+	if in := h.job(takeoverSpec).Implement.In; in.StoppedModel != "other:model-a" || !strings.Contains(in.Brief(), "A run on other:model-a stopped at a usage limit") {
+		t.Errorf("takeover input StoppedModel=%q, want other:model-a noted in brief:\n%s", in.StoppedModel, in.Brief())
+	}
 	c, err := h.d.Control.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -2807,6 +2821,11 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 			resumed := next.Resume && session != "" && next.SessionID == session
 			if resumed != c.wantResume || c.wantResume && next.Dir != stopped.Dir {
 				t.Errorf("next run %+v resumed=%v, want %v (stopped run in %s)", next, resumed, c.wantResume, stopped.Dir)
+			}
+			if c.stop != "review" {
+				if in := h.job(next).Implement.In; in.StoppedModel != "" || strings.Contains(in.Brief(), "stopped at a usage limit") {
+					t.Errorf("resumed or fresh-worktree run got StoppedModel=%q:\n%s", in.StoppedModel, in.Brief())
+				}
 			}
 		})
 	}

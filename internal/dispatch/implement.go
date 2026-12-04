@@ -81,12 +81,22 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if fresh && s.Stopped != nil && lr.start.Session == s.Stopped.Session {
 		lr.start.Session = ""
 	}
+	var stoppedModel string
+	if !fresh && s.Stopped != nil {
+		if m := strings.TrimSpace(s.Stopped.Model); m != "" {
+			resumingStopped := s.Stopped.Session != "" && lr.start.Session == s.Stopped.Session
+			if !resumingStopped {
+				stoppedModel = m
+			}
+		}
+	}
 	in := contract.ImplementInput{
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: wt,
 		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: readRules(wt),
 		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
+		StoppedModel: stoppedModel,
 	}
 	st, err := r.Git.WorktreeState(ctx, wt, "origin/"+base)
 	if err != nil {
