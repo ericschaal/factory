@@ -68,10 +68,11 @@ func (r *Repo) DeleteRef(ctx context.Context, ref string) error {
 	return err
 }
 
-// PushRef pushes this repository's ref to origin's branch, never forced: a
-// rejection (the remote has commits ref lacks) is an error.
-func (r *Repo) PushRef(ctx context.Context, ref, branch string) error {
-	_, err := r.git(ctx, "push", "--quiet", "origin", ref+":refs/heads/"+branch)
+// PushRef pushes rev, a commit id or a ref of this repository, to origin's
+// branch, never forced: a rejection (the remote has commits rev lacks) is an
+// error.
+func (r *Repo) PushRef(ctx context.Context, rev, branch string) error {
+	_, err := r.git(ctx, "push", "--quiet", "origin", rev+":refs/heads/"+branch)
 	return err
 }
 

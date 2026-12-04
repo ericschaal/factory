@@ -258,8 +258,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	if in.PR != nil {
 		prURL = in.PR.URL
 	}
-	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), out)
-	question := out.Question
+	var held []string
 	if out.Outcome == "done" {
 		from, err := r.Git.PRBase(ctx, j.wt.Head, "refs/remotes/origin/"+in.Base)
 		if err != nil {
@@ -269,13 +268,17 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		if err != nil {
 			return err
 		}
-		if files := pipeline.GuardWorkflows(touched, lr.bead.Labels); len(files) > 0 {
-			question = pipeline.WorkflowQuestion(files)
-			act, handoff = pipeline.Escalate{Question: question}, "Not pushed: the change touches .github/."
-		}
+		held = pipeline.GuardWorkflows(touched, lr.bead.Labels)
 	}
-	if _, held := act.(pipeline.Escalate); out.Outcome == "done" && !held {
-		if err := r.Git.PushRef(ctx, headRef(in.Bead.ID), in.Branch); err != nil {
+	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), out, held)
+	question := out.Question
+	if e, ok := act.(pipeline.Escalate); ok {
+		question = e.Question
+	}
+	if _, moves := act.(pipeline.Move); out.Outcome == "done" && moves {
+		// The commit checked and guarded, not the ref: a later harvest may
+		// have moved that.
+		if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
 			return failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
 		}
 		if in.PR == nil {

@@ -20,6 +20,7 @@ func TestDecideImplement(t *testing.T) {
 		name        string
 		stage       string
 		out         contract.Implement
+		held        []string
 		wantAct     Action
 		wantHandoff string
 	}{
@@ -36,6 +37,22 @@ func TestDecideImplement(t *testing.T) {
 			out:         contract.Implement{Outcome: "done", Summary: "fixed review item 1"},
 			wantAct:     Move{From: beadtype.StageChanges, To: beadtype.StageCI},
 			wantHandoff: "fixed review item 1",
+		},
+		{
+			name:        "done with held workflow changes",
+			stage:       beadtype.StageImplement,
+			out:         contract.Implement{Outcome: "done", Summary: "x"},
+			held:        []string{".github/workflows/ci.yml"},
+			wantAct:     Escalate{Question: WorkflowQuestion([]string{".github/workflows/ci.yml"})},
+			wantHandoff: "not pushed: the change touches .github/",
+		},
+		{
+			name:        "flaky ignores held files: nothing is pushed",
+			stage:       beadtype.StageChanges,
+			out:         contract.Implement{Outcome: "flaky"},
+			held:        []string{".github/x"},
+			wantAct:     Move{From: beadtype.StageChanges, To: beadtype.StageCI},
+			wantHandoff: "flaky",
 		},
 		{
 			name:  "flaky",
@@ -71,7 +88,7 @@ func TestDecideImplement(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			act, handoff := DecideImplement(c.stage, c.out)
+			act, handoff := DecideImplement(c.stage, c.out, c.held)
 			if !reflect.DeepEqual(act, c.wantAct) {
 				t.Errorf("action = %#v, want %#v", act, c.wantAct)
 			}
