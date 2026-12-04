@@ -43,8 +43,7 @@ func (j *implementJob) tools() []string {
 func (j *implementJob) workspace(r *Repo) string { return beadWS(r, j.In.Bead.ID) }
 func (j *implementJob) inputs() []string         { return []string{"brief.md"} }
 
-// cleanup keeps the workspace: the work in it is the bead's until it is
-// handed over.
+// cleanup keeps the workspace: the bead keeps it until it closes.
 func (j *implementJob) cleanup(*Dispatcher, *Repo) {}
 
 // prepareImplement readies the bead's workspace on its branch, short of the

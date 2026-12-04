@@ -58,7 +58,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	// From here on a bead the lead asked to drop is the drop step's alone:
 	// the steps below get open and blocked without it. Busy areas above and
-	// the leftover cleanup at the end still count it: its PR and worktree
+	// the leftover cleanup at the end still count it: its PR and workspace
 	// are there until the drop closes it.
 	queued, waiting := pipeline.Undropped(open), pipeline.Undropped(blocked)
 	p := d.policy(r)
@@ -156,12 +156,14 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 	}
 }
 
-// cleanLeftovers removes the workspace, worktree and branches of each closed bead
-// whose worktree is still there (pipeline.Leftovers), and the branches of
-// each closed bead whose local bead/<id> branch outlived its worktree
+// cleanLeftovers removes the workspace of each closed bead that still has
+// one (pipeline.LeftoverWorkspaces), the host clone and branches of each
+// closed bead whose clone from before workspaces is still there
+// (pipeline.Leftovers), and the branches of each closed bead whose local
+// bead/<id> branch outlived its clone
 // (pipeline.LeftoverBranches): the cleanup on drop or merge failed. listed
 // are the beads this tick listed as not closed; any other bead with a
-// worktree or a branch is looked up. One that fails again is logged and
+// workspace, clone or branch is looked up. One that fails again is logged and
 // tried next tick.
 func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads.Bead) {
 	wts, err := r.Git.BeadClones()

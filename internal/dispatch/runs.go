@@ -347,8 +347,8 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 // finishDropped ends a run on a bead the lead asked to drop: nothing it did
 // is applied, no failure is counted and the lead hears nothing. Its claim is
 // freed, guarded on the run still holding it; when it still held the claim,
-// its worktree is removed so the next tick drops the bead. On beads.ErrGuard
-// (the claim was already cleared or taken over) the worktree is left alone,
+// its workspace is removed so the next tick drops the bead. On beads.ErrGuard
+// (the claim was already cleared or taken over) the workspace is left alone,
 // and the run's end is still logged. Any other error leaves the claim for
 // recover to end the same way without logging an end.
 func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {

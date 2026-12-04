@@ -23,27 +23,27 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   ([`gitx.Repo.FetchBundle`](../internal/gitx/bundle.go)). An output folder
   the run could write would let it pose a repository as the bundle and run
   code on the host through its config; a fetch with tags would plant them.
-- **The dispatcher's git never runs where a run wrote.** A run works in a
-  workspace, a docker volume its steps clone into and bundle from, each in
-  a container ([`DockerWorkspace`](../internal/dispatch/docker.go)); what
-  the host reads of a run's work it reads from the fetched commit. A
-  repo's mirror, `~/.factory/mirrors/<repo>`, is synced from the host
-  repo's own fetch, so making it needs no credentials either
-  ([`gitx.Repo.SyncMirror`](../internal/gitx/mirror.go)).
-- **A bead keeps its workspace while it is in implement; nothing else
-  does.** A stopped or failed run's commits and session are there for the
-  next; the workspace goes when the bead is handed over, dropped or closed.
-  Each review and refinement round clones afresh, and the dispatcher's start
-  removes those rounds' workspaces and every agent container left running.
-  A docker failure to run a step or the agent is an interruption, not the
-  run's failure ([`pipeline.InfraFailure`](../internal/pipeline/container.go)).
+- **The dispatcher's git never runs where a run wrote.** Git in a run's
+  clone runs in a container step ([`DockerWorkspace`](../internal/dispatch/docker.go));
+  the host reads only the commits it fetched. The mirror is synced from the
+  host repo's own fetch, so it needs no credentials either.
+- **A bead keeps its workspace until it closes.** Each review and CI round
+  then finds its clone set up and its session there, which saves a clone,
+  a setup and a cold session per round
+  ([`pipeline.LeftoverWorkspaces`](../internal/pipeline/container.go)).
+  Reviews and refinements start clean each time.
+- **The runtime's failures are interruptions, up to a point.** A run
+  docker fails is tried again, not counted against the bead, until it has
+  happened too often in a row; then the lead is asked
+  ([`pipeline.InfraQuestion`](../internal/pipeline/container.go)).
 - **Changes to `.github/` need the bead's say-so.** Workflows run with the
   repo's secrets, so a run whose commits touch `.github/` hands nothing
   over unless the bead is labelled `allow:github`; otherwise the lead is
   asked ([`pipeline.GuardWorkflows`](../internal/pipeline/container.go)).
 - **There is no switch back to the host.** `factory run` refuses to start
-  until `factory doctor` passes. agy's usage probe still runs on the host,
-  signed in there.
+  until `factory doctor` passes. One agy call is not contained yet: the
+  probe of a paused quota between runs (`Agy.Probe`) runs agy on the host,
+  signed in there; the quota check after a run runs in the run's container.
 - **A repo's recipe adds tools, never permissions.** Its
   `.devcontainer/devcontainer.json` names an image or a Dockerfile; the
   runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).

@@ -55,10 +55,10 @@ type Workspace interface {
 	Sweep(ctx context.Context) error
 }
 
-// Workspace ids: one per bead for implement runs, kept while the bead is in
-// implement so a stopped or failed run's work and session are found by the
-// next; one per review and refinement round, fresh each time. Each starts
-// with the repo, since docker volumes are shared by every repo.
+// Workspace ids: one per bead for implement runs, kept until the bead closes
+// (pipeline.LeftoverWorkspaces); one per review and refinement round, fresh
+// each time. Each starts with the repo, since docker volumes are shared by
+// every repo.
 var wsName = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 func wsPrefix(r *Repo) string {
@@ -69,8 +69,10 @@ func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + "review." + be
 func refineWS(r *Repo) string              { return wsPrefix(r) + "refine" }
 
 // Host refs of a bead's workspace: headRef holds its branch's head as last
-// fetched from it; baseRef the base branch's head when it was cloned, a
-// commit its clone has, which a bundle of its branch starts from.
+// fetched from it; baseRef what a bundle of its branch starts from, a commit
+// its clone has: the base branch's head in the mirror it was just cloned
+// from, then each head pushed from it. A run that pruned that commit makes
+// the bundle step fail, and is told so.
 func headRef(bead string) string { return "refs/factory/head/" + bead }
 func baseRef(bead string) string { return "refs/factory/base/" + bead }
 
