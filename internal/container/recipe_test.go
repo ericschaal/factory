@@ -8,32 +8,6 @@ import (
 	"testing"
 )
 
-func TestStripJSONC(t *testing.T) {
-	for name, c := range map[string]struct{ in, want string }{
-		"plain":              {`{"a": 1}`, `{"a": 1}`},
-		"line comment":       {"{\"a\": 1 // one\n}", "{\"a\": 1 \n}"},
-		"block comment":      {`{/* x */"a": 1}`, `{ "a": 1}`},
-		"comment in string":  {`{"a": "// not /* a */ comment"}`, `{"a": "// not /* a */ comment"}`},
-		"escaped quote":      {`{"a": "x\" // y"}`, `{"a": "x\" // y"}`},
-		"trailing commas":    {"{\"a\": [1, 2,\n], \"b\": 3, }", "{\"a\": [1, 2\n], \"b\": 3 }"},
-		"comma in string":    {`{"a": ",}"}`, `{"a": ",}"}`},
-		"comma then comment": {"{\"a\": 1, // last\n}", "{\"a\": 1 \n}"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got, err := stripJSONC([]byte(c.in))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != c.want {
-				t.Errorf("got %q, want %q", got, c.want)
-			}
-		})
-	}
-	if _, err := stripJSONC([]byte(`{"a": 1 /* open`)); err == nil {
-		t.Error("unterminated comment: no error")
-	}
-}
-
 // writeFiles writes files (path relative to dir, to content) under dir.
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
@@ -143,7 +117,7 @@ func TestLoadRecipe(t *testing.T) {
 		},
 		"not json": {
 			files: map[string]string{".devcontainer/devcontainer.json": `{"image": `},
-			want:  want{err: "unexpected end"},
+			want:  want{err: "unexpected EOF"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

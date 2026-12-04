@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/tailscale/hujson"
 )
 
 // RecipePath is where a repo keeps its image recipe, relative to its root.
@@ -64,7 +66,7 @@ func LoadRecipe(repoDir string) (Recipe, error) {
 	if err != nil {
 		return Recipe{}, err
 	}
-	b, err = stripJSONC(b)
+	b, err = hujson.Standardize(b)
 	if err != nil {
 		return Recipe{}, fmt.Errorf("%s: %w", RecipePath, err)
 	}
@@ -126,70 +128,4 @@ func inRepo(root, dir, p string) (string, error) {
 func within(root, p string) bool {
 	rel, err := filepath.Rel(root, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// stripJSONC turns JSON with comments into JSON: it blanks // and /* */
-// comments and drops trailing commas, leaving strings alone.
-func stripJSONC(b []byte) ([]byte, error) {
-	out := make([]byte, 0, len(b))
-	for i := 0; i < len(b); i++ {
-		switch c := b[i]; {
-		case c == '"':
-			end := stringEnd(b, i)
-			out = append(out, b[i:end]...)
-			i = end - 1
-		case c == '/' && i+1 < len(b) && b[i+1] == '/':
-			for i < len(b) && b[i] != '\n' {
-				i++
-			}
-			if i < len(b) {
-				out = append(out, '\n')
-			}
-		case c == '/' && i+1 < len(b) && b[i+1] == '*':
-			end := strings.Index(string(b[i+2:]), "*/")
-			if end < 0 {
-				return nil, errors.New("unterminated /* comment")
-			}
-			out = append(out, ' ')
-			i += 2 + end + 1
-		default:
-			out = append(out, c)
-		}
-	}
-	// Comments are gone, so only strings can hide a comma now.
-	res := make([]byte, 0, len(out))
-	for i := 0; i < len(out); i++ {
-		c := out[i]
-		if c == '"' {
-			end := stringEnd(out, i)
-			res = append(res, out[i:end]...)
-			i = end - 1
-			continue
-		}
-		if c == ',' {
-			j := i + 1
-			for j < len(out) && strings.IndexByte(" \t\r\n", out[j]) >= 0 {
-				j++
-			}
-			if j < len(out) && (out[j] == '}' || out[j] == ']') {
-				continue
-			}
-		}
-		res = append(res, c)
-	}
-	return res, nil
-}
-
-// stringEnd returns the index just past the JSON string starting at b[i],
-// or len(b) when it is not closed.
-func stringEnd(b []byte, i int) int {
-	for j := i + 1; j < len(b); j++ {
-		switch b[j] {
-		case '\\':
-			j++
-		case '"':
-			return j + 1
-		}
-	}
-	return len(b)
 }
