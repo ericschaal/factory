@@ -875,6 +875,13 @@ func TestBeadClones(t *testing.T) {
 	// WorktreesDir is not a bead's.
 	run(t, dir, "worktree", "add", "--quiet", "-b", "bead/old", r.WorktreePath("bead-0"), "main")
 	run(t, dir, "worktree", "add", "--quiet", "-b", "elsewhere", filepath.Join(t.TempDir(), "elsewhere"), "main")
+	// A linked worktree whose .git holds a relative gitdir (what
+	// worktree.useRelativePaths writes) is read the same: listed with its
+	// branch when on one, left out when detached.
+	run(t, dir, "worktree", "add", "--quiet", "-b", "bead/rel", r.WorktreePath("bead-3"), "main")
+	run(t, dir, "worktree", "add", "--quiet", "--detach", r.WorktreePath("bead-4"), "main")
+	relativeGitdir(t, r.WorktreePath("bead-3"))
+	relativeGitdir(t, r.WorktreePath("bead-4"))
 
 	// A clone whose removal stopped halfway has no HEAD left.
 	if err := os.MkdirAll(filepath.Join(r.WorktreePath("bead-2"), "left"), 0o755); err != nil {
@@ -885,9 +892,37 @@ func TestBeadClones(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []BeadClone{{Name: "bead-0", Branch: "bead/old"}, {Name: "bead-1", Branch: "bead/other"}, {Name: "bead-2"}}
+	want := []BeadClone{{Name: "bead-0", Branch: "bead/old"}, {Name: "bead-1", Branch: "bead/other"}, {Name: "bead-2"}, {Name: "bead-3", Branch: "bead/rel"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("BeadClones = %v, want %v", got, want)
+	}
+}
+
+// relativeGitdir rewrites the .git file of the linked worktree at path so its
+// gitdir is relative to path, as git does under worktree.useRelativePaths.
+func relativeGitdir(t *testing.T, path string) {
+	t.Helper()
+	gitFile := filepath.Join(path, ".git")
+	b, err := os.ReadFile(gitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both ends with symlinks resolved, so the path is short like git's
+	// (../../repo/.git/worktrees/<name>) instead of climbing to /.
+	from, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := filepath.EvalSymlinks(strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(from, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gitFile, []byte("gitdir: "+rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

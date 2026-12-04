@@ -419,6 +419,9 @@ func (r *Repo) BeadClones() ([]BeadClone, error) {
 		if isLinkedWorktree(path) {
 			b, _ := os.ReadFile(gitDir)
 			gitDir = strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+			if !filepath.IsAbs(gitDir) {
+				gitDir = filepath.Join(path, gitDir)
+			}
 		}
 		head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
 		branch, onBranch := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
