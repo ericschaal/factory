@@ -1,0 +1,157 @@
+// Package beadtype holds the bead data the factory reads and its labels.
+// It starts no processes, so internal/pipeline can decide on beads without
+// linking the bd client in internal/beads.
+package beadtype
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Stage labels.
+const (
+	StageImplement = "stage:implement"
+	StageCI        = "stage:ci"
+	StageReview    = "stage:review"
+	StageChanges   = "stage:changes"
+	StageMerge     = "stage:merge"
+	NeedsHuman     = "needs-human"
+	// DropRequested asks the dispatcher to drop the bead; its tick carries
+	// the drop out, so nothing else races its claims.
+	DropRequested = "drop-requested"
+	// TierAdvanced runs the bead's implement runs on the advanced models.
+	// The planner sets it on a bead it judges hard; an implementer sets it,
+	// once, by handing the bead up.
+	TierAdvanced = "tier:advanced"
+)
+
+// Stages are the stages a bead moves through once planned, in pipeline
+// order.
+var Stages = []string{StageImplement, StageCI, StageReview, StageChanges, StageMerge}
+
+// InPipeline reports whether label is one of Stages.
+func InPipeline(label string) bool {
+	return slices.Contains(Stages, label)
+}
+
+// A factory plan conversation holds the beads it files or grooms until the
+// lead answers: each carries DraftOf(the conversation), and DraftFiled when
+// the conversation created it, ready or not. Draft labels the ready ones,
+// out of the pipeline until the lead's go queues them; they also carry
+// DraftTo(the stage go gives them) and, when go adopts a branch,
+// DraftBranch(the branch).
+const (
+	Draft       = "draft"
+	DraftFiled  = "draft-filed"
+	draftOf     = "draft-of:"
+	draftTo     = "draft-to:"
+	draftBranch = "draft-branch:"
+)
+
+// DraftOf is the label naming a draft's conversation.
+func DraftOf(conversation string) string { return draftOf + conversation }
+
+// DraftTo is the label naming the stage a draft is queued to.
+func DraftTo(stage string) string { return draftTo + stage }
+
+// DraftBranch is the label naming the branch a draft adopts on go.
+func DraftBranch(branch string) string { return draftBranch + branch }
+
+// Bead is the part of `bd show --json` the dispatcher reads.
+type Bead struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Description, Design and AcceptanceCriteria come with Show only.
+	Description        string    `json:"description"`
+	Design             string    `json:"design"`
+	AcceptanceCriteria string    `json:"acceptance_criteria"`
+	Status             string    `json:"status"`
+	Priority           int       `json:"priority"`
+	Type               string    `json:"issue_type"`
+	Assignee           string    `json:"assignee"`
+	Labels             []string  `json:"labels"`
+	Parent             string    `json:"parent"`
+	CreatedAt          time.Time `json:"created_at"`
+	CreatedBy          string    `json:"created_by"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	StartedAt          time.Time `json:"started_at"`
+	CloseReason        string    `json:"close_reason"`
+	Dependencies       []Dep     `json:"dependencies"`
+	DependentCount     int       `json:"dependent_count"`
+	CommentCount       int       `json:"comment_count"`
+	// Metadata is the bead's custom metadata by key; the dispatcher keeps its
+	// state under MetaKey.
+	Metadata map[string]json.RawMessage `json:"metadata"`
+}
+
+// Dep is one of a bead's dependencies, as bd list shows it.
+type Dep struct {
+	DependsOn string `json:"depends_on_id"`
+	Type      string `json:"type"`
+}
+
+// MetaKey is the metadata key that holds the dispatcher's state for a bead.
+const MetaKey = "factory"
+
+// Has reports whether the bead has a label.
+func (b *Bead) Has(label string) bool {
+	for _, l := range b.Labels {
+		if l == label {
+			return true
+		}
+	}
+	return false
+}
+
+// Stage returns the bead's stage label, "" if none.
+func (b *Bead) Stage() string { return b.prefixed("stage:") }
+
+// Area returns the area: label value, "" if none.
+func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "area:") }
+
+// ModelOverride returns the model: label value, "" if none.
+func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
+
+// DraftConversation is the planning conversation holding the bead, "" for
+// none.
+func (b *Bead) DraftConversation() string { return strings.TrimPrefix(b.prefixed(draftOf), draftOf) }
+
+// DraftStage is the stage the lead's go gives the draft.
+func (b *Bead) DraftStage() string { return strings.TrimPrefix(b.prefixed(draftTo), draftTo) }
+
+// DraftBranch is the branch the lead's go adopts for the draft, "" for none.
+func (b *Bead) DraftBranch() string {
+	return strings.TrimPrefix(b.prefixed(draftBranch), draftBranch)
+}
+
+// DraftLabels are the bead's labels that a planning conversation holds it by.
+func (b *Bead) DraftLabels() []string {
+	var out []string
+	for _, l := range b.Labels {
+		if l == Draft || l == DraftFiled || strings.HasPrefix(l, draftOf) || strings.HasPrefix(l, draftTo) ||
+			strings.HasPrefix(l, draftBranch) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (b *Bead) prefixed(p string) string {
+	for _, l := range b.Labels {
+		if strings.HasPrefix(l, p) {
+			return l
+		}
+	}
+	return ""
+}
+
+// Spec is a bead to file with its planning fields.
+type Spec struct {
+	Title, Type, Description, Acceptance, Design string
+	Status                                       string // bd's initial status; "" is open
+	Priority                                     int
+	Labels, Deps                                 []string
+	Parent                                       string
+}
