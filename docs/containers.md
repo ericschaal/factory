@@ -37,4 +37,4 @@ the commands that create it.
 **Linux:** plain Docker, with the firewall script run on the host at every
 boot. Rootless Docker is not verified yet.
 
-Then run `factory doctor` until every check says ok.
+Then run `factory doctor` until it passes.

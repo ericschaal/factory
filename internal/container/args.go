@@ -14,8 +14,8 @@ import (
 
 // Where a run's containers see things.
 const (
-	// Network is the bridge agent containers run on: internet only, with no
-	// way to each other, the host or the local network.
+	// Network is the bridge agent containers run on, with no traffic between
+	// them; the firewall keeps it off the host and the LAN (factory doctor).
 	Network   = "factory-runs"
 	WorkDir   = "/work"      // the run volume
 	RepoDir   = "/work/repo" // the run's clone, in the run volume
