@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -10,17 +9,9 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 )
 
-// DecideImplement turns b's checked implement result into the action to take
-// on the bead and the handoff line for its run record. changed is every path
-// the branch changes since it left the base: a done result is handed on (a
-// Move) only when PushHold lets the branch be pushed, else the lead is asked.
-func DecideImplement(b *beadtype.Bead, out contract.Implement, changed []string) (Action, string) {
-	stage := b.Stage()
-	if out.Outcome == "done" {
-		if hold := PushHold(b, changed); hold != nil {
-			return *hold, hold.Handoff
-		}
-	}
+// DecideImplement turns a checked implement result at stage into the action
+// to take on the bead and the handoff line for its run record.
+func DecideImplement(stage string, out contract.Implement) (Action, string) {
 	switch out.Outcome {
 	case "flaky":
 		handoff := "flaky"
@@ -39,40 +30,6 @@ func DecideImplement(b *beadtype.Bead, out contract.Implement, changed []string)
 	default:
 		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
 	}
-}
-
-// PushHold asks the lead about a branch that must not be pushed as it is, nil
-// when it may be: GitHub runs what is under .github/ with the repository's
-// secrets as soon as the branch is pushed, so only a bead labelled
-// beadtype.AreaCI may change it. changed is every path the branch changes.
-func PushHold(b *beadtype.Bead, changed []string) *Escalate {
-	if b.Has(beadtype.AreaCI) {
-		return nil
-	}
-	var ci []string
-	for _, p := range changed {
-		if p == ".github" || strings.HasPrefix(p, ".github/") {
-			ci = append(ci, p)
-		}
-	}
-	if len(ci) == 0 {
-		return nil
-	}
-	const show = 10
-	files := strings.Join(ci[:min(len(ci), show)], ", ")
-	if more := len(ci) - show; more > 0 {
-		files += fmt.Sprintf(" and %d more", more)
-	}
-	return &Escalate{Handoff: "not pushed: the branch changes .github/ and the bead is not labelled " + beadtype.AreaCI + ": " + files,
-		Question: &contract.Question{
-			Proposal: "I'll have the next run take every change under .github/ out of the branch, so the rest of the work can be pushed.",
-			Ask: "The run changed files under .github/, which GitHub runs with the repository's secrets once the branch is pushed, and the bead is not labelled " +
-				beadtype.AreaCI + ", so I did not push it. The files: " + files + ".",
-			Options: []contract.Option{
-				{Choice: "Take every change under .github/ out of the branch, and say in the result what was left out", Consequence: "the next run reverts them and the rest is pushed."},
-				{Choice: "Read the changes in the bead's worktree, label the bead " + beadtype.AreaCI + ", then answer", Consequence: "the branch is pushed with them, and they run in CI with the repository's secrets.", Lead: contract.LeadActs},
-			},
-			Pick: "A", Why: "nothing a run wrote reaches the repository's secrets before you have read it."}}
 }
 
 // Why a bead is at stage:changes, read from the record that sent it there.

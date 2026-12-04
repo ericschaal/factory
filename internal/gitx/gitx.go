@@ -370,16 +370,6 @@ func (r *Repo) Changed(ctx context.Context, from, to string) ([]string, error) {
 	return strings.Split(out, "\n"), nil
 }
 
-// BranchPaths lists every path head adds, changes or deletes since it left
-// base. A rename counts as both its paths, and no name is quoted.
-func (r *Repo) BranchPaths(ctx context.Context, base, head string) ([]string, error) {
-	out, err := r.gitRaw(ctx, "diff", "--name-only", "--no-renames", "-z", base+"..."+head)
-	if err != nil {
-		return nil, err
-	}
-	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), nil
-}
-
 // State is what a worktree's git says after a run.
 type State struct {
 	Head  string // HEAD sha

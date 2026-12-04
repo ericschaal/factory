@@ -49,12 +49,6 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   brief and returns a result typed by [internal/contract](../internal/contract),
   checked before it is applied. Agents may not push, write to PRs or run bd,
   so nothing bypasses that check.
-- **A run does not change CI unless its bead is about CI.** GitHub runs
-  what a pushed branch has under `.github/` with the repository's secrets,
-  outside any sandbox, so such a branch is pushed only for a bead labelled
-  `area:ci`; for any other the lead is asked first
-  ([`pipeline.PushHold`](../internal/pipeline/implement.go)). A workflow that
-  runs the PR's own code with secrets is still open to that code.
 - **Approval is derived, not stored**
   ([`gitx.CleanUpdate`](../internal/gitx/gitx.go)): the last review said
   `merge` and the head is the reviewed head or exactly it merged with the

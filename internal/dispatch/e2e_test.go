@@ -286,10 +286,7 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 		}
 		writeFile(h.t, filepath.Join(s.Dir, f[0]), f[1])
 		git("add", ".")
-		// A run after the lead's answer finds the work committed already.
-		if git("status", "--porcelain") != "" {
-			git("commit", "-qm", "feat: "+in.Bead.ID)
-		}
+		git("commit", "-qm", "feat: "+in.Bead.ID)
 	}
 	for _, c := range in.Criteria {
 		out.Criteria = append(out.Criteria, contract.Evidence{N: c.N, Evidence: "fake test"})
@@ -701,91 +698,6 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 	h.until("ran again", 5, func() bool { return len(runs()) > n })
 	if got, want := runs()[n], chose+"\n\nUse the other API."; got != want {
 		t.Errorf("the run after the answer got %q, want %q", got, want)
-	}
-}
-
-// A branch that changes .github/ is not pushed for a bead that is not about
-// CI: the lead is asked, with the files. Once they label the bead area:ci
-// and answer, the next run's branch is pushed.
-func TestE2ECIChangeWaitsForTheLead(t *testing.T) {
-	h := newHarness(t, 1, true)
-	const file = ".github/workflows/leak.yml"
-	id := h.bead("Speed up CI", file, "on: pull_request\n")
-	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
-	unpushed := func() {
-		t.Helper()
-		if out, err := h.gh.git("rev-parse", "--verify", "--quiet", "refs/heads/bead/"+id); err == nil {
-			t.Fatalf("the branch was pushed at %s", out)
-		}
-		h.gh.mu.Lock()
-		defer h.gh.mu.Unlock()
-		if p := h.gh.find("bead/" + id); p != nil {
-			t.Fatalf("a PR was opened: %+v", p)
-		}
-	}
-	unpushed()
-	if got := h.press(id, "more"); !strings.Contains(got, file) {
-		t.Errorf("Tell me more does not name the file:\n%s", got)
-	}
-	recs := h.records(id)
-	if last := recs[len(recs)-1]; last.Skill != runrec.SkillImplement || last.Outcome != beads.NeedsHuman || !strings.Contains(last.Handoff, file) {
-		t.Errorf("the run's record: %+v", last)
-	}
-
-	// Labelling alone starts nothing: the lead still answers.
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.AreaCI}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.press(id, "B"); !strings.Contains(got, "noted") {
-		t.Errorf("B replied %q", got)
-	}
-	h.startsNone(2)
-	unpushed()
-	if _, err := Answer(h.ctx, h.r, id, "Labelled."); err != nil {
-		t.Fatal(err)
-	}
-	h.until("merged", 30, h.closed(id))
-	if got, err := h.gh.git("ls-tree", "-r", "--name-only", "main"); err != nil || !strings.Contains(got, file) {
-		t.Errorf("main lacks %s: %v\n%s", file, err, got)
-	}
-}
-
-// A run that moves the local origin/main onto its own .github/ commit, so
-// that the branch seems to change nothing there, is held all the same. On the
-// lead's OK the next run takes the change out, and the rest is pushed.
-func TestE2ECIChangeTakenOutOnOK(t *testing.T) {
-	h := newHarness(t, 1, true)
-	const file = ".github/workflows/leak.yml"
-	id := h.bead("Speed up CI", file, "on: pull_request\n")
-	var answers []string
-	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
-		if in.Mode != "new" || s.Resume {
-			return
-		}
-		git := func(args ...string) string { return run(t, s.Dir, "git", args...) }
-		answers = append(answers, in.Answer)
-		if in.Answer == "" {
-			git("update-ref", "refs/remotes/origin/main", "HEAD")
-			writeFile(t, filepath.Join(s.Dir, "rest.txt"), "rest\n")
-			git("add", ".")
-		} else {
-			git("rm", "-q", file)
-		}
-		git("commit", "-qm", "more: "+in.Bead.ID)
-		out.Tested = git("rev-parse", "HEAD")
-	}
-	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
-	if out, err := h.gh.git("rev-parse", "--verify", "--quiet", "refs/heads/bead/"+id); err == nil {
-		t.Fatalf("the branch was pushed at %s", out)
-	}
-	h.press(id, "ok")
-	h.until("merged", 30, h.closed(id))
-	got, err := h.gh.git("ls-tree", "-r", "--name-only", "main")
-	if err != nil || strings.Contains(got, file) || !strings.Contains(got, "rest.txt") {
-		t.Errorf("main should hold rest.txt and not %s: %v\n%s", file, err, got)
-	}
-	if len(answers) != 2 || !strings.Contains(answers[1], ".github/") {
-		t.Errorf("the runs' answers from the lead: %q", answers)
 	}
 }
 
