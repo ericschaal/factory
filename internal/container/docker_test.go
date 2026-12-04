@@ -320,3 +320,90 @@ func TestHostEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestMergeStep merges the base into a run's clone for real: a clean merge,
+// one already done, and one that stops on conflicts and stays stopped.
+func TestMergeStep(t *testing.T) {
+	d := needDocker(t)
+	ctx := context.Background()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	build := t.TempDir()
+	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(testDockerfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "host")
+	gitIn(t, filepath.Dir(host), "init", "--quiet", "-b", "main", host)
+	commit := func(file, body, msg string) string {
+		if err := os.WriteFile(filepath.Join(host, file), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, host, "add", file)
+		gitIn(t, host, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", msg)
+		return gitIn(t, host, "rev-parse", "HEAD")
+	}
+	commit("f", "one\n", "base")
+	gitIn(t, host, "branch", "bead/x")
+	gitIn(t, host, "branch", "bead/y")
+	gitIn(t, host, "checkout", "--quiet", "bead/x")
+	commit("x", "x\n", "x")
+	gitIn(t, host, "checkout", "--quiet", "bead/y")
+	commit("f", "why\n", "y")
+	gitIn(t, host, "checkout", "--quiet", "main")
+	base := commit("f", "main\n", "main moves")
+	mirror := filepath.Join(sharedDir(t, d), "repo.git")
+	gitIn(t, host, "clone", "--quiet", "--mirror", host, mirror)
+
+	merge := func(branch string) string {
+		b := make([]byte, 4)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		id := "itest-" + hex.EncodeToString(b)
+		t.Cleanup(func() {
+			for _, s := range []string{"clone", "merge"} {
+				_ = d.Remove(context.Background(), Name(id)+"-"+s)
+			}
+			if err := d.VolumeRemove(context.Background(), Volume(id)); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+			t.Fatal(err)
+		}
+		s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
+		clone, err := CloneArgs(s, mirror, branch, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Run(ctx, clone...); err != nil {
+			t.Fatal(err)
+		}
+		args, err := MergeArgs(s, mirror, "main", base, "Factory", "factory@localhost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for range 2 {
+			out, err := d.Output(ctx, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := ParseMerge(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, r)
+		}
+		return strings.Join(got, ",")
+	}
+	if got := merge("bead/x"); got != "clean,uptodate" {
+		t.Errorf("bead/x: %s, want clean then uptodate", got)
+	}
+	if got := merge("bead/y"); got != "conflicts,conflicts" {
+		t.Errorf("bead/y: %s, want conflicts twice", got)
+	}
+}

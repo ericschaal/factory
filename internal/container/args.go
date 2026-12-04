@@ -316,6 +316,63 @@ func InputArgs(s Step, name string) ([]string, error) {
 	return s.args("input", stepOpts{rw: true, stdin: true}, inputScript, name)
 }
 
+// mergeScript merges the base branch's commit ($1) into the clone's branch,
+// after fetching the base branch ($2) from the mirror, as the identity $3 <$4>,
+// and prints "clean", "conflicts" (left in place for the run to resolve) or
+// "uptodate". A merge an earlier run left unfinished counts as conflicts. The
+// clone's own hooks and fsmonitor stay off: the step merges, nothing else.
+const mergeScript = `set -eu
+name=$3 email=$4
+g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.file.allow=always -c user.name="$name" -c user.email="$email" "$@"; }
+cd ` + RepoDir + `
+if g rev-parse -q --verify MERGE_HEAD >/dev/null; then echo conflicts; exit 0; fi
+g fetch --quiet --no-tags ` + MirrorDir + ` "+refs/heads/$2:refs/remotes/origin/$2"
+g cat-file -e "$1^{commit}"
+if g merge-base --is-ancestor "$1" HEAD; then echo uptodate; exit 0; fi
+if g merge --quiet --no-edit "$1" >&2; then echo clean; exit 0; fi
+if g rev-parse -q --verify MERGE_HEAD >/dev/null; then echo conflicts; exit 0; fi
+exit 1`
+
+// MergeArgs merges baseCommit, the head of baseBranch in the mirror, into the
+// branch checked out in the run's clone, committing as name <email>, from a
+// container with no network, the run volume read-write and the mirror
+// read-only (see ParseMerge). It runs git in a clone the run has had, which is
+// why it runs in a container and not on the host.
+func MergeArgs(s Step, mirror, baseBranch, baseCommit, name, email string) ([]string, error) {
+	if !hexRe.MatchString(baseCommit) {
+		return nil, fmt.Errorf("base %q: not a commit id", baseCommit)
+	}
+	if err := checkRefs(baseBranch, baseCommit); err != nil {
+		return nil, err
+	}
+	if err := checkAbs("mirror", mirror); err != nil {
+		return nil, err
+	}
+	for _, v := range []string{name, email} {
+		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\n\r") {
+			return nil, fmt.Errorf("identity %q: empty or has a line break", v)
+		}
+	}
+	o := stepOpts{rw: true, mounts: []string{"type=bind,src=" + mirror + ",dst=" + MirrorDir + ",readonly"}}
+	return s.args("merge", o, mergeScript, baseCommit, baseBranch, name, email)
+}
+
+// Merge results, as the merge step prints them.
+const (
+	MergeClean     = "clean"
+	MergeConflicts = "conflicts"
+	MergeUpToDate  = "uptodate"
+)
+
+// ParseMerge reads the merge step's output.
+func ParseMerge(b []byte) (string, error) {
+	switch s := strings.TrimSuffix(string(b), "\n"); s {
+	case MergeClean, MergeConflicts, MergeUpToDate:
+		return s, nil
+	}
+	return "", fmt.Errorf("merge step: unexpected output %q", b)
+}
+
 // Where agy's home lives: a subfolder of the run volume, mounted as the
 // agent's ~/.gemini, so a later run of the session finds its conversation.
 const (
