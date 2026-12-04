@@ -53,6 +53,7 @@ const (
 	MergePending    = "merge.pending"
 	MergeRefused    = "merge.refused"
 	MergeStuck      = "merge.stuck"
+	MergeHeld       = "merge.held" // a stage:merge bead could not be observed, so no PR in its repo merges
 	StateUnreadable = "state.unreadable"
 	DropRequested   = "drop.requested"
 	DropFailed      = "drop.failed"

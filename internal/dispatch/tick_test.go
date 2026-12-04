@@ -505,3 +505,52 @@ func TestNoticeNewBeadsLogsOnceAcrossLabelChanges(t *testing.T) {
 		t.Fatalf("events = %+v, want only one bead.filed for t-1 with %s", evs, beads.StageImplement)
 	}
 }
+
+// A stage:merge bead that cannot be observed holds its repo's merge line:
+// the lead hears once per distinct error, also across a restart, with the
+// way out, and that one notice stands in for the unreadable one. A bead at
+// another stage that cannot be observed sends no merge-line notice.
+func TestE2EUnobservedMergeBeadTellsTheLeadOnce(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Held")
+	other := h.bead("Other", "other.txt", "o\n")
+	unreadable := func(id string, v int) {
+		t.Helper()
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: map[string]int{"v": v}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unreadable(id, pipeline.StateVersion+1)
+	unreadable(other, pipeline.StateVersion+1)
+	held := func() int { return strings.Count(h.n.texts(), "no PR in t merges until it is fixed") }
+
+	h.tick()
+	h.tick()
+	if n, ev := held(), len(h.beadEvents(id, events.MergeHeld)); n != 1 || ev != 1 {
+		t.Fatalf("%d merge-held notices and %d events after two ticks, want 1 and 1:\n%s", n, ev, h.n.texts())
+	}
+	texts := h.n.texts()
+	for _, want := range []string{"[t] " + id, "unreadable state", "factory drop " + id, "bd update " + id + " --unset-metadata"} {
+		if !strings.Contains(texts, want) {
+			t.Errorf("notices lack %q:\n%s", want, texts)
+		}
+	}
+	if n := strings.Count(texts, "saved progress cannot be read"); n != 1 {
+		t.Errorf("%d unreadable notices, want 1, for %s alone:\n%s", n, other, texts)
+	}
+	if ev := len(h.beadEvents(other, events.MergeHeld)); ev != 0 {
+		t.Errorf("%d merge-held events for %s at stage implement, want 0", ev, other)
+	}
+
+	h.r.Log = events.Open(h.repo, "t") // a restart reads the log again
+	h.tick()
+	if n := held(); n != 1 {
+		t.Fatalf("%d merge-held notices after a restart, want 1:\n%s", n, h.n.texts())
+	}
+
+	unreadable(id, pipeline.StateVersion+2)
+	h.tick()
+	if n, ev := held(), len(h.beadEvents(id, events.MergeHeld)); n != 2 || ev != 2 {
+		t.Errorf("%d merge-held notices and %d events after a new error, want 2 and 2:\n%s", n, ev, h.n.texts())
+	}
+}
