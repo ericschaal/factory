@@ -188,9 +188,9 @@ func claudeCmd(s Spec) []string {
 	return append(args, "--", prompt(s))
 }
 
-// ContainerArgs is the docker command line of a run in a container.
-func (c *Claude) ContainerArgs(s Spec) ([]string, error) {
-	return dockerArgs(s, claudeCmd(s), claudeVars, nil)
+// ContainerArgs is the docker command line of a run in the container name.
+func (c *Claude) ContainerArgs(s Spec, name string) ([]string, error) {
+	return dockerArgs(s, name, claudeCmd(s), claudeVars, nil)
 }
 
 // Parse reads a run's stream-json log.

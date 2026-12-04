@@ -20,9 +20,12 @@ func testContainer() *Container {
 		Limits: container.Limits{CPUs: 2, Memory: "8g", PIDs: 4096}, EnvFile: "/cfg/claude-oauth-token"}
 }
 
+const testName = "factory-r1-agent-0123abcd"
+
 // dockerHead is the start of every agent container's command line for
-// testContainer, before its env.
-var dockerHead = []string{"run", "--rm", "--init", "--name", "factory-r1", "--network", "factory-runs", "--cap-drop", "NET_RAW",
+// testContainer named testName, before its env.
+var dockerHead = []string{"run", "--rm", "--init", "--name", testName, "--label", "factory.run=r1",
+	"--network", "factory-runs", "--cap-drop", "NET_RAW",
 	"--cpus", "2", "--memory", "8g", "--pids-limit", "4096",
 	"--mount", "type=volume,src=run-r1,dst=/work",
 	"--mount", "type=bind,src=/m/repo.git,dst=/mirror,readonly"}
@@ -63,7 +66,7 @@ func TestClaudeContainerArgs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := base
 			c.edit(&s)
-			got, err := (&Claude{}).ContainerArgs(s)
+			got, err := (&Claude{}).ContainerArgs(s, testName)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +99,7 @@ func TestAgyContainerArgs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := base
 			c.edit(&s)
-			got, err := (&Agy{}).ContainerArgs(s, "go")
+			got, err := (&Agy{}).ContainerArgs(s, testName, "go")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,10 +153,11 @@ func TestContained(t *testing.T) {
 }
 
 // standInDocker puts a docker on PATH that records each call's arguments in
-// the file it returns, and its environment in env when it starts the agent
-// of run r1, which then runs until it is signalled. rm prints the name it
-// was given, as docker does for a container it removed, unless the name ends
-// in -gone.
+// the file it returns, and its environment in env when it starts an agent,
+// which then runs until it is signalled. rm prints the name it was given, as
+// docker does for a container it removed, except for runs named for what
+// goes otherwise: gone (no container), nosuch (docker's error for a missing
+// container) and down (docker cannot be reached).
 func standInDocker(t *testing.T) (calls, env string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -162,9 +166,15 @@ func standInDocker(t *testing.T) (calls, env string) {
 echo "$*" | tr '\n' ' ' | sed 's/ $//' >> ` + calls + `
 echo >> ` + calls + `
 case "$1" in
-rm) case "$3" in *-gone) ;; *) echo "$3" ;; esac ;;
+rm)
+  case "$3" in
+  factory-gone-*) ;;
+  factory-nosuch-*) echo "Error response from daemon: No such container: $3" >&2; exit 1 ;;
+  factory-down-*) echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2; exit 1 ;;
+  *) echo "$3" ;;
+  esac ;;
 run)
-  case " $* " in *" --name factory-r1 "*) env > ` + env + `; sleep 30 & wait; exit 0 ;; esac
+  case " $* " in *" --init "*) env > ` + env + `; sleep 30 & wait; exit 0 ;; esac
   [ "$2" = --interactive ] && cat > /dev/null
   ;;
 esac
@@ -191,6 +201,7 @@ func readLines(t *testing.T, path string) []string {
 // passed by name.
 func TestKillRemovesTheContainer(t *testing.T) {
 	calls, envFile := standInDocker(t)
+	// A token of the lead's that must stay behind.
 	t.Setenv("GH_TOKEN", "secret")
 	dir := t.TempDir()
 	brief := filepath.Join(dir, "brief.md")
@@ -213,17 +224,30 @@ func TestKillRemovesTheContainer(t *testing.T) {
 			t.Fatal("the agent never started")
 		}
 	}
-	if lines := readLines(t, pidPath); len(lines) != 3 || lines[1] != "docker" || lines[2] != "factory-r1" {
-		t.Errorf("pid file %q, want the pid, docker and factory-r1", lines)
+	lines := readLines(t, pidPath)
+	if len(lines) != 3 || lines[1] != "docker" || !container.IsAgentName(lines[2]) || !strings.HasPrefix(lines[2], "factory-r1-agent-") {
+		t.Fatalf("pid file %q, want the pid, docker and an agent container of r1", lines)
 	}
+	name := lines[2]
 	r.Kill()
 	if !r.Wait().Killed {
 		t.Error("the run is not marked killed")
 	}
 	got := readLines(t, calls)
-	if len(got) < 3 || !strings.HasPrefix(got[0], "run --interactive --rm --name factory-r1-input ") ||
-		!strings.HasPrefix(got[1], "run --rm --init --name factory-r1 ") || !slices.Contains(got[2:], "rm --force factory-r1") {
+	rms := 0
+	for _, c := range got {
+		if c == "rm --force "+name {
+			rms++
+		}
+	}
+	// The run's exit removes the container; Kill does not again.
+	if len(got) != 3 || !strings.HasPrefix(got[0], "run --interactive --rm --name factory-r1-input ") ||
+		!strings.HasPrefix(got[1], "run --rm --init --name "+name+" --label factory.run=r1 ") || rms != 1 ||
+		strings.Contains(got[1], "GH_TOKEN") {
 		t.Errorf("docker calls:\n%s", strings.Join(got, "\n"))
+	}
+	if _, err := os.Stat(pidPath); err == nil {
+		t.Error("the pid file outlived the run")
 	}
 	env := readLines(t, envFile)
 	if !slices.Contains(env, "CLAUDE_CONFIG_DIR=/work/.claude-config") {
@@ -241,8 +265,49 @@ func TestKillRemovesTheContainer(t *testing.T) {
 	}
 }
 
+// A container that cannot be removed keeps the pid file, for KillStale, and
+// Kill tries again; the run's log says why.
+func TestKillKeepsThePIDFileWhenRemovalFails(t *testing.T) {
+	calls, envFile := standInDocker(t)
+	dir := t.TempDir()
+	ctr := testContainer()
+	ctr.RunID = "down-r1"
+	pidPath, logPath := filepath.Join(dir, "run.pid"), filepath.Join(dir, "run.log")
+	r, err := (&Claude{}).Start(context.Background(), Spec{Model: "m", Prompt: "p", Container: ctr, LogPath: logPath, PIDPath: pidPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(envFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the agent never started")
+		}
+	}
+	r.Kill()
+	r.Wait()
+	rms := 0
+	for _, c := range readLines(t, calls) {
+		if strings.HasPrefix(c, "rm --force factory-down-r1-agent-") {
+			rms++
+		}
+	}
+	if rms != 2 {
+		t.Errorf("docker rm called %d times, want 2: at the exit and in Kill", rms)
+	}
+	if _, err := os.Stat(pidPath); err != nil {
+		t.Errorf("the pid file is gone with the container still there: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "factory: removing container factory-down-r1-agent-") {
+		t.Errorf("the log does not say the removal failed:\n%s", b)
+	}
+}
+
 // KillStale removes a run's container whether or not its docker CLI is
-// still there, and reads pid files of the older formats.
+// still there, keeps the pid file until it has, and reads pid files of the
+// older formats.
 func TestKillStaleRemovesTheContainer(t *testing.T) {
 	calls, _ := standInDocker(t)
 	gone := func(t *testing.T) int { // the pid of a process that has exited
@@ -260,12 +325,16 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 		wantRm   bool
 		keepFile bool
 	}{
-		"live CLI":                {live: true, ctr: "factory-r2", bin: "docker", want: true, wantRm: true},
-		"CLI gone, container on":  {ctr: "factory-r3", bin: "docker", want: true, wantRm: true},
-		"CLI and container gone":  {ctr: "factory-r4-gone", bin: "docker", wantRm: true},
+		"live CLI":                {live: true, ctr: "factory-r2-agent-0123abcd", bin: "docker", want: true, wantRm: true},
+		"CLI gone, container on":  {ctr: "factory-r3-agent-0123abcd", bin: "docker", want: true, wantRm: true},
+		"CLI and container gone":  {ctr: "factory-gone-agent-0123abcd", bin: "docker", wantRm: true},
+		"docker says no such":     {ctr: "factory-nosuch-agent-0123abcd", bin: "docker", wantRm: true},
+		"docker down":             {ctr: "factory-down-agent-0123abcd", bin: "docker", wantRm: true, keepFile: true},
+		"live CLI, docker down":   {live: true, ctr: "factory-down-agent-0123abcd", bin: "docker", want: true, wantRm: true, keepFile: true},
 		"host run":                {bin: "claude", keepFile: true},
-		"not a run's container":   {ctr: "evil", bin: "docker", keepFile: true},
+		"compose container":       {ctr: "factory-web-1", bin: "docker", keepFile: true},
 		"container option as one": {ctr: "--all", bin: "docker", keepFile: true},
+		"bare run name":           {ctr: "factory-r1", bin: "docker", keepFile: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
@@ -321,7 +390,8 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 // fakeImage is a tiny image set up as the factory's are (user agent, /work
 // and ~/.gemini owned by it) whose claude and agy are scripts that print a
 // stream-json run reporting what they saw: their input file, environment,
-// working folder and agy's sign-in. A prompt of "sleep" makes them hang.
+// working folder and agy's sign-in. A prompt of "sleep" makes claude hang,
+// deaf to SIGTERM, so only removing its container stops it.
 const fakeImage = "factory-itest-agent"
 
 const fakeDockerfile = `FROM alpine:3.22
@@ -338,7 +408,7 @@ for a in "$@"; do
   case "$prev" in --session-id|--resume) sid=$a ;; esac
   prev=$a; last=$a
 done
-[ "$last" = sleep ] && exec sleep 60
+if [ "$last" = sleep ]; then trap '' TERM; exec sleep 300; fi
 printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake"}\n' "$sid"
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"%s|%s|%s|%s|%s"}\n' \
   "$sid" "$(cat /work/.factory/brief.md)" "$CLAUDE_CONFIG_DIR" "$FAKE_TOKEN" "$(pwd)" "${GH_TOKEN:-none}"
@@ -440,13 +510,22 @@ func TestContainerRun(t *testing.T) {
 	}
 	t.Setenv("GH_TOKEN", "secret")
 
+	// agents lists the run's agent containers, by their label.
+	agents := func(t *testing.T, id string) []string {
+		t.Helper()
+		out, err := d.Output(ctx, "ps", "--all", "--quiet", "--filter", "label="+container.RunLabel+"="+id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(out))
+	}
 	// newRun makes a run's volume with its clone's folder, as the clone step
 	// leaves it.
 	newRun := func(t *testing.T, name string) *Container {
 		t.Helper()
 		id := "itest-" + name + "-" + suffix
 		t.Cleanup(func() {
-			for _, c := range []string{container.Name(id), container.Name(id) + "-input", container.Name(id) + "-seed"} {
+			for _, c := range append(agents(t, id), container.Name(id)+"-input", container.Name(id)+"-seed") {
 				if err := d.Remove(context.Background(), c); err != nil {
 					t.Error(err)
 				}
@@ -500,11 +579,7 @@ func TestContainerRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		running := func() bool {
-			out, err := d.Output(ctx, "container", "inspect", "--format", "{{.State.Running}}", container.Name(ctr.RunID))
-			return err == nil && strings.TrimSpace(string(out)) == "true"
-		}
-		for deadline := time.Now().Add(30 * time.Second); !running(); time.Sleep(200 * time.Millisecond) {
+		for deadline := time.Now().Add(30 * time.Second); len(agents(t, ctr.RunID)) == 0; time.Sleep(200 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatal("the agent's container never ran")
 			}
@@ -513,8 +588,8 @@ func TestContainerRun(t *testing.T) {
 		if !r.Wait().Killed {
 			t.Error("the run is not marked killed")
 		}
-		if _, err := d.Output(ctx, "container", "inspect", container.Name(ctr.RunID)); err == nil {
-			t.Error("the agent's container outlived Kill")
+		if left := agents(t, ctr.RunID); len(left) > 0 {
+			t.Errorf("the agent's container %v outlived Kill", left)
 		}
 	})
 }

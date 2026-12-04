@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -65,11 +64,11 @@ func (c *Container) deliver(ctx context.Context) error {
 	return nil
 }
 
-// dockerArgs is the docker command line that runs cmd as s's agent, with
-// vars (KEY=value) and s.Env set in its container and mounts added. The
-// values travel in the docker CLI's environment (containerEnv): the command
-// line names them only.
-func dockerArgs(s Spec, cmd, vars []string, mounts []container.SubpathMount) ([]string, error) {
+// dockerArgs is the docker command line that runs cmd as s's agent in the
+// container name, with vars (KEY=value) and s.Env set in it and mounts
+// added. The values travel in the docker CLI's environment (containerEnv):
+// the command line names them only.
+func dockerArgs(s Spec, name string, cmd, vars []string, mounts []container.SubpathMount) ([]string, error) {
 	c := s.Container
 	var names []string
 	for _, kv := range slices.Concat(vars, s.Env) {
@@ -81,7 +80,7 @@ func dockerArgs(s Spec, cmd, vars []string, mounts []container.SubpathMount) ([]
 			names = append(names, k)
 		}
 	}
-	return container.AgentArgs(container.Agent{RunID: c.RunID, Image: c.Image, Mirror: c.Mirror,
+	return container.AgentArgs(container.Agent{RunID: c.RunID, Name: name, Image: c.Image, Mirror: c.Mirror,
 		Env: names, EnvFile: c.EnvFile, Mounts: mounts, Limits: c.Limits, Cmd: cmd})
 }
 
@@ -94,7 +93,8 @@ func containerEnv(s Spec, vars []string) ([]string, error) {
 // startIn delivers s's inputs and starts its agent in its container, with
 // its output in s.LogPath as on the host.
 func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
-	args, err := dockerArgs(s, cmd, vars, mounts)
+	name := container.AgentName(s.Container.RunID)
+	args, err := dockerArgs(s, name, cmd, vars, mounts)
 	if err != nil {
 		return nil, err
 	}
@@ -105,20 +105,23 @@ func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container
 	if err := s.Container.deliver(ctx); err != nil {
 		return nil, err
 	}
-	return start("docker", args, s, env, parse, nil, container.Name(s.Container.RunID))
+	return start("docker", args, s, env, parse, nil, name)
 }
 
-// containerRe is a run's agent container, as container.Name makes it.
-var containerRe = regexp.MustCompile(`^factory-[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+// removeTimeout bounds removing a container, so Kill and a restart never
+// wait long on a docker that does not answer.
+const removeTimeout = 15 * time.Second
 
-// removeContainer stops and removes the container name, and reports whether
-// there was one: docker prints the name of a container it removed. One that
-// is gone, or that --rm is removing already, is not an error.
+// removeContainer stops and removes the agent container name, and reports
+// whether there was one: docker prints the name of a container it removed.
+// One that is gone, or that --rm is removing already, is not an error.
 func removeContainer(name string) (bool, error) {
-	if !containerRe.MatchString(name) {
-		return false, fmt.Errorf("container %q: not a run's", name)
+	if !container.IsAgentName(name) {
+		return false, fmt.Errorf("container %q: not a run's agent container", name)
 	}
-	out, err := container.Docker{}.Output(context.Background(), "rm", "--force", name)
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+	out, err := container.Docker{}.Output(ctx, "rm", "--force", name)
 	if err != nil {
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "no such container") || strings.Contains(msg, "already in progress") {

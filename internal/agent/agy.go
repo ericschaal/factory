@@ -253,10 +253,10 @@ func agyCmd(s Spec, prompt string) []string {
 	return append(args, "-p="+prompt)
 }
 
-// ContainerArgs is the docker command line of a run in a container, sent
-// prompt.
-func (a *Agy) ContainerArgs(s Spec, prompt string) ([]string, error) {
-	return dockerArgs(s, agyCmd(s, prompt), agyVars, agyHome(s.Container))
+// ContainerArgs is the docker command line of a run in the container name,
+// sent prompt.
+func (a *Agy) ContainerArgs(s Spec, name, prompt string) ([]string, error) {
+	return dockerArgs(s, name, agyCmd(s, prompt), agyVars, agyHome(s.Container))
 }
 
 // startIn starts a run in its container, once agy's home is in the run

@@ -45,16 +45,20 @@ func KillStale(pidPath string) bool {
 	if pid, err := strconv.Atoi(pidLine); err == nil && pid > 0 {
 		found = killStale(pidPath, pid, bin)
 	}
-	// The container may outlive its docker CLI, so it goes whether or not
-	// the CLI was found.
-	if ctr != "" {
-		removed, err := removeContainer(ctr)
-		found = found || removed
-		if err == nil {
+	if ctr == "" {
+		if found {
 			_ = os.Remove(pidPath)
 		}
+		return found
 	}
-	return found
+	// The container may outlive its docker CLI, so it goes whether or not
+	// the CLI was found, and the pid file stays until it has: a later call
+	// tries again.
+	removed, err := removeContainer(ctr)
+	if err == nil {
+		_ = os.Remove(pidPath)
+	}
+	return found || removed
 }
 
 // killStale stops the process pid of a run's pid file if it is still that
@@ -71,7 +75,6 @@ func killStale(pidPath string, pid int, bin string) bool {
 	if !isRun(pid, bin, written) {
 		return false
 	}
-	_ = os.Remove(pidPath)
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	for i := 0; i < 20 && isRun(pid, bin, written); i++ {
 		time.Sleep(500 * time.Millisecond)

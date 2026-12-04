@@ -1,6 +1,8 @@
 package container
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -26,14 +28,33 @@ const (
 // Volume is the name of a run's volume.
 func Volume(runID string) string { return "run-" + runID }
 
-// Name is the name of a run's agent container; its other steps' containers
-// carry a suffix, so a step whose docker CLI was killed can still be removed.
+// Name is the start of the names of a run's containers; each step's carries
+// the step as a suffix, so a step whose docker CLI was killed can still be
+// removed.
 func Name(runID string) string { return "factory-" + runID }
 
+// AgentName is a new name for a run's agent container. Each start of the
+// agent gets its own, so removing a container that one start left never
+// stops another's.
+func AgentName(runID string) string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return Name(runID) + "-agent-" + hex.EncodeToString(b)
+}
+
+// RunLabel labels a run's agent container with the run's id, so leftovers
+// can be found by run.
+const RunLabel = "factory.run"
+
+// IsAgentName reports whether name is one AgentName makes: the check before
+// removing a container by a name read back from a file.
+func IsAgentName(name string) bool { return agentNameRe.MatchString(name) }
+
 var (
-	runIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
-	envRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	hexRe   = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	agentNameRe = regexp.MustCompile(`^factory-[a-zA-Z0-9][a-zA-Z0-9_.-]*-agent-[0-9a-f]{8}$`)
+	runIDRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	envRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	hexRe       = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
 func checkRunID(id string) error {
@@ -356,6 +377,7 @@ func (m SubpathMount) arg() (string, error) {
 // Agent is the agent step of a run.
 type Agent struct {
 	RunID   string
+	Name    string // the container's, from AgentName(RunID)
 	Image   string
 	Mirror  string   // host folder of the repo's bare mirror
 	Env     []string // names of variables passed from the docker CLI's environment
@@ -387,7 +409,11 @@ func AgentArgs(a Agent) ([]string, error) {
 	if len(a.Cmd) == 0 {
 		return nil, errors.New("agent: no command")
 	}
-	args := append([]string{"run", "--rm", "--init", "--name", Name(a.RunID), "--network", Network, "--cap-drop", "NET_RAW"}, limits...)
+	if !IsAgentName(a.Name) || !strings.HasPrefix(a.Name, Name(a.RunID)+"-agent-") {
+		return nil, fmt.Errorf("agent container %q: not a name AgentName(%q) makes", a.Name, a.RunID)
+	}
+	args := append([]string{"run", "--rm", "--init", "--name", a.Name, "--label", RunLabel + "=" + a.RunID,
+		"--network", Network, "--cap-drop", "NET_RAW"}, limits...)
 	args = append(args,
 		"--mount", "type=volume,src="+Volume(a.RunID)+",dst="+WorkDir,
 		"--mount", "type=bind,src="+a.Mirror+",dst="+MirrorDir+",readonly")

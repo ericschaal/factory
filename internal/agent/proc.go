@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -62,11 +63,14 @@ type proc struct {
 	parse  func(path string, r *agentrun.Result, now time.Time)
 	blocks func(io.Reader) []Block
 	ctr    string // the run's container, or ""
-	done   chan struct{}
-	res    agentrun.Result
-	mu     sync.Mutex
-	killed bool
-	reaped bool // cmd.Wait has returned
+	// removed: wait removed the container, or there was none. Read after
+	// done is closed.
+	removed bool
+	done    chan struct{}
+	res     agentrun.Result
+	mu      sync.Mutex
+	killed  bool
+	reaped  bool // cmd.Wait has returned
 	// leftovers: the group still had members when cmd.Wait returned. An
 	// empty group's id is free for reuse.
 	leftovers bool
@@ -78,11 +82,11 @@ func (p *proc) wait() {
 	p.reaped = true
 	p.leftovers = syscall.Kill(-p.pgid, 0) == nil
 	p.mu.Unlock()
-	removed := p.removeContainer()
+	p.removed = p.removeContainer(p.log)
 	p.log.Close()
 	// A container that could not be removed keeps the pid file, for
 	// KillStale.
-	if p.spec.PIDPath != "" && removed {
+	if p.spec.PIDPath != "" && p.removed {
 		_ = os.Remove(p.spec.PIDPath)
 	}
 	res := agentrun.Result{}
@@ -129,10 +133,10 @@ func (p *proc) Kill() {
 	}
 	p.mu.Unlock()
 	if reaped {
+		// wait removes the container.
 		if leftovers {
 			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 		}
-		_ = p.removeContainer()
 		return
 	}
 	select {
@@ -143,16 +147,25 @@ func (p *proc) Kill() {
 	// still the run's while members remain.
 	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 	<-p.done
-	_ = p.removeContainer()
+	if !p.removed {
+		if f, err := os.OpenFile(p.spec.LogPath, os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			p.removeContainer(f)
+			f.Close()
+		}
+	}
 }
 
 // removeContainer removes the run's container, if it has one: the docker CLI
 // proxies SIGTERM to it, but one killed outright leaves it running. It
-// reports whether the container is gone.
-func (p *proc) removeContainer() bool {
+// reports whether the container is gone, and writes why not to log, the
+// run's log, where the lead reads it.
+func (p *proc) removeContainer(log io.Writer) bool {
 	if p.ctr == "" {
 		return true
 	}
-	_, err := removeContainer(p.ctr)
-	return err == nil
+	if _, err := removeContainer(p.ctr); err != nil {
+		fmt.Fprintf(log, "factory: removing container %s: %v\n", p.ctr, err)
+		return false
+	}
+	return true
 }
