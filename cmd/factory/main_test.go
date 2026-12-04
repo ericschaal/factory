@@ -279,3 +279,109 @@ func TestLoadRulesWarnsWhenUnreadable(t *testing.T) {
 		})
 	}
 }
+
+// recordingBackend has an interactive session that records its spec.
+type recordingBackend struct {
+	agent.Backend
+	spec agent.Spec
+}
+
+func (b *recordingBackend) Interactive(s agent.Spec) (*exec.Cmd, error) {
+	b.spec = s
+	cmd := exec.Command("true")
+	cmd.Dir = s.Dir
+	return cmd, nil
+}
+
+// factory plan runs the planner in a clone of origin's default branch as
+// fetched when it starts, not in the lead's checkout, which it leaves as it
+// was; its door still reads the lead's repo, and the clone goes when the
+// session ends, whether it ran or not.
+func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "t")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "t@example.com")
+	}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(dir, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(dir, "add", "f")
+		git(dir, "commit", "-q", "-m", content)
+	}
+	tmp := t.TempDir()
+	origin, lead, other := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "app"), filepath.Join(tmp, "other")
+	git(tmp, "init", "-q", "--bare", "-b", "main", origin)
+	git(tmp, "clone", "-q", origin, lead)
+	git(lead, "checkout", "-q", "-b", "main")
+	commit(lead, "old")
+	git(lead, "push", "-q", "origin", "main")
+	git(tmp, "clone", "-q", origin, other)
+	commit(other, "new")
+	git(other, "push", "-q", "origin", "main")
+	// The lead is behind origin, on a branch of their own, with an edit.
+	git(lead, "checkout", "-q", "-b", "mine")
+	if err := os.WriteFile(filepath.Join(lead, "f"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := git(lead, "show-ref", "--heads") + "\n" + git(lead, "rev-parse", "HEAD") + "\n" + git(lead, "status", "--porcelain")
+
+	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:m"}}}
+	cfg.Repo.DefaultBranch = "main"
+	r := dispatch.NewRepo(lead, cfg)
+	be := &recordingBackend{}
+	backends := map[string]agent.Backend{"claude": be}
+	var during string
+	err := planSession(context.Background(), r, backends, "/plugin", "/bin/factory", "a goal", func(cmd *exec.Cmd) (bool, error) {
+		b, err := os.ReadFile(filepath.Join(cmd.Dir, "f"))
+		if err != nil {
+			return false, err
+		}
+		during = string(b)
+		return false, cmd.Run()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := be.spec.Dir
+	if clone == "" || clone == lead || during != "new" {
+		t.Errorf("session in %q reading f = %q; want a clone of origin's main reading %q", clone, during, "new")
+	}
+	if want := []string{"/bin/factory", "mcp", "--repo", lead}; !slices.Equal(be.spec.MCP["factory"], want) {
+		t.Errorf("door %q, want %q", be.spec.MCP["factory"], want)
+	}
+	if _, err := os.Stat(clone); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("clone %s left after the session: %v", clone, err)
+	}
+	after := git(lead, "show-ref", "--heads") + "\n" + git(lead, "rev-parse", "HEAD") + "\n" + git(lead, "status", "--porcelain")
+	if after != before {
+		t.Errorf("lead's checkout went from\n%s\nto\n%s", before, after)
+	}
+
+	t.Run("removed when the session does not start", func(t *testing.T) {
+		be := &recordingBackend{}
+		err := planSession(context.Background(), r, map[string]agent.Backend{"claude": be}, "/plugin", "/bin/factory", "", func(*exec.Cmd) (bool, error) {
+			return false, errors.New("no terminal")
+		})
+		if err == nil || be.spec.Dir == "" {
+			t.Fatalf("planSession = %v in %q; want an error after the clone was made", err, be.spec.Dir)
+		}
+		if _, err := os.Stat(be.spec.Dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("clone %s left after a failed session: %v", be.spec.Dir, err)
+		}
+	})
+}
