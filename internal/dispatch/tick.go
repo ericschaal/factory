@@ -62,6 +62,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	var cands []pipeline.Candidate
 	views := map[string]pipeline.View{}
 	var merge []pipeline.View
+	var unobserved []string // stage:merge beads whose view failed: they hold the line
 	for i := range open {
 		b := &open[i]
 		stage := b.Stage()
@@ -81,6 +82,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		}
 		if err != nil {
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
+			if stage == beads.StageMerge {
+				unobserved = append(unobserved, b.ID)
+			}
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
@@ -100,7 +104,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.noChecks(ctx, r, v)
 		}
 	}
-	for id, a := range pipeline.MergeLine(merge, p, d.Now()) {
+	for id, a := range pipeline.MergeLine(merge, unobserved, p, d.Now()) {
 		for _, v := range merge {
 			if v.Bead.ID == id {
 				d.act(ctx, r, v, a)
