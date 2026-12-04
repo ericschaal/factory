@@ -1,0 +1,130 @@
+package gitx
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ericschaal/factory/internal/sh"
+)
+
+// MirrorReviewRefs is where this repository stages a head a review run
+// clones from the mirror, as refs/factory/review/<bead>: SyncMirror carries
+// it to the mirror's refs/heads/factory/review/<bead>, a branch a clone of the
+// mirror can check out.
+const MirrorReviewRefs = "refs/factory/review/"
+
+// SyncMirror makes the bare repository at mirror, creating it if need be, hold
+// origin's branches as this repository last fetched them, as its own branches,
+// and the heads staged under MirrorReviewRefs; anything else in it is pruned.
+// The mirror is what runs clone, so no credentials are needed in them, nor
+// here: it is fetched from this repository, not from origin.
+func (r *Repo) SyncMirror(ctx context.Context, mirror string) error {
+	if !filepath.IsAbs(mirror) {
+		return fmt.Errorf("mirror %s: not an absolute path", mirror)
+	}
+	if !dirExists(mirror) {
+		if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
+			return err
+		}
+		tmp, err := os.MkdirTemp(filepath.Dir(mirror), "."+filepath.Base(mirror)+"-")
+		if err != nil {
+			return err
+		}
+		if _, err := r.git(ctx, "init", "--quiet", "--bare", tmp); err != nil {
+			os.RemoveAll(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, mirror); err != nil {
+			os.RemoveAll(tmp)
+			return err
+		}
+	}
+	m := &Repo{Dir: mirror}
+	_, err := m.git(ctx, "fetch", "--quiet", "--prune", "--no-tags", resolved(r.Dir),
+		"+refs/remotes/origin/*:refs/heads/*", "^refs/remotes/origin/HEAD",
+		"+"+MirrorReviewRefs+"*:refs/heads/factory/review/*")
+	return err
+}
+
+// ReviewBranch is the branch of the mirror that SyncMirror makes from the
+// head staged for bead's review.
+func ReviewBranch(bead string) string { return "factory/review/" + bead }
+
+// UpdateRef points ref at sha.
+func (r *Repo) UpdateRef(ctx context.Context, ref, sha string) error {
+	_, err := r.git(ctx, "update-ref", ref, sha+"^{commit}")
+	return err
+}
+
+// DeleteRef deletes ref; one already gone is fine.
+func (r *Repo) DeleteRef(ctx context.Context, ref string) error {
+	if !r.hasRef(ctx, ref) {
+		return nil
+	}
+	_, err := r.git(ctx, "update-ref", "-d", ref)
+	return err
+}
+
+// PushRef pushes this repository's ref to origin's branch, never forced: a
+// rejection (the remote has commits ref lacks) is an error.
+func (r *Repo) PushRef(ctx context.Context, ref, branch string) error {
+	_, err := r.git(ctx, "push", "--quiet", "origin", ref+":refs/heads/"+branch)
+	return err
+}
+
+// Show returns the file at path in rev, and whether rev has it.
+func (r *Repo) Show(ctx context.Context, rev, path string) (string, bool, error) {
+	if !r.HasPath(ctx, rev, path) {
+		return "", false, nil
+	}
+	out, err := r.gitRaw(ctx, "cat-file", "blob", rev+":"+path)
+	return out, err == nil, err
+}
+
+// HasPath reports whether rev has path, a file or a folder, relative to the
+// repository's root.
+func (r *Repo) HasPath(ctx context.Context, rev, path string) bool {
+	if path == "" || filepath.IsAbs(path) {
+		return false
+	}
+	_, err := r.git(ctx, "cat-file", "-e", rev+":"+filepath.ToSlash(filepath.Clean(path)))
+	return err == nil
+}
+
+// Touched lists the files that differ between two commits, a rename as both
+// its paths.
+func (r *Repo) Touched(ctx context.Context, from, to string) ([]string, error) {
+	out, err := r.git(ctx, "diff", "--name-only", "--no-renames", from, to)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}
+
+// Archive writes the tree of rev into dir, which must be empty.
+func (r *Repo) Archive(ctx context.Context, rev, dir string) error {
+	tar := filepath.Join(dir, ".archive.tar")
+	if _, err := r.git(ctx, "archive", "--format=tar", "-o", tar, rev); err != nil {
+		return err
+	}
+	defer os.Remove(tar)
+	_, err := sh.Run(ctx, dir, nil, "tar", "-xf", tar)
+	return err
+}
+
+// Identity is the name and email this repository commits with, or the
+// factory's when git has none.
+func (r *Repo) Identity(ctx context.Context) (name, email string) {
+	name, _ = r.git(ctx, "config", "--get", "user.name")
+	email, _ = r.git(ctx, "config", "--get", "user.email")
+	if name == "" {
+		name = "factory"
+	}
+	if email == "" {
+		email = "factory@localhost"
+	}
+	return name, email
+}
