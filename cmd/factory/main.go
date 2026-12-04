@@ -635,7 +635,6 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	id := cfg.Models.Plan.First()
 	r := dispatch.NewRepo(repo, cfg)
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
@@ -647,15 +646,38 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	door := []string{self, "mcp", "--repo", repo}
-	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
-		return dispatch.OwnerSession(repo, model, dir, planPrompt(goal), door)
+	if err := planSession(ctx, r, agent.Backends(), dir, self, goal, runOwner); err != nil {
+		return err
+	}
+	ready, err := dispatch.ReadyBeads(ctx, r)
+	fmt.Print(ready)
+	return err
+}
+
+// planSession runs the planner on the terminal with run, in a clone of
+// origin's default branch made for it (dispatch.PlanClone) and removed when
+// it ends; its door, self's MCP server, reads and files r's beads.
+func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, pluginDir, self, goal string,
+	run func(*exec.Cmd) (bool, error)) error {
+	clone, remove, err := dispatch.PlanClone(ctx, r)
+	if err != nil {
+		return fmt.Errorf("cloning origin's %s for the planner: %w", r.Cfg.Repo.DefaultBranch, err)
+	}
+	defer func() {
+		if err := remove(); err != nil {
+			fmt.Fprintf(os.Stderr, "factory: removing the planner's clone %s: %v\n", clone, err)
+		}
+	}()
+	id := r.Cfg.Models.Plan.First()
+	door := []string{self, "mcp", "--repo", r.Path}
+	cmd, err := ownerCommand(backends, id, func(model string) agent.Spec {
+		return dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
 	})
 	if err != nil {
 		return err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	terminated, err := runOwner(cmd)
+	terminated, err := run(cmd)
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return fmt.Errorf("the %s session did not run: %w", id, err)
@@ -663,9 +685,7 @@ func plan(ctx context.Context, goal string) error {
 	if terminated {
 		return errors.New("stopped by SIGTERM")
 	}
-	ready, err := dispatch.ReadyBeads(ctx, r)
-	fmt.Print(ready)
-	return err
+	return nil
 }
 
 // runOwner runs the interactive child and waits for it. The child

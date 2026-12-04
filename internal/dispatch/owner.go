@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -32,6 +33,30 @@ func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.
 		SystemPrompt: "Read beads and GitHub, and file beads, with the factory MCP tools. Your shell reads this repository " +
 			"and nothing else, writes nothing and has no network; that is by design, so do not look for a way round it.",
 	}
+}
+
+// PlanClone fetches r's origin and makes a new clone of its default branch,
+// as just fetched, for a plan session to read: the lead's checkout may be
+// behind it or carry local edits. Each call makes its own, in the repo's
+// throwaway clones (gitx.Repo.WorktreesDir), apart from the workspaces of
+// the dispatcher's runs. remove removes it.
+func PlanClone(ctx context.Context, r *Repo) (dir string, remove func() error, err error) {
+	if err := r.fetch(ctx); err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(r.Git.WorktreesDir(), 0o755); err != nil {
+		return "", nil, err
+	}
+	dir, err = os.MkdirTemp(r.Git.WorktreesDir(), "plan-")
+	if err != nil {
+		return "", nil, err
+	}
+	remove = func() error { return os.RemoveAll(dir) }
+	if err := r.Git.CheckoutDetached(ctx, dir, "origin/"+r.Cfg.Repo.DefaultBranch); err != nil {
+		_ = remove()
+		return "", nil, err
+	}
+	return dir, remove, nil
 }
 
 // Door is the planner's door for repo r (door.Server); gh reads its GitHub.

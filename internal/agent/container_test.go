@@ -155,12 +155,12 @@ func TestContained(t *testing.T) {
 }
 
 // standInDocker puts a docker on PATH that records each call's arguments in
-// the file it returns, and its environment in env when it starts an agent,
-// which then runs until it is signalled. rm prints the name it was given, as
-// docker does for a container it removed, except for runs named for what
-// goes otherwise: gone (no container), nosuch (docker's error for a missing
-// container) and down (docker cannot be reached). Volumes named with
-// "missing" do not exist.
+// the file it returns, and its environment in env (whole once it exists) when
+// it starts an agent, which then runs until it is signalled. rm prints the
+// name it was given, as docker does for a container it removed, except for
+// runs named for what goes otherwise: gone (no container), nosuch (docker's
+// error for a missing container) and down (docker cannot be reached).
+// Volumes named with "missing" do not exist.
 func standInDocker(t *testing.T) (calls, env string) {
 	t.Helper()
 	dir := t.TempDir()
