@@ -174,8 +174,12 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 	}
 }
 
-// startRun claims a bead and launches its run.
+// startRun claims a bead and launches its run, unless a drop was requested
+// since the tick listed it.
 func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.Start, st pipeline.State) {
+	if d.dropRequestedNow(ctx, r, b.ID) {
+		return
+	}
 	id := newID(runrec.RunPrefix, d.Now())
 	if err := r.BD.Claim(ctx, b.ID, id); err != nil {
 		d.logf("%s %s: claim failed: %v", r.Name, b.ID, err)
