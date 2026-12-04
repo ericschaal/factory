@@ -39,3 +39,5 @@ RUN command -v timeout git \
  && claude --version \
  && agy --version
 WORKDIR /work
+# Runs name their command whole: the image's own entrypoint would wrap it.
+ENTRYPOINT []

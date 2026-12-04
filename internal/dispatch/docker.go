@@ -335,7 +335,8 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 			return "", err
 		}
 		args := map[string]string{"RECIPE_IMAGE": recipe.Image, "BASE": BaseImage}
-		return repoImage(r), w.stepInfra(ctx, "adding the agents to the recipe's image "+recipe.Image, w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
+		what := "adding the agents to the recipe's image " + recipe.Image + " (it must be Debian or Ubuntu, else use a recipe Dockerfile FROM " + BaseImage + ")"
+		return repoImage(r), w.stepInfra(ctx, what, w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
 	}
 	return repoImage(r), w.stepInfra(ctx, "building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
 }

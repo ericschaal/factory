@@ -56,7 +56,8 @@ func tag(t *testing.T, name string) string {
 }
 
 // The layer adds the agents to a Debian or Ubuntu image, run as user agent
-// in /work, and refuses any other image, saying why.
+// in /work with no entrypoint of the image's, and refuses any other image,
+// saying why.
 func TestLayerDockerfile(t *testing.T) {
 	needDocker(t)
 	dir := t.TempDir()
@@ -78,10 +79,19 @@ func TestLayerDockerfile(t *testing.T) {
 		return img, out, err
 	}
 
+	// An Ubuntu image whose entrypoint would wrap the run's command.
+	if err := os.WriteFile(filepath.Join(dir, "recipe.Dockerfile"), []byte("FROM ubuntu:24.04\nENTRYPOINT [\"/bin/false\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recipe := tag(t, "recipe")
+	if out, err := docker(t, "build", "--quiet", "--tag", recipe, "--file", filepath.Join(dir, "recipe.Dockerfile"), dir); err != nil {
+		t.Fatalf("building the recipe image: %v\n%s", err, out)
+	}
+
 	t.Run("ubuntu", func(t *testing.T) {
-		img, out, err := layer(t, "ubuntu:24.04")
+		img, out, err := layer(t, recipe)
 		if err != nil {
-			t.Fatalf("layering ubuntu:24.04: %v\n%s", err, out)
+			t.Fatalf("layering %s: %v\n%s", recipe, err, out)
 		}
 		got, err := docker(t, "run", "--rm", img, "sh", "-c", "id -un; pwd; claude --version; agy --version; git --version >/dev/null && echo git")
 		if err != nil {
