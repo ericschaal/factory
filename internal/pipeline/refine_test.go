@@ -24,6 +24,8 @@ func TestBacklog(t *testing.T) {
 		{ID: "d-1", Status: "open", Labels: []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(beadtype.StageImplement)}},
 		{ID: "d-2", Status: "deferred", Labels: []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(beadtype.StageImplement)}},
 		{ID: "d-3", Status: "open", Labels: []string{beadtype.DraftOf("c1"), beadtype.DraftFiled}}, // filed not ready in c1
+		{ID: "x-2", Status: "open", Labels: []string{beadtype.DropRequested}},                      // stage stripped, close failed
+		{ID: "x-3", Status: "deferred", Dependencies: followUp, Labels: []string{beadtype.DropRequested}},
 	}
 	got := map[string]bool{}
 	for _, b := range Backlog(all) {
@@ -64,6 +66,11 @@ func TestHashAndFingerprint(t *testing.T) {
 	moved.Labels = []string{beadtype.StageReview}
 	if Fingerprint([]beadtype.Bead{b, moved}, 1) != one {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
+	}
+	dropped := b
+	dropped.ID, dropped.Labels = "x", []string{beadtype.DropRequested}
+	if Fingerprint([]beadtype.Bead{b, dropped}, 1) != one {
+		t.Error("a drop-requested bead changed the fingerprint")
 	}
 	refined := queued
 	refined.Labels = []string{beadtype.StageReview, Refined}
