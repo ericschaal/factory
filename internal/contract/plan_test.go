@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 func bead(key string, edit ...func(*PlannedBead)) PlannedBead {
@@ -136,9 +136,9 @@ func TestPlanOrderAndLabels(t *testing.T) {
 func TestPlanGate(t *testing.T) {
 	ready, notReady := bead("a"), bead("n", func(b *PlannedBead) { b.Ready = false })
 	draft := func(stage string, filed bool) []string {
-		l := []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(stage)}
+		l := []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(stage)}
 		if filed {
-			l = append(l, beads.DraftFiled)
+			l = append(l, beadtype.DraftFiled)
 		}
 		return l
 	}
@@ -150,13 +150,13 @@ func TestPlanGate(t *testing.T) {
 		filed   bool
 		want    []string
 	}{
-		{"by hand", ready, "", "", true, []string{beads.StageImplement}},
-		{"adopted by hand", ready, "x", "", true, []string{beads.StageCI}},
-		{"filed in a conversation", ready, "", "c1", true, draft(beads.StageImplement, true)},
-		{"groomed in a conversation", ready, "", "c1", false, draft(beads.StageImplement, false)},
-		{"adopted in a conversation", ready, "x", "c1", true, append(draft(beads.StageCI, true), beads.DraftBranch("x"))},
+		{"by hand", ready, "", "", true, []string{beadtype.StageImplement}},
+		{"adopted by hand", ready, "x", "", true, []string{beadtype.StageCI}},
+		{"filed in a conversation", ready, "", "c1", true, draft(beadtype.StageImplement, true)},
+		{"groomed in a conversation", ready, "", "c1", false, draft(beadtype.StageImplement, false)},
+		{"adopted in a conversation", ready, "x", "c1", true, append(draft(beadtype.StageCI, true), beadtype.DraftBranch("x"))},
 		{"not ready by hand", notReady, "", "", true, nil},
-		{"not ready, filed in a conversation", notReady, "", "c1", true, []string{beads.DraftOf("c1"), beads.DraftFiled}},
+		{"not ready, filed in a conversation", notReady, "", "c1", true, []string{beadtype.DraftOf("c1"), beadtype.DraftFiled}},
 		{"not ready, groomed in a conversation", notReady, "", "c1", false, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

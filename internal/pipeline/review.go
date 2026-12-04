@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 )
 
@@ -49,10 +49,10 @@ func Reviews(s State, prURL string, budget int) ReviewHistory {
 // follow-ups: a bug open, anything else deferred as a task until the lead or
 // a planning pass promotes it. Only a merge verdict names follow-ups, judged
 // once at the final head.
-func MergeFollowups(s State, beadID, prURL string) []beads.Spec {
-	var out []beads.Spec
+func MergeFollowups(s State, beadID, prURL string) []beadtype.Spec {
+	var out []beadtype.Spec
 	for _, f := range s.Followups {
-		sp := beads.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
+		sp := beadtype.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
 			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
 		if !f.Bug() {
 			sp.Type, sp.Status = "task", "deferred"
@@ -85,12 +85,12 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 	}
 	switch r.Verdict {
 	case "merge":
-		return rr, Move{From: beads.StageReview, To: beads.StageMerge}
+		return rr, Move{From: beadtype.StageReview, To: beadtype.StageMerge}
 	case "changes":
 		// After the lead answered (often this very escalation), the items go
 		// to the author instead of back to the lead.
 		if in.Round < in.MaxRounds || strings.TrimSpace(in.Answer) != "" {
-			return rr, Move{From: beads.StageReview, To: beads.StageChanges}
+			return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 		}
 		rr.Verdict = "escalate"
 		rr.Question = &contract.Question{

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -14,7 +14,7 @@ func TestNoChecks(t *testing.T) {
 	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
 	old, recent := now.Add(-NoChecksAfter-time.Minute), now.Add(-time.Minute)
 	checked := pr("h1")
-	checked.Checks = []github.Check{{Typename: "CheckRun", Name: "go", Status: "QUEUED"}}
+	checked.Checks = []ghtype.Check{{Typename: "CheckRun", Name: "go", Status: "QUEUED"}}
 	closed := pr("h1")
 	closed.State = "CLOSED"
 	conflict := pr("h1")
@@ -22,26 +22,26 @@ func TestNoChecks(t *testing.T) {
 	cases := []struct {
 		name    string
 		stage   string
-		pr      *github.PR
+		pr      *ghtype.PR
 		updated time.Time
 		headAt  time.Time
 		want    bool
 	}{
-		{"no checks for long", beads.StageCI, pr("h1"), old, time.Time{}, true},
-		{"no checks yet", beads.StageCI, pr("h1"), recent, time.Time{}, false},
-		{"a check reported", beads.StageCI, checked, old, time.Time{}, false},
-		{"not at ci", beads.StageReview, pr("h1"), old, time.Time{}, false},
-		{"no PR", beads.StageCI, nil, old, time.Time{}, false},
-		{"closed PR", beads.StageCI, closed, old, time.Time{}, false},
-		{"conflicting PR", beads.StageCI, conflict, old, time.Time{}, false},
-		{"no record", beads.StageCI, pr("h1"), time.Time{}, time.Time{}, false},
-		{"a new head restarts the clock", beads.StageCI, pr("h1"), old, recent, false},
+		{"no checks for long", beadtype.StageCI, pr("h1"), old, time.Time{}, true},
+		{"no checks yet", beadtype.StageCI, pr("h1"), recent, time.Time{}, false},
+		{"a check reported", beadtype.StageCI, checked, old, time.Time{}, false},
+		{"not at ci", beadtype.StageReview, pr("h1"), old, time.Time{}, false},
+		{"no PR", beadtype.StageCI, nil, old, time.Time{}, false},
+		{"closed PR", beadtype.StageCI, closed, old, time.Time{}, false},
+		{"conflicting PR", beadtype.StageCI, conflict, old, time.Time{}, false},
+		{"no record", beadtype.StageCI, pr("h1"), time.Time{}, time.Time{}, false},
+		{"a new head restarts the clock", beadtype.StageCI, pr("h1"), old, recent, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", c.stage), PR: c.pr, State: State{Updated: c.updated}, HeadAt: c.headAt}
 			if c.pr != nil {
-				v.CI = github.Evaluate(c.pr.Checks, nil)
+				v.CI = ghtype.Evaluate(c.pr.Checks, nil)
 			}
 			if got := NoChecks(v, now); got != c.want {
 				t.Errorf("got %v", got)
@@ -55,13 +55,13 @@ func TestNoChecks(t *testing.T) {
 func TestNoChecksRequiredMissing(t *testing.T) {
 	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
 	old := now.Add(-NoChecksAfter - time.Minute)
-	check := func(status, conclusion string) github.Check {
-		return github.Check{Typename: "CheckRun", Name: "go", Status: status, Conclusion: conclusion}
+	check := func(status, conclusion string) ghtype.Check {
+		return ghtype.Check{Typename: "CheckRun", Name: "go", Status: status, Conclusion: conclusion}
 	}
 	required := []string{"go", "e2e"}
 	cases := []struct {
 		name  string
-		check github.Check
+		check ghtype.Check
 		want  bool
 	}{
 		{"a required check never reported", check("COMPLETED", "SUCCESS"), true},
@@ -71,16 +71,16 @@ func TestNoChecksRequiredMissing(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := pr("h1")
-			p.Checks = []github.Check{c.check}
-			v := View{Bead: bead("b", beads.StageCI), PR: p, State: State{Updated: old}, CI: github.Evaluate(p.Checks, required)}
+			p.Checks = []ghtype.Check{c.check}
+			v := View{Bead: bead("b", beadtype.StageCI), PR: p, State: State{Updated: old}, CI: ghtype.Evaluate(p.Checks, required)}
 			if got := NoChecks(v, now); got != c.want {
 				t.Errorf("got %v (CI %+v)", got, v.CI)
 			}
 		})
 	}
-	for _, ci := range []github.CI{{State: github.CIPass}, {State: github.CIFail, Failed: []github.Check{check("COMPLETED", "FAILURE")}}} {
+	for _, ci := range []ghtype.CI{{State: ghtype.CIPass}, {State: ghtype.CIFail, Failed: []ghtype.Check{check("COMPLETED", "FAILURE")}}} {
 		t.Run("CI "+ci.State, func(t *testing.T) {
-			v := View{Bead: bead("b", beads.StageCI), PR: pr("h1"), State: State{Updated: old}, CI: ci}
+			v := View{Bead: bead("b", beadtype.StageCI), PR: pr("h1"), State: State{Updated: old}, CI: ci}
 			if NoChecks(v, now) {
 				t.Error("finished CI is not stalled")
 			}
@@ -92,11 +92,11 @@ func TestNoChecksRequiredMissing(t *testing.T) {
 func TestNoChecksLine(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		ci   github.CI
+		ci   ghtype.CI
 		want string
 	}{
-		{"required checks missing", github.CI{State: github.CIPending, Missing: []string{"e2e", "lint"}}, "required checks that never reported: e2e, lint."},
-		{"no check at all", github.CI{State: github.CIPending}, "no check has reported."},
+		{"required checks missing", ghtype.CI{State: ghtype.CIPending, Missing: []string{"e2e", "lint"}}, "required checks that never reported: e2e, lint."},
+		{"no check at all", ghtype.CI{State: ghtype.CIPending}, "no check has reported."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := NoChecksLine(c.ci); !strings.HasSuffix(got, c.want) || !strings.Contains(got, "30 minutes") {
@@ -134,13 +134,13 @@ func TestRestartCI(t *testing.T) {
 // the PR at head.
 func restart(m int, head string) Event {
 	at := t0.Add(time.Duration(m) * time.Minute)
-	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeStalled, Outcome: beads.StageMerge, Head: head, Started: at, Ended: at})
+	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeStalled, Outcome: beadtype.StageMerge, Head: head, Started: at, Ended: at})
 }
 
 // stalled is the record of the question asked at minute m about head.
 func stalled(m int, head string) Event {
 	at := t0.Add(time.Duration(m) * time.Minute)
-	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeStalled, Outcome: beads.NeedsHuman, Head: head, Started: at, Ended: at})
+	return recW(at, runrec.Write{Run: "d", Mode: runrec.ModeStalled, Outcome: beadtype.NeedsHuman, Head: head, Started: at, Ended: at})
 }
 
 func answerAt(m int) Event {
@@ -159,24 +159,24 @@ func TestMergeLineStalledChecks(t *testing.T) {
 		es        []Event
 		head      string
 		headAt    int // minutes after t0
-		ci        github.CI
+		ci        ghtype.CI
 		baseAhead bool
 		at        int
 		want      string
 	}{
-		{"inside the deadline waits", nil, "h1", 0, github.CI{State: "pending"}, true, deadline, "Wait"},
-		{"past the deadline restarts CI", nil, "h1", 0, github.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
-		{"a check running waits", nil, "h1", 0, github.CI{State: "pending", Pending: []github.Check{{Name: "go", Status: "IN_PROGRESS"}}}, true, deadline + 1, "Wait"},
-		{"a required check missing restarts CI", nil, "h1", 0, github.CI{State: "pending", Missing: []string{"e2e"}}, true, deadline + 1, "RestartChecks"},
-		{"nothing to update asks the lead", nil, "h1", 0, github.CI{State: "pending"}, false, deadline + 1, "Escalate"},
-		{"no commit time waits", nil, "h1", -1, github.CI{State: "pending"}, true, deadline + 1, "Wait"},
-		{"the restart gets its own deadline", hist(restart(deadline+1, "h2")), "h2", 0, github.CI{State: "pending"}, true, 2*deadline + 1, "Wait"},
-		{"quiet after the restart asks the lead", hist(restart(deadline+1, "h2")), "h2", 0, github.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
-		{"a failed restart at the same head asks the lead", hist(restart(deadline+1, "h1")), "h1", 0, github.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
-		{"the lead's answer starts the deadline over", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, github.CI{State: "pending"}, true, 100 + deadline, "Wait"},
-		{"after the answer CI is restarted again", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, github.CI{State: "pending"}, true, 100 + deadline + 1, "RestartChecks"},
-		{"a restart at another head counts nothing", hist(restart(deadline+1, "h0")), "h1", 0, github.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
-		{"green is handed to the queue", nil, "h1", 0, github.CI{State: "pass"}, true, deadline + 1, "Enqueue"},
+		{"inside the deadline waits", nil, "h1", 0, ghtype.CI{State: "pending"}, true, deadline, "Wait"},
+		{"past the deadline restarts CI", nil, "h1", 0, ghtype.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
+		{"a check running waits", nil, "h1", 0, ghtype.CI{State: "pending", Pending: []ghtype.Check{{Name: "go", Status: "IN_PROGRESS"}}}, true, deadline + 1, "Wait"},
+		{"a required check missing restarts CI", nil, "h1", 0, ghtype.CI{State: "pending", Missing: []string{"e2e"}}, true, deadline + 1, "RestartChecks"},
+		{"nothing to update asks the lead", nil, "h1", 0, ghtype.CI{State: "pending"}, false, deadline + 1, "Escalate"},
+		{"no commit time waits", nil, "h1", -1, ghtype.CI{State: "pending"}, true, deadline + 1, "Wait"},
+		{"the restart gets its own deadline", hist(restart(deadline+1, "h2")), "h2", 0, ghtype.CI{State: "pending"}, true, 2*deadline + 1, "Wait"},
+		{"quiet after the restart asks the lead", hist(restart(deadline+1, "h2")), "h2", 0, ghtype.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
+		{"a failed restart at the same head asks the lead", hist(restart(deadline+1, "h1")), "h1", 0, ghtype.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
+		{"the lead's answer starts the deadline over", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, ghtype.CI{State: "pending"}, true, 100 + deadline, "Wait"},
+		{"after the answer CI is restarted again", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, ghtype.CI{State: "pending"}, true, 100 + deadline + 1, "RestartChecks"},
+		{"a restart at another head counts nothing", hist(restart(deadline+1, "h0")), "h1", 0, ghtype.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
+		{"green is handed to the queue", nil, "h1", 0, ghtype.CI{State: "pass"}, true, deadline + 1, "Enqueue"},
 	}
 	p := policy()
 	p.AutoMerge, p.MergeQueue = true, true
@@ -211,7 +211,7 @@ func TestMergeLineStalledChecksQuestion(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := line("a", "h1", "h1", t0, true)
-			v.CI, v.HeadAt = github.CI{State: "pending", Missing: c.missing}, t0
+			v.CI, v.HeadAt = ghtype.CI{State: "pending", Missing: c.missing}, t0
 			e, ok := MergeLine([]View{v}, policy(), t0.Add(NoChecksAfter+time.Minute))["a"].(Escalate)
 			if !ok || e.Question == nil || e.Mode != runrec.ModeStalled {
 				t.Fatalf("%+v, want an escalation with a question", e)
@@ -232,7 +232,7 @@ func TestMergeQueueStalledChecks(t *testing.T) {
 	p := policy()
 	p.MergeQueue, p.AutoMerge = true, true
 	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
-	b.CI, b.HeadAt = github.CI{State: "pending", Missing: []string{"e2e"}}, t0
+	b.CI, b.HeadAt = ghtype.CI{State: "pending", Missing: []string{"e2e"}}, t0
 	got := MergeLine([]View{a, b}, p, t0.Add(NoChecksAfter+time.Minute))
 	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Escalate" {
 		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))

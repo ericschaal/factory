@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -19,12 +19,12 @@ const NoChecksAfter = 30 * time.Minute
 
 // ChecksStalled reports whether CI waits on checks with none running: no
 // check has reported, or only required checks that never reported are left.
-func ChecksStalled(ci github.CI) bool {
-	return ci.State == github.CIPending && len(ci.Pending) == 0
+func ChecksStalled(ci ghtype.CI) bool {
+	return ci.State == ghtype.CIPending && len(ci.Pending) == 0
 }
 
 // stalledChecks names what a stalled CI (ChecksStalled) waits on.
-func stalledChecks(ci github.CI) string {
+func stalledChecks(ci ghtype.CI) string {
 	if len(ci.Missing) > 0 {
 		return "required checks that never reported: " + strings.Join(ci.Missing, ", ")
 	}
@@ -33,7 +33,7 @@ func stalledChecks(ci github.CI) string {
 
 // NoChecksLine is the line that tells the lead a stage-ci bead waits on
 // stalled checks (NoChecks), naming the required checks that never reported.
-func NoChecksLine(ci github.CI) string {
+func NoChecksLine(ci ghtype.CI) string {
 	return fmt.Sprintf("No check has run on its PR head for %d minutes, so it waits; %s.", int(NoChecksAfter.Minutes()), stalledChecks(ci))
 }
 
@@ -46,7 +46,7 @@ func NoChecks(v View, now time.Time) bool {
 	if v.HeadAt.After(since) {
 		since = v.HeadAt
 	}
-	return v.Bead.Stage() == beads.StageCI && v.PR != nil && v.PR.State == github.PROpen && !conflicting(v.PR) &&
+	return v.Bead.Stage() == beadtype.StageCI && v.PR != nil && v.PR.State == ghtype.PROpen && !conflicting(v.PR) &&
 		ChecksStalled(v.CI) && !since.IsZero() && now.Sub(since) > NoChecksAfter
 }
 

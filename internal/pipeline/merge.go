@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -25,7 +25,7 @@ const mergeTries = 2
 // once, and then the lead decides. A new head, or the lead's answer, starts
 // over.
 func NextMerge(v View, ask Action, now time.Time) Action {
-	if v.PR.State == github.PRMerged {
+	if v.PR.State == ghtype.PRMerged {
 		return PostMerge{}
 	}
 	m := v.State.MergesAt(v.PR.HeadRefOid)

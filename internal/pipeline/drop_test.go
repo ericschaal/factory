@@ -3,8 +3,8 @@ package pipeline
 import (
 	"testing"
 
-	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
 func TestDropRequest(t *testing.T) {
@@ -23,7 +23,7 @@ func TestDropRequest(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			b := bead("b", beads.StageMerge, beads.DropRequested)
+			b := bead("b", beadtype.StageMerge, beadtype.DropRequested)
 			b.Status, b.Assignee = c.status, c.assignee
 			if got := DropRequest(b, c.live); got != c.want {
 				t.Errorf("got %d, want %d", got, c.want)
@@ -37,15 +37,15 @@ func TestDropDependent(t *testing.T) {
 		name, status, assignee, stage string
 		want                          DependentStep
 	}{
-		{"queued", "open", "", beads.StageImplement, DependentUnready},
-		{"claimed", "in_progress", "factory-run-1", beads.StageImplement, DependentLeave},
-		{"held by hand", "in_progress", "eric", beads.StageImplement, DependentLeave},
-		{"waiting on the lead", "blocked", "", beads.StageImplement, DependentLeave},
-		{"deferred at implement", "deferred", "", beads.StageImplement, DependentLeave},
-		{"in review", "open", "", beads.StageReview, DependentLeave},
+		{"queued", "open", "", beadtype.StageImplement, DependentUnready},
+		{"claimed", "in_progress", "factory-run-1", beadtype.StageImplement, DependentLeave},
+		{"held by hand", "in_progress", "eric", beadtype.StageImplement, DependentLeave},
+		{"waiting on the lead", "blocked", "", beadtype.StageImplement, DependentLeave},
+		{"deferred at implement", "deferred", "", beadtype.StageImplement, DependentLeave},
+		{"in review", "open", "", beadtype.StageReview, DependentLeave},
 		{"no stage", "open", "", "", DependentSkip},
 		{"no stage, held by hand", "in_progress", "eric", "", DependentLeave},
-		{"closed", "closed", "", beads.StageImplement, DependentSkip},
+		{"closed", "closed", "", beadtype.StageImplement, DependentSkip},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestDropPR(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			var p *github.PR
+			var p *ghtype.PR
 			if c.state != "" {
 				p = pr("a")
 				p.State = c.state
@@ -108,17 +108,17 @@ func TestDropRequestedIsSkipped(t *testing.T) {
 	t.Run("Decide", func(t *testing.T) {
 		for _, c := range []struct {
 			name, stage string
-			pr          *github.PR
+			pr          *ghtype.PR
 			ci          string
 		}{
-			{"implement", beads.StageImplement, nil, ""},
-			{"changes", beads.StageChanges, pr("a"), "fail"},
-			{"review", beads.StageReview, pr("a"), "pass"},
-			{"ci green", beads.StageCI, pr("a"), "pass"},
-			{"merged by hand", beads.StageCI, &github.PR{State: "MERGED"}, ""},
+			{"implement", beadtype.StageImplement, nil, ""},
+			{"changes", beadtype.StageChanges, pr("a"), "fail"},
+			{"review", beadtype.StageReview, pr("a"), "pass"},
+			{"ci green", beadtype.StageCI, pr("a"), "pass"},
+			{"merged by hand", beadtype.StageCI, &ghtype.PR{State: "MERGED"}, ""},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				v := View{Bead: bead("b", c.stage, beads.DropRequested), State: st(), PR: c.pr, CI: github.CI{State: c.ci}}
+				v := View{Bead: bead("b", c.stage, beadtype.DropRequested), State: st(), PR: c.pr, CI: ghtype.CI{State: c.ci}}
 				if got := Decide(v, policy()); got != dropWait {
 					t.Errorf("got %#v, want %#v", got, dropWait)
 				}
@@ -135,7 +135,7 @@ func TestDropRequestedIsSkipped(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				p.MergeQueue = c.queue
 				head := line("a", "a1", "a1", t0, true)
-				head.Bead.Labels = append(head.Bead.Labels, beads.DropRequested)
+				head.Bead.Labels = append(head.Bead.Labels, beadtype.DropRequested)
 				next := line("b", "b1", "b1", t0.Add(1), true)
 				got := MergeLine([]View{head, next}, p, t0)
 				if got["a"] != dropWait {
@@ -153,8 +153,8 @@ func TestDropRequestedIsSkipped(t *testing.T) {
 		}
 	})
 	t.Run("Schedule", func(t *testing.T) {
-		drop := Candidate{Bead: bead("d", beads.StageReview, beads.DropRequested), Start: Start{Mode: "review"}}
-		keep := Candidate{Bead: bead("k", beads.StageImplement), Start: Start{Mode: "new"}}
+		drop := Candidate{Bead: bead("d", beadtype.StageReview, beadtype.DropRequested), Start: Start{Mode: "review"}}
+		keep := Candidate{Bead: bead("k", beadtype.StageImplement), Start: Start{Mode: "new"}}
 		got := Schedule([]Candidate{drop, keep}, nil, Slots{Global: 2, Repo: 2})
 		if len(got) != 1 || got[0].Bead.ID != "k" {
 			t.Errorf("got %v, want only k", got)

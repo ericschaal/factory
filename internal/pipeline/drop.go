@@ -3,14 +3,14 @@ package pipeline
 import (
 	"strings"
 
-	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
 // ---- drops ----
 
 // DropStep is what the tick does with a bead that carries a drop request
-// (beads.DropRequested).
+// (beadtype.DropRequested).
 type DropStep int
 
 const (
@@ -33,7 +33,7 @@ const LeadDrop = "the lead asked for it"
 
 // DropRequest decides a bead with a drop request, from the bead as listed
 // just now; live says whether its claim is a live run of this dispatcher.
-func DropRequest(b *beads.Bead, live bool) DropStep {
+func DropRequest(b *beadtype.Bead, live bool) DropStep {
 	switch {
 	case b.Status == "closed":
 		return DropClosed
@@ -48,8 +48,8 @@ func DropRequest(b *beads.Bead, live bool) DropStep {
 // DropPR decides the drop step from the bead's PR as just read: a PR that
 // merged first is closed out as merged (PostMerge), anything else is
 // dropped.
-func DropPR(pr *github.PR, why string) Action {
-	if pr != nil && pr.State == github.PRMerged {
+func DropPR(pr *ghtype.PR, why string) Action {
+	if pr != nil && pr.State == ghtype.PRMerged {
 		return PostMerge{}
 	}
 	return Drop{Reason: why}
@@ -74,11 +74,11 @@ const (
 
 // DropDependent decides a bead that a dropped bead blocks, from the bead as
 // read just now.
-func DropDependent(b *beads.Bead) DependentStep {
+func DropDependent(b *beadtype.Bead) DependentStep {
 	switch {
 	case b.Status == "closed":
 		return DependentSkip
-	case b.Status == "open" && b.Assignee == "" && b.Stage() == beads.StageImplement:
+	case b.Status == "open" && b.Assignee == "" && b.Stage() == beadtype.StageImplement:
 		return DependentUnready
 	case b.Assignee == "" && b.Stage() == "":
 		return DependentSkip

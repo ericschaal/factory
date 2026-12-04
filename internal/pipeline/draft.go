@@ -3,14 +3,14 @@ package pipeline
 import (
 	"strings"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 // Dispatchable reports whether the dispatcher works on the bead: its stage
 // is in the pipeline and no planning conversation holds it. A draft waits
 // for the lead's go even if it carries a stage.
-func Dispatchable(b *beads.Bead) bool {
-	return beads.InPipeline(b.Stage()) && b.DraftConversation() == ""
+func Dispatchable(b *beadtype.Bead) bool {
+	return beadtype.InPipeline(b.Stage()) && b.DraftConversation() == ""
 }
 
 // ---- drafts ----
@@ -38,13 +38,13 @@ const (
 // else deletes every bead it filed and only unmarks the ones it groomed, so
 // a bead that existed before is never deleted. Queued work is not held by a
 // conversation and is never touched.
-func SettleDraft(b *beads.Bead, conversation string, goAhead bool) Settle {
+func SettleDraft(b *beadtype.Bead, conversation string, goAhead bool) Settle {
 	switch {
 	case conversation == "" || b.DraftConversation() != conversation, b.Assignee != "", b.Status == "closed":
 		return SettleSkip
-	case goAhead && b.Has(beads.Draft):
+	case goAhead && b.Has(beadtype.Draft):
 		return SettleQueue
-	case !goAhead && b.Has(beads.DraftFiled):
+	case !goAhead && b.Has(beadtype.DraftFiled):
 		return SettleDelete
 	}
 	return SettleUnmark
@@ -55,7 +55,7 @@ func SettleDraft(b *beads.Bead, conversation string, goAhead bool) Settle {
 // the conversation filed it. existing is the bead a plan grooms, nil for a
 // new one. Grooming never takes queued work out of the pipeline, and a bead
 // the conversation filed stays its own when groomed again.
-func DraftGate(conv string, existing *beads.Bead) (draftOf string, filed bool) {
+func DraftGate(conv string, existing *beadtype.Bead) (draftOf string, filed bool) {
 	switch {
 	case conv == "":
 		return "", existing == nil
@@ -64,7 +64,7 @@ func DraftGate(conv string, existing *beads.Bead) (draftOf string, filed bool) {
 	case existing.Stage() != "":
 		return "", false
 	}
-	return conv, existing.DraftConversation() == conv && existing.Has(beads.DraftFiled)
+	return conv, existing.DraftConversation() == conv && existing.Has(beadtype.DraftFiled)
 }
 
 // Answer is the lead's reply to the go question.

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 // Plan is what the product owner files: new beads, beads groomed in place, and an
@@ -325,7 +325,7 @@ func (b PlannedBead) Labels() []string {
 		out = append(out, "size:"+b.Size)
 	}
 	if b.Advanced {
-		out = append(out, beads.TierAdvanced)
+		out = append(out, beadtype.TierAdvanced)
 	}
 	if b.Area != "" {
 		out = append(out, "area:"+b.Area)
@@ -341,24 +341,24 @@ func (b PlannedBead) Labels() []string {
 // ready gets none, except that one the conversation filed stays marked as
 // filed there, so the lead's answer can still delete it.
 func (b PlannedBead) Gate(adopt, draftOf string, filed bool) []string {
-	stage := beads.StageImplement
+	stage := beadtype.StageImplement
 	switch {
 	case adopt != "":
-		stage = beads.StageCI
+		stage = beadtype.StageCI
 	case !b.Ready && draftOf != "" && filed:
-		return []string{beads.DraftOf(draftOf), beads.DraftFiled}
+		return []string{beadtype.DraftOf(draftOf), beadtype.DraftFiled}
 	case !b.Ready:
 		return nil
 	}
 	if draftOf == "" {
 		return []string{stage}
 	}
-	out := []string{beads.Draft, beads.DraftOf(draftOf), beads.DraftTo(stage)}
+	out := []string{beadtype.Draft, beadtype.DraftOf(draftOf), beadtype.DraftTo(stage)}
 	if filed {
-		out = append(out, beads.DraftFiled)
+		out = append(out, beadtype.DraftFiled)
 	}
 	if adopt != "" {
-		out = append(out, beads.DraftBranch(adopt))
+		out = append(out, beadtype.DraftBranch(adopt))
 	}
 	return out
 }
