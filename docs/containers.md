@@ -12,8 +12,7 @@ factory drives the `docker` CLI only ([internal/container](../internal/container
   result with its own credentials.
 - **A run's result leaves as a stream, never as files.** A container with
   no network and the run volume read-only prints a git bundle on stdout; the
-  host writes it to a file it made and fetches that with hooks off, the file
-  transport only, fsck on and no tags
+  host writes it to a file it made and fetches that as hostile input
   ([`gitx.Repo.FetchBundle`](../internal/gitx/bundle.go)). An output folder
   the run could write would let it pose a repository as the bundle and run
   code on the host through its config; a fetch with tags would plant them.
