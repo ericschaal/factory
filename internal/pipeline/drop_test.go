@@ -132,6 +132,38 @@ func TestDropLabels(t *testing.T) {
 	}
 }
 
+func TestDropLabelsBeforeClose(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{name: "none"},
+		{
+			name:   "stage and drop-requested",
+			labels: []string{"area:cli", beadtype.StageImplement, beadtype.DropRequested, "size:s"},
+			want:   []string{beadtype.StageImplement},
+		},
+		{
+			name:   "waiting on the lead",
+			labels: []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested, beadtype.TierAdvanced},
+			want:   []string{beadtype.StageReview, beadtype.NeedsHuman},
+		},
+		{
+			name:   "only drop-requested left",
+			labels: []string{"area:ui", beadtype.DropRequested},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := DropLabelsBeforeClose(&beadtype.Bead{Labels: c.labels})
+			if !slices.Equal(got, c.want) {
+				t.Errorf("DropLabelsBeforeClose(%v) = %v, want %v", c.labels, got, c.want)
+			}
+		})
+	}
+}
+
 func TestClosedAs(t *testing.T) {
 	cases := []struct{ name, reason, want string }{
 		{"merged", MergedReason("https://github.com/o/r/pull/7", "abc"), ClosedMerged},

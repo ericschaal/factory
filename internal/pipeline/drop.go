@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -67,6 +68,14 @@ func DropLabels(b *beadtype.Bead) []string {
 		}
 	}
 	return out
+}
+
+// DropLabelsBeforeClose are DropLabels(b) but drop-requested: a drop strips
+// them while b is still open, so a failed strip leaves b open with its
+// request for the next tick to retry. drop-requested comes off once b is
+// closed.
+func DropLabelsBeforeClose(b *beadtype.Bead) []string {
+	return slices.DeleteFunc(DropLabels(b), func(l string) bool { return l == beadtype.DropRequested })
 }
 
 // DependentStep is what a drop does with a bead the dropped bead blocks:

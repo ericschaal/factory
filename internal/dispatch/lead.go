@@ -354,8 +354,8 @@ func tooLateToDrop(tag string, b *beads.Bead) string {
 
 // dropBead is the one drop step: close the bead's PR with a comment if it
 // is open, remove the worktree and branches, take the beads it blocks out of
-// the queue (unreadyDependents), close the bead as dropped for why, and strip
-// its pipeline labels. A PR that
+// the queue (unreadyDependents), strip its pipeline labels but the request,
+// close the bead as dropped for why, and strip the request. A PR that
 // merged first is closed out as merged instead, and dropped is false; unless
 // stateErr says v.State was not read, as the close-out would file none of its
 // follow-ups: then the bead is left alone, request and all, and the lead told
@@ -393,12 +393,17 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	if err != nil {
 		return false, nil, err
 	}
+	if remove := pipeline.DropLabelsBeforeClose(b); len(remove) > 0 {
+		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: remove}); err != nil {
+			return false, nil, err
+		}
+	}
 	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
 		return false, nil, err
 	}
-	if remove := pipeline.DropLabels(b); len(remove) > 0 {
-		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: remove}); err != nil {
-			d.logf("%s %s: strip labels: %v", r.Name, b.ID, err)
+	if b.Has(beads.DropRequested) {
+		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: []string{beads.DropRequested}}); err != nil {
+			d.logf("%s %s: strip %s: %v", r.Name, b.ID, beads.DropRequested, err)
 		}
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
