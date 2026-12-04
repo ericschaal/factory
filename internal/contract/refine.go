@@ -71,7 +71,7 @@ type Respec struct {
 	Description string   `json:"description" min:"1" desc:"What is wrong or wanted and why. A bug keeps its '## Steps to Reproduce' section."`
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no, including the test that proves the change."`
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and an 'Out of scope:' line."`
-	Size        string   `json:"size" enum:"s,m"`
+	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
 }

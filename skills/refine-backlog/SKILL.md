@@ -57,7 +57,10 @@ reads the reasons in the report, so make them say why.
   - acceptance criteria, each checkable yes or no, including the test that
     proves it;
   - a design naming the files and an `Out of scope:` line;
-  - size `s`, and a priority;
+  - size `s`, and a priority. Size `s` is one focused change, in one or two
+    files. A change that touches more is `m` however mechanical it is: to
+    make it ready, narrow the spec to one focused part and put the rest out
+    of scope, or leave it for the lead;
   - `advanced` only for a bead a default model would likely get wrong
     (subtle concurrency, a data migration, security, an area that has
     broken before), never for size alone, with a design line starting
