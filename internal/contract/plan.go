@@ -32,6 +32,7 @@ type PlannedBead struct {
 	Size        string   `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
+	Risks       []string `json:"risks,omitempty" enum:"ci-workflows,stored-data,dependency,security,deletes-data" desc:"What the change needs the lead to allow: ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds one), security, deletes-data. Queueing the bead allows exactly these; empty for none."`
 	Area        string   `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
 	Deps        []string `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
 	Parent      string   `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
@@ -329,6 +330,9 @@ func (b PlannedBead) Labels() []string {
 	}
 	if b.Area != "" {
 		out = append(out, "area:"+b.Area)
+	}
+	for _, r := range b.Risks {
+		out = append(out, beadtype.RiskLabel(r))
 	}
 	return out
 }
