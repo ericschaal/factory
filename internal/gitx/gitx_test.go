@@ -749,6 +749,42 @@ func TestNothingAClonePlantsRuns(t *testing.T) {
 		t.Errorf("Push ran %v", got)
 	}
 
+	// A run makes its clone look like a linked worktree, whose .git file
+	// names a repository of the run's: nothing follows it.
+	t.Run("a gitdir file", func(t *testing.T) {
+		fake, _, err := r.PrepareClone(ctx, "bead-2", "bead/bead-2", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		plant(t, fake)
+		if err := os.Rename(filepath.Join(fake, ".git"), filepath.Join(fake, ".evil-git")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fake, ".git"), []byte("gitdir: .evil-git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, fake, "config", "core.fsmonitor", filepath.Join(fake, ".evil-git", "fsmonitor.sh"))
+		// Control: git run there follows the file.
+		run(t, fake, "status", "--porcelain")
+		if got := ran(t, markers); !slices.Contains(got, "fsmonitor") {
+			t.Fatalf("git in the folder ran only %v: the plant does not work", got)
+		}
+		if got, _, err := r.PrepareClone(ctx, "bead-2", "bead/bead-2", "main"); err == nil {
+			t.Errorf("PrepareClone = %q, want an error", got)
+		}
+		// Whether it reads the branch or not, it runs nothing.
+		_, _ = r.CloneState(ctx, "bead-2", "bead/bead-2", "origin/main")
+		if got := ran(t, markers); len(got) != 0 {
+			t.Errorf("PrepareClone and CloneState ran %v", got)
+		}
+		if err := r.RemoveBead(ctx, "bead-2", "bead/bead-2"); err != nil {
+			t.Fatal(err)
+		}
+		if got := ran(t, markers); len(got) != 0 {
+			t.Errorf("RemoveBead ran %v", got)
+		}
+	})
+
 	// The base moves: the merge is made in a new clone, without the plant.
 	other := cloneOrigin(t, dir)
 	commit(t, other, "main moves", map[string]string{"m.txt": "m\n"})

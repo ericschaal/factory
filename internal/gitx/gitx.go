@@ -123,9 +123,13 @@ func (r *Repo) PrepareClone(ctx context.Context, bead, branch, base string) (pat
 	path = r.WorktreePath(bead)
 	remote := "origin/" + branch
 	hasRemote := r.hasRef(ctx, "refs/remotes/"+remote)
+	admin, err := r.worktreeAdmin(ctx, path)
+	if err != nil {
+		return "", false, err
+	}
 	switch {
-	case isLinkedWorktree(path):
-		if err := r.retireWorktree(ctx, path); err != nil {
+	case admin != "":
+		if err := r.retireWorktree(ctx, path, admin); err != nil {
 			return "", false, err
 		}
 	case isClone(path):
@@ -287,18 +291,56 @@ func isLinkedWorktree(path string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-// retireWorktree removes the linked worktree at path, whose commits this
-// repository already has. One with uncommitted changes is an error.
-func (r *Repo) retireWorktree(ctx context.Context, path string) error {
-	w := &Repo{Dir: path}
-	status, err := w.git(ctx, "status", "--porcelain")
+// worktreeAdmin is this repository's own record (its folder under
+// .git/worktrees) of a worktree linked at path, or "" when it has none. What
+// path/.git says does not count: a run writes it.
+func (r *Repo) worktreeAdmin(ctx context.Context, path string) (string, error) {
+	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	records, err := filepath.Glob(filepath.Join(common, "worktrees", "*", "gitdir"))
+	if err != nil {
+		return "", err
+	}
+	for _, rec := range records {
+		b, err := os.ReadFile(rec)
+		if err != nil {
+			continue
+		}
+		if resolved(filepath.Dir(strings.TrimSpace(string(b)))) == resolved(path) {
+			return filepath.Dir(rec), nil
+		}
+	}
+	return "", nil
+}
+
+// retireWorktree removes the linked worktree at path, which this repository
+// records in admin and whose commits it already has. One with uncommitted
+// changes is an error. A run has had the worktree, so git never reads its
+// .git: its head and a merge in progress are read from admin.
+func (r *Repo) retireWorktree(ctx context.Context, path, admin string) error {
+	b, err := os.ReadFile(filepath.Join(admin, "HEAD"))
 	if err != nil {
 		return err
 	}
-	if _, merging := w.git(ctx, "rev-parse", "-q", "--verify", "MERGE_HEAD"); status != "" || merging == nil {
+	head := strings.TrimSpace(string(b))
+	if ref, ok := strings.CutPrefix(head, "ref: "); ok {
+		if head, err = r.Head(ctx, ref); err != nil {
+			return err
+		}
+	}
+	clean, err := r.cloneClean(ctx, path, head)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(admin, "MERGE_HEAD")); !clean || err == nil {
 		return fmt.Errorf("%s is a linked worktree with uncommitted changes: commit or discard them, and the next run replaces it with a clone", path)
 	}
-	_, err = r.git(ctx, "worktree", "remove", "--force", path)
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	_, err = r.git(ctx, "worktree", "prune")
 	return err
 }
 
