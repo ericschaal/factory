@@ -2,6 +2,7 @@ package contract
 
 import (
 	"fmt"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"strings"
 )
 
@@ -114,6 +115,9 @@ func (r Refine) Check(in RefineInput) error {
 		switch m.Action {
 		case "ready":
 			ready++
+			if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
+				add("%s: %s names a risk (it %s); only the lead's select allows a risk, so leave it for the lead", at, m.ID, strings.Join(risks, "; it "))
+			}
 			if ready == in.Ready+1 {
 				add("%s: this round may make at most %d bead(s) ready", at, in.Ready)
 			}

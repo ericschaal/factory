@@ -222,3 +222,21 @@ func TestE2ESelectAdoptPRClosed(t *testing.T) {
 		t.Errorf("selected with a closed PR: %v", b.Labels)
 	}
 }
+
+// The lead drops a card that was never selected: it closes, and is no
+// longer ready.
+func TestE2EDropBacklogCard(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["New A"]
+	if _, err := Drop(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the card closed", 5, h.closed(id))
+	if b := h.show(id); b.Has(beads.Ready) {
+		t.Errorf("a dropped card is still ready: %v", b.Labels)
+	}
+}

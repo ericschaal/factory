@@ -63,6 +63,8 @@ reads the reasons in the report, so make them say why.
   theirs out. When nothing else is going, it can be several, so idle run
   slots get used. That is an upper bound, not a target: make ready only what
   is clearly worth doing. Prefer small items over big ones.
+  Never make ready a bead whose labels name a risk (`risk:…`, or
+  `allow:github`): only the lead allows a risk, when they select the bead.
 - **update**: rewrite a bead's spec or priority and leave it waiting. Use it
   when two beads describe related work. Widen one bead's spec to cover both,
   and close the other (if closable) as folded into it.
