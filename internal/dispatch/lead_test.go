@@ -1,23 +1,13 @@
 package dispatch
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/ericschaal/factory/internal/agent"
-	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
-	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -342,160 +332,15 @@ func TestE2EWorkflowAllowGrants(t *testing.T) {
 	}
 }
 
-// newPlanDispatcher builds a minimal Dispatcher for plan and recoverPlans
-// tests that do not need bd.
-func newPlanDispatcher(t *testing.T, be agent.Backend) (*Dispatcher, *Repo, *fakeNotifier) {
-	t.Helper()
-	dir := t.TempDir()
-	cfg := &config.Repo{Models: config.Models{Plan: []string{"claude:opus"}}}
-	r := &Repo{Name: "t", Path: dir, Cfg: cfg, BD: &beads.Client{Dir: dir}, Log: events.Open(dir, "t")}
-	n := &fakeNotifier{}
-	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, n, nil)
-	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
-	return d, r, n
-}
-
-// recoverPlans reports every started plan whose marker is still on disk —
-// whether its process is still alive (killed through its pid file) or already
-// exited and removed its pid file before plan.ended — logs plan.ended, removes
-// its marker and pid file, and ignores old unended plans with no marker.
-func TestRecoverPlans(t *testing.T) {
-	d, r, n := newPlanDispatcher(t, &fakeBackend{})
-	ctx := context.Background()
-	lostWithPID := runrec.RunPrefix + "plan-20261203T100000Z-aaaaaa"
-	lostNoPID := runrec.RunPrefix + "plan-20261203T100500Z-cccccc"
-	old := runrec.RunPrefix + "plan-20261101T100000Z-bbbbbb"
-	_ = r.Log.Add(events.Event{Run: old, Event: events.PlanStarted, Detail: "add JSON export"})
-	_ = r.Log.Add(events.Event{Run: lostWithPID, Event: events.PlanStarted, Detail: "add CSV export"})
-	_ = r.Log.Add(events.Event{Run: lostNoPID, Event: events.PlanStarted, Detail: "add TSV export"})
-	writeFile(t, planMarkerPath(r, lostWithPID), "")
-	writeFile(t, planMarkerPath(r, lostNoPID), "")
-
-	var procDone chan struct{}
-	if bin, err := exec.LookPath("sleep"); err == nil {
-		cmd := exec.Command(bin, "60")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		procDone = make(chan struct{})
-		go func() { _ = cmd.Wait(); close(procDone) }()
-		t.Cleanup(func() { _ = cmd.Process.Kill(); <-procDone })
-		writeFile(t, pidPath(r, lostWithPID), fmt.Sprintf("%d\nsleep\n", cmd.Process.Pid))
-	} else {
-		writeFile(t, pidPath(r, lostWithPID), "999999\nclaude\n")
+// A new Telegram message is not planned: planning is in the terminal, and
+// the lead is told so rather than left without a reply.
+func TestFreeTextPointsToFactoryPlan(t *testing.T) {
+	h := newHarness(t, 0, false)
+	h.d.HandleReply(h.ctx, notify.Reply{Text: "add CSV export"})
+	if !strings.Contains(h.n.texts(), "factory plan") {
+		t.Errorf("reply: %q", h.n.texts())
 	}
-
-	d.recoverPlans(ctx)
-	d.recoverPlans(ctx) // a second start reports nothing more
-
-	ms := n.messages()
-	if len(ms) != 2 || !strings.Contains(ms[0].Text, `"add CSV export" was interrupted`) || !strings.Contains(ms[1].Text, `"add TSV export" was interrupted`) {
-		t.Fatalf("told the lead:\n%s\nwant messages for the CSV and TSV plans in order", n.texts())
+	if n := len(h.be.specs); n != 0 {
+		t.Errorf("%d runs started", n)
 	}
-	if procDone != nil {
-		select {
-		case <-procDone:
-		case <-time.After(5 * time.Second):
-			t.Error("recoverPlans did not kill the leftover process")
-		}
-	}
-	for _, p := range []string{pidPath(r, lostWithPID), planMarkerPath(r, lostWithPID), planMarkerPath(r, lostNoPID)} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind: %v", filepath.Base(p), err)
-		}
-	}
-	evs, err := events.Read(events.Path(r.Path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ended []string
-	for _, e := range evs {
-		if e.Event == events.PlanEnded {
-			ended = append(ended, e.Run)
-		}
-	}
-	if len(ended) != 2 || ended[0] != lostWithPID || ended[1] != lostNoPID {
-		t.Errorf("plan.ended %v, want [%s %s]", ended, lostWithPID, lostNoPID)
-	}
-}
-
-type failingStartBackend struct{ fakeBackend }
-
-func (f *failingStartBackend) Start(context.Context, agent.Spec) (agent.Run, error) {
-	return nil, errors.New("boom")
-}
-
-// A plan's running marker exists while the plan is in flight and is removed
-// after plan.ended on normal end, on Shutdown (stopPlans), and when start fails.
-func TestPlanMarkerLifecycle(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("normal end across repair turns", func(t *testing.T) {
-		var sawMarker [2]bool
-		turns := 0
-		be := &fakeBackend{}
-		d, r, n := newPlanDispatcher(t, be)
-		be.script = func(s agent.Spec) script {
-			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
-				runID := strings.TrimSuffix(filepath.Base(s.PIDPath), ".pid")
-				_, err := os.Stat(planMarkerPath(r, runID))
-				if turns < len(sawMarker) {
-					sawMarker[turns] = err == nil
-				}
-				turns++
-				if turns == 1 {
-					return agentrun.Result{} // no structured result -> triggers a repair turn
-				}
-				return agentrun.Result{Err: &agentrun.LimitError{Line: "usage limit", Reset: time.Now().Add(time.Hour)}}
-			}
-		}
-		d.plan(ctx, "add CSV export")
-		d.planWG.Wait()
-		if turns != 2 || !sawMarker[0] || !sawMarker[1] {
-			t.Errorf("turns=%d sawMarker=%v, want 2 turns with marker present on both", turns, sawMarker)
-		}
-		if files, _ := filepath.Glob(filepath.Join(runsDir(r), "*"+planMarkerExt)); len(files) != 0 {
-			t.Errorf("markers left after normal end: %v", files)
-		}
-		before := len(n.messages())
-		d.recoverPlans(ctx)
-		if len(n.messages()) != before {
-			t.Errorf("recoverPlans reported a plan that ended normally:\n%s", n.texts())
-		}
-	})
-
-	t.Run("stopped by shutdown", func(t *testing.T) {
-		be := &fakeBackend{script: func(agent.Spec) script {
-			return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
-				<-killed
-				return agentrun.Result{Killed: true}
-			}
-		}}
-		d, r, n := newPlanDispatcher(t, be)
-		d.plan(ctx, "add CSV export")
-		if files, _ := filepath.Glob(filepath.Join(runsDir(r), "*"+planMarkerExt)); len(files) != 1 {
-			t.Fatalf("markers while running = %v, want 1", files)
-		}
-		d.stopPlans()
-		if files, _ := filepath.Glob(filepath.Join(runsDir(r), "*"+planMarkerExt)); len(files) != 0 {
-			t.Errorf("markers left after stopPlans: %v", files)
-		}
-		before := len(n.messages())
-		d.recoverPlans(ctx)
-		if len(n.messages()) != before {
-			t.Errorf("recoverPlans reported a plan stopped by Shutdown:\n%s", n.texts())
-		}
-	})
-
-	t.Run("start failure", func(t *testing.T) {
-		d, r, n := newPlanDispatcher(t, &failingStartBackend{})
-		d.plan(ctx, "add CSV export")
-		if files, _ := filepath.Glob(filepath.Join(runsDir(r), "*"+planMarkerExt)); len(files) != 0 {
-			t.Errorf("markers left after failed start: %v", files)
-		}
-		if !strings.Contains(n.texts(), "Could not start planning: boom") {
-			t.Errorf("lead was not told of start failure:\n%s", n.texts())
-		}
-	})
 }

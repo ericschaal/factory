@@ -21,9 +21,8 @@ func TestBacklog(t *testing.T) {
 		{ID: "e-1", Status: "open", Type: "epic"},
 		{ID: "n-1", Status: "open", Labels: []string{beadtype.NeedsHuman}},
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
-		{ID: "d-1", Status: "open", Labels: []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(beadtype.StageImplement)}},
-		{ID: "d-2", Status: "deferred", Labels: []string{beadtype.Draft, beadtype.DraftOf("c1"), beadtype.DraftTo(beadtype.StageImplement)}},
-		{ID: "d-3", Status: "open", Labels: []string{beadtype.DraftOf("c1"), beadtype.DraftFiled}}, // filed not ready in c1
+		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},     // waits for the lead's select
+		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}}, // the same, deferred
 	}
 	got := map[string]bool{}
 	for _, b := range Backlog(all) {

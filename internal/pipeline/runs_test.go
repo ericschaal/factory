@@ -11,7 +11,6 @@ import (
 
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
-	"github.com/ericschaal/factory/internal/events"
 )
 
 func TestLaunchFailure(t *testing.T) {
@@ -114,61 +113,6 @@ func TestProbesDue(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := ProbesDue(untils(c.limits), c.probed, c.probing, t0, every); !slices.Equal(got, c.want) {
 				t.Errorf("ProbesDue = %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
-func TestLostPlans(t *testing.T) {
-	started := func(run string) events.Event { return events.Event{Event: events.PlanStarted, Run: run} }
-	ended := func(run string) events.Event { return events.Event{Event: events.PlanEnded, Run: run} }
-	for _, c := range []struct {
-		name   string
-		evs    []events.Event
-		live   map[string]bool
-		marker map[string]bool
-		want   []string
-	}{
-		{"in flight at a crash", []events.Event{started("p1")}, nil, map[string]bool{"p1": true}, []string{"p1"}},
-		{"process ended with marker still there", []events.Event{started("p1")}, nil, map[string]bool{"p1": true}, []string{"p1"}},
-		{"ended", []events.Event{started("p1"), ended("p1")}, nil, map[string]bool{"p1": true}, nil},
-		{"live here", []events.Event{started("p1")}, map[string]bool{"p1": true}, map[string]bool{"p1": true}, nil},
-		{"old start with no end and no marker", []events.Event{started("p1")}, nil, nil, nil},
-		{"several, in log order", []events.Event{started("p2"), started("p1"), started("p3"), ended("p3")}, nil,
-			map[string]bool{"p1": true, "p2": true, "p3": true}, []string{"p2", "p1"}},
-		{"a marker of another run", []events.Event{started("p1")}, nil, map[string]bool{"run-x": true}, nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var got []string
-			for _, e := range LostPlans(c.evs, c.live, c.marker) {
-				got = append(got, e.Run)
-			}
-			if !slices.Equal(got, c.want) {
-				t.Errorf("lost %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
-func TestHeadlessPlans(t *testing.T) {
-	started := events.Event{Event: events.PlanStarted, Run: "run-plan-1", Detail: "add CSV export"}
-	ended := events.Event{Event: events.PlanEnded, Run: "run-plan-1", Detail: "id title"}
-	lost := events.Event{Event: events.PlanEnded, Run: "run-plan-1", Detail: "lost: the dispatcher stopped while it ran"}
-	other := events.Event{Event: events.PlanSettled, Run: "plan-20261204", Detail: "go"}
-	for _, c := range []struct {
-		name string
-		evs  []events.Event
-		want map[string]HeadlessPlan
-	}{
-		{"started only: live", []events.Event{started}, map[string]HeadlessPlan{"run-plan-1": {Request: "add CSV export", Live: true}}},
-		{"started and ended", []events.Event{started, ended}, map[string]HeadlessPlan{"run-plan-1": {Request: "add CSV export"}}},
-		{"ended as lost", []events.Event{started, lost}, map[string]HeadlessPlan{"run-plan-1": {Request: "add CSV export"}}},
-		{"a terminal conversation is none", []events.Event{other}, map[string]HeadlessPlan{}},
-		{"an end with no start is none", []events.Event{ended}, map[string]HeadlessPlan{}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := HeadlessPlans(c.evs); !reflect.DeepEqual(got, c.want) {
-				t.Errorf("HeadlessPlans = %+v, want %+v", got, c.want)
 			}
 		})
 	}
