@@ -4,7 +4,8 @@
 #   base     the agent CLIs and the plugin: what a repo's own recipe builds on
 #   default  base plus common toolchains, for repos without a recipe
 #
-# Works with BuildKit and the legacy builder alike, on amd64 and arm64.
+# It uses nothing BuildKit alone has (TARGETARCH included): downloads pick
+# their architecture from dpkg, so the legacy builder and amd64 hosts work.
 
 ARG GO_VERSION=1.27.4
 ARG UV_VERSION=0.13.12
