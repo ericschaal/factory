@@ -23,3 +23,19 @@ func Leftovers(entries []string, status map[string]string) []string {
 	}
 	return out
 }
+
+// LeftoverBranches picks, from the local branch names, the beads whose
+// bead/<id> branch to clean up: a closed bead's branch with no worktree, left
+// behind when the cleanup removed the worktree but failed to delete the
+// branch. A bead with a worktree, by its name in worktrees, is left to
+// Leftovers. status is as for Leftovers: a bead not in it is kept.
+func LeftoverBranches(branches []string, worktrees map[string]bool, status map[string]string) []string {
+	var out []string
+	for _, br := range branches {
+		id, ok := strings.CutPrefix(br, "bead/")
+		if ok && id != "" && !worktrees[id] && status[id] == "closed" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
