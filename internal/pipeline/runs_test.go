@@ -95,20 +95,23 @@ func TestExpiredLimits(t *testing.T) {
 func TestProbesDue(t *testing.T) {
 	every := 5 * time.Minute
 	for _, c := range []struct {
-		name   string
-		limits map[string]time.Time
-		probed map[string]time.Time
-		want   []string
+		name    string
+		limits  map[string]time.Time
+		probed  map[string]time.Time
+		probing map[string]bool
+		want    []string
 	}{
-		{"none", nil, nil, nil},
-		{"never probed", map[string]time.Time{"claude": t0.Add(time.Hour)}, nil, []string{"claude"}},
-		{"probed recently", map[string]time.Time{"claude": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-time.Minute)}, nil},
-		{"probed an interval ago", map[string]time.Time{"claude": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-every)}, []string{"claude"}},
-		{"already reset", map[string]time.Time{"claude": t0.Add(-time.Minute)}, nil, nil},
-		{"sorted", map[string]time.Time{"claude": t0.Add(time.Hour), "agy": t0.Add(time.Hour)}, nil, []string{"agy", "claude"}},
+		{"none", nil, nil, nil, nil},
+		{"never probed", map[string]time.Time{"claude": t0.Add(time.Hour)}, nil, nil, []string{"claude"}},
+		{"probed recently", map[string]time.Time{"claude": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-time.Minute)}, nil, nil},
+		{"probed an interval ago", map[string]time.Time{"claude": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-every)}, nil, []string{"claude"}},
+		{"already reset", map[string]time.Time{"claude": t0.Add(-time.Minute)}, nil, nil, nil},
+		{"sorted", map[string]time.Time{"claude": t0.Add(time.Hour), "agy": t0.Add(time.Hour)}, nil, nil, []string{"agy", "claude"}},
+		{"probe running", map[string]time.Time{"claude": t0.Add(time.Hour), "agy:pro": t0.Add(time.Hour)}, map[string]time.Time{"claude": t0.Add(-every)},
+			map[string]bool{"claude": true}, []string{"agy:pro"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := ProbesDue(untils(c.limits), c.probed, t0, every); !slices.Equal(got, c.want) {
+			if got := ProbesDue(untils(c.limits), c.probed, c.probing, t0, every); !slices.Equal(got, c.want) {
 				t.Errorf("ProbesDue = %v, want %v", got, c.want)
 			}
 		})
