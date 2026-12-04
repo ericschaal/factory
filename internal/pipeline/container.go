@@ -175,15 +175,31 @@ func workspaceKind(rest string) bool {
 	return false
 }
 
-// UnregisteredWorkspaces picks, from the ids of the workspaces on the
-// runtime, those of repos that are no longer registered, to remove: no
-// dispatcher will run in them again. prefixes are the registered repos'
-// prefixes, each ending in ".". Only an id shaped like a workspace's, a
-// prefix and a kind, is ever picked: the runtime's volumes are not all the
-// factory's.
-func UnregisteredWorkspaces(ids, prefixes []string) []string {
+// OwnWorkspaces picks, from the runtime's workspaces with the factory home
+// that labels each ("" for none), the ids starting with prefix that home
+// owns, sorted. Only those are a dispatcher's to sweep: one runtime may
+// serve several homes, and a workspace without a label is no one's.
+func OwnWorkspaces(homes map[string]string, home, prefix string) []string {
 	var out []string
-	for _, id := range ids {
+	for id, h := range homes {
+		if home != "" && h == home && strings.HasPrefix(id, prefix) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// UnregisteredWorkspaces picks, from the runtime's workspaces with the
+// factory home that labels each, those home owns whose repo is no longer
+// registered, sorted: to tell the lead of, never to remove, since a repo
+// left out of the config for a while, or whose folder was renamed, comes
+// back to them. prefixes are the registered repos' prefixes, each ending
+// in ".". Only an id shaped like a workspace's, a prefix and a kind, is
+// ever picked.
+func UnregisteredWorkspaces(homes map[string]string, home string, prefixes []string) []string {
+	var out []string
+	for _, id := range OwnWorkspaces(homes, home, "") {
 		shaped, registered := false, false
 		for i := 1; i < len(id); i++ {
 			if id[i] == '.' && workspaceKind(id[i+1:]) {

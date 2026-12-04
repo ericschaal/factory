@@ -28,6 +28,9 @@ type DockerWorkspace struct {
 	Limits        container.Limits
 	ClaudeEnvFile string // Claude's sign-in, KEY=value lines
 	AgyAuth       string // docker volume with agy's signed-in ~/.gemini
+	// Home is the factory home that labels the volumes and containers this
+	// dispatcher makes: List and Sweep see only those.
+	Home string
 
 	mu     sync.Mutex
 	images map[string]*imageBuild // by repo and default-branch head
@@ -46,7 +49,7 @@ type imageBuild struct {
 // NewDockerWorkspace is a DockerWorkspace with the settings c.
 func NewDockerWorkspace(c config.Containers) *DockerWorkspace {
 	return &DockerWorkspace{Limits: container.Limits{CPUs: c.CPUs, Memory: c.Memory, PIDs: c.PIDs},
-		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume}
+		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume, Home: config.Home()}
 }
 
 // Step deadlines. Clone and bundle grow with the repo; the rest are small.
@@ -98,7 +101,7 @@ func (w *DockerWorkspace) stepInfra(ctx context.Context, what string, err error)
 
 func (w *DockerWorkspace) step(ctx context.Context, r *Repo, id string, deadline time.Duration) (container.Step, error) {
 	img, err := w.image(ctx, r)
-	return container.Step{RunID: id, Image: img, Limits: w.Limits, Deadline: deadline}, err
+	return container.Step{RunID: id, Home: w.Home, Image: img, Limits: w.Limits, Deadline: deadline}, err
 }
 
 func (w *DockerWorkspace) Exists(ctx context.Context, id string) (bool, error) {
@@ -107,7 +110,7 @@ func (w *DockerWorkspace) Exists(ctx context.Context, id string) (bool, error) {
 }
 
 func (w *DockerWorkspace) Make(ctx context.Context, id string) error {
-	return infra("creating volume "+container.Volume(id), w.Docker.VolumeCreate(ctx, container.Volume(id)))
+	return infra("creating volume "+container.Volume(id), w.Docker.VolumeCreate(ctx, container.Volume(id), w.Home))
 }
 
 func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base string) (bool, error) {
@@ -119,7 +122,7 @@ func (w *DockerWorkspace) Clone(ctx context.Context, r *Repo, id, branch, base s
 	if err != nil {
 		return false, err
 	}
-	if err := w.Docker.VolumeCreate(ctx, container.Volume(id)); err != nil {
+	if err := w.Docker.VolumeCreate(ctx, container.Volume(id), w.Home); err != nil {
 		return false, infra("creating volume "+container.Volume(id), err)
 	}
 	out, err := w.Docker.Output(ctx, args...)
@@ -150,7 +153,7 @@ func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider str
 	if err != nil {
 		return err
 	}
-	c := &agent.Container{Image: img, RunID: id, Mirror: r.Mirror, Limits: w.Limits, Inputs: inputs}
+	c := &agent.Container{Image: img, RunID: id, Home: w.Home, Mirror: r.Mirror, Limits: w.Limits, Inputs: inputs}
 	switch provider {
 	case "claude":
 		c.EnvFile = w.ClaudeEnvFile
@@ -218,21 +221,34 @@ func (w *DockerWorkspace) Remove(ctx context.Context, id string) error {
 }
 
 func (w *DockerWorkspace) List(ctx context.Context, prefix string) ([]string, error) {
-	vs, err := w.Docker.Volumes(ctx, container.Volume(prefix))
+	homes, err := w.Homes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return pipeline.OwnWorkspaces(homes, w.Home, prefix), nil
+}
+
+func (w *DockerWorkspace) Owner() string { return w.Home }
+
+func (w *DockerWorkspace) Homes(ctx context.Context) (map[string]string, error) {
+	vs, err := w.Docker.Volumes(ctx, container.Volume(""))
 	if err != nil {
 		return nil, infra("listing volumes", err)
 	}
-	ids := make([]string, len(vs))
-	for i, v := range vs {
-		ids[i] = strings.TrimPrefix(v, container.Volume(""))
+	homes := map[string]string{}
+	for v, home := range vs {
+		homes[strings.TrimPrefix(v, container.Volume(""))] = home
 	}
-	return ids, nil
+	return homes, nil
 }
 
-// Sweep removes every container runs and steps left and makes sure the
-// runs' network is there.
+// Sweep removes every container this home's runs and steps left and makes
+// sure the runs' network is there.
 func (w *DockerWorkspace) Sweep(ctx context.Context) error {
-	if _, err := w.Docker.RemoveLabeled(ctx, container.RunLabel); err != nil {
+	if w.Home == "" {
+		return errors.New("the workspaces have no factory home to tell theirs by")
+	}
+	if _, err := w.Docker.RemoveLabeled(ctx, container.HomeLabel+"="+w.Home); err != nil {
 		return infra("removing leftover agent containers", err)
 	}
 	return infra("network "+container.Network, w.Docker.NetworkEnsure(ctx, container.Network))

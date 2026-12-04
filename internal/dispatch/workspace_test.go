@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // fakeWorkspace keeps each workspace in a folder of its own, its volume,
@@ -27,6 +29,9 @@ import (
 // repo are what they are with docker.
 type fakeWorkspace struct {
 	root string
+	// home labels the volumes it makes, in their volumeMark; List sees only
+	// those.
+	home string
 	mu   sync.Mutex
 	// bundles counts the bundles written, by workspace.
 	bundles map[string]int
@@ -39,7 +44,7 @@ type fakeWorkspace struct {
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
-	return &fakeWorkspace{root: root, bundles: map[string]int{}}
+	return &fakeWorkspace{root: root, home: "/fake/home", bundles: map[string]int{}}
 }
 
 // dir is workspace id's volume.
@@ -47,7 +52,8 @@ func (w *fakeWorkspace) dir(id string) string { return filepath.Join(w.root, id)
 
 func (w *fakeWorkspace) repo(id string) string { return filepath.Join(w.dir(id), "repo") }
 
-// volumeMark marks a folder as a fake workspace's volume.
+// volumeMark marks a folder as a fake workspace's volume, and holds the
+// home that labels it.
 const volumeMark = ".volume"
 
 // fakeSessions is where a fake agent run in dir, a workspace's clone, keeps
@@ -77,17 +83,22 @@ func (w *fakeWorkspace) Exists(_ context.Context, id string) (bool, error) {
 }
 
 func (w *fakeWorkspace) Make(_ context.Context, id string) error {
+	return w.makeVolume(id, w.home)
+}
+
+// makeVolume makes volume id labelled with home, keeping one that exists.
+func (w *fakeWorkspace) makeVolume(id, home string) error {
+	if _, err := os.Stat(filepath.Join(w.dir(id), volumeMark)); err == nil {
+		return nil
+	}
 	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(w.dir(id), volumeMark), nil, 0o644)
+	return os.WriteFile(filepath.Join(w.dir(id), volumeMark), []byte(home), 0o644)
 }
 
 func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base string) (bool, error) {
-	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(filepath.Join(w.dir(id), volumeMark), nil, 0o644); err != nil {
+	if err := w.makeVolume(id, w.home); err != nil {
 		return false, err
 	}
 	dir := w.repo(id)
@@ -195,21 +206,50 @@ func (w *fakeWorkspace) Bundle(_ context.Context, _ *Repo, id, branch, baseCommi
 	return true, "", nil
 }
 
-func (w *fakeWorkspace) Remove(_ context.Context, id string) error { return os.RemoveAll(w.dir(id)) }
+// Remove removes the volume whole or not at all, as docker does: its mark,
+// and so its label, goes last.
+func (w *fakeWorkspace) Remove(_ context.Context, id string) error {
+	entries, err := os.ReadDir(w.dir(id))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != volumeMark {
+			if err := os.RemoveAll(filepath.Join(w.dir(id), e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return os.RemoveAll(w.dir(id))
+}
 
-func (w *fakeWorkspace) List(_ context.Context, prefix string) ([]string, error) {
+func (w *fakeWorkspace) List(ctx context.Context, prefix string) ([]string, error) {
+	homes, err := w.Homes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return pipeline.OwnWorkspaces(homes, w.home, prefix), nil
+}
+
+func (w *fakeWorkspace) Homes(context.Context) (map[string]string, error) {
 	entries, err := os.ReadDir(w.root)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	var ids []string
+	homes := map[string]string{}
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
-			ids = append(ids, e.Name())
+		if e.IsDir() {
+			home, _ := os.ReadFile(filepath.Join(w.dir(e.Name()), volumeMark))
+			homes[e.Name()] = string(home)
 		}
 	}
-	return ids, nil
+	return homes, nil
 }
+
+func (w *fakeWorkspace) Owner() string { return w.home }
 
 func (w *fakeWorkspace) Sweep(context.Context) error { return os.MkdirAll(w.root, 0o755) }
 
@@ -218,27 +258,39 @@ func (w *fakeWorkspace) exists(id string) bool {
 	return err == nil
 }
 
-// The sweep at the start removes every repo's review and refinement
-// workspaces, and every workspace of a repo no longer registered; it keeps a
-// registered repo's bead workspaces and anything not shaped like a workspace.
+// The sweep at the start removes its home's review, refinement and probe
+// workspaces of every repo; it keeps bead workspaces, logs and keeps those of
+// repos no longer registered, and never touches another home's workspaces
+// or unlabelled ones.
 func TestSweepWorkspaces(t *testing.T) {
 	ws := newFakeWorkspace(t.TempDir())
-	for _, id := range []string{"t.bead.t-1", "t.review.t-1", "t.probe.claude", "t.refine", "gone.bead.g-1", "gone.refine", "r1"} {
-		if err := os.MkdirAll(ws.dir(id), 0o755); err != nil {
+	volumes := map[string]string{
+		"t.bead.t-1": ws.home, "t.review.t-1": ws.home, "t.probe.claude": ws.home, "t.refine": ws.home,
+		"gone.bead.g-1": ws.home, "gone.refine": ws.home, "r1": ws.home,
+		"t.review.t-2": "/other/home", "t.refine.x": "", "t.probe.agy": "",
+	}
+	for id, home := range volumes {
+		if err := ws.makeVolume(id, home); err != nil {
 			t.Fatal(err)
 		}
 	}
-	d := New(&config.Global{}, []*Repo{{Name: "t"}}, nil, nil, nil)
+	var log strings.Builder
+	d := New(&config.Global{}, []*Repo{{Name: "t"}}, nil, nil, &log)
 	d.Workspace = ws
 	if err := d.sweepWorkspaces(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ws.List(context.Background(), "")
+	homes, err := ws.Homes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"r1", "t.bead.t-1"}; !slices.Equal(got, want) {
+	got := slices.Sorted(maps.Keys(homes))
+	want := []string{"gone.bead.g-1", "gone.refine", "r1", "t.bead.t-1", "t.probe.agy", "t.refine.x", "t.review.t-2"}
+	if !slices.Equal(got, want) {
 		t.Errorf("left %v, want %v", got, want)
+	}
+	if !strings.Contains(log.String(), "gone.bead.g-1, gone.refine") {
+		t.Errorf("the log does not name the unregistered repo's workspaces:\n%s", log.String())
 	}
 }
 

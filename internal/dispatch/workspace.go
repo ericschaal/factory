@@ -51,10 +51,16 @@ type Workspace interface {
 	Bundle(ctx context.Context, r *Repo, id, branch, baseCommit, file string) (bool, string, error)
 	// Remove removes workspace id; one that is gone is fine.
 	Remove(ctx context.Context, id string) error
-	// List lists the workspaces whose ids start with prefix.
+	// List lists this dispatcher's workspaces (pipeline.OwnWorkspaces) whose
+	// ids start with prefix.
 	List(ctx context.Context, prefix string) ([]string, error)
-	// Sweep removes what runs left going when a dispatcher stopped without
-	// cleaning up, and readies what runs share.
+	// Homes lists every workspace on the runtime, any factory home's, with
+	// the home that labels it, "" for none.
+	Homes(ctx context.Context) (map[string]string, error)
+	// Owner is the factory home that labels this dispatcher's workspaces.
+	Owner() string
+	// Sweep removes what this dispatcher's runs left going when it stopped
+	// without cleaning up, and readies what runs share.
 	Sweep(ctx context.Context) error
 }
 
@@ -197,22 +203,26 @@ func (d *Dispatcher) probeIn(ctx context.Context, r *Repo, scope, provider strin
 	return remove, nil
 }
 
-// sweepWorkspaces removes, at the dispatcher's start, what stopped runs left:
-// agent containers, and every repo's review, refinement and probe
-// workspaces, which no run resumes; and every workspace of a repo no longer registered
-// (pipeline.UnregisteredWorkspaces), which no dispatcher runs in again.
+// sweepWorkspaces removes, at the dispatcher's start, what its stopped runs
+// left: agent containers, and every repo's review, refinement and probe
+// workspaces, which no run resumes. It logs, and keeps, its workspaces of
+// repos no longer registered (pipeline.UnregisteredWorkspaces).
 func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	if err := d.Workspace.Sweep(ctx); err != nil {
 		return err
 	}
-	all, err := d.Workspace.List(ctx, "")
+	homes, err := d.Workspace.Homes(ctx)
+	if err != nil {
+		return err
+	}
+	own, err := d.Workspace.List(ctx, "")
 	if err != nil {
 		return err
 	}
 	var prefixes, gone []string
 	for _, r := range d.Repos {
 		prefixes = append(prefixes, wsPrefix(r))
-		for _, id := range all {
+		for _, id := range own {
 			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceProbe) || id == refineWS(r) {
 				gone = append(gone, id)
 			}
@@ -222,12 +232,8 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	for _, id := range gone {
 		errs = append(errs, d.Workspace.Remove(ctx, id))
 	}
-	for _, id := range pipeline.UnregisteredWorkspaces(all, prefixes) {
-		if err := d.Workspace.Remove(ctx, id); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		d.logf("removed workspace %s: its repo is no longer registered", id)
+	if left := pipeline.UnregisteredWorkspaces(homes, d.Workspace.Owner(), prefixes); len(left) > 0 {
+		d.logf("workspaces of repos no longer registered, kept: %s (remove one with docker volume rm run-<id> once its repo is gone for good)", strings.Join(left, ", "))
 	}
 	return errors.Join(errs...)
 }

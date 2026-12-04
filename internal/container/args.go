@@ -46,6 +46,22 @@ func AgentName(runID string) string {
 // removed, by run or all at once.
 const RunLabel = "factory.run"
 
+// HomeLabel labels each volume and container a dispatcher makes with its
+// factory home, so a dispatcher's sweeps touch only its own: one docker may
+// serve several homes.
+const HomeLabel = "factory.home"
+
+// homeArgs labels a container or volume with home, unless it is "".
+func homeArgs(home string) ([]string, error) {
+	if home == "" {
+		return nil, nil
+	}
+	if err := checkAbs("factory home", home); err != nil {
+		return nil, err
+	}
+	return []string{"--label", HomeLabel + "=" + home}, nil
+}
+
 // IsAgentName reports whether name is one AgentName makes: the check before
 // removing a container by a name read back from a file.
 func IsAgentName(name string) bool { return agentNameRe.MatchString(name) }
@@ -137,6 +153,7 @@ func (l Limits) args() ([]string, error) {
 // and killed at its deadline.
 type Step struct {
 	RunID    string
+	Home     string // the factory home that labels its container, or ""
 	Image    string
 	Limits   Limits
 	Deadline time.Duration
@@ -170,11 +187,16 @@ func (s Step) args(suffix string, o stepOpts, script string, params ...string) (
 	if !o.rw {
 		vol += ",readonly"
 	}
+	home, err := homeArgs(s.Home)
+	if err != nil {
+		return nil, err
+	}
 	args := []string{"run"}
 	if o.stdin {
 		args = append(args, "--interactive")
 	}
-	args = append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--label", RunLabel+"="+s.RunID, "--network", "none"), limits...)
+	args = append(append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--label", RunLabel+"="+s.RunID), home...), "--network", "none")
+	args = append(args, limits...)
 	if o.root {
 		args = append(args, "--user", "0")
 	}
@@ -468,6 +490,7 @@ func (m SubpathMount) arg() (string, error) {
 // Agent is the agent step of a run.
 type Agent struct {
 	RunID   string
+	Home    string // the factory home that labels its container, or ""
 	Name    string // the container's, from AgentName(RunID)
 	Image   string
 	Mirror  string   // host folder of the repo's bare mirror
@@ -503,8 +526,12 @@ func AgentArgs(a Agent) ([]string, error) {
 	if !IsAgentName(a.Name) || !strings.HasPrefix(a.Name, Name(a.RunID)+"-agent-") {
 		return nil, fmt.Errorf("agent container %q: not a name AgentName(%q) makes", a.Name, a.RunID)
 	}
-	args := append([]string{"run", "--rm", "--init", "--name", a.Name, "--label", RunLabel + "=" + a.RunID,
-		"--network", Network, "--cap-drop", "NET_RAW"}, limits...)
+	home, err := homeArgs(a.Home)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"run", "--rm", "--init", "--name", a.Name, "--label", RunLabel + "=" + a.RunID}, home...)
+	args = append(append(args, "--network", Network, "--cap-drop", "NET_RAW"), limits...)
 	args = append(args,
 		"--mount", "type=volume,src="+Volume(a.RunID)+",dst="+WorkDir,
 		"--mount", "type=bind,src="+a.Mirror+",dst="+MirrorDir+",readonly")

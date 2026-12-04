@@ -22,6 +22,7 @@ import (
 type Container struct {
 	Image   string
 	RunID   string // names the run's volume and containers
+	Home    string // the factory home that labels its containers, or ""
 	Mirror  string // host folder of the repo's bare mirror
 	Limits  container.Limits
 	EnvFile string // host file of the model's credentials, KEY=value lines; or ""
@@ -62,7 +63,7 @@ func placed(s Spec) (bool, error) {
 const stepDeadline = 2 * time.Minute
 
 func (c *Container) step() container.Step {
-	return container.Step{RunID: c.RunID, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
+	return container.Step{RunID: c.RunID, Home: c.Home, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
 }
 
 // check refuses a run whose volume is missing, since mounting it would
@@ -122,7 +123,7 @@ func dockerArgs(s Spec, name string, cmd, vars []string, mounts []container.Subp
 			names = append(names, k)
 		}
 	}
-	return container.AgentArgs(container.Agent{RunID: c.RunID, Name: name, Image: c.Image, Mirror: c.Mirror,
+	return container.AgentArgs(container.Agent{RunID: c.RunID, Home: c.Home, Name: name, Image: c.Image, Mirror: c.Mirror,
 		Env: names, EnvFile: c.EnvFile, Mounts: mounts, Limits: c.Limits, Cmd: cmd})
 }
 

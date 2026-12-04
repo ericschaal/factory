@@ -647,7 +647,7 @@ func TestContainerRun(t *testing.T) {
 		if err := d.VolumeRemove(ctx, container.Volume(ctr.RunID)); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.VolumeCreate(ctx, container.Volume(ctr.RunID)); err != nil {
+		if err := d.VolumeCreate(ctx, container.Volume(ctr.RunID), ""); err != nil {
 			t.Fatal(err)
 		}
 		ctr.Inputs = nil
