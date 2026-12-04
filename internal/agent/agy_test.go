@@ -247,7 +247,7 @@ func TestAgyStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Policy{Dir: dir, Confined: true, Tools: []string{"Read"}, Allow: []string{"Read"}, Deny: []string{"Bash(git push:*)"}, Protect: []string{policy, a.HooksFile}}
+	want := Policy{Dir: dir, Tools: []string{"Read"}, Allow: []string{"Read"}, Deny: []string{"Bash(git push:*)"}, Protect: []string{policy, a.HooksFile}}
 	pj, _ := json.Marshal(p)
 	wj, _ := json.Marshal(want)
 	if string(pj) != string(wj) {
