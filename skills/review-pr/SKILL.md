@@ -58,7 +58,8 @@ result. Collect findings as you go; step 3 decides which ones you keep.
   might not.
 - Look for work the bead did not ask for: changes outside its design scope,
   unrelated refactors, new dependencies. A refactor the change needs is in
-  scope, and so is a small side fix that the PR description mentions.
+  scope, and so is deleting what the change replaces, and a small side fix
+  that the PR description mentions.
 
 ### Pass 2: Does it work? (`bug`)
 
@@ -86,9 +87,13 @@ harder.
   that routes around existing logic, a wrapper, or code that corrects
   another function's output. A special case that the domain really has is
   not a workaround.
-- **Code that should not exist**: a copy of a helper the repo or the
-  standard library already has, an abstraction with one implementation, an
-  option nobody sets, a new dependency for a few lines.
+- **Code that should not exist**: a copy of a helper the repo, the
+  standard library or a newer version of a dependency already has, an
+  abstraction with one implementation, an option nobody sets, a new
+  dependency for a few lines. Also the old code the PR replaces, left
+  beside the new: no longer called, kept alive only by its own test, or
+  still reached through a fallback. For each thing the PR adds, ask what it
+  replaces and search the head for the old one.
 
 The fix names the restructure, for example "move X into Y so that Z needs no
 flag". If the restructure does not fit in this PR, escalate.
@@ -126,13 +131,14 @@ compiler or a linter would catch it.
 
 Then sort what is left:
 
-- **The PR introduces it**: a change.
+- **The PR introduces it**: a change. Old code the PR made redundant
+  counts as introduced by it.
 - **It was there before and the PR leaves it**: not a change, because the
   author should not pay for old faults. It is a follow-up when you merge,
   and a note otherwise.
-- **It is real but too small to hold up a merge** (a nit, an unused name, a
-  test that could be stronger): a note. The exception is a broken repo
-  rule, which is always a change.
+- **It is real but too small to hold up a merge** (a nit, a test that could
+  be stronger): a note. The exception is a broken repo rule, which is
+  always a change.
 
 Give each change the smallest fix that works. Prefer a fix that deletes code
 to one that adds a layer. How to fix something is your decision, so pick one
