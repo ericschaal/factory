@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -570,5 +571,53 @@ func TestE2EUnobservedMergeBeadTellsTheLeadOnce(t *testing.T) {
 	h.tick()
 	if n, ev := held(), len(h.beadEvents(id, events.MergeHeld)); n != 2 || ev != 2 {
 		t.Errorf("%d merge-held notices and %d events after a new error, want 2 and 2:\n%s", n, ev, h.n.texts())
+	}
+}
+
+// headGitHub serves a fixed commit at main's head.
+type headGitHub struct {
+	GitHub
+	mu   sync.Mutex
+	head github.Commit
+}
+
+func (g *headGitHub) Checks(context.Context, string) (*github.Commit, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	c := g.head
+	return &c, nil
+}
+
+// mainChecks counts the head's age from when this process first saw it, not
+// from an old commit date, and restarts it when the head changes, also when
+// the tick and the lead read it at once.
+func TestMainChecksAgeFromFirstSeen(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	gh := &headGitHub{head: github.Commit{Oid: "a", CommittedAt: now.Add(-3 * time.Hour)}}
+	r := &Repo{Name: "demo", Cfg: config.DefaultRepo(), GH: gh}
+	age := func(at time.Time) time.Duration {
+		t.Helper()
+		_, _, a, err := r.mainChecks(context.Background(), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { age(now) })
+	}
+	wg.Wait()
+	if a := age(now); a != 0 {
+		t.Errorf("old commit seen just now: age %v, want 0", a)
+	}
+	if a := age(now.Add(40 * time.Minute)); a != 40*time.Minute {
+		t.Errorf("same head 40m later: age %v, want 40m", a)
+	}
+	gh.mu.Lock()
+	gh.head = github.Commit{Oid: "b", CommittedAt: now.Add(-2 * time.Hour)}
+	gh.mu.Unlock()
+	if a := age(now.Add(time.Hour)); a != 0 {
+		t.Errorf("new head: age %v, want 0", a)
 	}
 }
