@@ -79,6 +79,8 @@ type RetroItem struct {
 	// Repowide: no bead, such as a red main. Its id names the repo and the
 	// event, so it is the same item every time it recurs.
 	Repowide bool
+	// Versions are the factory builds its friction happened on, sorted.
+	Versions []string
 	spentNew bool // usage after the last retro: new if the item is costly
 }
 
@@ -148,6 +150,10 @@ func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
 			if e.Time.After(last) {
 				it.New = true
 			}
+			if v := cmp.Or(e.Version, "unknown"); !slices.Contains(it.Versions, v) {
+				it.Versions = append(it.Versions, v)
+				slices.Sort(it.Versions)
+			}
 			if r.Public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
 				it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
 			}
@@ -213,6 +219,9 @@ func RetroSummary(items []RetroItem) string {
 			fmt.Fprintf(&b, " $%.2f", it.USD)
 		}
 		fmt.Fprintf(&b, " last %s", it.Last.UTC().Format("2006-01-02"))
+		if len(it.Versions) > 0 {
+			fmt.Fprintf(&b, " on %s", strings.Join(it.Versions, ","))
+		}
 		if it.New {
 			b.WriteString(" NEW")
 		}
@@ -325,15 +334,16 @@ func RetroIssuesSummary(issues []RetroIssue, now time.Time) string {
 	return b.String()
 }
 
-// RetroFinding is one pattern as the model reports it. Issue 0 files a new
-// issue with Title and Body; otherwise the finding adds its items to that
-// issue, and Title and Body are ignored.
+// RetroFinding is one pattern as the model reports it (skills/retro). Issue 0
+// files a new issue from the rest; otherwise the finding adds its items to
+// that issue and the rest is ignored.
 type RetroFinding struct {
-	Key   string   `json:"key"`
-	Issue int      `json:"issue"`
-	Title string   `json:"title"`
-	Body  string   `json:"body"`
-	Items []string `json:"items"`
+	Key     string   `json:"key"`
+	Issue   int      `json:"issue"`
+	Items   []string `json:"items"`
+	Title   string   `json:"title"`
+	Problem string   `json:"problem"`
+	Check   string   `json:"check"`
 }
 
 // RetroAction is a finding the dispatcher files: a new issue when Issue is 0,
@@ -354,10 +364,13 @@ var retroKey = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,39}$`)
 // PlanRetro checks the model's answer and turns it into at most RetroMax
 // actions, written at now. A finding is dropped, with the reason in dropped,
 // when its key is malformed, it cites no new item, it names an issue that is
-// not an open retro issue, or its pattern was closed by the lead lately. A
-// new finding whose key an open issue already tracks becomes a comment on it.
-// An answer that is not the JSON asked for is an error.
-func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, now time.Time) (acts []RetroAction, dropped []string, err error) {
+// not an open retro issue, or its pattern was closed by the lead lately; a
+// new issue also needs a title, a problem and a check. A new finding whose
+// key an open issue already tracks becomes a comment on it. Every body names
+// the factory commits its friction happened on, linked to their source on
+// repo, so whoever fixes it sees the code as it was. An answer that is not
+// the JSON asked for is an error.
+func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo string, now time.Time) (acts []RetroAction, dropped []string, err error) {
 	var got struct {
 		Findings []RetroFinding `json:"findings"`
 	}
@@ -422,8 +435,8 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, now time.T
 			}
 		} else {
 			a.Title = clip(Defang(f.Title), 100)
-			if a.Title == "" || strings.TrimSpace(f.Body) == "" {
-				drop("no title or body")
+			if why := incomplete(f); why != "" {
+				drop(why)
 				continue
 			}
 		}
@@ -436,18 +449,63 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, now time.T
 			continue
 		}
 		done[a.Key] = true
+		var versions []string
 		for _, it := range cited {
 			a.Items = append(a.Items, it.ID)
+			for _, v := range it.Versions {
+				if !slices.Contains(versions, v) {
+					versions = append(versions, v)
+				}
+			}
 		}
+		slices.Sort(versions)
 		if a.Issue != 0 {
 			a.Body = "Seen again since the last retro:\n\n" + Defang(RetroSummary(cited))
 		} else {
-			a.Body = clip(Defang(f.Body), 3000)
+			a.Body = a3(f, cited)
+		}
+		if len(versions) > 0 {
+			a.Body += "\n\nFactory commits: " + commits(repo, versions)
 		}
 		a.Body += "\nItems: " + strings.Join(a.Items, ", ") + "\n\n" + marker(a.Key, now)
 		acts = append(acts, a)
 	}
 	return acts, dropped, nil
+}
+
+// incomplete says why a new finding cannot be filed, or "" if it can.
+func incomplete(f RetroFinding) string {
+	for _, field := range []struct{ name, v string }{{"title", f.Title}, {"problem", f.Problem}, {"check", f.Check}} {
+		if strings.TrimSpace(field.v) == "" {
+			return "no " + field.name
+		}
+	}
+	return ""
+}
+
+// a3 is a new issue's body, after the A3 report of lean practice cut to what
+// the retro can know without the source: the problem, the evidence (written
+// by code from the items) and how to check a fix worked.
+func a3(f RetroFinding, cited []RetroItem) string {
+	return fmt.Sprintf("## Problem\n%s\n\n## Evidence\n%s\n## Check\n%s",
+		clip(Defang(f.Problem), 1200), Defang(RetroSummary(cited)), clip(Defang(f.Check), 600))
+}
+
+var revision = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// commits renders the factory versions as links to the source at each one.
+// A dirty build links to the commit it was based on.
+func commits(repo string, versions []string) string {
+	out := make([]string, len(versions))
+	for i, v := range versions {
+		rev := strings.TrimSuffix(v, "+dirty")
+		if !revision.MatchString(rev) {
+			out[i] = v
+			continue
+		}
+		out[i] = fmt.Sprintf("[%s](https://github.com/%s/tree/%s)", v, repo, rev)
+	}
+	return strings.Join(out, ", ")
 }
 
 var mention = regexp.MustCompile(`@([A-Za-z0-9])`)

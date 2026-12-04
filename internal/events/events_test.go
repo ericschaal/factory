@@ -195,3 +195,20 @@ func TestLastStarts(t *testing.T) {
 		})
 	}
 }
+
+func TestRevision(t *testing.T) {
+	for in, want := range map[string]string{
+		"v0.0.0-20261204120000-f8ca81f1a2b3":       "f8ca81f1a2b3",
+		"v1.2.4-0.20261204120000-f8ca81f1a2b3":     "f8ca81f1a2b3",
+		"v1.2.3-pre.0.20261204120000-f8ca81f1a2b3": "f8ca81f1a2b3",
+		"v1.2.3":  "v1.2.3",
+		"(devel)": "",
+		"":        "",
+	} {
+		t.Run(in, func(t *testing.T) {
+			if got := Revision(in); got != want {
+				t.Errorf("Revision(%q) = %q, want %q", in, got, want)
+			}
+		})
+	}
+}

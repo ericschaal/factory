@@ -21,10 +21,12 @@ func TestRetroItems(t *testing.T) {
 	since, last := retroNow.Add(-RetroWindow), retroNow.Add(-24*time.Hour)
 	costly := retroEv(30, "f-3", "Costly", events.RunEnded, "done after 40m")
 	costly.Usage = &agentrun.Usage{CostUSD: 6}
+	versioned := retroEv(2, "f-1", "Escalates", events.RunRetried, "timeout, failure 1 → retry")
+	versioned.Version = "abc123"
 	public := RetroRepo{Name: "factory", Public: true, Events: []events.Event{
 		retroEv(400, "f-old", "Too old", events.Escalated, "out of the window"),
 		retroEv(50, "f-1", "Escalates", events.Escalated, "I'll keep the old endpoint"),
-		retroEv(2, "f-1", "Escalates", events.RunRetried, "timeout, failure 1 → retry"),
+		versioned,
 		retroEv(30, "f-2", "Reviewed", events.ReviewVerdict, "changes (round 1)"),
 		retroEv(29, "f-2", "Reviewed", events.ReviewVerdict, "merge (round 2)"),
 		retroEv(30, "f-4", "Smooth", events.ReviewVerdict, "merge (round 1)"),
@@ -55,7 +57,7 @@ func TestRetroItems(t *testing.T) {
 			}
 		})
 	}
-	if it := byID["f-1"]; !it.New || it.Counts[events.Escalated] != 1 || len(it.Notes) != 2 || it.Title != "Escalates" {
+	if it := byID["f-1"]; !slices.Equal(it.Versions, []string{"abc123", "unknown"}) || !it.New || it.Counts[events.Escalated] != 1 || len(it.Notes) != 2 || it.Title != "Escalates" {
 		t.Errorf("f-1 = %+v", it)
 	}
 	if it := byID["f-2"]; it.New || it.Rounds != 1 {
@@ -117,7 +119,7 @@ func TestRetroIssues(t *testing.T) {
 }
 
 func TestPlanRetro(t *testing.T) {
-	items := []RetroItem{{ID: "f-1", New: true}, {ID: "f-2"}, {ID: "f-3", New: true}, {ID: "f:main.red", New: true, Repowide: true}}
+	items := []RetroItem{{ID: "f-1", New: true, Versions: []string{"0123abcd+dirty", "unknown"}}, {ID: "f-2"}, {ID: "f-3", New: true}, {ID: "f:main.red", New: true, Repowide: true}}
 	issues := []RetroIssue{
 		{Number: 7, Key: "review-loops", Open: true, Title: "Review loops", URL: "u7", Cited: map[string]bool{"f-1": true, "f:main.red": true}},
 		{Number: 8, Key: "red-ci", ClosedAt: retroNow.Add(-48 * time.Hour)},
@@ -129,27 +131,28 @@ func TestPlanRetro(t *testing.T) {
 		dropped      int
 		err          bool
 	}{
-		{"new issue", `{"findings":[{"key":"slow-ci","title":"CI is slow","body":"b","items":["f-1","f-2"]}]}`, []string{"new slow-ci"}, 0, false},
-		{"fenced", "```json\n" + `{"findings":[{"key":"slow-ci","title":"t","body":"b","items":["f-1"]}]}` + "\n```", []string{"new slow-ci"}, 0, false},
+		{"new issue", `{"findings":[{"key":"slow-ci","title":"CI is slow","problem":"p","check":"k","items":["f-1","f-2"]}]}`, []string{"new slow-ci"}, 0, false},
+		{"fenced", "```json\n" + `{"findings":[{"key":"slow-ci","title":"t","problem":"p","check":"k","items":["f-1"]}]}` + "\n```", []string{"new slow-ci"}, 0, false},
 		{"none", `{"findings":[]}`, nil, 0, false},
 		{"prose", `Here is what I found`, nil, 0, true},
-		{"comment", `{"findings":[{"key":"x-y-z","issue":7,"body":"again","items":["f-3"]}]}`, []string{"#7"}, 0, false},
-		{"known key becomes a comment", `{"findings":[{"key":"review-loops","title":"t","body":"b","items":["f-1","f-3"]}]}`, []string{"#7"}, 0, false},
+		{"comment", `{"findings":[{"key":"x-y-z","issue":7,"title":"ignored","items":["f-3"]}]}`, []string{"#7"}, 0, false},
+		{"known key becomes a comment", `{"findings":[{"key":"review-loops","title":"t","problem":"p","check":"k","items":["f-1","f-3"]}]}`, []string{"#7"}, 0, false},
 		{"nothing the issue does not name", `{"findings":[{"key":"review-loops","issue":7,"items":["f-1","f-2"]}]}`, nil, 1, false},
 		{"a repo-wide item recurs", `{"findings":[{"key":"review-loops","issue":7,"items":["f:main.red"]}]}`, []string{"#7"}, 0, false},
-		{"closed lately", `{"findings":[{"key":"red-ci","title":"t","body":"b","items":["f-1"]}]}`, nil, 1, false},
-		{"closed long ago is filed again", `{"findings":[{"key":"old-thing","title":"t","body":"b","items":["f-1"]}]}`, []string{"new old-thing"}, 0, false},
-		{"made-up issue", `{"findings":[{"key":"abc","issue":42,"body":"b","items":["f-1"]}]}`, nil, 1, false},
-		{"closed issue", `{"findings":[{"key":"abc","issue":8,"body":"b","items":["f-1"]}]}`, nil, 1, false},
-		{"only old items", `{"findings":[{"key":"abc","title":"t","body":"b","items":["f-2"]}]}`, nil, 1, false},
-		{"unknown items", `{"findings":[{"key":"abc","title":"t","body":"b","items":["zz"]}]}`, nil, 1, false},
-		{"bad key", `{"findings":[{"key":"Bad Key","title":"t","body":"b","items":["f-1"]}]}`, nil, 1, false},
-		{"no title", `{"findings":[{"key":"abc","body":"b","items":["f-1"]}]}`, nil, 1, false},
-		{"same pattern twice", `{"findings":[{"key":"abc","title":"t","body":"b","items":["f-1"]},{"key":"abc","title":"t","body":"b","items":["f-3"]}]}`, []string{"new abc"}, 1, false},
-		{"at most three", `{"findings":[{"key":"aaa","title":"t","body":"b","items":["f-1"]},{"key":"bbb","title":"t","body":"b","items":["f-1"]},{"key":"ccc","title":"t","body":"b","items":["f-1"]},{"key":"ddd","title":"t","body":"b","items":["f-1"]}]}`, []string{"new aaa", "new bbb", "new ccc"}, 1, false},
+		{"closed lately", `{"findings":[{"key":"red-ci","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"closed long ago is filed again", `{"findings":[{"key":"old-thing","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, []string{"new old-thing"}, 0, false},
+		{"made-up issue", `{"findings":[{"key":"abc","issue":42,"problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"closed issue", `{"findings":[{"key":"abc","issue":8,"problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"only old items", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["f-2"]}]}`, nil, 1, false},
+		{"unknown items", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["zz"]}]}`, nil, 1, false},
+		{"bad key", `{"findings":[{"key":"Bad Key","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"no check", `{"findings":[{"key":"abc","title":"t","problem":"p","items":["f-1"]}]}`, nil, 1, false},
+		{"no title", `{"findings":[{"key":"abc","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"same pattern twice", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"abc","title":"t","problem":"p","check":"k","items":["f-3"]}]}`, []string{"new abc"}, 1, false},
+		{"at most three", `{"findings":[{"key":"aaa","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"bbb","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ccc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ddd","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, []string{"new aaa", "new bbb", "new ccc"}, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			acts, dropped, err := PlanRetro(tc.answer, items, issues, retroNow)
+			acts, dropped, err := PlanRetro(tc.answer, items, issues, "o/f", retroNow)
 			if (err != nil) != tc.err {
 				t.Fatalf("err = %v", err)
 			}
@@ -159,6 +162,12 @@ func TestPlanRetro(t *testing.T) {
 					got = append(got, "#"+strings.TrimPrefix(a.IssueURL, "u"))
 				} else {
 					got = append(got, "new "+a.Key)
+				}
+				if slices.Contains(a.Items, "f-1") && !strings.Contains(a.Body, "Factory commits: [0123abcd+dirty](https://github.com/o/f/tree/0123abcd), unknown\n") {
+					t.Errorf("body does not name the versions: %q", a.Body)
+				}
+				if a.Issue == 0 && (!strings.Contains(a.Body, "## Problem\np\n\n## Evidence\n- f-") || !strings.Contains(a.Body, "## Check\nk")) {
+					t.Errorf("issue body is not the A3: %q", a.Body)
 				}
 				if !strings.HasSuffix(a.Body, marker(a.Key, retroNow)) {
 					t.Errorf("body has no marker: %q", a.Body)

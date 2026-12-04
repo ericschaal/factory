@@ -22,7 +22,7 @@ import (
 // fakeTracker keeps issues in memory, as gh would report them.
 type fakeTracker struct {
 	mu     sync.Mutex
-	fail   int // CreateIssue fails while this is above 0, counting down
+	fail   int               // CreateIssue fails while this is above 0, counting down
 	slugs  map[string]string // by repo path
 	issues []github.Issue
 	labels int
@@ -101,7 +101,7 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBacke
 }
 
 func TestRetro(t *testing.T) {
-	answer := `{"findings":[{"key":"asks-too-much","title":"Agents ask @ericschaal too much","body":"Seen twice.","items":["factory-1"]}]}`
+	answer := `{"findings":[{"key":"asks-too-much","title":"Agents ask @ericschaal too much","problem":"p","check":"k","items":["factory-1"]}]}`
 	d, tr, be, now := retroRig(t, answer)
 	ctx := context.Background()
 
@@ -134,7 +134,7 @@ func TestRetro(t *testing.T) {
 		t.Errorf("no new friction still asked the model: err %v, prompts %d", err, len(be.prompts))
 	}
 	d.Repos[0].Log.Add(events.Event{Time: now.Add(-time.Hour), Bead: "factory-2", Event: events.Escalated})
-	be.answer = `{"findings":[{"key":"asks-too-much","title":"again","body":"Once more.","items":["factory-2"]}]}`
+	be.answer = `{"findings":[{"key":"asks-too-much","title":"again","problem":"Once more.","items":["factory-2"]}]}`
 	if _, err = d.runRetro(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestRetroRetry(t *testing.T) {
 // A filing that fails halfway files the rest on the retry, without asking
 // the model again.
 func TestRetroFilingRetry(t *testing.T) {
-	answer := `{"findings":[{"key":"aaa","title":"A","body":"a","items":["factory-1"]},{"key":"bbb","title":"B","body":"b","items":["factory-1"]}]}`
+	answer := `{"findings":[{"key":"aaa","title":"A","problem":"p","check":"k","items":["factory-1"]},{"key":"bbb","title":"B","problem":"p","check":"k","items":["factory-1"]}]}`
 	d, tr, be, _ := retroRig(t, answer)
 	tr.fail = 1
 	ctx := context.Background()
