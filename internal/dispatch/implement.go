@@ -29,9 +29,6 @@ type implementJob struct {
 	In  contract.ImplementInput `json:"input"`
 	out contract.Implement
 	wt  contract.Worktree
-	// setUp is the repo's setup command when the clone is new: the run
-	// runs it before the agent starts.
-	setUp string
 }
 
 func (j *implementJob) skill() string   { return runrec.SkillImplement }
@@ -41,13 +38,13 @@ func (j *implementJob) schema() string  { return implementSchema }
 func (j *implementJob) tools() []string {
 	return []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}
 }
-func (j *implementJob) setup() string { return j.setUp }
 
 // cleanup keeps the clone: the work in it is the bead's until it merges.
 func (j *implementJob) cleanup(*Repo) {}
 
 // prepareImplement readies the bead's clone on its branch, short of the
-// repo's setup command (the run's own goroutine runs that), and gathers what
+// repo's setup command (the run runs that itself, in its sandbox: the
+// dispatcher runs none of the repo's code), and gathers what
 // the run needs: the bead, and in changes mode why it is back (the review's
 // items, the failed checks with their logs, or an update from the base, which
 // the dispatcher starts merging here).
@@ -135,11 +132,8 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 			}
 		}
 	}
-	j := &implementJob{In: in}
-	if isNew {
-		j.setUp = in.Setup
-	}
-	return j, map[string]string{"brief.md": in.Brief()}, nil
+	in.NewClone = isNew
+	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
 }
 
 func (j *implementJob) check(ctx context.Context, r *Repo, raw []byte) error {

@@ -417,6 +417,38 @@ func TestE2ENothingARunPlantsInItsCloneRuns(t *testing.T) {
 	}
 }
 
+// The dispatcher does not run the repo's setup command: the brief hands it
+// to the run, which runs it in its sandbox, once for each new clone.
+func TestE2ESetupIsLeftToTheRun(t *testing.T) {
+	h := newHarness(t, 1, true)
+	ran := filepath.Join(t.TempDir(), "setup-ran")
+	h.r.Cfg.Commands.Setup = "touch " + ran
+	var briefs []contract.ImplementInput
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, _ *contract.Implement) { briefs = append(briefs, in) }
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "a.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	id := h.bead("Add a", "a.txt", "a\n")
+	h.until("merged", 40, h.closed(id))
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the dispatcher ran the repo's setup command")
+	}
+	if len(briefs) != 2 {
+		t.Fatalf("%d implement runs, want 2", len(briefs))
+	}
+	if !briefs[0].NewClone || !strings.Contains(briefs[0].Brief(), "Run `touch "+ran+"` in it first") {
+		t.Errorf("the first run was not told to set its new clone up:\n%s", briefs[0].Brief())
+	}
+	if briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "an earlier run ran `touch "+ran+"`") {
+		t.Errorf("the second run, in the kept clone, was told to set it up again:\n%s", briefs[1].Brief())
+	}
+}
+
 // GitHub dropped the event that starts CI: after NoChecksAfter, a PR the base
 // moved past is updated, which starts CI. The update moved the remote branch,
 // so the author's next run (CI failed on the new head) fast-forwards its

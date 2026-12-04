@@ -28,9 +28,6 @@ type job interface {
 	workdir() string
 	schema() string
 	tools() []string
-	// setup is the command to run in workdir before the agent first starts,
-	// or "".
-	setup() string
 	// check decodes raw against the schema, holds it against the input and
 	// the state the run left, and keeps the result for apply.
 	check(ctx context.Context, r *Repo, raw []byte) error
@@ -166,7 +163,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 		}
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
 		lr.done = make(chan agentrun.Result, 1)
-		if serr := d.startAgent(ctx, lr, d.spec(lr, pipeline.RepairPrompt(rerr), true), ""); serr == nil {
+		if serr := d.startAgent(ctx, lr, d.spec(lr, pipeline.RepairPrompt(rerr), true)); serr == nil {
 			d.mu.Lock()
 			d.runs[lr.id] = lr
 			d.mu.Unlock()

@@ -7,8 +7,9 @@ import (
 )
 
 // ImplementInput is what the dispatcher gathers before an implement run, new
-// or changes. The worktree is ready on the bead's branch; the run edits,
-// commits and tests there, and the dispatcher pushes and opens the PR.
+// or changes. The run's clone of the repository is ready on the bead's
+// branch; the run sets it up when it is new, edits, commits and tests there,
+// and the dispatcher pushes and opens the PR.
 type ImplementInput struct {
 	Bead     Bead        `json:"bead"`
 	Criteria []Criterion `json:"criteria"` // numbered from 1; none means derive them
@@ -26,8 +27,10 @@ type ImplementInput struct {
 	Merge  string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
 	Answer string     `json:"answer,omitempty"`
 	Test   string     `json:"test"`  // the repo's test command
-	Setup  string     `json:"setup"` // run once in a new worktree
-	Rules  string     `json:"rules,omitempty"`
+	Setup  string     `json:"setup"` // the repo's setup command
+	// NewClone: the clone was made for this run, so the run runs Setup first.
+	NewClone bool   `json:"new_clone,omitempty"`
+	Rules    string `json:"rules,omitempty"`
 	// HandUp: the run may hand the bead up to the advanced models.
 	HandUp bool `json:"hand_up,omitempty"`
 	// HandedUp is why the run before handed the bead up to this run's models.
@@ -285,7 +288,7 @@ func (in ImplementInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Implement brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
 	fmt.Fprintf(&b, "- Mode: %s.\n", in.Mode)
-	fmt.Fprintf(&b, "- Worktree: %s, on branch %s (base %s), at %s. Work only there.\n", in.Worktree, in.Branch, in.Base, in.Start)
+	fmt.Fprintf(&b, "- Worktree: %s, your own clone of the repository, on branch %s (base %s), at %s. Work only there, and commit there: the dispatcher takes the branch from it.\n", in.Worktree, in.Branch, in.Base, in.Start)
 	if m := oneLine(in.StoppedModel); m != "" {
 		fmt.Fprintf(&b, "- A run on %s was stopped before it finished; its commits and uncommitted edits are in the worktree. Check them (`git status`, `git log`) rather than starting over.\n", m)
 	}
@@ -302,8 +305,11 @@ func (in ImplementInput) Brief() string {
 	} else {
 		b.WriteString("- No test command is configured: run the checks the repo's docs give. They must pass at the head you hand over.\n")
 	}
-	if in.Setup != "" {
-		fmt.Fprintf(&b, "- Setup (already run in this worktree): `%s`.\n", in.Setup)
+	switch {
+	case in.Setup != "" && in.NewClone:
+		fmt.Fprintf(&b, "- Setup: this clone is new and not set up. Run `%s` in it first, before anything else. Like every command of yours it runs in your sandbox; if it fails there, say so in your result rather than work around it.\n", in.Setup)
+	case in.Setup != "":
+		fmt.Fprintf(&b, "- Setup: an earlier run ran `%s` in this clone. Run it again only if the build or the tests miss something it installs.\n", in.Setup)
 	}
 	fmt.Fprintf(&b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
 	if d := strings.TrimSpace(in.Bead.Design); d != "" {

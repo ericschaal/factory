@@ -32,7 +32,6 @@ func (j *reviewJob) mode() string    { return "review" }
 func (j *reviewJob) workdir() string { return j.In.Worktree }
 func (j *reviewJob) schema() string  { return reviewSchema }
 func (j *reviewJob) tools() []string { return []string{"Read", "Grep", "Glob", "Bash"} }
-func (j *reviewJob) setup() string   { return "" }
 func (j *reviewJob) cleanup(r *Repo) { _ = r.Git.RemoveClone(context.Background(), j.In.Worktree) }
 
 // prepareReview gathers the review's input and checks out the PR head. Its

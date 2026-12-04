@@ -68,9 +68,6 @@ func (d *Dispatcher) superviseRuns(ctx context.Context) {
 	}
 	d.lastTick = now
 	for _, lr := range d.liveRuns() {
-		if settingUp(lr.run) {
-			continue
-		}
 		lr.active += delta
 		if !lr.timedOut && lr.active > d.Timeout {
 			lr.timedOut = true
@@ -86,7 +83,7 @@ func (d *Dispatcher) reapRuns(ctx context.Context) {
 	for _, lr := range d.liveRuns() {
 		select {
 		case res := <-lr.done:
-			d.endRun(ctx, lr, pipeline.Exit{Result: res, TimedOut: lr.timedOut, Setup: setupErr(lr.run)})
+			d.endRun(ctx, lr, pipeline.Exit{Result: res, TimedOut: lr.timedOut})
 		default:
 		}
 	}
@@ -223,24 +220,17 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) 
 	resume := lr.session != ""
 	spec := d.spec(lr, briefPath(lr.repo, lr.id), resume)
 	spec.Skill = j.skill()
-	return d.startAgent(ctx, lr, spec, j.setup())
+	return d.startAgent(ctx, lr, spec)
 }
 
-// startAgent starts the run's agent process, after setup when it names a
-// command: then the run is live while setup runs, and its agent starts
-// later, off the tick.
-func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spec, setup string) error {
+// startAgent starts the run's agent process.
+func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spec) error {
 	if err := os.MkdirAll(lr.repo.Git.WorktreesDir(), 0o755); err != nil {
 		return err
 	}
-	var run agent.Run
-	if setup != "" {
-		run = d.setUp(ctx, lr.start.Model, spec, setup)
-	} else {
-		var err error
-		if run, err = d.start(ctx, lr.start.Model, spec); err != nil {
-			return err
-		}
+	run, err := d.start(ctx, lr.start.Model, spec)
+	if err != nil {
+		return err
 	}
 	lr.run = run
 	done := lr.done
@@ -293,14 +283,10 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	}
 	var limit *agentrun.LimitError
 	isLimit := errors.As(e.Result.Err, &limit)
-	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id && e.Setup == nil &&
+	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
 		d.finishJob(ctx, lr, s, e)
 		return
-	}
-	if e.Setup != nil {
-		// The worktree is not set up: the next run gets a new one, and its setup.
-		_ = r.Git.RemoveClone(ctx, lr.job.workdir())
 	}
 	o := pipeline.Classify(lr.id, after, s, e)
 	dur := d.Now().Sub(lr.started).Round(time.Second)
@@ -425,9 +411,6 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 	cause := why // for the lead, without the run's last message
 	if why == "" {
 		why, cause = "the run ended without the outcome contract", "it stopped without reporting a result"
-		if e.Setup != nil {
-			why, cause = "the dispatcher could not start the run: "+e.Setup.Error(), "the repo's setup command failed"
-		}
 		if e.TimedOut {
 			why = fmt.Sprintf("the run was stopped at the %s timeout; its branch is kept", d.Timeout)
 			cause = fmt.Sprintf("it ran past the %s time limit", d.Timeout)
@@ -540,7 +523,7 @@ func (d *Dispatcher) Shutdown() {
 		d.mu.Lock()
 		delete(d.runs, lr.id)
 		d.mu.Unlock()
-		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true, Setup: setupErr(lr.run)})
+		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
 	}
 	d.stopRefines()
 	d.stopPlans()
