@@ -22,6 +22,7 @@ import (
 // Event names, as listed in the design.
 const (
 	BeadFiled      = "bead.filed"
+	BeadSelected   = "bead.selected" // the lead selected a Backlog card; Detail is the stage it took
 	RunStarted     = "run.started"
 	RunEnded       = "run.ended"
 	BranchPushed   = "branch.pushed"
@@ -60,9 +61,6 @@ const (
 	DropRequested   = "drop.requested"
 	DropFailed      = "drop.failed"
 	BeadUnreadied   = "bead.unreadied" // a drop took stage:implement off a bead it blocks; Detail is the dropped bead
-	PlanStarted     = "plan.started"
-	PlanEnded       = "plan.ended"   // a headless plan run ended: its reply went to the lead, or it was lost to a restart
-	PlanSettled     = "plan.settled" // the lead answered a planning conversation: go or discard
 	RefineStarted   = "refine.started"
 	RefineMove      = "refine.move"
 	RefineEnded     = "refine.ended"

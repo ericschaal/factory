@@ -32,8 +32,7 @@ const (
 	NeedsHuman     = beadtype.NeedsHuman
 	DropRequested  = beadtype.DropRequested
 	TierAdvanced   = beadtype.TierAdvanced
-	Draft          = beadtype.Draft
-	DraftFiled     = beadtype.DraftFiled
+	Ready          = beadtype.Ready
 	MetaKey        = beadtype.MetaKey
 )
 
@@ -43,14 +42,8 @@ var Stages = beadtype.Stages
 // InPipeline is beadtype.InPipeline.
 func InPipeline(label string) bool { return beadtype.InPipeline(label) }
 
-// DraftOf is beadtype.DraftOf.
-func DraftOf(conversation string) string { return beadtype.DraftOf(conversation) }
-
-// DraftTo is beadtype.DraftTo.
-func DraftTo(stage string) string { return beadtype.DraftTo(stage) }
-
-// DraftBranch is beadtype.DraftBranch.
-func DraftBranch(branch string) string { return beadtype.DraftBranch(branch) }
+// AdoptLabel is beadtype.AdoptLabel.
+func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }
 
 // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
 // and nothing was written.

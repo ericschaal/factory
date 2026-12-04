@@ -66,12 +66,12 @@ func Undropped(bs []beadtype.Bead) []beadtype.Bead {
 }
 
 // DropLabels are the pipeline labels on b to strip when it is dropped: any
-// stage: label, drop-requested and needs-human. Other labels (area:, size:,
+// stage: label, drop-requested, needs-human and ready. Other labels (area:, size:,
 // tier:, …) stay.
 func DropLabels(b *beadtype.Bead) []string {
 	var out []string
 	for _, l := range b.Labels {
-		if strings.HasPrefix(l, "stage:") || l == beadtype.DropRequested || l == beadtype.NeedsHuman {
+		if strings.HasPrefix(l, "stage:") || l == beadtype.DropRequested || l == beadtype.NeedsHuman || l == beadtype.Ready {
 			out = append(out, l)
 		}
 	}

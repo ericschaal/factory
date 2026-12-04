@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ func TestRefineCheck(t *testing.T) {
 			{ID: "f-1", Title: "Follow-up", Type: "task", Status: "deferred", Closable: true},
 			{ID: "b-1", Title: "A bug", Type: "bug", Status: "open", Closable: true},
 			{ID: "h-1", Title: "Lead's idea", Type: "task", Status: "open"},
+			{ID: "r-1", Title: "Edits CI", Type: "task", Status: "open", Labels: []string{beadtype.AllowWorkflows}},
 		},
 		Titles: []string{"taken", "dropped earlier"},
 		Ready:  1,
@@ -51,6 +53,8 @@ func TestRefineCheck(t *testing.T) {
 		{"ready without out of scope", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Design = "x.go" })}}}, "out of scope"},
 		{"advanced", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Advanced, s.Design = true, "x.go.\nAdvanced: races.\nOut of scope: y." })}}}, ""},
 		{"advanced without a reason", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Advanced = true })}}}, "starting 'Advanced:'"},
+		{"ready with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "ready", Reason: "x", Spec: spec()}}}, "only the lead's select allows a risk"},
+		{"update with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "update", Reason: "x", Spec: spec()}}}, ""},
 		{"ready without spec", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x"}}}, "give a spec"},
 		{"close with spec", in, Refine{Moves: []Move{{ID: "b-1", Action: "close", Reason: "x", Spec: spec()}}}, "give a spec"},
 		{"close the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "close", Reason: "x"}}}, "not closable"},
