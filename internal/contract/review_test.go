@@ -26,6 +26,14 @@ func anchored(in ReviewInput) ReviewInput {
 	return in
 }
 
+// lost drops the last reviewed head, as the dispatcher does when it is no
+// longer in git; every file of the PR then counts as changed since.
+func lost(in ReviewInput) ReviewInput {
+	in.LastReviewed = ""
+	in.ChangedSince = []string{"old.go", "new.go"}
+	return in
+}
+
 func merge(in ReviewInput) Review {
 	r := Review{Verdict: "merge"}
 	for _, c := range in.Criteria {
@@ -247,11 +255,16 @@ func TestReviewBriefSinceDiff(t *testing.T) {
 		{"first review", input(1), false},
 		{"re-review in round 1", anchored(input(1)), true},
 		{"round 2", input(2), true},
+		{"round 2 without the last reviewed head", lost(input(2)), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := strings.Contains(c.in.Brief(), "since.diff"); got != c.want {
+			brief := c.in.Brief()
+			if got := strings.Contains(brief, "since.diff"); got != c.want {
 				t.Errorf("brief mentions since.diff: %v, want %v", got, c.want)
+			}
+			if strings.Contains(brief, "Last reviewed head: .") {
+				t.Errorf("brief has an empty last reviewed head:\n%s", brief)
 			}
 		})
 	}
