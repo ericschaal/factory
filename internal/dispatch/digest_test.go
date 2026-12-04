@@ -3,16 +3,22 @@ package dispatch
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 type digestAskBackend struct {
@@ -94,5 +100,142 @@ func TestWriteDigestBeadsError(t *testing.T) {
 	notice := digestNotice([]repoDigest{{r.Name, *dg}}, nil, now).Message().Text
 	if !strings.Contains(notice, "demo: 1 closed, could not read beads") {
 		t.Errorf("digest notice:\n%s", notice)
+	}
+}
+
+type digestPRGitHub struct {
+	GitHub
+	prs     map[string]*github.PR
+	errs    map[string]error
+	prCalls []string
+	findPRs []string
+}
+
+func (g *digestPRGitHub) PR(_ context.Context, ref string) (*github.PR, error) {
+	g.prCalls = append(g.prCalls, ref)
+	if err := g.errs[ref]; err != nil {
+		return nil, err
+	}
+	return g.prs[ref], nil
+}
+
+func (g *digestPRGitHub) FindPR(_ context.Context, branch string) (*github.PR, error) {
+	g.findPRs = append(g.findPRs, branch)
+	if err := g.errs[branch]; err != nil {
+		return nil, err
+	}
+	return g.prs[branch], nil
+}
+
+func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	withState := func(b beadtype.Bead, ago time.Duration, prURL string) beadtype.Bead {
+		t.Helper()
+		raw, err := json.Marshal(pipeline.State{
+			V:       pipeline.StateVersion,
+			PR:      prURL,
+			Updated: now.Add(-ago),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
+		return b
+	}
+
+	listed := []beadtype.Bead{
+		withState(beadtype.Bead{ID: "ci-stuck", Title: "stuck", Status: "open", Labels: []string{beadtype.StageCI}}, 30*time.Hour, "https://github.com/o/r/pull/10"),
+		withState(beadtype.Bead{ID: "ci-stuck-no-url", Title: "stuck no url", Status: "open", Labels: []string{beadtype.StageCI}}, 30*time.Hour, ""),
+		withState(beadtype.Bead{ID: "ci-stuck-err", Title: "stuck err", Status: "open", Labels: []string{beadtype.StageCI}}, 30*time.Hour, "https://github.com/o/r/pull/11"),
+		withState(beadtype.Bead{ID: "ci-fresh", Title: "fresh", Status: "open", Labels: []string{beadtype.StageCI}}, 2*time.Hour, "https://github.com/o/r/pull/12"),
+		{ID: "ci-no-record", Title: "no record", Status: "open", Labels: []string{beadtype.StageCI}, CreatedAt: now.Add(-100 * time.Hour)},
+		withState(beadtype.Bead{ID: "ci-needs-human", Title: "needs human", Status: "open", Labels: []string{beadtype.StageCI, beadtype.NeedsHuman}}, 30*time.Hour, "https://github.com/o/r/pull/13"),
+		withState(beadtype.Bead{ID: "ci-blocked", Title: "blocked", Status: "blocked", Labels: []string{beadtype.StageCI}}, 30*time.Hour, "https://github.com/o/r/pull/14"),
+		withState(beadtype.Bead{ID: "rev-stuck", Title: "review stuck", Status: "open", Labels: []string{beadtype.StageReview}}, 30*time.Hour, "https://github.com/o/r/pull/15"),
+	}
+
+	dir := t.TempDir()
+	listFile := filepath.Join(dir, "list.json")
+	rawList, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listFile, rawList, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(dir, "bd-list")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ncat '"+listFile+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &digestPRGitHub{
+		prs: map[string]*github.PR{
+			"https://github.com/o/r/pull/10": {Number: 10, URL: "https://github.com/o/r/pull/10"},
+			"bead/ci-stuck-no-url":           {Number: 16, URL: "https://github.com/o/r/pull/16"},
+		},
+		errs: map[string]error{
+			"https://github.com/o/r/pull/11": errors.New("gh: boom"),
+		},
+	}
+	r := &Repo{
+		Name: "demo",
+		Path: dir,
+		Cfg:  config.DefaultRepo(),
+		BD:   &beads.Client{Dir: dir, Bin: stub},
+		GH:   gh,
+		Log:  events.Open(dir, "demo"),
+	}
+	var out bytes.Buffer
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
+	d.Now = func() time.Time { return now }
+
+	got, err := d.digestBeads(context.Background(), r, now)
+	if err != nil {
+		t.Fatalf("digestBeads: %v", err)
+	}
+
+	wantPRCalls := []string{"https://github.com/o/r/pull/10", "https://github.com/o/r/pull/11"}
+	if !slices.Equal(gh.prCalls, wantPRCalls) {
+		t.Errorf("GH.PR calls = %v, want %v", gh.prCalls, wantPRCalls)
+	}
+	wantFindCalls := []string{"bead/ci-stuck-no-url"}
+	if !slices.Equal(gh.findPRs, wantFindCalls) {
+		t.Errorf("GH.FindPR calls = %v, want %v", gh.findPRs, wantFindCalls)
+	}
+
+	byID := map[string]pipeline.DigestBead{}
+	for _, db := range got {
+		byID[db.Bead.ID] = db
+	}
+	for _, tc := range []struct {
+		id      string
+		wantPR  int
+		wantErr string
+	}{
+		{"ci-stuck", 10, ""},
+		{"ci-stuck-no-url", 16, ""},
+		{"ci-stuck-err", 0, "gh: boom"},
+		{"ci-fresh", 0, ""},
+		{"ci-no-record", 0, ""},
+		{"ci-needs-human", 0, ""},
+		{"ci-blocked", 0, ""},
+		{"rev-stuck", 0, ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			db, ok := byID[tc.id]
+			if !ok {
+				t.Fatalf("missing bead %s", tc.id)
+			}
+			gotPR := 0
+			if db.PR != nil {
+				gotPR = db.PR.Number
+			}
+			if gotPR != tc.wantPR {
+				t.Errorf("PR number = %d, want %d", gotPR, tc.wantPR)
+			}
+			if db.PRErr != tc.wantErr {
+				t.Errorf("PRErr = %q, want %q", db.PRErr, tc.wantErr)
+			}
+		})
 	}
 }
