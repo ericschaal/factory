@@ -155,8 +155,8 @@ func TestContained(t *testing.T) {
 }
 
 // standInDocker puts a docker on PATH that records each call's arguments in
-// the file it returns, and its environment in env when it starts an agent,
-// which then runs until it is signalled. rm prints the name it was given, as
+// the file it returns, and its environment in env (whole once it exists) when
+// it starts an agent, which then runs until it is signalled. rm prints the name it was given, as
 // docker does for a container it removed, except for runs named for what
 // goes otherwise: gone (no container), nosuch (docker's error for a missing
 // container) and down (docker cannot be reached). Volumes named with
@@ -179,7 +179,7 @@ rm)
   *) echo "$3" ;;
   esac ;;
 run)
-  case " $* " in *" --init "*) env > ` + env + `; sleep 30 & wait; exit 0 ;; esac
+  case " $* " in *" --init "*) env > ` + env + `.tmp && mv ` + env + `.tmp ` + env + `; sleep 30 & wait; exit 0 ;; esac
   [ "$2" = --interactive ] && cat > /dev/null
   ;;
 esac
