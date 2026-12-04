@@ -34,7 +34,103 @@ func (c *Claude) bin() string {
 	return "claude"
 }
 
-// Args builds the command line for a spec that runs on the host.
+// prompt is what Claude Code is started with: the skill as a slash command
+// of the factory plugin, followed by its arguments.
+func prompt(s Spec) string {
+	if s.Skill == "" {
+		return s.Prompt
+	}
+	if s.Prompt == "" {
+		return "/factory:" + s.Skill
+	}
+	return "/factory:" + s.Skill + " " + s.Prompt
+}
+
+// InteractiveArgs builds the command line for a session the lead talks to in
+// the terminal, starting with s's skill and prompt. It runs in restricted
+// mode, so no user, project or local settings, MCP servers or plugins but
+// s's apply and the file tools stay in s.Dir; with s.Sandbox, in Claude
+// Code's sandbox, which it refuses to start without. Only the plugin,
+// model, tools, MCP servers and sandbox of s apply. Auto mode decides what
+// is left to ask: the sandbox, not a prompt, is the boundary.
+func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
+	args := []string{"--model", s.Model, "--restricted", "--strict-mcp-config", "--permission-mode", "auto",
+		"--tools", strings.Join(s.Tools, ",")}
+	if s.PluginDir != "" {
+		args = append(args, "--plugin-dir", s.PluginDir)
+	}
+	if s.Sandbox != nil {
+		settings, err := sandboxSettings(s.Dir, s.Sandbox)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--settings", settings)
+	}
+	if len(s.MCP) > 0 {
+		servers := map[string]any{}
+		for name, argv := range s.MCP {
+			if len(argv) == 0 {
+				return nil, fmt.Errorf("MCP server %s has no command", name)
+			}
+			servers[name] = map[string]any{"type": "stdio", "command": argv[0], "args": argv[1:]}
+		}
+		b, err := json.Marshal(map[string]any{"mcpServers": servers})
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--mcp-config", string(b))
+	}
+	if s.SystemPrompt != "" {
+		args = append(args, "--append-system-prompt", s.SystemPrompt)
+	}
+	if len(s.AllowedTools) > 0 {
+		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
+	}
+	// The prompt goes after "--": --allowedTools otherwise swallows it.
+	return append(args, "--", prompt(s)), nil
+}
+
+// sandboxSettings is Claude Code settings that run every shell command of a
+// session in dir in the sandbox, or not at all: it reads dir and sb.Read
+// and nothing else of the home directory, writes nothing in dir, and has
+// no network. A sandboxed command runs without asking.
+func sandboxSettings(dir string, sb *Sandbox) (string, error) {
+	b, err := json.Marshal(map[string]any{"sandbox": map[string]any{
+		"enabled":                  true,
+		"failIfUnavailable":        true,
+		"allowUnsandboxedCommands": false,
+		"autoAllowBashIfSandboxed": true,
+		"filesystem": map[string]any{
+			"denyRead":  []string{"~/"},
+			"allowRead": append([]string{dir}, sb.Read...),
+			"denyWrite": []string{dir},
+		},
+	}})
+	return string(b), err
+}
+
+// Interactive is Claude Code started with InteractiveArgs, on the host: a
+// session with no sandbox is refused.
+func (c *Claude) Interactive(s Spec) (*exec.Cmd, error) {
+	if s.Sandbox == nil {
+		return nil, errUncontained
+	}
+	bin, err := exec.LookPath(c.bin())
+	if err != nil {
+		return nil, err
+	}
+	args, err := c.InteractiveArgs(s)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	return cmd, nil
+}
+
+// Args builds the command line for a confined run on the host: nobody can
+// answer a prompt, so it refuses instead of asking.
 func (c *Claude) Args(s Spec) []string {
 	args := []string{"-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
 	if s.Resume {
@@ -54,80 +150,8 @@ func (c *Claude) Args(s Spec) []string {
 	if s.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
 	}
-	// Nobody can answer a prompt, so a confined run refuses instead of asking.
-	return append(toolArgs(args, s, "--permission-mode", "dontAsk"), "--", prompt(s))
-}
-
-// prompt is what Claude Code is started with: the skill as a slash command
-// of the factory plugin, followed by its arguments.
-func prompt(s Spec) string {
-	if s.Skill == "" {
-		return s.Prompt
-	}
-	if s.Prompt == "" {
-		return "/factory:" + s.Skill
-	}
-	return "/factory:" + s.Skill + " " + s.Prompt
-}
-
-// InteractiveArgs builds the command line for a session the lead talks to in
-// the terminal, starting with s's skill and prompt. Only the plugin, model and tools of s
-// apply.
-func (c *Claude) InteractiveArgs(s Spec) []string {
-	args := []string{"--model", s.Model}
-	if s.PluginDir != "" {
-		args = append(args, "--plugin-dir", s.PluginDir)
-	}
-	// dontAsk would refuse the AskUserQuestion dialog too, whatever allows it.
-	// The default mode keeps the dialog, and refuseAsks turns down every
-	// other prompt, so a confined session still refuses rather than asks.
-	return append(toolArgs(args, s, "--permission-mode", "default", "--settings", refuseAsks), "--", prompt(s))
-}
-
-// Interactive is Claude Code started with InteractiveArgs, on the host: an
-// unconfined spec is refused.
-func (c *Claude) Interactive(s Spec) (*exec.Cmd, error) {
-	if !s.Confined {
-		return nil, errUncontained
-	}
-	bin, err := exec.LookPath(c.bin())
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(bin, c.InteractiveArgs(s)...)
-	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
-	return cmd, nil
-}
-
-// refuseAsks is Claude Code settings with a PermissionRequest hook that
-// refuses every permission prompt except the AskUserQuestion dialog.
-var refuseAsks = func() string {
-	refusal, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
-		"hookEventName": "PermissionRequest",
-		"decision": map[string]string{"behavior": "deny",
-			"message": "Refused: this session only reads and files beads, and this is not on its allow list. Work it cannot do belongs in a bead."},
-	}})
-	if err != nil || strings.Contains(string(refusal), "'") {
-		panic("refuseAsks: the refusal must be JSON with no single quote")
-	}
-	settings, err := json.Marshal(map[string]any{"hooks": map[string]any{"PermissionRequest": []any{map[string]any{
-		"matcher": "^(?!AskUserQuestion$).*",
-		"hooks":   []any{map[string]string{"type": "command", "command": "echo '" + string(refusal) + "'"}},
-	}}}})
-	if err != nil {
-		panic(err)
-	}
-	return string(settings)
-}()
-
-// toolArgs appends the flags that say what tools s may use, with confined
-// (the permission mode and its settings) when s is confined. The prompt goes
-// after them and after "--": --allowedTools otherwise swallows it.
-func toolArgs(args []string, s Spec, confined ...string) []string {
 	if s.Confined {
-		args = append(append(args, "--tools", strings.Join(s.Tools, ",")), confined...)
-		args = append(args, "--strict-mcp-config")
+		args = append(args, "--tools", strings.Join(s.Tools, ","), "--permission-mode", "dontAsk", "--strict-mcp-config")
 	}
 	if s.SystemPrompt != "" {
 		args = append(args, "--append-system-prompt", s.SystemPrompt)
@@ -138,7 +162,8 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 	if len(s.AllowedTools) > 0 {
 		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
 	}
-	return args
+	// The prompt goes after "--": --allowedTools otherwise swallows it.
+	return append(args, "--", prompt(s))
 }
 
 // Start launches the run and writes its pid file. A new run gets a session

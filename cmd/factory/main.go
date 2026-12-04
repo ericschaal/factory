@@ -41,9 +41,11 @@ import (
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/initrepo"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/plugin"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // cli is the command line: one struct per command, each with its own --help.
@@ -64,6 +66,7 @@ type cli struct {
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
 	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
 	Hook   hookCmd   `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
+	MCP    mcpCmd    `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's cards and GitHub, as an MCP server on stdio."`
 }
 
 func main() {
@@ -529,6 +532,24 @@ func (c doctorCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+type mcpCmd struct {
+	Repo string `required:"" help:"The repo's path, fixed for the server's life."`
+}
+
+// Run serves the door on stdin and stdout until the session ends. The repo
+// comes from the command line factory plan wrote, never from a tool call.
+func (c mcpCmd) Run(ctx context.Context) error {
+	cfg, err := config.LoadRepo(c.Repo)
+	if err != nil {
+		return err
+	}
+	s, err := dispatch.Door(dispatch.NewRepo(c.Repo, cfg), &github.Client{Dir: c.Repo})
+	if err != nil {
+		return err
+	}
+	return s.Run(ctx, &mcp.StdioTransport{})
+}
+
 type hookCmd struct {
 	Pretool pretoolCmd `cmd:"" help:"Judge the tool call on stdin against the policy file named in FACTORY_POLICY; allow everything without one."`
 }
@@ -604,7 +625,8 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 }
 
 // plan opens an interactive product owner in the current repo: plan-beads
-// with the repo's plan model, confined to planning (dispatch.OwnerSession).
+// with the repo's plan model, in the sandbox, with the door to this repo's
+// cards and GitHub (dispatch.OwnerSession).
 // With no goal the skill asks what to plan. The provider's interactive
 // session runs as a child with the terminal and files cards into the
 // Backlog; when it ends, the ready cards waiting for the lead are listed.
@@ -621,14 +643,15 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
-	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
-		return dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans)
-	})
+	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(plans, 0o755); err != nil {
+	door := []string{self, "mcp", "--repo", repo}
+	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
+		return dispatch.OwnerSession(repo, model, dir, planPrompt(goal), door)
+	})
+	if err != nil {
 		return err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

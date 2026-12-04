@@ -1,38 +1,64 @@
 package dispatch
 
 import (
-	"path/filepath"
+	"context"
+	"fmt"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/door"
 )
 
-// The product owner plans: it reads the code, bd and GitHub, and files cards
-// into the Backlog through a checked plan. Its session is confined to that,
-// so no request can turn it into an implementer: it has no tool that edits
-// outside its plans, no MCP server, and any command not listed here is
-// refused rather than asked.
-var (
-	ownerTools = []string{"Read", "Grep", "Glob", "Bash"}
-	ownerReads = []string{"Read", "Grep", "Glob",
-		"Bash(bd show:*)", "Bash(bd list:*)", "Bash(bd ready:*)", "Bash(bd comments:*)",
-		"Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git status:*)",
-		"Bash(git grep:*)", "Bash(git ls-files:*)", "Bash(git blame:*)", "Bash(git rev-parse:*)",
-		"Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh pr diff:*)",
-		"Bash(factory beads apply --schema)"}
-	// ownerWrites are subcommands under a prefix ownerReads allows.
-	ownerWrites = []string{"Bash(bd comments add:*)"}
-)
+// OwnerSession is the product owner the lead talks to in the terminal:
+// plan-beads with prompt, model the provider's own id. Its shell runs in the
+// sandbox (agent.Sandbox): it reads the repo and git's config, and nothing
+// else, writes nothing and has no network. It reads cards and GitHub, and
+// files cards into the Backlog, only through the door, the MCP server
+// started as doorCmd for this repo, outside the sandbox. It also searches
+// and reads the web, and asks the lead questions. Nothing it has selects,
+// drops or answers a card, or writes to git or GitHub.
+func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.Spec {
+	var allowed []string
+	for _, t := range door.Tools {
+		allowed = append(allowed, "mcp__factory__"+t)
+	}
+	return agent.Spec{Dir: dir, Model: model, PluginDir: pluginDir, Skill: "plan-beads", Prompt: prompt,
+		Tools:        []string{"AskUserQuestion", "Read", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"},
+		AllowedTools: allowed,
+		Sandbox:      &agent.Sandbox{Read: []string{"~/.gitconfig", "~/.config/git"}},
+		MCP:          map[string][]string{"factory": doorCmd},
+		SystemPrompt: "Read cards and GitHub, and file cards, with the factory MCP tools. Your shell reads this repository " +
+			"and nothing else, writes nothing and has no network; that is by design, so do not look for a way round it.",
+	}
+}
 
-// OwnerSession is the product owner the lead talks to in the terminal. It
-// also asks the lead questions, writes its plans in planDir and files them
-// with factory beads apply. model is the provider's own id.
-func OwnerSession(dir, model, pluginDir, prompt, planDir string) agent.Spec {
-	s := agent.Spec{Dir: dir, Model: model, PluginDir: pluginDir, Skill: "plan-beads", Prompt: prompt,
-		Confined: true, DisallowedTools: ownerWrites}
-	s.Tools = append([]string{"AskUserQuestion", "Write"}, ownerTools...)
-	// "//" makes the path absolute in a permission rule.
-	s.AllowedTools = append([]string{"Edit(/" + filepath.Join(planDir, "**") + ")", "Bash(factory beads apply:*)"}, ownerReads...)
-	s.SystemPrompt = "Save each plan with the Write tool in " + planDir + ", the only place you can write, " +
-		"then run factory beads apply on it as a command of its own."
-	return s
+// Door is the planner's door for repo r (door.Server); gh reads its GitHub.
+func Door(r *Repo, gh door.GitHub) (*mcp.Server, error) {
+	return door.Server(doorBacklog{r}, gh, PlanSchema)
+}
+
+// doorBacklog is a repo's cards as the door reads and files them.
+type doorBacklog struct{ *Repo }
+
+func (b doorBacklog) List(ctx context.Context, status, label string) ([]beads.Bead, error) {
+	return b.BD.List(ctx, status, label)
+}
+
+func (b doorBacklog) Show(ctx context.Context, id string) (*beads.Bead, error) {
+	return b.BD.Show(ctx, id)
+}
+
+func (b doorBacklog) Comments(ctx context.Context, id string) ([]beads.Note, error) {
+	return b.BD.Comments(ctx, id)
+}
+
+// File checks the plan and files it, as the planning session.
+func (b doorBacklog) File(ctx context.Context, plan []byte) (string, error) {
+	p, err := CheckPlan(ctx, b.Repo, plan)
+	if err != nil {
+		return "", fmt.Errorf("the plan was rejected; nothing was written. Fix every error and file it again:\n%w", err)
+	}
+	return ApplyPlan(ctx, b.Repo, p, b.Cfg.Models.Plan.First(), "interactive")
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -238,5 +240,46 @@ func TestE2EDropBacklogCard(t *testing.T) {
 	h.until("the card closed", 5, h.closed(id))
 	if b := h.show(id); b.Has(beads.Ready) {
 		t.Errorf("a dropped card is still ready: %v", b.Labels)
+	}
+}
+
+// The planner files through the door: the same check and filing as apply,
+// into the Backlog.
+func TestE2EDoorFiles(t *testing.T) {
+	h := newHarness(t, 0, true)
+	s, err := Door(h.r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := s.Connect(h.ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(h.ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	file := func(p contract.Plan) (string, bool) {
+		t.Helper()
+		res, err := cs.CallTool(h.ctx, &mcp.CallToolParams{Name: "file_cards", Arguments: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text, res.IsError
+	}
+	bad := readyBead("b", "Bad")
+	bad.Deps = []string{"nope"}
+	if text, failed := file(contract.Plan{Beads: []contract.PlannedBead{bad}}); !failed || !strings.Contains(text, "nothing was written") {
+		t.Errorf("a bad plan: %q, failed %v", text, failed)
+	}
+	if text, failed := file(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}}); failed || !strings.Contains(text, "New A") {
+		t.Fatalf("filing: %q", text)
+	}
+	all, _ := h.bd.List(h.ctx, "open", "")
+	if len(all) != 1 || all[0].Stage() != "" || !all[0].Has(beads.Ready) {
+		t.Errorf("filed: %+v", all)
 	}
 }

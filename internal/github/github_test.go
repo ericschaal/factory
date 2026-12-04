@@ -428,3 +428,24 @@ func TestIssues(t *testing.T) {
 		t.Errorf("calls\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestReads(t *testing.T) {
+	gh, _ := newFake(t, map[string]string{
+		"'pr list --state open --limit 5 --json number,title,state,headRefName,url'": `[{"number":3,"title":"T","state":"OPEN","headRefName":"x"}]`,
+		"'pr diff 3'": "diff --git a/x b/x\n",
+		"'issue list --state all --limit 2 --json number,title,state,url,author'":    `[{"number":9,"title":"I"}]`,
+		"'issue view 9 --json number,title,body,state,url,closedAt,author,comments'": `{"number":9,"body":"b","comments":[{"body":"c"}]}`,
+	})
+	if prs, err := gh.PRList(ctx, "open", 5); err != nil || len(prs) != 1 || prs[0].HeadRefName != "x" {
+		t.Errorf("PRList: %+v %v", prs, err)
+	}
+	if d, err := gh.PRDiff(ctx, 3); err != nil || !strings.HasPrefix(d, "diff --git") {
+		t.Errorf("PRDiff: %q %v", d, err)
+	}
+	if is, err := gh.IssueList(ctx, "all", 2); err != nil || len(is) != 1 || is[0].Title != "I" {
+		t.Errorf("IssueList: %+v %v", is, err)
+	}
+	if is, err := gh.IssueView(ctx, 9); err != nil || is.Body != "b" || len(is.Comments) != 1 {
+		t.Errorf("IssueView: %+v %v", is, err)
+	}
+}
