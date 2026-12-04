@@ -34,6 +34,9 @@ type Option struct {
 	// Lead is what the option asks the lead to do before the bead can go on:
 	// "" for none (the choice is the whole answer), LeadActs or LeadTakes.
 	Lead string `json:"lead,omitempty" schema:"-"`
+	// Grant is a label the factory adds to the bead when the lead picks
+	// this option, so the answer needs nothing else from them.
+	Grant string `json:"grant,omitempty" schema:"-"`
 }
 
 // What an option asks of the lead (Option.Lead).

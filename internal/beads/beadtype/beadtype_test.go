@@ -113,3 +113,25 @@ func TestInPipeline(t *testing.T) {
 		})
 	}
 }
+
+func TestRisks(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		labels []string
+		want   int
+	}{
+		{"none", []string{"size:s"}, 0},
+		{"ci workflows is the workflow allowance", []string{AllowWorkflows}, 1},
+		{"two", []string{RiskLabel("stored-data"), RiskLabel("security")}, 2},
+		{"unknown risk label ignored", []string{"risk:other"}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := RiskWords(c.labels); len(got) != c.want {
+				t.Errorf("RiskWords(%v) = %v, want %d", c.labels, got, c.want)
+			}
+		})
+	}
+	if RiskLabel("ci-workflows") != AllowWorkflows || RiskLabel("security") != "risk:security" {
+		t.Errorf("RiskLabel: %s %s", RiskLabel("ci-workflows"), RiskLabel("security"))
+	}
+}
