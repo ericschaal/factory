@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1081,6 +1082,126 @@ func TestE2ERecoverReadsTheRunsProvider(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// hardKill does to the bead's live run what kill -9 on the dispatcher does:
+// the dispatcher forgets it, and its agent lives on as the process in its pid
+// file (a sleep standing in for the agent), with log as what it wrote so far.
+// It returns the forgotten run.
+func (h *harness) hardKill(id, log string) *liveRun {
+	h.t.Helper()
+	bin, err := exec.LookPath("sleep")
+	if err != nil {
+		h.t.Skip("no sleep binary")
+	}
+	var lr *liveRun
+	h.d.mu.Lock()
+	for k, r := range h.d.runs {
+		if r.bead.ID == id {
+			lr = r
+			delete(h.d.runs, k)
+		}
+	}
+	h.d.mu.Unlock()
+	if lr == nil {
+		h.t.Fatalf("%s has no live run", id)
+	}
+	lr.run.Kill() // the fake agent; the leftover below plays the real one
+	cmd := exec.Command(bin, "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
+	if err := cmd.Start(); err != nil {
+		h.t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	h.t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	writeFile(h.t, pidPath(h.r, lr.id), fmt.Sprintf("%d\nsleep\n", cmd.Process.Pid))
+	writeFile(h.t, logPath(h.r, lr.id), log)
+	return lr
+}
+
+// blockFirst returns a script that blocks until killed for the first run
+// match picks, and plays the skill for every other.
+func (h *harness) blockFirst(match func(agent.Spec) bool) func(agent.Spec) script {
+	var blocked atomic.Bool
+	return func(s agent.Spec) script {
+		if match(s) && blocked.CompareAndSwap(false, true) {
+			return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
+				<-killed
+				return agentrun.Result{Killed: true}
+			}
+		}
+		if s.JSONSchema == reviewSchema {
+			return h.review
+		}
+		return h.implement
+	}
+}
+
+// An implement run whose dispatcher was killed -9 is recorded interrupted
+// with its model and session, and the next run resumes that session on that
+// model in its worktree, though a fresh pick would take the other model.
+func TestE2ERecoverResumesAHardKilledRun(t *testing.T) {
+	h := newHarness(t, 1, false)
+	other := h.twoProviders()
+	h.be.script = h.blockFirst(func(s agent.Spec) bool { return s.JSONSchema != reviewSchema })
+	other.script = h.be.script
+	id := h.bead("Killed", "k.txt", "k\n")
+	h.d.Tick(h.ctx)
+	if b := h.show(id); b.Status != "in_progress" {
+		t.Fatalf("the run did not start: %+v", b)
+	}
+	lr := h.hardKill(id, `{"type":"system","subtype":"init","model":"m","session_id":"s-left"}
+{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5}},"session_id":"s-left"}
+`)
+	model, dir := lr.start.Model, lr.job.workdir()
+	h.until("the next run started", 10, func() bool { return len(h.starts(id, "implement-bead new")) >= 2 })
+	var rec *runrec.Doc
+	for _, r := range h.records(id) {
+		if r.Run == lr.id {
+			rec = &r
+		}
+	}
+	if rec == nil || rec.Mode != runrec.ModeInterrupted || rec.Model != model || rec.Session != "s-left" {
+		t.Fatalf("record of the killed run %+v, want interrupted on %s in session s-left", rec, model)
+	}
+	if got := h.starts(id, "implement-bead new"); got[1] != model {
+		t.Errorf("next run on %s, want %s", got[1], model)
+	}
+	be := map[string]*fakeBackend{"claude": h.be, "other": other}[strings.SplitN(model, ":", 2)[0]]
+	be.mu.Lock()
+	next := be.specs[len(be.specs)-1]
+	be.mu.Unlock()
+	if !next.Resume || next.SessionID != "s-left" || next.Dir != dir {
+		t.Errorf("next run %+v, want s-left resumed in %s", next, dir)
+	}
+}
+
+// A review whose dispatcher was killed -9 has its worktree removed when the
+// next dispatcher reaps it.
+func TestE2ERecoverRemovesAHardKilledReview(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.be.script = h.blockFirst(func(s agent.Spec) bool { return s.JSONSchema == reviewSchema })
+	id := h.bead("Killed review", "r.txt", "r\n")
+	h.until("the review started", 20, func() bool {
+		h.be.mu.Lock()
+		defer h.be.mu.Unlock()
+		return slices.ContainsFunc(h.be.specs, func(s agent.Spec) bool { return s.JSONSchema == reviewSchema })
+	})
+	lr := h.hardKill(id, `{"type":"system","subtype":"init","model":"m","session_id":"s-review"}
+`)
+	wt := lr.job.workdir()
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("the review's worktree: %v", err)
+	}
+	// recover alone, so no new review checks the worktree out again.
+	h.d.recover(h.ctx, h.r, []beads.Bead{*h.show(id)})
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Errorf("the killed review's worktree %s is still there: %v", wt, err)
+	}
+	if b := h.show(id); b.Status != "open" || b.Assignee != "" {
+		t.Errorf("the bead was not put back: %+v", b)
 	}
 }
 
