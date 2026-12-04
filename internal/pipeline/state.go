@@ -116,6 +116,9 @@ type Reruns struct {
 	Infra int `json:"infra,omitempty"`
 	// Flaky is the latest flaky rerun, nil before one.
 	Flaky *runrec.Rerun `json:"flaky,omitempty"`
+	// Flakies counts flaky reruns since the lead's latest answer: more than
+	// one means GitHub refused the ones before (see TriageCI).
+	Flakies int `json:"flakies,omitempty"`
 	// Confirmed: CI passed at Head after the flaky rerun, and the beads for
 	// its flaky checks were found (State.Found).
 	Confirmed bool `json:"confirmed,omitempty"`
@@ -179,7 +182,7 @@ func Step(s State, e Event) State {
 		if a := strings.TrimSpace(e.Answer); a != "" {
 			s.Answer = joinAnswer(s.Answer, a)
 		}
-		s.Failures, s.NoPR, s.Reruns.Infra, s.Infra = 0, false, 0, 0
+		s.Failures, s.NoPR, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, 0, 0, 0
 		s.Review.Answered = s.Review.Changes
 		s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
 		return s
@@ -307,6 +310,7 @@ func stepRerun(r Reruns, d *runrec.Doc) Reruns {
 		r.Infra++
 	case RerunFlaky:
 		r.Flaky = d.Rerun
+		r.Flakies++
 	}
 	return r
 }

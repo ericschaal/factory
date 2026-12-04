@@ -22,7 +22,7 @@ const DigestStuckAfter = 24 * time.Hour
 type DigestBead struct {
 	Bead     beadtype.Bead
 	State    State
-	PR       *ghtype.PR // for a bead at stage:ci; nil if it has none
+	PR       *ghtype.PR // for a stuck bead at stage:ci; nil otherwise
 	PRErr    string     // why the PR could not be read, if it could not
 	Required []string   // the repo's required checks
 }
@@ -144,6 +144,14 @@ func lastActivity(b beadtype.Bead, s State) (time.Time, bool) {
 	return b.CreatedAt, false
 }
 
+// DigestStuck reports whether the digest lists b as stuck at now: an open,
+// dispatchable bead not waiting on the lead whose last run record is older
+// than DigestStuckAfter.
+func DigestStuck(b beadtype.Bead, s State, now time.Time) bool {
+	since, hasRecord := lastActivity(b, s)
+	return !b.Has(beadtype.NeedsHuman) && Dispatchable(&b) && b.Status == "open" && hasRecord && now.Sub(since) > DigestStuckAfter
+}
+
 // BuildDigest computes the digest's facts. Waiting and stuck come from the
 // current bead state; the counts come from the events of day (local time).
 func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Digest {
@@ -153,7 +161,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 		if b.Has(beadtype.TierAdvanced) {
 			d.Advanced++
 		}
-		since, hasRecord := lastActivity(b, db.State)
+		since, _ := lastActivity(b, db.State)
 		switch {
 		case b.Has(beadtype.NeedsHuman):
 			q := ""
@@ -161,7 +169,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 				q = db.State.Question.Proposal
 			}
 			d.Waiting = append(d.Waiting, Waiting{ID: b.ID, Title: b.Title, Stage: b.Stage(), Question: q, Since: since})
-		case Dispatchable(&b) && b.Status == "open" && hasRecord && now.Sub(since) > DigestStuckAfter:
+		case DigestStuck(b, db.State, now):
 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
 		}
 	}

@@ -210,6 +210,62 @@ func flakyRerun() Event {
 		Rerun: RerunFacts(Rerun{Head: "h1", Kind: RerunFlaky, Checks: []ghtype.Check{failed("FAILURE")}})})
 }
 
+// rerunJobs gives the failed jobs the new links a rerun gives them.
+func rerunJobs(v View) View {
+	for i := range v.CI.Failed {
+		v.CI.Failed[i].DetailsURL += "1"
+	}
+	return v
+}
+
+// A flaky rerun GitHub refused leaves the failed jobs with the links the
+// rerun recorded: the checks never ran again, so they did not fail again.
+func TestRefusedFlakyRerun(t *testing.T) {
+	claim := authorRec("h1", "flaky: "+macos)
+	refused := func(n int, more ...Event) View {
+		recs := []Event{claim}
+		for range n {
+			recs = append(recs, flakyRerun())
+		}
+		return ciView("FAILURE", append(recs, more...)...)
+	}
+	cases := []struct {
+		name    string
+		v       View
+		want    string
+		handoff string
+	}{
+		{"refused once: rerun again", refused(1), "Rerun:flaky", ""},
+		{"refused up to the limit: rerun again", refused(MaxInfraReruns), "Rerun:flaky", ""},
+		{"refused past the limit: lead, not rerun", refused(MaxInfraReruns + 1), "Escalate", "GitHub did not rerun the checks"},
+		{"refused past the limit, after the lead's answer: rerun again", refused(MaxInfraReruns+1, leadRec("GitHub is up.")), "Rerun:flaky", ""},
+		{"rerun ran and failed: author", rerunJobs(refused(1)), "Move:stage:changes", "It failed again after the rerun"},
+		{"ran after refusals and failed: author", rerunJobs(refused(MaxInfraReruns + 1)), "Move:stage:changes", "It failed again after the rerun"},
+		{"rerun record without job links: author", ciView("FAILURE", claim, rerunRec("flaky")), "Move:stage:changes", "It failed again after the rerun"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := Decide(c.v, policy())
+			if got := describe(a); got != c.want {
+				t.Fatalf("got %s, want %s", got, c.want)
+			}
+			var handoff string
+			switch x := a.(type) {
+			case Move:
+				handoff = x.Handoff
+			case Escalate:
+				handoff = x.Handoff
+				if strings.Contains(handoff, "failed again") {
+					t.Errorf("handoff %q says it failed again", handoff)
+				}
+			}
+			if !strings.Contains(handoff, c.handoff) {
+				t.Errorf("handoff %q, want it to say %q", handoff, c.handoff)
+			}
+		})
+	}
+}
+
 // found is the dispatcher's record of the flaky check's bead found at head.
 func found(head string) Event {
 	return recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeFound, Head: head,
@@ -225,7 +281,7 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 		want string
 	}{
 		{"claimed, not rerun yet: no bead", ciView("FAILURE", claim), "Rerun:flaky"},
-		{"rerun failed: author, no bead", ciView("FAILURE", claim, flakyRerun()), "Move:stage:changes"},
+		{"rerun failed: author, no bead", rerunJobs(ciView("FAILURE", claim, flakyRerun())), "Move:stage:changes"},
 		{"rerun passed: bead, then review", passView(beadtype.StageCI, claim, flakyRerun()), "Followups+Move:stage:review"},
 		{"rerun record without job links passed: bead", passView(beadtype.StageCI, claim, rerunRec("flaky")), "Followups+Move:stage:review"},
 		{"pass with no flaky rerun: no bead", passView(beadtype.StageCI, claim), "Move:stage:review"},

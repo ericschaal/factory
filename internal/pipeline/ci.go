@@ -25,7 +25,9 @@ import (
 //     the handoff), leaving the head as it is.
 //   - The author called it flaky at this head: the dispatcher reruns the
 //     failed jobs once. If they fail again, the bead goes back to the author,
-//     since it may not be a flake. If CI then passes at that head, the flake
+//     since it may not be a flake. If GitHub refused the rerun (the failed
+//     jobs keep their links), it asks again, up to MaxInfraReruns times,
+//     then asks the lead. If CI then passes at that head, the flake
 //     is confirmed: a bead to fix each flaky check, with the author's
 //     evidence, goes into the bead's state (flakyFollowups), and the
 //     dispatcher files it from there.
@@ -225,11 +227,43 @@ func TriageCI(v View, from string, p Policy) Action {
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {
 		return toChanges(from, p.DefaultBranch, runrec.ModeCI, ciHandoff(v.CI), "")
 	}
-	if v.State.RerunsAt(head).Flaky != nil {
+	reruns := v.State.RerunsAt(head)
+	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
 		return toChanges(from, p.DefaultBranch, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
 	}
-	return Rerun{Head: head, Kind: RerunFlaky, Checks: v.CI.Failed}
+	// The first flaky rerun, or a retry of one GitHub refused: MaxInfraReruns
+	// retries since the lead's latest answer, then the lead is asked.
+	if reruns.Flakies <= MaxInfraReruns {
+		return Rerun{Head: head, Kind: RerunFlaky, Checks: v.CI.Failed}
+	}
+	return Escalate{Mode: runrec.ModeCI, Handoff: "GitHub did not rerun the checks called flaky: " + names,
+		Question: &contract.Question{
+			Proposal: "I'll ask GitHub to rerun the checks again once you have looked at why it refuses, since they have not run again yet.",
+			Ask:      fmt.Sprintf("GitHub refused %d reruns of %s at %s, which the author called flaky; the checks never ran again.", reruns.Flakies, names, short(head)),
+			Options: []contract.Option{
+				{Choice: "Wait until GitHub is up again, then OK", Consequence: "the bead goes back to CI and the checks are rerun."},
+				{Choice: "Fix the dispatcher's GitHub access, then OK", Consequence: "the bead goes back to CI and the checks are rerun."},
+			},
+			Pick: "A", Why: "the checks were never rerun, so nothing says they are not flaky."}}
+}
+
+// neverRan reports whether the flaky rerun r did not run: every check failed
+// by code still carries a job link r recorded, and a rerun gives its jobs new
+// links.
+func neverRan(r *runrec.Rerun, code []ghtype.Check) bool {
+	old := map[string]bool{}
+	for _, l := range r.Links {
+		if l != "" {
+			old[l] = true
+		}
+	}
+	for _, c := range code {
+		if !old[c.Link()] {
+			return false
+		}
+	}
+	return len(code) > 0
 }
 
 // flakyFollowups is the beads to file once CI passes at the PR head after a
