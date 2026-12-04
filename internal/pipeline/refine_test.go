@@ -24,9 +24,14 @@ func TestBacklog(t *testing.T) {
 		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},     // waits for the lead's select
 		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}}, // the same, deferred
 	}
-	got := map[string]bool{}
+	got, own := map[string]bool{}, map[string]bool{}
 	for _, b := range Backlog(all) {
-		got[b.ID] = b.Closable
+		got[b.ID], own[b.ID] = b.Closable, b.Own
+	}
+	for id, o := range own {
+		if want := id != "c-1" && id != "h-1"; o != want {
+			t.Errorf("%s: own=%v, want %v", id, o, want)
+		}
 	}
 	want := map[string]bool{"f-1": true, "f-2": false, "f-3": false, "c-1": false, "i-1": true, "h-1": false}
 	if len(got) != len(want) {
