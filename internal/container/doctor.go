@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	factory "github.com/ericschaal/factory"
 )
@@ -32,60 +36,143 @@ func ColimaProfile() []byte {
 
 // Doctor checks that the docker runtime here can run agents safely: the
 // daemon answers, the factory's network exists without traffic between its
-// containers, and a container on it reaches the internet but not the host,
-// the Mac or the local network. It writes each check and, for a failure, the
-// fix for goos, to w, and reports whether every check passed.
+// containers, a container on it reaches the internet by address and by name
+// but not the docker host, the Mac or the local network, and a container on
+// the default bridge (a docker build) reaches the internet too. So that not
+// reaching the host proves something, the doctor listens there itself, and on
+// the Mac. It writes each check and, for a failure, the fix for goos, to w,
+// and reports whether it passed.
 func Doctor(ctx context.Context, d Docker, goos string, w io.Writer) bool {
-	report := func(ok bool, format string, a ...any) {
-		mark := "ok  "
-		if !ok {
-			mark = "FAIL"
-		}
+	line := func(s Status, format string, a ...any) {
+		mark := map[Status]string{OK: "ok  ", Fail: "FAIL", Unverified: "??  "}[s]
 		fmt.Fprintf(w, "%s  %s\n", mark, fmt.Sprintf(format, a...))
 	}
-	if _, err := d.Output(ctx, "info", "--format", "{{.ServerVersion}}"); err != nil {
-		report(false, "docker answers: %v", err)
+	failed := func(format string, a ...any) bool {
+		line(Fail, format, a...)
 		fmt.Fprintln(w, fix(goos))
 		return false
 	}
+	if _, err := d.Output(ctx, "info", "--format", "{{.ServerVersion}}"); err != nil {
+		return failed("docker answers: %v", err)
+	}
 	dctx, _ := d.Output(ctx, "context", "show")
-	report(true, "docker answers (context %s)", strings.TrimSpace(string(dctx)))
+	line(OK, "docker answers (context %s)", strings.TrimSpace(string(dctx)))
 	if err := d.NetworkEnsure(ctx, Network); err != nil {
-		report(false, "network %s: %v", Network, err)
+		line(Fail, "network %s: %v", Network, err)
 		return false
 	}
-	report(true, "network %s, no traffic between its containers", Network)
+	line(OK, "network %s, no traffic between its containers", Network)
 	gateway, err := d.NetworkGateway(ctx, Network)
 	if err != nil {
-		report(false, "%v", err)
+		line(Fail, "%v", err)
 		return false
 	}
+
+	hostPort, stop, err := d.listen(ctx)
+	if err != nil {
+		line(Fail, "listener on the docker host: %v", err)
+		return false
+	}
+	defer stop()
+	macPort := 0
+	if goos == "darwin" {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			line(Fail, "listener on the Mac: %v", err)
+			return false
+		}
+		defer l.Close()
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				c.Close()
+			}
+		}()
+		macPort = l.Addr().(*net.TCPAddr).Port
+	}
+
 	image := DefaultImage
 	if !d.ImageExists(ctx, image) {
 		image = probeImage
 	}
-	ts := Targets(gateway)
-	out, err := d.Output(ctx, "run", "--rm", "--network", Network, "--entrypoint", "sh", image, "-c", ProbeScript(ts))
-	if err != nil {
-		report(false, "probe container (%s): %v", image, err)
-		return false
+	probe := func(network string, ts []Target) (string, error) {
+		out, err := d.Output(ctx, "run", "--rm", "--network", network, "--entrypoint", "sh", image, "-c", ProbeScript(ts))
+		return string(out), err
 	}
-	ok := true
-	for _, c := range Judge(ts, string(out)) {
+	ts := Targets(gateway, hostPort, macPort)
+	// The listeners, from the docker host's own network: the container one
+	// may take a moment to start.
+	var control string
+	for range 5 {
+		if control, err = probe("host", Listeners(ts)); err == nil && allOpen(control, Listeners(ts)) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	out, err := probe(Network, ts)
+	if err != nil {
+		return failed("probe on %s (%s): %v", Network, image, err)
+	}
+	checks := Judge(ts, control, out)
+	bridge, err := probe("bridge", Web())
+	if err != nil {
+		return failed("probe on the default bridge (%s): %v", image, err)
+	}
+	for _, c := range Judge(Web(), "", bridge) {
+		c.What += ", from the default bridge (docker build)"
+		checks = append(checks, c)
+	}
+	for _, c := range checks {
 		got := "not reached"
-		switch {
+		switch s := c.Status(); {
 		case !c.Known:
 			got = "no answer from the probe"
 		case c.Reached:
 			got = "reached"
+		case s == Unverified && c.Listener:
+			got = "not reached, but the listener did not answer on the docker host either"
+		case s == Unverified:
+			got = "not reached (nothing known to listen there)"
 		}
-		report(c.OK(), "%s %s:%d %s", c.What, c.Host, c.Port, got)
-		ok = ok && c.OK()
+		line(c.Status(), "%s %s:%d %s", c.What, c.Host, c.Port, got)
 	}
-	if !ok {
+	if !Passed(checks) {
 		fmt.Fprintln(w, fix(goos))
+		return false
 	}
-	return ok
+	return true
+}
+
+// allOpen reports whether the probe output shows every target reached.
+func allOpen(output string, ts []Target) bool {
+	for _, c := range Judge(ts, "", output) {
+		if !c.Reached {
+			return false
+		}
+	}
+	return true
+}
+
+// listen starts a TCP listener on every address of the docker host, in a
+// container on its network, and returns its port and how to stop it.
+func (d Docker) listen(ctx context.Context) (int, func(), error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0") // a free port, likely free on the docker host too
+	if err != nil {
+		return 0, nil, err
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	name := fmt.Sprintf("factory-doctor-%d", os.Getpid())
+	stop := func() { d.Remove(context.Background(), name) }
+	if _, err := d.Output(ctx, "run", "--detach", "--rm", "--name", name, "--network", "host",
+		"--entrypoint", "httpd", probeImage, "-f", "-p", strconv.Itoa(port)); err != nil {
+		stop()
+		return 0, nil, err
+	}
+	return port, stop, nil
 }
 
 // fix says how to set up a runtime that passes, on goos.

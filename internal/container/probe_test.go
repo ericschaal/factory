@@ -2,6 +2,8 @@ package container
 
 import (
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,54 +14,81 @@ import (
 
 func TestJudge(t *testing.T) {
 	web := Target{Host: "1.1.1.1", Port: 443, Reach: true}
-	host := Target{Host: "172.18.0.1", Port: 22}
-	lan := Target{Host: "192.168.1.1", Port: 80}
-	ts := []Target{web, host, lan}
+	listener := Target{Host: "172.18.0.1", Port: 45000, Listener: true}
+	blind := Target{Host: "192.168.1.1", Port: 80}
+	ts := []Target{web, listener, blind}
+	up := "open 172.18.0.1 45000\n"
 	for name, c := range map[string]struct {
-		out  string
-		want []bool // OK for web, host, lan
+		control, out string
+		want         []Status // web, listener, blind
+		passed       bool
 	}{
-		"safe":            {"open 1.1.1.1 443\nclosed 172.18.0.1 22\nclosed 192.168.1.1 80\n", []bool{true, true, true}},
-		"order free":      {"closed 192.168.1.1 80\nopen 1.1.1.1 443\nclosed 172.18.0.1 22\n", []bool{true, true, true}},
-		"no internet":     {"closed 1.1.1.1 443\nclosed 172.18.0.1 22\nclosed 192.168.1.1 80\n", []bool{false, true, true}},
-		"host reachable":  {"open 1.1.1.1 443\nopen 172.18.0.1 22\nclosed 192.168.1.1 80\n", []bool{true, false, true}},
-		"lan reachable":   {"open 1.1.1.1 443\nclosed 172.18.0.1 22\nopen 192.168.1.1 80\n", []bool{true, true, false}},
-		"missing answer":  {"open 1.1.1.1 443\nclosed 172.18.0.1 22\n", []bool{true, true, false}},
-		"garbage ignored": {"open 1.1.1.1 443 extra\nopen 172.18.0.1 x\nwhat\nopen 1.1.1.1 443\nclosed 172.18.0.1 22\nclosed 192.168.1.1 80", []bool{true, true, true}},
-		"other port":      {"open 1.1.1.1 443\nopen 172.18.0.1 80\nclosed 172.18.0.1 22\nclosed 192.168.1.1 80\n", []bool{true, true, true}},
-		"empty":           {"", []bool{false, false, false}},
+		"safe": {up, "open 1.1.1.1 443\nclosed 172.18.0.1 45000\nclosed 192.168.1.1 80\n",
+			[]Status{OK, OK, Unverified}, true},
+		"order free": {up, "closed 192.168.1.1 80\nopen 1.1.1.1 443\nclosed 172.18.0.1 45000\n",
+			[]Status{OK, OK, Unverified}, true},
+		"no internet": {up, "closed 1.1.1.1 443\nclosed 172.18.0.1 45000\nclosed 192.168.1.1 80\n",
+			[]Status{Fail, OK, Unverified}, false},
+		"host reachable": {up, "open 1.1.1.1 443\nopen 172.18.0.1 45000\nclosed 192.168.1.1 80\n",
+			[]Status{OK, Fail, Unverified}, false},
+		"lan reachable": {up, "open 1.1.1.1 443\nclosed 172.18.0.1 45000\nopen 192.168.1.1 80\n",
+			[]Status{OK, OK, Fail}, false},
+		"listener down": {"closed 172.18.0.1 45000\n", "open 1.1.1.1 443\nclosed 172.18.0.1 45000\nclosed 192.168.1.1 80\n",
+			[]Status{OK, Unverified, Unverified}, false},
+		"no control": {"", "open 1.1.1.1 443\nclosed 172.18.0.1 45000\nclosed 192.168.1.1 80\n",
+			[]Status{OK, Unverified, Unverified}, false},
+		"missing answer": {up, "open 1.1.1.1 443\nclosed 172.18.0.1 45000\n",
+			[]Status{OK, OK, Fail}, false},
+		"garbage ignored": {up, "open 1.1.1.1 443 extra\nopen 172.18.0.1 x\nwhat\nopen 1.1.1.1 443\nclosed 172.18.0.1 45000\nclosed 192.168.1.1 80",
+			[]Status{OK, OK, Unverified}, true},
+		"empty": {up, "", []Status{Fail, Fail, Fail}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := Judge(ts, c.out)
+			got := Judge(ts, c.control, c.out)
 			if len(got) != len(ts) {
 				t.Fatalf("%d checks, want %d", len(got), len(ts))
 			}
 			for i, ch := range got {
-				if ch.OK() != c.want[i] {
-					t.Errorf("%s:%d OK = %v, want %v (%+v)", ch.Host, ch.Port, ch.OK(), c.want[i], ch)
+				if ch.Status() != c.want[i] {
+					t.Errorf("%s:%d status = %v, want %v (%+v)", ch.Host, ch.Port, ch.Status(), c.want[i], ch)
 				}
 			}
+			if p := Passed(got); p != c.passed {
+				t.Errorf("Passed = %v, want %v", p, c.passed)
+			}
 		})
+	}
+	if Passed(nil) {
+		t.Error("Passed(nil) = true")
 	}
 }
 
 func TestTargets(t *testing.T) {
-	ts := Targets("172.18.0.1")
-	reach := 0
+	ts := Targets("172.18.0.1", 45000, 46000)
 	hosts := map[string]bool{}
+	var reach, listen []string
 	for _, tg := range ts {
-		if tg.Reach {
-			reach++
-		}
 		hosts[tg.Host] = true
+		if tg.Reach {
+			reach = append(reach, tg.Host)
+		}
+		if tg.Listener {
+			listen = append(listen, tg.Host+":"+strconv.Itoa(tg.Port))
+		}
 	}
-	if reach != 1 || !ts[0].Reach {
-		t.Errorf("want the internet alone reachable, first: %+v", ts)
+	if !slices.Equal(reach, []string{"1.1.1.1", "github.com"}) {
+		t.Errorf("reachable targets = %v, want the internet by address and by name", reach)
+	}
+	if !slices.Equal(listen, []string{"172.18.0.1:45000", ColimaHost + ":46000"}) {
+		t.Errorf("listeners = %v", listen)
 	}
 	for _, h := range []string{"172.18.0.1", ColimaHost, "10.0.0.1", "172.16.0.1", "192.168.0.1"} {
 		if !hosts[h] {
 			t.Errorf("no target on %s", h)
 		}
+	}
+	if got := len(Listeners(Targets("172.18.0.1", 45000, 0))); got != 1 {
+		t.Errorf("without a Mac port: %d listeners, want 1", got)
 	}
 	script := ProbeScript(ts)
 	if got := strings.Count(script, "nc -z"); got != len(ts) {
