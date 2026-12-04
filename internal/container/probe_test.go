@@ -98,6 +98,8 @@ func TestTargets(t *testing.T) {
 
 func TestColimaProfile(t *testing.T) {
 	var p struct {
+		CPU       int    `yaml:"cpu"`
+		Memory    int    `yaml:"memory"`
 		VMType    string `yaml:"vmType"`
 		MountType string `yaml:"mountType"`
 		Runtime   string `yaml:"runtime"`
@@ -112,6 +114,9 @@ func TestColimaProfile(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(ColimaProfile(), &p); err != nil {
 		t.Fatal(err)
+	}
+	if p.CPU != 8 || p.Memory != 16 {
+		t.Errorf("cpu, memory = %d, %d GB; want 8, 16 GB", p.CPU, p.Memory)
 	}
 	if p.VMType != "vz" || p.MountType != "virtiofs" || p.Runtime != "docker" {
 		t.Errorf("profile = %+v", p)
