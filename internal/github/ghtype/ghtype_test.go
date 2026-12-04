@@ -48,3 +48,23 @@ func TestEvaluate(t *testing.T) {
 		t.Errorf("no required names, nothing missing: %+v", ci)
 	}
 }
+
+func TestCheckKey(t *testing.T) {
+	a := Check{Typename: "CheckRun", WorkflowName: "A", Name: "build"}
+	b := Check{Typename: "CheckRun", WorkflowName: "B", Name: "build"}
+	a2 := Check{Typename: "CheckRun", WorkflowName: "A", Name: "build", Conclusion: "FAILURE"}
+	s1 := Check{Typename: "StatusContext", Context: "build"}
+	s2 := Check{Typename: "StatusContext", Context: "build", State: "FAILURE"}
+	if a.Key() == b.Key() {
+		t.Errorf("same label in different workflows had equal keys: %+v", a.Key())
+	}
+	if a.Key() != a2.Key() {
+		t.Errorf("same workflow and label differed: %+v != %+v", a.Key(), a2.Key())
+	}
+	if s1.Key() != s2.Key() {
+		t.Errorf("same status context differed: %+v != %+v", s1.Key(), s2.Key())
+	}
+	if s1.Key() == a.Key() {
+		t.Errorf("status context matched workflow check run: %+v", s1.Key())
+	}
+}
