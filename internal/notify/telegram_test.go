@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -382,5 +383,117 @@ func TestTelegramThreads(t *testing.T) {
 		if replyTo[i] != want[i] {
 			t.Errorf("message %d: reply_parameters %q, want %q", i+1, replyTo[i], want[i])
 		}
+	}
+}
+
+func TestErrLimiter(t *testing.T) {
+	type step struct {
+		after time.Duration // since the previous step
+		err   string
+		want  []string // what reaches OnError
+	}
+	const decode = "error decode update 7, skipped, json: bad field"
+	tests := map[string][]step{
+		"first error reported": {
+			{0, "error get updates, timeout", []string{"error get updates, timeout"}},
+		},
+		"repeats within the window suppressed": {
+			{0, "error get updates, timeout", []string{"error get updates, timeout"}},
+			{5 * time.Second, "error get updates, timeout", nil},
+			{50 * time.Second, "error get updates, timeout", nil},
+		},
+		"repeat after the window reported with the count": {
+			{0, "error get updates, timeout", []string{"error get updates, timeout"}},
+			{5 * time.Second, "error get updates, timeout", nil},
+			{5 * time.Second, "error get updates, timeout", nil},
+			{time.Minute, "error get updates, timeout", []string{"error get updates, timeout (and 2 more like it in the last 1m10s)"}},
+			{5 * time.Second, "error get updates, timeout", nil},
+		},
+		"repeat after a quiet window reported plainly": {
+			{0, "error get updates, timeout", []string{"error get updates, timeout"}},
+			{2 * time.Minute, "error get updates, timeout", []string{"error get updates, timeout"}},
+		},
+		"different error reported right away": {
+			{0, "error get updates, timeout", []string{"error get updates, timeout"}},
+			{5 * time.Second, "error get updates, refused", []string{"error get updates, refused"}},
+		},
+		"different error reported after the count held back": {
+			{0, "error get updates, timeout", []string{"error get updates, timeout"}},
+			{5 * time.Second, "error get updates, timeout", nil},
+			{5 * time.Second, "error get updates, refused", []string{
+				"error get updates, timeout (and 1 more like it in the last 10s)",
+				"error get updates, refused",
+			}},
+			{5 * time.Second, "error get updates, refused", nil},
+		},
+		"decode errors never suppressed": {
+			{0, decode, []string{decode}},
+			{time.Second, decode, []string{decode}},
+		},
+	}
+	for name, steps := range tests {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			l := &errLimiter{window: time.Minute, now: func() time.Time { return now }}
+			for i, s := range steps {
+				now = now.Add(s.after)
+				var got []string
+				l.report(errors.New(s.err), func(err error) { got = append(got, err.Error()) })
+				if strings.Join(got, "\n") != strings.Join(s.want, "\n") {
+					t.Errorf("step %d: reported %q, want %q", i, got, s.want)
+				}
+			}
+		})
+	}
+}
+
+func TestErrLimiterKeepsTheError(t *testing.T) {
+	now := time.Now()
+	l := &errLimiter{window: time.Minute, now: func() time.Time { return now }}
+	base := errors.New("dial: refused")
+	var got error
+	for range 2 {
+		l.report(fmt.Errorf("error get updates, %w", base), func(err error) { got = err })
+	}
+	now = now.Add(2 * time.Minute)
+	l.report(fmt.Errorf("error get updates, %w", base), func(err error) { got = err })
+	if !errors.Is(got, base) {
+		t.Errorf("%v does not unwrap to the polling error", got)
+	}
+}
+
+// TestPollClientOutlastsPoll records the timeout getUpdates asks Telegram to
+// hold a poll for, and checks the HTTP client waits longer by the margin.
+func TestPollClientOutlastsPoll(t *testing.T) {
+	polled := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getUpdates") && r.ParseMultipartForm(1<<20) == nil {
+			select {
+			case polled <- r.FormValue("timeout"):
+			default:
+			}
+		}
+		w.Write([]byte(`{"ok":true,"result":[]}`))
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "TOKEN", ChatID: 42, BaseURL: srv.URL}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tg.Replies(ctx)
+	select {
+	case got := <-polled:
+		secs, err := strconv.Atoi(got)
+		if err != nil {
+			t.Fatalf("getUpdates timeout %q: %v", got, err)
+		}
+		client := pollTimeout + pollClientMargin
+		if held := time.Duration(secs) * time.Second; client-held < pollClientMargin {
+			t.Errorf("client waits %s for a poll Telegram holds %s; want a margin of at least %s", client, held, pollClientMargin)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no getUpdates")
+	}
+	if pollClientMargin < 10*time.Second {
+		t.Errorf("pollClientMargin = %s, want at least 10s", pollClientMargin)
 	}
 }
