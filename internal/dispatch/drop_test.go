@@ -570,6 +570,9 @@ func TestE2EDropStopsLiveRunAfterClaimLost(t *testing.T) {
 			if recs := h.records(id); len(recs) != 0 {
 				t.Errorf("records written for the stopped run: %+v", recs)
 			}
+			if evs := h.beadEvents(id, events.RunEnded); len(evs) != 1 || evs[0].Run != lr.id || evs[0].Detail != "stopped: the lead asked to drop it" {
+				t.Errorf("run.ended events = %+v; want 1 for %s with drop detail", evs, lr.id)
+			}
 			if c.waits {
 				h.tick()
 				if b := h.show(id); b.Status != c.status || b.Assignee != c.assignee {
@@ -598,20 +601,85 @@ func TestE2EDropStopsLiveRunAfterClaimLost(t *testing.T) {
 	}
 }
 
-// A run whose end finds the claim gone to another holder writes nothing:
-// the release is guarded on the run still holding it.
+// A run whose end finds the claim gone to another holder leaves the claim and
+// worktree untouched, and still logs its RunEnded event with its usage.
 func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Taken", "t.txt", "t\n")
+	wt, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
 	const other = "factory-20261201T000000Z-other0"
 	if err := h.bd.Claim(h.ctx, id, other); err != nil {
 		t.Fatal(err)
 	}
 	h.request(id)
-	lr := &liveRun{id: "factory-20261201T000000Z-mine00", repo: h.r, bead: h.show(id)}
-	h.d.finish(h.ctx, lr, pipeline.Exit{})
+	const model = "claude:claude-sonnet-5-5"
+	usage := agentrun.Usage{CostUSD: 0.42, Input: 100, Output: 50}
+	lr := &liveRun{
+		id:    "factory-20261201T000000Z-mine00",
+		repo:  h.r,
+		bead:  h.show(id),
+		start: pipeline.Start{Model: model},
+	}
+	h.d.finish(h.ctx, lr, pipeline.Exit{Result: agentrun.Result{Usage: usage}})
 	if b := h.show(id); b.Status != "in_progress" || b.Assignee != other {
 		t.Fatalf("status %s, assignee %q; want the other claim untouched", b.Status, b.Assignee)
+	}
+	if !exists(wt) {
+		t.Errorf("worktree %s removed when another holder holds the claim", wt)
+	}
+	got := h.beadEvents(id, events.RunEnded)
+	if len(got) != 1 {
+		t.Fatalf("%d run.ended events (%+v), want 1", len(got), got)
+	}
+	ev := got[0]
+	if ev.Run != lr.id || ev.Model != model || ev.Detail != "stopped: the lead asked to drop it" ||
+		ev.Link != logPath(h.r, lr.id) || ev.Usage == nil || *ev.Usage != usage {
+		t.Errorf("run.ended = %+v (usage %+v); want run %s, model %s, detail %q, link %s, usage %+v",
+			ev, ev.Usage, lr.id, model, "stopped: the lead asked to drop it", logPath(h.r, lr.id), usage)
+	}
+}
+
+// When unclaim fails with an error other than beads.ErrGuard, finishDropped
+// logs no RunEnded event and leaves the claim and worktree for recover.
+func TestFinishDroppedUnclaimErrorDefersToRecover(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("UnclaimErr", "u.txt", "u\n")
+	wt, err := h.r.Git.PrepareWorktree(h.ctx, id, "bead/"+id, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "factory-20261201T000000Z-mine00"
+	if err := h.bd.Claim(h.ctx, id, runID); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	lr := &liveRun{
+		id:    runID,
+		repo:  h.r,
+		bead:  h.show(id),
+		start: pipeline.Start{Model: "claude:claude-sonnet-5-5"},
+		usage: agentrun.Usage{CostUSD: 0.15, Input: 40, Output: 10},
+	}
+	canceled, cancel := context.WithCancel(h.ctx)
+	cancel()
+	h.d.finishDropped(canceled, lr)
+	if b := h.show(id); b.Status != "in_progress" || b.Assignee != runID {
+		t.Fatalf("status %s, assignee %q; want claim left for recover", b.Status, b.Assignee)
+	}
+	if !exists(wt) {
+		t.Errorf("worktree %s removed after unclaim error", wt)
+	}
+	if evs := h.beadEvents(id, events.RunEnded); len(evs) != 0 {
+		t.Errorf("run.ended events after unclaim error = %+v, want none", evs)
+	}
+	// The next tick's recover retries finishDropped, logs RunEnded and drops the bead.
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if evs := h.beadEvents(id, events.RunEnded); len(evs) != 1 || evs[0].Run != runID || evs[0].Detail != "stopped: the lead asked to drop it" {
+		t.Errorf("run.ended events after recover = %+v; want 1 for %s", evs, runID)
 	}
 }
 
