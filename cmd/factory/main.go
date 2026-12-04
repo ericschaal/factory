@@ -396,17 +396,17 @@ func run(ctx context.Context) error {
 	for _, r := range repos {
 		r.Log.Tee = os.Stdout
 	}
-	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stdout) {
-		return errors.New("docker can't run agents safely here: fix what `factory doctor` failed")
-	}
 	dctx, err := container.PinContext(ctx, container.Docker{})
 	if err != nil {
-		return fmt.Errorf("pinning the docker context the doctor checked: %w", err)
+		return fmt.Errorf("pinning the docker context for this run: %w", err)
 	}
 	if dctx == "" {
 		fmt.Printf("factory: docker at DOCKER_HOST %s, no context pinned\n", os.Getenv("DOCKER_HOST"))
 	} else {
 		fmt.Printf("factory: docker context %s pinned for this run\n", dctx)
+	}
+	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stdout) {
+		return errors.New("docker can't run agents safely here: fix what `factory doctor` failed")
 	}
 	if _, err := os.Stat(g.Containers.ClaudeEnvFile); err != nil {
 		return fmt.Errorf("claude runs need its token in %s, a line CLAUDE_CODE_OAUTH_TOKEN=<token from `claude setup-token`>: %w", g.Containers.ClaudeEnvFile, err)
