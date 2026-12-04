@@ -18,8 +18,10 @@ import (
 // stops everything it started, with its output in s.LogPath, and writes its
 // pid file. When the run exits, blocks reads what its sandbox refused from
 // what it added to the log (see logBlocks), unless it is nil, and parse reads
-// the log.
-func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time), blocks func(io.Reader) []Block) (*proc, error) {
+// the log. ctr, unless it is "", is the run's container, which bin (the
+// docker CLI) runs: the run's exit and Kill remove it, so it never outlives
+// the CLI, and the pid file names it for KillStale.
+func start(bin string, args []string, s Spec, env []string, parse func(path string, r *agentrun.Result, now time.Time), blocks func(io.Reader) []Block, ctr string) (*proc, error) {
 	if err := os.MkdirAll(filepath.Dir(s.LogPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -34,7 +36,9 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	}
 	// Kill stops the run, not a context: this one is never done.
 	cmd := sh.Command(context.Background(), bin, args...)
-	cmd.Dir = s.Dir
+	if ctr == "" {
+		cmd.Dir = s.Dir
+	}
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
@@ -42,9 +46,9 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 		return nil, err
 	}
 	if s.PIDPath != "" {
-		writePID(s.PIDPath, cmd.Process.Pid, bin)
+		writePID(s.PIDPath, cmd.Process.Pid, bin, ctr)
 	}
-	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, logged: logged, spec: s, parse: parse, blocks: blocks, done: make(chan struct{})}
+	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, logged: logged, spec: s, parse: parse, blocks: blocks, ctr: ctr, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
@@ -57,6 +61,7 @@ type proc struct {
 	spec   Spec
 	parse  func(path string, r *agentrun.Result, now time.Time)
 	blocks func(io.Reader) []Block
+	ctr    string // the run's container, or ""
 	done   chan struct{}
 	res    agentrun.Result
 	mu     sync.Mutex
@@ -73,8 +78,11 @@ func (p *proc) wait() {
 	p.reaped = true
 	p.leftovers = syscall.Kill(-p.pgid, 0) == nil
 	p.mu.Unlock()
+	removed := p.removeContainer()
 	p.log.Close()
-	if p.spec.PIDPath != "" {
+	// A container that could not be removed keeps the pid file, for
+	// KillStale.
+	if p.spec.PIDPath != "" && removed {
 		_ = os.Remove(p.spec.PIDPath)
 	}
 	res := agentrun.Result{}
@@ -124,6 +132,7 @@ func (p *proc) Kill() {
 		if leftovers {
 			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 		}
+		_ = p.removeContainer()
 		return
 	}
 	select {
@@ -134,4 +143,16 @@ func (p *proc) Kill() {
 	// still the run's while members remain.
 	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 	<-p.done
+	_ = p.removeContainer()
+}
+
+// removeContainer removes the run's container, if it has one: the docker CLI
+// proxies SIGTERM to it, but one killed outright leaves it running. It
+// reports whether the container is gone.
+func (p *proc) removeContainer() bool {
+	if p.ctr == "" {
+		return true
+	}
+	_, err := removeContainer(p.ctr)
+	return err == nil
 }

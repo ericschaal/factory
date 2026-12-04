@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -148,12 +149,48 @@ func toolArgs(args []string, s Spec, confined ...string) []string {
 
 // Start launches the run and writes its pid file. A new run gets a session
 // id chosen here unless s names one, so the result has it even when the run
-// dies before its log does.
+// dies before its log does. A run with a Container starts in it.
 func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume && s.SessionID == "" {
 		s.SessionID = newSessionID()
 	}
-	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog, sandboxBlocks(s, claudeBlocks))
+	if contained(s) {
+		return startIn(ctx, s, claudeCmd(s), claudeVars, nil, parseLog)
+	}
+	return start(c.bin(), c.Args(s), s, runEnv(s, claudeLogin), parseLog, sandboxBlocks(s, claudeBlocks), "")
+}
+
+// claudeVars are set in a container run's container. Claude Code keeps its
+// sessions in the run volume, so a later run's --resume finds them.
+var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-config"}
+
+// claudeCmd is the command a container run starts: claude -p with the
+// image's plugin and every permission, since the container is the boundary.
+// Its credentials come from the container's env file only.
+func claudeCmd(s Spec) []string {
+	args := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
+	if s.Resume {
+		args = append(args, "--resume", s.SessionID)
+	} else if s.SessionID != "" {
+		args = append(args, "--session-id", s.SessionID)
+	}
+	args = append(args, "--plugin-dir", container.PluginDir)
+	if s.JSONSchema != "" {
+		args = append(args, "--json-schema", s.JSONSchema)
+	}
+	if s.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
+	}
+	args = append(args, "--permission-mode", "bypassPermissions")
+	if s.SystemPrompt != "" {
+		args = append(args, "--append-system-prompt", s.SystemPrompt)
+	}
+	return append(args, "--", prompt(s))
+}
+
+// ContainerArgs is the docker command line of a run in a container.
+func (c *Claude) ContainerArgs(s Spec) ([]string, error) {
+	return dockerArgs(s, claudeCmd(s), claudeVars, nil)
 }
 
 // Parse reads a run's stream-json log.

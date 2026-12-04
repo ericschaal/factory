@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/sh"
 	"gopkg.in/yaml.v3"
 )
@@ -72,16 +73,19 @@ func (a *Agy) Args(s Spec, prompt, settings string) []string {
 // plugin for one run, so a skill is sent as Claude Code expands it (its base
 // directory, its instructions and its arguments), followed by the plugin's
 // other skills, which Claude Code would list to the model.
-func agyPrompt(s Spec) (string, error) {
+func agyPrompt(s Spec) (string, error) { return agyPromptAt(s, s.PluginDir) }
+
+// agyPromptAt is agyPrompt for an agent that sees the plugin at shown: it
+// reads the skills from s.PluginDir and names their paths under shown.
+func agyPromptAt(s Spec, shown string) (string, error) {
 	p := s.Prompt
 	if s.Skill != "" {
-		dir := filepath.Join(s.PluginDir, "skills", s.Skill)
-		b, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+		b, err := os.ReadFile(filepath.Join(s.PluginDir, "skills", s.Skill, "SKILL.md"))
 		if err != nil {
 			return "", fmt.Errorf("skill %s: %w", s.Skill, err)
 		}
-		p = "Base directory for this skill: " + dir + "\n\n" + strings.TrimSpace(stripFrontmatter(string(b)))
-		others, err := otherSkills(s.PluginDir, s.Skill)
+		p = "Base directory for this skill: " + filepath.Join(shown, "skills", s.Skill) + "\n\n" + strings.TrimSpace(stripFrontmatter(string(b)))
+		others, err := otherSkills(s.PluginDir, shown, s.Skill)
 		if err != nil {
 			return "", err
 		}
@@ -99,8 +103,9 @@ func agyPrompt(s Spec) (string, error) {
 }
 
 // otherSkills lists the plugin's skills other than the one being run, by
-// name, description and SKILL.md path, or returns "" when there are none.
-func otherSkills(pluginDir, skip string) (string, error) {
+// name, description and SKILL.md path under shown, or returns "" when there
+// are none.
+func otherSkills(pluginDir, shown, skip string) (string, error) {
 	entries, err := os.ReadDir(filepath.Join(pluginDir, "skills"))
 	if err != nil {
 		return "", err
@@ -128,7 +133,7 @@ func otherSkills(pluginDir, skip string) (string, error) {
 		if fm.Name == "" {
 			fm.Name = e.Name()
 		}
-		lines = append(lines, fmt.Sprintf("- %s (%s): %s", fm.Name, path, strings.Join(strings.Fields(fm.Description), " ")))
+		lines = append(lines, fmt.Sprintf("- %s (%s): %s", fm.Name, filepath.Join(shown, "skills", e.Name(), "SKILL.md"), strings.Join(strings.Fields(fm.Description), " ")))
 	}
 	if len(lines) == 0 {
 		return "", nil
@@ -203,6 +208,10 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	if !s.Resume {
 		s.SessionID = ""
 	}
+	exited := func(path string, r *agentrun.Result, _ time.Time) { a.exited(path, r, s.Model) }
+	if contained(s) {
+		return a.startIn(ctx, s, exited)
+	}
 	if sandboxed(s) {
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + SandboxNote)
 	}
@@ -219,9 +228,52 @@ func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	return start(a.bin(), a.Args(s, prompt, settings), s, runEnv(s, nil, env...), func(path string, r *agentrun.Result, _ time.Time) {
-		a.exited(path, r, s.Model)
-	}, sandboxBlocks(s, agyBlocks))
+	return start(a.bin(), a.Args(s, prompt, settings), s, runEnv(s, nil, env...), exited, sandboxBlocks(s, agyBlocks), "")
+}
+
+// agyVars are set in a container run's container.
+var agyVars = []string{"AGY_CLI_DISABLE_AUTO_UPDATE=1"}
+
+// agyHome mounts agy's home from the run volume, where SeedArgs made it, so
+// a later run's --conversation finds the conversation.
+func agyHome(c *Container) []container.SubpathMount {
+	return []container.SubpathMount{{Volume: container.Volume(c.RunID), Subpath: container.AgyHome, Target: container.AgyHomeTarget}}
+}
+
+// agyCmd is the command a container run starts, sent prompt: agy with every
+// permission, since the container is the boundary.
+func agyCmd(s Spec, prompt string) []string {
+	args := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions"}
+	if s.Resume {
+		args = append(args, "--conversation", s.SessionID)
+	}
+	if s.JSONSchema != "" {
+		args = append(args, "--json-schema", s.JSONSchema)
+	}
+	return append(args, "-p="+prompt)
+}
+
+// ContainerArgs is the docker command line of a run in a container, sent
+// prompt.
+func (a *Agy) ContainerArgs(s Spec, prompt string) ([]string, error) {
+	return dockerArgs(s, agyCmd(s, prompt), agyVars, agyHome(s.Container))
+}
+
+// startIn starts a run in its container, once agy's home is in the run
+// volume.
+func (a *Agy) startIn(ctx context.Context, s Spec, exited func(string, *agentrun.Result, time.Time)) (Run, error) {
+	prompt, err := agyPromptAt(s, container.PluginDir)
+	if err != nil {
+		return nil, err
+	}
+	seed, err := container.SeedArgs(s.Container.step(), s.Container.AgyAuth)
+	if err != nil {
+		return nil, err
+	}
+	if err := (container.Docker{}).Run(ctx, seed...); err != nil {
+		return nil, fmt.Errorf("making agy's home in the run: %w", err)
+	}
+	return startIn(ctx, s, agyCmd(s, prompt), agyVars, agyHome(s.Container), exited)
 }
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from
