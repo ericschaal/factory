@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -74,6 +76,10 @@ type RetroItem struct {
 	// New: friction after the last retro. A finding must cite a new item,
 	// so the same evidence is never reported twice.
 	New bool
+	// Repowide: no bead, such as a red main. Its id names the repo and the
+	// event, so it is the same item every time it recurs.
+	Repowide bool
+	spentNew bool // usage after the last retro: new if the item is costly
 }
 
 func (it RetroItem) weight() int {
@@ -89,29 +95,23 @@ func (it RetroItem) weight() int {
 // item is new when it has friction after last, the newest retro marker.
 func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
 	var out []RetroItem
-	private := 0
 	for _, r := range repos {
 		name := r.Name
 		if !r.Public {
-			private++
-			name = fmt.Sprintf("private-%d", private)
+			name = "private-" + pseudonym(r.Name)
 		}
 		byID := map[string]*RetroItem{}
 		var order []string
-		alias := map[string]string{} // a private repo's bead ids → b1, b2, …
 		item := func(e events.Event) *RetroItem {
 			id := e.Bead
 			if id == "" {
 				id = name + ":" + e.Event
 			} else if !r.Public {
-				if alias[id] == "" {
-					alias[id] = fmt.Sprintf("%s/b%d", name, len(alias)+1)
-				}
-				id = alias[id]
+				id = name + "/" + pseudonym(r.Name+"\x00"+id)
 			}
 			it := byID[id]
 			if it == nil {
-				it = &RetroItem{ID: id, Repo: name, Counts: map[string]int{}}
+				it = &RetroItem{ID: id, Repo: name, Counts: map[string]int{}, Repowide: e.Bead == ""}
 				byID[id] = it
 				order = append(order, id)
 			}
@@ -126,7 +126,12 @@ func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
 			}
 			changes := e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
 			if e.Usage != nil && e.Bead != "" {
-				item(e).USD += e.Usage.CostUSD
+				it := item(e)
+				it.USD += e.Usage.CostUSD
+				it.spentNew = it.spentNew || e.Time.After(last)
+				if e.Time.After(it.Last) {
+					it.Last = e.Time
+				}
 			}
 			if !friction[e.Event] && !changes {
 				continue
@@ -149,9 +154,11 @@ func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
 		}
 		for _, id := range order {
 			it := byID[id]
-			if it.weight() == 0 && it.USD < RetroCostly {
+			costly := it.USD >= RetroCostly
+			if it.weight() == 0 && !costly {
 				continue
 			}
+			it.New = it.New || (costly && it.spentNew)
 			out = append(out, *it)
 		}
 	}
@@ -168,6 +175,13 @@ func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
 		out = out[:retroItems]
 	}
 	return out
+}
+
+// pseudonym is a short stable name for s, so a private repo's bead keeps its
+// id from one retro to the next without the id itself leaving the machine.
+func pseudonym(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:3])
 }
 
 // AnyNew reports whether any item has friction since the last retro: with
@@ -399,7 +413,9 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, now time.T
 				continue
 			}
 			a.Issue, a.Key, a.IssueTitle, a.IssueURL = is.Number, is.Key, is.Title, is.URL
-			cited = slices.DeleteFunc(cited, func(it RetroItem) bool { return !it.New || is.Cited[it.ID] })
+			// A bead the issue names is old news; a repo-wide item recurs
+			// under the same id, so it is news whenever it is new.
+			cited = slices.DeleteFunc(cited, func(it RetroItem) bool { return !it.New || (is.Cited[it.ID] && !it.Repowide) })
 			if len(cited) == 0 {
 				drop(fmt.Sprintf("nothing #%d does not already name", is.Number))
 				continue

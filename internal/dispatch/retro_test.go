@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 // fakeTracker keeps issues in memory, as gh would report them.
 type fakeTracker struct {
 	mu     sync.Mutex
+	fail   int // CreateIssue fails while this is above 0, counting down
 	slugs  map[string]string // by repo path
 	issues []github.Issue
 	labels int
@@ -46,6 +48,10 @@ func (f *fakeTracker) EnsureLabel(context.Context, string, string, string) error
 func (f *fakeTracker) CreateIssue(_ context.Context, _, _, title, body string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fail > 0 {
+		f.fail--
+		return "", errors.New("gh: network down")
+	}
 	n := len(f.issues) + 1
 	u := fmt.Sprintf("https://github.com/o/factory/issues/%d", n)
 	f.issues = append(f.issues, github.Issue{Number: n, Title: title, Body: body, State: "OPEN", URL: u, Author: ghtype.Login{Login: "me"}})
@@ -95,7 +101,7 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBacke
 }
 
 func TestRetro(t *testing.T) {
-	answer := `{"findings":[{"key":"asks-too-much","title":"Agents ask @ericschaal too much","body":"Seen twice.","items":["factory-1","private-1/b1"]}]}`
+	answer := `{"findings":[{"key":"asks-too-much","title":"Agents ask @ericschaal too much","body":"Seen twice.","items":["factory-1"]}]}`
 	d, tr, be, now := retroRig(t, answer)
 	ctx := context.Background()
 
@@ -111,7 +117,7 @@ func TestRetro(t *testing.T) {
 		t.Errorf("issue %+v", is)
 	}
 	p := be.prompts[0]
-	if !strings.Contains(p, "factory secret title") || strings.Contains(p, "prysm") || !strings.Contains(p, "private-1/b1") {
+	if !strings.Contains(p, "factory secret title") || strings.Contains(p, "prysm") || !strings.Contains(p, "[private-") {
 		t.Errorf("the prompt shows the factory's beads and hides the other repos':\n%s", p)
 	}
 
@@ -166,5 +172,20 @@ func TestRetroRetry(t *testing.T) {
 	d.retro.wg.Wait()
 	if !d.retro.next.Equal(now.Add(retroRetry)) {
 		t.Errorf("next = %v, want an hour on", d.retro.next)
+	}
+}
+
+// A filing that fails halfway files the rest on the retry, without asking
+// the model again.
+func TestRetroFilingRetry(t *testing.T) {
+	answer := `{"findings":[{"key":"aaa","title":"A","body":"a","items":["factory-1"]},{"key":"bbb","title":"B","body":"b","items":["factory-1"]}]}`
+	d, tr, be, _ := retroRig(t, answer)
+	tr.fail = 1
+	ctx := context.Background()
+	if _, err := d.runRetro(ctx); err == nil || len(tr.issues) != 0 || len(d.retro.pending) != 2 {
+		t.Fatalf("err %v, issues %d, pending %d", err, len(tr.issues), len(d.retro.pending))
+	}
+	if _, err := d.runRetro(ctx); err != nil || len(tr.issues) != 2 || len(be.prompts) != 1 || d.retro.pending != nil {
+		t.Errorf("retry: err %v, issues %d, prompts %d, pending %d", err, len(tr.issues), len(be.prompts), len(d.retro.pending))
 	}
 }

@@ -36,6 +36,7 @@ func TestRetroItems(t *testing.T) {
 		retroEv(4, "p-9", "Secret plan", events.CIFailed, "→ changes"),
 	}}
 	items := RetroItems([]RetroRepo{public, private}, since, last)
+	privID := "private-" + pseudonym("prysm") + "/" + pseudonym("prysm\x00p-9")
 	byID := map[string]RetroItem{}
 	var ids []string
 	for _, it := range items {
@@ -46,7 +47,7 @@ func TestRetroItems(t *testing.T) {
 		name string
 		ok   bool
 	}{
-		{"f-old", false}, {"f-4", false}, {"f-1", true}, {"f-2", true}, {"f-3", true}, {"factory:main.red", true}, {"private-1/b1", true}, {"p-9", false},
+		{"f-old", false}, {"f-4", false}, {"f-1", true}, {"f-2", true}, {"f-3", true}, {"factory:main.red", true}, {privID, true}, {"p-9", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, ok := byID[tc.name]; ok != tc.ok {
@@ -60,7 +61,7 @@ func TestRetroItems(t *testing.T) {
 	if it := byID["f-2"]; it.New || it.Rounds != 1 {
 		t.Errorf("f-2: a changes round a day before the last retro is old friction, got %+v", it)
 	}
-	if it := byID["private-1/b1"]; it.Title != "" || len(it.Notes) != 0 || it.Repo != "private-1" {
+	if it := byID[privID]; it.Title != "" || len(it.Notes) != 0 || it.Repo != "private-"+pseudonym("prysm") {
 		t.Errorf("a private repo leaks text: %+v", it)
 	}
 	if s := RetroSummary(items); strings.Contains(s, "prysm") || strings.Contains(s, "ecret") {
@@ -68,6 +69,18 @@ func TestRetroItems(t *testing.T) {
 	}
 	if !items[0].New || items[len(items)-1].New {
 		t.Errorf("new items do not come first: %v", ids)
+	}
+	if it := byID["f-3"]; it.New || it.Last.IsZero() {
+		t.Errorf("a costly bead spent before the last retro is dated and not new: %+v", it)
+	}
+	if it := RetroItems([]RetroRepo{public}, since, retroNow.Add(-40*time.Hour)); !slices.ContainsFunc(it, func(i RetroItem) bool { return i.ID == "f-3" && i.New }) {
+		t.Errorf("a costly bead spent since the last retro is not new: %+v", it)
+	}
+	// An id does not depend on what else is in the window, so an issue's
+	// citations still mean the same beads tomorrow.
+	later := RetroItems([]RetroRepo{private}, retroNow.Add(-4*time.Hour-30*time.Minute), last)
+	if len(later) != 1 || later[0].ID != privID {
+		t.Errorf("a private bead's id changed with the window: %+v", later)
 	}
 	if !AnyNew(items) || AnyNew(nil) {
 		t.Error("AnyNew")
@@ -104,9 +117,9 @@ func TestRetroIssues(t *testing.T) {
 }
 
 func TestPlanRetro(t *testing.T) {
-	items := []RetroItem{{ID: "f-1", New: true}, {ID: "f-2"}, {ID: "f-3", New: true}}
+	items := []RetroItem{{ID: "f-1", New: true}, {ID: "f-2"}, {ID: "f-3", New: true}, {ID: "f:main.red", New: true, Repowide: true}}
 	issues := []RetroIssue{
-		{Number: 7, Key: "review-loops", Open: true, Title: "Review loops", URL: "u7", Cited: map[string]bool{"f-1": true}},
+		{Number: 7, Key: "review-loops", Open: true, Title: "Review loops", URL: "u7", Cited: map[string]bool{"f-1": true, "f:main.red": true}},
 		{Number: 8, Key: "red-ci", ClosedAt: retroNow.Add(-48 * time.Hour)},
 		{Number: 9, Key: "old-thing", ClosedAt: retroNow.Add(-30 * 24 * time.Hour)},
 	}
@@ -123,6 +136,7 @@ func TestPlanRetro(t *testing.T) {
 		{"comment", `{"findings":[{"key":"x-y-z","issue":7,"body":"again","items":["f-3"]}]}`, []string{"#7"}, 0, false},
 		{"known key becomes a comment", `{"findings":[{"key":"review-loops","title":"t","body":"b","items":["f-1","f-3"]}]}`, []string{"#7"}, 0, false},
 		{"nothing the issue does not name", `{"findings":[{"key":"review-loops","issue":7,"items":["f-1","f-2"]}]}`, nil, 1, false},
+		{"a repo-wide item recurs", `{"findings":[{"key":"review-loops","issue":7,"items":["f:main.red"]}]}`, []string{"#7"}, 0, false},
 		{"closed lately", `{"findings":[{"key":"red-ci","title":"t","body":"b","items":["f-1"]}]}`, nil, 1, false},
 		{"closed long ago is filed again", `{"findings":[{"key":"old-thing","title":"t","body":"b","items":["f-1"]}]}`, []string{"new old-thing"}, 0, false},
 		{"made-up issue", `{"findings":[{"key":"abc","issue":42,"body":"b","items":["f-1"]}]}`, nil, 1, false},
@@ -149,7 +163,7 @@ func TestPlanRetro(t *testing.T) {
 				if !strings.HasSuffix(a.Body, marker(a.Key, retroNow)) {
 					t.Errorf("body has no marker: %q", a.Body)
 				}
-				if a.Issue != 0 && (strings.Contains(a.Body, "again\"") || strings.Contains(a.Body, "f-1") || !strings.Contains(a.Body, "- f-3")) {
+				if a.Issue != 0 && (strings.Contains(a.Body, "again\"") || strings.Contains(a.Body, "f-1") || !strings.Contains(a.Body, "- f-3") && !strings.Contains(a.Body, "- f:main.red")) {
 					t.Errorf("a comment is not the new items alone: %q", a.Body)
 				}
 			}

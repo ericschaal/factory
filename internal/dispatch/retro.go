@@ -39,6 +39,11 @@ type retroState struct {
 	busy bool
 	next time.Time
 	wg   sync.WaitGroup
+	// pending are the actions a failed filing left: their findings are
+	// judged already, and once one of them is filed its marker makes the
+	// retro not due, so the retry files them without asking again. Only
+	// the running retro touches it.
+	pending []pipeline.RetroAction
 }
 
 // retroRetry is how long a failed retro waits.
@@ -115,6 +120,11 @@ type retroOutcome struct {
 // what it finds. It returns when to look again.
 func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	target, tr := d.Global.RetroIssues, d.tracker()
+	if acts := d.retro.pending; len(acts) > 0 {
+		d.retro.pending = nil
+		_, err := d.fileRetro(ctx, tr, target, acts)
+		return d.Now().Add(pipeline.RetroEvery), err
+	}
 	list, err := tr.Issues(ctx, target, pipeline.RetroLabel)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("issues on %s: %w", target, err)
@@ -178,15 +188,16 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	return next, nil
 }
 
-// fileRetro files the actions, in order, until one fails. Each one's marker
-// is on GitHub once it is filed, so a retry reads it back.
+// fileRetro files the actions, in order, until one fails; that one and the
+// rest wait in pending for the retry.
 func (d *Dispatcher) fileRetro(ctx context.Context, tr Tracker, target string, acts []pipeline.RetroAction) (retroOutcome, error) {
 	out := retroOutcome{URLs: map[string]string{}}
 	labelled := false
-	for _, a := range acts {
+	for i, a := range acts {
 		if a.Issue != 0 {
 			u, err := tr.CommentIssue(ctx, target, a.Issue, a.Body)
 			if err != nil {
+				d.retro.pending = acts[i:]
 				return out, fmt.Errorf("comment on #%d: %w", a.Issue, err)
 			}
 			out.Updated, out.URLs[a.Key] = append(out.Updated, a), u
@@ -194,12 +205,14 @@ func (d *Dispatcher) fileRetro(ctx context.Context, tr Tracker, target string, a
 		}
 		if !labelled {
 			if err := tr.EnsureLabel(ctx, target, pipeline.RetroLabel, "Friction the factory's daily retro found"); err != nil {
+				d.retro.pending = acts[i:]
 				return out, fmt.Errorf("label: %w", err)
 			}
 			labelled = true
 		}
 		u, err := tr.CreateIssue(ctx, target, pipeline.RetroLabel, a.Title, a.Body)
 		if err != nil {
+			d.retro.pending = acts[i:]
 			return out, fmt.Errorf("issue %q: %w", a.Title, err)
 		}
 		out.New, out.URLs[a.Key] = append(out.New, a), u
