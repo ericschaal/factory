@@ -70,12 +70,16 @@ func DropLabels(b *beadtype.Bead) []string {
 	return out
 }
 
-// DropLabelsBeforeClose are DropLabels(b) but drop-requested: a drop strips
-// them while b is still open, so a failed strip leaves b open with its
-// request for the next tick to retry. drop-requested comes off once b is
-// closed.
-func DropLabelsBeforeClose(b *beadtype.Bead) []string {
-	return slices.DeleteFunc(DropLabels(b), func(l string) bool { return l == beadtype.DropRequested })
+// DropLabelsSplit splits DropLabels(b) into the labels a drop strips before
+// it closes b and those it strips after. Whatever makes the next tick retry
+// the drop stays until b is closed: drop-requested on a bead with a request,
+// and otherwise its stage (a PR closed on GitHub is found through it).
+func DropLabelsSplit(b *beadtype.Bead) (before, after []string) {
+	all := DropLabels(b)
+	if !b.Has(beadtype.DropRequested) {
+		return nil, all
+	}
+	return slices.DeleteFunc(all, func(l string) bool { return l == beadtype.DropRequested }), []string{beadtype.DropRequested}
 }
 
 // DependentStep is what a drop does with a bead the dropped bead blocks:

@@ -105,6 +105,10 @@ func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
 		return pr, nil
 	}
 	head, err := g.git("rev-parse", "refs/heads/"+p.branch)
+	if err != nil && p.state == "CLOSED" {
+		// GitHub still shows a closed PR whose branch was deleted.
+		return pr, nil
+	}
 	if err != nil {
 		return nil, err
 	}
