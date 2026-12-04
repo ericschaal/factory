@@ -215,10 +215,6 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 	}
 }
 
-// The refinement agent only reads: everything else is refused outright,
-// whatever the user's own Claude settings allow.
-var refineForbidden = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"}
-
 // refineRound briefs and runs the agent, repairs a rejected result in the
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
@@ -239,8 +235,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter s
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	model := r.Cfg.Models.Plan.First()
-	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)), AddDirs: []string{runDir(r, id)},
-		AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
+	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false

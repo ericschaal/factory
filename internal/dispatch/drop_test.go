@@ -658,14 +658,12 @@ func TestE2EDropStopsLiveRunAfterClaimLost(t *testing.T) {
 }
 
 // A run whose end finds the claim gone to another holder leaves the claim and
-// worktree untouched, and still logs its RunEnded event with its usage.
+// workspace untouched, and still logs its RunEnded event with its usage.
 func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Taken", "t.txt", "t\n")
-	wt, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.workspace(id)
+	wt := h.wsDir(id)
 	const other = "factory-20261201T000000Z-other0"
 	if err := h.bd.Claim(h.ctx, id, other); err != nil {
 		t.Fatal(err)
@@ -684,7 +682,7 @@ func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
 		t.Fatalf("status %s, assignee %q; want the other claim untouched", b.Status, b.Assignee)
 	}
 	if !exists(wt) {
-		t.Errorf("worktree %s removed when another holder holds the claim", wt)
+		t.Errorf("workspace %s removed when another holder holds the claim", wt)
 	}
 	got := h.beadEvents(id, events.RunEnded)
 	if len(got) != 1 {
@@ -699,14 +697,12 @@ func TestFinishDroppedLeavesAnotherClaim(t *testing.T) {
 }
 
 // When unclaim fails with an error other than beads.ErrGuard, finishDropped
-// logs no RunEnded event and leaves the claim and worktree for recover.
+// logs no RunEnded event and leaves the claim and workspace for recover.
 func TestFinishDroppedUnclaimErrorDefersToRecover(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("UnclaimErr", "u.txt", "u\n")
-	wt, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.workspace(id)
+	wt := h.wsDir(id)
 	const runID = "factory-20261201T000000Z-mine00"
 	if err := h.bd.Claim(h.ctx, id, runID); err != nil {
 		t.Fatal(err)
@@ -726,7 +722,7 @@ func TestFinishDroppedUnclaimErrorDefersToRecover(t *testing.T) {
 		t.Fatalf("status %s, assignee %q; want claim left for recover", b.Status, b.Assignee)
 	}
 	if !exists(wt) {
-		t.Errorf("worktree %s removed after unclaim error", wt)
+		t.Errorf("workspace %s removed after unclaim error", wt)
 	}
 	if evs := h.beadEvents(id, events.RunEnded); len(evs) != 0 {
 		t.Errorf("run.ended events after unclaim error = %+v, want none", evs)

@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review one bead's PR for the factory and return a typed verdict (merge, changes or escalate) with every acceptance criterion and earlier item answered. Started by the dispatcher with the path of a review brief; it runs headless in a detached checkout of the PR head and changes nothing.
+description: Review one bead's PR for the factory and return a typed verdict (merge, changes or escalate) with every acceptance criterion and earlier item answered. Started by the dispatcher with the path of a review brief; it runs headless in a clone of the PR head and changes nothing.
 argument-hint: "<brief path>"
 ---
 

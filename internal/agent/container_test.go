@@ -641,6 +641,26 @@ func TestContainerRun(t *testing.T) {
 		}
 	})
 
+	// The probe between runs asks in a volume of its own, with no clone.
+	t.Run("agy probe", func(t *testing.T) {
+		ctr := newRun(t, "probe")
+		if err := d.VolumeRemove(ctx, container.Volume(ctr.RunID)); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.VolumeCreate(ctx, container.Volume(ctr.RunID), ""); err != nil {
+			t.Fatal(err)
+		}
+		ctr.Inputs = nil
+		res, err := (&Agy{}).Probe(ctx, Spec{Model: "m", Container: ctr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var limit *agentrun.LimitError
+		if !errors.As(res.Err, &limit) {
+			t.Errorf("result %+v: no usage limit", res)
+		}
+	})
+
 	t.Run("kill", func(t *testing.T) {
 		ctr := newRun(t, "kill")
 		r, err := (&Claude{}).Start(ctx, Spec{Model: "m", Prompt: "sleep", Container: ctr, LogPath: filepath.Join(t.TempDir(), "run.log")})

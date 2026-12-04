@@ -1,7 +1,7 @@
 # Implement brief: factory-t61.4 — Mark every dispatch test helper that can fail the test with t.Helper
 
 - Mode: changes.
-- Worktree: /work/factory-t61.4, on branch bead/factory-t61.4 (base main), at 64ed2eddd7ab0c0466a949c1982223c2fd8232c040fe793daebfcfaa90a22b3a. Work only there.
+- Worktree: /work/repo, your own clone of the repository, on branch bead/factory-t61.4 (base main), at 64ed2eddd7ab0c0466a949c1982223c2fd8232c040fe793daebfcfaa90a22b3a. Work only there, and commit there: the dispatcher takes the branch from it.
 - PR #48: https://github.com/ericschaal/factory/pull/48. A done result replaces its body: describe the whole PR as it stands at the head you hand over.
 - Test command: `test -z "$(gofmt -l .)" && go vet ./... && go test ./...`. It must pass at the head you hand over.
 

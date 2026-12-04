@@ -26,13 +26,10 @@ type reviewJob struct {
 	rev contract.Review
 }
 
-func (j *reviewJob) skill() string   { return runrec.SkillReview }
-func (j *reviewJob) mode() string    { return "review" }
-func (j *reviewJob) workdir() string { return j.In.Worktree }
-func (j *reviewJob) schema() string  { return reviewSchema }
-func (j *reviewJob) tools() []string {
-	return []string{"Read", "Grep", "Glob", "Bash", "WebFetch", "WebSearch"}
-}
+func (j *reviewJob) skill() string            { return runrec.SkillReview }
+func (j *reviewJob) mode() string             { return "review" }
+func (j *reviewJob) workdir() string          { return j.In.Worktree }
+func (j *reviewJob) schema() string           { return reviewSchema }
 func (j *reviewJob) workspace(r *Repo) string { return reviewWS(r, j.In.Bead.ID) }
 func (j *reviewJob) inputs() []string {
 	if j.In.LastReviewed != "" {

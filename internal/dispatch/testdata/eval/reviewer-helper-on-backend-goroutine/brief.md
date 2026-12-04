@@ -2,7 +2,7 @@
 
 - Round 1 of 3.
 - PR #48 "test(dispatch): mark every dispatch test helper that can fail the test with t.Helper (factory-t61.4)": https://github.com/ericschaal/factory/pull/48
-- Head under review: 6f95a7148b92ce7bbf8eb0d18e2b6decdcb1be7fcaf6a22324d805107530f6f5, on base main. It is checked out, detached, in the working directory /Users/eschaal/src/factory.worktrees/review-factory-t61.4.
+- Head under review: 6f95a7148b92ce7bbf8eb0d18e2b6decdcb1be7fcaf6a22324d805107530f6f5, on base main. It is checked out in the working directory /work/repo, on a branch of its own.
 - CI: every required check passed at the head (go).
 - The PR's diff against its base is `pr.diff`, next to this brief.
 

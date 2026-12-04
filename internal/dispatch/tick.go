@@ -157,20 +157,12 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 }
 
 // cleanLeftovers removes the workspace of each closed bead that still has
-// one (pipeline.LeftoverWorkspaces), the host clone and branches of each
-// closed bead whose clone from before workspaces is still there
-// (pipeline.Leftovers), and the branches of each closed bead whose local
-// bead/<id> branch outlived its clone
-// (pipeline.LeftoverBranches): the cleanup on drop or merge failed. listed
-// are the beads this tick listed as not closed; any other bead with a
-// workspace, clone or branch is looked up. One that fails again is logged and
-// tried next tick.
+// one (pipeline.LeftoverWorkspaces), and the branches of each closed bead
+// whose local bead/<id> branch is still there (pipeline.LeftoverBranches):
+// the cleanup on drop or merge failed. listed are the beads this tick listed
+// as not closed; any other bead with a workspace or branch is looked up. One
+// that fails again is logged and tried next tick.
 func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads.Bead) {
-	wts, err := r.Git.BeadClones()
-	if err != nil {
-		d.logf("%s: list clones: %v", r.Name, err)
-		return
-	}
 	branches, err := r.Git.BeadBranches(ctx)
 	if err != nil {
 		d.logf("%s: list bead branches: %v", r.Name, err)
@@ -188,26 +180,12 @@ func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads
 			status[id] = b.Status
 		}
 	}
-	names := make([]string, 0, len(wts))
-	hasWorktree := map[string]bool{}
-	branch := map[string]string{}
-	for _, wt := range wts {
-		names = append(names, wt.Name)
-		hasWorktree[wt.Name] = true
-		branch[wt.Name] = wt.Branch
-		if pipeline.BeadWorktree(wt.Name) {
-			lookUp(wt.Name)
-		}
-	}
 	for _, br := range branches {
-		if id, ok := strings.CutPrefix(br, "bead/"); ok && !hasWorktree[id] {
+		if id, ok := strings.CutPrefix(br, "bead/"); ok {
 			lookUp(id)
 		}
 	}
-	for _, id := range pipeline.Leftovers(names, status) {
-		d.removeLeftover(ctx, r, id, branch[id])
-	}
-	for _, id := range pipeline.LeftoverBranches(branches, hasWorktree, status) {
+	for _, id := range pipeline.LeftoverBranches(branches, status) {
 		d.removeLeftover(ctx, r, id, "bead/"+id)
 	}
 	for _, id := range d.leftoverWorkspaces(ctx, r, status, lookUp) {
@@ -219,14 +197,14 @@ func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads
 	}
 }
 
-// removeLeftover removes a closed bead's worktree and branches, logging a
+// removeLeftover removes a closed bead's workspace and branches, logging a
 // failure for the next tick to retry.
 func (d *Dispatcher) removeLeftover(ctx context.Context, r *Repo, id, branch string) {
 	if err := d.removeBead(ctx, r, id, branch); err != nil {
 		d.logf("%s %s: cleanup of a closed bead, trying again next tick: %v", r.Name, id, err)
 		return
 	}
-	d.logf("%s %s: removed the closed bead's worktree and branch %s", r.Name, id, branch)
+	d.logf("%s %s: removed the closed bead's workspace and branch %s", r.Name, id, branch)
 }
 
 // dropRequested carries out the drop requests on beads in any status but

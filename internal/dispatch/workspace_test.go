@@ -3,14 +3,19 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // fakeWorkspace keeps each workspace in a folder of its own, its volume,
@@ -24,16 +29,22 @@ import (
 // repo are what they are with docker.
 type fakeWorkspace struct {
 	root string
+	// home labels the volumes it makes, in their volumeMark; List sees only
+	// those.
+	home string
 	mu   sync.Mutex
 	// bundles counts the bundles written, by workspace.
 	bundles map[string]int
 	// failClone, when set, fails the clone step of workspace id with the
 	// error it returns, after the volume is made, as a killed step does.
 	failClone func(id string) error
+	// failPrepare, when set, fails Prepare of workspace id with the error it
+	// returns, as a repo whose image fails to build does.
+	failPrepare func(id string) error
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
-	return &fakeWorkspace{root: root, bundles: map[string]int{}}
+	return &fakeWorkspace{root: root, home: "/fake/home", bundles: map[string]int{}}
 }
 
 // dir is workspace id's volume.
@@ -41,7 +52,8 @@ func (w *fakeWorkspace) dir(id string) string { return filepath.Join(w.root, id)
 
 func (w *fakeWorkspace) repo(id string) string { return filepath.Join(w.dir(id), "repo") }
 
-// volumeMark marks a folder as a fake workspace's volume.
+// volumeMark marks a folder as a fake workspace's volume, and holds the
+// home that labels it.
 const volumeMark = ".volume"
 
 // fakeSessions is where a fake agent run in dir, a workspace's clone, keeps
@@ -70,11 +82,23 @@ func (w *fakeWorkspace) Exists(_ context.Context, id string) (bool, error) {
 	return err == nil, nil
 }
 
-func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base string) (bool, error) {
-	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
-		return false, err
+func (w *fakeWorkspace) Make(_ context.Context, id string) error {
+	return w.makeVolume(id, w.home)
+}
+
+// makeVolume makes volume id labelled with home, keeping one that exists.
+func (w *fakeWorkspace) makeVolume(id, home string) error {
+	if _, err := os.Stat(filepath.Join(w.dir(id), volumeMark)); err == nil {
+		return nil
 	}
-	if err := os.WriteFile(filepath.Join(w.dir(id), volumeMark), nil, 0o644); err != nil {
+	if err := os.MkdirAll(w.dir(id), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(w.dir(id), volumeMark), []byte(home), 0o644)
+}
+
+func (w *fakeWorkspace) Clone(_ context.Context, r *Repo, id, branch, base string) (bool, error) {
+	if err := w.makeVolume(id, w.home); err != nil {
 		return false, err
 	}
 	dir := w.repo(id)
@@ -126,6 +150,11 @@ func (w *fakeWorkspace) Merge(_ context.Context, r *Repo, id, base, baseCommit, 
 
 // Prepare delivers the inputs into the volume, as the input step does.
 func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *agent.Spec, inputs []string) error {
+	if w.failPrepare != nil {
+		if err := w.failPrepare(id); err != nil {
+			return err
+		}
+	}
 	for _, f := range inputs {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -177,25 +206,134 @@ func (w *fakeWorkspace) Bundle(_ context.Context, _ *Repo, id, branch, baseCommi
 	return true, "", nil
 }
 
-func (w *fakeWorkspace) Remove(_ context.Context, id string) error { return os.RemoveAll(w.dir(id)) }
+// Remove removes the volume whole or not at all, as docker does: its mark,
+// and so its label, goes last.
+func (w *fakeWorkspace) Remove(_ context.Context, id string) error {
+	entries, err := os.ReadDir(w.dir(id))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != volumeMark {
+			if err := os.RemoveAll(filepath.Join(w.dir(id), e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return os.RemoveAll(w.dir(id))
+}
 
-func (w *fakeWorkspace) List(_ context.Context, prefix string) ([]string, error) {
+func (w *fakeWorkspace) List(ctx context.Context, prefix string) ([]string, error) {
+	homes, err := w.Homes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return pipeline.OwnWorkspaces(homes, w.home, prefix), nil
+}
+
+func (w *fakeWorkspace) Homes(context.Context) (map[string]string, error) {
 	entries, err := os.ReadDir(w.root)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	var ids []string
+	homes := map[string]string{}
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
-			ids = append(ids, e.Name())
+		if e.IsDir() {
+			home, _ := os.ReadFile(filepath.Join(w.dir(e.Name()), volumeMark))
+			homes[e.Name()] = string(home)
 		}
 	}
-	return ids, nil
+	return homes, nil
 }
+
+func (w *fakeWorkspace) Owner() string { return w.home }
 
 func (w *fakeWorkspace) Sweep(context.Context) error { return os.MkdirAll(w.root, 0o755) }
 
 func (w *fakeWorkspace) exists(id string) bool {
 	_, err := os.Stat(w.dir(id))
 	return err == nil
+}
+
+// The sweep at the start removes its home's review, refinement and probe
+// workspaces of every repo; it keeps bead workspaces, logs and keeps those of
+// repos no longer registered, and never touches another home's workspaces
+// or unlabelled ones.
+func TestSweepWorkspaces(t *testing.T) {
+	ws := newFakeWorkspace(t.TempDir())
+	volumes := map[string]string{
+		"t.bead.t-1": ws.home, "t.review.t-1": ws.home, "t.probe.claude": ws.home, "t.refine": ws.home,
+		"gone.bead.g-1": ws.home, "gone.refine": ws.home, "r1": ws.home,
+		"t.review.t-2": "/other/home", "t.refine.x": "", "t.probe.agy": "",
+	}
+	for id, home := range volumes {
+		if err := ws.makeVolume(id, home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log strings.Builder
+	d := New(&config.Global{}, []*Repo{{Name: "t"}}, nil, nil, &log)
+	d.Workspace = ws
+	if err := d.sweepWorkspaces(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	homes, err := ws.Homes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := slices.Sorted(maps.Keys(homes))
+	want := []string{"gone.bead.g-1", "gone.refine", "r1", "t.bead.t-1", "t.probe.agy", "t.refine.x", "t.review.t-2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("left %v, want %v", got, want)
+	}
+	if !strings.Contains(log.String(), "gone.bead.g-1, gone.refine") {
+		t.Errorf("the log does not name the unregistered repo's workspaces:\n%s", log.String())
+	}
+}
+
+// A probe asks in the first repo whose workspace it gets, and leaves no
+// workspace behind in any repo; it fails only when every repo does.
+func TestProbeSpecTriesEachRepo(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		broken []string
+		want   string // the repo whose workspace the probe got, "" for none
+	}{
+		{"the first", nil, "a"},
+		{"past a broken one", []string{"a.probe.agy"}, "b"},
+		{"none", []string{"a.probe.agy", "b.probe.agy"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ws := newFakeWorkspace(t.TempDir())
+			ws.failPrepare = func(id string) error {
+				if slices.Contains(c.broken, id) {
+					return fmt.Errorf("image of %s does not build", id)
+				}
+				return nil
+			}
+			d := New(&config.Global{}, []*Repo{{Name: "a"}, {Name: "b"}}, nil, nil, nil)
+			d.Workspace = ws
+			var spec agent.Spec
+			remove, err := d.probeSpec(context.Background(), "agy", "agy", &spec)
+			if c.want == "" {
+				if err == nil {
+					t.Fatal("probeSpec succeeded with every repo broken")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := ws.repo(c.want + ".probe.agy"); spec.Dir != want {
+					t.Errorf("probe in %s, want %s", spec.Dir, want)
+				}
+				remove()
+			}
+			if left, _ := ws.List(context.Background(), ""); len(left) != 0 {
+				t.Errorf("workspaces left: %v", left)
+			}
+		})
+	}
 }

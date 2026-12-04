@@ -21,7 +21,7 @@ func TestKillAfterWaitLeavesTheRunNotKilled(t *testing.T) {
 	if err != nil {
 		t.Skip("no true binary")
 	}
-	r, err := (&Claude{Bin: bin}).Start(context.Background(), Spec{Model: "m", Prompt: "p", LogPath: filepath.Join(t.TempDir(), "run.log")})
+	r, err := (&Claude{Bin: bin}).Start(context.Background(), Spec{Model: "m", Prompt: "p", Confined: true, LogPath: filepath.Join(t.TempDir(), "run.log")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestKillAfterExitKillsTheGroup(t *testing.T) {
 	p, err := start(bin, nil, Spec{LogPath: filepath.Join(dir, "run.log")}, nil, func(string, *agentrun.Result, time.Time) {
 		close(parsing)
 		<-release
-	}, nil, "")
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestKillLiveRun(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r, err := (&Claude{Bin: bin}).Start(context.Background(), Spec{Model: "m", Prompt: "p", LogPath: filepath.Join(t.TempDir(), "run.log")})
+	r, err := (&Claude{Bin: bin}).Start(context.Background(), Spec{Model: "m", Prompt: "p", Confined: true, LogPath: filepath.Join(t.TempDir(), "run.log")})
 	if err != nil {
 		t.Fatal(err)
 	}

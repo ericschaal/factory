@@ -13,7 +13,7 @@
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
 //	     ├─ start    pipeline.Schedule under the caps, then claim and launch
-//	     └─ clean    worktrees and branches closed beads left (pipeline.Leftovers)
+//	     └─ clean    workspaces and branches closed beads left (pipeline.LeftoverWorkspaces, LeftoverBranches)
 package dispatch
 
 import (
@@ -383,7 +383,17 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 		d.logf("limit probe %s: %v", scope, err)
 		return
 	}
-	res, err := b.Probe(ctx, id)
+	provider, _ := agentrun.Split(model)
+	spec := agent.Spec{Model: id}
+	remove := func() {}
+	if agent.ProbeContained(provider) {
+		if remove, err = d.probeSpec(ctx, scope, provider, &spec); err != nil {
+			d.logf("limit probe %s: %v", scope, err)
+			return
+		}
+	}
+	res, err := b.Probe(ctx, spec)
+	remove()
 	if err != nil {
 		d.logf("limit probe %s: %v", scope, err)
 		return
