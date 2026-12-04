@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-telegram/bot"
@@ -48,13 +50,26 @@ type Telegram struct {
 	threads map[string]int // Message.Thread to the id of its first message
 }
 
+// pollTimeout is how long getUpdates asks Telegram to hold an idle poll
+// (the library sends it less one second), and pollClientMargin is how much
+// longer the HTTP client waits for the answer. The library's default sets
+// both to one minute, so an idle poll that Telegram holds for the full time
+// fails on the client whenever the network adds about a second, and is
+// reported as an error.
+const (
+	pollTimeout      = 50 * time.Second
+	pollClientMargin = 20 * time.Second
+)
+
 func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
+	limit := &errLimiter{window: errRepeatWindow, now: time.Now}
 	opts = append([]bot.Option{
 		bot.WithSkipGetMe(),
+		bot.WithHTTPClient(pollTimeout, &http.Client{Timeout: pollTimeout + pollClientMargin}),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithErrorsHandler(func(err error) {
 			if t.OnError != nil {
-				t.OnError(t.scrubbed(withoutUpdate(err)))
+				limit.report(t.scrubbed(withoutUpdate(err)), t.OnError)
 			}
 		}),
 	}, opts...)
@@ -66,6 +81,51 @@ func (t *Telegram) newBot(opts ...bot.Option) (*bot.Bot, error) {
 		return nil, t.scrubbed(err)
 	}
 	return b, nil
+}
+
+// errRepeatWindow is how long an error repeated by the polling loop stays
+// quiet: during an outage the library retries every few seconds and reports
+// each failure.
+const errRepeatWindow = time.Minute
+
+// errLimiter passes an error on at once, then holds back the same message
+// for its window and passes on the next one after it with the count it held
+// back. A different message passes at once, after the count held back of
+// the one before; so does an undecodable update, as each is a lost update.
+type errLimiter struct {
+	window time.Duration
+	now    func() time.Time
+
+	mu         sync.Mutex
+	last       error
+	since      time.Time // when last was passed on
+	suppressed int
+}
+
+func (l *errLimiter) report(err error, out func(error)) {
+	if strings.HasPrefix(err.Error(), decodeUpdatePrefix) {
+		out(err)
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	same := l.last != nil && err.Error() == l.last.Error()
+	if same && now.Sub(l.since) < l.window {
+		l.suppressed++
+		return
+	}
+	reported := err
+	if l.suppressed > 0 {
+		held := fmt.Errorf("%w (and %d more like it in the last %s)", l.last, l.suppressed, now.Sub(l.since).Round(time.Second))
+		if same {
+			reported = held
+		} else {
+			out(held)
+		}
+	}
+	l.last, l.since, l.suppressed = err, now, 0
+	out(reported)
 }
 
 // maxErrLen caps the length of an error message leaving the package: the
