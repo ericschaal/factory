@@ -19,7 +19,7 @@ import (
 )
 
 // tickRepo is one pass over one repo: recover, drop, observe, decide, act,
-// start, close finished epics.
+// start, close finished epics, clean up after closed beads.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
 	inProgress, err := r.BD.List(ctx, "in_progress", "")
 	if err != nil {
@@ -120,6 +120,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
 	d.closeDoneEpics(ctx, r, open)
+	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, blocked, open))
 	d.maybeRefine(ctx, r, ctrl, fetched)
 }
 
@@ -146,6 +147,42 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 			continue
 		}
 		_ = r.Log.Add(events.Event{Bead: e.ID, Title: e.Title, Event: events.BeadClosed, Detail: "epic complete"})
+	}
+}
+
+// cleanLeftovers removes the worktree and branches of each closed bead
+// whose worktree is still there (pipeline.Leftovers): the cleanup on drop or
+// merge failed. listed are the beads this tick listed as not closed; any
+// other bead with a worktree is looked up. One that fails again is logged
+// and tried next tick.
+func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads.Bead) {
+	wts, err := r.Git.BranchWorktrees(ctx)
+	if err != nil {
+		d.logf("%s: list worktrees: %v", r.Name, err)
+		return
+	}
+	status := map[string]string{}
+	for _, b := range listed {
+		status[b.ID] = b.Status
+	}
+	names := make([]string, 0, len(wts))
+	branch := map[string]string{}
+	for _, wt := range wts {
+		names = append(names, wt.Name)
+		branch[wt.Name] = wt.Branch
+		if _, ok := status[wt.Name]; ok || !pipeline.BeadWorktree(wt.Name) {
+			continue
+		}
+		if b, err := r.BD.Show(ctx, wt.Name); err == nil {
+			status[wt.Name] = b.Status
+		}
+	}
+	for _, id := range pipeline.Leftovers(names, status) {
+		if err := r.Git.RemoveBead(ctx, id, branch[id]); err != nil {
+			d.logf("%s %s: cleanup of a closed bead, trying again next tick: %v", r.Name, id, err)
+			continue
+		}
+		d.logf("%s %s: removed the closed bead's worktree and branch %s", r.Name, id, branch[id])
 	}
 }
 
