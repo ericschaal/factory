@@ -10,12 +10,19 @@ func input(round int) ReviewInput {
 		Criteria: []Criterion{{1, "a"}, {2, "b"}},
 		PR:       PR{Head: "abc"},
 		Round:    round, MaxRounds: 3, NextItem: 4,
-		ChangedSince: []string{"new.go"},
-		LastReviewed: "def",
 	}
 	if round > 1 {
+		in = anchored(in)
 		in.Earlier = []Item{{N: 3, Change: Change{Kind: "bug", File: "old.go", Problem: "p", Fix: "f"}}}
 	}
+	return in
+}
+
+// anchored makes in a re-review: it follows the review of head def, and the
+// PR changed only new.go since.
+func anchored(in ReviewInput) ReviewInput {
+	in.LastReviewed = "def"
+	in.ChangedSince = []string{"new.go"}
 	return in
 }
 
@@ -34,69 +41,85 @@ func TestReviewCheck(t *testing.T) {
 	exists := func(f string) bool { return f == "new.go" || f == "old.go" }
 	q := &Question{Ask: "?", Options: []Option{{Choice: "x", Consequence: "y"}, {Choice: "z", Consequence: "w"}}, Pick: "B", Why: "w"}
 	cases := []struct {
-		name  string
-		round int
-		edit  func(*Review)
-		want  string // "" for valid
+		name string
+		in   ReviewInput
+		edit func(*Review)
+		want string // "" for valid
 	}{
-		{"merge", 1, func(*Review) {}, ""},
-		{"merge round 2", 2, func(*Review) {}, ""},
-		{"criterion missing", 1, func(r *Review) { r.Criteria = r.Criteria[:1] }, "criterion 2 is not answered"},
-		{"criterion twice", 1, func(r *Review) { r.Criteria = append(r.Criteria, r.Criteria[0]) }, "criterion 1 is answered more than once"},
-		{"unknown criterion", 1, func(r *Review) { r.Criteria[0].N = 9 }, "no criterion 9"},
-		{"earlier not answered", 2, func(r *Review) { r.Earlier = nil }, "earlier item 3 is not answered"},
-		{"merge with unmet", 1, func(r *Review) { r.Criteria[0].Met = false }, "merge with an unmet criterion"},
-		{"merge with open earlier", 2, func(r *Review) { r.Earlier[0].Fixed = false }, "earlier item still open"},
-		{"merge with changes", 1, func(r *Review) {
+		{"merge", input(1), func(*Review) {}, ""},
+		{"merge round 2", input(2), func(*Review) {}, ""},
+		{"criterion missing", input(1), func(r *Review) { r.Criteria = r.Criteria[:1] }, "criterion 2 is not answered"},
+		{"criterion twice", input(1), func(r *Review) { r.Criteria = append(r.Criteria, r.Criteria[0]) }, "criterion 1 is answered more than once"},
+		{"unknown criterion", input(1), func(r *Review) { r.Criteria[0].N = 9 }, "no criterion 9"},
+		{"earlier not answered", input(2), func(r *Review) { r.Earlier = nil }, "earlier item 3 is not answered"},
+		{"merge with unmet", input(1), func(r *Review) { r.Criteria[0].Met = false }, "merge with an unmet criterion"},
+		{"merge with open earlier", input(2), func(r *Review) { r.Earlier[0].Fixed = false }, "earlier item still open"},
+		{"merge with changes", input(1), func(r *Review) {
 			r.Changes = []Change{{Kind: "bug", File: "new.go", Problem: "p", Fix: "f"}}
 		}, "merge with changes listed"},
-		{"changes with nothing open", 1, func(r *Review) { r.Verdict = "changes" }, "use merge"},
-		{"changes with open earlier only", 2, func(r *Review) { r.Verdict = "changes"; r.Earlier[0].Fixed = false }, ""},
-		{"escalate without question", 1, func(r *Review) { r.Verdict = "escalate" }, "give a question"},
-		{"question without escalate", 1, func(r *Review) { r.Question = q }, "give a question"},
-		{"escalate", 1, func(r *Review) { r.Verdict = "escalate"; r.Question = q }, ""},
-		{"pick out of range", 1, func(r *Review) {
+		{"changes with nothing open", input(1), func(r *Review) { r.Verdict = "changes" }, "use merge"},
+		{"changes with open earlier only", input(2), func(r *Review) { r.Verdict = "changes"; r.Earlier[0].Fixed = false }, ""},
+		{"escalate without question", input(1), func(r *Review) { r.Verdict = "escalate" }, "give a question"},
+		{"question without escalate", input(1), func(r *Review) { r.Question = q }, "give a question"},
+		{"escalate", input(1), func(r *Review) { r.Verdict = "escalate"; r.Question = q }, ""},
+		{"pick out of range", input(1), func(r *Review) {
 			r.Verdict = "escalate"
 			r.Question = &Question{Ask: "?", Options: q.Options, Pick: "C", Why: "w"}
 		}, "C is not one of the 2 options"},
-		{"file does not exist", 1, func(r *Review) {
+		{"file does not exist", input(1), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "bug", File: "/abs/gone.go", Problem: "p", Fix: "f"}}
 		}, "does not exist at the reviewed head"},
-		{"line without file", 1, func(r *Review) {
+		{"line without file", input(1), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "rules", Line: 3, Problem: "p", Fix: "f"}}
 		}, "a line needs a file"},
-		{"round 2 structure on old code", 2, func(r *Review) {
+		{"round 2 structure on old code", input(2), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "structure", File: "old.go", Problem: "p", Fix: "f"}}
 		}, "has not changed since the last reviewed head"},
-		{"round 2 bug on old code", 2, func(r *Review) {
+		{"round 2 bug on old code", input(2), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "bug", File: "old.go", Problem: "p", Fix: "f"}}
 		}, ""},
-		{"round 2 structure on new code", 2, func(r *Review) {
+		{"round 2 structure on new code", input(2), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "structure", File: "new.go", Line: 4, Problem: "p", Fix: "f"}}
 		}, ""},
-		{"round 1 structure anywhere", 1, func(r *Review) {
+		{"round 1 structure anywhere", input(1), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "structure", File: "old.go", Problem: "p", Fix: "f"}}
 		}, ""},
-		{"duplicate follow-up", 1, func(r *Review) {
+		{"re-review in round 1 structure on old code", anchored(input(1)), func(r *Review) {
+			r.Verdict = "changes"
+			r.Changes = []Change{{Kind: "structure", File: "old.go", Problem: "p", Fix: "f"}}
+		}, "has not changed since the last reviewed head"},
+		{"re-review in round 1 bug and criterion on old code", anchored(input(1)), func(r *Review) {
+			r.Verdict = "changes"
+			r.Criteria[0].Met = false
+			r.Changes = []Change{
+				{Kind: "bug", File: "old.go", Problem: "p", Fix: "f"},
+				{Kind: "criterion", File: "old.go", Problem: "p", Fix: "f"},
+			}
+		}, ""},
+		{"re-review in round 1 structure on new code", anchored(input(1)), func(r *Review) {
+			r.Verdict = "changes"
+			r.Changes = []Change{{Kind: "structure", File: "new.go", Problem: "p", Fix: "f"}}
+		}, ""},
+		{"duplicate follow-up", input(1), func(r *Review) {
 			r.Followups = []Followup{{Title: "X", Type: "improvement", Priority: 2, Why: "w"}, {Title: "x ", Type: "bug", Priority: 1, Why: "w"}}
 		}, "listed twice"},
-		{"follow-ups only on merge", 1, func(r *Review) {
+		{"follow-ups only on merge", input(1), func(r *Review) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "tests", File: "new.go", Problem: "p", Fix: "f"}}
 			r.Followups = []Followup{{Title: "X", Type: "bug", Priority: 2, Why: "w"}}
 		}, "only a merge verdict names follow-ups"},
-		{"too many improvements", 1, func(r *Review) {
+		{"too many improvements", input(1), func(r *Review) {
 			for _, t := range []string{"A", "B", "C"} {
 				r.Followups = append(r.Followups, Followup{Title: t, Type: "improvement", Priority: 3, Why: "w"})
 			}
 		}, "3 improvements; name at most 2"},
-		{"bugs are not limited", 1, func(r *Review) {
+		{"bugs are not limited", input(1), func(r *Review) {
 			for _, t := range []string{"A", "B", "C", "D"} {
 				r.Followups = append(r.Followups, Followup{Title: t, Type: "bug", Priority: 3, Why: "w"})
 			}
@@ -105,10 +128,9 @@ func TestReviewCheck(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			in := input(c.round)
-			r := merge(in)
+			r := merge(c.in)
 			c.edit(&r)
-			err := r.Check(in, exists)
+			err := r.Check(c.in, exists)
 			switch {
 			case c.want == "" && err != nil:
 				t.Errorf("got %v, want no error", err)
@@ -211,6 +233,25 @@ func TestQuestionCheck(t *testing.T) {
 			got := strings.Join(errs, "; ")
 			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 				t.Errorf("errors %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestReviewBriefSinceDiff(t *testing.T) {
+	cases := []struct {
+		name string
+		in   ReviewInput
+		want bool
+	}{
+		{"first review", input(1), false},
+		{"re-review in round 1", anchored(input(1)), true},
+		{"round 2", input(2), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := strings.Contains(c.in.Brief(), "since.diff"); got != c.want {
+				t.Errorf("brief mentions since.diff: %v, want %v", got, c.want)
 			}
 		})
 	}
