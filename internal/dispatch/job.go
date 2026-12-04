@@ -27,7 +27,6 @@ type job interface {
 	mode() string
 	workdir() string
 	schema() string
-	tools() []string
 	// workspace is the run's workspace, and inputs the files of its run
 	// folder delivered to it, the brief first.
 	workspace(r *Repo) string
@@ -50,11 +49,6 @@ type failRun struct{ why string }
 func (f failRun) Error() string { return f.why }
 
 var errNoResult = errors.New("the run ended without returning a result")
-
-// Agents may not do what the dispatcher does for them: push, write to
-// GitHub or to bd. Their container is what stops them (no credentials);
-// these rules refuse the plain attempt at once where tool lists apply.
-var forbidden = []string{"Bash(git push:*)", "Bash(gh:*)", "Bash(bd:*)"}
 
 func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id) }
 func briefPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "brief.md") }
@@ -137,9 +131,7 @@ func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, prompt string, brief
 		prompt = d.Workspace.InputPath(ws, briefPath(r, lr.id))
 	}
 	s := agent.Spec{Dir: j.workdir(), Prompt: prompt,
-		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(),
-		AddDirs: []string{runDir(r, lr.id)}, AllowedTools: j.tools(), DisallowedTools: forbidden,
-		PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
+		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(), PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
 	err := d.prepareSpec(ctx, r, lr.id, ws, lr.start.Model, &s, j.inputs())
 	return s, err
 }

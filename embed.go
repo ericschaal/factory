@@ -27,3 +27,9 @@ var Firewall []byte
 //
 //go:embed container/Dockerfile
 var Dockerfile []byte
+
+// LayerDockerfile adds the agents of the factory's base image to a repo's
+// own image (container/layer.Dockerfile): build args RECIPE_IMAGE and BASE.
+//
+//go:embed container/layer.Dockerfile
+var LayerDockerfile []byte

@@ -15,8 +15,8 @@ the queue and all state.
   only.
 - [shared/team-lead.md](shared/team-lead.md) says when an agent asks you.
 
-How it fits together: [docs/dispatcher.md](docs/dispatcher.md). Agent runs
-are moving into containers: [docs/containers.md](docs/containers.md).
+How it fits together: [docs/dispatcher.md](docs/dispatcher.md). Implement,
+review and refinement runs work in containers: [docs/containers.md](docs/containers.md).
 
 ## Install and onboard a repo
 

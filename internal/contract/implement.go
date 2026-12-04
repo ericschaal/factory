@@ -307,7 +307,7 @@ func (in ImplementInput) Brief() string {
 	}
 	switch {
 	case in.Setup != "" && in.NewClone:
-		fmt.Fprintf(&b, "- Setup: this clone is new and not set up. Run `%s` in it first, before anything else. Like every command of yours it runs in your sandbox; if it fails there, say so in your result rather than work around it.\n", in.Setup)
+		fmt.Fprintf(&b, "- Setup: this clone is new and not set up. Run `%s` in it first, before anything else. Like every command of yours it runs in your container; if it fails there, say so in your result rather than work around it.\n", in.Setup)
 	case in.Setup != "":
 		fmt.Fprintf(&b, "- Setup: an earlier run ran `%s` in this clone. Run it again only if the build or the tests miss something it installs.\n", in.Setup)
 	}

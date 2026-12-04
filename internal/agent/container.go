@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 type Container struct {
 	Image   string
 	RunID   string // names the run's volume and containers
+	Home    string // the factory home that labels its containers, or ""
 	Mirror  string // host folder of the repo's bare mirror
 	Limits  container.Limits
 	EnvFile string // host file of the model's credentials, KEY=value lines; or ""
@@ -45,11 +47,23 @@ const ContainerNote = "You run in a throwaway container, in your own clone of th
 // credentials.
 func contained(s Spec) bool { return s.Container != nil && !s.Confined }
 
+// errUncontained refuses a run that is neither confined nor in a container:
+// it may use a shell freely, and only a container holds it.
+var errUncontained = errors.New("a run that is not confined runs only in a container, and this one has none")
+
+// placed is contained(s), or errUncontained for a run that may run nowhere.
+func placed(s Spec) (bool, error) {
+	if !s.Confined && s.Container == nil {
+		return false, errUncontained
+	}
+	return contained(s), nil
+}
+
 // stepDeadline bounds each short step that runs before the agent.
 const stepDeadline = 2 * time.Minute
 
 func (c *Container) step() container.Step {
-	return container.Step{RunID: c.RunID, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
+	return container.Step{RunID: c.RunID, Home: c.Home, Image: c.Image, Limits: c.Limits, Deadline: stepDeadline}
 }
 
 // check refuses a run whose volume is missing, since mounting it would
@@ -109,7 +123,7 @@ func dockerArgs(s Spec, name string, cmd, vars []string, mounts []container.Subp
 			names = append(names, k)
 		}
 	}
-	return container.AgentArgs(container.Agent{RunID: c.RunID, Name: name, Image: c.Image, Mirror: c.Mirror,
+	return container.AgentArgs(container.Agent{RunID: c.RunID, Home: c.Home, Name: name, Image: c.Image, Mirror: c.Mirror,
 		Env: names, EnvFile: c.EnvFile, Mounts: mounts, Limits: c.Limits, Cmd: cmd})
 }
 
@@ -143,7 +157,7 @@ func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container
 	if err := s.Container.deliver(ctx); err != nil {
 		return nil, err
 	}
-	return start("docker", args, s, env, parse, nil, name)
+	return start("docker", args, s, env, parse, name)
 }
 
 // removeTimeout bounds removing a container, so Kill and a restart never

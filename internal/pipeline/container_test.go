@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,57 @@ func TestLeftoverWorkspaces(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := LeftoverWorkspaces(c.beads, status); !slices.Equal(got, c.want) {
 				t.Errorf("LeftoverWorkspaces(%v) = %v, want %v", c.beads, got, c.want)
+			}
+		})
+	}
+}
+
+func TestUnregisteredWorkspaces(t *testing.T) {
+	const home = "/h"
+	registered := []string{"factory.", "my.app."}
+	for name, c := range map[string]struct {
+		ids, want []string
+		others    map[string]string // ids with a label other than home's: "" for none
+	}{
+		"a registered repo's are kept": {ids: []string{"factory.bead.f-1", "factory.review.f-1", "factory.refine", "my.app.bead.m-2.1"}},
+		"a gone repo's are named":      {ids: []string{"old.bead.o-1", "old.review.o-1.3", "old.probe.claude", "old.refine"}, want: []string{"old.bead.o-1", "old.probe.claude", "old.refine", "old.review.o-1.3"}},
+		"a gone repo with dots":        {ids: []string{"my.bead.m-1"}, want: []string{"my.bead.m-1"}},
+		"a gone repo named like a kind": {ids: []string{"bead.bead.b-1", "factory.x.refine"},
+			want: []string{"bead.bead.b-1", "factory.x.refine"}},
+		"not a workspace": {ids: []string{"r1", "itest-abc", "old.bead.", "old.review", ".refine", "refine", "old.cache", ""}},
+		"mixed":           {ids: []string{"factory.bead.f-1", "r1", "old.refine"}, want: []string{"old.refine"}},
+		"another home's":  {others: map[string]string{"old.bead.o-1": "/other", "old.refine": "/h/sub"}},
+		"no label":        {others: map[string]string{"old.bead.o-1": "", "old.refine": ""}},
+		"mine among others": {ids: []string{"old.bead.o-2"}, others: map[string]string{"old.bead.o-1": "/other", "old.refine": ""},
+			want: []string{"old.bead.o-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			homes := map[string]string{}
+			for _, id := range c.ids {
+				homes[id] = home
+			}
+			maps.Copy(homes, c.others)
+			if got := UnregisteredWorkspaces(homes, home, registered); !slices.Equal(got, c.want) {
+				t.Errorf("UnregisteredWorkspaces(%v) = %v, want %v", homes, got, c.want)
+			}
+		})
+	}
+}
+
+func TestOwnWorkspaces(t *testing.T) {
+	homes := map[string]string{"r.bead.b": "/h", "r.refine": "/h", "s.bead.c": "/h", "r.bead.d": "/other", "r.bead.e": ""}
+	for name, c := range map[string]struct {
+		home, prefix string
+		want         []string
+	}{
+		"its own, sorted":   {home: "/h", want: []string{"r.bead.b", "r.refine", "s.bead.c"}},
+		"by prefix":         {home: "/h", prefix: "r.bead.", want: []string{"r.bead.b"}},
+		"another home's":    {home: "/other", want: []string{"r.bead.d"}},
+		"no home owns none": {home: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := OwnWorkspaces(homes, c.home, c.prefix); !slices.Equal(got, c.want) {
+				t.Errorf("OwnWorkspaces(%q, %q) = %v, want %v", c.home, c.prefix, got, c.want)
 			}
 		})
 	}

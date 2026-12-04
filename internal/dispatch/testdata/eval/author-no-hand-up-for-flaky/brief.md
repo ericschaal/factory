@@ -1,7 +1,7 @@
 # Implement brief: prysm-k2q — Reject a receiver port above 65535 when settings load
 
 - Mode: changes.
-- Worktree: /work/prysm-k2q, on branch bead/prysm-k2q (base main), at 9c41d2e7a0b3f5e8d1c6a4b2e9f0d7c3a5b8e1f4. Work only there.
+- Worktree: /work/repo, your own clone of the repository, on branch bead/prysm-k2q (base main), at 9c41d2e7a0b3f5e8d1c6a4b2e9f0d7c3a5b8e1f4. Work only there, and commit there: the dispatcher takes the branch from it.
 - PR #131: https://github.com/ericschaal/prysm/pull/131. A done result replaces its body: describe the whole PR as it stands at the head you hand over.
 - Test command: `cargo xtask check`. It must pass at the head you hand over.
 

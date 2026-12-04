@@ -131,7 +131,7 @@ func TestRunSteps(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+	if err := d.VolumeCreate(ctx, Volume(id), ""); err != nil {
 		t.Fatal(err)
 	}
 	s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
@@ -243,7 +243,7 @@ func TestSeedAndInput(t *testing.T) {
 	if ok, err := d.VolumeExists(ctx, auth); ok || err != nil {
 		t.Fatalf("VolumeExists before it is made = %v, %v", ok, err)
 	}
-	if err := d.VolumeCreate(ctx, auth); err != nil {
+	if err := d.VolumeCreate(ctx, auth, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := d.VolumeExists(ctx, auth); !ok || err != nil {
@@ -379,7 +379,7 @@ func TestMergeStep(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+		if err := d.VolumeCreate(ctx, Volume(id), ""); err != nil {
 			t.Fatal(err)
 		}
 		s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
@@ -432,12 +432,12 @@ func TestVolumesAndSweep(t *testing.T) {
 		_ = d.Remove(context.Background(), Name(id)+"-other")
 		_ = d.VolumeRemove(context.Background(), Volume(id))
 	})
-	if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+	if err := d.VolumeCreate(ctx, Volume(id), "/itest/home"); err != nil {
 		t.Fatal(err)
 	}
 	vs, err := d.Volumes(ctx, Volume(id))
-	if err != nil || !slices.Equal(vs, []string{Volume(id)}) {
-		t.Errorf("Volumes = %v, %v; want [%s]", vs, err, Volume(id))
+	if err != nil || len(vs) != 1 || vs[Volume(id)] != "/itest/home" {
+		t.Errorf("Volumes = %v, %v; want %s labelled /itest/home", vs, err, Volume(id))
 	}
 	if _, err := d.Output(ctx, "create", "--name", Name(id)+"-sweep", "--label", label+"=x", probeImage, "true"); err != nil {
 		t.Fatal(err)

@@ -151,7 +151,7 @@ func TestOwnerCommand(t *testing.T) {
 			var model string
 			cmd, err := ownerCommand(backends, c.id, func(m string) agent.Spec {
 				model = m
-				return agent.Spec{Dir: "/repo", Model: m, Env: []string{"K=v"}}
+				return agent.Spec{Dir: "/repo", Model: m, Env: []string{"K=v"}, Confined: true}
 			})
 			if c.err != "" {
 				if err == nil || !strings.Contains(err.Error(), c.err) || strings.Contains(err.Error(), "\n") {

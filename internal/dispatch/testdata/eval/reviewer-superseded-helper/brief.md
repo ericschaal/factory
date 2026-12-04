@@ -2,7 +2,7 @@
 
 - Round 1 of 3.
 - PR #152 "fix(dispatch): list each check once, sorted, after reruns (factory-k2c)": https://github.com/ericschaal/factory/pull/152
-- Head under review: 8b3f1e6d2a9c47f0b5e8d1a3c6f9b2e4d7a0c5f1, on base main. It is checked out, detached, in the working directory /work/review-factory-k2c.
+- Head under review: 8b3f1e6d2a9c47f0b5e8d1a3c6f9b2e4d7a0c5f1, on base main. It is checked out in the working directory /work/repo, on a branch of its own.
 - CI: every required check passed at the head (go).
 - The PR's diff against its base is `pr.diff`, next to this brief.
 

@@ -31,7 +31,13 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   then finds its clone set up and its session there, which saves a clone,
   a setup and a cold session per round
   ([`pipeline.LeftoverWorkspaces`](../internal/pipeline/container.go)).
-  Reviews and refinements start clean each time.
+  Reviews and refinements start clean each time. Every volume and
+  container is labelled with the factory home that made it, and a
+  dispatcher's sweeps touch only its own home's
+  ([`pipeline.OwnWorkspaces`](../internal/pipeline/container.go)): one
+  docker may serve several homes. The workspaces of a repo that is no
+  longer registered are logged at start and kept, since it may come back
+  ([`pipeline.UnregisteredWorkspaces`](../internal/pipeline/container.go)).
 - **The runtime's failures are interruptions, up to a point.** A run
   docker fails is tried again, not counted against the bead, until it has
   happened too often in a row; then the lead is asked
@@ -41,17 +47,22 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   over unless the bead is labelled `allow:github`; otherwise the lead is
   asked ([`pipeline.GuardWorkflows`](../internal/pipeline/container.go)).
 - **There is no switch back to the host.** `factory run` refuses to start
-  until `factory doctor` passes. One agy call is not contained yet: the
-  probe of a paused quota between runs (`Agy.Probe`) runs agy on the host,
-  signed in there; the quota check after a run runs in the run's container.
+  until `factory doctor` passes, and an unconfined run with no container
+  is refused ([`placed`](../internal/agent/container.go)). Agy signs in
+  only in containers, so the probe of its paused quota between runs runs
+  in a workspace of its own with no clone, removed after it
+  ([`probeSpec`](../internal/dispatch/workspace.go)).
 - **A repo's recipe adds tools, never permissions.** Its
   `.devcontainer/devcontainer.json` names an image or a Dockerfile; the
   runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).
   Repos without one use the default image ([container/Dockerfile](../container/Dockerfile)).
   A recipe Dockerfile builds on `factory-base`, the Dockerfile's `base`
   stage, which the factory builds first: `FROM factory-base` gives it the
-  agents and their plugin. The recipe is read from the base branch, never
-  from a run's branch.
+  agents and their plugin. A recipe's image gets them copied in from
+  `factory-base` ([container/layer.Dockerfile](../container/layer.Dockerfile)),
+  which needs a Debian or Ubuntu image: any other fails to build, saying
+  so, and wants a Dockerfile recipe instead. The recipe is read from the
+  base branch, never from a run's branch.
 - **The firewall lives below docker.** Runs share a bridge network with no
   traffic between containers, and iptables rules on the docker host
   ([container/firewall.sh](../container/firewall.sh)) keep every container,

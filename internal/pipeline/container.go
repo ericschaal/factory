@@ -140,12 +140,77 @@ func RetryHarvest(err error) bool {
 // first run until it closes, through its review and CI rounds, so each
 // round's run finds its clone, its setup and its session; the removal on
 // merge or drop may fail, and this is its retry. status is as for
-// Leftovers: a bead not in it keeps its workspace.
+// LeftoverBranches: a bead not in it keeps its workspace.
 func LeftoverWorkspaces(beads []string, status map[string]string) []string {
 	var out []string
 	for _, b := range beads {
 		if status[b] == "closed" {
 			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// Workspace kinds: what follows its repo's prefix in a workspace's id. A
+// bead's and a review's go on with the bead they are for, a usage-limit
+// probe's with its scope; a repo has one refinement workspace.
+const (
+	WorkspaceBead   = "bead."
+	WorkspaceReview = "review."
+	WorkspaceProbe  = "probe."
+	WorkspaceRefine = "refine"
+)
+
+// workspaceKind reports whether rest, an id with its repo's prefix cut off,
+// names a workspace of one of the kinds.
+func workspaceKind(rest string) bool {
+	if rest == WorkspaceRefine {
+		return true
+	}
+	for _, k := range []string{WorkspaceBead, WorkspaceReview, WorkspaceProbe} {
+		if s, ok := strings.CutPrefix(rest, k); ok && s != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// OwnWorkspaces picks, from the runtime's workspaces with the factory home
+// that labels each ("" for none), the ids starting with prefix that home
+// owns, sorted. Only those are a dispatcher's to sweep: one runtime may
+// serve several homes, and a workspace without a label is no one's.
+func OwnWorkspaces(homes map[string]string, home, prefix string) []string {
+	var out []string
+	for id, h := range homes {
+		if home != "" && h == home && strings.HasPrefix(id, prefix) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// UnregisteredWorkspaces picks, from the runtime's workspaces with the
+// factory home that labels each, those home owns whose repo is no longer
+// registered, sorted: to tell the lead of, never to remove, since a repo
+// left out of the config for a while, or whose folder was renamed, comes
+// back to them. prefixes are the registered repos' prefixes, each ending
+// in ".". Only an id shaped like a workspace's, a prefix and a kind, is
+// ever picked.
+func UnregisteredWorkspaces(homes map[string]string, home string, prefixes []string) []string {
+	var out []string
+	for _, id := range OwnWorkspaces(homes, home, "") {
+		shaped, registered := false, false
+		for i := 1; i < len(id); i++ {
+			if id[i] == '.' && workspaceKind(id[i+1:]) {
+				shaped = true
+				if slices.Contains(prefixes, id[:i+1]) {
+					registered = true
+				}
+			}
+		}
+		if shaped && !registered {
+			out = append(out, id)
 		}
 	}
 	return out

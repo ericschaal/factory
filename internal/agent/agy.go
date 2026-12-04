@@ -22,8 +22,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Agy runs Antigravity's CLI headless: agy -p. A sandboxed run starts in
-// agy's own sandbox (agySandbox). agy has no allow lists, so a confined run
+// Agy runs Antigravity's CLI headless: agy -p. A run that is not confined
+// starts in its container. agy has no allow lists, so a confined run
 // proceeds on every tool call and the factory's PreToolUse hook (factory hook
 // pretool, in agy's global hooks file) judges each call against the run's
 // Policy.
@@ -51,16 +51,12 @@ func (a *Agy) Interactive(Spec) (*exec.Cmd, error) {
 // the hook is the guard.
 const alwaysProceed = `{"toolPermission":"always-proceed"}`
 
-// Args builds the command line for a spec, its prompt and its settings
-// (agySandbox, with --sandbox, or alwaysProceed). agy runs commands in the
-// first workspace path in sorted order, so the run's directory is the only
-// one. agy -p takes the next argument as its prompt, so the prompt is
-// attached to it.
+// Args builds the command line of a confined run on the host for a spec, its
+// prompt and its settings. agy runs commands in the first workspace path in
+// sorted order, so the run's directory is the only one. agy -p takes the
+// next argument as its prompt, so the prompt is attached to it.
 func (a *Agy) Args(s Spec, prompt, settings string) []string {
 	args := []string{"--output-format", "stream-json", "--model", s.Model, "--add-dir", s.Dir, "--settings", settings}
-	if sandboxed(s) {
-		args = append(args, "--sandbox")
-	}
 	if s.Resume {
 		args = append(args, "--conversation", s.SessionID)
 	}
@@ -206,33 +202,29 @@ func (a *Agy) setup(s Spec, file string) ([]string, error) {
 // Start launches the run. agy picks a new run's conversation id; the result
 // reads it from the log.
 func (a *Agy) Start(ctx context.Context, s Spec) (Run, error) {
+	in, err := placed(s)
+	if err != nil {
+		return nil, err
+	}
 	if !s.Resume {
 		s.SessionID = ""
 	}
-	if contained(s) {
+	if in {
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
 	}
 	exited := func(path string, r *agentrun.Result, _ time.Time) { a.exited(path, r, s) }
-	if contained(s) {
+	if in {
 		return a.startIn(ctx, s, exited)
-	}
-	if sandboxed(s) {
-		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + SandboxNote)
 	}
 	prompt, err := agyPrompt(s)
 	if err != nil {
 		return nil, err
 	}
-	settings, env := alwaysProceed, []string(nil)
-	if sandboxed(s) {
-		settings, err = agySandbox(s)
-	} else {
-		env, err = a.setup(s, policyPath(s.LogPath))
-	}
+	env, err := a.setup(s, policyPath(s.LogPath))
 	if err != nil {
 		return nil, err
 	}
-	return start(a.bin(), a.Args(s, prompt, settings), s, runEnv(s, nil, env...), exited, sandboxBlocks(s, agyBlocks), "")
+	return start(a.bin(), a.Args(s, prompt, alwaysProceed), s, slices.Concat(os.Environ(), s.Env, env), exited, "")
 }
 
 // agyVars are set in a container run's container.
@@ -271,27 +263,29 @@ func (a *Agy) startIn(ctx context.Context, s Spec, exited func(string, *agentrun
 		return nil, err
 	}
 	c := s.Container
-	seed := func(ctx context.Context) error {
-		d := container.Docker{}
-		if c.AgyAuth != "" {
-			ok, err := d.VolumeExists(ctx, c.AgyAuth)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("agy sign-in volume %s does not exist", c.AgyAuth)
-			}
-		}
-		args, err := container.SeedArgs(c.step(), c.AgyAuth)
+	return startIn(ctx, s, agyCmd(s, prompt), agyVars, agyHome(c), c.seedAgy, exited)
+}
+
+// seedAgy makes agy's home in c's volume, with the current sign-in.
+func (c *Container) seedAgy(ctx context.Context) error {
+	d := container.Docker{}
+	if c.AgyAuth != "" {
+		ok, err := d.VolumeExists(ctx, c.AgyAuth)
 		if err != nil {
 			return err
 		}
-		if err := d.Run(ctx, args...); err != nil {
-			return fmt.Errorf("making agy's home in the run: %w", err)
+		if !ok {
+			return fmt.Errorf("agy sign-in volume %s does not exist", c.AgyAuth)
 		}
-		return nil
 	}
-	return startIn(ctx, s, agyCmd(s, prompt), agyVars, agyHome(c), seed, exited)
+	args, err := container.SeedArgs(c.step(), c.AgyAuth)
+	if err != nil {
+		return err
+	}
+	if err := d.Run(ctx, args...); err != nil {
+		return fmt.Errorf("making agy's home in the run: %w", err)
+	}
+	return nil
 }
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from
@@ -479,16 +473,27 @@ func UsageLimit(raw []byte, model string) *agentrun.LimitError {
 	return &agentrun.LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
 }
 
-// Probe reads agy's quotas for model; it costs no tokens.
-func (a *Agy) Probe(ctx context.Context, model string) (agentrun.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+// Probe reads agy's quotas for s.Model; it costs no tokens. It asks agy in
+// a container of s.Container's volume, signed in from the sign-in volume as
+// runs are, not as agy on the host.
+func (a *Agy) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
+	if s.Container == nil {
+		return agentrun.Result{}, errors.New("agy's quota is read in a container, and this probe has none")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	out, err := a.usage(ctx)
+	if err := s.Container.check(ctx); err != nil {
+		return agentrun.Result{}, err
+	}
+	if err := s.Container.seedAgy(ctx); err != nil {
+		return agentrun.Result{}, err
+	}
+	out, err := usageIn(ctx, s)
 	if err != nil {
 		return agentrun.Result{}, err
 	}
 	var r agentrun.Result
-	if limit := UsageLimit(out, model); limit != nil {
+	if limit := UsageLimit(out, s.Model); limit != nil {
 		r.Err = limit
 	}
 	return r, nil

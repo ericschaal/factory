@@ -162,6 +162,11 @@ func TestAgentArgs(t *testing.T) {
 				"--env-file", "/runs/r1/env",
 				"--mount", "type=volume,src=factory-auth,dst=/home/agent/.gemini,volume-subpath=gemini"),
 		},
+		"labelled with its home": {
+			edit: func(a *Agent) { a.Home = "/Users/x/.factory" },
+			want: slices.Concat(head[:7], []string{"--label", "factory.home=/Users/x/.factory"}, head[7:], tail),
+		},
+		"relative home":     {edit: func(a *Agent) { a.Home = "home" }, err: "not an absolute path"},
 		"env value":         {edit: func(a *Agent) { a.Env = []string{"TOKEN=secret"} }, err: "a name only"},
 		"comma in mount":    {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Subpath: "s", Target: "/x,readonly=false"}} }, err: "comma"},
 		"no subpath":        {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Target: "/x"}} }, err: "mount subpath"},
