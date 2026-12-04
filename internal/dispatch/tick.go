@@ -19,7 +19,7 @@ import (
 )
 
 // tickRepo is one pass over one repo: recover, drop, observe, decide, act,
-// start.
+// start, close finished epics.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
 	inProgress, err := r.BD.List(ctx, "in_progress", "")
 	if err != nil {
@@ -119,7 +119,34 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.closeOutWaiting(ctx, r, blocked)
 		d.startRuns(ctx, r, ctrl, cands, views, busy)
 	}
+	d.closeDoneEpics(ctx, r, open)
 	d.maybeRefine(ctx, r, ctrl, fetched)
+}
+
+// closeDoneEpics closes each epic in open whose children are all closed now
+// (pipeline.EpicDone), merged or dropped, this tick or earlier. It runs after
+// the merges, so an epic closes in the tick its last child merges; one whose
+// close failed is tried again next tick.
+func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.Bead) {
+	for i := range open {
+		e := &open[i]
+		if e.Type != "epic" {
+			continue
+		}
+		kids, err := r.BD.Children(ctx, e.ID)
+		if err != nil {
+			d.logf("%s %s: epic children: %v", r.Name, e.ID, err)
+			continue
+		}
+		if !pipeline.EpicDone(e, kids) {
+			continue
+		}
+		if err := r.BD.Close(ctx, e.ID, actorDispatcher, pipeline.EpicReason); err != nil {
+			d.logf("%s %s: close epic: %v", r.Name, e.ID, err)
+			continue
+		}
+		_ = r.Log.Add(events.Event{Bead: e.ID, Title: e.Title, Event: events.BeadClosed, Detail: "epic complete"})
+	}
 }
 
 // dropRequested carries out the drop requests on beads in any status but
