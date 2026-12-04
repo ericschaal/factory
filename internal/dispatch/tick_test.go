@@ -413,3 +413,55 @@ func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
 		t.Errorf("the dropped bead's branch is still there: %s", out)
 	}
 }
+
+// noticeNewBeads logs bead.filed once per bead created after the log began,
+// never again when its labels change, and skips beads already carrying
+// drop-requested.
+func TestNoticeNewBeadsLogsOnceAcrossLabelChanges(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	listPath := filepath.Join(dir, "list.json")
+	writeList := func(bs []beads.Bead) {
+		t.Helper()
+		data, err := json.Marshal(bs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(listPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "bd")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat '"+listPath+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := events.Open(dir, "demo")
+	log.First = now.Add(-time.Hour)
+	r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin}, Log: log}
+	d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+
+	// First tick: t-1 is new; t-2 already has drop-requested before it was ever noticed.
+	writeList([]beads.Bead{
+		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement}},
+		{ID: "t-2", Title: "Dropped early", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement, beads.DropRequested}},
+	})
+	d.noticeNewBeads(context.Background(), r)
+
+	// Second tick: t-1's labels change to stage:ci and then gain drop-requested.
+	writeList([]beads.Bead{
+		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI}},
+	})
+	d.noticeNewBeads(context.Background(), r)
+	writeList([]beads.Bead{
+		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI, beads.DropRequested}},
+	})
+	d.noticeNewBeads(context.Background(), r)
+
+	evs, err := events.Read(events.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Bead != "t-1" || evs[0].Event != events.BeadFiled || evs[0].Detail != beads.StageImplement {
+		t.Fatalf("events = %+v, want only one bead.filed for t-1 with %s", evs, beads.StageImplement)
+	}
+}

@@ -56,6 +56,19 @@ func DropPR(pr *ghtype.PR, why string) Action {
 	return Drop{Reason: why}
 }
 
+// DropLabels are the pipeline labels on b to strip when it is dropped: any
+// stage: label, drop-requested and needs-human. Other labels (area:, size:,
+// tier:, …) stay.
+func DropLabels(b *beadtype.Bead) []string {
+	var out []string
+	for _, l := range b.Labels {
+		if strings.HasPrefix(l, "stage:") || l == beadtype.DropRequested || l == beadtype.NeedsHuman {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // DependentStep is what a drop does with a bead the dropped bead blocks:
 // closing the dropped bead satisfies the dependency in bd, so a dependent
 // queued for implement would be built on work that never landed.

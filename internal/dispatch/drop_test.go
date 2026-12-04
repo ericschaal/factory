@@ -21,14 +21,18 @@ import (
 )
 
 // assertDropped checks everything one drop leaves behind: the PR closed, the
-// worktree and both branches gone, the bead closed.
+// worktree and both branches gone, the bead closed with no pipeline labels.
 func (h *harness) assertDropped(id string) {
 	h.t.Helper()
 	if st := h.gh.find("1").state; st != "CLOSED" {
 		h.t.Errorf("PR state %s, want CLOSED", st)
 	}
-	if b := h.show(id); b.Status != "closed" {
+	b := h.show(id)
+	if b.Status != "closed" {
 		h.t.Errorf("bead status %s, want closed", b.Status)
+	}
+	if left := pipeline.DropLabels(b); len(left) != 0 {
+		h.t.Errorf("dropped bead kept pipeline labels %v (all: %v)", left, b.Labels)
 	}
 	if wt := h.r.Git.WorktreePath(id); exists(wt) {
 		h.t.Errorf("worktree %s still exists", wt)
@@ -104,16 +108,28 @@ func (h *harness) request(id string) {
 	}
 }
 
-// closedEvents counts the bead.closed events logged for the bead with detail.
-func (h *harness) closedEvents(id, detail string) int {
+// beadEvents returns all logged events for bead id with event name.
+func (h *harness) beadEvents(id, name string) []events.Event {
 	h.t.Helper()
 	evs, err := events.Read(events.Path(h.repo))
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	n := 0
+	var out []events.Event
 	for _, e := range evs {
-		if e.Bead == id && e.Event == events.BeadClosed && e.Detail == detail {
+		if e.Bead == id && e.Event == name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// closedEvents counts the bead.closed events logged for the bead with detail.
+func (h *harness) closedEvents(id, detail string) int {
+	h.t.Helper()
+	n := 0
+	for _, e := range h.beadEvents(id, events.BeadClosed) {
+		if e.Detail == detail {
 			n++
 		}
 	}
@@ -182,6 +198,9 @@ func TestE2EDropTwice(t *testing.T) {
 	h.tick()
 	h.tick()
 	h.assertDropped(id)
+	if n := len(h.beadEvents(id, events.DropRequested)); n != 1 {
+		t.Errorf("%d drop.requested events, want 1", n)
+	}
 	if n := h.closedEvents(id, "dropped"); n != 1 {
 		t.Errorf("%d dropped events, want 1", n)
 	}
@@ -357,8 +376,12 @@ func TestE2EDropRequestedBeforeStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.tick()
-			if b := h.show(id); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+			b := h.show(id)
+			if b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
 				t.Fatalf("bead %s, closed %q; want dropped\n%s", b.Status, b.CloseReason, h.out.String())
+			}
+			if left := pipeline.DropLabels(b); len(left) != 0 {
+				t.Errorf("dropped bead kept pipeline labels %v (all: %v)", left, b.Labels)
 			}
 			if len(h.be.specs) != 0 {
 				t.Errorf("%d runs started", len(h.be.specs))
@@ -371,11 +394,16 @@ func TestE2EDropRequestedBeforeStart(t *testing.T) {
 }
 
 // assertDroppedUnpushed checks a drop of a bead whose work never reached
-// GitHub: no PR, no branch anywhere, no worktree, the bead closed as dropped.
+// GitHub: no PR, no branch anywhere, no worktree, the bead closed as dropped
+// with no pipeline labels.
 func (h *harness) assertDroppedUnpushed(id string) {
 	h.t.Helper()
-	if b := h.show(id); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+	b := h.show(id)
+	if b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
 		h.t.Fatalf("bead %s, closed %q; want dropped\n%s", b.Status, b.CloseReason, h.out.String())
+	}
+	if left := pipeline.DropLabels(b); len(left) != 0 {
+		h.t.Errorf("dropped bead kept pipeline labels %v (all: %v)", left, b.Labels)
 	}
 	h.gh.mu.Lock()
 	prs := len(h.gh.prs)
@@ -784,6 +812,14 @@ func TestE2EFactoryDrop(t *testing.T) {
 	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already dropped") {
 		t.Fatalf("Drop after the drop = %q, %v", msg, err)
 	}
+	if got := h.beadEvents(id, events.DropRequested); len(got) != 1 || got[0].Detail != beads.StageMerge {
+		t.Errorf("drop.requested events = %+v, want 1 at %s", got, beads.StageMerge)
+	}
+	for _, e := range h.beadEvents(id, events.BeadFiled) {
+		if strings.Contains(e.Detail, beads.DropRequested) {
+			t.Errorf("drop request was logged as bead.filed: %+v", e)
+		}
+	}
 }
 
 // factory drop on a merged bead writes nothing, says it is too late and is
@@ -797,6 +833,9 @@ func TestE2EFactoryDropClosed(t *testing.T) {
 	}
 	if b := h.show(id); b.Has(beads.DropRequested) {
 		t.Errorf("Drop wrote a request on a closed bead: %v", b.Labels)
+	}
+	if got := h.beadEvents(id, events.DropRequested); len(got) != 0 {
+		t.Errorf("Drop on a closed bead logged drop.requested: %+v", got)
 	}
 	if msg, err := Drop(h.ctx, h.r, id+"-missing"); err == nil {
 		t.Errorf("Drop of a missing bead = %q, want an error", msg)
@@ -921,4 +960,49 @@ func TestStartRunSkipsDropRequestedAfterSnapshot(t *testing.T) {
 	}
 	h.tick()
 	h.assertDroppedUnpushed(id)
+}
+
+// factory drop on a stage:implement bead logs drop.requested (never
+// bead.filed, even across ticks before the drop closes), and the closed bead
+// keeps non-pipeline labels while losing stage: and drop-requested.
+func TestE2EDropStripsLabelsAndLogsRequest(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.r.Log.First = time.Now().Add(-time.Hour)
+	id := h.bead("Drop me", "d.txt", "d\n")
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{"area:cli"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Pause the factory so the first tick notices the bead without claiming it.
+	Pause(h.d.Control, h.d.Repos, true)
+	h.tick()
+	if got := h.beadEvents(id, events.BeadFiled); len(got) != 1 {
+		t.Fatalf("after first tick: %d bead.filed events (%+v), want 1", len(got), got)
+	}
+	// Hold the bead by hand so a tick sees drop-requested before the drop closes it.
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "in_progress", Assignee: beads.Ptr("eric")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Drop(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if got := h.beadEvents(id, events.DropRequested); len(got) != 1 || got[0].Detail != beads.StageImplement {
+		t.Errorf("drop.requested = %+v, want 1 at %s", got, beads.StageImplement)
+	}
+	if got := h.beadEvents(id, events.BeadFiled); len(got) != 1 {
+		t.Errorf("bead.filed after drop request = %+v, want only the original 1", got)
+	}
+	// Release the hand claim; the next tick drops the bead and strips pipeline labels.
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "open", Assignee: beads.Ptr("")}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	b := h.show(id)
+	if !b.Has("area:cli") {
+		t.Errorf("dropped bead lost non-pipeline label area:cli: %v", b.Labels)
+	}
+	if got := h.beadEvents(id, events.BeadFiled); len(got) != 1 {
+		t.Errorf("bead.filed after drop = %+v, want only the original 1", got)
+	}
 }
