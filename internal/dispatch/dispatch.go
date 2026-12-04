@@ -13,7 +13,7 @@
 //	     ├─ decide   pipeline.Decide per bead, pipeline.MergeLine for stage:merge
 //	     ├─ act      moves, escalations, branch updates, merges, post-merge
 //	     ├─ start    pipeline.Schedule under the caps, then claim and launch
-//	     └─ clean    worktrees and branches closed beads left (pipeline.Leftovers)
+//	     └─ clean    workspaces and branches closed beads left (pipeline.LeftoverWorkspaces, LeftoverBranches)
 package dispatch
 
 import (

@@ -131,9 +131,9 @@ func (d *Dispatcher) removeBeadWorkspace(ctx context.Context, r *Repo, bead stri
 }
 
 // removeBead removes what a bead that is done with has left: its workspace,
-// its host refs and its branches (gitx.Repo.RemoveBead).
+// its host refs and its branches (gitx.Repo.RemoveBranch).
 func (d *Dispatcher) removeBead(ctx context.Context, r *Repo, bead, branch string) error {
-	return errors.Join(d.removeBeadWorkspace(ctx, r, bead), r.Git.RemoveBead(ctx, bead, branch))
+	return errors.Join(d.removeBeadWorkspace(ctx, r, bead), r.Git.RemoveBranch(ctx, branch))
 }
 
 // prepareSpec readies spec to run in workspace ws with the run's input files,

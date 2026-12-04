@@ -292,7 +292,7 @@ func DryRun(ctx context.Context, repo string, d *Detected, out io.Writer) error 
 	if err := g.CheckoutDetached(ctx, path, "origin/"+d.DefaultBranch); err != nil {
 		return err
 	}
-	defer func() { _ = g.RemoveClone(context.Background(), path) }()
+	defer os.RemoveAll(path)
 	for _, c := range []struct{ name, cmd string }{{"setup", d.Setup}, {"test", d.Test}} {
 		if c.cmd == "" {
 			continue

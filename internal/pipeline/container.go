@@ -140,7 +140,7 @@ func RetryHarvest(err error) bool {
 // first run until it closes, through its review and CI rounds, so each
 // round's run finds its clone, its setup and its session; the removal on
 // merge or drop may fail, and this is its retry. status is as for
-// Leftovers: a bead not in it keeps its workspace.
+// LeftoverBranches: a bead not in it keeps its workspace.
 func LeftoverWorkspaces(beads []string, status map[string]string) []string {
 	var out []string
 	for _, b := range beads {
