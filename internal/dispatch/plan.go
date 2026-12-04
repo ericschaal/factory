@@ -343,15 +343,23 @@ func LockConversation(dir, conv string) (*os.File, error) {
 }
 
 // Leftover are the conversations in dir whose drafts nobody answered for:
-// their factory plan ended without an answer (a killed terminal).
+// their factory plan ended without an answer (a killed terminal), or their
+// headless plan ended and the lead has not tapped Go or Discard. A headless
+// plan still running or being applied (pipeline.HeadlessPlans) is no
+// leftover: it holds no lock in dir.
 func Leftover(ctx context.Context, r *Repo, dir string) ([]string, error) {
 	all, err := Drafts(ctx, r)
 	if err != nil {
 		return nil, err
 	}
+	evs, err := events.Read(events.Path(r.Path))
+	if err != nil {
+		return nil, err
+	}
+	headless := pipeline.HeadlessPlans(evs)
 	var out []string
 	for c := range all {
-		if !filelock.Held(filepath.Join(dir, c+".lock")) {
+		if !headless[c].Live && !filelock.Held(filepath.Join(dir, c+".lock")) {
 			out = append(out, c)
 		}
 	}
@@ -368,7 +376,15 @@ func AskGo(ctx context.Context, r *Repo, conv string, in *bufio.Reader, out io.W
 		return err
 	}
 	ds := all[conv]
-	fmt.Fprintf(out, "\nDrafts from planning conversation %s:\n", conv)
+	evs, err := events.Read(events.Path(r.Path))
+	if err != nil {
+		return err
+	}
+	if p, ok := pipeline.HeadlessPlans(evs)[conv]; ok {
+		fmt.Fprintf(out, "\nDrafts from the Telegram plan %q (conversation %s); its Go and Discard buttons on Telegram settle them as well:\n", p.Request, conv)
+	} else {
+		fmt.Fprintf(out, "\nDrafts from planning conversation %s:\n", conv)
+	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, d := range ds {
 		ready := "draft"
