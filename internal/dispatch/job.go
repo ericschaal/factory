@@ -28,15 +28,20 @@ type job interface {
 	workdir() string
 	schema() string
 	tools() []string
+	// workspace is the run's workspace, and inputs the files of its run
+	// folder delivered to it, the brief first.
+	workspace(r *Repo) string
+	inputs() []string
 	// check decodes raw against the schema, holds it against the input and
-	// the state the run left, and keeps the result for apply.
-	check(ctx context.Context, r *Repo, raw []byte) error
+	// the state the run left, and keeps the result for apply. A harvestErr
+	// means the state could not be read, and the check is tried again later.
+	check(ctx context.Context, d *Dispatcher, r *Repo, raw []byte) error
 	// apply carries the checked result out. Every step can run twice. An
 	// error is retried on the next tick, except a failRun, which ends the run
 	// as failed.
 	apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error
 	// cleanup removes what the run leaves behind once it is over.
-	cleanup(r *Repo)
+	cleanup(d *Dispatcher, r *Repo)
 }
 
 // failRun is an apply error that a retry cannot fix.
@@ -47,9 +52,8 @@ func (f failRun) Error() string { return f.why }
 var errNoResult = errors.New("the run ended without returning a result")
 
 // Agents may not do what the dispatcher does for them: push, write to
-// GitHub or to bd. Their sandbox is what stops them (no credentials, no
-// write outside their clone); these rules refuse the plain attempt at once,
-// and agent.SandboxNote tells them why.
+// GitHub or to bd. Their container is what stops them (no credentials);
+// these rules refuse the plain attempt at once where tool lists apply.
 var forbidden = []string{"Bash(git push:*)", "Bash(gh:*)", "Bash(bd:*)"}
 
 func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id) }
@@ -123,14 +127,21 @@ func loadJob(r *Repo, id string) (job, string) {
 	return nil, ""
 }
 
-// spec is the agent run for a job, sent prompt: a new session, or a resumed
-// one. startAgent fills in the model.
-func (d *Dispatcher) spec(lr *liveRun, prompt string, resume bool) agent.Spec {
+// spec is the agent run for a job in its workspace, sent prompt, or the
+// brief when brief is set: a new session, or a resumed one. startAgent fills
+// in the model.
+func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, prompt string, brief, resume bool) (agent.Spec, error) {
 	r, j := lr.repo, lr.job
-	return agent.Spec{Dir: j.workdir(), Prompt: prompt,
+	ws := j.workspace(r)
+	if brief {
+		prompt = d.Workspace.InputPath(ws, briefPath(r, lr.id))
+	}
+	s := agent.Spec{Dir: j.workdir(), Prompt: prompt,
 		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(),
 		AddDirs: []string{runDir(r, lr.id)}, AllowedTools: j.tools(), DisallowedTools: forbidden,
 		PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
+	err := d.prepareSpec(ctx, r, lr.id, ws, lr.start.Model, &s, j.inputs())
+	return s, err
 }
 
 // finishJob checks a run's result. A valid one is applied; an invalid or
@@ -140,7 +151,12 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 	r := lr.repo
 	err := errNoResult
 	if e.Result.Structured != nil {
-		err = lr.job.check(ctx, r, e.Result.Structured)
+		err = lr.job.check(ctx, d, r, e.Result.Structured)
+	}
+	var herr harvestErr
+	if errors.As(err, &herr) && pipeline.RetryHarvest(err) {
+		d.retryApply(lr, e.Result, err)
+		return
 	}
 	if err == nil {
 		err = lr.job.apply(ctx, d, lr, s)
@@ -164,16 +180,19 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 		}
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
 		lr.done = make(chan agentrun.Result, 1)
-		if serr := d.startAgent(ctx, lr, d.spec(lr, pipeline.RepairPrompt(rerr), true)); serr == nil {
+		spec, serr := d.spec(ctx, lr, pipeline.RepairPrompt(rerr), false, true)
+		if serr == nil {
+			serr = d.startAgent(ctx, lr, spec)
+		}
+		if serr == nil {
 			d.mu.Lock()
 			d.runs[lr.id] = lr
 			d.mu.Unlock()
 			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunRetried, Run: lr.id, Model: lr.start.Model,
 				Detail: fmt.Sprintf("result rejected, repair turn %d", lr.repairs), Link: logPath(r, lr.id)})
 			return
-		} else {
-			err = serr
 		}
+		err = serr
 	}
 	why := fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, oneLine(err.Error(), 600))
 	d.finishFailed(ctx, lr, e, why)
@@ -199,7 +218,7 @@ func (d *Dispatcher) retryApply(lr *liveRun, res agentrun.Result, err error) {
 func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	_ = os.Remove(pidPath(lr.repo, lr.id))
 	if lr.job != nil {
-		lr.job.cleanup(lr.repo)
+		lr.job.cleanup(d, lr.repo)
 	}
 }
 

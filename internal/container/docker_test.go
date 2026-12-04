@@ -1,6 +1,7 @@
 package container
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/gitx"
-	"github.com/ericschaal/factory/internal/sh"
 )
 
 // testImage is a small image with git, set up as the factory's images are
@@ -140,9 +140,13 @@ func TestRunSteps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // the second finds the clone and keeps it
-		if err := d.Run(ctx, clone...); err != nil {
+	for _, want := range []bool{true, false} { // the second finds the clone and keeps it
+		out, err := d.Output(ctx, clone...)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if made, err := ParseClone(out); err != nil || made != want {
+			t.Errorf("clone made %v, %v; want %v", made, err, want)
 		}
 	}
 	bundleArgs, err := BundleArgs(s, "bead/x", base)
@@ -150,9 +154,13 @@ func TestRunSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(t.TempDir(), "run.bundle")
-	if err := d.OutputFile(ctx, file, bundleArgs...); sh.Code(err) != BundleNoCommits {
-		t.Fatalf("bundle with no commits: %v, want exit %d", err, BundleNoCommits)
+	if err := d.OutputFile(ctx, file, bundleArgs...); err != nil {
+		t.Fatal(err)
 	}
+	if b, _ := os.ReadFile(file); !bytes.Equal(b, []byte("no commits "+base+"\n")) {
+		t.Fatalf("bundle with no commits wrote %q", b)
+	}
+	os.Remove(file)
 
 	// The agent commits, tags, and leaves a file uncommitted.
 	work := `set -e; cd /work/repo
@@ -318,5 +326,137 @@ func TestHostEnv(t *testing.T) {
 			got, err := HostEnv(environ, c.extra)
 			check(t, got, err, c.want, c.err)
 		})
+	}
+}
+
+// TestMergeStep merges the base into a run's clone for real: a clean merge,
+// one already done, and one that stops on conflicts and stays stopped.
+func TestMergeStep(t *testing.T) {
+	d := needDocker(t)
+	ctx := context.Background()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	build := t.TempDir()
+	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(testDockerfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "host")
+	gitIn(t, filepath.Dir(host), "init", "--quiet", "-b", "main", host)
+	commit := func(file, body, msg string) string {
+		if err := os.WriteFile(filepath.Join(host, file), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, host, "add", file)
+		gitIn(t, host, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", msg)
+		return gitIn(t, host, "rev-parse", "HEAD")
+	}
+	commit("f", "one\n", "base")
+	gitIn(t, host, "branch", "bead/x")
+	gitIn(t, host, "branch", "bead/y")
+	gitIn(t, host, "checkout", "--quiet", "bead/x")
+	commit("x", "x\n", "x")
+	gitIn(t, host, "checkout", "--quiet", "bead/y")
+	commit("f", "why\n", "y")
+	gitIn(t, host, "checkout", "--quiet", "main")
+	base := commit("f", "main\n", "main moves")
+	mirror := filepath.Join(sharedDir(t, d), "repo.git")
+	gitIn(t, host, "clone", "--quiet", "--mirror", host, mirror)
+
+	merge := func(branch string) string {
+		b := make([]byte, 4)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		id := "itest-" + hex.EncodeToString(b)
+		t.Cleanup(func() {
+			for _, s := range []string{"clone", "merge"} {
+				_ = d.Remove(context.Background(), Name(id)+"-"+s)
+			}
+			if err := d.VolumeRemove(context.Background(), Volume(id)); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+			t.Fatal(err)
+		}
+		s := Step{RunID: id, Image: testImage, Limits: Limits{CPUs: 1, Memory: "256m", PIDs: 128}, Deadline: time.Minute}
+		clone, err := CloneArgs(s, mirror, branch, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Run(ctx, clone...); err != nil {
+			t.Fatal(err)
+		}
+		args, err := MergeArgs(s, mirror, "main", base, "Factory", "factory@localhost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for range 2 {
+			out, err := d.Output(ctx, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := ParseMerge(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, r)
+		}
+		return strings.Join(got, ",")
+	}
+	if got := merge("bead/x"); got != "clean,uptodate" {
+		t.Errorf("bead/x: %s, want clean then uptodate", got)
+	}
+	if got := merge("bead/y"); got != "conflicts,conflicts" {
+		t.Errorf("bead/y: %s, want conflicts twice", got)
+	}
+}
+
+// TestVolumesAndSweep lists volumes by prefix and removes labelled
+// containers, as the dispatcher does with what a stopped one left.
+func TestVolumesAndSweep(t *testing.T) {
+	d := needDocker(t)
+	ctx := context.Background()
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	id := "itest-" + hex.EncodeToString(b)
+	label := "factory.itest-" + hex.EncodeToString(b)
+	t.Cleanup(func() {
+		_ = d.Remove(context.Background(), Name(id)+"-sweep")
+		_ = d.Remove(context.Background(), Name(id)+"-other")
+		_ = d.VolumeRemove(context.Background(), Volume(id))
+	})
+	if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := d.Volumes(ctx, Volume(id))
+	if err != nil || !slices.Equal(vs, []string{Volume(id)}) {
+		t.Errorf("Volumes = %v, %v; want [%s]", vs, err, Volume(id))
+	}
+	if _, err := d.Output(ctx, "create", "--name", Name(id)+"-sweep", "--label", label+"=x", probeImage, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Output(ctx, "create", "--name", Name(id)+"-other", "--label", label+"=y", probeImage, "true"); err != nil {
+		t.Fatal(err)
+	}
+	names, err := d.RemoveLabeled(ctx, label+"=y")
+	if err != nil || !slices.Equal(names, []string{Name(id) + "-other"}) {
+		t.Errorf("RemoveLabeled by value = %v, %v", names, err)
+	}
+	names, err = d.RemoveLabeled(ctx, label)
+	if err != nil || !slices.Equal(names, []string{Name(id) + "-sweep"}) {
+		t.Errorf("RemoveLabeled = %v, %v", names, err)
+	}
+	if names, err := d.RemoveLabeled(ctx, label); err != nil || len(names) != 0 {
+		t.Errorf("second RemoveLabeled = %v, %v; want none", names, err)
+	}
+	if _, err := d.RemoveLabeled(ctx, "-x"); err == nil {
+		t.Error("RemoveLabeled took an option as its label")
 	}
 }

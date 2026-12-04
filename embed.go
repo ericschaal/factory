@@ -21,3 +21,9 @@ var Colima []byte
 //
 //go:embed container/firewall.sh
 var Firewall []byte
+
+// Dockerfile builds the factory's images for agent runs, with the plugin at
+// plugin/ in its build context.
+//
+//go:embed container/Dockerfile
+var Dockerfile []byte

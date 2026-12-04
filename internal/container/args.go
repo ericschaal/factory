@@ -29,8 +29,7 @@ const (
 func Volume(runID string) string { return "run-" + runID }
 
 // Name is the start of the names of a run's containers; each step's carries
-// the step as a suffix, so a step whose docker CLI was killed can still be
-// removed.
+// the step as a suffix.
 func Name(runID string) string { return "factory-" + runID }
 
 // AgentName is a new name for a run's agent container. Each start of the
@@ -42,8 +41,9 @@ func AgentName(runID string) string {
 	return Name(runID) + "-agent-" + hex.EncodeToString(b)
 }
 
-// RunLabel labels a run's agent container with the run's id, so leftovers
-// can be found by run.
+// RunLabel labels each of a run's containers, its steps' and its agent's,
+// with the run's id, so what a killed dispatcher left can be found and
+// removed, by run or all at once.
 const RunLabel = "factory.run"
 
 // IsAgentName reports whether name is one AgentName makes: the check before
@@ -174,7 +174,7 @@ func (s Step) args(suffix string, o stepOpts, script string, params ...string) (
 	if o.stdin {
 		args = append(args, "--interactive")
 	}
-	args = append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--network", "none"), limits...)
+	args = append(append(args, "--rm", "--name", Name(s.RunID)+"-"+suffix, "--label", RunLabel+"="+s.RunID, "--network", "none"), limits...)
 	if o.root {
 		args = append(args, "--user", "0")
 	}
@@ -191,20 +191,32 @@ func (s Step) args(suffix string, o stepOpts, script string, params ...string) (
 
 // cloneScript clones the mirror into the run volume and checks out branch
 // ($1), from the mirror's branch if it has one, else from the base branch
-// ($2). A clone that already exists is kept, so the step can repeat; a new
-// one is made beside it and moved in place, so a killed step leaves none half
-// made.
+// ($2), and prints made. A clone that already exists is kept, and the step
+// prints kept, so it can repeat; a new one is made beside it and moved in
+// place, so a killed step leaves none half made.
 const cloneScript = `set -eu
-[ -d ` + RepoDir + ` ] && exit 0
+[ -d ` + RepoDir + ` ] && { echo kept; exit 0; }
 rm -rf ` + WorkDir + `/.clone
-git clone --quiet --no-checkout ` + MirrorDir + ` ` + WorkDir + `/.clone
+git clone --quiet --no-checkout ` + MirrorDir + ` ` + WorkDir + `/.clone >&2
 cd ` + WorkDir + `/.clone
 if git rev-parse --verify --quiet "refs/remotes/origin/$1" >/dev/null; then
-  git checkout --quiet --no-track -b "$1" "origin/$1"
+  git checkout --quiet --no-track -b "$1" "origin/$1" >&2
 else
-  git checkout --quiet --no-track -b "$1" "origin/$2"
+  git checkout --quiet --no-track -b "$1" "origin/$2" >&2
 fi
-cd / && mv ` + WorkDir + `/.clone ` + RepoDir
+cd / && mv ` + WorkDir + `/.clone ` + RepoDir + `
+echo made`
+
+// ParseClone reads the clone step's output: whether it made the clone.
+func ParseClone(b []byte) (bool, error) {
+	switch string(b) {
+	case "made\n":
+		return true, nil
+	case "kept\n":
+		return false, nil
+	}
+	return false, fmt.Errorf("clone step: unexpected output %q", b)
+}
 
 // CloneArgs clones the host's bare mirror of the repo into the run volume, on
 // branch, which starts at the mirror's baseBranch when the mirror lacks it.
@@ -231,9 +243,11 @@ const readGit = `g() { GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOC
 cd ` + RepoDir + `
 `
 
-// cleanScript prints whether the clone has nothing uncommitted.
+// cleanScript prints whether the clone has nothing uncommitted: no changes
+// and no merge left to commit.
 const cleanScript = `set -eu
-` + readGit + `status=$(g status --porcelain)
+` + readGit + `if g rev-parse -q --verify MERGE_HEAD >/dev/null; then echo false; exit 0; fi
+status=$(g status --porcelain)
 if [ -z "$status" ]; then echo true; else echo false; fi`
 
 // CleanArgs prints "true" when the run's clone has nothing uncommitted, else
@@ -255,23 +269,28 @@ func ParseClean(b []byte) (bool, error) {
 	return false, fmt.Errorf("clean step: unexpected output %q", b)
 }
 
-// BundleNoCommits is the bundle step's exit code when the branch has no
-// commits past the base: git makes no empty bundle.
-const BundleNoCommits = 3
+// noCommits starts what the bundle step writes when the branch has no
+// commits past the base, for git makes no empty bundle: then the branch's
+// head follows.
+const noCommits = "no commits "
 
 // bundleScript writes a bundle of base ($2) to branch ($1) on stdout, naming
 // the branch in full so a tag of the same name never stands in for it.
 const bundleScript = `set -eu
-` + readGit + `[ "$(g rev-list --count "$2..refs/heads/$1")" = 0 ] && exit 3
+` + readGit + `if [ "$(g rev-list --count "$2..refs/heads/$1")" = 0 ]; then
+  at=$(g rev-parse --verify "refs/heads/$1^{commit}")
+  echo "` + noCommits + `$at"; exit 0
+fi
 g bundle create --quiet - "$2..refs/heads/$1"`
 
 // BundleArgs writes a git bundle of baseCommit..branch to stdout, from a
-// container with no network and the run volume read-only, or exits
-// BundleNoCommits. The host writes stdout to a file it creates itself
-// (Docker.OutputFile) and fetches that (gitx.Repo.FetchBundle): nothing the
-// run wrote reaches the host's git but that stream, and the host reads the
-// branch's head and commits from what it fetched. baseCommit is a commit id:
-// a name would be resolved in the run's clone, where the run can move it.
+// container with no network and the run volume read-only, or, when branch
+// has no commits past baseCommit, a line naming its head (see NoCommits).
+// The host writes stdout to a file it creates itself (Docker.OutputFile)
+// and fetches that (gitx.Repo.FetchBundle): nothing the run wrote reaches
+// the host's git but that stream, and the host reads the branch's head and
+// commits from what it fetched. baseCommit is a commit id: a name would be
+// resolved in the run's clone, where the run can move it.
 func BundleArgs(s Step, branch, baseCommit string) ([]string, error) {
 	if !hexRe.MatchString(baseCommit) {
 		return nil, fmt.Errorf("base %q: not a commit id", baseCommit)
@@ -280,6 +299,18 @@ func BundleArgs(s Step, branch, baseCommit string) ([]string, error) {
 		return nil, err
 	}
 	return s.args("bundle", stepOpts{}, bundleScript, branch, baseCommit)
+}
+
+// NoCommits reads the start of what the bundle step wrote: when it is no
+// bundle but the line saying the branch has no commits past the base, the
+// branch's head as the run's clone has it, and true.
+func NoCommits(b []byte) (string, bool) {
+	at, ok := strings.CutPrefix(string(b), noCommits)
+	at, nl := strings.CutSuffix(at, "\n")
+	if !ok || !nl || !hexRe.MatchString(at) {
+		return "", false
+	}
+	return at, true
 }
 
 // checkRefs refuses a branch or base that git would read as an option or as
@@ -314,6 +345,63 @@ func InputArgs(s Step, name string) ([]string, error) {
 		return nil, fmt.Errorf("input %q: want a file name of letters, digits, _ . -", name)
 	}
 	return s.args("input", stepOpts{rw: true, stdin: true}, inputScript, name)
+}
+
+// mergeScript merges the base branch's commit ($1) into the clone's branch,
+// after fetching the base branch ($2) from the mirror, as the identity $3 <$4>,
+// and prints "clean", "conflicts" (left in place for the run to resolve) or
+// "uptodate". A merge an earlier run left unfinished counts as conflicts. The
+// clone's own hooks and fsmonitor stay off: the step merges, nothing else.
+const mergeScript = `set -eu
+name=$3 email=$4
+g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.file.allow=always -c user.name="$name" -c user.email="$email" "$@"; }
+cd ` + RepoDir + `
+if g rev-parse -q --verify MERGE_HEAD >/dev/null; then echo conflicts; exit 0; fi
+g fetch --quiet --no-tags ` + MirrorDir + ` "+refs/heads/$2:refs/remotes/origin/$2"
+g cat-file -e "$1^{commit}"
+if g merge-base --is-ancestor "$1" HEAD; then echo uptodate; exit 0; fi
+if g merge --quiet --no-edit "$1" >&2; then echo clean; exit 0; fi
+if g rev-parse -q --verify MERGE_HEAD >/dev/null; then echo conflicts; exit 0; fi
+exit 1`
+
+// MergeArgs merges baseCommit, the head of baseBranch in the mirror, into the
+// branch checked out in the run's clone, committing as name <email>, from a
+// container with no network, the run volume read-write and the mirror
+// read-only (see ParseMerge). It runs git in a clone the run has had, which is
+// why it runs in a container and not on the host.
+func MergeArgs(s Step, mirror, baseBranch, baseCommit, name, email string) ([]string, error) {
+	if !hexRe.MatchString(baseCommit) {
+		return nil, fmt.Errorf("base %q: not a commit id", baseCommit)
+	}
+	if err := checkRefs(baseBranch, baseCommit); err != nil {
+		return nil, err
+	}
+	if err := checkAbs("mirror", mirror); err != nil {
+		return nil, err
+	}
+	for _, v := range []string{name, email} {
+		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\n\r") {
+			return nil, fmt.Errorf("identity %q: empty or has a line break", v)
+		}
+	}
+	o := stepOpts{rw: true, mounts: []string{"type=bind,src=" + mirror + ",dst=" + MirrorDir + ",readonly"}}
+	return s.args("merge", o, mergeScript, baseCommit, baseBranch, name, email)
+}
+
+// Merge results, as the merge step prints them.
+const (
+	MergeClean     = "clean"
+	MergeConflicts = "conflicts"
+	MergeUpToDate  = "uptodate"
+)
+
+// ParseMerge reads the merge step's output.
+func ParseMerge(b []byte) (string, error) {
+	switch s := strings.TrimSuffix(string(b), "\n"); s {
+	case MergeClean, MergeConflicts, MergeUpToDate:
+		return s, nil
+	}
+	return "", fmt.Errorf("merge step: unexpected output %q", b)
 }
 
 // Where agy's home lives: a subfolder of the run volume, mounted as the

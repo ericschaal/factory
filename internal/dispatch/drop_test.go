@@ -35,7 +35,7 @@ func (h *harness) assertDropped(id string) {
 	if left := pipeline.DropLabels(b); len(left) != 0 {
 		h.t.Errorf("dropped bead kept pipeline labels %v (all: %v)", left, b.Labels)
 	}
-	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+	if wt := h.wsDir(id); exists(wt) {
 		h.t.Errorf("worktree %s still exists", wt)
 	}
 	if out := run(h.t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
@@ -79,7 +79,7 @@ func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
 			if st := h.gh.find("1").state; st != "MERGED" {
 				h.t.Errorf("PR state %s, want MERGED", st)
 			}
-			if wt := h.r.Git.WorktreePath(id); exists(wt) {
+			if wt := h.wsDir(id); exists(wt) {
 				h.t.Errorf("worktree %s still exists", wt)
 			}
 		}},
@@ -467,7 +467,7 @@ func (h *harness) assertDroppedUnpushed(id string) {
 	if prs != 0 {
 		h.t.Errorf("%d PRs opened", prs)
 	}
-	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+	if wt := h.wsDir(id); exists(wt) {
 		h.t.Errorf("worktree %s still exists", wt)
 	}
 	if out := run(h.t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
@@ -531,7 +531,7 @@ func TestE2EDropStopsLiveRun(t *testing.T) {
 	if recs := h.records(id); len(recs) != 0 {
 		t.Errorf("records written for the stopped run: %+v", recs)
 	}
-	if wt := h.r.Git.WorktreePath(id); exists(wt) {
+	if wt := h.wsDir(id); exists(wt) {
 		t.Errorf("worktree %s kept after the stopped run", wt)
 	}
 	if n := len(h.n.messages()); n != sent {
@@ -588,7 +588,7 @@ func TestE2EDropStopsLiveRunAfterClaimLost(t *testing.T) {
 			}
 			fr := runs[0]
 			lr := h.d.liveRuns()[0]
-			wt := h.r.Git.WorktreePath(id)
+			wt := h.wsDir(id)
 			if !exists(wt) {
 				t.Fatalf("worktree %s missing before drop", wt)
 			}

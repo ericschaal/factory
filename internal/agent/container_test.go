@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/container"
 )
 
@@ -459,10 +461,17 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
 `
 
 const imageAgy = `#!/bin/sh
+if [ "$1" = usage ]; then
+  [ "$(cat /home/agent/.gemini/token)" = signed-in ] || exit 1
+  printf '{"command":{"data":{"groups":[{"name":"Fake","description":"Models: M","buckets":[{"name":"weekly","remaining_fraction":0}]}]}}}\n'
+  exit 0
+fi
 for a in "$@"; do last=$a; done
+case "$last" in *fail) printf '{"event":"result","result":{"status":"ERROR","error":"quota"}}\n'; exit 1 ;; esac
 printf '{"event":"init","conversation_id":"c1","init":{"model":"fake"}}\n'
-printf '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"%s|%s|%s"}}\n' \
-  "$(cat /home/agent/.gemini/token)" "$AGY_CLI_DISABLE_AUTO_UPDATE" "${last#-p=}"
+p=${last#-p=}
+printf '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"%s|%s|%s|%s"}}\n' \
+  "$(cat /home/agent/.gemini/token)" "$AGY_CLI_DISABLE_AUTO_UPDATE" "$(printf '%s\n' "$p" | head -n 1 | cut -c1-32)" "$(printf '%s\n' "$p" | tail -n 1)"
 `
 
 // needDocker skips the test under -short, or when there is no docker daemon
@@ -612,8 +621,23 @@ func TestContainerRun(t *testing.T) {
 		}
 		res := r.Wait()
 		b, _ := os.ReadFile(logPath)
-		if res.ExitCode != 0 || res.SessionID != "c1" || res.Text != "signed-in|1|go" {
+		if res.ExitCode != 0 || res.SessionID != "c1" || res.Text != "signed-in|1|You run in a throwaway container|go" {
 			t.Errorf("result %+v\nlog:\n%s", res, b)
+		}
+	})
+
+	// A failed run's quota is looked up in a container signed in as the
+	// run was: the host has no agy sign-in.
+	t.Run("agy limit", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "run.log")
+		r, err := (&Agy{}).Start(ctx, Spec{Model: "m", Prompt: "fail", Container: newRun(t, "limit"), LogPath: logPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := r.Wait()
+		var limit *agentrun.LimitError
+		if !errors.As(res.Err, &limit) {
+			t.Errorf("result %+v: no usage limit", res)
 		}
 	})
 

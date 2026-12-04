@@ -191,6 +191,41 @@ func (d Docker) VolumeRemove(ctx context.Context, name string) error {
 	return err
 }
 
+// Volumes lists the named volumes whose names start with prefix.
+func (d Docker) Volumes(ctx context.Context, prefix string) ([]string, error) {
+	out, err := d.Output(ctx, "volume", "ls", "--quiet")
+	if err != nil {
+		return nil, err
+	}
+	var vs []string
+	for _, v := range strings.Fields(string(out)) {
+		if strings.HasPrefix(v, prefix) {
+			vs = append(vs, v)
+		}
+	}
+	return vs, nil
+}
+
+// RemoveLabeled removes every container, running or not, labelled with
+// label, a key (any value) or key=value, and returns their names: the
+// containers a dispatcher that stopped without cleaning up left behind.
+func (d Docker) RemoveLabeled(ctx context.Context, label string) ([]string, error) {
+	if err := checkWord("label", label); err != nil {
+		return nil, err
+	}
+	out, err := d.Output(ctx, "ps", "--all", "--filter", "label="+label, "--format", "{{.Names}}")
+	if err != nil {
+		return nil, err
+	}
+	names := strings.Fields(string(out))
+	for _, n := range names {
+		if err := d.Remove(ctx, n); err != nil {
+			return nil, err
+		}
+	}
+	return names, nil
+}
+
 // Remove removes a container, stopping it first; one already gone is not an
 // error.
 func (d Docker) Remove(ctx context.Context, name string) error {

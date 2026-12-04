@@ -33,6 +33,13 @@ type Container struct {
 	Inputs []string
 }
 
+// ContainerNote is what every run in a container is told about where it
+// runs. It has no credentials, so a push would fail anyway; the note keeps
+// it from trying.
+const ContainerNote = "You run in a throwaway container, in your own clone of the repository at " + container.RepoDir +
+	", with no credentials for git, GitHub or bd. You can't push: the factory pushes your commits, " +
+	"and opens and updates the pull request, from the result you return. Commit your work in the clone."
+
 // contained reports whether s runs in a container. A confined run stays on
 // the host: its allowed commands read bd and GitHub with the lead's
 // credentials.

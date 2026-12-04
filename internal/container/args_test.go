@@ -54,12 +54,12 @@ func TestStepArgs(t *testing.T) {
 	base := strings.Repeat("ab", 20)
 	s := Step{RunID: "r1", Image: "img", Limits: Limits{CPUs: 1, Memory: "1g", PIDs: 256}, Deadline: 10 * time.Minute}
 	head := func(suffix string, vol string) []string {
-		return []string{"run", "--rm", "--name", "factory-r1-" + suffix, "--network", "none",
+		return []string{"run", "--rm", "--name", "factory-r1-" + suffix, "--label", "factory.run=r1", "--network", "none",
 			"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--mount", vol}
 	}
 	entry := []string{"--entrypoint", "timeout", "img", "-s", "KILL", "600", "sh", "-c"}
 	ro := "type=volume,src=run-r1,dst=/work,readonly"
-	seedHead := []string{"run", "--rm", "--name", "factory-r1-seed", "--network", "none",
+	seedHead := []string{"run", "--rm", "--name", "factory-r1-seed", "--label", "factory.run=r1", "--network", "none",
 		"--cpus", "1", "--memory", "1g", "--pids-limit", "256", "--user", "0", "--mount", "type=volume,src=run-r1,dst=/work"}
 	with := func(edit func(*Step)) Step { c := s; edit(&c); return c }
 	type fn func() ([]string, error)
@@ -111,6 +111,17 @@ func TestStepArgs(t *testing.T) {
 		"branch as range":      {f: func() ([]string, error) { return BundleArgs(s, "main..x", base) }, err: "a range"},
 		"named base":           {f: func() ([]string, error) { return BundleArgs(s, "b", "main") }, err: "not a commit id"},
 		"short base":           {f: func() ([]string, error) { return BundleArgs(s, "b", "abc123") }, err: "not a commit id"},
+		"merge": {
+			f: func() ([]string, error) { return MergeArgs(s, "/m/repo.git", "main", base, "F A", "f@a") },
+			want: slices.Concat(head("merge", "type=volume,src=run-r1,dst=/work"),
+				[]string{"--mount", "type=bind,src=/m/repo.git,dst=/mirror,readonly"},
+				entry, []string{mergeScript, "sh", base, "main", "F A", "f@a"}),
+		},
+		"merge a named base": {f: func() ([]string, error) { return MergeArgs(s, "/m", "main", "main", "a", "b") }, err: "not a commit id"},
+		"merge base option":  {f: func() ([]string, error) { return MergeArgs(s, "/m", "-x", base, "a", "b") }, err: "an option"},
+		"merge, no identity": {f: func() ([]string, error) { return MergeArgs(s, "/m", "main", base, " ", "b") }, err: "identity"},
+		"merge, two lines":   {f: func() ([]string, error) { return MergeArgs(s, "/m", "main", base, "a", "b\nc") }, err: "identity"},
+		"merge, no mirror":   {f: func() ([]string, error) { return MergeArgs(s, "", "main", base, "a", "b") }, err: "mirror"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := c.f()
@@ -199,6 +210,69 @@ func TestAgentName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := IsAgentName(c.in); got != c.want {
 				t.Errorf("IsAgentName(%q) = %v, want %v", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestNoCommits(t *testing.T) {
+	sha := strings.Repeat("ab", 20)
+	for name, c := range map[string]struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		"no commits":   {in: "no commits " + sha + "\n", want: sha, ok: true},
+		"a bundle":     {in: "# v2 git bundle\n" + sha + " refs/heads/b\n"},
+		"no newline":   {in: "no commits " + sha},
+		"not a commit": {in: "no commits HEAD\n"},
+		"more after":   {in: "no commits " + sha + "\nx\n"},
+		"empty":        {in: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			at, ok := NoCommits([]byte(c.in))
+			if at != c.want || ok != c.ok {
+				t.Errorf("NoCommits(%q) = %q, %v; want %q, %v", c.in, at, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
+func TestParseClone(t *testing.T) {
+	for name, c := range map[string]struct {
+		in        string
+		made, err bool
+	}{
+		"made":      {in: "made\n", made: true},
+		"kept":      {in: "kept\n"},
+		"empty":     {in: "", err: true},
+		"two lines": {in: "kept\nmade\n", err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := ParseClone([]byte(c.in))
+			if (err != nil) != c.err || made != c.made {
+				t.Errorf("ParseClone(%q) = %v, %v", c.in, made, err)
+			}
+		})
+	}
+}
+
+func TestParseMerge(t *testing.T) {
+	for name, c := range map[string]struct {
+		in, want string
+		err      bool
+	}{
+		"clean":     {in: "clean\n", want: MergeClean},
+		"conflicts": {in: "conflicts\n", want: MergeConflicts},
+		"uptodate":  {in: "uptodate\n", want: MergeUpToDate},
+		"two lines": {in: "clean\nconflicts\n", err: true},
+		"empty":     {in: "", err: true},
+		"other":     {in: "Merge made by the 'ort' strategy.\n", err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := ParseMerge([]byte(c.in))
+			if (err != nil) != c.err || got != c.want {
+				t.Errorf("ParseMerge(%q) = %q, %v", c.in, got, err)
 			}
 		})
 	}

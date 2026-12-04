@@ -784,6 +784,9 @@ func TestClassify(t *testing.T) {
 	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agentrun.Result{Err: &agentrun.LimitError{}}}); o.Kind != Interrupted {
 		t.Errorf("limit: %+v", o)
 	}
+	if o := Classify("run-2", held, fold(crashOnce...), Exit{Infra: true}); o.Kind != Interrupted {
+		t.Errorf("docker failed to run the agent: %+v", o)
+	}
 	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
 	if o := Classify("run-2", held, fold(limitBetween...), Exit{}); !o.Escalate {
 		t.Errorf("an interruption does not reset the failure count: %+v", o)

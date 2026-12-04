@@ -10,9 +10,16 @@ import (
 )
 
 // DecideImplement turns a checked implement result at stage into the action
-// to take on the bead and the handoff line for its run record.
-func DecideImplement(stage string, out contract.Implement) (Action, string) {
+// to take on the bead and the handoff line for its run record. held is what
+// GuardWorkflows held back of the run's change: a done result with any goes
+// to the lead, with nothing pushed.
+func DecideImplement(stage string, out contract.Implement, held []string) (Action, string) {
 	switch out.Outcome {
+	case "done":
+		if len(held) > 0 {
+			return Escalate{Question: WorkflowQuestion(held)}, "not pushed: the change touches .github/"
+		}
+		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
 	case "flaky":
 		handoff := "flaky"
 		if out.Flaky != nil {

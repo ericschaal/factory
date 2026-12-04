@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -80,9 +81,7 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 			id := h.bead(c.name, "f.txt", "x\n")
 			b := h.show(id)
 			if !c.fresh {
-				if _, _, err := h.r.Git.PrepareClone(h.ctx, id, "bead/"+id, "main"); err != nil {
-					t.Fatal(err)
-				}
+				h.workspace(id)
 			}
 			lr := &liveRun{
 				id:   "run-" + id,
@@ -114,5 +113,34 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 				t.Errorf("brief lacks stopped model %q:\n%s", c.wantModel, brief)
 			}
 		})
+	}
+}
+
+// A workspace whose clone step failed after its volume was made has neither
+// work nor session: the next run's is new, and starts a fresh session.
+func TestPrepareImplementHalfMadeWorkspaceIsNew(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Half made", "f.txt", "x\n")
+	b := h.show(id)
+	h.ws.failClone = func(string) error { return errors.New("clone step: killed") }
+	start := func() (*liveRun, *implementJob, error) {
+		lr := &liveRun{id: "run-" + id, repo: h.r, bead: b,
+			start: pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
+		j, _, err := h.d.prepareImplement(h.ctx, lr, pipeline.State{})
+		return lr, j, err
+	}
+	if _, _, err := start(); err == nil {
+		t.Fatal("the failed clone step went unnoticed")
+	}
+	if !h.ws.exists(beadWS(h.r, id)) {
+		t.Fatal("the failed clone left no volume: the case is not set up")
+	}
+	h.ws.failClone = nil
+	lr, j, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !j.In.NewClone || lr.start.Session != "" {
+		t.Errorf("NewClone %v, session %q; want a new clone in a fresh session", j.In.NewClone, lr.start.Session)
 	}
 }
