@@ -10,11 +10,13 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// Docker runs the docker CLI, against its current context, in HostEnv.
+// Docker runs the docker CLI in HostEnv: against the context PinContext
+// pinned, or else the current one.
 type Docker struct {
 	Bin string   // "" is docker on PATH
 	Env []string // more KEY=value for the CLI, such as values a container is passed by name
@@ -25,15 +27,51 @@ type Docker struct {
 // dispatcher's environment, its tokens among it, stays behind.
 var hostEnv = []string{"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
 
+// pinned is the docker context PinContext pinned, nil before.
+var pinned atomic.Pointer[string]
+
+// PinContext resolves docker's current context with d and makes every later
+// docker CLI environment (HostEnv) name it, so that the lead switching
+// contexts meanwhile does not move the process's containers elsewhere. It
+// returns the context, or "" when DOCKER_HOST is set: docker gives that
+// precedence over any context, so nothing is pinned.
+func PinContext(ctx context.Context, d Docker) (string, error) {
+	if os.Getenv("DOCKER_HOST") != "" {
+		return "", nil
+	}
+	out, err := d.Output(ctx, "context", "show")
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(string(out))
+	if name == "" || strings.ContainsAny(name, "\n\x00") {
+		return "", fmt.Errorf("docker context show printed %q, not a context", out)
+	}
+	pinned.Store(&name)
+	return name, nil
+}
+
 // HostEnv is the docker CLI's environment: the variables of environ (in
-// os.Environ's form) that docker needs, then extra. An extra variable that
-// would change how docker runs is an error.
+// os.Environ's form) that docker needs, with DOCKER_CONTEXT the pinned
+// context (PinContext) unless environ sets DOCKER_HOST, then extra. An extra
+// variable that would change how docker runs is an error.
 func HostEnv(environ, extra []string) ([]string, error) {
+	pin := pinned.Load()
+	if slices.ContainsFunc(environ, func(kv string) bool {
+		host, ok := strings.CutPrefix(kv, "DOCKER_HOST=")
+		return ok && host != ""
+	}) {
+		pin = nil
+	}
 	var env []string
 	for _, kv := range environ {
-		if k, _, _ := strings.Cut(kv, "="); slices.Contains(hostEnv, k) {
+		k, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(hostEnv, k) && (k != "DOCKER_CONTEXT" || pin == nil) {
 			env = append(env, kv)
 		}
+	}
+	if pin != nil {
+		env = append(env, "DOCKER_CONTEXT="+*pin)
 	}
 	for _, kv := range extra {
 		k, _, ok := strings.Cut(kv, "=")
