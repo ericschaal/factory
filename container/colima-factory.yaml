@@ -4,8 +4,8 @@
 
 # Size these for your run slots: the VM holds every run's container at once,
 # each with the CPU and memory limits the factory gives it.
-cpu: 4
-memory: 8
+cpu: 8
+memory: 16
 disk: 100
 
 vmType: vz
