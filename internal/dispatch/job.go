@@ -106,7 +106,7 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State
 }
 
 // loadJob reads a run's saved job and the pinned model it ran on; nil if it
-// has none. A job saved before models were pinned ran on Claude.
+// has none.
 func loadJob(r *Repo, id string) (job, string) {
 	b, err := os.ReadFile(jobPath(r, id))
 	if err != nil {
@@ -116,15 +116,11 @@ func loadJob(r *Repo, id string) (job, string) {
 	if json.Unmarshal(b, &s) != nil {
 		return nil, ""
 	}
-	model := s.Model
-	if p, _ := agentrun.Split(model); p == "" {
-		model = "claude:" + model
-	}
 	switch {
 	case s.Review != nil:
-		return s.Review, model
+		return s.Review, s.Model
 	case s.Implement != nil:
-		return s.Implement, model
+		return s.Implement, s.Model
 	}
 	return nil, ""
 }

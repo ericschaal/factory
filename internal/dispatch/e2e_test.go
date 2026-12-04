@@ -1055,11 +1055,11 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 }
 
 // A run left by a restart is read back through the backend of the provider
-// its job was saved with; a job saved before models were pinned is Claude's.
+// its job was saved with; no backend guesses at a job with no pinned model.
 func TestE2ERecoverReadsTheRunsProvider(t *testing.T) {
 	for _, c := range []struct{ name, job, provider string }{
 		{"pinned", `{"skill":"implement-bead","model":"other:model-x","implement":{}}`, "other"},
-		{"saved before pinning", `{"skill":"implement-bead","implement":{}}`, "claude"},
+		{"no pinned model", `{"skill":"implement-bead","implement":{}}`, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 1, false)

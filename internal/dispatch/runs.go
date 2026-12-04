@@ -161,19 +161,13 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		if j, model := loadJob(r, b.Assignee); j != nil {
 			lr.job = j
 			lr.start = pipeline.Start{Skill: j.skill(), Mode: j.mode(), Model: model}
-			provider, id := agentrun.Split(model)
+			provider, _ := agentrun.Split(model)
 			if be, err := d.providerBackend(provider); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
+			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); killed || res.Structured == nil {
+				e.Result = agentrun.Result{Usage: res.Usage, SessionID: res.SessionID}
 			} else {
-				res := be.Parse(logPath(r, b.Assignee), d.Now())
-				if id == "" { // a job saved before models were pinned
-					lr.start.Model += res.Model
-				}
-				if killed || res.Structured == nil {
-					e.Result = agentrun.Result{Usage: res.Usage, SessionID: res.SessionID}
-				} else {
-					e = pipeline.Exit{Result: res}
-				}
+				e = pipeline.Exit{Result: res}
 			}
 		}
 		d.finish(ctx, lr, e)

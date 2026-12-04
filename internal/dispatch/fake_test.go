@@ -436,6 +436,10 @@ func (f *fakeBackend) Probe(_ context.Context, model string) (agentrun.Result, e
 	return f.probe(model)
 }
 
+func (f *fakeBackend) Interactive(agent.Spec) (*exec.Cmd, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (r *fakeRun) Wait() agentrun.Result { <-r.done; return r.res }
 func (r *fakeRun) PID() int              { return 0 }
 func (r *fakeRun) Kill() {
