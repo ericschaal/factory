@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,10 @@ func TestPlanOrderAndLabels(t *testing.T) {
 	if l := adv.Labels(); strings.Join(l, ",") != "size:s,tier:advanced" {
 		t.Errorf("advanced labels %v", l)
 	}
+	risky := bead("r", func(b *PlannedBead) { b.Risks = []string{"ci-workflows", "stored-data"} })
+	if l := risky.Labels(); strings.Join(l, ",") != "size:s,allow:github,risk:stored-data" {
+		t.Errorf("risk labels %v", l)
+	}
 	if l := p.Beads[2].Labels(); len(l) != 0 {
 		t.Errorf("epic labels %v", l)
 	}
@@ -168,5 +173,18 @@ func TestPlanGate(t *testing.T) {
 				t.Errorf("a draft has a stage label: %v", got)
 			}
 		})
+	}
+}
+
+// The plan's risk enum is the factory's list of risks, so every risk the
+// planner may name has the lead's words.
+func TestPlanRisksMatchTheList(t *testing.T) {
+	f, _ := reflect.TypeOf(PlannedBead{}).FieldByName("Risks")
+	var names []string
+	for _, r := range beadtype.Risks {
+		names = append(names, r.Name)
+	}
+	if got := f.Tag.Get("enum"); got != strings.Join(names, ",") {
+		t.Errorf("risks enum %q, want %q", got, strings.Join(names, ","))
 	}
 }

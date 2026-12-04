@@ -27,6 +27,41 @@ const (
 	TierAdvanced = "tier:advanced"
 )
 
+// Risks are what a planned bead may need the lead to allow, each with the
+// words the lead reads: the planner names them, and queueing the bead allows
+// them. The factory writes the words, not the planner, so a risk cannot be
+// softened in the telling.
+var Risks = []struct{ Name, Words string }{
+	{"ci-workflows", "changes CI workflows, which run with the repository's secrets"},
+	{"stored-data", "changes or migrates stored data"},
+	{"dependency", "adds a dependency"},
+	{"security", "touches security"},
+	{"deletes-data", "deletes data"},
+}
+
+// AllowWorkflows is the bead label that lets a run's change touch .github/:
+// the ci-workflows risk.
+const AllowWorkflows = "allow:github"
+
+// RiskLabel is the label a bead carries for risk.
+func RiskLabel(risk string) string {
+	if risk == "ci-workflows" {
+		return AllowWorkflows
+	}
+	return "risk:" + risk
+}
+
+// RiskWords are the lead's words for the risks a bead's labels carry.
+func RiskWords(labels []string) []string {
+	var out []string
+	for _, r := range Risks {
+		if slices.Contains(labels, RiskLabel(r.Name)) {
+			out = append(out, r.Words)
+		}
+	}
+	return out
+}
+
 // Stages are the stages a bead moves through once planned, in pipeline
 // order.
 var Stages = []string{StageImplement, StageCI, StageReview, StageChanges, StageMerge}
