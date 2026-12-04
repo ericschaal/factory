@@ -81,7 +81,7 @@ Events (JSON lines):
 
 // digestBeads reads every open bead's current state, for the digest's
 // waiting and stuck lists. A bead whose records cannot be read is skipped.
-func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.DigestBead, error) {
+func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([]pipeline.DigestBead, error) {
 	bs, err := r.BD.List(ctx, "", "")
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo) ([]pipeline.Diges
 			continue
 		}
 		db := pipeline.DigestBead{Bead: b, State: s, Required: r.Cfg.Repo.RequiredChecks}
-		if b.Stage() == beads.StageCI {
+		if b.Stage() == beads.StageCI && pipeline.DigestStuck(b, s, now) {
 			if db.PR, err = r.findPR(ctx, &b, db.State.PR); err != nil {
 				d.logf("%s digest: %s: PR: %v", r.Name, b.ID, err)
 				db.PR, db.PRErr = nil, err.Error()
@@ -116,7 +116,8 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		d.logf("%s digest: %v", r.Name, err)
 		return nil
 	}
-	open, err := d.digestBeads(ctx, r)
+	now := d.Now()
+	open, err := d.digestBeads(ctx, r, now)
 	var beadsErr string
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
@@ -142,9 +143,9 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		d.logf("%s digest: %v", r.Name, err)
 		return nil
 	}
-	dg := pipeline.BuildDigest(open, evs, day, d.Now())
+	dg := pipeline.BuildDigest(open, evs, day, now)
 	dg.BeadsErr = beadsErr
-	text := dg.Markdown(prose, d.Now())
+	text := dg.Markdown(prose, now)
 	text = fmt.Sprintf("# %s digest, %s\n\n%s\n", r.Name, day.Format("Mon Jan 2 2006"), strings.TrimSpace(text))
 	p := DigestPath(r, day)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

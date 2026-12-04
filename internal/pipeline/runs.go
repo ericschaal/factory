@@ -292,3 +292,27 @@ func LostPlans(evs []events.Event, live, pidFile map[string]bool) []events.Event
 	}
 	return out
 }
+
+// HeadlessPlan is a headless plan run in a repo's event log.
+type HeadlessPlan struct {
+	Request string // what the lead asked for: its plan.started detail
+	Live    bool   // started, not ended
+}
+
+// HeadlessPlans are the headless plan runs in evs, a repo's event log, by
+// run id: the conversation their drafts are filed under.
+func HeadlessPlans(evs []events.Event) map[string]HeadlessPlan {
+	out := map[string]HeadlessPlan{}
+	for _, e := range evs {
+		switch e.Event {
+		case events.PlanStarted:
+			out[e.Run] = HeadlessPlan{Request: e.Detail, Live: true}
+		case events.PlanEnded:
+			if p, ok := out[e.Run]; ok {
+				p.Live = false
+				out[e.Run] = p
+			}
+		}
+	}
+	return out
+}

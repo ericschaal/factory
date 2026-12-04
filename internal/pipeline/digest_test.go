@@ -236,6 +236,37 @@ func TestDigestProseAndPRError(t *testing.T) {
 	}
 }
 
+func TestDigestStuck(t *testing.T) {
+	mk := func(status string, labels ...string) beadtype.Bead {
+		return beadtype.Bead{ID: "x", Title: "x", Status: status, Labels: labels, CreatedAt: digestNow.Add(-1000 * time.Hour)}
+	}
+	for _, tc := range []struct {
+		name  string
+		bead  beadtype.Bead
+		state State
+		want  bool
+	}{
+		{"stuck at stage:ci past DigestStuckAfter", mk("open", beadtype.StageCI), digestState(30*time.Hour, ""), true},
+		{"stuck at stage:review past DigestStuckAfter", mk("open", beadtype.StageReview), digestState(25*time.Hour, ""), true},
+		{"at DigestStuckAfter boundary", mk("open", beadtype.StageCI), digestState(DigestStuckAfter, ""), false},
+		{"fresh under DigestStuckAfter", mk("open", beadtype.StageCI), digestState(2*time.Hour, ""), false},
+		{"no run record", mk("open", beadtype.StageCI), State{}, false},
+		{"needs-human", mk("open", beadtype.StageCI, beadtype.NeedsHuman), digestState(30*time.Hour, ""), false},
+		{"in_progress", mk("in_progress", beadtype.StageCI), digestState(30*time.Hour, ""), false},
+		{"blocked", mk("blocked", beadtype.StageCI), digestState(30*time.Hour, ""), false},
+		{"deferred", mk("deferred", beadtype.StageCI), digestState(30*time.Hour, ""), false},
+		{"closed", mk("closed", beadtype.StageCI), digestState(30*time.Hour, ""), false},
+		{"unstaged", mk("open", "area:x"), digestState(30*time.Hour, ""), false},
+		{"draft", mk("open", beadtype.StageCI, beadtype.DraftOf("c1")), digestState(30*time.Hour, ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DigestStuck(tc.bead, tc.state, digestNow); got != tc.want {
+				t.Errorf("DigestStuck = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestUnplanned(t *testing.T) {
 	for _, c := range []struct {
 		name   string

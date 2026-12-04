@@ -148,3 +148,27 @@ func TestLostPlans(t *testing.T) {
 		})
 	}
 }
+
+func TestHeadlessPlans(t *testing.T) {
+	started := events.Event{Event: events.PlanStarted, Run: "run-plan-1", Detail: "add CSV export"}
+	ended := events.Event{Event: events.PlanEnded, Run: "run-plan-1", Detail: "id title"}
+	lost := events.Event{Event: events.PlanEnded, Run: "run-plan-1", Detail: "lost: the dispatcher stopped while it ran"}
+	other := events.Event{Event: events.PlanSettled, Run: "plan-20261204", Detail: "go"}
+	for _, c := range []struct {
+		name string
+		evs  []events.Event
+		want map[string]HeadlessPlan
+	}{
+		{"started only: live", []events.Event{started}, map[string]HeadlessPlan{"run-plan-1": {Request: "add CSV export", Live: true}}},
+		{"started and ended", []events.Event{started, ended}, map[string]HeadlessPlan{"run-plan-1": {Request: "add CSV export"}}},
+		{"ended as lost", []events.Event{started, lost}, map[string]HeadlessPlan{"run-plan-1": {Request: "add CSV export"}}},
+		{"a terminal conversation is none", []events.Event{other}, map[string]HeadlessPlan{}},
+		{"an end with no start is none", []events.Event{ended}, map[string]HeadlessPlan{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := HeadlessPlans(c.evs); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("HeadlessPlans = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
