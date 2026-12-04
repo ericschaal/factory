@@ -46,9 +46,21 @@ jobs:
           git config --global user.email ci@example.com
       - run: bd version && dolt version
       # Verbose, and failing if bd was missing, so the log shows the
-      # end-to-end tests ran.
+      # end-to-end tests ran. A failed run ends with its failures, since a
+      # fix brief gets only the log's tail.
       - name: go test
         run: |
-          set -o pipefail
-          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log"
-          ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
+          log="$RUNNER_TEMP/test.log"
+          go test -race -count=1 -v ./... 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          bd=0
+          if grep -- 'bd not installed' "$log"; then
+            echo 'bd was not installed, so the end-to-end tests did not run'
+            bd=1
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "===== go test failed (exit $status) ====="
+            grep -E -B30 -A5 -- '^\s*--- FAIL|^FAIL\s|^panic:|\[build failed\]' "$log" || true
+            exit "$status"
+          fi
+          exit "$bd"
