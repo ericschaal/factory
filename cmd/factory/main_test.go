@@ -172,10 +172,10 @@ func TestOwnerCommand(t *testing.T) {
 	}
 }
 
-// Nothing the plan session may run queues a draft: its bd, git and gh
+// Nothing the plan session may run selects a card: its bd, git and gh
 // commands only read, and factory beads apply takes a plan and --schema, no
-// more. Queuing lives in factory plan's own process, after the session ends.
-func TestOwnerSessionCannotQueueDrafts(t *testing.T) {
+// more, and files into the Backlog only. Selecting is the lead's.
+func TestOwnerSessionCannotSelect(t *testing.T) {
 	reads := []string{"bd show", "bd list", "bd ready", "bd comments", "git log", "git show", "git diff", "git status",
 		"git grep", "git ls-files", "git blame", "git rev-parse", "gh pr list", "gh pr view", "gh pr diff", "factory beads apply --schema"}
 	s := dispatch.OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
@@ -187,7 +187,7 @@ func TestOwnerSessionCannotQueueDrafts(t *testing.T) {
 		case bash && slices.Contains(reads, cmd):
 		case bash && cmd == "factory beads apply":
 		default:
-			t.Errorf("%s: not known to leave drafts alone; show it cannot queue one before allowing it", rule)
+			t.Errorf("%s: not known to leave the pipeline alone; show it cannot select a card before allowing it", rule)
 		}
 	}
 	if !slices.Contains(s.DisallowedTools, "Bash(bd comments add:*)") {
@@ -211,7 +211,7 @@ func TestOwnerSessionCannotQueueDrafts(t *testing.T) {
 		flags = append(flags, f.Name)
 	}
 	if slices.Sort(flags); !slices.Equal(flags, []string{"schema"}) || len(apply.Children) != 0 || len(apply.Positional) != 1 {
-		t.Errorf("factory beads apply takes %v, %d subcommands, %d args; a way to queue drafts must not be one of them",
+		t.Errorf("factory beads apply takes %v, %d subcommands, %d args; a way to select must not be one of them",
 			flags, len(apply.Children), len(apply.Positional))
 	}
 }

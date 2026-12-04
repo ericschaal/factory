@@ -77,16 +77,12 @@ func TestHas(t *testing.T) {
 	}
 }
 
-func TestDraftLabels(t *testing.T) {
-	b := &Bead{Labels: []string{"area:cli", Draft, DraftOf("c1"), DraftTo(StageCI), DraftFiled, DraftBranch("feat/x")}}
-	if got := b.DraftBranch(); got != "feat/x" {
-		t.Errorf("DraftBranch() = %q", got)
+func TestAdopts(t *testing.T) {
+	if got := (&Bead{Labels: []string{"area:cli", Ready, AdoptLabel("feat/x")}}).Adopts(); got != "feat/x" {
+		t.Errorf("Adopts() = %q", got)
 	}
-	if got := b.DraftLabels(); len(got) != 5 || got[4] != DraftBranch("feat/x") {
-		t.Errorf("DraftLabels() = %v", got)
-	}
-	if got := (&Bead{}).DraftBranch(); got != "" {
-		t.Errorf("no draft: DraftBranch() = %q", got)
+	if got := (&Bead{}).Adopts(); got != "" {
+		t.Errorf("no branch: Adopts() = %q", got)
 	}
 }
 

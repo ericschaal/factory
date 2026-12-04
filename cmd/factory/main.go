@@ -9,7 +9,8 @@
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory drop <id>         ask the dispatcher to drop a bead
-//	factory plan [goal]       talk with the product owner in this repo
+//	factory plan [goal]       talk with the product owner in this repo; it files cards into the Backlog
+//	factory select <id>...    select ready Backlog cards into the pipeline, allowing the risks they name
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
@@ -17,7 +18,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,7 +58,8 @@ type cli struct {
 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
 	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
-	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
+	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files cards into the Backlog."`
+	Select selectCmd `cmd:"" help:"Select ready Backlog cards into the pipeline, allowing the risks they name."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
 	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
@@ -239,6 +240,36 @@ func (c dropCmd) Run(ctx context.Context) error {
 		fmt.Println(msg)
 	}
 	return err
+}
+
+type selectCmd struct {
+	IDs []string `arg:"" name:"id" help:"Backlog card ids."`
+}
+
+// Run selects each card in turn and says what it did; a card that cannot
+// be selected is reported and the rest still go.
+func (c selectCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	var failed []string
+	for _, id := range c.IDs {
+		r, err := repoFor(ctx, repos, id)
+		if err == nil {
+			var msg string
+			if msg, err = dispatch.Select(ctx, r, id); err == nil {
+				fmt.Println(msg)
+				continue
+			}
+		}
+		fmt.Fprintln(os.Stderr, err)
+		failed = append(failed, id)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("not selected: %s", strings.Join(failed, " "))
+	}
+	return nil
 }
 
 type planCmd struct {
@@ -519,9 +550,8 @@ type applyCmd struct {
 }
 
 // Run checks the whole plan against the repo's beads first, so a rejected
-// plan writes nothing; the errors say what to fix. Run inside a factory plan
-// conversation, it files ready beads as drafts for the lead's go; run by the
-// lead, it queues them, as running it is the lead's approval.
+// plan writes nothing; the errors say what to fix. It files into the
+// Backlog only: the lead selects ready cards with factory select.
 func (c applyCmd) Run(ctx context.Context) error {
 	if c.Schema {
 		fmt.Println(dispatch.PlanSchema)
@@ -539,19 +569,12 @@ func (c applyCmd) Run(ctx context.Context) error {
 		return err
 	}
 	r := dispatch.NewRepo(repo, cfg)
-	conv := os.Getenv(dispatch.ConversationEnv)
-	p, err := dispatch.CheckPlan(ctx, r, raw, conv)
+	p, err := dispatch.CheckPlan(ctx, r, raw)
 	if err != nil {
 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
 	}
-	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan.First(), "interactive", conv)
+	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan.First(), "interactive")
 	fmt.Print(table)
-	if conv != "" && strings.Contains(table, "draft") {
-		fmt.Println("\nReady beads are drafts until the lead says go to factory plan, when this conversation ends.")
-	}
-	if p.Question != nil {
-		fmt.Println("\n" + p.Question.Text())
-	}
 	return err
 }
 
@@ -583,10 +606,8 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 // plan opens an interactive product owner in the current repo: plan-beads
 // with the repo's plan model, confined to planning (dispatch.OwnerSession).
 // With no goal the skill asks what to plan. The provider's interactive
-// session runs as a child with the terminal; what it files ready is a draft,
-// and when it ends the lead says go to queue the drafts or anything else to
-// discard them. Drafts of an earlier conversation nobody answered for are
-// asked about first.
+// session runs as a child with the terminal and files cards into the
+// Backlog; when it ends, the ready cards waiting for the lead are listed.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
@@ -594,9 +615,6 @@ func plan(ctx context.Context, goal string) error {
 	}
 	id := cfg.Models.Plan.First()
 	r := dispatch.NewRepo(repo, cfg)
-	in := bufio.NewReader(os.Stdin)
-	// Ctrl-C at a go question ends factory and leaves the drafts for next time.
-	signal.Reset(os.Interrupt, syscall.SIGTERM)
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
 	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
@@ -604,28 +622,14 @@ func plan(ctx context.Context, goal string) error {
 		return err
 	}
 	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
-	conv := dispatch.NewConversation()
 	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
-		s := dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans)
-		s.Env = []string{dispatch.ConversationEnv + "=" + conv}
-		return s
+		return dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans)
 	})
 	if err != nil {
 		return err
 	}
-	lock, err := dispatch.LockConversation(plans, conv)
-	if err != nil {
+	if err := os.MkdirAll(plans, 0o755); err != nil {
 		return err
-	}
-	defer func() { lock.Close(); os.Remove(lock.Name()) }()
-	left, err := dispatch.Leftover(ctx, r, plans)
-	if err != nil {
-		return err
-	}
-	for _, c := range left {
-		if err := dispatch.AskGo(ctx, r, c, in, os.Stdout); err != nil {
-			return err
-		}
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	terminated, err := runOwner(cmd)
@@ -634,9 +638,11 @@ func plan(ctx context.Context, goal string) error {
 		return fmt.Errorf("the %s session did not run: %w", id, err)
 	}
 	if terminated {
-		return errors.New("stopped by SIGTERM; the next factory plan asks about this conversation's drafts")
+		return errors.New("stopped by SIGTERM")
 	}
-	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
+	ready, err := dispatch.ReadyCards(ctx, r)
+	fmt.Print(ready)
+	return err
 }
 
 // runOwner runs the interactive child and waits for it. The child

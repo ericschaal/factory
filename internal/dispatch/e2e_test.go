@@ -2519,7 +2519,8 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 
 // The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
-// branch adopted, which the pipeline then reviews and merges.
+// branch adopted once the lead selects its card, which the pipeline then
+// reviews and merges.
 func TestE2EPlanApply(t *testing.T) {
 	h := newHarness(t, 1, true)
 	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
@@ -2555,7 +2556,7 @@ func TestE2EPlanApply(t *testing.T) {
 	bad.Beads[0].Deps = []string{"nope"}
 	raw, _ := json.Marshal(bad)
 	before, _ := h.bd.List(h.ctx, "open", "")
-	if _, err := CheckPlan(h.ctx, h.r, raw, ""); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
+	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
 		t.Fatalf("bad plan: %v", err)
 	}
 	if after, _ := h.bd.List(h.ctx, "open", ""); len(after) != len(before) {
@@ -2563,13 +2564,21 @@ func TestE2EPlanApply(t *testing.T) {
 	}
 
 	raw, _ = json.Marshal(plan)
-	p, err := CheckPlan(h.ctx, h.r, raw, "")
+	p, err := CheckPlan(h.ctx, h.r, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := ApplyPlan(h.ctx, h.r, p, "claude:claude-opus-5-5", "interactive", "")
+	table, err := ApplyPlan(h.ctx, h.r, p, "claude:claude-opus-5-5", "interactive")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, table)
+	}
+	filed, _ := h.bd.List(h.ctx, "open,deferred", "")
+	for _, f := range filed {
+		if f.Has(beads.Ready) {
+			if _, err := Select(h.ctx, h.r, f.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	byTitle := map[string]*beads.Bead{}
 	all, _ := h.bd.List(h.ctx, "open", "")

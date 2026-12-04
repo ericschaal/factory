@@ -7,11 +7,11 @@ for behaviour, so follow the links.
 ## Shape
 
 ```
-plan-beads ─▶ stage:implement ─implement-bead─▶ stage:ci ─green─▶ stage:review ─review-pr─▶ stage:merge ─▶ merged
-                                                  ▲   │ red, conflict          │ changes
-                                                  │   ▼                        │
-                                                  └── stage:changes ◀──────────┘
-                                                      implement-bead
+plan-beads ─▶ Backlog ─select─▶ stage:implement ─implement-bead─▶ stage:ci ─green─▶ stage:review ─review-pr─▶ stage:merge ─▶ merged
+                                                                    ▲   │ red, conflict          │ changes
+                                                                    │   ▼                        │
+                                                                    └── stage:changes ◀──────────┘
+                                                                        implement-bead
 ```
 
 Each tick ([internal/dispatch/tick.go](../internal/dispatch/tick.go))
@@ -97,11 +97,12 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **A run is judged by the bead's state, never by its exit code**, save
   docker's own failure to run it, which is an interruption
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
-- **The product owner plans and refines.** It turns requests into specs
-  (plan-beads); in `factory plan` and in a plan asked for on Telegram, what
-  it files ready is a draft, out of the pipeline until the lead says go (when
-  the conversation ends, or on the reply's Go button), outside the planner's
-  reach ([`pipeline.SettleDraft`](../internal/pipeline/draft.go)).
+- **The product owner plans and refines.** It turns requests into cards
+  (plan-beads, in `factory plan`) and files them into the Backlog, where
+  they wait with no stage. Selecting a ready card (`factory select`) is the
+  lead's one yes: it gives the card its stage and allows the risks the card
+  names, and the planner cannot do it
+  ([`pipeline.Selectable`](../internal/pipeline/select.go)).
   It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, makes the next item ready and adds ideas

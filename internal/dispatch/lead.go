@@ -630,12 +630,15 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		for _, x := range ready {
 			isReady[x.ID] = true
 		}
-		queued, depWait, unplanned := 0, 0, 0
+		queued, depWait, unplanned, selectable := 0, 0, 0, 0
 		areaWait := map[string]int{} // area -> beads that wait on its holder
 		for _, x := range all {
 			stage := x.Stage()
 			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
 				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
+			}
+			if x.Has(beads.Ready) && x.Stage() == "" && x.Status != "closed" {
+				selectable++
 			}
 			if !x.Has(beads.DropRequested) && (!pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman)) {
 				continue // a bead waiting on the lead is in the section above
@@ -669,6 +672,9 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		}
 		for _, a := range slices.Sorted(maps.Keys(areaWait)) {
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", areaWait[a], a, holders[a])
+		}
+		if selectable > 0 {
+			fmt.Fprintf(&rest, "  %d card(s) ready in the Backlog, waiting for you to select them (factory select <id>)\n", selectable)
 		}
 		if unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)
