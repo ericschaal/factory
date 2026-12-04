@@ -50,18 +50,31 @@ func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View
 	case err != nil && isConflict(err):
 		d.updateConflicts(ctx, r, v)
 		return
-	}
-	head, handoff := a.Head, "no check running at "+a.Head+"; updating the branch from "+base+" to start CI failed: "
-	if err != nil {
+	case err != nil:
 		d.logf("%s %s: update branch to restart CI: %v", r.Name, b.ID, err)
-		handoff += oneLine(err.Error(), 300)
-	} else {
-		handoff = "no check running at " + a.Head + "; merged " + base + " into the branch to start CI"
-		if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
-			head = pr.HeadRefOid
-		}
-		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update at " + a.Head, Link: v.PR.URL})
+		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; updating the branch from "+base+" to start CI failed: "+oneLine(err.Error(), 300))
+		return
 	}
+	d.restarted(ctx, r, v)
+}
+
+// restarted logs and records a CI restart that brought the PR up to date
+// with the base, at the head the PR has after it (the one it read before,
+// when it cannot read it again): pipeline.RestartCI reads the record so the
+// restart is not tried again at that head.
+func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View) {
+	from, head := v.PR.HeadRefOid, v.PR.HeadRefOid
+	if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
+		head = pr.HeadRefOid
+	}
+	b := v.Bead
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update at " + from, Link: v.PR.URL})
+	d.recordRestart(ctx, r, v, head, "no check running at "+from+"; merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI")
+}
+
+// recordRestart records on the bead a CI restart that left the PR at head.
+func (d *Dispatcher) recordRestart(ctx context.Context, r *Repo, v pipeline.View, head, handoff string) {
+	b := v.Bead
 	now := d.Now()
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeStalled, Outcome: b.Stage(),
 		PR: v.PR.URL, Head: head, Started: now, Ended: now, Handoff: handoff}
@@ -157,8 +170,8 @@ func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) b
 	return err != nil || b.Has(beads.DropRequested)
 }
 
-// postMerge closes out a merged bead: files the merge review's follow-ups,
-// removes the worktree and branch, closes the bead, then its epic if
+// postMerge closes out a merged bead: files the beads its state holds to
+// file and the merge review's follow-ups, removes the worktree and branch, closes the bead, then its epic if
 // this was the last open child. Each step can run twice; the bead is closed
 // last so a tick that dies halfway is finished by the next one.
 func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
@@ -180,6 +193,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		d.send(ctx, n.Message())
 	}
 
+	var filed bool
+	if v.State, filed = d.fileFound(ctx, r, v); !filed {
+		return // the bead stays open, so a later tick files them
+	}
 	if len(followups) > 0 {
 		existing := map[string]bool{}
 		if all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err == nil {

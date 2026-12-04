@@ -18,35 +18,38 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// flakyFollowup is the action the merge line takes once a flaky rerun
-// passed at head: file the bead, then say the PR is ready to merge.
-func flakyFollowup(from, head string) pipeline.WithFollowups {
-	return pipeline.WithFollowups{Head: head, Then: pipeline.ReadyToMerge{Head: head},
-		Beads: []pipeline.NewBead{{Title: "Fix flaky CI check: test", Type: "bug", Priority: "2", DiscoveredFrom: from, Description: "flaky"}}}
+// flakyBead is the bead found once a flaky rerun passed on bead from.
+func flakyBead(from string) runrec.Bead {
+	return runrec.Bead{Title: "Fix flaky CI check: test", Type: "bug", Priority: 2, DiscoveredFrom: from, Description: "flaky"}
 }
 
-// A bd that cannot list or create beads holds up nothing: the action after
-// the filing still runs, and the failure is logged under the repo's name.
+// A bd that cannot list or create beads holds up nothing: the beads found
+// are recorded, the action after the filing still runs, and the failure is
+// logged under the repo's name.
 func TestFollowupFailureStillActs(t *testing.T) {
 	for _, fail := range []string{"list", "create"} {
 		t.Run(fail, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := filepath.Join(dir, "bd")
-			// Lists no beads, creates t-9, and fails the one command named.
+			// Lists no beads, creates t-9, writes anything, and fails the
+			// one command named.
 			body := "#!/bin/sh\nfor a; do case $a in\n" + fail + ") echo broken >&2; exit 1;;\n" +
-				"list) echo '[]'; exit 0;;\ncreate) echo t-9; exit 0;;\nesac; done\nexit 2\n"
+				"list) echo '[]'; exit 0;;\ncreate) echo t-9; exit 0;;\nupdate|comment|comments) exit 0;;\nesac; done\nexit 2\n"
 			if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "demo")}
+			var recs []runrec.Doc
+			r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "demo"),
+				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) }}
 			var out bytes.Buffer
 			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &out)
 			d.Now = func() time.Time { return time.Unix(0, 0) }
-			v := pipeline.View{Bead: &beads.Bead{ID: "t-1", Title: "flaky"}, PR: &github.PR{URL: "pr", HeadRefOid: "h1"}}
+			v := pipeline.View{Bead: &beads.Bead{ID: "t-1", Title: "flaky", Status: "open"}, PR: &github.PR{URL: "pr", HeadRefOid: "h1"}}
 
-			d.act(context.Background(), r, v, flakyFollowup("t-1", "h1"))
+			d.act(context.Background(), r, v, pipeline.WithFollowups{Head: "h1", Beads: []runrec.Bead{flakyBead("t-1")}, Then: pipeline.ReadyToMerge{Head: "h1"}})
 
 			if !r.Log.Seen("t-1", events.ReadyToMerge, "h1") {
 				t.Errorf("the action after the failed filing did not run")
@@ -54,49 +57,106 @@ func TestFollowupFailureStillActs(t *testing.T) {
 			if log := out.String(); !strings.Contains(log, "demo t-1") || !strings.Contains(log, "broken") {
 				t.Errorf("failure not logged with the repo name: %q", log)
 			}
-			// Nothing is recorded as filed, so the next tick tries again.
-			if r.Log.Seen("t-1", events.BeadFiled, "follow-up at h1: Fix flaky CI check: test") {
-				t.Errorf("a failed filing was recorded as filed")
+			// Found, not filed: the bead stays in the state for a later tick.
+			var modes []string
+			for _, d := range recs {
+				modes = append(modes, d.Mode)
+			}
+			if strings.Join(modes, " ") != runrec.ModeFound {
+				t.Errorf("records %v, want only %s", modes, runrec.ModeFound)
 			}
 		})
 	}
 }
 
-// A flaky bead is filed once per head: closing it while the PR waits at the
-// same head does not file it again.
-func TestE2EFlakyFollowupOncePerHead(t *testing.T) {
-	h := newHarness(t, 1, false)
-	from := h.bead("Source", "s.txt", "s\n")
-	v := pipeline.View{Bead: h.show(from), PR: &github.PR{URL: "pr", HeadRefOid: "h1"}}
-	flaky := func() []beads.Bead {
-		t.Helper()
-		all, err := h.bd.List(h.ctx, "open,closed", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []beads.Bead
-		for _, b := range all {
-			if b.Title == "Fix flaky CI check: test" {
-				out = append(out, b)
+// A flaky bead whose filing fails stays in the bead's state and is filed
+// on a later tick: after the bead moved on to review, or when its PR merged,
+// which closes the bead only once it is filed. Filed, it leaves the state,
+// so closing it does not file it again.
+func TestE2EFlakyFollowupFiledLater(t *testing.T) {
+	for _, after := range []string{"review", "merged"} {
+		t.Run(after, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.bead("Source", "s.txt", "s\n")
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement}, Add: []string{beads.StageCI}}); err != nil {
+				t.Fatal(err)
 			}
-		}
-		return out
-	}
+			flag := filepath.Join(t.TempDir(), "fail-create")
+			bin := filepath.Join(t.TempDir(), "bd")
+			body := "#!/bin/sh\nif [ -f " + flag + " ]; then for a; do [ \"$a\" = create ] && { echo 'database is locked' >&2; exit 1; }; done; fi\nexec bd \"$@\"\n"
+			if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(flag, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+			view := func(pr *github.PR) pipeline.View {
+				t.Helper()
+				b := h.show(id)
+				s, _, err := pipeline.LoadState(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pipeline.View{Bead: b, State: s, PR: pr}
+			}
+			flaky := func() int {
+				t.Helper()
+				all, err := h.bd.List(h.ctx, "open,closed", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return count(all, func(b beads.Bead) bool { return b.Title == flakyBead(id).Title })
+			}
+			pending := func() int { return len(view(nil).State.Found) }
 
-	h.d.act(h.ctx, h.r, v, flakyFollowup(from, "h1"))
-	filed := flaky()
-	if len(filed) != 1 {
-		t.Fatalf("want one flaky bead, got %d", len(filed))
-	}
-	if err := h.bd.Close(h.ctx, filed[0].ID, "eric", "looked at it"); err != nil {
-		t.Fatal(err)
-	}
-	h.d.act(h.ctx, h.r, v, flakyFollowup(from, "h1"))
-	if n := len(flaky()); n != 1 {
-		t.Errorf("filed again at the same head: %d beads", n)
-	}
-	if !h.r.Log.Seen(from, events.ReadyToMerge, "h1") {
-		t.Errorf("the action after the filing did not run")
+			h.d.act(h.ctx, h.r, view(&github.PR{URL: "pr", HeadRefOid: "h1", State: github.PROpen}),
+				pipeline.WithFollowups{Head: "h1", Beads: []runrec.Bead{flakyBead(id)},
+					Then: pipeline.Move{From: beads.StageCI, To: beads.StageReview, Event: events.CIPassed, Detail: "→ review"}})
+			if got := h.show(id).Stage(); got != beads.StageReview {
+				t.Fatalf("stage %s, want review: a failed filing held the bead up", got)
+			}
+			if n, p := flaky(), pending(); n != 0 || p != 1 {
+				t.Fatalf("%d filed and %d pending while bd create fails, want 0 and 1", n, p)
+			}
+
+			merged := &github.PR{URL: "pr", State: github.PRMerged, HeadRefName: "bead/" + id}
+			if after == "merged" {
+				h.d.act(h.ctx, h.r, view(merged), pipeline.PostMerge{})
+				if b := h.show(id); b.Status == "closed" || pending() != 1 {
+					t.Fatalf("closed out (%s) with a bead still to file", b.Status)
+				}
+			}
+			if err := os.Remove(flag); err != nil {
+				t.Fatal(err)
+			}
+			if after == "merged" {
+				h.d.act(h.ctx, h.r, view(merged), pipeline.PostMerge{})
+				if b := h.show(id); b.Status != "closed" {
+					t.Errorf("not closed out once filed: %s", b.Status)
+				}
+			} else {
+				h.tick()
+				h.stateIsRecords(id)
+			}
+			if n, p := flaky(), pending(); n != 1 || p != 0 {
+				t.Fatalf("%d filed and %d pending once bd create works, want 1 and 0", n, p)
+			}
+			if after == "review" {
+				all, _ := h.bd.List(h.ctx, "open", "")
+				for _, b := range all {
+					if b.Title == flakyBead(id).Title {
+						if err := h.bd.Close(h.ctx, b.ID, "eric", "looked at it"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				h.tick()
+				if n := flaky(); n != 1 {
+					t.Errorf("filed again after it was closed: %d beads", n)
+				}
+			}
+		})
 	}
 }
 

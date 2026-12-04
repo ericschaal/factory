@@ -423,6 +423,62 @@ func TestE2ENoChecksUpdatesTheBranch(t *testing.T) {
 	}
 }
 
+// The update that restarts CI on a head with no checks fails: nothing is
+// recorded, so the next tick tries it again, and the restart that goes
+// through is recorded on the bead.
+func TestE2ENoChecksRetriesAFailedUpdate(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Add a", "a.txt", "a\n")
+	var mu sync.Mutex
+	first := ""
+	h.gh.ci = func(head string, _ int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if first == "" || head == first {
+			first = head
+			return "none"
+		}
+		return "pass"
+	}
+	h.until("PR open", 10, func() bool { return h.show(id).Stage() == beads.StageCI })
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+	h.gh.mu.Lock()
+	h.gh.updateErr = "HTTP 502: Bad Gateway"
+	h.gh.mu.Unlock()
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	stalled := func() int {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled })
+	}
+	updates := func() int {
+		h.gh.mu.Lock()
+		defer h.gh.mu.Unlock()
+		return h.gh.updates
+	}
+	h.tick()
+	h.tick()
+	if n := updates(); n != 2 {
+		t.Fatalf("%d updates tried in two ticks, want 2:\n%s", n, h.out.String())
+	}
+	if n := stalled(); n != 0 {
+		t.Fatalf("%d restarts recorded while the update failed", n)
+	}
+	h.gh.mu.Lock()
+	h.gh.updateErr = ""
+	h.gh.mu.Unlock()
+	h.tick()
+	if n := stalled(); n != 1 {
+		t.Fatalf("%d restarts recorded after the update went through, want 1:\n%s", n, h.out.String())
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
+	if m := s.MergesAt(h.headOf(id)); m.Restarts != 1 {
+		t.Errorf("the restart is not counted at the head it left: %+v", s.Merges)
+	}
+	h.stateIsRecords(id)
+}
+
 // A behind PR that conflicts goes back to its author with "update from main",
 // and is reviewed again after the author resolves it.
 func TestE2EConflictGoesBackToAuthor(t *testing.T) {
@@ -1619,6 +1675,25 @@ func TestE2ECITriage(t *testing.T) {
 			if msgs := h.n.texts(); strings.Contains(msgs, "Fix flaky CI check") {
 				h.t.Errorf("a filed flaky bead goes to the event log only, not to the lead:\n%s", msgs)
 			}
+			// The flake is found once: closing its bead while the PR stays
+			// at the same head files nothing again.
+			for _, b := range all {
+				if b.Title == "Fix flaky CI check: test" {
+					if err := h.bd.Close(h.ctx, b.ID, "eric", "looked at it"); err != nil {
+						h.t.Fatal(err)
+					}
+				}
+			}
+			h.tick()
+			h.tick()
+			if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeFound }); n != 1 {
+				h.t.Errorf("flake found %d times, want once", n)
+			}
+			all, _ = h.bd.List(h.ctx, "open,closed", "")
+			if n := count(all, func(b beads.Bead) bool { return b.Title == "Fix flaky CI check: test" }); n != 1 {
+				h.t.Errorf("filed again after it was closed: %d beads", n)
+			}
+			h.stateIsRecords(id)
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
 			h.t.Helper()
@@ -1640,6 +1715,34 @@ func TestE2ECITriage(t *testing.T) {
 }
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
+
+// Cancelled jobs in two workflow runs, one of whose reruns GitHub refuses
+// every time: each rerun still counts, so the lead is asked after
+// MaxInfraReruns instead of the other run being rerun forever.
+func TestE2ERefusedRerunCounts(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.lint = true
+	h.gh.ci = func(string, int) string { return "cancelled" }
+	id := h.bead("Two workflows", "w.txt", "w\n")
+	h.until("rerun once", 15, func() bool {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }) > 0
+	})
+	s, _, err := pipeline.LoadState(h.show(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reruns.Infra != 1 {
+		t.Errorf("after a rerun GitHub partly refused, %d reruns counted, want 1", s.Reruns.Infra)
+	}
+	if !strings.Contains(h.out.String(), "the workflow is disabled") {
+		t.Errorf("the refused rerun was not logged:\n%s", h.out.String())
+	}
+	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }); n != pipeline.MaxInfraReruns {
+		t.Errorf("%d reruns before asking, want %d", n, pipeline.MaxInfraReruns)
+	}
+	h.stateIsRecords(id)
+}
 
 // Main's checks cannot be read: a red PR waits at ci, and the lead hears once
 // (per error and day), not every tick.

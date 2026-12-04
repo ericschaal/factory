@@ -52,6 +52,9 @@ type State struct {
 	// Merges are the merges asked at one head that left the PR open, and
 	// the CI restarts there.
 	Merges Merges `json:"merges"`
+	// Found are the beads the dispatcher found to file and has not filed
+	// yet, whatever the bead did since.
+	Found []runrec.Bead `json:"found,omitempty"`
 	// NoPR: the dispatcher sent the bead back to implement for a missing PR
 	// since the lead's latest answer.
 	NoPR bool `json:"no_pr,omitempty"`
@@ -110,6 +113,9 @@ type Reruns struct {
 	Infra int `json:"infra,omitempty"`
 	// Flaky is the latest flaky rerun, nil before one.
 	Flaky *runrec.Rerun `json:"flaky,omitempty"`
+	// Confirmed: CI passed at Head after the flaky rerun, and the beads for
+	// its flaky checks were found (State.Found).
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 // Merges are the merges asked at one head that left the PR open (GitHub
@@ -184,6 +190,10 @@ func Step(s State, e Event) State {
 		s.Question = d.Question
 	}
 	dispatcher := d.Skill == runrec.SkillDispatch
+	if dispatcher && (d.Mode == runrec.ModeFound || d.Mode == runrec.ModeFiled) {
+		// Bookkeeping on what to file: nothing happened to the bead itself.
+		return stepFound(s, d)
+	}
 	s.Stopped = nil
 	if dispatcher && d.Mode == runrec.ModeInterrupted && d.Session != "" && d.Model != "" {
 		s.Stopped = &Stopped{Model: d.Model, Session: d.Session}
@@ -322,6 +332,27 @@ func stepStalled(m Merges, d *runrec.Doc) Merges {
 		m.Since = d.Ended
 	}
 	return m
+}
+
+// stepFound adds the beads found (once per title) and marks the flaky rerun
+// at the record's head confirmed, or takes out the beads filed.
+func stepFound(s State, d *runrec.Doc) State {
+	has := func(bs []runrec.Bead, title string) bool {
+		return slices.ContainsFunc(bs, func(b runrec.Bead) bool { return b.Title == title })
+	}
+	if d.Mode == runrec.ModeFiled {
+		s.Found = slices.DeleteFunc(slices.Clone(s.Found), func(b runrec.Bead) bool { return has(d.Found, b.Title) })
+		return s
+	}
+	if d.Head != "" && s.Reruns.Head == d.Head {
+		s.Reruns.Confirmed = true
+	}
+	for _, b := range d.Found {
+		if !has(s.Found, b.Title) {
+			s.Found = append(s.Found, b)
+		}
+	}
+	return s
 }
 
 func joinAnswer(have, add string) string {
