@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -426,5 +427,29 @@ func TestHooksDoNotRun(t *testing.T) {
 	}
 	if got := ran(t); len(got) != 0 {
 		t.Errorf("MergeBase ran hooks %v", got)
+	}
+}
+
+func TestBranchWorktrees(t *testing.T) {
+	needGit(t)
+	dir, base := symlinkedClone(t)
+	r := &Repo{Dir: dir}
+	ctx := context.Background()
+	if _, err := r.PrepareWorktree(ctx, "bead-1", "bead/other", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckoutDetached(ctx, r.ReviewPath("bead-1"), base); err != nil {
+		t.Fatal(err)
+	}
+	// A worktree outside WorktreesDir is not a bead's.
+	run(t, dir, "worktree", "add", "--quiet", "-b", "elsewhere", filepath.Join(t.TempDir(), "elsewhere"), "main")
+
+	got, err := r.BranchWorktrees(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Worktree{{Name: "bead-1", Branch: "bead/other"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("BranchWorktrees = %v, want %v", got, want)
 	}
 }
