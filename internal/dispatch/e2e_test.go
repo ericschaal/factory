@@ -2611,6 +2611,10 @@ func TestE2EHeadlessPlan(t *testing.T) {
 			if s.JSONSchema != PlanSchema {
 				t.Errorf("planning run without the plan schema")
 			}
+			runID := strings.TrimSuffix(filepath.Base(s.PIDPath), ".pid")
+			if _, err := os.Stat(planMarkerPath(h.r, runID)); err != nil {
+				t.Errorf("turn %d: running marker missing: %v", turns+1, err)
+			}
 			turns++
 			b := readyBead("a", "Add CSV export")
 			if turns == 1 {
@@ -2621,6 +2625,7 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	}
 	h.d.plan(h.ctx, "add CSV export")
 	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Add CSV export") })
+	h.d.planWG.Wait()
 	if turns != 2 {
 		t.Errorf("%d turns, want 2 (one repair)", turns)
 	}
@@ -2633,6 +2638,18 @@ func TestE2EHeadlessPlan(t *testing.T) {
 	}
 	if !h.n.hasButton("Go") || !h.n.hasButton("Discard") {
 		t.Errorf("no Go and Discard buttons:\n%s", h.n.texts())
+	}
+	started := h.refineEvents(events.PlanStarted)
+	if len(started) != 1 {
+		t.Fatalf("%d plan.started events, want 1", len(started))
+	}
+	if _, err := os.Stat(planMarkerPath(h.r, started[0].Run)); !os.IsNotExist(err) {
+		t.Errorf("marker left after normal end: %v", err)
+	}
+	before := len(h.n.messages())
+	h.d.recoverPlans(h.ctx)
+	if len(h.n.messages()) != before {
+		t.Errorf("recoverPlans reported a plan that ended normally:\n%s", h.n.texts())
 	}
 }
 
@@ -2708,8 +2725,23 @@ func TestE2EHeadlessPlanShutdown(t *testing.T) {
 	h := newHarness(t, 0, true)
 	h.hangingPlan()
 	h.d.plan(h.ctx, "add CSV export")
+	started := h.refineEvents(events.PlanStarted)
+	if len(started) != 1 {
+		t.Fatalf("%d plan.started events, want 1", len(started))
+	}
+	if _, err := os.Stat(planMarkerPath(h.r, started[0].Run)); err != nil {
+		t.Errorf("marker missing while plan runs: %v", err)
+	}
 	h.d.Shutdown()
 	h.checkPlanStopped("the dispatcher stopped while it ran")
+	if _, err := os.Stat(planMarkerPath(h.r, started[0].Run)); !os.IsNotExist(err) {
+		t.Errorf("marker left after Shutdown: %v", err)
+	}
+	before := len(h.n.messages())
+	h.d.recoverPlans(h.ctx)
+	if len(h.n.messages()) != before {
+		t.Errorf("recoverPlans reported a plan stopped by Shutdown:\n%s", h.n.texts())
+	}
 }
 
 // A plan run past the timeout is killed, and the lead hears why.
@@ -2723,27 +2755,60 @@ func TestE2EHeadlessPlanTimeout(t *testing.T) {
 	h.checkPlanStopped("it ran past the 50ms time limit")
 }
 
-// A plan run a dispatcher left without Shutdown (its pid file is still
-// there) is reported to the lead as interrupted once, after the restart. An
-// old plan with no end and no pid file is not.
+// A plan run a dispatcher left without Shutdown (its running marker is still
+// there) is reported to the lead as interrupted once after the restart — both
+// when its process is still alive (killed through its pid file) and when its
+// process already exited and removed its pid file before plan.ended. An old
+// plan with no end and no marker is not reported.
 func TestE2EHeadlessPlanLostToRestart(t *testing.T) {
 	h := newHarness(t, 0, true)
-	lost, old := runrec.RunPrefix+"plan-20261203T100000Z-aaaaaa", runrec.RunPrefix+"plan-20261101T100000Z-bbbbbb"
+	lostWithPID := runrec.RunPrefix + "plan-20261203T100000Z-aaaaaa"
+	lostNoPID := runrec.RunPrefix + "plan-20261203T100500Z-cccccc"
+	old := runrec.RunPrefix + "plan-20261101T100000Z-bbbbbb"
 	_ = h.r.Log.Add(events.Event{Run: old, Event: events.PlanStarted, Detail: "add JSON export"})
-	_ = h.r.Log.Add(events.Event{Run: lost, Event: events.PlanStarted, Detail: "add CSV export"})
-	writeFile(t, pidPath(h.r, lost), "999999\nclaude\n") // its process is gone
+	_ = h.r.Log.Add(events.Event{Run: lostWithPID, Event: events.PlanStarted, Detail: "add CSV export"})
+	_ = h.r.Log.Add(events.Event{Run: lostNoPID, Event: events.PlanStarted, Detail: "add TSV export"})
+	writeFile(t, planMarkerPath(h.r, lostWithPID), "")
+	writeFile(t, planMarkerPath(h.r, lostNoPID), "")
+
+	// Leftover process for lostWithPID, if sleep is available; otherwise a stale pid file.
+	var procDone chan struct{}
+	if bin, err := exec.LookPath("sleep"); err == nil {
+		cmd := exec.Command(bin, "60")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		procDone = make(chan struct{})
+		go func() { _ = cmd.Wait(); close(procDone) }()
+		t.Cleanup(func() { _ = cmd.Process.Kill(); <-procDone })
+		writeFile(t, pidPath(h.r, lostWithPID), fmt.Sprintf("%d\nsleep\n", cmd.Process.Pid))
+	} else {
+		writeFile(t, pidPath(h.r, lostWithPID), "999999\nclaude\n")
+	}
+
 	h.d.recoverPlans(h.ctx)
 	h.d.recoverPlans(h.ctx) // a second start reports nothing more
+
 	ms := h.n.messages()
-	if len(ms) != 1 || !strings.Contains(ms[0].Text, `"add CSV export" was interrupted`) {
-		t.Fatalf("told the lead:\n%s\nwant one message that the CSV plan was interrupted", h.n.texts())
+	if len(ms) != 2 || !strings.Contains(ms[0].Text, `"add CSV export" was interrupted`) || !strings.Contains(ms[1].Text, `"add TSV export" was interrupted`) {
+		t.Fatalf("told the lead:\n%s\nwant messages for the CSV and TSV plans in order", h.n.texts())
 	}
-	if _, err := os.Stat(pidPath(h.r, lost)); !os.IsNotExist(err) {
-		t.Errorf("pid file left: %v", err)
+	if procDone != nil {
+		select {
+		case <-procDone:
+		case <-time.After(5 * time.Second):
+			t.Error("recoverPlans did not kill the leftover process")
+		}
+	}
+	for _, p := range []string{pidPath(h.r, lostWithPID), planMarkerPath(h.r, lostWithPID), planMarkerPath(h.r, lostNoPID)} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s left behind: %v", filepath.Base(p), err)
+		}
 	}
 	ended := h.refineEvents(events.PlanEnded)
-	if len(ended) != 1 || ended[0].Run != lost {
-		t.Errorf("plan.ended %+v, want one for %s", ended, lost)
+	if len(ended) != 2 || ended[0].Run != lostWithPID || ended[1].Run != lostNoPID {
+		t.Errorf("plan.ended %+v, want [%s, %s]", ended, lostWithPID, lostNoPID)
 	}
 }
 
