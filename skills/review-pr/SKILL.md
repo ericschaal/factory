@@ -27,8 +27,8 @@ You can only judge a change you understand, so read before you judge.
 - **The brief**: the bead, its design scope, the numbered acceptance
   criteria and the PR description. If it has an answer from the lead, that
   answer settles what was asked: review against it.
-- **`pr.diff`**, next to the brief: the whole PR against its base. From
-  round 2 there is more to read; see "Later rounds" below before you start.
+- **`pr.diff`**, next to the brief: the whole PR against its base. On a
+  re-review there is more to read; see "Re-reviews" below before you start.
 - **The code around the diff.** The working directory is the PR head. Read
   the functions that call the changed code, the functions it calls, and its
   tests. A change can break code it does not touch, so when a signature, a
@@ -144,17 +144,17 @@ Give each change the smallest fix that works. Prefer a fix that deletes code
 to one that adds a layer. How to fix something is your decision, so pick one
 fix and write it concretely enough to act on.
 
-## Later rounds
+## Re-reviews
 
-From round 2 the brief lists the earlier items, and `since.diff` holds the
-PR's own changes since the last reviewed head (a merge of the base is left
-out).
+When the brief names a last reviewed head, this is a re-review, whatever the
+round: it lists the earlier items, if any, and `since.diff` holds the PR's
+own changes since that head (a merge of the base is left out).
 
 - Start with the earlier items. Answer each one by its number: fixed or
   still open, judged at this head. An author's reply on the PR can settle an
   item. Open items keep their numbers; do not repeat them as new changes.
 - Raise a new scope, structure, tests or rules item only on a file in
-  `since.diff`. What the last round saw and passed stays passed, so the
+  `since.diff`. What the last review saw and passed stays passed, so the
   author is not chasing a moving target. Bugs and unmet criteria can be
   raised anywhere, in any round.
 
