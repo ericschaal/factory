@@ -407,3 +407,40 @@ func TestMergeStep(t *testing.T) {
 		t.Errorf("bead/y: %s, want conflicts twice", got)
 	}
 }
+
+// TestVolumesAndSweep lists volumes by prefix and removes labelled
+// containers, as the dispatcher does with what a stopped one left.
+func TestVolumesAndSweep(t *testing.T) {
+	d := needDocker(t)
+	ctx := context.Background()
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	id := "itest-" + hex.EncodeToString(b)
+	label := "factory.itest-" + hex.EncodeToString(b)
+	t.Cleanup(func() {
+		_ = d.Remove(context.Background(), Name(id)+"-sweep")
+		_ = d.VolumeRemove(context.Background(), Volume(id))
+	})
+	if err := d.VolumeCreate(ctx, Volume(id)); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := d.Volumes(ctx, Volume(id))
+	if err != nil || !slices.Equal(vs, []string{Volume(id)}) {
+		t.Errorf("Volumes = %v, %v; want [%s]", vs, err, Volume(id))
+	}
+	if _, err := d.Output(ctx, "create", "--name", Name(id)+"-sweep", "--label", label+"=x", probeImage, "true"); err != nil {
+		t.Fatal(err)
+	}
+	names, err := d.RemoveLabeled(ctx, label)
+	if err != nil || !slices.Equal(names, []string{Name(id) + "-sweep"}) {
+		t.Errorf("RemoveLabeled = %v, %v", names, err)
+	}
+	if names, err := d.RemoveLabeled(ctx, label); err != nil || len(names) != 0 {
+		t.Errorf("second RemoveLabeled = %v, %v; want none", names, err)
+	}
+	if _, err := d.RemoveLabeled(ctx, "-x"); err == nil {
+		t.Error("RemoveLabeled took an option as its label")
+	}
+}
