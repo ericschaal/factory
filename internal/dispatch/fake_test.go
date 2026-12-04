@@ -375,7 +375,7 @@ type fakeBackend struct {
 	specs  []agent.Spec
 	runs   []*fakeRun
 	parsed []string // the logs Parse read
-	probe  func(model string) (agentrun.Result, error)
+	probe  func(ctx context.Context, model string) (agentrun.Result, error)
 	probes []string // the models Probe was asked about
 }
 
@@ -426,14 +426,15 @@ func (f *fakeBackend) Ask(context.Context, string, string, string) (string, erro
 }
 
 // Probe fails unless probe is set: a failed probe leaves every limit alone.
-func (f *fakeBackend) Probe(_ context.Context, model string) (agentrun.Result, error) {
+func (f *fakeBackend) Probe(ctx context.Context, model string) (agentrun.Result, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.probes = append(f.probes, model)
-	if f.probe == nil {
+	probe := f.probe
+	f.mu.Unlock()
+	if probe == nil {
 		return agentrun.Result{}, errors.New("no probe")
 	}
-	return f.probe(model)
+	return probe(ctx, model)
 }
 
 func (f *fakeBackend) Interactive(agent.Spec) (*exec.Cmd, error) {
