@@ -32,6 +32,9 @@ type ImplementInput struct {
 	HandUp bool `json:"hand_up,omitempty"`
 	// HandedUp is why the run before handed the bead up to this run's models.
 	HandedUp string `json:"handed_up,omitempty"`
+	// StoppedModel is the model of a stopped run whose commits and uncommitted
+	// edits remain in the worktree, set when this run does not resume its session.
+	StoppedModel string `json:"stopped_model,omitempty"`
 }
 
 // OutcomeAdvanced is the implement outcome that hands a bead up to the
@@ -283,6 +286,9 @@ func (in ImplementInput) Brief() string {
 	fmt.Fprintf(&b, "# Implement brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
 	fmt.Fprintf(&b, "- Mode: %s.\n", in.Mode)
 	fmt.Fprintf(&b, "- Worktree: %s, on branch %s (base %s), at %s. Work only there.\n", in.Worktree, in.Branch, in.Base, in.Start)
+	if m := oneLine(in.StoppedModel); m != "" {
+		fmt.Fprintf(&b, "- A run on %s stopped at a usage limit; its commits and uncommitted edits are in the worktree. Check them (`git status`, `git log`) rather than starting over.\n", m)
+	}
 	if in.PR != nil {
 		fmt.Fprintf(&b, "- PR #%d: %s. A done result replaces its body: describe the whole PR as it stands at the head you hand over.\n", in.PR.Number, in.PR.URL)
 		if in.Start != in.PR.Head {
