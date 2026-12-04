@@ -300,7 +300,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	}
 	if e.Setup != nil {
 		// The worktree is not set up: the next run gets a new one, and its setup.
-		r.Git.RemoveWorktree(ctx, lr.job.workdir())
+		_ = r.Git.RemoveClone(ctx, lr.job.workdir())
 	}
 	o := pipeline.Classify(lr.id, after, s, e)
 	dur := d.Now().Sub(lr.started).Round(time.Second)
@@ -371,7 +371,7 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 		return
 	}
 	if len(d.runsOn(r, lr.bead.ID)) == 0 {
-		r.Git.RemoveWorktree(ctx, r.Git.WorktreePath(lr.bead.ID))
+		_ = r.Git.RemoveClone(ctx, r.Git.WorktreePath(lr.bead.ID))
 	}
 	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunEnded, Run: lr.id, Model: lr.start.Model,
 		Detail: "stopped: the lead asked to drop it", Link: logPath(r, lr.id), Usage: lr.spent()})

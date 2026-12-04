@@ -198,15 +198,16 @@ func cloneOrigin(t *testing.T, dir string) string {
 	return other
 }
 
-func TestPrepareWorktree(t *testing.T) {
+func TestPrepareClone(t *testing.T) {
 	needGit(t)
 	ctx := context.Background()
 
-	// prepare runs PrepareWorktree for bead-1 and checks that it returns the
-	// bead's worktree path, resolved, with bead/bead-1 checked out at want.
-	prepare := func(t *testing.T, r *Repo, want string) string {
+	// prepare runs PrepareClone for bead-1 and checks that it returns the
+	// bead's clone path, resolved, with bead/bead-1 checked out at want, and
+	// that the clone is new or kept as wantNew says.
+	prepare := func(t *testing.T, r *Repo, want string, wantNew bool) string {
 		t.Helper()
-		path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+		path, isNew, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,141 +218,400 @@ func TestPrepareWorktree(t *testing.T) {
 		if path != wantPath {
 			t.Errorf("path = %q, want %q", path, wantPath)
 		}
+		if isNew != wantNew {
+			t.Errorf("new clone = %v, want %v", isNew, wantNew)
+		}
 		if got := run(t, path, "rev-parse", "--abbrev-ref", "HEAD"); got != "bead/bead-1" {
-			t.Errorf("worktree branch = %q, want bead/bead-1", got)
+			t.Errorf("clone branch = %q, want bead/bead-1", got)
 		}
 		if got := run(t, path, "rev-parse", "HEAD"); got != want {
-			t.Errorf("worktree HEAD = %s, want %s", got, want)
+			t.Errorf("clone HEAD = %s, want %s", got, want)
 		}
 		return path
 	}
+	// pushed publishes the clone's branch as the dispatcher does.
+	pushed := func(t *testing.T, r *Repo) {
+		t.Helper()
+		if _, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Push(ctx, "bead/bead-1"); err != nil {
+			t.Fatal(err)
+		}
+		run(t, r.Dir, "fetch", "--quiet", "origin")
+	}
+	// remoteWork commits on origin's bead/bead-1 from another checkout.
+	remoteWork := func(t *testing.T, dir string, existing bool) string {
+		t.Helper()
+		other := cloneOrigin(t, dir)
+		if existing {
+			run(t, other, "checkout", "--quiet", "-b", "bead/bead-1", "origin/bead/bead-1")
+		} else {
+			run(t, other, "checkout", "--quiet", "-b", "bead/bead-1")
+		}
+		sha := commit(t, other, "remote work", map[string]string{"r.txt": "r\n"})
+		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
+		run(t, dir, "fetch", "--quiet", "origin")
+		return sha
+	}
 
-	t.Run("creates the branch from origin/base", func(t *testing.T) {
+	t.Run("a plain clone from origin/base", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
-		prepare(t, &Repo{Dir: dir}, baseSHA)
+		path := prepare(t, &Repo{Dir: dir}, baseSHA, true)
+		if !isClone(path) || run(t, path, "rev-parse", "--git-common-dir") != ".git" {
+			t.Error("the run's folder shares another repository's .git")
+		}
+		if alt, err := os.ReadFile(filepath.Join(path, ".git", "objects", "info", "alternates")); err == nil {
+			t.Errorf("the clone borrows objects: %s", alt)
+		}
+		// The clone's origin/main is the dispatcher's, not its local main.
+		commit(t, dir, "local only", map[string]string{"l.txt": "l\n"})
+		run(t, path, "fetch", "--quiet", "origin")
+		if got := run(t, path, "rev-parse", "origin/main"); got != baseSHA {
+			t.Errorf("the clone's origin/main = %s, want origin's %s", got, baseSHA)
+		}
+		for _, key := range []string{"user.name", "user.email"} {
+			if got, want := run(t, path, "config", key), run(t, dir, "config", key); got != want {
+				t.Errorf("the clone's %s = %q, want the repository's %q", key, got, want)
+			}
+		}
 	})
 
-	t.Run("creates the branch from origin/branch", func(t *testing.T) {
+	t.Run("starts at origin/branch", func(t *testing.T) {
 		dir, _ := symlinkedClone(t)
-		other := cloneOrigin(t, dir)
-		run(t, other, "checkout", "--quiet", "-b", "bead/bead-1")
-		remoteSHA := commit(t, other, "remote work", map[string]string{"r.txt": "r\n"})
-		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
+		remoteSHA := remoteWork(t, dir, false)
 		// Advance origin/main past the fork point so falling through to
-		// origin/main would not fast-forward to origin/bead/bead-1.
-		run(t, other, "checkout", "--quiet", "main")
+		// origin/main would not give origin/bead/bead-1.
+		other := cloneOrigin(t, dir)
 		commit(t, other, "main moves", map[string]string{"m.txt": "m\n"})
 		run(t, other, "push", "--quiet", "origin", "main")
 		run(t, dir, "fetch", "--quiet", "origin")
 
-		prepare(t, &Repo{Dir: dir}, remoteSHA)
+		prepare(t, &Repo{Dir: dir}, remoteSHA, true)
 	})
 
-	t.Run("reuses the existing worktree", func(t *testing.T) {
+	t.Run("keeps the existing clone", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
 		r := &Repo{Dir: dir}
-		path := prepare(t, r, baseSHA)
-		if again := prepare(t, r, baseSHA); again != path {
-			t.Errorf("second call path = %q, want %q", again, path)
+		path := prepare(t, r, baseSHA, true)
+		work := commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+		if err := os.WriteFile(filepath.Join(path, "edit.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		prepare(t, r, work, false)
+		if _, err := os.Stat(filepath.Join(path, "edit.txt")); err != nil {
+			t.Errorf("the kept clone lost an uncommitted file: %v", err)
 		}
 	})
 
-	t.Run("recreates a worktree whose folder was deleted", func(t *testing.T) {
+	t.Run("a clone whose folder was deleted starts at the work it handed over", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
 		r := &Repo{Dir: dir}
-		path := prepare(t, r, baseSHA)
-		configure(t, path)
+		path := prepare(t, r, baseSHA, true)
 		work := commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+		if _, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.RemoveAll(path); err != nil {
 			t.Fatal(err)
 		}
-		prepare(t, r, work)
+		prepare(t, r, work, true)
 	})
 
-	t.Run("fast-forwards an existing worktree behind origin/branch", func(t *testing.T) {
+	t.Run("replaces a clean clone behind origin/branch", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
 		r := &Repo{Dir: dir}
-		path := prepare(t, r, baseSHA)
-		run(t, path, "push", "--quiet", "origin", "bead/bead-1")
+		path := prepare(t, r, baseSHA, true)
+		commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+		pushed(t, r)
+		remoteSHA := remoteWork(t, dir, true)
+		prepare(t, r, remoteSHA, true)
+	})
 
-		other := cloneOrigin(t, dir)
-		run(t, other, "checkout", "--quiet", "-b", "bead/bead-1", "origin/bead/bead-1")
-		remoteSHA := commit(t, other, "remote update", map[string]string{"r.txt": "r\n"})
-		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
-		run(t, dir, "fetch", "--quiet", "origin")
-
-		if again := prepare(t, r, remoteSHA); again != path {
-			t.Errorf("second call path = %q, want %q", again, path)
+	t.Run("errors when a clone behind origin/branch has uncommitted changes", func(t *testing.T) {
+		dir, baseSHA := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path := prepare(t, r, baseSHA, true)
+		commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+		pushed(t, r)
+		remoteWork(t, dir, true)
+		if err := os.WriteFile(filepath.Join(path, "edit.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
+		if err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+			t.Errorf("PrepareClone = %q, %v; want the uncommitted-changes error", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(path, "edit.txt")); err != nil {
+			t.Errorf("the uncommitted file is gone: %v", err)
 		}
 	})
 
-	t.Run("errors when local branch and origin/branch diverged", func(t *testing.T) {
+	t.Run("errors when the clone and origin/branch diverged", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
 		r := &Repo{Dir: dir}
-		path := prepare(t, r, baseSHA)
-		configure(t, path)
+		path := prepare(t, r, baseSHA, true)
 		commit(t, path, "local work", map[string]string{"local.txt": "l\n"})
+		remoteWork(t, dir, false)
 
-		other := cloneOrigin(t, dir)
-		run(t, other, "checkout", "--quiet", "-b", "bead/bead-1")
-		commit(t, other, "remote work", map[string]string{"remote.txt": "r\n"})
-		run(t, other, "push", "--quiet", "origin", "bead/bead-1")
-		run(t, dir, "fetch", "--quiet", "origin")
-
-		got, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+		got, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
 		if err == nil || !strings.Contains(err.Error(), "cannot fast-forward") {
-			t.Errorf("PrepareWorktree = %q, %v; want error containing %q", got, err, "cannot fast-forward")
+			t.Errorf("PrepareClone = %q, %v; want error containing %q", got, err, "cannot fast-forward")
 		}
 	})
 
-	t.Run("keeps HEAD when worktree is ahead of origin/branch", func(t *testing.T) {
+	t.Run("keeps the clone when it is ahead of origin/branch", func(t *testing.T) {
 		dir, baseSHA := symlinkedClone(t)
 		r := &Repo{Dir: dir}
-		path := prepare(t, r, baseSHA)
-		configure(t, path)
-		run(t, path, "push", "--quiet", "origin", "bead/bead-1")
-		run(t, dir, "fetch", "--quiet", "origin")
+		path := prepare(t, r, baseSHA, true)
+		commit(t, path, "pushed", map[string]string{"p.txt": "p\n"})
+		pushed(t, r)
 		localSHA := commit(t, path, "local work", map[string]string{"local.txt": "l\n"})
+		prepare(t, r, localSHA, false)
+	})
 
-		if again := prepare(t, r, localSHA); again != path {
-			t.Errorf("second call path = %q, want %q", again, path)
+	t.Run("replaces a linked worktree from before clones", func(t *testing.T) {
+		dir, _ := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		wt := r.WorktreePath("bead-1")
+		run(t, dir, "worktree", "add", "--quiet", "-b", "bead/bead-1", wt, "origin/main")
+		work := commit(t, wt, "work", map[string]string{"b.txt": "b\n"})
+		if err := os.WriteFile(filepath.Join(wt, "edit.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main"); err == nil || !strings.Contains(err.Error(), "linked worktree") {
+			t.Fatalf("PrepareClone = %q, %v; want the linked-worktree error", got, err)
+		}
+		if err := os.Remove(filepath.Join(wt, "edit.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if path := prepare(t, r, work, true); !isClone(path) {
+			t.Error("the linked worktree is still there")
 		}
 	})
 }
 
-func TestPrepareWorktreeBranchInMainCheckout(t *testing.T) {
+func TestPrepareCloneBranchInMainCheckout(t *testing.T) {
 	needGit(t)
 	dir, _ := symlinkedClone(t)
 	run(t, dir, "checkout", "--quiet", "-b", "bead/bead-1")
 
 	r := &Repo{Dir: dir}
-	path, err := r.PrepareWorktree(context.Background(), "bead-1", "bead/bead-1", "main")
+	path, _, err := r.PrepareClone(context.Background(), "bead-1", "bead/bead-1", "main")
 	if err == nil || !strings.Contains(err.Error(), "checked out in the main checkout") {
-		t.Errorf("PrepareWorktree = %q, %v; want the main-checkout error", path, err)
+		t.Errorf("PrepareClone = %q, %v; want the main-checkout error", path, err)
 	}
 }
 
-func TestRemoveBeadDeletedFolder(t *testing.T) {
+func TestCloneState(t *testing.T) {
 	needGit(t)
-	dir, _ := symlinkedClone(t)
-	r := &Repo{Dir: dir}
 	ctx := context.Background()
-	path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+	dir, baseSHA := symlinkedClone(t)
+	r := &Repo{Dir: dir}
+	path, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(path); err != nil {
+	state := func(t *testing.T) State {
+		t.Helper()
+		s, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if got, want := state(t), (State{Head: baseSHA, Clean: true}); got != want {
+		t.Fatalf("a new clone's state = %+v, want %+v", got, want)
+	}
+	work := commit(t, path, "work", map[string]string{"b.txt": "b\n", ".gitignore": "ignored.txt\n"})
+	if err := os.WriteFile(filepath.Join(path, "ignored.txt"), []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.RemoveBead(ctx, "bead-1", "bead/bead-1"); err != nil {
+	if got, want := state(t), (State{Head: work, Clean: true, Ahead: 1}); got != want {
+		t.Fatalf("after a commit, state = %+v, want %+v", got, want)
+	}
+	if got := run(t, dir, "rev-parse", "refs/heads/bead/bead-1"); got != work {
+		t.Errorf("the repository's branch = %s, want the clone's head %s", got, work)
+	}
+	for _, c := range []struct {
+		name string
+		file string // written in the clone, then removed
+		body string
+	}{
+		{"an untracked file", "new.txt", "n\n"},
+		{"a changed file", "b.txt", "changed\n"},
+		{"a merge in progress", filepath.Join(".git", "MERGE_HEAD"), baseSHA + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old, _ := os.ReadFile(filepath.Join(path, c.file))
+			if err := os.WriteFile(filepath.Join(path, c.file), []byte(c.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if state(t).Clean {
+				t.Error("the clone counts as clean")
+			}
+			if old == nil {
+				err = os.Remove(filepath.Join(path, c.file))
+			} else {
+				err = os.WriteFile(filepath.Join(path, c.file), old, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !state(t).Clean {
+				t.Error("the clone does not count as clean again")
+			}
+		})
+	}
+}
+
+func TestMergeBase(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	// setup gives a clone with a commit on b.txt, kept from an earlier run,
+	// and moves origin/main with a commit to file.
+	setup := func(t *testing.T, file string) (*Repo, string) {
+		t.Helper()
+		dir, _ := symlinkedClone(t)
+		r := &Repo{Dir: dir}
+		path, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+		other := cloneOrigin(t, dir)
+		commit(t, other, "main moves", map[string]string{file: "main\n"})
+		run(t, other, "push", "--quiet", "origin", "main")
+		run(t, dir, "fetch", "--quiet", "origin")
+		return r, path
+	}
+	merge := func(t *testing.T, r *Repo) (bool, bool) {
+		t.Helper()
+		replaced, conflicts, err := r.MergeBase(ctx, "bead-1", "bead/bead-1", "origin/main", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return replaced, conflicts
+	}
+
+	t.Run("clean, in a new clone", func(t *testing.T) {
+		r, path := setup(t, "m.txt")
+		if replaced, conflicts := merge(t, r); !replaced || conflicts {
+			t.Fatalf("MergeBase = replaced %v, conflicts %v; want a clean merge in a new clone", replaced, conflicts)
+		}
+		if got := run(t, path, "log", "-1", "--format=%p"); len(strings.Fields(got)) != 2 {
+			t.Errorf("the head is not a merge: parents %q", got)
+		}
+		// The branch has the base now: nothing more to merge.
+		if replaced, conflicts := merge(t, r); replaced || conflicts {
+			t.Errorf("a second MergeBase = replaced %v, conflicts %v; want neither", replaced, conflicts)
+		}
+	})
+
+	t.Run("conflicts are left in place", func(t *testing.T) {
+		r, path := setup(t, "b.txt")
+		if replaced, conflicts := merge(t, r); !replaced || !conflicts {
+			t.Fatalf("MergeBase = replaced %v, conflicts %v; want conflicts in a new clone", replaced, conflicts)
+		}
+		if out := run(t, path, "status", "--porcelain"); !strings.Contains(out, "AA b.txt") {
+			t.Errorf("no conflict left in the clone:\n%s", out)
+		}
+		// An interrupted run's clone, mid-merge, is kept as it is.
+		if replaced, conflicts := merge(t, r); replaced || !conflicts {
+			t.Errorf("a second MergeBase = replaced %v, conflicts %v; want the same clone, still in conflict", replaced, conflicts)
+		}
+	})
+
+	t.Run("uncommitted changes are not thrown away", func(t *testing.T) {
+		r, path := setup(t, "m.txt")
+		if err := os.WriteFile(filepath.Join(path, "edit.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := r.MergeBase(ctx, "bead-1", "bead/bead-1", "origin/main", false); err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+			t.Fatalf("MergeBase = %v; want the uncommitted-changes error", err)
+		}
+		if _, err := os.Stat(filepath.Join(path, "edit.txt")); err != nil {
+			t.Errorf("the uncommitted file is gone: %v", err)
+		}
+	})
+}
+
+func TestRemoveBead(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		name    string
+		prepare func(t *testing.T, r *Repo)
+	}{
+		{"a clone", func(t *testing.T, r *Repo) {
+			if _, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a clone whose folder is gone", func(t *testing.T, r *Repo) {
+			path, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a linked worktree from before clones", func(t *testing.T, r *Repo) {
+			run(t, r.Dir, "worktree", "add", "--quiet", "-b", "bead/bead-1", r.WorktreePath("bead-1"), "origin/main")
+		}},
+		{"a linked worktree whose folder is gone", func(t *testing.T, r *Repo) {
+			run(t, r.Dir, "worktree", "add", "--quiet", "-b", "bead/bead-1", r.WorktreePath("bead-1"), "origin/main")
+			if err := os.RemoveAll(r.WorktreePath("bead-1")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, _ := symlinkedClone(t)
+			r := &Repo{Dir: dir}
+			c.prepare(t, r)
+			if err := r.RemoveBead(ctx, "bead-1", "bead/bead-1"); err != nil {
+				t.Fatal(err)
+			}
+			if r.hasRef(ctx, "refs/heads/bead/bead-1") {
+				t.Error("local branch bead/bead-1 still exists")
+			}
+			if dirExists(r.WorktreePath("bead-1")) {
+				t.Error("the bead's folder still exists")
+			}
+			if out := run(t, dir, "worktree", "list", "--porcelain"); strings.Contains(out, "bead-1") {
+				t.Errorf("worktree still registered:\n%s", out)
+			}
+		})
+	}
+}
+
+// marker is a shell command that leaves a file named name in dir, to plant
+// where git would run it.
+func marker(dir, name string) string { return "touch '" + filepath.Join(dir, name) + "'" }
+
+// ran lists the markers left in dir and removes them.
+func ran(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if r.hasRef(ctx, "refs/heads/bead/bead-1") {
-		t.Error("local branch bead/bead-1 still exists")
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if out := run(t, dir, "worktree", "list", "--porcelain"); strings.Contains(out, "bead-1") {
-		t.Errorf("worktree still registered:\n%s", out)
-	}
+	return got
 }
 
 // TestHooksDoNotRun checks that the git commands the dispatcher runs on a
@@ -363,34 +623,18 @@ func TestHooksDoNotRun(t *testing.T) {
 	dir, _ := symlinkedClone(t)
 	markers := t.TempDir()
 
-	// Each hook leaves a file named after itself in markers.
-	hooks := []string{"pre-push", "post-checkout", "post-merge"}
+	hooks := []string{"post-checkout", "post-merge", "pre-push"}
 	if err := os.Mkdir(filepath.Join(dir, ".husky"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range hooks {
-		script := "#!/bin/sh\ntouch '" + filepath.Join(markers, h) + "'\n"
-		if err := os.WriteFile(filepath.Join(dir, ".husky", h), []byte(script), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".husky", h), []byte("#!/bin/sh\n"+marker(markers, h)+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	run(t, dir, "add", ".husky")
 	run(t, dir, "commit", "--quiet", "-m", "hooks")
 	run(t, dir, "config", "core.hooksPath", ".husky")
-
-	ran := func(t *testing.T) []string {
-		t.Helper()
-		var got []string
-		for _, h := range hooks {
-			if _, err := os.Stat(filepath.Join(markers, h)); err == nil {
-				got = append(got, h)
-				if err := os.Remove(filepath.Join(markers, h)); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		return got
-	}
 
 	// Control: plain git runs every hook, so their absence below is the
 	// override at work and not a hook that cannot run.
@@ -399,58 +643,183 @@ func TestHooksDoNotRun(t *testing.T) {
 	commit(t, dir, "control", map[string]string{"c.txt": "c\n"})
 	run(t, dir, "checkout", "--quiet", "main")
 	run(t, dir, "merge", "--quiet", "--ff-only", "control")
-	if got := ran(t); strings.Join(got, ",") != strings.Join(hooks, ",") {
+	if got := ran(t, markers); !slices.Equal(got, hooks) {
 		t.Fatalf("plain git ran hooks %v, want %v", got, hooks)
 	}
 
 	r := &Repo{Dir: dir}
-	path, err := r.PrepareWorktree(ctx, "bead-1", "bead/bead-1", "main")
+	path, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ran(t); len(got) != 0 {
-		t.Errorf("PrepareWorktree ran hooks %v", got)
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("PrepareClone ran hooks %v", got)
 	}
 
-	configure(t, path)
 	commit(t, path, "work", map[string]string{"b.txt": "b\n"})
-	if err := r.Push(ctx, path, "bead/bead-1"); err != nil {
+	if _, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil {
 		t.Fatal(err)
 	}
-	if got := ran(t); len(got) != 0 {
-		t.Errorf("Push ran hooks %v", got)
+	if err := r.Push(ctx, "bead/bead-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("CloneState and Push ran hooks %v", got)
 	}
 
 	commit(t, dir, "main moves", map[string]string{"m.txt": "m\n"})
-	if conflicts, err := r.MergeBase(ctx, path, "main"); err != nil || conflicts {
+	run(t, dir, "push", "--quiet", "origin", "main")
+	ran(t, markers)
+	if _, conflicts, err := r.MergeBase(ctx, "bead-1", "bead/bead-1", "origin/main", false); err != nil || conflicts {
 		t.Fatalf("MergeBase = %v, %v; want a clean merge", conflicts, err)
 	}
-	if got := ran(t); len(got) != 0 {
+	if got := ran(t, markers); len(got) != 0 {
 		t.Errorf("MergeBase ran hooks %v", got)
 	}
 }
 
-func TestBranchWorktrees(t *testing.T) {
+// TestNothingAClonePlantsRuns checks that nothing a run writes in its clone's
+// .git (hooks, and config that names commands) runs when the dispatcher
+// reads the clone, replaces it, merges the base into it and pushes its work.
+func TestNothingAClonePlantsRuns(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	dir, _ := symlinkedClone(t)
+	r := &Repo{Dir: dir}
+	markers := t.TempDir()
+
+	// plant writes, as a run could, a hook for everything git does here and
+	// config that has git run a command: on status, on reading a file, and
+	// on reaching a remote.
+	plant := func(t *testing.T, path string) {
+		t.Helper()
+		for _, h := range []string{"pre-push", "post-checkout", "post-merge", "pre-commit", "pre-merge-commit", "reference-transaction", "pre-receive", "update", "post-update"} {
+			if err := os.WriteFile(filepath.Join(path, ".git", "hooks", h), []byte("#!/bin/sh\n"+marker(markers, "hook-"+h)+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fsmonitor := filepath.Join(path, ".git", "fsmonitor.sh")
+		if err := os.WriteFile(fsmonitor, []byte("#!/bin/sh\n"+marker(markers, "fsmonitor")+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range map[string]string{
+			"core.fsmonitor":             fsmonitor,
+			"core.sshCommand":            marker(markers, "ssh") + ";",
+			"filter.planted.clean":       marker(markers, "filter-clean") + "; cat",
+			"filter.planted.smudge":      marker(markers, "filter-smudge") + "; cat",
+			"uploadpack.packObjectsHook": marker(markers, "pack-objects") + ";",
+			"core.pager":                 marker(markers, "pager") + "; cat",
+			"diff.external":              marker(markers, "diff"),
+		} {
+			run(t, path, "config", k, v)
+		}
+		if err := os.WriteFile(filepath.Join(path, ".git", "info", "attributes"), []byte("* filter=planted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	path, _, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plant(t, path)
+	// Control: git run in the clone follows what was planted.
+	commit(t, path, "work", map[string]string{"b.txt": "b\n"})
+	run(t, path, "status", "--porcelain")
+	if got := ran(t, markers); !slices.Contains(got, "fsmonitor") || !slices.Contains(got, "hook-pre-commit") || !slices.Contains(got, "filter-clean") {
+		t.Fatalf("git in the clone ran only %v: the plant does not work", got)
+	}
+
+	if s, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil || !s.Clean || s.Ahead != 1 {
+		t.Fatalf("CloneState = %+v, %v", s, err)
+	}
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("CloneState ran %v", got)
+	}
+	if _, isNew, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main"); err != nil || isNew {
+		t.Fatalf("PrepareClone = new %v, %v; want the clone kept", isNew, err)
+	}
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("PrepareClone ran %v", got)
+	}
+	if err := r.Push(ctx, "bead/bead-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("Push ran %v", got)
+	}
+
+	// The base moves: the merge is made in a new clone, without the plant.
+	other := cloneOrigin(t, dir)
+	commit(t, other, "main moves", map[string]string{"m.txt": "m\n"})
+	run(t, other, "push", "--quiet", "origin", "main")
+	run(t, dir, "fetch", "--quiet", "origin")
+	if replaced, conflicts, err := r.MergeBase(ctx, "bead-1", "bead/bead-1", "origin/main", false); err != nil || !replaced || conflicts {
+		t.Fatalf("MergeBase = replaced %v, conflicts %v, %v", replaced, conflicts, err)
+	}
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("MergeBase ran %v", got)
+	}
+
+	// origin's branch moves past a planted clone: it is replaced.
+	plant(t, path)
+	if _, err := r.CloneState(ctx, "bead-1", "bead/bead-1", "origin/main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Push(ctx, "bead/bead-1"); err != nil {
+		t.Fatal(err)
+	}
+	run(t, other, "fetch", "--quiet", "origin")
+	run(t, other, "checkout", "--quiet", "-b", "bead/bead-1", "origin/bead/bead-1")
+	commit(t, other, "remote work", map[string]string{"r.txt": "r\n"})
+	run(t, other, "push", "--quiet", "origin", "bead/bead-1")
+	run(t, dir, "fetch", "--quiet", "origin")
+	if _, isNew, err := r.PrepareClone(ctx, "bead-1", "bead/bead-1", "main"); err != nil || !isNew {
+		t.Fatalf("PrepareClone = new %v, %v; want a new clone", isNew, err)
+	}
+	plant(t, path)
+	if err := r.RemoveBead(ctx, "bead-1", "bead/bead-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(t, markers); len(got) != 0 {
+		t.Errorf("replacing and removing the clone ran %v", got)
+	}
+}
+
+func TestBeadClones(t *testing.T) {
 	needGit(t)
 	dir, base := symlinkedClone(t)
 	r := &Repo{Dir: dir}
 	ctx := context.Background()
-	if _, err := r.PrepareWorktree(ctx, "bead-1", "bead/other", "main"); err != nil {
+	if got, err := r.BeadClones(); err != nil || len(got) != 0 {
+		t.Fatalf("BeadClones with none = %v, %v; want none", got, err)
+	}
+	if _, _, err := r.PrepareClone(ctx, "bead-1", "bead/other", "main"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.CheckoutDetached(ctx, r.ReviewPath("bead-1"), base); err != nil {
 		t.Fatal(err)
 	}
-	// A worktree outside WorktreesDir is not a bead's.
+	if got := run(t, r.ReviewPath("bead-1"), "rev-parse", "HEAD"); got != base || !isClone(r.ReviewPath("bead-1")) {
+		t.Errorf("the detached clone is at %s, want %s", got, base)
+	}
+	// A linked worktree from before clones is listed too; one outside
+	// WorktreesDir is not a bead's.
+	run(t, dir, "worktree", "add", "--quiet", "-b", "bead/old", r.WorktreePath("bead-0"), "main")
 	run(t, dir, "worktree", "add", "--quiet", "-b", "elsewhere", filepath.Join(t.TempDir(), "elsewhere"), "main")
 
-	got, err := r.BranchWorktrees(ctx)
+	// A clone whose removal stopped halfway has no HEAD left.
+	if err := os.MkdirAll(filepath.Join(r.WorktreePath("bead-2"), "left"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.BeadClones()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Worktree{{Name: "bead-1", Branch: "bead/other"}}
+	want := []BeadClone{{Name: "bead-0", Branch: "bead/old"}, {Name: "bead-1", Branch: "bead/other"}, {Name: "bead-2"}}
 	if !slices.Equal(got, want) {
-		t.Errorf("BranchWorktrees = %v, want %v", got, want)
+		t.Errorf("BeadClones = %v, want %v", got, want)
 	}
 }
 

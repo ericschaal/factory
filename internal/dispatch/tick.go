@@ -158,9 +158,9 @@ func (d *Dispatcher) closeDoneEpics(ctx context.Context, r *Repo, open []beads.B
 // worktree or a branch is looked up. One that fails again is logged and
 // tried next tick.
 func (d *Dispatcher) cleanLeftovers(ctx context.Context, r *Repo, listed []beads.Bead) {
-	wts, err := r.Git.BranchWorktrees(ctx)
+	wts, err := r.Git.BeadClones()
 	if err != nil {
-		d.logf("%s: list worktrees: %v", r.Name, err)
+		d.logf("%s: list clones: %v", r.Name, err)
 		return
 	}
 	branches, err := r.Git.BeadBranches(ctx)

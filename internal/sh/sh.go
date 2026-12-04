@@ -62,10 +62,18 @@ func (e *Error) Error() string {
 
 // Run runs name args in dir and returns stdout.
 func Run(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, error) {
+	return RunEnv(ctx, dir, nil, stdin, name, args...)
+}
+
+// RunEnv is Run with env, KEY=value, added to the environment.
+func RunEnv(ctx context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	cmd := Command(ctx, name, args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

@@ -173,7 +173,7 @@ func (d *Dispatcher) stopRefines() {
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, wt, charter string, all []beads.Bead, slots int) {
 	defer d.refineWG.Done()
 	notice, failure, res, applied := d.refineRound(ctx, r, id, wt, charter, all, slots)
-	r.Git.RemoveWorktree(ctx, wt)
+	_ = r.Git.RemoveClone(ctx, wt)
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
