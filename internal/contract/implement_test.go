@@ -167,7 +167,7 @@ func TestImplementBriefUnpushedCommits(t *testing.T) {
 }
 
 func TestImplementBriefStoppedModel(t *testing.T) {
-	const needle = "stopped at a usage limit"
+	const needle = "was stopped before it finished"
 	cases := []struct {
 		name  string
 		mode  string
@@ -177,15 +177,18 @@ func TestImplementBriefStoppedModel(t *testing.T) {
 		{"no stopped run", "new", "", nil},
 		{"whitespace stopped model", "new", "  \t\n ", nil},
 		{"new run took over", "new", "claude:claude-sonnet-5-5",
-			[]string{"A run on claude:claude-sonnet-5-5 stopped at a usage limit", "commits", "edits", "in the worktree"}},
+			[]string{"A run on claude:claude-sonnet-5-5 was stopped before it finished", "commits", "edits", "in the worktree"}},
 		{"changes run took over", "changes", "agy:gemini-4",
-			[]string{"A run on agy:gemini-4 stopped at a usage limit", "commits", "edits", "in the worktree"}},
+			[]string{"A run on agy:gemini-4 was stopped before it finished", "commits", "edits", "in the worktree"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			in := implementInput(c.mode)
 			in.StoppedModel = c.model
 			brief := in.Brief()
+			if strings.Contains(brief, "usage limit") {
+				t.Errorf("brief mentions usage limit:\n%s", brief)
+			}
 			var matches []string
 			for _, ln := range strings.Split(brief, "\n") {
 				if strings.Contains(ln, needle) {
