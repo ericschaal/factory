@@ -49,8 +49,8 @@ func (c *Claude) Args(s Spec) []string {
 		// from its folder, where it could have written them. --add-dir would
 		// make s.AddDirs writable in the sandbox: the settings let it read them.
 		args = append(args, "--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(s))
-		// The settings hold the file-editing tools to the run's folder.
-		s.AllowedTools = slices.DeleteFunc(slices.Clone(s.AllowedTools), isFileEdit)
+		// The settings hold the file tools to the run's folders.
+		s.AllowedTools = slices.DeleteFunc(slices.Clone(s.AllowedTools), func(t string) bool { return isFileEdit(t) || isFileRead(t) })
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + SandboxNote)
 	} else {
 		for _, d := range s.AddDirs {

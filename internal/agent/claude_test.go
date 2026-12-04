@@ -212,7 +212,7 @@ func TestArgsPutPromptLast(t *testing.T) {
 // The command line of each run the factory starts, as it was when the
 // dispatcher wrote the slash command into the prompt itself. A run that is
 // not confined starts in the sandbox: its settings stand in for --add-dir and
-// for the file-editing tools.
+// for the file tools.
 func TestArgs(t *testing.T) {
 	job := Spec{Dir: "/w/b-1", Model: "claude-opus-5-5", Skill: "implement-bead", Prompt: "/r/brief.md", SessionID: "s-1", JSONSchema: "{}",
 		AddDirs: []string{"/r", "/w"}, AllowedTools: []string{"Read", "Edit", "Write", "Bash"}, DisallowedTools: []string{"Bash(bd:*)"}, PluginDir: "/p"}
@@ -225,7 +225,7 @@ func TestArgs(t *testing.T) {
 		{"job", job,
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-1", "--plugin-dir", "/p",
 				"--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(job), "--json-schema", "{}",
-				"--append-system-prompt", SandboxNote, "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Read,Bash", "--", "/factory:implement-bead /r/brief.md"}},
+				"--append-system-prompt", SandboxNote, "--disallowedTools", "Bash(bd:*)", "--allowedTools", "Bash", "--", "/factory:implement-bead /r/brief.md"}},
 		{"repair turn", repair,
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--resume", "s-1",
 				"--setting-sources", "user", "--strict-mcp-config", "--settings", claudeSandbox(repair), "--json-schema", "{}",

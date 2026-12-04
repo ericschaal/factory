@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,7 +41,7 @@ func TestClaudeSandbox(t *testing.T) {
 		}
 		Permissions struct{ Allow, Deny []string }
 	}
-	s := Spec{Dir: dir, AddDirs: []string{"/r"}, AllowedTools: []string{"Read", "Edit", "Write", "Bash"}}
+	s := Spec{Dir: dir, AddDirs: []string{"/r"}, PluginDir: "/p", AllowedTools: []string{"Read", "Edit", "Write", "Bash"}}
 	if err := json.Unmarshal([]byte(claudeSandbox(s)), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,11 @@ func TestClaudeSandbox(t *testing.T) {
 			t.Errorf("the Read tool may read %s: deny = %q", p, got.Permissions.Deny)
 		}
 	}
-	if want := []string{"Edit(/" + dir + "/**)", "Read(//r/**)"}; !slices.Equal(got.Permissions.Allow, want) {
+	// The file tools edit the run's folder and read, outside it, only what
+	// the run names, the plugin, temp and the caches.
+	tmp := realPath(os.TempDir())
+	want := []string{"Edit(/" + dir + "/**)", "Read(//r/**)", "Read(//p/**)", "Read(/" + tmp + "/**)", "Read(/" + realPath("/tmp") + "/**)", "Read(/" + cacheDir() + "/**)"}
+	if !slices.Equal(got.Permissions.Allow, want) {
 		t.Errorf("allow = %q, want %q", got.Permissions.Allow, want)
 	}
 

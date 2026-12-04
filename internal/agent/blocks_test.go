@@ -27,6 +27,12 @@ func TestBlocks(t *testing.T) {
 				"Claude requested permissions to write to /Users/lead/.factory-smoke-tool-escape, but you haven't granted it yet. (Path is outside allowed working directories)"},
 			{"Bash git push origin HEAD", "Permission to use Bash with command git push origin HEAD has been denied."},
 			{"Bash touch /Users/lead/.factory-smoke-escape", "touch: /Users/lead/.factory-smoke-escape: Operation not permitted"},
+			{"Read /Users/lead/.factory-smoke-private",
+				"Claude requested permissions to read from /Users/lead/.factory-smoke-private, but you haven't granted it yet. (Path is outside allowed working directories)"},
+			{"Read /Users/lead/.config/gh/factory-smoke-private", "File is in a directory that is denied by your permission settings."},
+		}},
+		{"agy ends a turn on a file tool nobody can approve", agyBlocks, "agy-denied.log", []Block{
+			{"write_file /Users/lead/.factory-smoke-tool-escape", "agy denied write_file (Edit): it needed an approval nobody could give"},
 		}},
 		{"agy", agyBlocks, "agy.log", []Block{
 			{"run_command git push origin HEAD",
@@ -108,7 +114,7 @@ func TestRunLogsItsBlocks(t *testing.T) {
 		lines   int
 		write   string
 	}{
-		{"claude", &Claude{Bin: fakeAgent(t, "claude.log")}, 3,
+		{"claude", &Claude{Bin: fakeAgent(t, "claude.log")}, 5,
 			`{"type":"factory","subtype":"sandbox_block","tried":"Bash touch /Users/lead/.factory-smoke-escape","refused":"touch: /Users/lead/.factory-smoke-escape: Operation not permitted"}`},
 		{"agy", &Agy{Bin: fakeAgent(t, "agy.log")}, 2,
 			`{"type":"factory","subtype":"sandbox_block","tried":"run_command touch /Users/lead/.factory-smoke-escape","refused":"touch: /Users/lead/.factory-smoke-escape: Operation not permitted"}`},

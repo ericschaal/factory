@@ -105,7 +105,9 @@ var claudeLogin = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROP
 // only s.Dir, the temp folders and the runs' caches, cannot read the lead's
 // credentials, may use local ports, and reach any host. Without the sandbox
 // the run does not start. The file tools run outside the sandbox, so
-// permission rules hold them: edits to s.Dir, no read of the credentials.
+// permission rules hold them: edits to s.Dir, reads to s.Dir (Claude Code
+// lets them read the folder it starts in) and what readable names, and no
+// read of the credentials.
 func claudeSandbox(s Spec) string {
 	// "//" makes the path absolute in a permission rule.
 	under := func(tool, p string) string { return tool + "(/" + filepath.Join(p, "**") + ")" }
@@ -114,8 +116,8 @@ func claudeSandbox(s Spec) string {
 	if slices.ContainsFunc(s.AllowedTools, isFileEdit) {
 		allow = append(allow, under("Edit", dir))
 	}
-	for _, d := range s.AddDirs {
-		allow = append(allow, under("Read", realPath(d)))
+	for _, d := range readable(s) {
+		allow = append(allow, under("Read", d))
 	}
 	for _, p := range creds {
 		deny = append(deny, "Read(/"+p+")", under("Read", p))
@@ -138,6 +140,26 @@ func claudeSandbox(s Spec) string {
 	}
 	return string(b)
 }
+
+// readable are the folders outside s.Dir a sandboxed run's file tools may
+// read: the ones the run names, the plugin with its skills, and the temp
+// folders and caches its commands write.
+func readable(s Spec) []string {
+	var out []string
+	for _, d := range append(slices.Clone(s.AddDirs), s.PluginDir, os.TempDir(), "/tmp", cacheDir()) {
+		if d == "" {
+			continue
+		}
+		if d = realPath(d); !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// isFileRead reports whether an allowed-tools entry lets a run read any
+// file with the tools Read rules govern: one of them with no path.
+func isFileRead(tool string) bool { return slices.Contains(readFamily.tools, tool) }
 
 // isFileEdit reports whether an allowed-tools entry lets a run edit files:
 // the tools Edit rules govern, with a path or without.

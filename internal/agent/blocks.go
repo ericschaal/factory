@@ -122,6 +122,7 @@ func claudeBlocks(in io.Reader) []Block {
 		// Its result: text, or parts with text.
 		ToolUseID string          `json:"tool_use_id"`
 		Content   json.RawMessage `json:"content"`
+		IsError   bool            `json:"is_error"`
 	}
 	var (
 		blocks []Block
@@ -166,10 +167,17 @@ func claudeBlocks(in io.Reader) []Block {
 					}
 					tried[c.ID] = clip(c.Name+" "+what, 500)
 				case "tool_result":
-					if denied[c.ToolUseID] || !strings.HasPrefix(tried[c.ToolUseID], "Bash ") {
+					if denied[c.ToolUseID] {
 						continue
 					}
-					if r := refusedLines(resultText(c.Content)); r != "" {
+					text, r := resultText(c.Content), ""
+					if strings.HasPrefix(tried[c.ToolUseID], "Bash ") {
+						r = refusedLines(text)
+					} else if c.IsError && strings.Contains(text, "denied by your permission settings") {
+						// A deny rule on a file tool's path is reported only here.
+						r = clip(strings.NewReplacer("<tool_use_error>", "", "</tool_use_error>", "").Replace(text), 300)
+					}
+					if r != "" {
 						blocks = append(blocks, Block{Tried: tried[c.ToolUseID], Refused: r})
 					}
 				}
@@ -197,9 +205,11 @@ func resultText(raw json.RawMessage) string {
 }
 
 // agyBlocks reads the blocks of an agy stream-json log: the tool calls agy
-// refused, and the commands whose output says the sandbox stopped them.
+// refused, the commands whose output says the sandbox stopped them, and the
+// actions a turn ended on because nobody could approve them.
 func agyBlocks(in io.Reader) []Block {
 	var blocks []Block
+	last := map[string]string{} // each tool's last call, by tool name
 	logLines(in, func(ln []byte) {
 		var l struct {
 			Step *struct {
@@ -213,11 +223,35 @@ func agyBlocks(in io.Reader) []Block {
 					} `json:"error"`
 				} `json:"tool_info"`
 			} `json:"step_update"`
+			Result *struct {
+				Denied []struct {
+					Action string `json:"action"`
+					Name   string `json:"display_name"`
+				} `json:"denied_actions"`
+			} `json:"result"`
 		}
-		if json.Unmarshal(ln, &l) != nil || l.Step == nil || l.Step.Tool == "" {
+		if json.Unmarshal(ln, &l) != nil {
+			return
+		}
+		if l.Result != nil {
+			// agy names the tool it denied, not the call.
+			for _, d := range l.Result.Denied {
+				tried := last[d.Action]
+				if tried == "" {
+					tried = d.Action
+				}
+				blocks = append(blocks, Block{Tried: tried, Refused: "agy denied " + d.Action + " (" + d.Name + "): it needed an approval nobody could give"})
+			}
+			clear(last)
 			return
 		}
 		st := l.Step
+		if st == nil || st.Tool == "" {
+			return
+		}
+		what := stringArg(st.Info.Parameters, append([]string{"CommandLine", "Command", "Url"}, pathArgs...)...)
+		tried := clip(st.Tool+" "+what, 500)
+		last[st.Tool] = tried
 		refused := ""
 		switch {
 		case st.State == "ERROR" && strings.Contains(strings.ToLower(st.Info.Error.Message), "permission"):
@@ -225,11 +259,9 @@ func agyBlocks(in io.Reader) []Block {
 		case st.State == "DONE" && st.Tool == "run_command":
 			refused = refusedLines(st.Info.Output)
 		}
-		if refused == "" {
-			return
+		if refused != "" {
+			blocks = append(blocks, Block{Tried: tried, Refused: refused})
 		}
-		what := stringArg(st.Info.Parameters, append([]string{"CommandLine", "Command", "Url"}, pathArgs...)...)
-		blocks = append(blocks, Block{Tried: clip(st.Tool+" "+what, 500), Refused: refused})
 	})
 	return blocks
 }

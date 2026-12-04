@@ -229,7 +229,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, wt, charter s
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	model := r.Cfg.Models.Plan.First()
-	spec := agent.Spec{Dir: wt, Skill: "refine-backlog", Prompt: briefPath(r, id),
+	spec := agent.Spec{Dir: wt, Skill: "refine-backlog", Prompt: briefPath(r, id), AddDirs: []string{runDir(r, id)},
 		AllowedTools: []string{"Read", "Grep", "Glob"}, DisallowedTools: refineForbidden,
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	for turn := 0; ; turn++ {
