@@ -166,8 +166,8 @@ func standInDocker(t *testing.T) (calls, env string) {
 	dir := t.TempDir()
 	calls, env = filepath.Join(dir, "calls"), filepath.Join(dir, "env")
 	script := `#!/bin/sh
-echo "$*" | tr '\n' ' ' | sed 's/ $//' >> ` + calls + `
-echo >> ` + calls + `
+line=$(echo "$*" | tr '\n' ' ' | sed 's/ $//')
+printf '%s\n' "$line" >> ` + calls + `
 case "$1" in
 volume)
   case "$*" in *missing*) echo "Error response from daemon: get x: no such volume" >&2; exit 1 ;; esac ;;
@@ -179,7 +179,7 @@ rm)
   *) echo "$3" ;;
   esac ;;
 run)
-  case " $* " in *" --init "*) env > ` + env + `; sleep 30 & wait; exit 0 ;; esac
+  case " $* " in *" --init "*) env > ` + env + `.$$ && mv ` + env + `.$$ ` + env + `; sleep 30 & wait; exit 0 ;; esac
   [ "$2" = --interactive ] && cat > /dev/null
   ;;
 esac
