@@ -46,7 +46,46 @@ type Global struct {
 	Telegram struct {
 		ChatID int64 `toml:"chat_id"`
 	} `toml:"telegram"`
-	Repos []RepoEntry `toml:"repo"`
+	Containers Containers  `toml:"containers"`
+	Repos      []RepoEntry `toml:"repo"`
+}
+
+// Containers is how agent runs get their containers (docs/containers.md).
+type Containers struct {
+	// Mirrors holds each repo's bare mirror, the one host folder runs see:
+	// on a Mac the factory Colima profile shares exactly this folder.
+	Mirrors string `toml:"mirrors"`
+	// ClaudeEnvFile holds CLAUDE_CODE_OAUTH_TOKEN=..., Claude's sign-in.
+	ClaudeEnvFile string `toml:"claude_env_file"`
+	// AgyAuthVolume is a docker volume holding a signed-in ~/.gemini.
+	AgyAuthVolume string `toml:"agy_auth_volume"`
+	// Each run's container's share of the docker host.
+	CPUs   float64 `toml:"cpus"`
+	Memory string  `toml:"memory"`
+	PIDs   int     `toml:"pids"`
+}
+
+// defaults fills in what c leaves out.
+func (c *Containers) defaults() {
+	home, _ := os.UserHomeDir()
+	if c.Mirrors == "" {
+		c.Mirrors = filepath.Join(home, ".factory", "mirrors")
+	}
+	if c.ClaudeEnvFile == "" {
+		c.ClaudeEnvFile = filepath.Join(home, ".config", "factory", "claude-oauth-token")
+	}
+	if c.AgyAuthVolume == "" {
+		c.AgyAuthVolume = "factory-agy-gemini"
+	}
+	if c.CPUs <= 0 {
+		c.CPUs = 4
+	}
+	if c.Memory == "" {
+		c.Memory = "8g"
+	}
+	if c.PIDs <= 0 {
+		c.PIDs = 4096
+	}
 }
 
 // RepoEntry is one registered repo.
@@ -63,6 +102,15 @@ repo_cap = 1
 auto_merge = false
 # Local time for the daily digest. Empty turns it off.
 digest_at = "18:00"
+
+[containers]
+# Agent runs run in containers (docs/containers.md). These are the defaults.
+# mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
+# claude_env_file = "~/.config/factory/claude-oauth-token"   # CLAUDE_CODE_OAUTH_TOKEN=...
+# agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
+# cpus = 4
+# memory = "8g"
+# pids = 4096
 
 [telegram]
 # Your own chat id. The bot token lives in the keychain:
@@ -91,6 +139,7 @@ func LoadGlobal() (*Global, error) {
 	if g.RepoCap < 1 {
 		g.RepoCap = 1
 	}
+	g.Containers.defaults()
 	return g, nil
 }
 

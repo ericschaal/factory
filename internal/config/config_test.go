@@ -120,6 +120,30 @@ func TestGlobalTemplateLoads(t *testing.T) {
 	}
 }
 
+func TestGlobalContainers(t *testing.T) {
+	t.Setenv("FACTORY_HOME", t.TempDir())
+	t.Setenv("HOME", "/home/x")
+	g, err := LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Containers{Mirrors: "/home/x/.factory/mirrors", ClaudeEnvFile: "/home/x/.config/factory/claude-oauth-token",
+		AgyAuthVolume: "factory-agy-gemini", CPUs: 4, Memory: "8g", PIDs: 4096}
+	if g.Containers != want {
+		t.Errorf("defaults %+v, want %+v", g.Containers, want)
+	}
+	body := strings.Replace(globalTemplate, "[containers]\n", "[containers]\ncpus = 2.5\nmirrors = \"/m\"\n", 1)
+	if err := os.WriteFile(GlobalPath(), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if g, err = LoadGlobal(); err != nil {
+		t.Fatal(err)
+	}
+	if g.Containers.CPUs != 2.5 || g.Containers.Mirrors != "/m" || g.Containers.Memory != "8g" {
+		t.Errorf("containers %+v", g.Containers)
+	}
+}
+
 func TestExampleConfigLoads(t *testing.T) {
 	b, err := os.ReadFile("../../config.example.toml")
 	if err != nil {
