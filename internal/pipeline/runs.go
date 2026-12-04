@@ -270,6 +270,10 @@ type Outcome struct {
 // run never started, and a later tick may start it.
 var ErrNetwork = errors.New("network call failed")
 
+// ErrHeadNotFetched marks a PR head the local clone does not have: it was
+// pushed after this tick's fetch, and a later fetch brings it.
+var ErrHeadNotFetched = errors.New("PR head is not fetched yet")
+
 // ErrInfra marks an error of the container runtime (InfraFailure): docker is
 // down, or a network, image or volume it needs is missing.
 var ErrInfra = errors.New("container runtime failed")

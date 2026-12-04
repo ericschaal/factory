@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +127,35 @@ func TestMergeLineQueueEjection(t *testing.T) {
 	v.PR.HeadRefOid, v.Approval.Reviewed = "h2", "h2"
 	if got := at(2 * MergeDeadline); got != "Enqueue" {
 		t.Errorf("new head: %s, want Enqueue", got)
+	}
+}
+
+func TestMergeHeldNotice(t *testing.T) {
+	network := fmt.Errorf("read the PR: %w: %w", ErrNetwork, errors.New("HTTP 502"))
+	unfetched := fmt.Errorf("PR head abc123: %w", ErrHeadNotFetched)
+	unreadable := fmt.Errorf("x-1: metadata factory: %w: bad json", ErrStateUnreadable)
+	other := errors.New("git merge-base: exit status 128")
+	cases := []struct {
+		name         string
+		err          error
+		failedBefore bool
+		want         bool
+	}{
+		{"network, first tick", network, false, false},
+		{"network, second tick in a row", network, true, true},
+		{"unfetched head, first tick", unfetched, false, false},
+		{"unfetched head, second tick in a row", unfetched, true, true},
+		{"unfetched head, observed fine in between", unfetched, false, false},
+		{"unreadable state, first tick", unreadable, false, true},
+		{"unreadable state, second tick", unreadable, true, true},
+		{"other error, first tick", other, false, true},
+		{"other error, second tick", other, true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := MergeHeldNotice(c.err, c.failedBefore); got != c.want {
+				t.Errorf("MergeHeldNotice(%v, %v) = %v, want %v", c.err, c.failedBefore, got, c.want)
+			}
+		})
 	}
 }
