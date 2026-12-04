@@ -106,7 +106,7 @@ func TestPrepareImplementStoppedModel(t *testing.T) {
 				t.Errorf("start.Session = %q, want %q", lr.start.Session, c.wantSession)
 			}
 			brief := files["brief.md"]
-			hasLine := strings.Contains(brief, "stopped at a usage limit")
+			hasLine := strings.Contains(brief, "was stopped before it finished")
 			if hasLine != (c.wantModel != "") {
 				t.Errorf("brief has stopped-run line = %v, want %v:\n%s", hasLine, c.wantModel != "", brief)
 			}

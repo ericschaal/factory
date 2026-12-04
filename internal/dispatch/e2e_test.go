@@ -901,7 +901,7 @@ func TestE2EUsageLimitPausesOnlyItsQuota(t *testing.T) {
 	if takeoverSpec.Dir == "" {
 		t.Fatalf("no implement run recorded for model-b")
 	}
-	if in := h.job(takeoverSpec).Implement.In; in.StoppedModel != "other:model-a" || !strings.Contains(in.Brief(), "A run on other:model-a stopped at a usage limit") {
+	if in := h.job(takeoverSpec).Implement.In; in.StoppedModel != "other:model-a" || !strings.Contains(in.Brief(), "A run on other:model-a was stopped before it finished") {
 		t.Errorf("takeover input StoppedModel=%q, want other:model-a noted in brief:\n%s", in.StoppedModel, in.Brief())
 	}
 	c, err := h.d.Control.Load()
@@ -2823,7 +2823,7 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 				t.Errorf("next run %+v resumed=%v, want %v (stopped run in %s)", next, resumed, c.wantResume, stopped.Dir)
 			}
 			if c.stop != "review" {
-				if in := h.job(next).Implement.In; in.StoppedModel != "" || strings.Contains(in.Brief(), "stopped at a usage limit") {
+				if in := h.job(next).Implement.In; in.StoppedModel != "" || strings.Contains(in.Brief(), "was stopped before it finished") {
 					t.Errorf("resumed or fresh-worktree run got StoppedModel=%q:\n%s", in.StoppedModel, in.Brief())
 				}
 			}
