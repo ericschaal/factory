@@ -871,7 +871,14 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		slices.SortStableFunc(all, func(a, b beads.Bead) int {
 			return cmp.Or(cmp.Compare(rank[b.Stage()], rank[a.Stage()]), strings.Compare(a.ID, b.ID))
 		})
-		queued, unplanned := 0, 0
+		// Only the beads bd ready returns can start (startRuns); the rest of the
+		// queue waits on an open blocker. If the query fails, all count as queued.
+		isReady := map[string]bool{}
+		ready, readyErr := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})
+		for _, x := range ready {
+			isReady[x.ID] = true
+		}
+		queued, depWait, unplanned := 0, 0, 0
 		for _, x := range all {
 			stage := x.Stage()
 			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
@@ -885,8 +892,12 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			if s, err := r.state(ctx, &x); err == nil {
 				pr = s.PR
 			}
-			if state == "queued" && pr == "" {
-				queued++ // not started: counted, not listed
+			if state == "queued" && pr == "" { // not started: counted, not listed
+				if readyErr == nil && !isReady[x.ID] {
+					depWait++
+				} else {
+					queued++
+				}
 				continue
 			}
 			fmt.Fprintf(&rest, "  %-8s %-9s %-14s %q", strings.TrimPrefix(stage, "stage:"), state, x.ID, x.Title)
@@ -898,6 +909,9 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		if queued > 0 {
 			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", queued)
 		}
+		if depWait > 0 {
+			fmt.Fprintf(&rest, "  %d bead(s) waiting on a dependency\n", depWait)
+		}
 		if unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)
 		}
@@ -908,8 +922,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 
 // statusWord says what a pipeline bead is doing now: the lead asked to drop
 // it (dropping), an agent is working on it, someone holds it by hand (a
-// claim, or blocked without a question), it waits for an agent slot
-// (queued), or it waits on CI or the merge line (waiting). A bead waiting on
+// claim, or blocked without a question), it waits to start (queued: Status
+// splits these into waiting for an agent slot and waiting on a dependency), or it waits on CI or the merge line (waiting). A bead waiting on
 // the lead is not in the list.
 func statusWord(b *beads.Bead) string {
 	switch {
