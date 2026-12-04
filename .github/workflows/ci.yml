@@ -9,14 +9,7 @@ jobs:
   go:
     runs-on: ubuntu-latest
     steps:
-      # This repo uses SHA-256 object names, which actions/checkout cannot
-      # fetch, so clone the branch by name.
-      - name: checkout
-        env:
-          TOKEN: ${{ github.token }}
-          REF: ${{ github.head_ref || github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: git clone --quiet --depth 1 --branch "$REF" "https://x-access-token:${TOKEN}@github.com/${REPO}.git" .
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
