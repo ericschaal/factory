@@ -151,6 +151,54 @@ func LeftoverWorkspaces(beads []string, status map[string]string) []string {
 	return out
 }
 
+// Workspace kinds: what follows its repo's prefix in a workspace's id. A
+// bead's and a review's go on with the bead they are for; a repo has one
+// refinement workspace.
+const (
+	WorkspaceBead   = "bead."
+	WorkspaceReview = "review."
+	WorkspaceRefine = "refine"
+)
+
+// workspaceKind reports whether rest, an id with its repo's prefix cut off,
+// names a workspace of one of the kinds.
+func workspaceKind(rest string) bool {
+	if rest == WorkspaceRefine {
+		return true
+	}
+	for _, k := range []string{WorkspaceBead, WorkspaceReview} {
+		if s, ok := strings.CutPrefix(rest, k); ok && s != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// UnregisteredWorkspaces picks, from the ids of the workspaces on the
+// runtime, those of repos that are no longer registered, to remove: no
+// dispatcher will run in them again. prefixes are the registered repos'
+// prefixes, each ending in ".". Only an id shaped like a workspace's, a
+// prefix and a kind, is ever picked: the runtime's volumes are not all the
+// factory's.
+func UnregisteredWorkspaces(ids, prefixes []string) []string {
+	var out []string
+	for _, id := range ids {
+		shaped, registered := false, false
+		for i := 1; i < len(id); i++ {
+			if id[i] == '.' && workspaceKind(id[i+1:]) {
+				shaped = true
+				if slices.Contains(prefixes, id[:i+1]) {
+					registered = true
+				}
+			}
+		}
+		if shaped && !registered {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // Refusal says why DecideReuse refused f.
 func (f WorkspaceFacts) Refusal(branch string) string {
 	if f.HeadIn {

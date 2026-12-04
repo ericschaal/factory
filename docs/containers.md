@@ -31,7 +31,9 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   then finds its clone set up and its session there, which saves a clone,
   a setup and a cold session per round
   ([`pipeline.LeftoverWorkspaces`](../internal/pipeline/container.go)).
-  Reviews and refinements start clean each time.
+  Reviews and refinements start clean each time. A repo that is no longer
+  registered loses its workspaces when the dispatcher starts
+  ([`pipeline.UnregisteredWorkspaces`](../internal/pipeline/container.go)).
 - **The runtime's failures are interruptions, up to a point.** A run
   docker fails is tried again, not counted against the bead, until it has
   happened too often in a row; then the lead is asked

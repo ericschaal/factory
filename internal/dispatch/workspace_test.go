@@ -6,10 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
 )
 
@@ -198,4 +201,28 @@ func (w *fakeWorkspace) Sweep(context.Context) error { return os.MkdirAll(w.root
 func (w *fakeWorkspace) exists(id string) bool {
 	_, err := os.Stat(w.dir(id))
 	return err == nil
+}
+
+// The sweep at the start removes every repo's review and refinement
+// workspaces, and every workspace of a repo no longer registered; it keeps a
+// registered repo's bead workspaces and anything not shaped like a workspace.
+func TestSweepWorkspaces(t *testing.T) {
+	ws := newFakeWorkspace(t.TempDir())
+	for _, id := range []string{"t.bead.t-1", "t.review.t-1", "t.refine", "gone.bead.g-1", "gone.refine", "r1"} {
+		if err := os.MkdirAll(ws.dir(id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := New(&config.Global{}, []*Repo{{Name: "t"}}, nil, nil, nil)
+	d.Workspace = ws
+	if err := d.sweepWorkspaces(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ws.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"r1", "t.bead.t-1"}; !slices.Equal(got, want) {
+		t.Errorf("left %v, want %v", got, want)
+	}
 }

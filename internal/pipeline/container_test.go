@@ -182,6 +182,27 @@ func TestLeftoverWorkspaces(t *testing.T) {
 	}
 }
 
+func TestUnregisteredWorkspaces(t *testing.T) {
+	registered := []string{"factory.", "my.app."}
+	for name, c := range map[string]struct {
+		ids, want []string
+	}{
+		"a registered repo's are kept": {ids: []string{"factory.bead.f-1", "factory.review.f-1", "factory.refine", "my.app.bead.m-2.1"}},
+		"a gone repo's go":             {ids: []string{"old.bead.o-1", "old.review.o-1.3", "old.refine"}, want: []string{"old.bead.o-1", "old.review.o-1.3", "old.refine"}},
+		"a gone repo with dots":        {ids: []string{"my.bead.m-1"}, want: []string{"my.bead.m-1"}},
+		"a gone repo named like a kind": {ids: []string{"bead.bead.b-1", "factory.x.refine"},
+			want: []string{"bead.bead.b-1", "factory.x.refine"}},
+		"not a workspace": {ids: []string{"r1", "itest-abc", "old.bead.", "old.review", ".refine", "refine", "old.cache", ""}},
+		"mixed":           {ids: []string{"factory.bead.f-1", "r1", "old.refine"}, want: []string{"old.refine"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := UnregisteredWorkspaces(c.ids, registered); !slices.Equal(got, c.want) {
+				t.Errorf("UnregisteredWorkspaces(%v) = %v, want %v", c.ids, got, c.want)
+			}
+		})
+	}
+}
+
 func TestGuardWorkflows(t *testing.T) {
 	for name, c := range map[string]struct {
 		touched, labels, want []string

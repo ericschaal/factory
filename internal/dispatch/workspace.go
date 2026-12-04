@@ -58,15 +58,15 @@ type Workspace interface {
 // Workspace ids: one per bead for implement runs, kept until the bead closes
 // (pipeline.LeftoverWorkspaces); one per review and refinement round, fresh
 // each time. Each starts with the repo, since docker volumes are shared by
-// every repo.
+// every repo, and goes on with its kind.
 var wsName = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 func wsPrefix(r *Repo) string {
 	return strings.Trim(wsName.ReplaceAllString(r.Name, "-"), "-.") + "."
 }
-func beadWS(r *Repo, bead string) string   { return wsPrefix(r) + "bead." + bead }
-func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + "review." + bead }
-func refineWS(r *Repo) string              { return wsPrefix(r) + "refine" }
+func beadWS(r *Repo, bead string) string   { return wsPrefix(r) + pipeline.WorkspaceBead + bead }
+func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + pipeline.WorkspaceReview + bead }
+func refineWS(r *Repo) string              { return wsPrefix(r) + pipeline.WorkspaceRefine }
 
 // Host refs of a bead's workspace: headRef holds its branch's head as last
 // fetched from it; baseRef what a bundle of its branch starts from, a commit
@@ -152,23 +152,35 @@ func (d *Dispatcher) prepareSpec(ctx context.Context, r *Repo, id, ws, model str
 
 // sweepWorkspaces removes, at the dispatcher's start, what stopped runs left:
 // agent containers, and every repo's review and refinement workspaces, which
-// no run resumes.
+// no run resumes; and every workspace of a repo no longer registered
+// (pipeline.UnregisteredWorkspaces), which no dispatcher runs in again.
 func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	if err := d.Workspace.Sweep(ctx); err != nil {
 		return err
 	}
-	var errs []error
+	all, err := d.Workspace.List(ctx, "")
+	if err != nil {
+		return err
+	}
+	var prefixes, gone []string
 	for _, r := range d.Repos {
-		for _, prefix := range []string{wsPrefix(r) + "review.", refineWS(r)} {
-			ids, err := d.Workspace.List(ctx, prefix)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			for _, id := range ids {
-				errs = append(errs, d.Workspace.Remove(ctx, id))
+		prefixes = append(prefixes, wsPrefix(r))
+		for _, id := range all {
+			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || id == refineWS(r) {
+				gone = append(gone, id)
 			}
 		}
+	}
+	var errs []error
+	for _, id := range gone {
+		errs = append(errs, d.Workspace.Remove(ctx, id))
+	}
+	for _, id := range pipeline.UnregisteredWorkspaces(all, prefixes) {
+		if err := d.Workspace.Remove(ctx, id); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		d.logf("removed workspace %s: its repo is no longer registered", id)
 	}
 	return errors.Join(errs...)
 }
@@ -176,14 +188,15 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 // leftoverWorkspaces is pipeline.LeftoverWorkspaces of the repo's bead
 // workspaces. lookUp reads a bead's status into status.
 func (d *Dispatcher) leftoverWorkspaces(ctx context.Context, r *Repo, status map[string]string, lookUp func(string)) []string {
-	ids, err := d.Workspace.List(ctx, wsPrefix(r)+"bead.")
+	prefix := wsPrefix(r) + pipeline.WorkspaceBead
+	ids, err := d.Workspace.List(ctx, prefix)
 	if err != nil {
 		d.logf("%s: list workspaces: %v", r.Name, err)
 		return nil
 	}
 	var beadsWith []string
 	for _, id := range ids {
-		b := strings.TrimPrefix(id, wsPrefix(r)+"bead.")
+		b := strings.TrimPrefix(id, prefix)
 		lookUp(b)
 		beadsWith = append(beadsWith, b)
 	}
