@@ -50,6 +50,34 @@ func TestOnceDeduplicatesAcrossReopen(t *testing.T) {
 	}
 }
 
+func TestSeenEventAcrossReopen(t *testing.T) {
+	repo := t.TempDir()
+	at := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+
+	l := openAt(t, repo, at)
+	if l.SeenEvent("demo-1", BeadFiled) {
+		t.Fatalf("SeenEvent before Add = true; want false")
+	}
+	if err := l.Add(Event{Bead: "demo-1", Event: BeadFiled, Detail: "stage:implement"}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	reopened := openAt(t, repo, at.Add(time.Hour))
+	for name, log := range map[string]*Log{"live": l, "reopened": reopened} {
+		t.Run(name, func(t *testing.T) {
+			if !log.SeenEvent("demo-1", BeadFiled) {
+				t.Errorf("SeenEvent(demo-1, bead.filed) = false; want true")
+			}
+			if log.SeenEvent("demo-1", DropRequested) {
+				t.Errorf("SeenEvent(demo-1, drop.requested) = true; want false")
+			}
+			if log.SeenEvent("demo-2", BeadFiled) {
+				t.Errorf("SeenEvent(demo-2, bead.filed) = true; want false")
+			}
+		})
+	}
+}
+
 func TestOpenSetsFirstToOldestEvent(t *testing.T) {
 	repo := t.TempDir()
 	oldest := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
