@@ -4,6 +4,7 @@ import (
 	"context"
 	"html"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -805,6 +806,74 @@ func TestE2EDropRetryNamesPutBackDependents(t *testing.T) {
 	}
 	if strings.Contains(notice, neverStaged) {
 		t.Errorf("drop notice names %s, which never had a stage:\n%s", neverStaged, notice)
+	}
+}
+
+// A drop whose label strip fails leaves the bead open with its request, so
+// the next tick retries it: the bead ends closed with no pipeline labels, and
+// is logged as dropped once.
+func TestE2EDropRetriedAfterStripFails(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Strip", "s.txt", "s\n")
+	// The wrapper fails the first update that takes stage:implement off.
+	flag := filepath.Join(t.TempDir(), "fail-strip")
+	bin := filepath.Join(t.TempDir(), "bd")
+	body := "#!/bin/sh\nif [ -f " + flag + " ]; then up=; for a; do [ \"$a\" = update ] && up=1; " +
+		"[ -n \"$up\" ] && [ \"$a\" = " + beads.StageImplement + " ] && { rm -f " + flag + "; echo 'database is locked' >&2; exit 1; }; done; fi\nexec bd \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+	h.request(id)
+	h.tick()
+	if exists(flag) {
+		t.Fatal("the strip was never tried")
+	}
+	if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) || b.Stage() != beads.StageImplement {
+		t.Fatalf("after the failed strip: status %s, labels %v; want open with its stage and request", b.Status, b.Labels)
+	}
+	h.tick()
+	h.assertDroppedUnpushed(id)
+	if n := h.closedEvents(id, "dropped"); n != 1 {
+		t.Errorf("%d dropped events, want 1", n)
+	}
+}
+
+// A drop of a bead whose PR was closed on GitHub, which carries no request,
+// keeps its stage while bd close fails, so the next tick retries it: the bead
+// ends closed with no pipeline labels, and is logged as dropped once.
+func TestE2EPRClosedDropRetriedAfterCloseFails(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Closed")
+	// The wrapper fails the first bd close.
+	flag := filepath.Join(t.TempDir(), "fail-close")
+	bin := filepath.Join(t.TempDir(), "bd")
+	body := "#!/bin/sh\nif [ -f " + flag + " ]; then for a; do [ \"$a\" = close ] && { rm -f " + flag +
+		"; echo 'database is locked' >&2; exit 1; }; done; fi\nexec bd \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+	h.gh.mu.Lock()
+	h.gh.find("1").state = "CLOSED"
+	h.gh.mu.Unlock()
+	h.tick()
+	if exists(flag) {
+		t.Fatal("the close was never tried")
+	}
+	if b := h.show(id); b.Status == "closed" || b.Stage() == "" {
+		t.Fatalf("after the failed close: status %s, labels %v; want open with its stage", b.Status, b.Labels)
+	}
+	h.tick()
+	h.assertDropped(id)
+	if n := h.closedEvents(id, "dropped"); n != 1 {
+		t.Errorf("%d dropped events, want 1", n)
 	}
 }
 

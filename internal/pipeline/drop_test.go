@@ -132,6 +132,51 @@ func TestDropLabels(t *testing.T) {
 	}
 }
 
+func TestDropLabelsSplit(t *testing.T) {
+	cases := []struct {
+		name          string
+		labels        []string
+		before, after []string
+	}{
+		{name: "none"},
+		{
+			name:   "stage and drop-requested",
+			labels: []string{"area:cli", beadtype.StageImplement, beadtype.DropRequested, "size:s"},
+			before: []string{beadtype.StageImplement},
+			after:  []string{beadtype.DropRequested},
+		},
+		{
+			name:   "waiting on the lead",
+			labels: []string{beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested, beadtype.TierAdvanced},
+			before: []string{beadtype.StageReview, beadtype.NeedsHuman},
+			after:  []string{beadtype.DropRequested},
+		},
+		{
+			name:   "only drop-requested left",
+			labels: []string{"area:ui", beadtype.DropRequested},
+			after:  []string{beadtype.DropRequested},
+		},
+		{
+			name:   "no request: stage kept until closed",
+			labels: []string{"area:cli", beadtype.StageCI},
+			after:  []string{beadtype.StageCI},
+		},
+		{
+			name:   "no request, waiting on the lead",
+			labels: []string{beadtype.StageReview, beadtype.NeedsHuman, "size:m"},
+			after:  []string{beadtype.StageReview, beadtype.NeedsHuman},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before, after := DropLabelsSplit(&beadtype.Bead{Labels: c.labels})
+			if !slices.Equal(before, c.before) || !slices.Equal(after, c.after) {
+				t.Errorf("DropLabelsSplit(%v) = %v, %v; want %v, %v", c.labels, before, after, c.before, c.after)
+			}
+		})
+	}
+}
+
 func TestClosedAs(t *testing.T) {
 	cases := []struct{ name, reason, want string }{
 		{"merged", MergedReason("https://github.com/o/r/pull/7", "abc"), ClosedMerged},
