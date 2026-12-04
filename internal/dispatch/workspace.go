@@ -157,13 +157,27 @@ func (d *Dispatcher) prepareSpec(ctx context.Context, r *Repo, id, ws, model str
 }
 
 // probeSpec readies spec to probe the usage limit on scope in a new
-// workspace of the first repo's, with no clone: any repo's image has the
-// agents. It returns what removes the workspace.
+// workspace with no clone, of the first repo whose image it gets: any
+// repo's image has the agents, and one repo's may fail to build. It returns
+// what removes the workspace.
 func (d *Dispatcher) probeSpec(ctx context.Context, scope, provider string, spec *agent.Spec) (func(), error) {
-	if len(d.Repos) == 0 {
-		return nil, errors.New("no repo to probe in")
+	errs := []error{errors.New("no repo to probe in")}
+	for _, r := range d.Repos {
+		remove, err := d.probeIn(ctx, r, scope, provider, spec)
+		if err == nil {
+			return remove, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
 	}
-	r := d.Repos[0]
+	if len(errs) > 1 {
+		errs = errs[1:]
+	}
+	return nil, errors.Join(errs...)
+}
+
+// probeIn readies spec to probe the usage limit on scope in a new workspace
+// of r's.
+func (d *Dispatcher) probeIn(ctx context.Context, r *Repo, scope, provider string, spec *agent.Spec) (func(), error) {
 	ws := probeWS(r, scope)
 	remove := func() {
 		if err := d.Workspace.Remove(context.WithoutCancel(ctx), ws); err != nil {

@@ -33,6 +33,9 @@ type fakeWorkspace struct {
 	// failClone, when set, fails the clone step of workspace id with the
 	// error it returns, after the volume is made, as a killed step does.
 	failClone func(id string) error
+	// failPrepare, when set, fails Prepare of workspace id with the error it
+	// returns, as a repo whose image fails to build does.
+	failPrepare func(id string) error
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
@@ -136,6 +139,11 @@ func (w *fakeWorkspace) Merge(_ context.Context, r *Repo, id, base, baseCommit, 
 
 // Prepare delivers the inputs into the volume, as the input step does.
 func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *agent.Spec, inputs []string) error {
+	if w.failPrepare != nil {
+		if err := w.failPrepare(id); err != nil {
+			return err
+		}
+	}
 	for _, f := range inputs {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -231,5 +239,49 @@ func TestSweepWorkspaces(t *testing.T) {
 	}
 	if want := []string{"r1", "t.bead.t-1"}; !slices.Equal(got, want) {
 		t.Errorf("left %v, want %v", got, want)
+	}
+}
+
+// A probe asks in the first repo whose workspace it gets, and leaves no
+// workspace behind in any repo; it fails only when every repo does.
+func TestProbeSpecTriesEachRepo(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		broken []string
+		want   string // the repo whose workspace the probe got, "" for none
+	}{
+		{"the first", nil, "a"},
+		{"past a broken one", []string{"a.probe.agy"}, "b"},
+		{"none", []string{"a.probe.agy", "b.probe.agy"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ws := newFakeWorkspace(t.TempDir())
+			ws.failPrepare = func(id string) error {
+				if slices.Contains(c.broken, id) {
+					return fmt.Errorf("image of %s does not build", id)
+				}
+				return nil
+			}
+			d := New(&config.Global{}, []*Repo{{Name: "a"}, {Name: "b"}}, nil, nil, nil)
+			d.Workspace = ws
+			var spec agent.Spec
+			remove, err := d.probeSpec(context.Background(), "agy", "agy", &spec)
+			if c.want == "" {
+				if err == nil {
+					t.Fatal("probeSpec succeeded with every repo broken")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := ws.repo(c.want + ".probe.agy"); spec.Dir != want {
+					t.Errorf("probe in %s, want %s", spec.Dir, want)
+				}
+				remove()
+			}
+			if left, _ := ws.List(context.Background(), ""); len(left) != 0 {
+				t.Errorf("workspaces left: %v", left)
+			}
+		})
 	}
 }
