@@ -117,9 +117,10 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		return nil
 	}
 	open, err := d.digestBeads(ctx, r)
+	var beadsErr string
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
-		return nil
+		beadsErr = err.Error()
 	}
 	var lines []string
 	for _, e := range evs {
@@ -142,6 +143,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		return nil
 	}
 	dg := pipeline.BuildDigest(open, evs, day, d.Now())
+	dg.BeadsErr = beadsErr
 	text := dg.Markdown(prose, d.Now())
 	text = fmt.Sprintf("# %s digest, %s\n\n%s\n", r.Name, day.Format("Mon Jan 2 2006"), strings.TrimSpace(text))
 	p := DigestPath(r, day)
@@ -189,6 +191,10 @@ func digestNotice(ds []repoDigest, retro []pipeline.RetroIssue, now time.Time) n
 		line := fmt.Sprintf("%s: %d closed", d.repo, d.Closed)
 		if usd := d.Spend.USD; usd > 0 {
 			line += fmt.Sprintf(", $%.2f in tokens", usd)
+		}
+		if d.BeadsErr != "" {
+			n.Body = append(n.Body, line+", could not read beads")
+			continue
 		}
 		if w := len(d.Waiting); w > 0 {
 			line += fmt.Sprintf(", %d waiting on you", w)

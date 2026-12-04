@@ -44,6 +44,7 @@ type StuckBead struct {
 type Digest struct {
 	Waiting                   []Waiting   // oldest first
 	Stuck                     []StuckBead // oldest first
+	BeadsErr                  string      // why the open beads could not be read, if they could not
 	Closed, Runs, Escalations int
 	// HandUps are the day's hand-ups to the advanced models; Advanced counts
 	// the open beads labelled tier:advanced.
@@ -238,8 +239,18 @@ func Age(d time.Duration) string {
 	return fmt.Sprintf("%dh", h)
 }
 
+func (d Digest) beadsErrLine() string {
+	if msg := strings.Join(strings.Fields(d.BeadsErr), " "); msg != "" {
+		return "Could not read the beads: " + msg
+	}
+	return "Could not read the beads."
+}
+
 // WaitingMarkdown is the body of "Waiting on Eric".
 func (d Digest) WaitingMarkdown(now time.Time) string {
+	if d.BeadsErr != "" {
+		return d.beadsErrLine()
+	}
 	if len(d.Waiting) == 0 {
 		return "None."
 	}
@@ -256,6 +267,9 @@ func (d Digest) WaitingMarkdown(now time.Time) string {
 
 // StuckMarkdown is the body of "Stuck".
 func (d Digest) StuckMarkdown(now time.Time) string {
+	if d.BeadsErr != "" {
+		return d.beadsErrLine()
+	}
 	if len(d.Stuck) == 0 {
 		return "None."
 	}
@@ -268,8 +282,12 @@ func (d Digest) StuckMarkdown(now time.Time) string {
 
 // NumbersMarkdown is the body of "Numbers".
 func (d Digest) NumbersMarkdown() string {
-	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %d)\n- Token cost: %s",
-		d.Closed, d.Runs, d.Escalations, d.HandUps, d.Advanced, d.Spend.Line())
+	advanced := fmt.Sprintf("%d", d.Advanced)
+	if d.BeadsErr != "" {
+		advanced = "unknown"
+	}
+	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %s)\n- Token cost: %s",
+		d.Closed, d.Runs, d.Escalations, d.HandUps, advanced, d.Spend.Line())
 }
 
 // Line is the spend in one line: the total at API prices, by kind of run,
