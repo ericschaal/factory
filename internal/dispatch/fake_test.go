@@ -62,8 +62,10 @@ type fakeGitHub struct {
 	// PR merge just before ClosePR reaches it.
 	closeErr    string
 	closeMerges bool
-	// prErr, when set, makes reading the PR with this url fail.
-	prErr string
+	// prErr, when set, makes reading the PR with this url fail; findErr
+	// makes FindPR fail.
+	prErr   string
+	findErr string
 }
 
 func (g *fakeGitHub) git(args ...string) (string, error) {
@@ -159,6 +161,9 @@ func (g *fakeGitHub) PR(_ context.Context, ref string) (*github.PR, error) {
 func (g *fakeGitHub) FindPR(_ context.Context, branch string) (*github.PR, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.findErr != "" {
+		return nil, fmt.Errorf("%s", g.findErr)
+	}
 	if p := g.find(branch); p != nil {
 		return g.view(p)
 	}

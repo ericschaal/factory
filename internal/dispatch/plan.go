@@ -201,6 +201,10 @@ func gateWord(gate []string) string {
 	return "none"
 }
 
+// errPRNotOpen is adopt's error when the branch's PR is closed or merged: a
+// lasting state, so retrying the adoption cannot help.
+var errPRNotOpen = errors.New("adopt only open work")
+
 // adopt finds the branch's open PR, or opens one for bead id with its
 // acceptance criteria marked as inferred. The branch itself is left as it is.
 func adopt(ctx context.Context, r *Repo, branch, id, title, description, acceptance string) (*github.PR, error) {
@@ -212,7 +216,7 @@ func adopt(ctx context.Context, r *Repo, branch, id, title, description, accepta
 		return pr, nil
 	}
 	if pr != nil {
-		return nil, fmt.Errorf("branch %s's PR #%d is %s; adopt only open work", branch, pr.Number, strings.ToLower(pr.State))
+		return nil, fmt.Errorf("branch %s's PR #%d is %s; %w", branch, pr.Number, strings.ToLower(pr.State), errPRNotOpen)
 	}
 	body := fmt.Sprintf("Bead: %s — %s\n\n%s\n\n## Acceptance criteria (inferred from the branch)\n%s", id, title,
 		strings.TrimSpace(description), acceptance)
@@ -303,12 +307,20 @@ func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (stri
 			did = "queued at " + b.DraftStage()
 			if branch := b.DraftBranch(); branch != "" {
 				pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
-				if err != nil {
+				switch {
+				case errors.Is(err, errPRNotOpen):
+					// Kept not ready: a later go would fail the same way.
+					u.Status, u.Add = "", nil
+					w.Mode, w.Outcome = "keep", "none"
+					w.Handoff = fmt.Sprintf("the lead said go; not adopted, kept not ready: %v", err)
+					did = "kept, not ready: " + branch + "'s PR is closed or merged"
+				case err != nil:
 					fmt.Fprintf(&out, "%s could not adopt %s, left a draft: %v\n", b.ID, branch, err)
 					continue
+				default:
+					w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
+					w.Handoff = "the lead said go; adopted branch " + branch
 				}
-				w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
-				w.Handoff = "the lead said go; adopted branch " + branch
 			}
 		case pipeline.SettleUnmark:
 			w.Mode, w.Outcome, w.Handoff = "discard", "none", "the lead did not say go; not ready"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -323,5 +324,67 @@ func TestE2EPlanAdoptDraft(t *testing.T) {
 	}
 	if c := count(h.records(o.ID), func(r runrec.Doc) bool { return r.Mode == "adopt" && r.PR == pr.URL && r.Head == pr.HeadRefOid }); c != 1 {
 		t.Errorf("%d adopt records with the PR, want 1", c)
+	}
+}
+
+// Go on a draft whose branch's PR was closed meanwhile keeps the bead not
+// ready, as a later go would fail the same way; a transient error leaves the
+// draft for a later go to retry.
+func TestE2EPlanAdoptDraftPRClosed(t *testing.T) {
+	h := newHarness(t, 0, true)
+	run(t, h.repo, "git", "checkout", "-q", "-b", "gone")
+	writeFile(t, filepath.Join(h.repo, "gone.txt"), "g\n")
+	run(t, h.repo, "git", "add", "gone.txt")
+	run(t, h.repo, "git", "commit", "-qm", "feat: gone")
+	run(t, h.repo, "git", "push", "-q", "origin", "gone")
+	run(t, h.repo, "git", "checkout", "-q", "main")
+	pr, err := h.gh.CreatePR(h.ctx, "gone", "main", "Gone", "by hand")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := h.applyIn("c", contract.Plan{Beads: []contract.PlannedBead{readyBead("g", "Gone")},
+		Adopt: &contract.Adopt{Branch: "gone", Key: "g"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Gone"]
+
+	h.gh.mu.Lock()
+	h.gh.findErr = "network down"
+	h.gh.mu.Unlock()
+	out, err := SettleDrafts(h.ctx, h.r, "c", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); !strings.Contains(out, "could not adopt gone, left a draft") || b.DraftBranch() != "gone" || b.Stage() != "" {
+		t.Fatalf("a transient error: %q, labels %v", out, b.Labels)
+	}
+
+	h.gh.mu.Lock()
+	h.gh.findErr = ""
+	h.gh.find(strconv.Itoa(pr.Number)).state = "CLOSED"
+	h.gh.mu.Unlock()
+	out, err = SettleDrafts(h.ctx, h.r, "c", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := id + " kept, not ready: gone's PR is closed or merged"; !strings.Contains(out, want) {
+		t.Errorf("go said %q, want %q", out, want)
+	}
+	b := h.show(id)
+	if len(b.DraftLabels()) != 0 || b.Stage() != "" || b.Status == "closed" {
+		t.Fatalf("after go: status %s, labels %v", b.Status, b.Labels)
+	}
+	if c := count(h.records(id), func(r runrec.Doc) bool {
+		return r.Mode == "keep" && strings.Contains(r.Handoff, "gone") && strings.Contains(r.Handoff, "closed")
+	}); c != 1 {
+		t.Errorf("%d keep records naming the branch, want 1", c)
+	}
+
+	if out, err := SettleDrafts(h.ctx, h.r, "c", true); err != nil || out != "" {
+		t.Errorf("a second go: %q, %v", out, err)
+	}
+	if after := h.show(id); !slices.Equal(after.Labels, b.Labels) || after.Status != b.Status {
+		t.Errorf("a second go changed the bead: %v → %v", b.Labels, after.Labels)
 	}
 }
