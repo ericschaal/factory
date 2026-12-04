@@ -453,3 +453,27 @@ func TestBranchWorktrees(t *testing.T) {
 		t.Errorf("BranchWorktrees = %v, want %v", got, want)
 	}
 }
+
+func TestBeadBranches(t *testing.T) {
+	needGit(t)
+	dir := newRepo(t)
+	commit(t, dir, "init", map[string]string{"a": "a"})
+	r := &Repo{Dir: dir}
+	ctx := context.Background()
+	if got, err := r.BeadBranches(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("BeadBranches with none = %v, %v; want none", got, err)
+	}
+	for _, b := range []string{"bead/b-2", "bead/b-1", "feature", "beadlike"} {
+		run(t, dir, "branch", b)
+	}
+	// One checked out in a worktree is listed too.
+	run(t, dir, "worktree", "add", "--quiet", "-b", "bead/b-3", r.WorktreePath("b-3"), "main")
+	got, err := r.BeadBranches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"bead/b-1", "bead/b-2", "bead/b-3"}
+	if !slices.Equal(got, want) {
+		t.Errorf("BeadBranches = %v, want %v", got, want)
+	}
+}
