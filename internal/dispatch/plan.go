@@ -157,11 +157,17 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 // Select is the lead's yes on a Backlog bead: if it may be selected
 // (pipeline.Selectable), it takes its stage, and the risks it names are
 // allowed, in one guarded write; a bead that adopts a branch has the
-// branch's PR found or opened first. It says what it did.
-func Select(ctx context.Context, r *Repo, id string) (string, error) {
+// branch's PR found or opened first. It says what it did. seen is the
+// bead's content (pipeline.Hash) as the lead saw it on the board: a bead
+// that changed since is refused, so the lead never allows what they did
+// not see. "" skips that check, for factory select.
+func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
+	}
+	if seen != "" && pipeline.Hash(b) != seen {
+		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
 	}
 	stage, err := pipeline.Selectable(b)
 	if err != nil {

@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f4f1, #18171a);
+  --panel: light-dark(#ffffff, #232227);
+  --ink: light-dark(#1b1a1c, #ecebef);
+  --muted: light-dark(#66626b, #a9a5ae);
+  --line: light-dark(#e2ded8, #38363d);
+  --teal: light-dark(#0d7680, #4fb7c0);
+  --claret: light-dark(#990f3d, #e2668f);
+  font: 14px/1.45 system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+body { margin: 0; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0; margin-inline-end: auto; }
+label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+.live { color: var(--muted); font-size: 12px; }
+.live.on { color: var(--teal); }
+main { display: grid; grid-template-columns: repeat(7, minmax(220px, 1fr)); gap: 12px; padding: 16px 20px; overflow-x: auto; align-items: start; }
+.col { background: color-mix(in srgb, var(--panel) 55%, transparent); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-height: 120px; display: flex; flex-direction: column; gap: 8px; }
+.col.target { border-color: var(--teal); border-style: dashed; }
+.col.over { background: color-mix(in srgb, var(--teal) 12%, var(--panel)); }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 2px; display: flex; justify-content: space-between; }
+.count { color: var(--muted); font-weight: 400; }
+.bead { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.bead.ready { border-inline-start: 3px solid var(--teal); cursor: grab; }
+.bead.waiting { border-inline-start: 3px solid var(--claret); }
+.meta { display: flex; gap: 8px; color: var(--muted); font-size: 12px; }
+.id { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.title { margin: 4px 0; overflow-wrap: anywhere; }
+.risks { margin: 4px 0; padding-inline-start: 16px; color: var(--claret); font-size: 12px; }
+.flag { margin: 4px 0; color: var(--claret); font-size: 12px; font-weight: 600; }
+.muted { margin: 4px 0; color: var(--muted); font-size: 12px; }
+.actions { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+button { font: inherit; border: 1px solid var(--teal); background: var(--teal); color: white; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+button.link { background: none; border: none; color: var(--muted); padding: 0; text-decoration: underline; }
+.empty { padding: 40px 20px; color: var(--muted); }
+.bad { color: var(--claret); padding: 0 20px; }
+.note { margin: 12px 20px 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }

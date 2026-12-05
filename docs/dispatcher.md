@@ -99,7 +99,8 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
 - **The product owner plans and refines.** It turns requests into beads
   (plan-beads, in `factory plan`) and files them into the Backlog, where
-  they wait with no stage. Selecting a ready bead (`factory select`) is the
+  they wait with no stage. Selecting a ready bead (`factory select`, or a
+  drag on the board `factory board` serves on this machine) is the
   lead's one yes: it gives the bead its stage and allows the risks the bead
   names, and the planner cannot do it
   ([`pipeline.Selectable`](../internal/pipeline/select.go)).
