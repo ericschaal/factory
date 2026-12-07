@@ -16,6 +16,9 @@ export type Bead = {
   selectable?: boolean;
   seen?: string;
   notWhy?: string;
+  parent?: string;
+  epic?: string;
+  updated: string;
 };
 
 export type Ref = { id: string; title: string };

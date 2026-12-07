@@ -63,6 +63,43 @@
     return shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
   }
 
+  type Item = { repo: string; bead: Bead };
+  type Group = { key: string; repo?: string; epic?: string; title: string; items: Item[] };
+
+  // The Backlog by epic: each epic with its beads, then the beads in none.
+  function byEpic(items: Item[]): Group[] {
+    const groups = new Map<string, Group>();
+    const loose: Item[] = [];
+    for (const it of items) {
+      const parent = it.bead.parent;
+      if (!parent) {
+        loose.push(it);
+        continue;
+      }
+      const key = `${it.repo}/${parent}`;
+      const g = groups.get(key) ?? { key, repo: it.repo, epic: parent, title: it.bead.epic || parent, items: [] };
+      g.items.push(it);
+      groups.set(key, g);
+    }
+    const out = [...groups.values()].sort((a, b) => a.title.localeCompare(b.title));
+    if (loose.length) out.push({ key: "", title: "No epic", items: loose });
+    return out;
+  }
+
+  // Collapsed epic groups, kept across visits.
+  let folded = $state<string[]>(JSON.parse(localStorage.getItem("folded") ?? "[]"));
+  function fold(key: string) {
+    folded = folded.includes(key) ? folded.filter((k) => k !== key) : [...folded, key];
+    localStorage.setItem("folded", JSON.stringify(folded));
+  }
+
+  const doneShown = 5;
+  let allDone = $state(false);
+  function latest(items: Item[]) {
+    const sorted = [...items].sort((a, b) => b.bead.updated.localeCompare(a.bead.updated));
+    return allDone ? sorted : sorted.slice(0, doneShown);
+  }
+
   function say(text: string, bad = false) {
     note = { text, bad };
   }
@@ -89,6 +126,20 @@
     dragging = null;
   }
 </script>
+
+{#snippet card({ repo: r, bead }: Item)}
+  <BeadCard
+    {bead}
+    repo={many ? r : ""}
+    open={opened?.repo === r && opened?.id === bead.id}
+    ondragstart={() => (dragging = { repo: r, bead })}
+    ondragend={() => {
+      dragging = null;
+      over = false;
+    }}
+    onopen={() => (opened = { repo: r, id: bead.id })}
+  />
+{/snippet}
 
 <header>
   <h1>Factory board</h1>
@@ -135,19 +186,33 @@
         ondrop={col === "selected" ? onDrop : undefined}
       >
         <h2>{titles[col]} <span class="count">{items.length}</span></h2>
-        {#each items as { repo: r, bead } (r + bead.id)}
-          <BeadCard
-            {bead}
-            repo={many ? r : ""}
-            open={opened?.repo === r && opened?.id === bead.id}
-            ondragstart={() => (dragging = { repo: r, bead })}
-            ondragend={() => {
-              dragging = null;
-              over = false;
-            }}
-            onopen={() => (opened = { repo: r, id: bead.id })}
-          />
-        {/each}
+        {#if col === "backlog"}
+          {#each byEpic(items) as g (g.key)}
+            {@const shut = folded.includes(g.key)}
+            <div class="group">
+              <div class="fold">
+                <button class="link" aria-expanded={!shut} onclick={() => fold(g.key)}>{shut ? "▸" : "▾"} {g.title}</button>
+                <span class="count">{g.items.length}</span>
+                {#if g.epic}
+                  {@const e = { repo: g.repo ?? "", id: g.epic }}
+                  <button class="link" aria-label="Open epic {g.title}" onclick={() => (opened = e)}>open</button>
+                {/if}
+              </div>
+              {#if !shut}
+                {#each g.items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+              {/if}
+            </div>
+          {/each}
+        {:else if col === "done"}
+          {#each latest(items) as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if items.length > doneShown}
+            <button class="link more" onclick={() => (allDone = !allDone)}>
+              {allDone ? `Show the latest ${doneShown}` : `Show all ${items.length}`}
+            </button>
+          {/if}
+        {:else}
+          {#each items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+        {/if}
       </section>
     {/each}
   </main>

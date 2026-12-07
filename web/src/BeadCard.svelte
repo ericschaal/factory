@@ -40,6 +40,7 @@
     <span>P{bead.priority}</span>
     {#if bead.size}<span>{bead.size}</span>{/if}
     {#if bead.type !== "task"}<span>{bead.type}</span>{/if}
+    {#if bead.column === "backlog" && !bead.ready}<span title="Filed for more planning">planning</span>{/if}
   </div>
   <p class="title">{bead.title}</p>
   {#if bead.risks?.length}
@@ -50,6 +51,5 @@
   {#if bead.waiting}<p class="flag">Waits for your answer</p>{/if}
   {#if bead.dropping}<p class="flag">Being dropped</p>{/if}
   {#if bead.holder}<p class="muted">Held by {bead.holder}</p>{/if}
-  {#if bead.column === "backlog" && !bead.ready}<p class="muted">Filed for more planning</p>{/if}
   {#if bead.notWhy}<p class="muted">Can't select: {bead.notWhy}</p>{/if}
 </div>

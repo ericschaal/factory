@@ -30,6 +30,10 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		return nil, err
 	}
 	now := time.Now()
+	titles := map[string]string{}
+	for _, x := range all {
+		titles[x.ID] = x.Title
+	}
 	out := []pipeline.BoardBead{}
 	for i := range all {
 		x := &all[i]
@@ -44,7 +48,9 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 			}
 			x = full
 		}
-		out = append(out, pipeline.Board(x, col))
+		v := pipeline.Board(x, col)
+		v.Epic = titles[x.Parent]
+		out = append(out, v)
 	}
 	return out, nil
 }

@@ -79,6 +79,10 @@ type BoardBead struct {
 	Dropping bool     `json:"dropping,omitempty"` // the lead asked to drop it
 	Holder   string   `json:"holder,omitempty"`   // the run or person holding it
 	Ready    bool     `json:"ready,omitempty"`    // the planner judged it ready
+	Parent   string   `json:"parent,omitempty"`   // its epic
+	Epic     string   `json:"epic,omitempty"`     // its epic's title
+	// Updated is when it last changed, to show the latest Done first.
+	Updated time.Time `json:"updated"`
 	// Selectable: the lead may select it now. Seen is its content as the
 	// board showed it; a select with another Seen is refused. NotWhy says
 	// why a ready bead cannot be selected.
@@ -93,7 +97,7 @@ type BoardBead struct {
 func Board(b *beadtype.Bead, col string) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready)}
+		Ready: b.Has(beadtype.Ready), Parent: b.Parent, Updated: b.UpdatedAt}
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
