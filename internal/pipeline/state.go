@@ -176,7 +176,7 @@ func LoadState(b *beadtype.Bead) (s State, ok bool, err error) {
 		return State{}, false, nil
 	}
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return State{}, true, fmt.Errorf("%s: metadata %s: %w: %v", b.ID, beadtype.MetaKey, ErrStateUnreadable, err)
+		return State{}, true, fmt.Errorf("%s: metadata %s: %w: %w", b.ID, beadtype.MetaKey, ErrStateUnreadable, err)
 	}
 	if s.V != StateVersion {
 		return State{}, true, fmt.Errorf("%s: metadata %s: %w: version %d, this dispatcher reads %d", b.ID, beadtype.MetaKey, ErrStateUnreadable, s.V, StateVersion)

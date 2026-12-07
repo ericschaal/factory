@@ -30,8 +30,8 @@ type refineCmd struct {
 	Repo string `arg:"" optional:"" help:"Registered repo name; default: the repo you are in."`
 }
 
-func (c refineCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+func (c refineCmd) Run() error {
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}

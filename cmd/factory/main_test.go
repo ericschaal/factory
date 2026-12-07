@@ -24,14 +24,14 @@ func TestParseFreeText(t *testing.T) {
 			return len(c.Plan.Goal) == 4 && c.Plan.Goal[2] == "--cap"
 		}},
 		{[]string{"cap", "3"}, func(c cli) bool { return c.Cap.N == 3 }},
-		{[]string{"hook", "pretool"}, func(c cli) bool { return true }},
+		{[]string{"hook", "pretool"}, func(cli) bool { return true }},
 		{[]string{"drop", "x"}, func(c cli) bool { return c.Drop.ID == "x" }},
 		{[]string{"doctor", "--colima-yaml"}, func(c cli) bool { return c.Doctor.ColimaYAML }},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			var c cli
-			if _, err := parse(newParser(&c, context.Background()), tt.args); err != nil {
+			if _, err := parse(newParser(context.Background(), &c), tt.args); err != nil {
 				t.Errorf("%q: %v", tt.args, err)
 			} else if !tt.want(c) {
 				t.Errorf("%q: parsed to %+v", tt.args, c)
@@ -44,7 +44,7 @@ func TestParseFreeText(t *testing.T) {
 			var c cli
 			var out strings.Builder
 			type exited struct{ code int }
-			k := newParser(&c, context.Background(),
+			k := newParser(context.Background(), &c,
 				kong.Writers(&out, &out),
 				kong.Exit(func(code int) { panic(exited{code}) }))
 			defer func() {
@@ -75,7 +75,7 @@ func TestUsageErrorExits2OnStderr(t *testing.T) {
 			var c cli
 			var stdout, stderr strings.Builder
 			type exited struct{ code int }
-			k := newParser(&c, context.Background(),
+			k := newParser(context.Background(), &c,
 				kong.Writers(&stdout, &stderr),
 				kong.Exit(func(code int) { panic(exited{code}) }))
 			defer func() {

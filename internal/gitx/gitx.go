@@ -168,7 +168,7 @@ func (r *Repo) CommitTime(ctx context.Context, sha string) (time.Time, error) {
 	}
 	sec, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("commit time of %s: %v", sha, err)
+		return time.Time{}, fmt.Errorf("commit time of %s: %w", sha, err)
 	}
 	return time.Unix(sec, 0), nil
 }

@@ -36,7 +36,9 @@ func TestClaudeSmoke(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	os.MkdirAll(repo, 0o755)
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	sh(repo, "git", "init", "-q", "-b", "main")
 	sh(repo, "git", "commit", "-q", "--allow-empty", "-m", "init")
 	sh(repo, "bd", "init", "--prefix", "s", "--quiet")

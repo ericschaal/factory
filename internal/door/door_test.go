@@ -19,7 +19,7 @@ type fakeBacklog struct {
 	filed []string
 }
 
-func (f *fakeBacklog) List(_ context.Context, status, _ string) ([]beads.Bead, error) {
+func (f *fakeBacklog) List(context.Context, string, string) ([]beads.Bead, error) {
 	return []beads.Bead{{ID: "c-1", Title: "A bead", Status: "open"}}, nil
 }
 

@@ -25,7 +25,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
-	g, repos, err := load(ctx, true)
+	g, repos, err := load(true)
 	if err != nil {
 		return err
 	}

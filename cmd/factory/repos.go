@@ -17,7 +17,7 @@ import (
 
 // load reads the global config and every registered repo. withPlugin
 // materializes each repo's plugin (only the dispatcher needs it).
-func load(ctx context.Context, withPlugin bool) (*config.Global, []*dispatch.Repo, error) {
+func load(withPlugin bool) (*config.Global, []*dispatch.Repo, error) {
 	g, err := config.LoadGlobal()
 	if err != nil {
 		return nil, nil, err

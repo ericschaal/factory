@@ -245,9 +245,9 @@ func (h *harness) tick() {
 }
 
 // until ticks until cond holds.
-func (h *harness) until(what string, max int, cond func() bool) {
+func (h *harness) until(what string, ticks int, cond func() bool) {
 	h.t.Helper()
-	for i := 0; i < max; i++ {
+	for i := 0; i < ticks; i++ {
 		if cond() {
 			return
 		}
@@ -629,7 +629,7 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 	v := pipeline.View{Bead: h.show(id)}
 	w := h.d.dispatcherRecord(v, runrec.ModeCI, beads.StageChanges, "x", nil)
 	tickGuard := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open"}
-	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, &w, tickGuard); err != beads.ErrGuard {
+	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, &w, tickGuard); !errors.Is(err, beads.ErrGuard) {
 		t.Errorf("tick on a blocked bead: %v", err)
 	}
 	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
@@ -838,7 +838,7 @@ func takenOver(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t, 1, true)
 	h.r.Cfg.Review.MaxRounds = 1
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		rev := approve(in)
 		rev.Verdict = "changes"
 		rev.Changes = []contract.Change{{Kind: "tests", File: "o.txt", Problem: "untested", Fix: "test it"}}
@@ -911,7 +911,7 @@ func TestE2ETimeout(t *testing.T) {
 func TestE2EUsageLimitPausesAndResumes(t *testing.T) {
 	h := newHarness(t, 1, true)
 	limited := true
-	h.be.script = func(s agent.Spec) script {
+	h.be.script = func(agent.Spec) script {
 		if limited {
 			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
 				return agentrun.Result{Err: &agentrun.LimitError{Line: "Claude usage limit reached", Reset: time.Now().Add(time.Hour)}}
@@ -2298,7 +2298,7 @@ func TestE2EReviewRepairsRunOut(t *testing.T) {
 	id := h.bead("Never valid", "n.txt", "n\n")
 	// The retry run may still be writing when the test reads.
 	var turns atomic.Int32
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		turns.Add(1)
 		rev := approve(in)
 		rev.Criteria = rev.Criteria[1:] // never answers criterion 1
@@ -2350,7 +2350,7 @@ func TestE2ETypedImplement(t *testing.T) {
 			}
 		}
 	}
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		if in.Round == 1 {
 			rev := approve(in)
 			rev.Verdict = "changes"
@@ -2404,7 +2404,7 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 	h.alreadyFixed = true
 	id := h.bead("Ask first", "q.txt", "q\n")
 	var changesRuns []contract.ImplementInput
-	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
 		if in.Mode != "changes" {
 			return
 		}
@@ -2415,7 +2415,7 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		rev := approve(in)
 		if in.Round == 1 {
 			rev.Verdict = "changes"
@@ -2442,7 +2442,7 @@ func TestE2EHandUpKeepsReviewItems(t *testing.T) {
 	h.alreadyFixed = true
 	id := h.bead("Hard one", "h.txt", "h\n")
 	var changesRuns []contract.ImplementInput
-	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
 		if in.Mode != "changes" {
 			return
 		}
@@ -2451,7 +2451,7 @@ func TestE2EHandUpKeepsReviewItems(t *testing.T) {
 			out.Outcome, out.Advanced, out.Tested = contract.OutcomeAdvanced, "the fix spans the lock order", ""
 		}
 	}
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		rev := approve(in)
 		if in.Round == 1 {
 			rev.Verdict = "changes"
@@ -2514,7 +2514,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Follow me", "f.txt", "f\n")
-	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		rev := approve(in)
 		rev.Followups = []contract.Followup{{Title: "Trim the input", Type: "bug", Priority: 2, Why: "f.txt keeps trailing spaces"}}
 		return rev
@@ -2741,7 +2741,7 @@ func TestE2EResumeStoppedRun(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 1, false)
-			h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+			h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 				rev := approve(in)
 				if in.Round == 1 { // one fix round
 					rev.Verdict = "changes"

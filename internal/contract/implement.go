@@ -256,7 +256,7 @@ func (r Implement) PRBody(in ImplementInput, filed []string) string {
 
 // Reply renders the PR comment a changes run leaves: the review's items
 // answered by number.
-func (r Implement) Reply(in ImplementInput, marker string) string {
+func (r Implement) Reply(marker string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Changes for the review** (head %s)\n\n%s\n", short(r.Tested), strings.TrimSpace(r.Summary))
 	if len(r.Answers) > 0 {

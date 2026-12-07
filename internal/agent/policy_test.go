@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -242,14 +241,14 @@ func TestProtectHomeSpellings(t *testing.T) {
 func TestLoadPolicy(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good.json")
-	os.WriteFile(good, []byte(`{"dir":"/w","allow":["Read","Bash(git log:*)"]}`), 0o644)
+	writeFile(t, good, `{"dir":"/w","allow":["Read","Bash(git log:*)"]}`)
 	if p, err := LoadPolicy(good); err != nil || p.Dir != "/w" || len(p.Allow) != 2 {
 		t.Fatalf("LoadPolicy = %+v, %v", p, err)
 	}
 	for name, body := range map[string]string{"bad json": `{`, "bad rule": `{"deny":["Bash(git push"]}`} {
 		t.Run(name, func(t *testing.T) {
 			f := filepath.Join(dir, "bad.json")
-			os.WriteFile(f, []byte(body), 0o644)
+			writeFile(t, f, body)
 			if _, err := LoadPolicy(f); err == nil {
 				t.Fatal("no error")
 			}
