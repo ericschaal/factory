@@ -56,7 +56,13 @@ const alwaysProceed = `{"toolPermission":"always-proceed"}`
 // sorted order, so the run's directory is the only one. agy -p takes the
 // next argument as its prompt, so the prompt is attached to it.
 func (a *Agy) Args(s Spec, prompt, settings string) []string {
-	args := []string{"--output-format", "stream-json", "--model", s.Model, "--add-dir", s.Dir, "--settings", settings}
+	return agyArgs(s, prompt, "--add-dir", s.Dir, "--settings", settings)
+}
+
+// agyArgs is the agy command line of a run sent prompt. where, what differs
+// between a host and a container run, goes after the model.
+func agyArgs(s Spec, prompt string, where ...string) []string {
+	args := append([]string{"--output-format", "stream-json", "--model", s.Model}, where...)
 	if s.Resume {
 		args = append(args, "--conversation", s.SessionID)
 	}
@@ -239,14 +245,7 @@ func agyHome(c *Container) []container.SubpathMount {
 // agyCmd is the command a container run starts, sent prompt: agy with every
 // permission, since the container is the boundary.
 func agyCmd(s Spec, prompt string) []string {
-	args := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions"}
-	if s.Resume {
-		args = append(args, "--conversation", s.SessionID)
-	}
-	if s.JSONSchema != "" {
-		args = append(args, "--json-schema", s.JSONSchema)
-	}
-	return append(args, "-p="+prompt)
+	return append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
 }
 
 // ContainerArgs is the docker command line of a run in the container name,

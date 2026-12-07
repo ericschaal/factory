@@ -183,36 +183,47 @@ func (c *Claude) Interactive(s Spec) (*exec.Cmd, error) {
 // Args builds the command line for a confined run on the host: nobody can
 // answer a prompt, so it refuses instead of asking.
 func (c *Claude) Args(s Spec) []string {
+	var dirs, perms, tools []string
+	if s.PluginDir != "" {
+		dirs = append(dirs, "--plugin-dir", s.PluginDir)
+	}
+	for _, d := range s.AddDirs {
+		dirs = append(dirs, "--add-dir", d)
+	}
+	if s.Confined {
+		perms = []string{"--tools", strings.Join(s.Tools, ","), "--permission-mode", "dontAsk", "--strict-mcp-config"}
+	}
+	if len(s.DisallowedTools) > 0 {
+		tools = append(tools, "--disallowedTools", strings.Join(s.DisallowedTools, ","))
+	}
+	if len(s.AllowedTools) > 0 {
+		tools = append(tools, "--allowedTools", strings.Join(s.AllowedTools, ","))
+	}
+	return claudeArgs(s, dirs, perms, tools)
+}
+
+// claudeArgs is the claude -p command line of a run, with what differs
+// between a host and a container run put in its place: dirs after the
+// session flags, perms before the system prompt and tools after it.
+func claudeArgs(s Spec, dirs, perms, tools []string) []string {
 	args := []string{"-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
 	if s.Resume {
 		args = append(args, "--resume", s.SessionID)
 	} else if s.SessionID != "" {
 		args = append(args, "--session-id", s.SessionID)
 	}
-	if s.PluginDir != "" {
-		args = append(args, "--plugin-dir", s.PluginDir)
-	}
-	for _, d := range s.AddDirs {
-		args = append(args, "--add-dir", d)
-	}
+	args = append(args, dirs...)
 	if s.JSONSchema != "" {
 		args = append(args, "--json-schema", s.JSONSchema)
 	}
 	if s.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
 	}
-	if s.Confined {
-		args = append(args, "--tools", strings.Join(s.Tools, ","), "--permission-mode", "dontAsk", "--strict-mcp-config")
-	}
+	args = append(args, perms...)
 	if s.SystemPrompt != "" {
 		args = append(args, "--append-system-prompt", s.SystemPrompt)
 	}
-	if len(s.DisallowedTools) > 0 {
-		args = append(args, "--disallowedTools", strings.Join(s.DisallowedTools, ","))
-	}
-	if len(s.AllowedTools) > 0 {
-		args = append(args, "--allowedTools", strings.Join(s.AllowedTools, ","))
-	}
+	args = append(args, tools...)
 	// The prompt goes after "--": --allowedTools otherwise swallows it.
 	return append(args, "--", prompt(s))
 }
@@ -244,24 +255,8 @@ var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-c
 // image's plugin and every permission, since the container is the boundary.
 // Its credentials come from the container's env file only.
 func claudeCmd(s Spec) []string {
-	args := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
-	if s.Resume {
-		args = append(args, "--resume", s.SessionID)
-	} else if s.SessionID != "" {
-		args = append(args, "--session-id", s.SessionID)
-	}
-	args = append(args, "--plugin-dir", container.PluginDir)
-	if s.JSONSchema != "" {
-		args = append(args, "--json-schema", s.JSONSchema)
-	}
-	if s.MaxTurns > 0 {
-		args = append(args, "--max-turns", strconv.Itoa(s.MaxTurns))
-	}
-	args = append(args, "--permission-mode", "bypassPermissions")
-	if s.SystemPrompt != "" {
-		args = append(args, "--append-system-prompt", s.SystemPrompt)
-	}
-	return append(args, "--", prompt(s))
+	args := claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)
+	return append([]string{"claude"}, args...)
 }
 
 // ContainerArgs is the docker command line of a run in the container name.
@@ -405,6 +400,14 @@ type messageUsage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
+// addTokens adds a message's or a model's token counts to u.
+func addTokens(u *agentrun.Usage, input, output, cacheRead, cacheWrite int64) {
+	u.Input += input
+	u.Output += output
+	u.CacheRead += cacheRead
+	u.CacheWrite += cacheWrite
+}
+
 // parseLog reads a run's stream-json log and fills in the result fields.
 func parseLog(path string, r *agentrun.Result, now time.Time) {
 	f, err := os.Open(path)
@@ -435,10 +438,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 					before, plain = plain, nil
 					for _, m := range rl.Since {
 						r.Usage.CostUSD += m.CostUSD
-						r.Usage.Input += m.InputTokens
-						r.Usage.Output += m.OutputTokens
-						r.Usage.CacheRead += m.CacheReadInputTokens
-						r.Usage.CacheWrite += m.CacheCreationInputTokens
+						addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
 					}
 					clear(unreported)
 				case rl.Type == "assistant" && rl.Message != nil:
@@ -473,10 +473,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 	}
 	for _, m := range unreported {
 		r.Usage.Unpriced = true
-		r.Usage.Input += m.InputTokens
-		r.Usage.Output += m.OutputTokens
-		r.Usage.CacheRead += m.CacheReadInputTokens
-		r.Usage.CacheWrite += m.CacheCreationInputTokens
+		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
 	}
 	resumeFailed := false
 	if last != nil {
