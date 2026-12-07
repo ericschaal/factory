@@ -74,6 +74,16 @@ func (f *fakeRepo) TakeBack(_ context.Context, id string) (string, error) {
 	return id + " is back with you", nil
 }
 
+func (f *fakeRepo) Park(_ context.Context, id, seen string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, fmt.Sprintf("park %s %s", id, seen))
+	if seen != "h1" {
+		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
+	return id + " is parked", nil
+}
+
 func (f *fakeRepo) Drop(_ context.Context, id string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -151,6 +161,10 @@ func TestRefusals(t *testing.T) {
 		{"replan from another site", "POST", "/api/replan", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"a-1","seen":"h1"}`, 403},
 		{"take back", "POST", "/api/takeback", host, s.key, origin, "application/json", body, 200},
 		{"take back from another site", "POST", "/api/takeback", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"park", "POST", "/api/park", host, s.key, origin, "application/json", body, 200},
+		{"park a stale view", "POST", "/api/park", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"park with no view", "POST", "/api/park", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
+		{"park from another site", "POST", "/api/park", host, s.key, "http://evil.example", "application/json", body, 403},
 		{"answer without the key", "POST", "/api/answer", host, "", origin, "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 401},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,7 +189,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1"}
+	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}
