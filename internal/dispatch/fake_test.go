@@ -89,15 +89,13 @@ func (g *fakeGitHub) find(ref string) *fakePR {
 }
 
 // open is called by the fake implement-bead run.
-func (g *fakeGitHub) open(branch string) string {
+func (g *fakeGitHub) open(branch string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if p := g.find(branch); p != nil && p.state == "OPEN" {
-		return g.url(p.number)
+		return
 	}
-	p := &fakePR{number: len(g.prs) + 1, branch: branch, state: "OPEN"}
-	g.prs = append(g.prs, p)
-	return g.url(p.number)
+	g.prs = append(g.prs, &fakePR{number: len(g.prs) + 1, branch: branch, state: "OPEN"})
 }
 
 func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {

@@ -416,8 +416,11 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s: %w", head, pipeline.ErrHeadNotFetched)
 	}
-	merge := b.Stage() == beads.StageMerge
-	if merge || (b.Stage() == beads.StageCI && pipeline.ChecksStalled(v.CI)) {
+	stage := b.Stage()
+	needBase := stage == beads.StageMerge ||
+		(stage == beads.StageCI && pipeline.ChecksStalled(v.CI)) ||
+		((stage == beads.StageCI || stage == beads.StageReview) && v.CI.State == github.CIFail)
+	if needBase {
 		upToDate, err := r.Git.IsAncestor(ctx, base, head)
 		if err != nil {
 			return v, err
@@ -576,7 +579,11 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 				Line: oneLine(a.Reason, 160) + ".", Body: dependents}.Message())
 		}
 	case pipeline.UpdateBranch:
-		d.updateBranch(ctx, r, v, "merged "+r.Cfg.Repo.DefaultBranch+" into the branch; CI reruns, review holds")
+		detail := a.Reason
+		if detail == "" {
+			detail = "merged " + r.Cfg.Repo.DefaultBranch + " into the branch; CI reruns, review holds"
+		}
+		d.updateBranch(ctx, r, v, detail)
 	case pipeline.RestartChecks:
 		d.restartChecks(ctx, r, v, a)
 	case pipeline.Merge:

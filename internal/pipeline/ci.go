@@ -19,10 +19,12 @@ import (
 //     reruns the failed jobs, up to MaxInfraReruns times at the same head,
 //     then asks the lead. Only reruns since the lead's latest answer count,
 //     so the lead's answer reruns the jobs instead of asking again.
-//   - A check failed: it goes straight to the author, who knows the change.
-//     The author fixes it, or judges it flaky and unrelated to the change and
-//     says so in the run record (`flaky:` with the check names, evidence in
-//     the handoff), leaving the head as it is.
+//   - A check failed: if main is green and ahead of the PR, the branch is
+//     updated from main so CI reruns against green main first. Otherwise it
+//     goes straight to the author, who knows the change. The author fixes it,
+//     or judges it flaky and unrelated to the change and says so in the run
+//     record (`flaky:` with the check names, evidence in the handoff), leaving
+//     the head as it is.
 //   - The author called it flaky at this head: the dispatcher reruns the
 //     failed jobs once. If they fail again, the bead goes back to the author,
 //     since it may not be a flake. If GitHub refused the rerun (the failed
@@ -232,6 +234,12 @@ func TriageCI(v View, from string, p Policy) Action {
 		rerunnable = rerunnable && c.RunID() != 0
 		if !c.Infra() {
 			code = append(code, c)
+		}
+	}
+	if v.Main.State == ghtype.CIPass && v.BaseAhead && len(code) > 0 {
+		return UpdateBranch{
+			Head:   head,
+			Reason: fmt.Sprintf("red on a head behind green %s: merged %s into the branch; CI reruns", p.DefaultBranch, p.DefaultBranch),
 		}
 	}
 	names := strings.Join(checkNames(v.CI.Failed), ", ")

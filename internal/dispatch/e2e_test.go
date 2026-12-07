@@ -2132,10 +2132,58 @@ func TestE2ERedMainWaits(t *testing.T) {
 	})
 }
 
+// fixMain lands a fix on main in the fake GitHub, marks main green and makes
+// the PR's check fail until a head holds the fix, as when main broke it.
+func fixMain(t *testing.T, h *harness) string {
+	t.Helper()
+	h.gh.mu.Lock()
+	defer h.gh.mu.Unlock()
+	fix, err := h.gh.git("commit-tree", "main^{tree}", "-p", "main", "-m", "fix: main")
+	if err == nil {
+		_, err = h.gh.git("update-ref", "refs/heads/main", fix)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.gh.mainRed = false
+	h.gh.ci = func(head string, _ int) string {
+		if _, err := h.gh.git("merge-base", "--is-ancestor", fix, head); err != nil {
+			return "fail"
+		}
+		return "pass"
+	}
+	return fix
+}
+
+// A PR fails a check that main failed too, then a fix lands on main and main
+// turns green (factory-s2r). The dispatcher merges main into the branch and
+// CI reruns, so the author never sees a failure the PR inherited.
+func TestE2ERedPRBehindGreenMainIsUpdated(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRed = true
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("red main, then fixed", "m.txt", "m\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+
+	fix := fixMain(t, h)
+	h.until("reviewed", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }); n != 0 {
+		t.Errorf("sent to the author %d times, want none", n)
+	}
+	if _, err := h.gh.git("merge-base", "--is-ancestor", fix, h.headOf(id)); err != nil {
+		t.Errorf("the PR head %s lacks main's fix %s", h.headOf(id), fix)
+	}
+	if h.show(id).Has(beads.NeedsHuman) {
+		t.Errorf("the lead was asked")
+	}
+}
+
 // The factory-dq75 loop: a PR fails a check that main failed too, then a fix
-// lands on main and main turns green. The author's CI run starts with main
-// merged into its workspace, so it fixes the PR against main as it is now
-// and never has to ask the lead to update the branch; done pushes the merge.
+// lands on main, whose own checks still run past pipeline.MainRunLimit, so
+// the PR goes to its author without the dispatcher updating it. The author's
+// CI run starts with main merged into its workspace, so it fixes the PR
+// against main as it is now and never has to ask the lead to update the
+// branch; done pushes the merge.
 func TestE2ECIRunStartsWithTheBaseMergedIn(t *testing.T) {
 	h := newHarness(t, 1, false)
 	h.gh.mainRed = true
@@ -2143,23 +2191,12 @@ func TestE2ECIRunStartsWithTheBaseMergedIn(t *testing.T) {
 	id := h.bead("red main, then fixed", "m.txt", "m\n")
 	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
 
+	fix := fixMain(t, h)
 	h.gh.mu.Lock()
-	fix, err := h.gh.git("commit-tree", "main^{tree}", "-p", "main", "-m", "fix: main")
-	if err == nil {
-		_, err = h.gh.git("update-ref", "refs/heads/main", fix)
-	}
-	h.gh.mainRed = false
-	// Red until a head holds main's fix, as when main broke the check.
-	h.gh.ci = func(head string, _ int) string {
-		if _, err := h.gh.git("merge-base", "--is-ancestor", fix, head); err != nil {
-			return "fail"
-		}
-		return "pass"
-	}
+	h.gh.mainRun = true
 	h.gh.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.tick() // sees main's new head, still running its checks
+	h.d.Now = func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) }
 	var merge []string
 	h.tweak = func(in contract.ImplementInput, _ agent.Spec, _ *contract.Implement) {
 		if in.Mode == "changes" {
