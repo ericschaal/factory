@@ -86,7 +86,7 @@ func TestWriteDigestBeadsError(t *testing.T) {
 	body := string(raw)
 	for _, want := range []string{
 		"## Shipped\nMerged PR #7.",
-		"## Waiting on Eric\nCould not read the beads: bd: db locked",
+		"## Waiting on you\nCould not read the beads: bd: db locked",
 		"## Stuck\nCould not read the beads: bd: db locked",
 		"## In flight\nNone.",
 		"- Beads closed: 1",
