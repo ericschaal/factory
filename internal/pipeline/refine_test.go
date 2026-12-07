@@ -1,11 +1,20 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 )
+
+// stateMeta is bead metadata holding s.
+func stateMeta(s State) map[string]json.RawMessage {
+	s.V = StateVersion
+	raw, _ := json.Marshal(s)
+	return map[string]json.RawMessage{beadtype.MetaKey: raw}
+}
 
 func TestBacklog(t *testing.T) {
 	followUp := []beadtype.Dep{{DependsOn: "x-1", Type: "discovered-from"}}
@@ -21,10 +30,14 @@ func TestBacklog(t *testing.T) {
 		{ID: "e-1", Status: "open", Type: "epic"},
 		{ID: "n-1", Status: "open", Labels: []string{beadtype.NeedsHuman}},
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
-		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},           // waits for the lead's select
-		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}},       // the same, deferred
-		{ID: "p-1", Status: "open", Labels: []string{beadtype.Replan}},          // the planner replans it
-		{ID: "s-1", Status: "deferred", Labels: []string{beadtype.StageReview}}, // set aside in a stage
+		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},                                                 // waits for the lead's select
+		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}},                                             // the same, deferred
+		{ID: "p-1", Status: "open", Labels: []string{beadtype.Replan}},                                                // the planner replans it
+		{ID: "s-1", Status: "deferred", Labels: []string{beadtype.StageReview}},                                       // set aside in a stage
+		{ID: "k-1", Status: "open", Metadata: stateMeta(State{Planning: []contract.Question{{Ask: "?"}}})},            // asks the lead
+		{ID: "k-2", Status: "open", Metadata: stateMeta(State{ReplanFailed: "no plan"})},                              // its planning failed
+		{ID: "k-3", Status: "deferred", Labels: []string{beadtype.SetAside}},                                          // the lead parked it
+		{ID: "k-4", Status: "open", Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":`)}}, // unreadable
 	}
 	got, own := map[string]bool{}, map[string]bool{}
 	for _, b := range Backlog(all) {
@@ -144,6 +157,36 @@ func TestReadySlots(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if got := ReadySlots(c.all, c.slots); got != c.want {
+				t.Errorf("got %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestPlanSlots(t *testing.T) {
+	mk := func(status string, labels ...string) beadtype.Bead {
+		return beadtype.Bead{Type: "task", Status: status, Labels: labels}
+	}
+	asks := mk("open", RefineSent)
+	asks.Metadata = stateMeta(State{Planning: []contract.Question{{Ask: "which?"}}})
+	cases := []struct {
+		name  string
+		all   []beadtype.Bead
+		slots int
+		want  int
+	}{
+		{"idle: every slot", nil, 3, 3},
+		{"work going: one", []beadtype.Bead{mk("open", beadtype.StageImplement)}, 3, 1},
+		{"one with the planner", []beadtype.Bead{mk("deferred", RefineSent, beadtype.Replan)}, 3, 2},
+		{"one asking the lead", []beadtype.Bead{asks}, 1, 0},
+		{"made ready: free again", []beadtype.Bead{mk("open", RefineSent, beadtype.Ready)}, 1, 1},
+		{"parked by the lead: free again", []beadtype.Bead{mk("deferred", RefineSent, beadtype.SetAside)}, 1, 1},
+		{"closed: free again", []beadtype.Bead{mk("closed", RefineSent, beadtype.Replan)}, 1, 1},
+		{"a cap of 0 still allows one", nil, 0, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := PlanSlots(c.all, c.slots); got != c.want {
 				t.Errorf("got %d, want %d", got, c.want)
 			}
 		})

@@ -28,7 +28,9 @@ import (
 
 // RequestReplan sends the planner the lead's answers to bead id's questions,
 // in order, and their note, for the bead as they saw it (seen,
-// pipeline.Hash). It says what happens next.
+// pipeline.Hash); with no questions and nothing to add, it sends the bead
+// to be planned. An answer that parks or closes the bead does that instead,
+// with no planner round (pipeline.PlanSend). It says what happens next.
 func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -45,20 +47,33 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		return "", err
 	}
 	// Nothing new after a failed replan sends the kept answers again.
-	text, err := pipeline.ReplanAnswer(s.Planning, answers, note)
-	retry := err != nil && len(answers) == 0 && strings.TrimSpace(note) == "" && s.ReplanFailed != "" && s.Answer != ""
-	if err != nil && !retry {
-		return "", err
+	retry := len(answers) == 0 && strings.TrimSpace(note) == "" && s.ReplanFailed != "" && s.Answer != ""
+	var send pipeline.Send
+	if !retry {
+		if send, err = pipeline.PlanSend(s.Planning, answers, note, s.PlanRounds); err != nil {
+			return "", err
+		}
 	}
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Add: []string{beads.Replan},
+	switch send.Then {
+	case contract.ThenClose:
+		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
+		return Drop(ctx, r, id)
+	case contract.ThenPark:
+		return park(ctx, r, b, s, "The lead parked it: "+send.Why)
+	}
+	text := send.Answer
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Add: []string{beads.Replan}, Remove: []string{beads.SetAside, pipeline.RefineSent},
 		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})}
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while sending; nothing was sent, look again", id)
 	} else if err != nil {
 		return "", err
 	}
-	if retry {
+	switch {
+	case retry:
 		text = "Sent the planner the same answers again."
+	case text == "":
+		text = "Sent to the planner, to plan it."
 	}
 	_ = r.BD.Comment(ctx, id, "", text)
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanAsked, Detail: oneLine(text, 120)})
@@ -78,7 +93,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 	if err != nil || len(waiting) == 0 {
 		return
 	}
-	b := slices.MinFunc(waiting, func(a, b beads.Bead) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
+	b := pipeline.NextReplan(waiting)
 	ws := refineWS(r)
 	err = r.fetch(ctx)
 	if err == nil {
@@ -259,8 +274,45 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 	return in, nil
 }
 
-// CancelReplan takes bead id back from the planner. A replan already
-// running still files its plan.
+// park sets Backlog bead b, with state s, aside for the lead: deferred,
+// with the planner's questions taken off, and left alone by refinement
+// until the lead sends it to the planner again. why goes on the bead.
+func park(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
+	s.Planning, s.Answer, s.ReplanFailed = nil, "", ""
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: "deferred", Add: []string{beads.SetAside},
+		Remove: []string{beads.Replan}, State: s}
+	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
+		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
+	} else if err != nil {
+		return "", err
+	}
+	_ = r.BD.Comment(ctx, b.ID, "", why)
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: oneLine(why, 120)})
+	return b.ID + " is parked: nothing works on it until you send it to the planner.", nil
+}
+
+// Park sets Backlog bead id aside, for the bead as the lead saw it (seen).
+func Park(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if pipeline.Hash(b) != seen {
+		return "", fmt.Errorf("%s: %w; nothing was done, look again", id, pipeline.ErrStale)
+	}
+	if err := pipeline.Replannable(b); err != nil {
+		return "", fmt.Errorf("%s: %w", id, err)
+	}
+	s, err := r.state(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	return park(ctx, r, b, s, "The lead parked it.")
+}
+
+// CancelReplan takes bead id back from the planner, and refinement leaves
+// it until the lead sends it again. A replan already running still files
+// its plan.
 func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -269,7 +321,7 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if !b.Has(beads.Replan) {
 		return "", fmt.Errorf("%s is not with the planner", id)
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan}}); err != nil {
+	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan}, Add: []string{beads.SetAside}}); err != nil {
 		return "", err
 	}
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})

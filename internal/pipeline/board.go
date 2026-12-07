@@ -81,6 +81,8 @@ type BoardBead struct {
 	Questions    int    `json:"questions,omitempty"`
 	Replanning   bool   `json:"replanning,omitempty"`
 	ReplanFailed string `json:"replanFailed,omitempty"`
+	// Owner is whose turn a Backlog bead is (Owner).
+	Owner string `json:"owner,omitempty"`
 	// Signal is the one thing the board says about it, and Needs that it
 	// waits on the lead: those go first, and only those stand out.
 	Signal string `json:"signal,omitempty"`
@@ -129,6 +131,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return fmt.Sprintf("Ready · %d risks", len(v.Risks)), ToneAct, true
 	case v.Selectable:
 		return "Ready", ToneAct, true
+	case v.Owner == OwnerParked:
+		return "Parked", ToneQuiet, false
+	case v.Owner == OwnerLead && v.Column == ColBacklog:
+		return "Not planned", ToneQuiet, false
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
@@ -161,7 +167,7 @@ func Board(b *beadtype.Bead, col string) BoardBead {
 	}
 	if col == ColBacklog {
 		s, _, _ := LoadState(b) // an unreadable state shows no questions
-		v.Questions, v.Replanning, v.ReplanFailed = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed
+		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
 	}
 	if col == ColBacklog && v.Ready {
 		if _, err := Selectable(b); err != nil {
@@ -198,6 +204,9 @@ type BoardOption struct {
 	Consequence string `json:"consequence"`
 	// Waits: the lead acts first, so the bead keeps waiting for them.
 	Waits bool `json:"waits,omitempty"`
+	// Then: picking it parks or closes the bead (contract.ThenPark,
+	// contract.ThenClose) rather than sending it to the planner.
+	Then string `json:"then,omitempty"`
 }
 
 // Entry is one line of a bead's history: an event or a comment.
@@ -270,7 +279,7 @@ func boardQuestion(q contract.Question) BoardQuestion {
 	bq := BoardQuestion{Ask: q.Ask, Proposal: q.Proposal, Why: q.Why, Pick: q.Pick}
 	for i, o := range q.Options {
 		bq.Options = append(bq.Options, BoardOption{Letter: string(rune('A' + i)), Choice: o.Choice,
-			Consequence: o.Consequence, Waits: o.Lead == contract.LeadActs})
+			Consequence: o.Consequence, Waits: o.Lead == contract.LeadActs, Then: o.Then})
 	}
 	return bq
 }
@@ -303,7 +312,9 @@ type LeadAnswer struct {
 
 // ReplanAnswer renders the lead's answers to the planner's questions qs,
 // in order, and their note, as the planner reads them. An answer may be
-// left out (no choice, no words), but not all of them with no note.
+// left out (no choice, no words), but not all of them with no note, unless
+// the planner asked nothing: then it is "", and the lead only sends the
+// bead to the planner.
 func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string, error) {
 	if len(as) > len(qs) {
 		return "", fmt.Errorf("%d answers to %d questions; look again", len(as), len(qs))
@@ -335,10 +346,57 @@ func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string,
 		}
 		b.WriteString(n + "\n")
 	}
-	if b.Len() == 0 {
+	switch {
+	case b.Len() == 0 && len(qs) == 0:
+		return "", nil
+	case b.Len() == 0:
 		return "", errors.New("answer a question or say what to change")
 	}
 	return "The lead's answers for the planner:\n\n" + b.String(), nil
+}
+
+// Send is what the lead's send on a Backlog bead does.
+type Send struct {
+	// Then is "" to send the bead to the planner, with Answer (which may be
+	// "": plan it with nothing new), or contract.ThenPark or ThenClose, done
+	// at once, with no planner round.
+	Then   string
+	Answer string
+	// Why is the option that parks or closes it, in the lead's words.
+	Why string
+}
+
+// PlanSend decides what the lead's answers as to the planner's questions qs
+// and their note do, after rounds sends with answers. An option that closes
+// the bead wins over one that parks it, and either over the rest; the
+// planner asks at most contract.MaxPlanRounds times.
+func PlanSend(qs []contract.Question, as []LeadAnswer, note string, rounds int) (Send, error) {
+	var send Send
+	for i, a := range as {
+		if i >= len(qs) {
+			break
+		}
+		letter := a.Choice
+		if letter == "ok" {
+			letter = qs[i].Pick
+		}
+		o, ok := qs[i].Choice(letter)
+		if !ok || o.Then == "" || send.Then == contract.ThenClose {
+			continue
+		}
+		send.Then, send.Why = o.Then, o.Choice
+	}
+	if send.Then != "" {
+		return send, nil
+	}
+	text, err := ReplanAnswer(qs, as, note)
+	if err != nil {
+		return Send{}, err
+	}
+	if text != "" && rounds >= contract.MaxPlanRounds {
+		return Send{}, fmt.Errorf("the planner has asked %d times already; park it, drop it, or plan it with the planner in your terminal", rounds)
+	}
+	return Send{Answer: text}, nil
 }
 
 // PlannerSince is when the planner started on the lead's latest answers,
@@ -371,7 +429,7 @@ var said = map[string]string{
 	events.MergeHeld: "Merges held", events.StateUnreadable: "Its state could not be read", events.DropRequested: "You asked to drop it",
 	events.DropFailed: "Dropping failed", events.BeadUnreadied: "No longer ready", events.RefineStarted: "Refinement started",
 	events.RefineMove: "Refined", events.RefineEnded: "Refinement ended", events.RefineNotes: "Refinement notes",
-	events.ReplanAsked: "You sent the planner answers", events.ReplanStarted: "The planner started",
+	events.ReplanAsked: "Sent to the planner", events.ReplanStarted: "The planner started", events.BeadParked: "Parked",
 	events.ReplanEnded: "The planner ended",
 }
 

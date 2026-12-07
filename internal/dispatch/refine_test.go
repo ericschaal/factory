@@ -104,7 +104,7 @@ func TestE2ERefine(t *testing.T) {
 						{ID: cache, Action: "ready", Reason: "small and useful", Spec: spec},
 						{ID: stale, Action: "close", Reason: "fixed by the rewrite"},
 						{ID: mine, Action: "defer", Reason: "not now"},
-						{ID: edited, Action: "update", Reason: "sharper", Spec: &contract.Respec{Title: "Overwritten", Description: "d", Criteria: []string{}, Size: "s", Priority: 3}},
+						{ID: edited, Action: "plan", Reason: "worth doing next"},
 					},
 					Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Priority: 3}},
 					Notes: "Consider closing " + mine + ".",
@@ -149,8 +149,8 @@ func TestE2ERefine(t *testing.T) {
 	if s := h.show(mine).Status; s != "deferred" {
 		t.Errorf("lead's bead %s", s)
 	}
-	if e := h.show(edited); e.Title != "Lead's sharper idea" {
-		t.Errorf("the lead's edit was overwritten: %q", e.Title)
+	if e := h.show(edited); e.Title != "Lead's sharper idea" || e.Has(beads.Replan) {
+		t.Errorf("a move on a bead the lead edited was applied: %q, labels %v", e.Title, e.Labels)
 	}
 	ideas, _ := h.bd.ListFull(h.ctx, "deferred")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {

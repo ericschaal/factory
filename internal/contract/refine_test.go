@@ -26,6 +26,7 @@ func TestRefineCheck(t *testing.T) {
 		InFlight: []InFlightBead{{ID: "q-1", Title: "Being built"}},
 		Titles:   []string{"taken", "dropped earlier"},
 		Ready:    1,
+		Plan:     1,
 	}
 	spec := func(edit ...func(*Respec)) *Respec {
 		s := &Respec{Title: "Do it", Description: "why", Criteria: []string{"a test shows it"}, Design: "x.go. Out of scope: y.", Size: "s", Priority: 2}
@@ -36,6 +37,7 @@ func TestRefineCheck(t *testing.T) {
 	}
 	inFlight, idle := in, in
 	inFlight.Ready, idle.Ready = 0, 2
+	inFlight.Plan, idle.Plan = 0, 2
 	cases := []struct {
 		name string
 		in   RefineInput
@@ -45,7 +47,12 @@ func TestRefineCheck(t *testing.T) {
 		{"ready, close, defer, idea", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "next", Spec: spec()},
 			{ID: "b-1", Action: "close", Reason: "fixed already"}, {ID: "h-1", Action: "defer", Reason: "later"}},
 			Ideas: []Idea{{Title: "Drop dead helper", Type: "chore", Description: "prune", Priority: 3}}}, ""},
-		{"update keeps it waiting", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "sharper", Spec: spec(func(s *Respec) { s.Criteria, s.Design = nil, "" })}}}, ""},
+		{"update keeps it waiting", in, Refine{Moves: []Move{{ID: "f-2", Action: "update", Reason: "sharper", Spec: spec(func(s *Respec) { s.Criteria, s.Design = nil, "" })}}}, ""},
+		{"update the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, "only the planner rewrites it"},
+		{"plan the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "plan", Reason: "next"}}}, ""},
+		{"plan with a spec", in, Refine{Moves: []Move{{ID: "h-1", Action: "plan", Reason: "next", Spec: spec()}}}, "only then"},
+		{"plan past the cap", in, Refine{Moves: []Move{{ID: "h-1", Action: "plan", Reason: "x"}, {ID: "f-2", Action: "plan", Reason: "x"}}}, "at most 1 bead(s) to the planner"},
+		{"plan with no slot", inFlight, Refine{Moves: []Move{{ID: "h-1", Action: "plan", Reason: "x"}}}, "at most 0 bead(s) to the planner"},
 		{"not in backlog", in, Refine{Moves: []Move{{ID: "q-9", Action: "defer", Reason: "x"}}}, "not in the backlog"},
 		{"close an in-flight bead", in, Refine{Moves: []Move{{ID: "q-1", Action: "close", Reason: "x"}}}, "not in the backlog"},
 		{"two moves", in, Refine{Moves: []Move{{ID: "h-1", Action: "defer", Reason: "x"}, {ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, "more than one move"},

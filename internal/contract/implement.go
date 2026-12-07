@@ -115,7 +115,7 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		add("/question: give a question with outcome escalate, and only then")
 	}
 	if r.Question != nil {
-		r.Question.check("/question", &errs)
+		r.Question.check("/question", false, &errs)
 	}
 	if (r.Outcome == OutcomeAdvanced) != (strings.TrimSpace(r.Advanced) != "") {
 		add("/advanced: give the reason with outcome advanced, and only then")

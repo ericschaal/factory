@@ -65,7 +65,17 @@ Each filed question is the decision and why it matters (`ask`), what you
 will do if the lead says OK (`proposal`), two or three options, one of them
 the proposal, and which one you pick and why. Write the proposal and the
 options for a lead who has not read the code. Never put the questions in the
-description: the factory shows them there for people.
+description: the factory shows them there for people. Never use the title or
+the description to talk to the lead either: the title says the change, and
+anything you want from the lead is a question.
+
+Some answers need no more planning. When picking an option means nothing
+should be built now, give it `then`: `park` sets the bead aside until the
+lead sends it to you again, and `close` closes it because there is nothing to
+build (already done, no longer wanted). The board does that at once instead
+of sending the bead back to you, so a question like "keep it parked?" or "it
+is already done, close it?" ends with the lead's pick. Leave `then` out for
+an option that changes the spec.
 
 Put all of a round's questions in one plain message, numbered, so the lead
 can answer them together, each with why it matters and what you recommend:
@@ -153,9 +163,12 @@ need that, say so and leave it out.
   selects the bead its PR is kept or one is opened, and the branch itself is
   never pushed to.
 
-- **replan**: the lead answered a bead's questions on the board, and nobody
-  is there to talk to. The argument is a brief: the bead, the questions you
-  asked, the lead's answers and note, the round, and its epic. Read the
+- **replan**: a bead was sent to you to plan, and nobody is there to talk
+  to. Either the lead answered its questions on the board, or the bead was
+  sent with nothing from the lead (the lead pressed Plan it, or refinement
+  judged it worth doing next). The argument is a brief: the bead, the
+  questions you asked and the lead's answers and note if any, the round, and
+  its epic. Read the
   checkout as usual; you have no factory tools. Return the plan as your
   result, in the plan's schema, and the factory files it.
   - Groom only that bead, by its `id`. If the answers make it too big for
@@ -167,6 +180,9 @@ need that, say so and leave it out.
   - Make it ready if the answers settle it. Otherwise ask only what is still
     open: never ask again what the lead answered, and follow their note. An
     answer in their own words that leaves the choice to you is yours to make.
+  - Sent with nothing from the lead: make it ready if the code settles it,
+    else ask only what blocks it. If the code shows there is nothing to
+    build, ask whether to close it, with an option that closes it.
   - In the last round, ask only what truly blocks the bead.
   - Say in `notes` what you changed and why.
 

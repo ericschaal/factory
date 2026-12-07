@@ -223,7 +223,8 @@ func TestSignal(t *testing.T) {
 		{"one question", asked(1, ""), ColBacklog, "1 question", ToneAsk, true},
 		{"with the planner", with(asked(1, ""), beadtype.Replan), ColBacklog, "With the planner", ToneQuiet, false},
 		{"replan failed", asked(1, "it timed out"), ColBacklog, "Replan failed", ToneAlarm, true},
-		{"filed, nothing asked", beadtype.Bead{Status: "open"}, ColBacklog, "", "", false},
+		{"filed, nothing asked", beadtype.Bead{Status: "open"}, ColBacklog, "Not planned", ToneQuiet, false},
+		{"parked", beadtype.Bead{Status: "deferred"}, ColBacklog, "Parked", ToneQuiet, false},
 		{"selected", with(ready, beadtype.StageImplement), ColSelected, "", "", false},
 		{"implementing", func() beadtype.Bead { b := with(ready, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), ColBuilding, "Implementing", ToneQuiet, false},
 		{"in CI", with(ready, beadtype.StageCI), ColBuilding, "In CI", ToneQuiet, false},
@@ -235,6 +236,50 @@ func TestSignal(t *testing.T) {
 			v := Board(&tt.b, tt.col)
 			if v.Signal != tt.signal || v.Tone != tt.tone || v.Needs != tt.needs {
 				t.Errorf("signal %q %q %v, want %q %q %v", v.Signal, v.Tone, v.Needs, tt.signal, tt.tone, tt.needs)
+			}
+		})
+	}
+}
+
+func TestPlanSend(t *testing.T) {
+	format := contract.Question{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}}
+	done := contract.Question{Ask: "Done by #143?", Pick: "A", Options: []contract.Option{
+		{Choice: "Close it", Then: contract.ThenClose}, {Choice: "Plan it again"}}}
+	later := contract.Question{Ask: "Codex plan yet?", Pick: "A", Options: []contract.Option{
+		{Choice: "Keep it parked", Then: contract.ThenPark}, {Choice: "Make it ready"}}}
+	for _, tt := range []struct {
+		name    string
+		qs      []contract.Question
+		as      []LeadAnswer
+		note    string
+		rounds  int
+		then    string
+		why     string
+		answer  bool
+		wantErr string
+	}{
+		{"an answer goes to the planner", []contract.Question{format}, []LeadAnswer{{Choice: "B"}}, "", 0, "", "", true, ""},
+		{"OK on a close closes", []contract.Question{done}, []LeadAnswer{{Choice: "ok"}}, "", 0, contract.ThenClose, "Close it", false, ""},
+		{"the other option plans", []contract.Question{done}, []LeadAnswer{{Choice: "B"}}, "", 0, "", "", true, ""},
+		{"park", []contract.Question{later, format}, []LeadAnswer{{Choice: "A"}, {Choice: "B"}}, "", 0, contract.ThenPark, "Keep it parked", false, ""},
+		{"close wins over park", []contract.Question{later, done}, []LeadAnswer{{Choice: "A"}, {Choice: "A"}}, "", 0, contract.ThenClose, "Close it", false, ""},
+		{"park past the round cap", []contract.Question{later}, []LeadAnswer{{Choice: "A"}}, "", 2, contract.ThenPark, "Keep it parked", false, ""},
+		{"no questions, nothing to add", nil, nil, "", 0, "", "", false, ""},
+		{"no questions, nothing to add, past the cap", nil, nil, "", 2, "", "", false, ""},
+		{"a third round", []contract.Question{format}, []LeadAnswer{{Choice: "B"}}, "", 2, "", "", false, "asked 2 times"},
+		{"a note past the cap", nil, nil, "Split it.", 2, "", "", false, "asked 2 times"},
+		{"nothing answered", []contract.Question{format}, []LeadAnswer{{}}, "", 0, "", "", false, "answer a question"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := PlanSend(tt.qs, tt.as, tt.note, tt.rounds)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got.Then != tt.then || got.Why != tt.why || (got.Answer != "") != tt.answer {
+				t.Errorf("got %+v, %v; want then %q why %q answer %v", got, err, tt.then, tt.why, tt.answer)
 			}
 		})
 	}

@@ -24,4 +24,16 @@ func TestReplanBrief(t *testing.T) {
 	if !strings.Contains(in.Brief(), "This is the last round") {
 		t.Error("the last round is not said")
 	}
+	t.Run("sent with nothing from the lead", func(t *testing.T) {
+		plan := ReplanInput{ID: "b-3", Title: "Cache the lookup", Type: "task", Priority: 2, Description: "Cache it."}
+		got := plan.Brief()
+		for _, want := range []string{"# Plan b-3", "nothing from the lead", "an option that closes it", "Cache it."} {
+			if !strings.Contains(got, want) {
+				t.Errorf("brief lacks %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "answered") || strings.Contains(got, "## The lead's answers") {
+			t.Errorf("brief says the lead answered:\n%s", got)
+		}
+	})
 }

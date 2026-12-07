@@ -18,6 +18,10 @@ import (
 // refinement makes no other bead ready.
 const Refined = "refined"
 
+// RefineSent labels a bead refinement sent to the planner. While it is the
+// planner's or the lead's turn on it, it counts against PlanSlots.
+const RefineSent = "refine-sent"
+
 // ActorRefine files refinement's own ideas, so a later round may close them.
 const ActorRefine = "factory-refine"
 
@@ -67,12 +71,11 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 	return out
 }
 
+// touchable says whether refinement may act on b: what Sendable allows,
+// and never a bead whose state it cannot read.
 func touchable(b *beadtype.Bead) bool {
-	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Has(beadtype.Replan), b.Stage() != "":
-		return false
-	}
-	return b.Status == "open" || b.Status == "deferred"
+	s, _, err := LoadState(b)
+	return err == nil && (b.Status == "open" || b.Status == "deferred") && Sendable(b, s)
 }
 
 // Hash is a bead's content: what a move rewrites or decides on. A move is
@@ -98,7 +101,7 @@ func Fingerprint(all []beadtype.Bead, slots int) string {
 		keys = append(keys, b.ID+"="+b.Hash)
 	}
 	slices.Sort(keys)
-	keys = append(keys, fmt.Sprintf("ready-slots=%d", ReadySlots(all, slots)))
+	keys = append(keys, fmt.Sprintf("ready-slots=%d", ReadySlots(all, slots)), fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)))
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:])[:16]
 }
@@ -124,6 +127,33 @@ func ReadySlots(all []beadtype.Bead, slots int) int {
 		limit = 1
 	}
 	return max(0, limit-refined)
+}
+
+// PlanSlots is how many beads refinement may send to the planner now, of
+// the repo's run slots: one while other work is queued or in flight, every
+// slot when none is. Its earlier sends count against that while the planner
+// or the lead still has them, so each planner result does not start another
+// send while the lead has questions to answer.
+func PlanSlots(all []beadtype.Bead, slots int) int {
+	sent, other := 0, false
+	for _, b := range all {
+		if b.Status == "closed" {
+			continue
+		}
+		if b.Stage() != "" {
+			other = true
+		}
+		if b.Has(RefineSent) {
+			if s, _, err := LoadState(&b); err != nil || Owner(&b, s) == OwnerPlanner || Owner(&b, s) == OwnerLead {
+				sent++
+			}
+		}
+	}
+	limit := slots
+	if other || limit < 1 {
+		limit = 1
+	}
+	return max(0, limit-sent)
 }
 
 // LastRefine is the last refinement round, as the event log shows it.

@@ -54,6 +54,12 @@ func TestPlanCheck(t *testing.T) {
 		{"a question in code", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
 			b.Questions[0].Proposal = "I'll call parseFlags()."
 		})}}, "reads as code"},
+		{"an option that closes", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
+			b.Questions[0].Options = []Option{{Choice: "Close it", Consequence: "done by #143", Then: ThenClose}, {Choice: "Plan it again", Consequence: "x"}}
+		})}}, ""},
+		{"an option with no such effect", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
+			b.Questions[0].Options = []Option{{Choice: "Ship it", Consequence: "x", Then: "ship"}, {Choice: "Wait", Consequence: "y"}}
+		})}}, "neither park nor close"},
 		{"groom being replanned", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-5" })}}, "being replanned"},
 		{"filed twice", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
 		{"duplicate key", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},

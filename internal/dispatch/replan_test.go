@@ -162,4 +162,46 @@ func TestE2EReplan(t *testing.T) {
 			t.Error("still with the planner after taking it back")
 		}
 	})
+
+	t.Run("an answer that parks, then Plan it", func(t *testing.T) {
+		later := asking("z", "Archive old runs")
+		later.Questions = []contract.Question{{Proposal: "I'll archive runs older than a year.", Ask: "Archive now?",
+			Options: []contract.Option{{Choice: "Now", Consequence: "smaller history"}, {Choice: "Not now", Consequence: "nothing changes", Then: contract.ThenPark}},
+			Pick:    "A", Why: "the history is slow."}}
+		ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{later}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ids["Archive old runs"]
+		d, _ := board.Bead(h.ctx, id)
+		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "B"}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		b := h.show(id)
+		s, _, _ := pipeline.LoadState(b)
+		if b.Status != "deferred" || !b.Has(beads.SetAside) || b.Has(beads.Replan) || len(s.Planning) != 0 || s.PlanRounds != 0 {
+			t.Fatalf("parked: status %s, labels %v, state %+v", b.Status, b.Labels, s)
+		}
+		if pipeline.Owner(b, s) != pipeline.OwnerParked || pipeline.Sendable(b, s) {
+			t.Errorf("parked by the lead: owner %q, sendable %v", pipeline.Owner(b, s), pipeline.Sendable(b, s))
+		}
+		h.be.script = func(sp agent.Spec) script {
+			t.Errorf("a run started for a parked bead: %q", sp.Skill)
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return agentrun.Result{} }
+		}
+		h.tick()
+		h.waitRefine()
+		// Plan it: sent with nothing, which is no round of questions.
+		if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		b = h.show(id)
+		s, _, _ = pipeline.LoadState(b)
+		if !b.Has(beads.Replan) || b.Has(beads.SetAside) || s.Answer != "" || s.PlanRounds != 0 {
+			t.Errorf("sent to plan: labels %v, state %+v", b.Labels, s)
+		}
+		if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

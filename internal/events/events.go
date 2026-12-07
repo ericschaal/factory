@@ -68,6 +68,7 @@ const (
 	ReplanAsked     = "replan.asked"   // the lead sent the planner answers for a bead
 	ReplanStarted   = "replan.started" // the planner started on them
 	ReplanEnded     = "replan.ended"   // it ended; Detail says how
+	BeadParked      = "bead.parked"    // the lead set a Backlog bead aside
 )
 
 // Event is one line of the log.

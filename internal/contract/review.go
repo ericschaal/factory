@@ -147,7 +147,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		add("/question: give a question with verdict escalate, and only then")
 	}
 	if r.Question != nil {
-		r.Question.check("/question", &errs)
+		r.Question.check("/question", false, &errs)
 	}
 
 	changedSince := map[string]bool{}
