@@ -74,8 +74,10 @@ should be built now, give it `then`: `park` sets the bead aside until the
 lead sends it to you again, and `close` closes it because there is nothing to
 build (already done, no longer wanted). The board does that at once instead
 of sending the bead back to you, so a question like "keep it parked?" or "it
-is already done, close it?" ends with the lead's pick. Leave `then` out for
-an option that changes the spec.
+is already done, close it?" ends with the lead's pick. Only the option that
+ends the work carries `then`: an option that keeps the bead to change
+anything, even a small test, has none, and the planner gets the bead back
+when the lead picks it.
 
 Put all of a round's questions in one plain message, numbered, so the lead
 can answer them together, each with why it matters and what you recommend:
@@ -182,7 +184,8 @@ need that, say so and leave it out.
     answer in their own words that leaves the choice to you is yours to make.
   - Sent with nothing from the lead: make it ready if the code settles it,
     else ask only what blocks it. If the code shows there is nothing to
-    build, ask whether to close it, with an option that closes it.
+    build, ask whether to close it, with an option that closes it, and leave
+    the bead's text as it is: the question says what you found.
   - In the last round, ask only what truly blocks the bead.
   - Say in `notes` what you changed and why.
 

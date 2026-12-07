@@ -57,6 +57,9 @@ func TestPlanCheck(t *testing.T) {
 		{"an option that closes", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
 			b.Questions[0].Options = []Option{{Choice: "Close it", Consequence: "done by #143", Then: ThenClose}, {Choice: "Plan it again", Consequence: "x"}}
 		})}}, ""},
+		{"two options that close", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
+			b.Questions[0].Options = []Option{{Choice: "Close it", Consequence: "done", Then: ThenClose}, {Choice: "Add a test", Consequence: "x", Then: ThenClose}}
+		})}}, "another option already does close"},
 		{"an option with no such effect", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
 			b.Questions[0].Options = []Option{{Choice: "Ship it", Consequence: "x", Then: "ship"}, {Choice: "Wait", Consequence: "y"}}
 		})}}, "neither park nor close"},

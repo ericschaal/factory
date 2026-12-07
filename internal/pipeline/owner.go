@@ -77,3 +77,12 @@ func btoi(b bool) int {
 	}
 	return 0
 }
+
+// Parked is a Backlog bead's state once the lead parks it: the planner's
+// questions, the answers kept for it and a failed replan are off, so it
+// is nobody's turn until the lead sends it to the planner again.
+func Parked(s State) State {
+	s.V = StateVersion
+	s.Planning, s.Answer, s.ReplanFailed = nil, "", ""
+	return s
+}

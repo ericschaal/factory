@@ -278,9 +278,8 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 // with the planner's questions taken off, and left alone by refinement
 // until the lead sends it to the planner again. why goes on the bead.
 func park(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
-	s.Planning, s.Answer, s.ReplanFailed = nil, "", ""
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: "deferred", Add: []string{beads.SetAside},
-		Remove: []string{beads.Replan}, State: s}
+		Remove: []string{beads.Replan}, State: pipeline.Parked(s)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
 	} else if err != nil {

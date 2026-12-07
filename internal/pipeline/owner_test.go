@@ -67,3 +67,22 @@ func TestNextReplan(t *testing.T) {
 		})
 	}
 }
+
+func TestParked(t *testing.T) {
+	b := beadtype.Bead{ID: "p", Type: "task", Status: "deferred", Labels: []string{beadtype.SetAside}}
+	for name, s := range map[string]State{
+		"no state yet": {},
+		"asking":       {V: StateVersion, Planning: []contract.Question{{Ask: "?"}}, Answer: "B", PlanRounds: 1},
+		"failed":       {V: StateVersion, ReplanFailed: "no plan"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Parked(s)
+			if got.V != StateVersion || len(got.Planning) != 0 || got.Answer != "" || got.ReplanFailed != "" || got.PlanRounds != s.PlanRounds {
+				t.Errorf("parked state %+v", got)
+			}
+			if Owner(&b, got) != OwnerParked {
+				t.Errorf("owner %q, want parked", Owner(&b, got))
+			}
+		})
+	}
+}

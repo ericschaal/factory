@@ -106,14 +106,18 @@ var hexWord = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
 // check checks q; effects says whether its options may carry Then, which
 // only a planner's question may.
 func (q Question) check(path string, effects bool, errs *[]string) {
+	then := map[string]bool{}
 	for i, o := range q.Options {
 		switch {
 		case o.Then == "":
+		case then[o.Then]:
+			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: another option already does %s; an option that changes the spec has no then", path, i, o.Then))
 		case !effects:
 			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: only the planner's questions park or close a bead", path, i))
 		case o.Then != ThenPark && o.Then != ThenClose:
 			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: %q is neither park nor close", path, i, o.Then))
 		}
+		then[o.Then] = true
 	}
 	if _, ok := q.Choice(q.Pick); len(q.Pick) == 1 && !ok {
 		*errs = append(*errs, fmt.Sprintf("%s/pick: %s is not one of the %d options", path, q.Pick, len(q.Options)))

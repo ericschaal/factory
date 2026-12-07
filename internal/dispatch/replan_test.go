@@ -204,4 +204,19 @@ func TestE2EReplan(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+
+	t.Run("Not now on a bead filed by hand", func(t *testing.T) {
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Loose idea", Type: "task", Description: "rough", Priority: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Park(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil {
+			t.Fatal(err)
+		}
+		b := h.show(id)
+		s, _, err := pipeline.LoadState(b)
+		if err != nil || pipeline.Owner(b, s) != pipeline.OwnerParked {
+			t.Errorf("parked by hand: %v, owner %q", err, pipeline.Owner(b, s))
+		}
+	})
 }
