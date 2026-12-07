@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,7 +17,6 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
-	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // answerData is a Telegram button's callback data for a question on bead in
@@ -622,94 +620,45 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		}
 		all = append(all, deferred...)
 		items = append(items, r.needsYou(ctx, all, g.AutoMerge, now)...)
-		rank := map[string]int{}
-		for i, s := range beads.Stages {
-			rank[s] = i // sorted high first: merge first, implement last
+		prs := make(map[string]string, len(all))
+		for i := range all {
+			if s, err := r.state(ctx, &all[i]); err == nil && s.PR != "" {
+				prs[all[i].ID] = s.PR
+			}
 		}
-		slices.SortStableFunc(all, func(a, b beads.Bead) int {
-			return cmp.Or(cmp.Compare(rank[b.Stage()], rank[a.Stage()]), strings.Compare(a.ID, b.ID))
-		})
 		// Only the beads bd ready returns can start (startRuns); the rest of the
-		// queue waits on an open blocker. If the query fails, all count as queued.
-		isReady := map[string]bool{}
-		ready, readyErr := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})
-		for _, x := range ready {
-			isReady[x.ID] = true
+		// queue waits on an open blocker. If the query fails, ready is nil.
+		var isReady map[string]bool
+		if ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview}); err == nil {
+			isReady = make(map[string]bool, len(ready))
+			for _, x := range ready {
+				isReady[x.ID] = true
+			}
 		}
-		queued, depWait, unplanned, selectable := 0, 0, 0, 0
-		areaWait := map[string]int{} // area -> beads that wait on its holder
-		for _, x := range all {
-			stage := x.Stage()
-			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
-				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
-			}
-			if x.Has(beads.Ready) && x.Stage() == "" && x.Status != "closed" {
-				selectable++
-			}
-			if !x.Has(beads.DropRequested) && (!pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman)) {
-				continue // a bead waiting on the lead is in the section above
-			}
-			state := statusWord(&x)
-			pr := ""
-			if s, err := r.state(ctx, &x); err == nil {
-				pr = s.PR
-			}
-			if state == "queued" && pr == "" { // not started: counted, not listed
-				switch {
-				case readyErr == nil && !isReady[x.ID]:
-					depWait++
-				case pipeline.AreaWait(&x, holders) != "":
-					areaWait[x.Area()]++
-				default:
-					queued++
-				}
-				continue
-			}
-			fmt.Fprintf(&rest, "  %-8s %-9s %-14s %q", strings.TrimPrefix(stage, "stage:"), state, x.ID, x.Title)
-			if pr != "" {
-				fmt.Fprintf(&rest, "  %s", pr)
+		st := pipeline.Status(all, prs, isReady, holders)
+		for _, row := range st.Listed {
+			fmt.Fprintf(&rest, "  %-8s %-9s %-14s %q", strings.TrimPrefix(row.Stage, "stage:"), row.Word, row.ID, row.Title)
+			if row.PR != "" {
+				fmt.Fprintf(&rest, "  %s", row.PR)
 			}
 			rest.WriteString("\n")
 		}
-		if queued > 0 {
-			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", queued)
+		if st.Slot > 0 {
+			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", st.Slot)
 		}
-		if depWait > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) waiting on a dependency\n", depWait)
+		if st.Dep > 0 {
+			fmt.Fprintf(&rest, "  %d bead(s) waiting on a dependency\n", st.Dep)
 		}
-		for _, a := range slices.Sorted(maps.Keys(areaWait)) {
-			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", areaWait[a], a, holders[a])
+		for _, a := range slices.Sorted(maps.Keys(st.Area)) {
+			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
 		}
-		if selectable > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog, waiting for you to select them (factory select <id>)\n", selectable)
+		if st.Selectable > 0 {
+			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog, waiting for you to select them (factory select <id>)\n", st.Selectable)
 		}
-		if unplanned > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)
+		if st.Unplanned > 0 {
+			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
 		}
 	}
 	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()
 	return strings.TrimSpace(out)
-}
-
-// statusWord says what a pipeline bead is doing now: the lead asked to drop
-// it (dropping), an agent is working on it, someone holds it by hand (a
-// claim, or blocked without a question), it waits to start (queued: Status
-// splits these into waiting for an agent slot and waiting on a dependency), or it waits on CI or the merge line (waiting). A bead waiting on
-// the lead is not in the list.
-func statusWord(b *beads.Bead) string {
-	switch {
-	case b.Has(beads.DropRequested):
-		return "dropping"
-	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runrec.RunPrefix):
-		return "working"
-	case b.Status == "in_progress":
-		return "held:" + b.Assignee
-	case b.Status == "blocked":
-		return "held"
-	}
-	switch b.Stage() {
-	case beads.StageImplement, beads.StageChanges, beads.StageReview:
-		return "queued"
-	}
-	return "waiting"
 }
