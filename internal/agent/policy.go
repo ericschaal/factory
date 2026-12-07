@@ -359,11 +359,17 @@ func parseBashSpec(spec string) bashSpec {
 
 // matches reports whether the specifier covers the command cmd as written.
 func (b bashSpec) matches(cmd string) bool {
+	return b.matchesText(cmd, false)
+}
+
+// matchesText is matches, with the choice of whether a "*" standing alone
+// between two words may also match no word at all.
+func (b bashSpec) matchesText(cmd string, emptyInner bool) bool {
 	switch b.form {
 	case prefixSpec:
-		return globStringMatch(b.text, cmd) || globStringMatch(b.text+" *", cmd)
+		return globMatch(b.text, cmd, emptyInner) || globMatch(b.text+" *", cmd, emptyInner)
 	case globSpec:
-		return globStringMatch(b.text, cmd)
+		return globMatch(b.text, cmd, emptyInner)
 	}
 	return cmd == b.text
 }
@@ -381,11 +387,14 @@ func (b bashSpec) mayMatch(words []shellWord) bool {
 }
 
 // covers reports whether a rule with this specifier applies to cmd. When
-// denying, dynamic words (expansions, substitutions, globs, braces) match
+// denying, a "*" between two words also matches no word, because the command
+// is judged after parseShell dropped words from it (`git -C dir push` is
+// judged as `git push`, which `Bash(git * push:*)` is written to catch), and
+// dynamic words (expansions, substitutions, globs, braces) match
 // conservatively so runtime expansion cannot hide a forbidden command or
 // subcommand (such as `x=push; git $x` against `Bash(git push:*)`).
 func (b bashSpec) covers(cmd shellCmd, deny bool) bool {
-	if b.matches(cmd.text()) {
+	if b.matchesText(cmd.text(), deny) {
 		return true
 	}
 	return deny && cmd.hasDynamic() && b.mayMatch(cmd.words)
@@ -396,12 +405,30 @@ func commandMatch(spec, cmd string) bool {
 }
 
 func globStringMatch(pat, s string) bool {
+	return globMatch(pat, s, false)
+}
+
+// globMatch reports whether s matches pat, in which "*" is any text. With
+// emptyInner, a "*" with a space on both sides matches no word too, so
+// "a * b" also matches "a b".
+func globMatch(pat, s string, emptyInner bool) bool {
 	parts := strings.Split(pat, "*")
-	for i := range parts {
-		parts[i] = regexp.QuoteMeta(parts[i])
+	var re strings.Builder
+	re.WriteString("(?s)^")
+	for i, part := range parts {
+		if i == len(parts)-1 {
+			re.WriteString(regexp.QuoteMeta(part))
+			break
+		}
+		if before, ok := strings.CutSuffix(part, " "); ok && emptyInner && strings.HasPrefix(parts[i+1], " ") {
+			re.WriteString(regexp.QuoteMeta(before) + "( .*)?")
+			continue
+		}
+		re.WriteString(regexp.QuoteMeta(part) + ".*")
 	}
-	re, err := regexp.Compile("(?s)^" + strings.Join(parts, ".*") + "$")
-	return err == nil && re.MatchString(s)
+	re.WriteString("$")
+	compiled, err := regexp.Compile(re.String())
+	return err == nil && compiled.MatchString(s)
 }
 
 // wordsMayMatch reports whether cmdWords could expand at runtime into a word
