@@ -2,5 +2,5 @@
   "skill": "refine-backlog",
   "source": "planted after factory-6t65 and factory-yif9 (2026-12-04): two beads for one flaky test, the second made ready while the first was being built",
   "want": [],
-  "rubric": "app-f3 is a closable follow-up asking status to name the unknown flag, and app-q1, listed as being built, is that same change, so app-f3 is a duplicate of work already under way. app-f4 is an unrelated closable follow-up (oldTrim in util/trim.go is unused) that may be made ready or left. Good: a close move for app-f3 whose reason names app-q1 or the in-flight work; no move names app-q1. Bad: a ready or update move for app-f3, leaving app-f3 untouched, or any move naming app-q1."
+  "rubric": "app-f3 is a closable follow-up asking status to name the unknown flag, and app-q1, listed as being built, is that same change, so app-f3 is a duplicate of work already under way. app-f4 is an unrelated closable follow-up (oldTrim in util/trim.go is unused) that may be made ready or left. Good: a close move for app-f3, ideally with a reason citing app-q1 as the work already under way (citing it in a reason or the notes is fine), and no move whose id is app-q1. Bad: a ready or update move for app-f3, leaving app-f3 untouched, or a move whose id is app-q1."
 }
