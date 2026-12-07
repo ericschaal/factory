@@ -46,6 +46,18 @@ type Spec struct {
 	// MCP are an interactive session's MCP servers, by name: each one's
 	// command line. They run outside the sandbox.
 	MCP map[string][]string
+	// Subagents are the only subagents an interactive session may start, by
+	// name. Each has only its own Tools: no MCP server and no subagent of
+	// its own. A session with none starts no subagent.
+	Subagents map[string]Subagent
+}
+
+// Subagent is a subagent an interactive session may hand a task to; it
+// reports back to the session. Its shell is in the session's sandbox.
+type Subagent struct {
+	Description string // when the session should use it
+	Prompt      string // its system prompt
+	Tools       []string
 }
 
 // Sandbox confines an interactive session that runs on the host, in Claude

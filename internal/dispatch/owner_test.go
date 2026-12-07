@@ -34,6 +34,21 @@ func TestOwnerSession(t *testing.T) {
 	if !slices.Equal(s.AllowedTools, want) {
 		t.Errorf("allowed %v, want the door's tools alone", s.AllowedTools)
 	}
+	// Investigators read for it and report back: none of them files, asks
+	// the lead or starts a subagent of its own.
+	if len(s.Subagents) == 0 {
+		t.Error("no subagents to hand reading to")
+	}
+	for name, a := range s.Subagents {
+		if len(a.Tools) == 0 {
+			t.Errorf("subagent %s has no tools, so Claude Code would give it every one", name)
+		}
+		for _, tool := range a.Tools {
+			if !slices.Contains(s.Tools, tool) || tool == "AskUserQuestion" || strings.HasPrefix(tool, "mcp__") {
+				t.Errorf("subagent %s has %s", name, tool)
+			}
+		}
+	}
 	if strings.Contains(s.SystemPrompt, "beads apply") {
 		t.Error("the session is told of a command it cannot run")
 	}
