@@ -93,6 +93,8 @@
     return thens.includes("close") ? "close" : thens.includes("park") ? "park" : "";
   }
   const sendLabel = { close: "Close it", park: "Park it", "": "Send to planner" };
+  // On the last round only an answer that parks or closes goes through.
+  const spent = $derived(!!d?.lastRound && outcome(d.planning ?? []) === "");
   const changed = $derived(Object.keys(picks).length > 0);
 
   function leadAnswers(qs: Question[]): LeadAnswer[] {
@@ -169,12 +171,14 @@
       {/if}
     </fieldset>
   {/each}
-  {#if noting}
+  {#if spent}
+    <p class="lede">The planner has asked twice already. Pick an answer that parks or closes it, drop it, or plan it with the planner in your terminal.</p>
+  {:else if noting}
     <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
   {/if}
   <div class="actions">
-    {@render sendButton(qs.length ? sendLabel[outcome(qs)] : "Plan it", ownMissing, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
-    {#if !noting}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
+    {@render sendButton(qs.length ? sendLabel[outcome(qs)] : "Plan it", ownMissing || spent, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
+    {#if !noting && !d?.lastRound}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
     {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
     {#if d?.owner !== "parked"}<button class="quiet" disabled={busy} onclick={() => d && act(() => park(repo, d!))}>Not now</button>{/if}
   </div>

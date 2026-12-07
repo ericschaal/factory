@@ -53,6 +53,7 @@ func TestE2ERefine(t *testing.T) {
 	stale := mk("Old crash", "bug", "## Steps to Reproduce\nrun it", true)
 	mine := mk("Lead's idea", "task", "later maybe", false)
 	edited := mk("Lead's other idea", "task", "rough", false)
+	next := mk("Lead's next idea", "task", "worth doing", false)
 
 	// main moves on origin after the lead's checkout was last updated.
 	other := filepath.Join(t.TempDir(), "other")
@@ -74,7 +75,17 @@ func TestE2ERefine(t *testing.T) {
 
 	turns := 0
 	var briefs, dirs []string
+	var planBrief string
 	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema == PlanSchema { // the bead refinement sent the planner
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				raw, _ := os.ReadFile(strings.TrimPrefix(s.Prompt, "replan "))
+				planBrief = string(raw)
+				ready := readyBead("n", "Lead's next idea")
+				ready.ID = next
+				return result(contract.Plan{Beads: []contract.PlannedBead{ready}})
+			}
+		}
 		if s.JSONSchema != RefineSchema {
 			return h.implement // the bead refinement made ready
 		}
@@ -105,6 +116,7 @@ func TestE2ERefine(t *testing.T) {
 						{ID: stale, Action: "close", Reason: "fixed by the rewrite"},
 						{ID: mine, Action: "defer", Reason: "not now"},
 						{ID: edited, Action: "plan", Reason: "worth doing next"},
+						{ID: next, Action: "plan", Reason: "worth doing next"},
 					},
 					Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Priority: 3}},
 					Notes: "Consider closing " + mine + ".",
@@ -152,17 +164,20 @@ func TestE2ERefine(t *testing.T) {
 	if e := h.show(edited); e.Title != "Lead's sharper idea" || e.Has(beads.Replan) {
 		t.Errorf("a move on a bead the lead edited was applied: %q, labels %v", e.Title, e.Labels)
 	}
+	if n := h.show(next); !n.Has(beads.Replan) || !n.Has(pipeline.RefineSent) || n.Status != "open" {
+		t.Errorf("sent to the planner: status %s, labels %v", n.Status, n.Labels)
+	}
 	ideas, _ := h.bd.ListFull(h.ctx, "deferred")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
 		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
 	}) {
 		t.Errorf("idea not filed deferred by refinement: %+v", ideas)
 	}
-	if n := len(h.refineEvents(events.RefineMove)); n != 4 {
-		t.Errorf("%d moves logged, want 4", n)
+	if n := len(h.refineEvents(events.RefineMove)); n != 5 {
+		t.Errorf("%d moves logged, want 5", n)
 	}
 	msg := h.n.texts()
-	want := "<b>🧹 Backlog</b> t\n1 made ready, 1 deferred, 1 closed, 1 new ideas.\nReady: Cache the lookup (" + cache + ")"
+	want := "<b>🧹 Backlog</b> t\n1 made ready, 1 sent to the planner, 1 deferred, 1 closed, 1 new ideas.\nReady: Cache the lookup (" + cache + ")"
 	if msg != want {
 		t.Errorf("message\n%s\nwant\n%s", msg, want)
 	}
@@ -170,9 +185,16 @@ func TestE2ERefine(t *testing.T) {
 		t.Errorf("%d notes logged, want 1", n)
 	}
 
-	// Its own writes do not start another round.
+	// Its own writes do not start another round; the planner takes the bead
+	// it sent, and makes it ready for the lead.
 	h.tick()
 	h.waitRefine()
+	if !strings.HasPrefix(planBrief, "# Plan "+next) {
+		t.Errorf("the planner's brief:\n%s", planBrief)
+	}
+	if n := h.show(next); !n.Has(beads.Ready) || n.Has(beads.Replan) {
+		t.Errorf("planned: labels %v", n.Labels)
+	}
 	if n := len(h.refineEvents(events.RefineStarted)); n != 1 {
 		t.Fatalf("%d rounds after its own writes, want 1", n)
 	}

@@ -47,6 +47,9 @@ export type Detail = Bead & {
   answers?: string;
   notReplannable?: string;
   plannerSince?: string;
+  // The planner has asked all its rounds: only an answer that parks or
+  // closes the bead goes through.
+  lastRound?: boolean;
   hash?: string;
   history?: Entry[];
 };

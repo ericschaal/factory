@@ -65,6 +65,31 @@ func TestBoard(t *testing.T) {
 
 // The panel names the beads a bead refers to, and shows its question only
 // while the bead waits for the lead.
+func TestDetailLastRound(t *testing.T) {
+	b := beadtype.Bead{ID: "b-2", Type: "task", Status: "open"}
+	asks := []contract.Question{{Ask: "?", Options: []contract.Option{{Choice: "Park", Then: contract.ThenPark}}}}
+	for _, tt := range []struct {
+		name string
+		s    State
+		want bool
+	}{
+		{"first round", State{Planning: asks}, false},
+		{"rounds left", State{Planning: asks, PlanRounds: contract.MaxPlanRounds - 1}, false},
+		{"the last round", State{Planning: asks, PlanRounds: contract.MaxPlanRounds}, true},
+		{"no questions", State{PlanRounds: contract.MaxPlanRounds}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Detail(&b, ColBacklog, tt.s, func(string) string { return "" })
+			if d.LastRound != tt.want {
+				t.Errorf("last round %v, want %v", d.LastRound, tt.want)
+			}
+			if len(d.Planning) == 1 && d.Planning[0].Options[0].Then != contract.ThenPark {
+				t.Errorf("the option's effect is lost: %+v", d.Planning[0].Options[0])
+			}
+		})
+	}
+}
+
 func TestDetail(t *testing.T) {
 	q := &contract.Question{ID: "2", Proposal: "I'll retry.", Ask: "Retry?", Pick: "A", Why: "It is safe.",
 		Options: []contract.Option{{Choice: "Retry", Consequence: "it runs again"}, {Choice: "Fix docker, then answer", Consequence: "it waits", Lead: contract.LeadActs}}}

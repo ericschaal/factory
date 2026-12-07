@@ -131,9 +131,10 @@ func ReadySlots(all []beadtype.Bead, slots int) int {
 
 // PlanSlots is how many beads refinement may send to the planner now, of
 // the repo's run slots: one while other work is queued or in flight, every
-// slot when none is. Its earlier sends count against that while the planner
-// or the lead still has them, so each planner result does not start another
-// send while the lead has questions to answer.
+// slot when none is. Its earlier sends count against that until the lead
+// selects, parks or drops them: while the planner has one, while it asks
+// the lead, and while it is ready and waits for the lead's select. So a
+// planner result never starts another send by itself.
 func PlanSlots(all []beadtype.Bead, slots int) int {
 	sent, other := 0, false
 	for _, b := range all {
@@ -143,8 +144,8 @@ func PlanSlots(all []beadtype.Bead, slots int) int {
 		if b.Stage() != "" {
 			other = true
 		}
-		if b.Has(RefineSent) {
-			if s, _, err := LoadState(&b); err != nil || Owner(&b, s) == OwnerPlanner || Owner(&b, s) == OwnerLead {
+		if b.Has(RefineSent) && !b.Has(beadtype.SetAside) {
+			if s, _, err := LoadState(&b); err != nil || Owner(&b, s) != OwnerNone && Owner(&b, s) != OwnerParked {
 				sent++
 			}
 		}

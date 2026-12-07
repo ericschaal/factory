@@ -77,7 +77,7 @@ func TestParked(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := Parked(s)
-			if got.V != StateVersion || len(got.Planning) != 0 || got.Answer != "" || got.ReplanFailed != "" || got.PlanRounds != s.PlanRounds {
+			if got.V != StateVersion || len(got.Planning) != 0 || got.Answer != "" || got.ReplanFailed != "" || got.PlanRounds != 0 {
 				t.Errorf("parked state %+v", got)
 			}
 			if Owner(&b, got) != OwnerParked {

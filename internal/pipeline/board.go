@@ -236,6 +236,9 @@ type BeadDetail struct {
 	// NotReplannable is why the lead cannot send the planner answers now,
 	// "" when they can.
 	NotReplannable string `json:"notReplannable,omitempty"`
+	// LastRound: the planner has asked as many rounds as it may, so only an
+	// answer that parks or closes the bead goes through (PlanSend).
+	LastRound bool `json:"lastRound,omitempty"`
 	// PlannerSince is when the planner started on the lead's answers, zero
 	// while they wait for a run slot (PlannerSince).
 	PlannerSince time.Time `json:"plannerSince,omitzero"`
@@ -267,7 +270,7 @@ func Detail(b *beadtype.Bead, col string, s State, title func(id string) string)
 		for _, q := range s.Planning {
 			d.Planning = append(d.Planning, boardQuestion(q))
 		}
-		d.Answers, d.Hash = s.Answer, Hash(b)
+		d.Answers, d.Hash, d.LastRound = s.Answer, Hash(b), len(s.Planning) > 0 && s.PlanRounds >= contract.MaxPlanRounds
 		if err := Replannable(b); err != nil {
 			d.NotReplannable = err.Error()
 		}

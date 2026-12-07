@@ -200,8 +200,51 @@ func TestE2EReplan(t *testing.T) {
 		if !b.Has(beads.Replan) || b.Has(beads.SetAside) || s.Answer != "" || s.PlanRounds != 0 {
 			t.Errorf("sent to plan: labels %v, state %+v", b.Labels, s)
 		}
-		if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
+		// The planner makes it ready, and the lead selects it, deferred as it
+		// was.
+		var brief string
+		h.be.script = func(sp agent.Spec) script {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				raw, _ := os.ReadFile(strings.TrimPrefix(sp.Prompt, "replan "))
+				brief = string(raw)
+				ready := readyBead("z", "Archive old runs")
+				ready.ID = id
+				return result(contract.Plan{Beads: []contract.PlannedBead{ready}, Notes: "the repo settles it"})
+			}
+		}
+		h.tick()
+		h.waitRefine()
+		if !strings.HasPrefix(brief, "# Plan "+id) {
+			t.Errorf("brief:\n%s", brief)
+		}
+		d, _ = board.Bead(h.ctx, id)
+		if !d.Selectable || d.Owner != pipeline.OwnerReady {
+			t.Fatalf("planned from parked: %+v", d.BoardBead)
+		}
+		if _, err := Select(h.ctx, h.r, id, d.Hash); err != nil {
 			t.Fatal(err)
+		}
+		if b := h.show(id); b.Status != "open" || b.Stage() != beads.StageImplement {
+			t.Errorf("selected: status %s, labels %v", b.Status, b.Labels)
+		}
+	})
+
+	t.Run("an answer that closes", func(t *testing.T) {
+		done := asking("d", "Retry flaky checks")
+		done.Questions = []contract.Question{{Proposal: "I'll close it: retries already exist.", Ask: "Close it?",
+			Options: []contract.Option{{Choice: "Close it", Consequence: "nothing to build", Then: contract.ThenClose}, {Choice: "Keep it", Consequence: "plan it again"}},
+			Pick:    "A", Why: "the code already retries."}}
+		ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{done}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ids["Retry flaky checks"]
+		d, _ := board.Bead(h.ctx, id)
+		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "ok"}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if b := h.show(id); !b.Has(beads.DropRequested) || b.Has(beads.Replan) {
+			t.Errorf("closed by answer: labels %v", b.Labels)
 		}
 	})
 
