@@ -63,7 +63,7 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 	var out []contract.InFlightBead
 	for _, b := range all {
-		if b.Status == "closed" || b.Type == "epic" || !b.Has(beadtype.Ready) && b.Stage() == "" && b.Assignee == "" {
+		if b.Status == beadtype.StatusClosed || b.Type == "epic" || !b.Has(beadtype.Ready) && b.Stage() == "" && b.Assignee == "" {
 			continue
 		}
 		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title})
@@ -75,7 +75,7 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 // and never a bead whose state it cannot read.
 func touchable(b *beadtype.Bead) bool {
 	s, _, err := LoadState(b)
-	return err == nil && (b.Status == "open" || b.Status == "deferred") && Sendable(b, s)
+	return err == nil && (b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusDeferred) && Sendable(b, s)
 }
 
 // Hash is a bead's content: what a move rewrites or decides on. A move is
@@ -115,7 +115,7 @@ func ReadySlots(all []beadtype.Bead, slots int) int {
 	refined, other := 0, false
 	for _, b := range all {
 		switch {
-		case b.Status == "closed" || b.Stage() == "":
+		case b.Status == beadtype.StatusClosed || b.Stage() == "":
 		case b.Has(Refined):
 			refined++
 		default:
@@ -138,7 +138,7 @@ func ReadySlots(all []beadtype.Bead, slots int) int {
 func PlanSlots(all []beadtype.Bead, slots int) int {
 	sent, other := 0, false
 	for _, b := range all {
-		if b.Status == "closed" {
+		if b.Status == beadtype.StatusClosed {
 			continue
 		}
 		if b.Stage() != "" {

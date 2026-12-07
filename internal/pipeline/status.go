@@ -51,7 +51,7 @@ func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, h
 		if Unplanned(x) && !x.Has(beadtype.DropRequested) {
 			out.Unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 		}
-		if x.Has(beadtype.Ready) && x.Stage() == "" && x.Status != "closed" {
+		if x.Has(beadtype.Ready) && x.Stage() == "" && x.Status != beadtype.StatusClosed {
 			out.Selectable++
 		}
 		if !x.Has(beadtype.DropRequested) && (!Dispatchable(x) || x.Has(beadtype.NeedsHuman)) {
@@ -94,11 +94,11 @@ func statusWord(b *beadtype.Bead) string {
 	switch {
 	case b.Has(beadtype.DropRequested):
 		return "dropping"
-	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runrec.RunPrefix):
+	case b.Status == beadtype.StatusInProgress && strings.HasPrefix(b.Assignee, runrec.RunPrefix):
 		return "working"
-	case b.Status == "in_progress":
+	case b.Status == beadtype.StatusInProgress:
 		return "held:" + b.Assignee
-	case b.Status == "blocked":
+	case b.Status == beadtype.StatusBlocked:
 		return "held"
 	}
 	switch b.Stage() {

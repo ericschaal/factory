@@ -55,7 +55,7 @@ func MergeFollowups(s State, beadID, prURL string) []beadtype.Spec {
 		sp := beadtype.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
 			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
 		if !f.Bug() {
-			sp.Type, sp.Status = "task", "deferred"
+			sp.Type, sp.Status = "task", beadtype.StatusDeferred
 		}
 		out = append(out, sp)
 	}

@@ -16,8 +16,8 @@ import (
 	"github.com/ericschaal/factory/internal/sh"
 )
 
-// The bead data and labels live in beadtype, which starts no processes;
-// these names keep the package's callers unchanged.
+// The bead data, labels and statuses live in beadtype, which starts no
+// processes; these names keep the package's callers unchanged.
 type (
 	Bead = beadtype.Bead
 	Dep  = beadtype.Dep
@@ -25,18 +25,23 @@ type (
 )
 
 const (
-	StageImplement = beadtype.StageImplement
-	StageCI        = beadtype.StageCI
-	StageReview    = beadtype.StageReview
-	StageChanges   = beadtype.StageChanges
-	StageMerge     = beadtype.StageMerge
-	NeedsHuman     = beadtype.NeedsHuman
-	DropRequested  = beadtype.DropRequested
-	TierAdvanced   = beadtype.TierAdvanced
-	Ready          = beadtype.Ready
-	Replan         = beadtype.Replan
-	SetAside       = beadtype.SetAside
-	MetaKey        = beadtype.MetaKey
+	StatusOpen       = beadtype.StatusOpen
+	StatusInProgress = beadtype.StatusInProgress
+	StatusBlocked    = beadtype.StatusBlocked
+	StatusDeferred   = beadtype.StatusDeferred
+	StatusClosed     = beadtype.StatusClosed
+	StageImplement   = beadtype.StageImplement
+	StageCI          = beadtype.StageCI
+	StageReview      = beadtype.StageReview
+	StageChanges     = beadtype.StageChanges
+	StageMerge       = beadtype.StageMerge
+	NeedsHuman       = beadtype.NeedsHuman
+	DropRequested    = beadtype.DropRequested
+	TierAdvanced     = beadtype.TierAdvanced
+	Ready            = beadtype.Ready
+	Replan           = beadtype.Replan
+	SetAside         = beadtype.SetAside
+	MetaKey          = beadtype.MetaKey
 )
 
 // Stages is beadtype.Stages.

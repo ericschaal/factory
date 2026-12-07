@@ -221,7 +221,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 // last result, and whether a result was applied.
 func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
 	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots), Plan: pipeline.PlanSlots(all, slots)}
-	closed, err := r.BD.List(ctx, "closed", "")
+	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
 	}
@@ -319,7 +319,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	}
 	for _, idea := range out.Ideas {
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
-			Priority: idea.Priority, Status: "deferred"})
+			Priority: idea.Priority, Status: beads.StatusDeferred})
 		if err != nil {
 			d.logf("%s: refinement idea %q: %v", r.Name, idea.Title, err)
 			skipped++
@@ -360,14 +360,14 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 	}
 	switch m.Action {
 	case "ready":
-		u.Status = "open"
+		u.Status = beads.StatusOpen
 		u.Add = append(u.Add, beads.StageImplement, pipeline.Refined)
 	case "plan":
 		u.Add = append(u.Add, beads.Replan, pipeline.RefineSent)
 	case "defer":
-		u.Status = "deferred"
+		u.Status = beads.StatusDeferred
 	case "close":
-		u.Status = "closed"
+		u.Status = beads.StatusClosed
 	}
 	return u
 }

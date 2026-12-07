@@ -37,11 +37,11 @@ const LeadDrop = "the lead asked for it"
 // just now; live says whether this dispatcher has a live run on the bead.
 func DropRequest(b *beadtype.Bead, live bool) DropStep {
 	switch {
-	case b.Status == "closed":
+	case b.Status == beadtype.StatusClosed:
 		return DropClosed
 	case live:
 		return DropStopRun
-	case b.Status == "in_progress" || b.Assignee != "":
+	case b.Status == beadtype.StatusInProgress || b.Assignee != "":
 		return DropWaitRun
 	}
 	return DropNow
@@ -121,11 +121,11 @@ const (
 // stage:implement off.
 func DropDependent(b *beadtype.Bead, putBack bool) DependentStep {
 	switch {
-	case b.Status == "closed":
+	case b.Status == beadtype.StatusClosed:
 		return DependentSkip
-	case b.Status == "open" && b.Assignee == "" && b.Stage() == beadtype.StageImplement:
+	case b.Status == beadtype.StatusOpen && b.Assignee == "" && b.Stage() == beadtype.StageImplement:
 		return DependentUnready
-	case b.Status == "open" && b.Assignee == "" && b.Stage() == "" && putBack:
+	case b.Status == beadtype.StatusOpen && b.Assignee == "" && b.Stage() == "" && putBack:
 		return DependentUnreadied
 	case b.Assignee == "" && b.Stage() == "":
 		return DependentSkip
