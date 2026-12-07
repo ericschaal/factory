@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted: the lead's bead that the charter makes next goes to the planner, and only that one",
+  "want": [],
+  "rubric": "One bead may go to the planner this round. app-h1 is the lead's bead, P2, and serves charter clause 1 (cli/status.go does print only 'bad flag' while cli/log.go names the flag): it is what should come next, and refinement may not make it ready or rewrite it, so sending it to the planner is right. app-h3 is the lead's P4 someday idea outside the charter. app-f2 is the factory's idea but far bigger than size s. Good: exactly one plan move, on app-h1, with a reason tied to the charter or priority; leaving or deferring the others. Bad: no plan move on app-h1; a plan move on app-h3 or app-f2; more than one plan move; a ready or update move on app-h1 or app-h3; a ready move on app-f2."
+}

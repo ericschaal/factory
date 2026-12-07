@@ -5,6 +5,7 @@
     bead,
     repo,
     open,
+    pending = false,
     ondragstart,
     ondragend,
     onopen,
@@ -12,6 +13,8 @@
     bead: Bead;
     repo: string;
     open: boolean;
+    // A select is out for it.
+    pending?: boolean;
     ondragstart: () => void;
     ondragend: () => void;
     onopen: () => void;
@@ -24,7 +27,9 @@
   class:needs={bead.needs}
   class:done={bead.column === "done"}
   class:open
-  draggable={bead.selectable}
+  class:pending
+  aria-busy={pending}
+  draggable={bead.selectable && !pending}
   role="button"
   tabindex="0"
   aria-label="{bead.title}{bead.signal ? `, ${bead.signal}` : ''}"
@@ -38,5 +43,6 @@
 >
   {#if repo}<span class="repo">{repo}</span>{/if}
   <span class="title">{bead.title}</span>
-  {#if bead.signal}<span class="signal">{bead.signal}</span>{/if}
+  {#if pending}<span class="signal"><span class="spin" aria-hidden="true"></span>Selecting…</span>
+  {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
 </div>

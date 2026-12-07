@@ -163,8 +163,9 @@ func TestE2EFlakyFollowupFiledLater(t *testing.T) {
 }
 
 // tickRepo lists the beads twice, all not closed at the start of the tick and
-// open and blocked after recovery and drops, and treats in_progress, blocked
-// and open beads past implement as holding their area busy.
+// open and blocked after recovery and drops (and, with a run slot free, the
+// beads waiting for a replan), and treats in_progress, blocked and open beads
+// past implement as holding their area busy.
 func TestTickRepoListsTwiceAndHoldsBusyAreas(t *testing.T) {
 	candUI := beads.Bead{ID: "t-ui", Title: "UI cand", Status: "open", Labels: []string{beads.StageImplement, "area:ui"}}
 	candAPI := beads.Bead{ID: "t-api", Title: "API cand", Status: "open", Labels: []string{beads.StageImplement, "area:api"}}
@@ -293,7 +294,12 @@ exit 1
 					claimedAPI = true
 				}
 			}
-			if want := []string{"list --json --brief -n 0", "list --json --brief -n 0 --status open,blocked"}; !slices.Equal(lists, want) {
+			want := []string{
+				"list --json --brief -n 0",
+				"list --json --brief -n 0 --status open,blocked",
+				"list --json --brief -n 0 --status open,blocked,deferred --label " + beads.Replan,
+			}
+			if !slices.Equal(lists, want) {
 				t.Errorf("lists %q, want %q", lists, want)
 			}
 			if claimedUI {

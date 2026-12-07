@@ -220,7 +220,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
 func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
-	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots)}
+	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots), Plan: pipeline.PlanSlots(all, slots)}
 	closed, err := r.BD.List(ctx, "closed", "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
@@ -367,6 +367,8 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 	case "ready":
 		u.Status = "open"
 		u.Add = append(u.Add, beads.StageImplement, pipeline.Refined)
+	case "plan":
+		u.Add = append(u.Add, beads.Replan, pipeline.RefineSent)
 	case "defer":
 		u.Status = "deferred"
 	case "close":
@@ -390,7 +392,7 @@ const refineReady = 3
 // the event log. A round that changed nothing sends nothing.
 func refineMessage(done map[string]int, ready []string) *notify.Notice {
 	var parts []string
-	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
+	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"plan", "sent to the planner"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
 		if n := done[k.key]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, k.word))
 		}
