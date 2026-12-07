@@ -26,9 +26,10 @@ const ActorRefine = "factory-refine"
 const RefineEvery = time.Hour
 
 // Backlog picks the beads refinement may touch from every open and deferred
-// bead, and says which of them it may close: a review follow-up (it carries
-// a discovered-from dep) or an earlier round's idea, with no open bead
-// depending on it or under it. Queued and in-flight work, beads a planning
+// bead, and says which the factory filed itself (own): a follow-up (it
+// carries a discovered-from dep) or an earlier round's idea. Only an own
+// bead may be made ready, and closed while no open bead depends on it or is
+// under it. Queued and in-flight work, beads a planning
 // conversation holds until the lead answers, epics and beads waiting on the
 // lead are left out.
 func Backlog(all []beadtype.Bead) []contract.BacklogBead {
@@ -43,17 +44,17 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 		if !touchable(&b) {
 			continue
 		}
-		followUp := b.CreatedBy == ActorRefine || slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool { return d.Type == "discovered-from" })
+		own := b.CreatedBy == ActorRefine || slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool { return d.Type == "discovered-from" })
 		out = append(out, contract.BacklogBead{ID: b.ID, Title: b.Title, Type: b.Type, Status: b.Status, Priority: b.Priority,
 			Labels: b.Labels, Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
-			Closable: followUp && b.DependentCount == 0 && !parents[b.ID], Hash: Hash(&b)})
+			Own: own, Closable: own && b.DependentCount == 0 && !parents[b.ID], Hash: Hash(&b)})
 	}
 	return out
 }
 
 func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.DraftConversation() != "":
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready):
 		return false
 	case b.Status == "deferred":
 		return true

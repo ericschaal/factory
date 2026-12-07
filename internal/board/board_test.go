@@ -1,0 +1,220 @@
+package board
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// fakeRepo records the moves that reached it.
+type fakeRepo struct {
+	mu    sync.Mutex
+	moves []string
+	reads int
+	stamp string
+}
+
+func (f *fakeRepo) Name() string { return "app" }
+
+func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColBacklog, Selectable: true, Seen: "h1"}}, nil
+}
+
+func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "select "+id+" "+seen)
+	if seen != "h1" {
+		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
+	return id + " selected", nil
+}
+
+func (f *fakeRepo) Bead(_ context.Context, id string) (pipeline.BeadDetail, error) {
+	if id != "a-1" {
+		return pipeline.BeadDetail{}, fmt.Errorf("%s: no such bead", id)
+	}
+	return pipeline.BeadDetail{BoardBead: pipeline.BoardBead{ID: id}, Description: "Why"}, nil
+}
+
+func (f *fakeRepo) Answer(_ context.Context, id, qid, choice, text string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "answer "+id+" "+qid+" "+choice+" "+text)
+	return id + " answered", nil
+}
+
+func (f *fakeRepo) Drop(_ context.Context, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "drop "+id)
+	return id + ": drop requested", nil
+}
+
+func (f *fakeRepo) Stamp() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stamp
+}
+
+func (f *fakeRepo) set(stamp string) {
+	f.mu.Lock()
+	f.stamp = stamp
+	f.mu.Unlock()
+}
+
+// serve starts the board for one fake repo and returns it, its handler and
+// its origin.
+func serve(t *testing.T) (*Server, *fakeRepo, http.Handler, string) {
+	t.Helper()
+	f := &fakeRepo{}
+	s, err := New([]Repo{f}, fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>board</title>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, url, err := s.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	if !strings.HasPrefix(url, "http://127.0.0.1:") || !strings.HasSuffix(url, "/#key="+s.key) {
+		t.Fatalf("url %q", url)
+	}
+	return s, f, s.Handler(), "http://" + s.host
+}
+
+// Every call is refused unless it comes for the board's own host with the
+// key; a move must also come from the board's page, as JSON.
+func TestRefusals(t *testing.T) {
+	s, f, h, origin := serve(t)
+	host := strings.TrimPrefix(origin, "http://")
+	body := `{"repo":"app","id":"a-1","seen":"h1"}`
+	for _, tt := range []struct {
+		name, method, path, host, key, origin, ctype, body string
+		want                                               int
+	}{
+		{"page", "GET", "/", host, "", "", "", "", 200},
+		{"page for a rebound name", "GET", "/", "evil.example:80", "", "", "", "", 421},
+		{"board", "GET", "/api/board", host, s.key, "", "", "", 200},
+		{"board without the key", "GET", "/api/board", host, "", "", "", "", 401},
+		{"board with a wrong key", "GET", "/api/board", host, strings.Repeat("0", 64), "", "", "", 401},
+		{"board for another host", "GET", "/api/board", "localhost:" + strings.Split(host, ":")[1], s.key, "", "", "", 421},
+		{"select", "POST", "/api/select", host, s.key, origin, "application/json", body, 200},
+		{"select without the key", "POST", "/api/select", host, "", origin, "application/json", body, 401},
+		{"select from another site", "POST", "/api/select", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"select with no origin", "POST", "/api/select", host, s.key, "", "application/json", body, 403},
+		{"select as a form", "POST", "/api/select", host, s.key, origin, "text/plain", body, 415},
+		{"select by GET", "GET", "/api/select", host, s.key, origin, "", "", 404},
+		{"select a stale view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"select with no view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
+		{"select in no such repo", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
+		{"drop", "POST", "/api/drop", host, s.key, origin, "application/json", body, 200},
+		{"drop from another site", "POST", "/api/drop", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"bead", "GET", "/api/bead?repo=app&id=a-1", host, s.key, "", "", "", 200},
+		{"bead without the key", "GET", "/api/bead?repo=app&id=a-1", host, "", "", "", "", 401},
+		{"no such bead", "GET", "/api/bead?repo=app&id=zz", host, s.key, "", "", "", 422},
+		{"answer", "POST", "/api/answer", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","question":"2","choice":"B"}`, 200},
+		{"answer from another site", "POST", "/api/answer", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 403},
+		{"answer without the key", "POST", "/api/answer", host, "", origin, "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 401},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+			r.Host = tt.host
+			if tt.key != "" {
+				r.Header.Set(KeyHeader, tt.key)
+			}
+			if tt.origin != "" {
+				r.Header.Set("Origin", tt.origin)
+			}
+			if tt.ctype != "" {
+				r.Header.Set("Content-Type", tt.ctype)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tt.want {
+				t.Errorf("%s %s: %d %q, want %d", tt.method, tt.path, w.Code, w.Body.String(), tt.want)
+			}
+			if w.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Error("CORS header set")
+			}
+		})
+	}
+	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B "}
+	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
+		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
+	}
+}
+
+// The board answers many pages with one read a second, and a move makes
+// the next read fresh.
+func TestBoardIsReadOnceASecond(t *testing.T) {
+	s, f, h, origin := serve(t)
+	get := func() View {
+		r := httptest.NewRequest("GET", "/api/board", nil)
+		r.Host, _ = strings.CutPrefix(origin, "http://")
+		r.Header.Set(KeyHeader, s.key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var v View
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for range 5 {
+		get()
+	}
+	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 7 {
+		t.Errorf("%d reads, view %+v", f.reads, v)
+	}
+	s.stale()
+	get()
+	if f.reads != 2 {
+		t.Errorf("%d reads after a move, want 2", f.reads)
+	}
+}
+
+// The event stream says only that something changed, when an event log
+// did.
+func TestEvents(t *testing.T) {
+	Every = 10 * time.Millisecond
+	_, f, h, origin := serve(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/api/events", nil)
+	req.Host, _ = strings.CutPrefix(origin, "http://")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	f.set("1")
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if line := sc.Text(); strings.HasPrefix(line, "data:") {
+			if line != "data: changed" {
+				t.Errorf("event %q carries more than a change", line)
+			}
+			return
+		}
+	}
+	t.Errorf("no change event: %v", sc.Err())
+}

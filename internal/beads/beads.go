@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/sh"
@@ -32,8 +33,7 @@ const (
 	NeedsHuman     = beadtype.NeedsHuman
 	DropRequested  = beadtype.DropRequested
 	TierAdvanced   = beadtype.TierAdvanced
-	Draft          = beadtype.Draft
-	DraftFiled     = beadtype.DraftFiled
+	Ready          = beadtype.Ready
 	MetaKey        = beadtype.MetaKey
 )
 
@@ -43,14 +43,8 @@ var Stages = beadtype.Stages
 // InPipeline is beadtype.InPipeline.
 func InPipeline(label string) bool { return beadtype.InPipeline(label) }
 
-// DraftOf is beadtype.DraftOf.
-func DraftOf(conversation string) string { return beadtype.DraftOf(conversation) }
-
-// DraftTo is beadtype.DraftTo.
-func DraftTo(stage string) string { return beadtype.DraftTo(stage) }
-
-// DraftBranch is beadtype.DraftBranch.
-func DraftBranch(branch string) string { return beadtype.DraftBranch(branch) }
+// AdoptLabel is beadtype.AdoptLabel.
+func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }
 
 // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
 // and nothing was written.
@@ -164,6 +158,18 @@ func (c *Client) Claim(ctx context.Context, id, actor string) error {
 func (c *Client) Heartbeat(ctx context.Context, id, actor string) error {
 	_, err := c.bd(ctx, "--actor", actor, "heartbeat", id, "--quiet")
 	return err
+}
+
+// Note is one comment on a bead, as bd shows it.
+type Note struct {
+	Author    string    `json:"author"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Comments returns a bead's comments, oldest first.
+func (c *Client) Comments(ctx context.Context, id string) ([]Note, error) {
+	return decode[[]Note](c.bd(ctx, "comments", id, "--json"))
 }
 
 // Comment adds a comment, through a file so newlines survive.

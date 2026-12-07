@@ -62,7 +62,30 @@ jobs:
           fi
           if [ "$status" -ne 0 ]; then
             echo "===== go test failed (exit $status) ====="
-            grep -E -B30 -A5 -- '^[[:space:]]*--- FAIL:|^FAIL[[:space:]]|^panic:|^fatal error:|\[build failed\]|^# [^[:space:]]+ \[[^[:space:]]+\.test\]$' "$log" || true
+            grep -E -B30 -A5 -- '^[[:space:]]*--- FAIL:|^FAIL[[:space:]]|^panic:|^fatal error:|WARNING: DATA RACE|\[build failed\]|^# [^[:space:]]+ \[[^[:space:]]+\.test\]$' "$log" || echo 'no failure markers in the log'
             exit "$status"
           fi
           exit "$bd"
+
+  # The board's page (web/) is built with Node and committed, so go install
+  # needs none; this checks its types and that the committed build matches
+  # the source.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - name: the committed build matches the source
+        run: git diff --exit-code -- dist || { echo 'run npm run build in web/ and commit dist'; exit 1; }
+      - name: no new files in the build
+        run: test -z "$(git status --porcelain -- dist)"

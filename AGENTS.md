@@ -8,6 +8,9 @@ agents run (`skills/`, `shared/`). How it fits together is in
   `go tool staticcheck ./...` and `go test ./...` pass.
   The end-to-end tests in `internal/dispatch` need `bd` on PATH, run in
   parallel and take a minute or two.
+- The board's page is Svelte in `web/`, built into `web/dist`, which is
+  committed so `go install` needs no Node: after changing `web/src`, run
+  `npm run check` and `npm run build` there and commit `dist`.
 - Judgment evals: `FACTORY_EVAL=1 go test -run TestEval ./internal/dispatch`
   replays recorded situations on the skills with `claude`, so it costs tokens;
   CI runs it only on PRs that touch what the agents read. A case is a run's

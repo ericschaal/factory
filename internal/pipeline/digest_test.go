@@ -257,7 +257,6 @@ func TestDigestStuck(t *testing.T) {
 		{"deferred", mk("deferred", beadtype.StageCI), digestState(30*time.Hour, ""), false},
 		{"closed", mk("closed", beadtype.StageCI), digestState(30*time.Hour, ""), false},
 		{"unstaged", mk("open", "area:x"), digestState(30*time.Hour, ""), false},
-		{"draft", mk("open", beadtype.StageCI, beadtype.DraftOf("c1")), digestState(30*time.Hour, ""), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := DigestStuck(tc.bead, tc.state, digestNow); got != tc.want {

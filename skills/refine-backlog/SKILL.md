@@ -45,14 +45,22 @@ the few beads you act on, and leave the rest as they are.
 Each move names one backlog bead, an action and a one-line reason. The lead
 reads the reasons in the report, so make them say why.
 
-- **ready**: the beads that should be worked on next, with a full spec:
+- **ready**: the beads that should be worked on next, with a full spec.
+  Making a bead ready queues it without the lead, so only beads the factory
+  filed itself qualify (the brief marks them `the factory's`), only at size
+  `s`, and never one whose labels name a risk (`risk:…`, or `allow:github`).
+  The lead's own beads, and anything bigger or risky, wait for the lead to
+  select them: update them instead. A ready spec has:
   - a title that says the change;
   - a description of what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
   - acceptance criteria, each checkable yes or no, including the test that
     proves it;
   - a design naming the files and an `Out of scope:` line;
-  - size `s` or `m`, and a priority;
+  - size `s`, and a priority. Size `s` is one focused change, in one or two
+    files. A change that touches more is `m` however mechanical it is: to
+    make it ready, narrow the spec to one focused part and put the rest out
+    of scope, or leave it for the lead;
   - `advanced` only for a bead a default model would likely get wrong
     (subtle concurrency, a data migration, security, an area that has
     broken before), never for size alone, with a design line starting
@@ -62,13 +70,13 @@ reads the reasons in the report, so make them say why.
   going, that is one at a time, so small work keeps moving without crowding
   theirs out. When nothing else is going, it can be several, so idle run
   slots get used. That is an upper bound, not a target: make ready only what
-  is clearly worth doing. Prefer small items over big ones.
+  is clearly worth doing.
 - **update**: rewrite a bead's spec or priority and leave it waiting. Use it
   when two beads describe related work. Widen one bead's spec to cover both,
   and close the other (if closable) as folded into it.
 - **defer**: set aside an open bead that can wait.
-- **close**: only beads marked `closable`: review follow-ups and earlier
-  ideas with nothing depending on them. Close one when it is already fixed,
+- **close**: only beads marked `closable`: the factory's own beads with
+  nothing depending on them. Close one when it is already fixed,
   no longer applies, or duplicates another bead. The lead's own beads are
   never closable. If you think one should go, say so in `notes`, and the
   lead decides.

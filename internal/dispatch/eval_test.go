@@ -24,19 +24,21 @@ import (
 // under testdata/eval holds case.json and the files the run had next to its
 // brief.
 type evalCase struct {
-	Skill   string   `json:"skill"`   // implement-bead or review-pr
+	Skill   string   `json:"skill"`   // implement-bead, review-pr or refine-backlog
 	Source  string   `json:"source"`  // the bead and run it was recorded from
 	Context string   `json:"context"` // what the run had already found, if the replay starts midway
-	Want    []string `json:"want"`    // the outcomes (author) or verdicts (reviewer) that pass
+	Want    []string `json:"want"`    // the outcomes (author) or verdicts (reviewer) that pass; empty for a skill with no decision field
 	Rubric  string   `json:"rubric"`  // for the grader: the situation and what good looks like
 	Grade   string   `json:"grade"`   // the result field the grader sees; "" for the whole result
 }
 
 // evalSkills is what each skill under eval returns: its schema and the field
-// that holds its decision, and the pinned model it runs on by default.
+// that holds its decision ("" for none: the grader alone judges it), and the
+// pinned model it runs on by default.
 var evalSkills = map[string]struct{ schema, decision, model string }{
 	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First()},
 	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First()},
+	"refine-backlog": {RefineSchema, "", config.DefaultRepo().Models.Plan.First()},
 }
 
 // evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs
@@ -149,8 +151,8 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
 		t.Fatalf("case.json: %v", err)
 	}
 	sk, ok := evalSkills[c.Skill]
-	if !ok || len(c.Want) == 0 || c.Rubric == "" {
-		t.Fatalf("case.json needs a skill in evalSkills, want and rubric: %+v", c)
+	if !ok || (len(c.Want) == 0) != (sk.decision == "") || c.Rubric == "" {
+		t.Fatalf("case.json needs a skill in evalSkills, want (if the skill has a decision) and rubric: %+v", c)
 	}
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
@@ -187,7 +189,7 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
 	if err := json.Unmarshal(res.Structured, &got); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := got[sk.decision].(string); !slices.Contains(c.Want, d) {
+	if d, _ := got[sk.decision].(string); sk.decision != "" && !slices.Contains(c.Want, d) {
 		t.Errorf("%s %q, want one of %q\n%s", sk.decision, d, c.Want, res.Structured)
 		return // a wrong decision fails the case; no need to grade it
 	}
@@ -247,17 +249,18 @@ func TestReadGrade(t *testing.T) {
 func TestEvalModels(t *testing.T) {
 	review := evalSkills["review-pr"].model
 	implement := evalSkills["implement-bead"].model
+	refine := evalSkills["refine-backlog"].model
 	for _, tt := range []struct {
 		name, env string
 		want      map[string]string // nil for an error
 	}{
-		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review}},
+		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review, "refine-backlog": refine}},
 		{"one skill", "review-pr=claude:claude-sonnet-5-5",
-			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5"}},
+			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine}},
 		{"both skills, spaced", " review-pr=claude:claude-sonnet-5-5 , implement-bead=claude:claude-haiku-5-5 ",
-			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5"}},
+			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine}},
 		{"agy", "review-pr=agy:gemini-4-neon-xhigh",
-			map[string]string{"implement-bead": implement, "review-pr": "agy:gemini-4-neon-xhigh"}},
+			map[string]string{"implement-bead": implement, "review-pr": "agy:gemini-4-neon-xhigh", "refine-backlog": refine}},
 		{"provider with no backend", "review-pr=nosuch:some-model", nil},
 		{"no provider", "review-pr=claude-sonnet-5-5", nil},
 		{"no model", "review-pr=claude:", nil},

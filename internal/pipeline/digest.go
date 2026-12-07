@@ -203,11 +203,11 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 }
 
 // Unplanned reports whether b is waiting for planning: an open bead with no
-// stage that does not wait on the lead or on a planning conversation's answer. An epic
+// stage that does not wait on the lead's answer or select. An epic
 // never takes a stage (its children do), and an in_progress or blocked bead
 // is someone's work already.
 func Unplanned(b *beadtype.Bead) bool {
-	return b.Stage() == "" && !b.Has(beadtype.NeedsHuman) && b.DraftConversation() == "" && b.Type != "epic" && b.Status == "open"
+	return b.Stage() == "" && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.Ready) && b.Type != "epic" && b.Status == "open"
 }
 
 func stuckReason(db DigestBead) string {

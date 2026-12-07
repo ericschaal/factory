@@ -2519,7 +2519,8 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 
 // The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
-// branch adopted, which the pipeline then reviews and merges.
+// branch adopted once the lead selects its bead, which the pipeline then
+// reviews and merges.
 func TestE2EPlanApply(t *testing.T) {
 	h := newHarness(t, 1, true)
 	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
@@ -2555,7 +2556,7 @@ func TestE2EPlanApply(t *testing.T) {
 	bad.Beads[0].Deps = []string{"nope"}
 	raw, _ := json.Marshal(bad)
 	before, _ := h.bd.List(h.ctx, "open", "")
-	if _, err := CheckPlan(h.ctx, h.r, raw, ""); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
+	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
 		t.Fatalf("bad plan: %v", err)
 	}
 	if after, _ := h.bd.List(h.ctx, "open", ""); len(after) != len(before) {
@@ -2563,13 +2564,21 @@ func TestE2EPlanApply(t *testing.T) {
 	}
 
 	raw, _ = json.Marshal(plan)
-	p, err := CheckPlan(h.ctx, h.r, raw, "")
+	p, err := CheckPlan(h.ctx, h.r, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := ApplyPlan(h.ctx, h.r, p, "claude:claude-opus-5-5", "interactive", "")
+	table, err := ApplyPlan(h.ctx, h.r, p, "claude:claude-opus-5-5", "interactive")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, table)
+	}
+	filed, _ := h.bd.List(h.ctx, "open,deferred", "")
+	for _, f := range filed {
+		if f.Has(beads.Ready) {
+			if _, err := Select(h.ctx, h.r, f.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	byTitle := map[string]*beads.Bead{}
 	all, _ := h.bd.List(h.ctx, "open", "")
@@ -2600,231 +2609,6 @@ func TestE2EPlanApply(t *testing.T) {
 	}
 }
 
-// A plan asked for on Telegram runs headless and returns the plan as its
-// result; the dispatcher files its ready beads as drafts and reports back
-// with Go and Discard buttons.
-func TestE2EHeadlessPlan(t *testing.T) {
-	h := newHarness(t, 0, true) // no runs start: only the planning run
-	turns := 0
-	h.be.script = func(s agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
-			if s.JSONSchema != PlanSchema {
-				t.Errorf("planning run without the plan schema")
-			}
-			runID := strings.TrimSuffix(filepath.Base(s.PIDPath), ".pid")
-			if _, err := os.Stat(planMarkerPath(h.r, runID)); err != nil {
-				t.Errorf("turn %d: running marker missing: %v", turns+1, err)
-			}
-			turns++
-			b := readyBead("a", "Add CSV export")
-			if turns == 1 {
-				b.Size = "none" // rejected: only an epic has no size
-			}
-			return result(contract.Plan{Beads: []contract.PlannedBead{b}})
-		}
-	}
-	h.d.plan(h.ctx, "add CSV export")
-	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Add CSV export") })
-	h.d.planWG.Wait()
-	if turns != 2 {
-		t.Errorf("%d turns, want 2 (one repair)", turns)
-	}
-	all, _ := h.bd.List(h.ctx, "open", "")
-	if len(all) != 1 {
-		t.Fatalf("filed: %+v\n%s", all, h.n.texts())
-	}
-	if b := h.show(all[0].ID); b.Stage() != "" || !b.Has(beads.Draft) || b.DraftStage() != beads.StageImplement {
-		t.Errorf("filed with %v, want a draft for implement and no stage", b.Labels)
-	}
-	if !h.n.hasButton("Go") || !h.n.hasButton("Discard") {
-		t.Errorf("no Go and Discard buttons:\n%s", h.n.texts())
-	}
-	started := h.refineEvents(events.PlanStarted)
-	if len(started) != 1 {
-		t.Fatalf("%d plan.started events, want 1", len(started))
-	}
-	if _, err := os.Stat(planMarkerPath(h.r, started[0].Run)); !os.IsNotExist(err) {
-		t.Errorf("marker left after normal end: %v", err)
-	}
-	before := len(h.n.messages())
-	h.d.recoverPlans(h.ctx)
-	if len(h.n.messages()) != before {
-		t.Errorf("recoverPlans reported a plan that ended normally:\n%s", h.n.texts())
-	}
-}
-
-// A plan run that stops at a usage limit records it for its provider, and a
-// plan sent while the limit holds starts no run and says until when.
-func TestE2EHeadlessPlanUsageLimit(t *testing.T) {
-	h := newHarness(t, 0, true)
-	reset := time.Now().Add(time.Hour)
-	h.be.script = func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
-			return agentrun.Result{Err: &agentrun.LimitError{Line: "Claude usage limit reached", Reset: reset}}
-		}
-	}
-	h.d.plan(h.ctx, "add CSV export")
-	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Planning stopped at a usage limit") })
-	c, err := h.d.Control.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c.Limits["claude"].Until.Equal(reset) {
-		t.Fatalf("limits %v, want claude until %v", c.Limits, reset)
-	}
-
-	starts, before := len(h.be.specs), len(h.n.messages())
-	h.d.plan(h.ctx, "add JSON export")
-	ms := h.n.messages()
-	if len(ms) != before+1 {
-		t.Fatalf("%d replies to a plan during the limit, want 1", len(ms)-before)
-	}
-	if want := "claude usage limit until " + reset.Local().Format("15:04"); !strings.Contains(ms[before].Text, want) {
-		t.Errorf("replied %q, want it to say %q", ms[before].Text, want)
-	}
-	if len(h.be.specs) != starts {
-		t.Errorf("a plan started during the limit")
-	}
-}
-
-// hangingPlan makes every run hang until it is killed.
-func (h *harness) hangingPlan() {
-	h.be.script = func(agent.Spec) script {
-		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
-			<-killed
-			return agentrun.Result{Killed: true}
-		}
-	}
-}
-
-// checkPlanStopped checks that the one plan run was killed, started no
-// repair turn, ended in the event log, and told the lead why.
-func (h *harness) checkPlanStopped(why string) {
-	h.t.Helper()
-	if n := len(h.be.specs); n != 1 {
-		h.t.Errorf("%d turns, want 1: a stopped plan starts no repair turn", n)
-	}
-	if len(h.be.runs) == 0 || h.be.runs[0].kills.Load() == 0 {
-		h.t.Error("the plan run was not killed")
-	}
-	if !strings.Contains(h.n.texts(), "Planning stopped: "+why) {
-		h.t.Errorf("the lead was not told %q:\n%s", why, h.n.texts())
-	}
-	if n := len(h.refineEvents(events.PlanEnded)); n != 1 {
-		h.t.Errorf("%d plan.ended events, want 1", n)
-	}
-	h.d.mu.Lock()
-	defer h.d.mu.Unlock()
-	if len(h.d.plans) != 0 {
-		h.t.Errorf("plans still tracked: %v", h.d.plans)
-	}
-}
-
-// Shutdown kills a plan run going, and the lead hears it stopped.
-func TestE2EHeadlessPlanShutdown(t *testing.T) {
-	h := newHarness(t, 0, true)
-	h.hangingPlan()
-	h.d.plan(h.ctx, "add CSV export")
-	started := h.refineEvents(events.PlanStarted)
-	if len(started) != 1 {
-		t.Fatalf("%d plan.started events, want 1", len(started))
-	}
-	if _, err := os.Stat(planMarkerPath(h.r, started[0].Run)); err != nil {
-		t.Errorf("marker missing while plan runs: %v", err)
-	}
-	h.d.Shutdown()
-	h.checkPlanStopped("the dispatcher stopped while it ran")
-	if _, err := os.Stat(planMarkerPath(h.r, started[0].Run)); !os.IsNotExist(err) {
-		t.Errorf("marker left after Shutdown: %v", err)
-	}
-	before := len(h.n.messages())
-	h.d.recoverPlans(h.ctx)
-	if len(h.n.messages()) != before {
-		t.Errorf("recoverPlans reported a plan stopped by Shutdown:\n%s", h.n.texts())
-	}
-}
-
-// A plan run past the timeout is killed, and the lead hears why.
-func TestE2EHeadlessPlanTimeout(t *testing.T) {
-	h := newHarness(t, 0, true)
-	h.d.Timeout = 50 * time.Millisecond
-	h.hangingPlan()
-	h.d.plan(h.ctx, "add CSV export")
-	h.until("reported", 20, func() bool { return strings.Contains(h.n.texts(), "Planning stopped") })
-	h.until("ended", 20, func() bool { return len(h.refineEvents(events.PlanEnded)) == 1 })
-	h.checkPlanStopped("it ran past the 50ms time limit")
-}
-
-// A plan run a dispatcher left without Shutdown (its running marker is still
-// there) is reported to the lead as interrupted once after the restart — both
-// when its process is still alive (killed through its pid file) and when its
-// process already exited and removed its pid file before plan.ended. An old
-// plan with no end and no marker is not reported.
-func TestE2EHeadlessPlanLostToRestart(t *testing.T) {
-	h := newHarness(t, 0, true)
-	lostWithPID := runrec.RunPrefix + "plan-20261203T100000Z-aaaaaa"
-	lostNoPID := runrec.RunPrefix + "plan-20261203T100500Z-cccccc"
-	old := runrec.RunPrefix + "plan-20261101T100000Z-bbbbbb"
-	_ = h.r.Log.Add(events.Event{Run: old, Event: events.PlanStarted, Detail: "add JSON export"})
-	_ = h.r.Log.Add(events.Event{Run: lostWithPID, Event: events.PlanStarted, Detail: "add CSV export"})
-	_ = h.r.Log.Add(events.Event{Run: lostNoPID, Event: events.PlanStarted, Detail: "add TSV export"})
-	writeFile(t, planMarkerPath(h.r, lostWithPID), "")
-	writeFile(t, planMarkerPath(h.r, lostNoPID), "")
-
-	// Leftover process for lostWithPID, if sleep is available; otherwise a stale pid file.
-	var procDone chan struct{}
-	if bin, err := exec.LookPath("sleep"); err == nil {
-		cmd := exec.Command(bin, "60")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // KillStale signals the group
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		procDone = make(chan struct{})
-		go func() { _ = cmd.Wait(); close(procDone) }()
-		t.Cleanup(func() { _ = cmd.Process.Kill(); <-procDone })
-		writeFile(t, pidPath(h.r, lostWithPID), fmt.Sprintf("%d\nsleep\n", cmd.Process.Pid))
-	} else {
-		writeFile(t, pidPath(h.r, lostWithPID), "999999\nclaude\n")
-	}
-
-	h.d.recoverPlans(h.ctx)
-	h.d.recoverPlans(h.ctx) // a second start reports nothing more
-
-	ms := h.n.messages()
-	if len(ms) != 2 || !strings.Contains(ms[0].Text, `"add CSV export" was interrupted`) || !strings.Contains(ms[1].Text, `"add TSV export" was interrupted`) {
-		t.Fatalf("told the lead:\n%s\nwant messages for the CSV and TSV plans in order", h.n.texts())
-	}
-	if procDone != nil {
-		select {
-		case <-procDone:
-		case <-time.After(5 * time.Second):
-			t.Error("recoverPlans did not kill the leftover process")
-		}
-	}
-	for _, p := range []string{pidPath(h.r, lostWithPID), planMarkerPath(h.r, lostWithPID), planMarkerPath(h.r, lostNoPID)} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s left behind: %v", filepath.Base(p), err)
-		}
-	}
-	ended := h.refineEvents(events.PlanEnded)
-	if len(ended) != 2 || ended[0].Run != lostWithPID || ended[1].Run != lostNoPID {
-		t.Errorf("plan.ended %+v, want [%s, %s]", ended, lostWithPID, lostNoPID)
-	}
-}
-
-// headlessPlan has the dispatcher plan from a Telegram message whose run
-// returns p, and returns the reply listing the plan's beads.
-func (h *harness) headlessPlan(p contract.Plan) notify.Message {
-	h.t.Helper()
-	h.be.script = func(agent.Spec) script {
-		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return result(p) }
-	}
-	before := len(h.n.messages())
-	h.d.plan(h.ctx, "plan it")
-	h.until("reported", 20, func() bool { return len(h.n.messages()) > before })
-	return h.n.messages()[before]
-}
-
 // tap presses the button labelled label on m and returns the reply.
 func (h *harness) tap(m notify.Message, label string) string {
 	h.t.Helper()
@@ -2842,97 +2626,6 @@ func (h *harness) tap(m notify.Message, label string) string {
 		h.t.Fatalf("%d replies to %s, want 1", len(ms)-before, label)
 	}
 	return ms[before].Text
-}
-
-// Go on a headless plan's reply queues exactly that plan's drafts; a second
-// tap, on either button, changes nothing and says they were queued.
-func TestE2EHeadlessPlanGo(t *testing.T) {
-	h := newHarness(t, 0, true)
-	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
-	g := readyBead("g", "Groomed idea")
-	g.ID = old
-	other := h.headlessPlan(contract.Plan{Beads: []contract.PlannedBead{readyBead("o", "Other plan's")}})
-	q := &contract.Question{Proposal: "I'll keep CSV only so that it ships this week.", Ask: "JSON too?",
-		Options: []contract.Option{{Choice: "CSV only", Consequence: "small"}, {Choice: "both", Consequence: "bigger"}}, Pick: "A", Why: "small"}
-	m := h.headlessPlan(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}, Question: q})
-	if !strings.Contains(m.Text, q.Proposal) || len(m.Options) != 2 {
-		t.Errorf("a plan with a question: no question or buttons:\n%s\n%+v", m.Text, m.Options)
-	}
-	ids := map[string]string{}
-	all, _ := h.bd.List(h.ctx, "open", "")
-	for _, b := range all {
-		ids[b.Title] = b.ID
-		if b := h.show(b.ID); b.Stage() != "" || !b.Has(beads.Draft) {
-			t.Errorf("%s filed with %v, want a draft", b.ID, b.Labels)
-		}
-	}
-
-	if got := h.tap(m, "Go"); !strings.Contains(got, ids["New A"]+" queued at "+beads.StageImplement) {
-		t.Errorf("go replied:\n%s", got)
-	}
-	for _, id := range []string{ids["New A"], old} {
-		if b := h.show(id); b.Stage() != beads.StageImplement || len(b.DraftLabels()) != 0 {
-			t.Errorf("go left %s at %v", id, b.Labels)
-		}
-	}
-	if b := h.show(ids["Other plan's"]); b.Stage() != "" || !b.Has(beads.Draft) {
-		t.Errorf("go queued another plan's draft: %v", b.Labels)
-	}
-	for _, label := range []string{"Go", "Discard"} {
-		if got := h.tap(m, label); !strings.Contains(got, "already queued") {
-			t.Errorf("%s after go replied:\n%s", label, got)
-		}
-		if h.gone(ids["New A"]) || h.show(ids["New A"]).Stage() != beads.StageImplement {
-			t.Errorf("%s after go changed the queued bead", label)
-		}
-	}
-
-	// Settled another way (factory plan's go), the button says so.
-	if _, err := SettleDrafts(h.ctx, h.r, planRun(t, other), true); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.tap(other, "Discard"); !strings.Contains(got, "already queued") || h.gone(ids["Other plan's"]) {
-		t.Errorf("discard after factory plan's go replied:\n%s", got)
-	}
-}
-
-// Discard deletes the beads the plan filed and leaves the ones it groomed
-// not ready; a second tap changes nothing and says they were discarded.
-func TestE2EHeadlessPlanDiscard(t *testing.T) {
-	h := newHarness(t, 0, true)
-	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
-	g := readyBead("g", "Groomed idea")
-	g.ID = old
-	m := h.headlessPlan(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
-	all, _ := h.bd.List(h.ctx, "open", "")
-	if len(all) != 2 {
-		t.Fatalf("filed %+v", all)
-	}
-	h.tap(m, "Discard")
-	if all, _ := h.bd.List(h.ctx, "open", ""); len(all) != 1 || all[0].ID != old {
-		t.Errorf("discard left %+v, want only the groomed bead", all)
-	}
-	if b := h.show(old); b.Stage() != "" || len(b.DraftLabels()) != 0 || b.Title != "Groomed idea" {
-		t.Errorf("the groomed bead: %v", b.Labels)
-	}
-	for _, label := range []string{"Discard", "Go"} {
-		if got := h.tap(m, label); !strings.Contains(got, "already discarded") {
-			t.Errorf("%s after discard replied:\n%s", label, got)
-		}
-		if b := h.show(old); b.Stage() != "" {
-			t.Errorf("%s after discard queued the groomed bead", label)
-		}
-	}
-}
-
-// planRun is the run id m's buttons name.
-func planRun(t *testing.T, m notify.Message) string {
-	t.Helper()
-	p := strings.Split(m.Options[0].Data, "|")
-	if len(p) != 3 {
-		t.Fatalf("button data %q", m.Options[0].Data)
-	}
-	return p[1]
 }
 
 // Each run's end event carries what its log shows it used; a repair turn's

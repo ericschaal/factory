@@ -5,67 +5,36 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/door"
 )
 
-// The product owner can file beads but never write code, whichever way it is
-// started: the claude command line is where that is enforced.
-func TestOwnerIsConfined(t *testing.T) {
-	c := &agent.Claude{}
-	for _, tt := range []struct {
-		name string
-		argv []string
-		mode string // dontAsk refuses; the interactive session refuses with its --settings hook
-	}{
-		{"headless", c.Args(ownerSpec("/repo", "/plugin", "plan x")), "dontAsk"},
-		{"interactive", c.InteractiveArgs(OwnerSession("/repo", "opus", "/plugin", "", "/home/plans/repo")), "default"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			flags := map[string]string{}
-			for i, a := range tt.argv[:len(tt.argv)-1] {
-				if strings.HasPrefix(a, "--") {
-					flags[a] = tt.argv[i+1]
-				}
-			}
-			if flags["--permission-mode"] != tt.mode {
-				t.Errorf("permission mode %q, want %q", flags["--permission-mode"], tt.mode)
-			}
-			if _, ok := flags["--settings"]; ok != (tt.mode == "default") {
-				t.Errorf("--settings %t in %s mode: an unlisted command would be asked, not refused", ok, tt.mode)
-			}
-			if _, ok := flags["--strict-mcp-config"]; !ok {
-				t.Error("MCP servers are loaded")
-			}
-			for _, tool := range strings.Split(flags["--tools"], ",") {
-				if tool == "Edit" || tool == "NotebookEdit" || tool == "Agent" || tool == "Task" {
-					t.Errorf("has %s", tool)
-				}
-			}
-			for _, rule := range strings.Split(flags["--allowedTools"], ",") {
-				if rule == "Bash" || rule == "Edit" || rule == "Write" || strings.HasPrefix(rule, "Bash(git commit") ||
-					strings.HasPrefix(rule, "Bash(git worktree") || strings.HasPrefix(rule, "Bash(bd create") {
-					t.Errorf("allows %s", rule)
-				}
-			}
-			if !strings.Contains(flags["--disallowedTools"], "Bash(bd comments add:*)") {
-				t.Errorf("bd comments add is allowed by the bd comments prefix")
-			}
-		})
+// The product owner writes no code and touches no git, bd or GitHub but
+// through the door: it has no edit tool, its shell is sandboxed to reading
+// the repo, and the only tools it may use without asking are the door's.
+func TestOwnerSession(t *testing.T) {
+	s := OwnerSession("/repo", "opus", "/plugin", "", []string{"/bin/factory", "mcp", "--repo", "/repo"})
+	for _, tool := range s.Tools {
+		if tool == "Edit" || tool == "Write" || tool == "NotebookEdit" || tool == "Agent" || tool == "Task" {
+			t.Errorf("has %s", tool)
+		}
 	}
-}
-
-func TestOwnerSessionWritesOnlyPlans(t *testing.T) {
-	s := OwnerSession("/repo", "opus", "/plugin", "", "/home/plans/repo")
-	if !slices.Contains(s.Tools, "AskUserQuestion") {
-		t.Errorf("the session cannot ask the lead: %v", s.Tools)
+	if !slices.Contains(s.Tools, "AskUserQuestion") || !slices.Contains(s.Tools, "WebFetch") {
+		t.Errorf("tools %v: it asks the lead and reads the web", s.Tools)
 	}
-	if !slices.Contains(s.AllowedTools, "Edit(//home/plans/repo/**)") {
-		t.Errorf("plan directory rule: %v", s.AllowedTools)
+	if s.Sandbox == nil || slices.ContainsFunc(s.Sandbox.Read, func(p string) bool { return p == "~/" || p == "~" }) {
+		t.Errorf("sandbox %+v: the shell must not read the home directory", s.Sandbox)
 	}
-	if !strings.Contains(s.SystemPrompt, "/home/plans/repo") {
-		t.Errorf("the session is not told where to write: %q", s.SystemPrompt)
+	if !slices.Equal(s.MCP["factory"], []string{"/bin/factory", "mcp", "--repo", "/repo"}) || len(s.MCP) != 1 {
+		t.Errorf("MCP servers %v, want the door alone", s.MCP)
 	}
-	if slices.Contains(ownerSpec("/repo", "/plugin", "x").AllowedTools, "Bash(factory beads apply:*)") {
-		t.Error("a headless owner can apply its own plan; the dispatcher applies it")
+	var want []string
+	for _, tool := range door.Tools {
+		want = append(want, "mcp__factory__"+tool)
+	}
+	if !slices.Equal(s.AllowedTools, want) {
+		t.Errorf("allowed %v, want the door's tools alone", s.AllowedTools)
+	}
+	if strings.Contains(s.SystemPrompt, "beads apply") {
+		t.Error("the session is told of a command it cannot run")
 	}
 }

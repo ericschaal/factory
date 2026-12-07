@@ -66,7 +66,18 @@ func TestShowNotFoundRealBD(t *testing.T) {
 		cmd.Dir = dir
 		cmd.Run()
 	})
-	if _, err := (&Client{Dir: dir}).Show(t.Context(), "t-nope"); !errors.Is(err, ErrNotFound) {
+	c := &Client{Dir: dir}
+	if _, err := c.Show(t.Context(), "t-nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Show(unknown id) error = %v, want ErrNotFound", err)
+	}
+	id, err := c.Create(t.Context(), "eric", "A bead", "task", "2", "why", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Comment(t.Context(), id, "eric", "line one\nline two"); err != nil {
+		t.Fatal(err)
+	}
+	if ns, err := c.Comments(t.Context(), id); err != nil || len(ns) != 1 || ns[0].Text != "line one\nline two" || ns[0].Author != "eric" {
+		t.Errorf("Comments = %+v, %v", ns, err)
 	}
 }

@@ -9,7 +9,9 @@
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory drop <id>         ask the dispatcher to drop a bead
-//	factory plan [goal]       talk with the product owner in this repo
+//	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
+//	factory select <id>...    select ready Backlog beads into the pipeline, allowing the risks they name
+//	factory board             serve the board on this machine: every bead by column; drag a ready one to select it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
@@ -17,12 +19,13 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -37,13 +40,17 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/board"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/initrepo"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/plugin"
+	"github.com/ericschaal/factory/web"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // cli is the command line: one struct per command, each with its own --help.
@@ -58,11 +65,14 @@ type cli struct {
 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
 	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
-	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
+	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
+	Select selectCmd `cmd:"" help:"Select ready Backlog beads into the pipeline, allowing the risks they name."`
+	Board  boardCmd  `cmd:"" help:"Serve the board on this machine until you stop it: every bead by column, live; select or drop from it."`
 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
 	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
 	Hook   hookCmd   `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
+	MCP    mcpCmd    `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`
 }
 
 func main() {
@@ -239,6 +249,74 @@ func (c dropCmd) Run(ctx context.Context) error {
 		fmt.Println(msg)
 	}
 	return err
+}
+
+type selectCmd struct {
+	IDs []string `arg:"" name:"id" help:"Backlog bead ids."`
+}
+
+// Run selects each bead in turn and says what it did; a bead that cannot
+// be selected is reported and the rest still go.
+func (c selectCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	var failed []string
+	for _, id := range c.IDs {
+		r, err := repoFor(ctx, repos, id)
+		if err == nil {
+			var msg string
+			if msg, err = dispatch.Select(ctx, r, id, ""); err == nil {
+				fmt.Println(msg)
+				continue
+			}
+		}
+		fmt.Fprintln(os.Stderr, err)
+		failed = append(failed, id)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("not selected: %s", strings.Join(failed, " "))
+	}
+	return nil
+}
+
+type boardCmd struct{}
+
+// Run serves the board on a random loopback port and prints its link, with
+// the key in it, in this terminal only. The key lives as long as this
+// process: stopping it locks every page it served.
+func (boardCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	var rs []board.Repo
+	for _, r := range repos {
+		rs = append(rs, dispatch.BoardRepo(r))
+	}
+	s, err := board.New(rs, web.Page)
+	if err != nil {
+		return err
+	}
+	l, url, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	fmt.Printf("The board is at\n\n  %s\n\nOpen it in your browser; the link carries its key, so share it with no one. Ctrl-C stops it.\n", url)
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 type planCmd struct {
@@ -498,6 +576,24 @@ func (c doctorCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+type mcpCmd struct {
+	Repo string `required:"" help:"The repo's path, fixed for the server's life."`
+}
+
+// Run serves the door on stdin and stdout until the session ends. The repo
+// comes from the command line factory plan wrote, never from a tool call.
+func (c mcpCmd) Run(ctx context.Context) error {
+	cfg, err := config.LoadRepo(c.Repo)
+	if err != nil {
+		return err
+	}
+	s, err := dispatch.Door(dispatch.NewRepo(c.Repo, cfg), &github.Client{Dir: c.Repo})
+	if err != nil {
+		return err
+	}
+	return s.Run(ctx, &mcp.StdioTransport{})
+}
+
 type hookCmd struct {
 	Pretool pretoolCmd `cmd:"" help:"Judge the tool call on stdin against the policy file named in FACTORY_POLICY; allow everything without one."`
 }
@@ -519,9 +615,8 @@ type applyCmd struct {
 }
 
 // Run checks the whole plan against the repo's beads first, so a rejected
-// plan writes nothing; the errors say what to fix. Run inside a factory plan
-// conversation, it files ready beads as drafts for the lead's go; run by the
-// lead, it queues them, as running it is the lead's approval.
+// plan writes nothing; the errors say what to fix. It files into the
+// Backlog only: the lead selects ready beads with factory select.
 func (c applyCmd) Run(ctx context.Context) error {
 	if c.Schema {
 		fmt.Println(dispatch.PlanSchema)
@@ -539,19 +634,12 @@ func (c applyCmd) Run(ctx context.Context) error {
 		return err
 	}
 	r := dispatch.NewRepo(repo, cfg)
-	conv := os.Getenv(dispatch.ConversationEnv)
-	p, err := dispatch.CheckPlan(ctx, r, raw, conv)
+	p, err := dispatch.CheckPlan(ctx, r, raw)
 	if err != nil {
 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
 	}
-	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan.First(), "interactive", conv)
+	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan.First(), "interactive")
 	fmt.Print(table)
-	if conv != "" && strings.Contains(table, "draft") {
-		fmt.Println("\nReady beads are drafts until the lead says go to factory plan, when this conversation ends.")
-	}
-	if p.Question != nil {
-		fmt.Println("\n" + p.Question.Text())
-	}
 	return err
 }
 
@@ -581,62 +669,67 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
 }
 
 // plan opens an interactive product owner in the current repo: plan-beads
-// with the repo's plan model, confined to planning (dispatch.OwnerSession).
+// with the repo's plan model, in the sandbox, with the door to this repo's
+// beads and GitHub (dispatch.OwnerSession).
 // With no goal the skill asks what to plan. The provider's interactive
-// session runs as a child with the terminal; what it files ready is a draft,
-// and when it ends the lead says go to queue the drafts or anything else to
-// discard them. Drafts of an earlier conversation nobody answered for are
-// asked about first.
+// session runs as a child with the terminal and files beads into the
+// Backlog; when it ends, the ready beads waiting for the lead are listed.
 func plan(ctx context.Context, goal string) error {
 	repo, cfg, err := cwdRepo(ctx)
 	if err != nil {
 		return err
 	}
-	id := cfg.Models.Plan.First()
 	r := dispatch.NewRepo(repo, cfg)
-	in := bufio.NewReader(os.Stdin)
-	// Ctrl-C at a go question ends factory and leaves the drafts for next time.
-	signal.Reset(os.Interrupt, syscall.SIGTERM)
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
 	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
 	if err != nil {
 		return err
 	}
-	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
-	conv := dispatch.NewConversation()
-	cmd, err := ownerCommand(agent.Backends(), id, func(model string) agent.Spec {
-		s := dispatch.OwnerSession(repo, model, dir, planPrompt(goal), plans)
-		s.Env = []string{dispatch.ConversationEnv + "=" + conv}
-		return s
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := planSession(ctx, r, agent.Backends(), dir, self, goal, runOwner); err != nil {
+		return err
+	}
+	ready, err := dispatch.ReadyBeads(ctx, r)
+	fmt.Print(ready)
+	return err
+}
+
+// planSession runs the planner on the terminal with run, in a clone of
+// origin's default branch made for it (dispatch.PlanClone) and removed when
+// it ends; its door, self's MCP server, reads and files r's beads.
+func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, pluginDir, self, goal string,
+	run func(*exec.Cmd) (bool, error)) error {
+	clone, remove, err := dispatch.PlanClone(ctx, r)
+	if err != nil {
+		return fmt.Errorf("cloning origin's %s for the planner: %w", r.Cfg.Repo.DefaultBranch, err)
+	}
+	defer func() {
+		if err := remove(); err != nil {
+			fmt.Fprintf(os.Stderr, "factory: removing the planner's clone %s: %v\n", clone, err)
+		}
+	}()
+	id := r.Cfg.Models.Plan.First()
+	door := []string{self, "mcp", "--repo", r.Path}
+	cmd, err := ownerCommand(backends, id, func(model string) agent.Spec {
+		return dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
 	})
 	if err != nil {
 		return err
 	}
-	lock, err := dispatch.LockConversation(plans, conv)
-	if err != nil {
-		return err
-	}
-	defer func() { lock.Close(); os.Remove(lock.Name()) }()
-	left, err := dispatch.Leftover(ctx, r, plans)
-	if err != nil {
-		return err
-	}
-	for _, c := range left {
-		if err := dispatch.AskGo(ctx, r, c, in, os.Stdout); err != nil {
-			return err
-		}
-	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	terminated, err := runOwner(cmd)
+	terminated, err := run(cmd)
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return fmt.Errorf("the %s session did not run: %w", id, err)
 	}
 	if terminated {
-		return errors.New("stopped by SIGTERM; the next factory plan asks about this conversation's drafts")
+		return errors.New("stopped by SIGTERM")
 	}
-	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
+	return nil
 }
 
 // runOwner runs the interactive child and waits for it. The child

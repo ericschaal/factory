@@ -29,8 +29,9 @@ type Spec struct {
 	Env             []string // extra KEY=value
 	LogPath         string   // the run's full output
 	PIDPath         string   // where the process id is written while it runs
-	// Confined runs have only the built-in tools in Tools and no MCP server,
-	// and refuse anything AllowedTools does not name instead of asking.
+	// Confined runs (the judgment evals, agy's helper) run on the host with
+	// only the built-in tools in Tools and no MCP server, and refuse anything
+	// AllowedTools does not name instead of asking.
 	Confined     bool
 	Tools        []string
 	SystemPrompt string // appended to the agent's system prompt
@@ -39,6 +40,19 @@ type Spec struct {
 	// agy's prompt still takes its skill from PluginDir, naming the image's
 	// paths. A confined run runs on the host and ignores it.
 	Container *Container
+	// Sandbox confines an interactive session on the host; Interactive
+	// refuses a session without one.
+	Sandbox *Sandbox
+	// MCP are an interactive session's MCP servers, by name: each one's
+	// command line. They run outside the sandbox.
+	MCP map[string][]string
+}
+
+// Sandbox confines an interactive session that runs on the host, in Claude
+// Code's sandbox: its shell reads only Dir and Read, writes nothing outside
+// the temp directory, and has no network; its file tools see only Dir.
+type Sandbox struct {
+	Read []string // more paths the shell may read, such as git's config
 }
 
 // Run is a started run.

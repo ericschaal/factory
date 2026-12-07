@@ -217,10 +217,10 @@ func TestArgs(t *testing.T) {
 		spec Spec
 		want []string
 	}{
-		{"headless owner", Spec{Model: "claude-opus-5-5", Skill: "plan-beads", Prompt: "plan x", SessionID: "s-2", PluginDir: "/p",
+		{"confined, resumed", Spec{Model: "claude-opus-5-5", Skill: "review-pr", Prompt: "x", SessionID: "s-2", PluginDir: "/p",
 			Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"}},
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--session-id", "s-2", "--plugin-dir", "/p",
-				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", "Read", "--", "/factory:plan-beads plan x"}},
+				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", "Read", "--", "/factory:review-pr x"}},
 		{"eval", Spec{Model: "claude-opus-5-5", Skill: "review-pr", Prompt: "/e/brief.md", MaxTurns: 20, Confined: true, Tools: []string{"Read"}, SystemPrompt: "sys"},
 			[]string{"-p", "--model", "claude-opus-5-5", "--output-format", "stream-json", "--verbose", "--max-turns", "20",
 				"--tools", "Read", "--permission-mode", "dontAsk", "--strict-mcp-config", "--append-system-prompt", "sys", "--", "/factory:review-pr /e/brief.md"}},
@@ -230,11 +230,6 @@ func TestArgs(t *testing.T) {
 				t.Errorf("got  %q\nwant %q", got, c.want)
 			}
 		})
-	}
-	// A skill with no arguments is the bare slash command.
-	got := (&Claude{}).InteractiveArgs(Spec{Model: "claude-opus-5-5", Skill: "plan-beads", PluginDir: "/p"})
-	if want := []string{"--model", "claude-opus-5-5", "--plugin-dir", "/p", "--", "/factory:plan-beads"}; !slices.Equal(got, want) {
-		t.Errorf("interactive: got %q, want %q", got, want)
 	}
 }
 
@@ -248,55 +243,57 @@ func TestArgsMaxTurns(t *testing.T) {
 	}
 }
 
+// The planner's session: restricted, in auto mode, with its tools, door
+// and sandbox, and the bare slash command when the skill has no arguments.
 func TestInteractiveArgs(t *testing.T) {
-	got := (&Claude{}).InteractiveArgs(Spec{Model: "opus", PluginDir: "/p", Skill: "plan-beads",
-		Confined: true, Tools: []string{"Read", "Bash"}, AllowedTools: []string{"Bash(bd list:*)"}, SystemPrompt: "hi"})
-	want := []string{"--model", "opus", "--plugin-dir", "/p", "--tools", "Read,Bash", "--permission-mode", "default",
-		"--settings", refuseAsks, "--strict-mcp-config", "--append-system-prompt", "hi", "--allowedTools", "Bash(bd list:*)", "--", "/factory:plan-beads"}
-	if !slices.Equal(got, want) {
-		t.Errorf("got  %q\nwant %q", got, want)
-	}
-	if a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p"}); slices.Contains(a, "--tools") || slices.Contains(a, "--permission-mode") {
-		t.Errorf("an unconfined run is confined: %q", a)
-	}
-}
-
-// refuseAsks must be settings Claude Code reads, whose hook prints a refusal
-// for every prompt but the question dialog's.
-func TestRefuseAsks(t *testing.T) {
-	var settings struct {
-		Hooks struct {
-			PermissionRequest []struct {
-				Matcher string
-				Hooks   []struct{ Type, Command string }
-			}
-		}
-	}
-	if err := json.Unmarshal([]byte(refuseAsks), &settings); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(settings.Hooks.PermissionRequest); n != 1 {
-		t.Fatalf("%d PermissionRequest matchers", n)
-	}
-	m := settings.Hooks.PermissionRequest[0]
-	if m.Matcher != "^(?!AskUserQuestion$).*" || len(m.Hooks) != 1 || m.Hooks[0].Type != "command" {
-		t.Fatalf("hook: %+v", m)
-	}
-	out, err := exec.Command("sh", "-c", m.Hooks[0].Command).Output()
+	got, err := (&Claude{}).InteractiveArgs(Spec{Dir: "/repo", Model: "opus", PluginDir: "/p", Skill: "plan-beads",
+		Tools: []string{"Read", "Bash"}, AllowedTools: []string{"mcp__door__x"}, SystemPrompt: "hi",
+		Sandbox: &Sandbox{Read: []string{"~/.gitconfig"}}, MCP: map[string][]string{"door": {"/bin/factory", "mcp", "--repo", "/repo"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reply struct {
-		HookSpecificOutput struct {
-			HookEventName string
-			Decision      struct{ Behavior, Message string }
+	settings, _ := sandboxSettings("/repo", &Sandbox{Read: []string{"~/.gitconfig"}})
+	want := []string{"--model", "opus", "--restricted", "--strict-mcp-config", "--permission-mode", "auto", "--tools", "Read,Bash",
+		"--plugin-dir", "/p", "--settings", settings,
+		"--mcp-config", `{"mcpServers":{"door":{"args":["mcp","--repo","/repo"],"command":"/bin/factory","type":"stdio"}}}`,
+		"--append-system-prompt", "hi", "--allowedTools", "mcp__door__x", "--", "/factory:plan-beads"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if _, err := (&Claude{}).InteractiveArgs(Spec{MCP: map[string][]string{"door": nil}}); err == nil {
+		t.Error("an MCP server with no command was accepted")
+	}
+}
+
+// The sandbox: on or not at all, never asking to run a command outside it;
+// reads only the repo and what Read adds of the home directory; no writes
+// in the repo.
+func TestSandboxSettings(t *testing.T) {
+	raw, err := sandboxSettings("/repo", &Sandbox{Read: []string{"~/.gitconfig"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Sandbox struct {
+			Enabled, FailIfUnavailable, AllowUnsandboxedCommands, AutoAllowBashIfSandboxed bool
+			Filesystem                                                                     struct{ DenyRead, AllowRead, DenyWrite []string }
+			Network                                                                        map[string]any
 		}
 	}
-	if err := json.Unmarshal(out, &reply); err != nil {
-		t.Fatalf("hook output %q: %v", out, err)
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
 	}
-	if h := reply.HookSpecificOutput; h.HookEventName != "PermissionRequest" || h.Decision.Behavior != "deny" || h.Decision.Message == "" {
-		t.Errorf("hook output: %+v", h)
+	sb := got.Sandbox
+	if !sb.Enabled || !sb.FailIfUnavailable || sb.AllowUnsandboxedCommands || !sb.AutoAllowBashIfSandboxed {
+		t.Errorf("sandbox switches: %+v", sb)
+	}
+	fs := sb.Filesystem
+	if !slices.Equal(fs.DenyRead, []string{"~/"}) || !slices.Equal(fs.AllowRead, []string{"/repo", "~/.gitconfig"}) ||
+		!slices.Equal(fs.DenyWrite, []string{"/repo"}) {
+		t.Errorf("filesystem: %+v", fs)
+	}
+	if sb.Network != nil {
+		t.Errorf("the sandbox allows network: %v", sb.Network)
 	}
 }
 
