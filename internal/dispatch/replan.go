@@ -45,12 +45,10 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		return "", err
 	}
 	// Nothing new after a failed replan sends the kept answers again.
-	retry := len(answers) == 0 && strings.TrimSpace(note) == "" && s.ReplanFailed != "" && s.Answer != ""
-	var text string
-	if !retry {
-		if text, err = pipeline.ReplanAnswer(s.Planning, answers, note); err != nil {
-			return "", err
-		}
+	text, err := pipeline.ReplanAnswer(s.Planning, answers, note)
+	retry := err != nil && len(answers) == 0 && strings.TrimSpace(note) == "" && s.ReplanFailed != "" && s.Answer != ""
+	if err != nil && !retry {
+		return "", err
 	}
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Add: []string{beads.Replan},
 		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})}
