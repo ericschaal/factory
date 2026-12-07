@@ -290,7 +290,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	var limit *agentrun.LimitError
 	isLimit := errors.As(e.Result.Err, &limit)
 	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
-	if lr.job != nil && after.Status == "in_progress" && after.Assignee == lr.id &&
+	if lr.job != nil && after.Status == beads.StatusInProgress && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
 		d.finishJob(ctx, lr, s, e)
 		return
@@ -333,7 +333,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		if isLimit {
 			why = "usage limit: " + limit.Line
 		}
-		d.releaseRun(ctx, lr, s, "open", runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, false)
+		d.releaseRun(ctx, lr, s, beads.StatusOpen, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, false)
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why
 		_ = r.Log.Add(ev)
 		if isLimit {
@@ -382,7 +382,7 @@ func (d *Dispatcher) finishDropped(ctx context.Context, lr *liveRun) {
 // unclaim puts the bead back to open without a record, guarded on the run
 // still holding the claim (else beads.ErrGuard).
 func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
-	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
+	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusOpen, Assignee: beads.Ptr("")}
 	return lr.repo.BD.Update(ctx, lr.bead.ID, lr.id, u)
 }
 
@@ -428,13 +428,13 @@ func (d *Dispatcher) infraInterrupted(ctx context.Context, lr *liveRun, s pipeli
 	ev := lr.event()
 	ev.Event = events.RunEnded
 	if q := pipeline.InfraQuestion(s.Infra+1, why); q != nil {
-		q = d.releaseRun(ctx, lr, s, "blocked", runrec.ModeInterrupted, why, q, true)
+		q = d.releaseRun(ctx, lr, s, beads.StatusBlocked, runrec.ModeInterrupted, why, q, true)
 		ev.Detail = fmt.Sprintf("interrupted: %s; %d in a row → needs-human", why, s.Infra+1)
 		_ = r.Log.Add(ev)
 		d.escalated(ctx, r, lr.bead, notify.Failed, q, s.PR)
 		return
 	}
-	d.releaseRun(ctx, lr, s, "open", runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, true)
+	d.releaseRun(ctx, lr, s, beads.StatusOpen, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, true)
 	ev.Detail = "interrupted: " + why + "; not counted as a failure"
 	_ = r.Log.Add(ev)
 }
@@ -450,7 +450,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 		return
 	}
 	after := lr.bead
-	o := pipeline.Classify(lr.id, &beads.Bead{ID: after.ID, Status: "in_progress", Assignee: lr.id}, s, e)
+	o := pipeline.Classify(lr.id, &beads.Bead{ID: after.ID, Status: beads.StatusInProgress, Assignee: lr.id}, s, e)
 	cause := why // for the lead, without the run's last message
 	if why == "" {
 		why, cause = "the run ended without the outcome contract", "it stopped without reporting a result"
@@ -473,13 +473,13 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 			},
 			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
 		}
-		q = d.releaseRun(ctx, lr, s, "blocked", o.Mode, why, q, false)
+		q = d.releaseRun(ctx, lr, s, beads.StatusBlocked, o.Mode, why, q, false)
 		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Failures)
 		_ = r.Log.Add(ev)
 		d.escalated(ctx, r, after, notify.Failed, q, s.PR)
 		return
 	}
-	d.releaseRun(ctx, lr, s, "open", o.Mode, why+" Retrying once in a fresh run.", nil, false)
+	d.releaseRun(ctx, lr, s, beads.StatusOpen, o.Mode, why+" Retrying once in a fresh run.", nil, false)
 	ev.Event, ev.Detail = events.RunRetried, fmt.Sprintf("%s, failure %d → retry", o.Mode, o.Failures)
 	_ = r.Log.Add(ev)
 }
@@ -494,7 +494,7 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question, Infra: infra}
 	var act pipeline.Action = pipeline.Wait{}
-	if status == "blocked" {
+	if status == beads.StatusBlocked {
 		w.Outcome = beads.NeedsHuman
 		act = pipeline.Escalate{Question: question}
 	}

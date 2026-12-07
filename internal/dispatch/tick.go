@@ -34,7 +34,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: bd unavailable, skipping this tick: %v", r.Name, err)
 		return
 	}
-	inProgress := pipeline.WithStatus(notClosed, "in_progress")
+	inProgress := pipeline.WithStatus(notClosed, beads.StatusInProgress)
 	d.heartbeat(ctx, r)
 	if d.recover(ctx, r, inProgress) {
 		// A bead whose lost run was reaped may be droppable now.
@@ -52,7 +52,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: bd list: %v", r.Name, err)
 		return
 	}
-	open, blocked := pipeline.WithStatus(pending, "open"), pipeline.WithStatus(pending, "blocked")
+	open, blocked := pipeline.WithStatus(pending, beads.StatusOpen), pipeline.WithStatus(pending, beads.StatusBlocked)
 	fetched := r.fetch(ctx) == nil
 	if !fetched {
 		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
@@ -554,7 +554,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Wait:
 	case pipeline.Move:
 		u := actionUpdate(a)
-		u.IfAssignee, u.IfStatus = beads.Ptr(""), "open"
+		u.IfAssignee, u.IfStatus = beads.Ptr(""), beads.StatusOpen
 		var err error
 		if a.Handoff != "" {
 			w := d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil)
@@ -573,7 +573,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.Escalate:
 		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
 		u := actionUpdate(a)
-		u.IfAssignee, u.IfStatus = beads.Ptr(""), "open"
+		u.IfAssignee, u.IfStatus = beads.Ptr(""), beads.StatusOpen
 		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
@@ -699,7 +699,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	w := d.ownRecord(runrec.ModeRerun, b.Stage())
 	w.PR, w.Head = v.PR.URL, a.Head
 	w.Handoff, w.Rerun = "reran "+strings.Join(names, ", ")+": "+why, pipeline.RerunFacts(a)
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: rerun record, nothing rerun: %v", r.Name, b.ID, err)
 		return
@@ -727,7 +727,7 @@ func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, 
 	if v.PR != nil {
 		w.PR = v.PR.URL
 	}
-	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"})
+	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen})
 }
 
 // fileFound files the beads the bead's state holds to file (State.Found),

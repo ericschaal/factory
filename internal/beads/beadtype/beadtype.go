@@ -1,6 +1,6 @@
-// Package beadtype holds the bead data the factory reads and its labels.
-// It starts no processes, so internal/pipeline can decide on beads without
-// linking the bd client in internal/beads.
+// Package beadtype holds the bead data the factory reads, its labels and
+// statuses. It starts no processes, so internal/pipeline can decide on beads
+// without linking the bd client in internal/beads.
 package beadtype
 
 import (
@@ -8,6 +8,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+)
+
+// Bead statuses.
+const (
+	StatusOpen       = "open"
+	StatusInProgress = "in_progress"
+	StatusBlocked    = "blocked"
+	StatusDeferred   = "deferred"
+	StatusClosed     = "closed"
 )
 
 // Stage labels.

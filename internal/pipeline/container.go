@@ -145,7 +145,7 @@ func RetryHarvest(err error) bool {
 func LeftoverWorkspaces(beads []string, status map[string]string) []string {
 	var out []string
 	for _, b := range beads {
-		if status[b] == "closed" {
+		if status[b] == beadtype.StatusClosed {
 			out = append(out, b)
 		}
 	}

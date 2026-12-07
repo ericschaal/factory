@@ -88,7 +88,7 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([
 	}
 	var out []pipeline.DigestBead
 	for _, b := range bs {
-		if b.Status == "closed" {
+		if b.Status == beads.StatusClosed {
 			continue
 		}
 		s, err := r.state(ctx, &b)

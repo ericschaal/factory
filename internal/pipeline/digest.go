@@ -156,7 +156,7 @@ func lastActivity(b beadtype.Bead, s State) (time.Time, bool) {
 // than DigestStuckAfter.
 func DigestStuck(b beadtype.Bead, s State, now time.Time) bool {
 	since, hasRecord := lastActivity(b, s)
-	return !b.Has(beadtype.NeedsHuman) && Dispatchable(&b) && b.Status == "open" && hasRecord && now.Sub(since) > DigestStuckAfter
+	return !b.Has(beadtype.NeedsHuman) && Dispatchable(&b) && b.Status == beadtype.StatusOpen && hasRecord && now.Sub(since) > DigestStuckAfter
 }
 
 // BuildDigest computes the digest's facts. Waiting and stuck come from the
@@ -207,7 +207,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 // never takes a stage (its children do), and an in_progress or blocked bead
 // is someone's work already.
 func Unplanned(b *beadtype.Bead) bool {
-	return b.Stage() == "" && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.Ready) && b.Type != "epic" && b.Status == "open"
+	return b.Stage() == "" && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.Ready) && b.Type != "epic" && b.Status == beadtype.StatusOpen
 }
 
 func stuckReason(db DigestBead) string {

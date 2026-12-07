@@ -186,7 +186,7 @@ func BusyAreas(bs []beadtype.Bead) map[string]string {
 	busy := map[string]string{}
 	for i := range bs {
 		b := &bs[i]
-		if b.Status == "closed" {
+		if b.Status == beadtype.StatusClosed {
 			continue
 		}
 		if s := b.Stage(); beadtype.InPipeline(s) && s != beadtype.StageImplement {
@@ -202,7 +202,7 @@ func BusyAreas(bs []beadtype.Bead) map[string]string {
 func AreaHolders(bs []beadtype.Bead) map[string]string {
 	busy := BusyAreas(bs)
 	for i := range bs {
-		if b := &bs[i]; b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runrec.RunPrefix) {
+		if b := &bs[i]; b.Status == beadtype.StatusInProgress && strings.HasPrefix(b.Assignee, runrec.RunPrefix) {
 			Hold(busy, b)
 		}
 	}
@@ -291,7 +291,7 @@ func LaunchFailure(err error) string {
 // Classify judges a finished run from the bead's state after it, never from
 // the exit code: the outcome contract is a bd write, so bd is the truth.
 func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
-	if after.Status == "in_progress" && after.Assignee == run {
+	if after.Status == beadtype.StatusInProgress && after.Assignee == run {
 		var limit *agentrun.LimitError
 		switch {
 		case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
@@ -306,7 +306,7 @@ func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
 		n := s.Failures + 1
 		return Outcome{Kind: Failed, Mode: mode, Failures: n, Escalate: n >= 2}
 	}
-	if after.Has(beadtype.NeedsHuman) && after.Status == "blocked" {
+	if after.Has(beadtype.NeedsHuman) && after.Status == beadtype.StatusBlocked {
 		return Outcome{Kind: Escalated}
 	}
 	return Outcome{Kind: Advanced}

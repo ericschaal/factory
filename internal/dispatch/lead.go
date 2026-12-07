@@ -146,13 +146,13 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 	case pipeline.ChoiceNoted:
 		return c.Step, "noted already.", nil
 	case pipeline.ChoiceNote:
-		u := beads.Update{IfStatus: "blocked", Status: "blocked", State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
+		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked, State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
 		if err := chosen(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, "noted; it waits for you.", nil
 	case pipeline.ChoiceHold:
-		u := beads.Update{IfStatus: "blocked", Status: "blocked", Remove: []string{beads.NeedsHuman}}
+		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked, Remove: []string{beads.NeedsHuman}}
 		if err := chosen(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
@@ -216,7 +216,7 @@ func (r *Repo) waiting(ctx context.Context, id, qid string) (*beads.Bead, pipeli
 	if s.QuestionID() != qid {
 		return nil, pipeline.State{}, errors.New("that question was already answered")
 	}
-	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
+	if !b.Has(beads.NeedsHuman) || b.Status != beads.StatusBlocked {
 		return nil, pipeline.State{}, fmt.Errorf("not waiting on you (status %s)", b.Status)
 	}
 	return b, s, nil
@@ -258,14 +258,14 @@ func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
+	if !b.Has(beads.NeedsHuman) || b.Status != beads.StatusBlocked {
 		return "", fmt.Errorf("not waiting on you (status %s)", b.Status)
 	}
 	s, err := r.state(ctx, b)
 	if err != nil {
 		return "", err
 	}
-	u := beads.Update{IfStatus: "blocked", Status: "open", Remove: []string{beads.NeedsHuman},
+	u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen, Remove: []string{beads.NeedsHuman},
 		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})}
 	if grant != "" {
 		u.Add = []string{grant}
@@ -438,7 +438,7 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			lines = append(lines, putBack)
 		case pipeline.DependentUnready:
 			// bd's guards need a field to write: the status, unchanged.
-			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{beads.StageImplement}}
+			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: []string{beads.StageImplement}}
 			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
 			case errors.Is(err, beads.ErrGuard):
 				step = pipeline.DependentLeave // claimed since it was read
@@ -554,7 +554,7 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 				}
 			}
 			items = append(items, it)
-		case b.Stage() == beads.StageMerge && b.Status == "open" && !autoMerge:
+		case b.Stage() == beads.StageMerge && b.Status == beads.StatusOpen && !autoMerge:
 			if v, err := r.observe(ctx, b, true); err == nil && v.PR != nil {
 				merge = append(merge, v)
 			}
@@ -613,7 +613,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		// The beads the tick reads for busy areas, with a working run's.
 		holders := pipeline.AreaHolders(all)
 		// The tick drops deferred beads too, so they show while dropping.
-		deferred, err := r.BD.List(ctx, "deferred", beads.DropRequested)
+		deferred, err := r.BD.List(ctx, beads.StatusDeferred, beads.DropRequested)
 		if err != nil {
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
