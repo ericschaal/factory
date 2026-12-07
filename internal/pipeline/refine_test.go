@@ -45,6 +45,38 @@ func TestBacklog(t *testing.T) {
 	}
 }
 
+func TestInFlight(t *testing.T) {
+	cases := []struct {
+		name string
+		b    beadtype.Bead
+		want bool
+	}{
+		{"in a stage", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI}}, true},
+		{"selected", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, true},
+		{"held by a run", beadtype.Bead{Status: "in_progress", Assignee: "run-1"}, true},
+		{"waiting on the lead in a stage", beadtype.Bead{Status: "blocked", Labels: []string{beadtype.StageChanges, beadtype.NeedsHuman}}, true},
+		{"backlog", beadtype.Bead{Status: "open"}, false},
+		{"deferred backlog", beadtype.Bead{Status: "deferred"}, false},
+		{"epic", beadtype.Bead{Status: "open", Type: "epic", Labels: []string{beadtype.StageImplement}}, false},
+		{"closed", beadtype.Bead{Status: "closed", Labels: []string{beadtype.StageMerge}}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.b.ID, c.b.Title = "x-1", "T"
+			got := InFlight([]beadtype.Bead{c.b})
+			if c.want != (len(got) == 1) {
+				t.Fatalf("got %v, want included=%v", got, c.want)
+			}
+			if c.want && (got[0].ID != "x-1" || got[0].Title != "T") {
+				t.Errorf("got %+v, want id and title", got[0])
+			}
+			if c.want && len(Backlog([]beadtype.Bead{c.b})) != 0 {
+				t.Error("in flight and in the backlog")
+			}
+		})
+	}
+}
+
 func TestHashAndFingerprint(t *testing.T) {
 	b := beadtype.Bead{ID: "a", Title: "T", Status: "open", Labels: []string{"y", "x"}}
 	c := b
@@ -69,6 +101,11 @@ func TestHashAndFingerprint(t *testing.T) {
 	moved.Labels = []string{beadtype.StageReview}
 	if Fingerprint([]beadtype.Bead{b, moved}, 1) != one {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
+	}
+	edited := moved
+	edited.Title, edited.Description = "Retitled", "rewritten"
+	if Fingerprint([]beadtype.Bead{b, edited}, 1) != one {
+		t.Error("an in-flight bead's edit changed the fingerprint")
 	}
 	refined := queued
 	refined.Labels = []string{beadtype.StageReview, Refined}

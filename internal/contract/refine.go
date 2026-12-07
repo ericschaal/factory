@@ -19,6 +19,9 @@ const MaxIdeas = 2
 type RefineInput struct {
 	Charter string        `json:"charter"` // .factory/charter.md: what ideas may be about
 	Backlog []BacklogBead `json:"backlog"` // the beads this round may touch
+	// InFlight are the beads queued or being built, shown so a backlog bead
+	// repeating one can be closed; no move may name them.
+	InFlight []InFlightBead `json:"in_flight"`
 	// Ready is how many beads this round may make ready: one while the lead
 	// has other work going, every free slot when nothing else is going, less
 	// the earlier rounds' beads still in the pipeline.
@@ -48,6 +51,12 @@ type BacklogBead struct {
 	Closable bool `json:"closable"`
 	// Hash is the bead's content when the brief was written.
 	Hash string `json:"-"`
+}
+
+// InFlightBead is a bead queued or being built, as refinement sees it.
+type InFlightBead struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // Refine is a refinement round's result.
@@ -214,6 +223,12 @@ func (in RefineInput) Brief() string {
 			if t := strings.TrimSpace(part[1]); t != "" {
 				fmt.Fprintf(&b, "\n%s:\n%s\n", part[0], t)
 			}
+		}
+	}
+	if len(in.InFlight) > 0 {
+		fmt.Fprintf(&b, "\n## Queued or being built (%d beads you may not touch)\n\n", len(in.InFlight))
+		for _, x := range in.InFlight {
+			fmt.Fprintf(&b, "- %s — %s\n", x.ID, x.Title)
 		}
 	}
 	return b.String()
