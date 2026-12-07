@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/sh"
 )
 
 func TestParseLog(t *testing.T) {
@@ -388,4 +389,109 @@ echo '{"type":"result","subtype":"success","result":"{\"n\":4}","structured_outp
 	if got, err := c.Ask(t.Context(), dir, "m", "hi", `{"type":"object"}`); err == nil {
 		t.Errorf("Ask with no structured output = %q", got)
 	}
+}
+
+func TestClaudeAskErrors(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not on PATH")
+	}
+
+	writeFake := func(t *testing.T, body string) (string, *Claude) {
+		t.Helper()
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "claude")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir, &Claude{Bin: bin}
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		if _, err := exec.LookPath("sleep"); err != nil {
+			t.Skip("sleep not on PATH")
+		}
+		dir, c := writeFake(t, "echo 'helper stderr' >&2\nsleep 5\n")
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := c.Ask(ctx, dir, "m", "hi", "")
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("Ask returned after %v, want well before the 5s sleep ends", d)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want errors.Is(err, context.DeadlineExceeded)", err)
+		}
+		if _, ok := errors.AsType[*sh.Error](err); !ok {
+			t.Errorf("err = %v, want *sh.Error in chain", err)
+		}
+		for _, want := range []string{"claude -p (helper)", "helper stderr"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err.Error() = %q, want it to contain %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		if _, err := exec.LookPath("sleep"); err != nil {
+			t.Skip("sleep not on PATH")
+		}
+		ready := filepath.Join(t.TempDir(), "ready")
+		dir, c := writeFake(t, "echo 'canceled stderr' >&2\n: > '"+ready+"'\nsleep 5\n")
+		done := make(chan struct{})
+		defer func() { <-done }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			defer close(done)
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && ctx.Err() == nil; time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(ready); err == nil {
+					cancel()
+					return
+				}
+			}
+			cancel()
+		}()
+		start := time.Now()
+		_, err := c.Ask(ctx, dir, "m", "hi", "")
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("Ask returned after %v, want soon after cancel", d)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want errors.Is(err, context.Canceled)", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, unexpectedly matched context.DeadlineExceeded", err)
+		}
+		if _, ok := errors.AsType[*sh.Error](err); !ok {
+			t.Errorf("err = %v, want *sh.Error in chain", err)
+		}
+		for _, want := range []string{"claude -p (helper)", "canceled stderr"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err.Error() = %q, want it to contain %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("non-zero exit", func(t *testing.T) {
+		dir, c := writeFake(t, "echo 'bad flag' >&2\nexit 2\n")
+		_, err := c.Ask(t.Context(), dir, "m", "hi", "")
+		if err == nil {
+			t.Fatal("Ask succeeded, want error")
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want no context error", err)
+		}
+		se, ok := errors.AsType[*sh.Error](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *sh.Error", err, err)
+		}
+		if err.Error() != se.Error() {
+			t.Errorf("err.Error() = %q, want unwrapped sh.Error %q", err.Error(), se.Error())
+		}
+		for _, want := range []string{"claude -p (helper)", "bad flag"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err.Error() = %q, want it to contain %q", err.Error(), want)
+			}
+		}
+	})
 }
