@@ -40,7 +40,7 @@ type fakeGitHub struct {
 	mu       sync.Mutex
 	prs      []*fakePR
 	rules    github.Rules
-	ci       func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "none"
+	ci       func(head string, attempt int) string // "pass", "fail", "cancelled", "pending", "waiting", "none"
 	attempt  map[string]int                        // reruns per head
 	refused  map[string]bool                       // merge methods GitHub refuses despite the rules
 	mainRed  bool                                  // check "test" fails at main's head
@@ -132,6 +132,8 @@ func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
 		c.Conclusion = "CANCELLED"
 	case "pending":
 		c.Status, c.Conclusion = "IN_PROGRESS", ""
+	case "waiting": // its job waits for approval of an environment deployment
+		c.Status, c.Conclusion = "WAITING", ""
 	case "none": // GitHub dropped the event that starts CI
 		return pr, nil
 	}

@@ -99,6 +99,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		}
 		v.Main, v.MainAge = mainCI, mainAge
 		v.Paused, v.LastStart = paused, d.lastStarts()
+		d.waitingApproval(ctx, r, v)
 		if stage == beads.StageMerge {
 			merge = append(merge, v)
 			continue
@@ -760,6 +761,22 @@ func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (p
 		return v.State, len(filed) == len(v.State.Found)
 	}
 	return s, len(s.Found) == 0
+}
+
+// waitingApproval tells the lead, once per PR head, that checks at the head
+// wait for their approval of an environment deployment
+// (pipeline.WaitingApproval). The bead keeps waiting.
+func (d *Dispatcher) waitingApproval(ctx context.Context, r *Repo, v pipeline.View) {
+	checks := pipeline.WaitingApproval(v)
+	if len(checks) == 0 {
+		return
+	}
+	b, head := v.Bead, v.PR.HeadRefOid
+	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIWaiting, Detail: "waiting for approval at " + head, Link: v.PR.URL}); ok {
+		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
+			Line: pipeline.WaitingApprovalLine(checks),
+			Body: []string{"Approve it on the PR's workflow run (Review deployments) to let CI run; the bead waits until then."}}.Message())
+	}
 }
 
 // noChecks restarts CI on a PR head whose checks stalled, or tells the lead.

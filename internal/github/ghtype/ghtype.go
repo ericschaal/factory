@@ -53,7 +53,7 @@ type Check struct {
 	Name         string `json:"name"`
 	WorkflowName string `json:"workflowName"` // CheckRun of an Actions job
 	Context      string `json:"context"`
-	Status       string `json:"status"`     // CheckRun: QUEUED, IN_PROGRESS, COMPLETED
+	Status       string `json:"status"`     // CheckRun: QUEUED, IN_PROGRESS, WAITING, COMPLETED
 	Conclusion   string `json:"conclusion"` // CheckRun: SUCCESS, FAILURE, ...
 	State        string `json:"state"`      // StatusContext: SUCCESS, PENDING, FAILURE, ERROR
 	DetailsURL   string `json:"detailsUrl"`
@@ -81,6 +81,12 @@ func (c Check) Link() string {
 		return c.DetailsURL
 	}
 	return c.TargetURL
+}
+
+// AwaitingApproval reports whether c is a CheckRun whose job waits for someone
+// to approve its environment deployment.
+func (c Check) AwaitingApproval() bool {
+	return c.Typename == "CheckRun" && c.Status == "WAITING"
 }
 
 // result is CIPass, CIFail or CIPending.
