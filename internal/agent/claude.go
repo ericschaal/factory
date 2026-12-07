@@ -51,11 +51,22 @@ func prompt(s Spec) string {
 // mode, so no user, project or local settings, MCP servers or plugins but
 // s's apply and the file tools stay in s.Dir; with s.Sandbox, in Claude
 // Code's sandbox, which it refuses to start without. Only the plugin,
-// model, tools, MCP servers and sandbox of s apply. Auto mode decides what
+// model, tools, MCP servers, subagents and sandbox of s apply. Auto mode decides what
 // is left to ask: the sandbox, not a prompt, is the boundary.
 func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
+	tools := s.Tools
+	if len(s.Subagents) > 0 {
+		tools = append(slices.Clone(tools), "Agent")
+	}
 	args := []string{"--model", s.Model, "--restricted", "--strict-mcp-config", "--permission-mode", "auto",
-		"--tools", strings.Join(s.Tools, ",")}
+		"--tools", strings.Join(tools, ",")}
+	if len(s.Subagents) > 0 {
+		agents, err := sessionAgents(s)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--agents", agents, "--agent", sessionAgent)
+	}
 	if s.PluginDir != "" {
 		args = append(args, "--plugin-dir", s.PluginDir)
 	}
@@ -88,6 +99,46 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	}
 	// The prompt goes after "--": --allowedTools otherwise swallows it.
 	return append(args, "--", prompt(s)), nil
+}
+
+// sessionAgent is the agent an interactive session with subagents runs as:
+// Claude Code starts only the subagents an agent's tools name, as
+// Agent(<name>, ...), so none of its built-in ones, which have every tool.
+// Its empty prompt keeps Claude Code's own system prompt.
+const sessionAgent = "factory-session"
+
+// sessionAgents is the --agents of a session with subagents: each of
+// s.Subagents with only its own tools, and sessionAgent with s's tools, its
+// MCP servers' and the subagents. A subagent with no tools is refused, since
+// Claude Code gives one every tool, the MCP servers' included.
+func sessionAgents(s Spec) (string, error) {
+	type def struct {
+		Description string   `json:"description"`
+		Prompt      string   `json:"prompt"`
+		Tools       []string `json:"tools"`
+	}
+	agents := map[string]def{}
+	var names []string
+	for name, a := range s.Subagents {
+		if name == sessionAgent {
+			return "", fmt.Errorf("subagent %s: the session's own name", name)
+		}
+		if len(a.Tools) == 0 {
+			return "", fmt.Errorf("subagent %s has no tools", name)
+		}
+		agents[name] = def(a)
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	tools := slices.Clone(s.Tools)
+	for name := range s.MCP {
+		tools = append(tools, "mcp__"+name)
+	}
+	slices.Sort(tools[len(s.Tools):])
+	tools = append(tools, "Agent("+strings.Join(names, ", ")+")")
+	agents[sessionAgent] = def{"The session the lead started.", "", tools}
+	b, err := json.Marshal(agents)
+	return string(b), err
 }
 
 // sandboxSettings is Claude Code settings that run every shell command of a
