@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ericschaal/factory/internal/board"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/dispatch"
+	"github.com/ericschaal/factory/web"
+)
+
+type statusCmd struct{}
+
+func (statusCmd) Run(ctx context.Context) error {
+	g, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	loadRules(ctx, repos, os.Stderr)
+	fmt.Println(dispatch.Status(ctx, g, config.DefaultControl(), repos, time.Now()))
+	return nil
+}
+
+// loadRules reads each repo's branch rules, warning on w for a repo whose
+// rules cannot be read: without them it is read as strict.
+func loadRules(ctx context.Context, repos []*dispatch.Repo, w io.Writer) {
+	for _, r := range repos {
+		if err := r.LoadRules(ctx); err != nil {
+			fmt.Fprintf(w, "%s: could not read branch rules, shown as strict: %v\n", r.Name, err)
+		}
+	}
+}
+
+type pauseCmd struct{}
+
+func (pauseCmd) Run(ctx context.Context) error { return setPaused(ctx, true) }
+
+type resumeCmd struct{}
+
+func (resumeCmd) Run(ctx context.Context) error { return setPaused(ctx, false) }
+
+func setPaused(ctx context.Context, paused bool) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	fmt.Println(dispatch.Pause(config.DefaultControl(), repos, paused))
+	return nil
+}
+
+type capCmd struct {
+	N int `arg:"" help:"Maximum concurrent runs (0 or more)."`
+}
+
+func (c capCmd) Run() error {
+	if c.N < 0 {
+		return fmt.Errorf("cap must be a whole number ≥ 0")
+	}
+	if _, err := config.UpdateControl(func(ct *config.Control) { ct.Cap = c.N }); err != nil {
+		return err
+	}
+	fmt.Printf("Global cap set to %d.\n", c.N)
+	return nil
+}
+
+type answerCmd struct {
+	ID   string `arg:"" help:"Bead id."`
+	Text string `arg:"" help:"Your answer."`
+}
+
+func (c answerCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	r, err := repoFor(ctx, repos, c.ID)
+	if err != nil {
+		return err
+	}
+	msg, err := dispatch.Answer(ctx, r, c.ID, c.Text)
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
+}
+
+type dropCmd struct {
+	ID string `arg:"" help:"Bead id."`
+}
+
+func (c dropCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	r, err := repoFor(ctx, repos, c.ID)
+	if err != nil {
+		return err
+	}
+	msg, err := dispatch.Drop(ctx, r, c.ID)
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
+}
+
+type selectCmd struct {
+	IDs []string `arg:"" name:"id" help:"Backlog bead ids."`
+}
+
+// Run selects each bead in turn and says what it did; a bead that cannot
+// be selected is reported and the rest still go.
+func (c selectCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	var failed []string
+	for _, id := range c.IDs {
+		r, err := repoFor(ctx, repos, id)
+		if err == nil {
+			var msg string
+			if msg, err = dispatch.Select(ctx, r, id, ""); err == nil {
+				fmt.Println(msg)
+				continue
+			}
+		}
+		fmt.Fprintln(os.Stderr, err)
+		failed = append(failed, id)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("not selected: %s", strings.Join(failed, " "))
+	}
+	return nil
+}
+
+type boardCmd struct{}
+
+// Run serves the board on a random loopback port and prints its link, with
+// the key in it, in this terminal only. The key lives as long as this
+// process: stopping it locks every page it served.
+func (boardCmd) Run(ctx context.Context) error {
+	_, repos, err := load(ctx, false)
+	if err != nil {
+		return err
+	}
+	var rs []board.Repo
+	for _, r := range repos {
+		rs = append(rs, dispatch.BoardRepo(r))
+	}
+	s, err := board.New(rs, web.Page)
+	if err != nil {
+		return err
+	}
+	l, url, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	fmt.Printf("The board is at\n\n  %s\n\nOpen it in your browser; the link carries its key, so share it with no one. Ctrl-C stops it.\n", url)
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
