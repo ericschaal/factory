@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answer, bead, type Detail, type Ref } from "./api";
+  import { answer, bead, drop, replan, select, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
 
   let {
     repo,
@@ -7,8 +7,6 @@
     version,
     onopen,
     onclose,
-    onselect,
-    ondrop,
     onsaid,
   }: {
     repo: string;
@@ -17,132 +15,315 @@
     version: number;
     onopen: (id: string) => void;
     onclose: () => void;
-    onselect: (d: Detail) => void;
-    ondrop: (d: Detail) => void;
-    onsaid: (text: string, bad: boolean) => void;
+    // Says what a move did, and resolves once the board is read again.
+    onsaid: (text: string, bad: boolean) => Promise<void>;
   } = $props();
 
   let d = $state<Detail | null>(null);
   let failed = $state("");
-  let words = $state("");
-  let sending = $state(false);
+  // While a move is out, and until the bead is read again after it, the
+  // controls wait.
+  let busy = $state(false);
+  let refused = $state("");
 
-  $effect(() => {
-    const [r, i] = [repo, id];
-    void version;
-    bead(r, i).then(
-      (x) => {
-        if (r === repo && i === id) {
-          d = x;
-          failed = "";
-        }
-      },
-      (e) => (failed = String(e)),
-    );
-  });
-
-  // A new bead starts with an empty box.
-  $effect(() => {
-    void id;
-    words = "";
-  });
-
-  async function send(choice: string, text = "") {
-    if (!d) return;
-    sending = true;
-    const res = await answer(repo, d.id, d.question?.id ?? "", choice, text);
-    sending = false;
-    onsaid(res.message ?? res.error ?? "", !!res.error);
-    if (!res.error) words = "";
+  let reads = 0;
+  async function read() {
+    const n = ++reads;
+    try {
+      const x = await bead(repo, id);
+      if (n !== reads) return;
+      d = x;
+      failed = "";
+    } catch (e) {
+      if (n === reads) failed = String(e);
+    }
   }
 
-  const droppable = $derived(d && d.column !== "done" && !d.dropping);
+  $effect(() => {
+    void version;
+    read();
+  });
+
+  // The escalation's answer: an option's letter, or "own" for words.
+  let chosen = $state("");
+  let words = $state("");
+  // The planner's questions: each one's option, or "own" for words, and a note.
+  let picks = $state<Record<number, string>>({});
+  let owns = $state<Record<number, string>>({});
+  let note = $state("");
+  let noting = $state(false);
+  let again = $state(false);
+  let dropping = $state(false);
+
+  function reset() {
+    chosen = words = note = "";
+    picks = {};
+    owns = {};
+    noting = again = dropping = false;
+  }
+
+  async function act(move: () => Promise<Result>) {
+    busy = true;
+    refused = "";
+    const res = await move();
+    if (res.error) {
+      refused = res.error;
+      if (res.stale) await read();
+    } else {
+      await onsaid(res.message ?? "", false);
+      await read();
+      reset();
+    }
+    busy = false;
+  }
+
+  const pickOf = (i: number, q: Question) => picks[i] ?? q.pick;
+  const changed = $derived(Object.keys(picks).length > 0);
+
+  function leadAnswers(qs: Question[]): LeadAnswer[] {
+    return qs.map((q, i) => {
+      const p = pickOf(i, q);
+      if (p === "own") return { choice: "", text: (owns[i] ?? "").trim() };
+      return { choice: p === q.pick ? "ok" : p, text: "" };
+    });
+  }
+
+  function sendAnswer() {
+    if (!d) return;
+    const q = d.question;
+    const c = chosen || q?.pick || "own";
+    const [letter, text] = c === "own" ? ["", words.trim()] : [c, ""];
+    act(() => answer(repo, id, q?.id ?? "", letter, text));
+  }
+
+  const canAnswer = $derived((chosen || d?.question?.pick || "own") !== "own" || !!words.trim());
+  const ownMissing = $derived(
+    (d?.planning ?? []).some((q, i) => pickOf(i, q) === "own" && !(owns[i] ?? "").trim()),
+  );
+
+  // The description without the planner's questions, which the panel asks
+  // itself.
+  const summary = $derived((d?.description ?? "").split(/\n*## Open questions\b/)[0].trim());
+
+  let now = $state(Date.now());
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(t);
+  });
+  const minutes = (t: string) => Math.max(1, Math.round((now - new Date(t).getTime()) / 60_000));
   const when = (t: string) => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
+<svelte:window onkeydown={(e) => e.key === "Escape" && !busy && onclose()} />
 
 {#snippet refs(label: string, list: Ref[])}
   <div class="refs">
     <span class="label">{label}</span>
     {#each list as r (r.id)}
-      <button class="ref" onclick={() => onopen(r.id)}>{r.id}{r.title ? ` · ${r.title}` : ""}</button>
+      <button class="chip" onclick={() => onopen(r.id)} title={r.id}>{r.title || r.id}</button>
     {/each}
   </div>
 {/snippet}
 
-<aside class="panel" aria-label="Bead {id}">
+{#snippet sendButton(label: string, disabled: boolean, onclick: () => void, quiet = false)}
+  <button class:secondary={quiet} disabled={busy || disabled} {onclick}>
+    {#if busy}<span class="spin" aria-hidden="true"></span>Sending…{:else}{label}{/if}
+  </button>
+{/snippet}
+
+{#snippet plannerForm(qs: Question[], primary: boolean)}
+  {#each qs as q, i (i)}
+    <fieldset class="question" disabled={busy}>
+      <legend>{q.ask}</legend>
+      {#each q.options as o (o.letter)}
+        <label class="option" class:on={pickOf(i, q) === o.letter}>
+          <input type="radio" name="q{i}" checked={pickOf(i, q) === o.letter} onchange={() => (picks = { ...picks, [i]: o.letter })} />
+          <span>
+            <span class="head"><span class="choice">{o.choice}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
+            <span class="why">{o.consequence}</span>
+          </span>
+        </label>
+      {/each}
+      <label class="option" class:on={pickOf(i, q) === "own"}>
+        <input type="radio" name="q{i}" checked={pickOf(i, q) === "own"} onchange={() => (picks = { ...picks, [i]: "own" })} />
+        <span class="choice">Something else</span>
+      </label>
+      {#if pickOf(i, q) === "own"}
+        <textarea rows="2" bind:value={owns[i]} placeholder="Your answer"></textarea>
+      {/if}
+    </fieldset>
+  {/each}
+  {#if noting || !qs.length}
+    <textarea rows="3" bind:value={note} disabled={busy} placeholder={qs.length ? "A note for the planner" : "What should the planner change?"}></textarea>
+  {/if}
+  <div class="actions">
+    {@render sendButton("Send to planner", ownMissing || (!qs.length && !note.trim()), () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
+    {#if qs.length && !noting}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
+    {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
+  </div>
+{/snippet}
+
+<aside class="panel" aria-label={d?.title ?? id} aria-busy={busy || !d}>
   <div class="top">
     <span class="meta">
-      {repo} · {id}{#if d} · {d.type} · P{d.priority}{d.size ? ` · size ${d.size}` : ""}{/if}
+      {repo} · {id}{#if d}{" · "}{d.type} · P{d.priority}{d.size ? ` · size ${d.size}` : ""}{/if}
     </span>
-    <button class="link" onclick={onclose} aria-label="Close">Close</button>
+    <button class="quiet close" onclick={onclose} aria-label="Close">✕</button>
   </div>
-  {#if failed}
-    <p class="bad">{failed}</p>
+
+  {#if failed && !d}
+    <p class="bad">Could not read {id}: {failed}</p>
   {:else if !d}
-    <p class="muted">Reading {id}…</p>
+    <div class="skeleton line wide" aria-hidden="true"></div>
+    <div class="skeleton block" aria-hidden="true"></div>
+    <div class="skeleton line" aria-hidden="true"></div>
+    <p class="sr">Loading {id}…</p>
   {:else}
     <h2 class="name">{d.title}</h2>
 
     {#if d.waiting}
-      <section class="ask">
+      <section class="act tone-alarm">
         {#if d.question}
-          <p class="flag">{d.question.ask}</p>
-          <p>{d.question.proposal}</p>
-          <div class="options">
-            {#each d.question.options as o (o.letter)}
-              <button class="option" class:pick={o.letter === d.question.pick} disabled={sending} onclick={() => send(o.letter)}>
-                <b>{o.letter} · {o.choice}</b>{#if o.letter === d.question.pick}<span class="rec"> recommended</span>{/if}
-                <span class="muted">{o.consequence}{o.waits ? " It keeps waiting for you." : ""}</span>
-              </button>
+          {@const q = d.question}
+          <h3>{q.ask}</h3>
+          <p class="lede">{q.proposal}</p>
+          <fieldset disabled={busy}>
+            <legend class="sr">Your answer</legend>
+            {#each q.options as o (o.letter)}
+              <label class="option" class:on={(chosen || q.pick) === o.letter}>
+                <input type="radio" name="answer" checked={(chosen || q.pick) === o.letter} onchange={() => (chosen = o.letter)} />
+                <span>
+                  <span class="head"><span class="choice">{o.choice}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
+                  <span class="why">{o.consequence}{o.waits ? " It keeps waiting for you." : ""}</span>
+                </span>
+              </label>
             {/each}
-          </div>
-          <p class="muted">Recommended because {d.question.why}</p>
+            <label class="option" class:on={chosen === "own"}>
+              <input type="radio" name="answer" checked={chosen === "own"} onchange={() => (chosen = "own")} />
+              <span class="choice">Something else</span>
+            </label>
+          </fieldset>
+          {#if chosen === "own"}<textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do instead"></textarea>{/if}
+          <p class="why">Recommended because {q.why}</p>
         {:else}
-          <p class="flag">It waits for your answer.</p>
+          <h3>It waits for your answer</h3>
+          <textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do"></textarea>
         {/if}
-        <textarea bind:value={words} rows="3" placeholder={d.question ? "Or say what to do instead" : "Say what to do"}></textarea>
-        <button disabled={sending || !words.trim()} onclick={() => send("", words)}>Send</button>
+        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+        <div class="actions">{@render sendButton("Send answer", !canAnswer, sendAnswer)}</div>
       </section>
+    {:else if d.replanning}
+      <section class="act">
+        {#if d.plannerSince}
+          <h3><span class="spin" aria-hidden="true"></span>The planner is on it · {minutes(d.plannerSince)} min</h3>
+        {:else}
+          <h3>Waiting for the planner</h3>
+          <p class="lede">It starts when the dispatcher has a free run slot.</p>
+        {/if}
+        {#if d.answers}
+          <details>
+            <summary>What you sent</summary>
+            <div class="text">{d.answers.replace(/^The lead's answers for the planner:\s*/, "")}</div>
+          </details>
+        {/if}
+        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+        <div class="actions">
+          <button class="secondary" disabled={busy} onclick={() => act(() => takeBack(repo, id))}>
+            {busy ? "Sending…" : "Take it back"}
+          </button>
+        </div>
+      </section>
+    {:else if d.column === "backlog" && !d.ready && !d.notReplannable}
+      {@const qs = d.planning ?? []}
+      {#if d.replanFailed}
+        <section class="act tone-alarm">
+          <h3>Replanning failed</h3>
+          <p class="lede">{d.replanFailed}</p>
+          {#if refused && !again}<p class="bad" role="alert">{refused}</p>{/if}
+          <div class="actions">
+            {@render sendButton("Try again", false, () => d && act(() => replan(repo, d!, [], "")))}
+            {#if !again}<button class="quiet" disabled={busy} onclick={() => (again = true)}>Answer again</button>{/if}
+          </div>
+          {#if again}
+            <hr />
+            {@render plannerForm(qs, false)}
+            {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+          {/if}
+        </section>
+      {:else}
+        <section class="act" class:tone-ask={qs.length > 0}>
+          <h3>{qs.length ? `The planner needs ${plural(qs.length, "answer", "answers")}` : "Filed for more planning"}</h3>
+          {#if !qs.length}<p class="lede">Tell the planner what to change, and it plans the bead again.</p>{/if}
+          {@render plannerForm(qs, true)}
+          {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+        </section>
+      {/if}
+    {:else if d.selectable}
+      <section class="act tone-act">
+        <h3>Ready to build</h3>
+        {#if d.risks?.length}
+          <p class="lede">Selecting it allows it to:</p>
+          <ul class="risks">
+            {#each d.risks as r (r)}<li>{r}</li>{/each}
+          </ul>
+        {/if}
+        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+        <div class="actions">
+          {@render sendButton(d.risks?.length ? "Allow and select" : "Select", false, () => d && act(() => select(repo, d!)))}
+        </div>
+      </section>
+    {:else if d.dropping}
+      <p class="status">Being dropped</p>
+    {:else if d.ready && d.notWhy}
+      <p class="status">Ready, but it can't be selected: {d.notWhy}</p>
+    {:else if d.signal}
+      <p class="status">{d.signal}</p>
     {/if}
 
-    {#if d.risks?.length}
-      <ul class="risks" aria-label="Risks selecting it allows">
-        {#each d.risks as r (r)}<li>It {r}</li>{/each}
-      </ul>
-    {/if}
-    {#if d.dropping}<p class="flag">Being dropped</p>{/if}
-    {#if d.holder}<p class="muted">Held by {d.holder}</p>{/if}
-    {#if d.notWhy}<p class="muted">Can't select: {d.notWhy}</p>{/if}
-
-    {#if d.selectable || droppable}
-      <div class="actions">
-        {#if d.selectable}<button onclick={() => d && onselect(d)}>Select</button>{/if}
-        {#if droppable}<button class="link" onclick={() => d && ondrop(d)}>Drop</button>{/if}
-      </div>
-    {/if}
-
-    {#if d.pr}<p><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
+    {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
+    {#if summary}<p class="summary">{summary}</p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
     {#if d.deps?.length}{@render refs("After", d.deps)}{/if}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
-    {#if d.description}<h3>Description</h3><div class="text">{d.description}</div>{/if}
-    {#if d.acceptance}<h3>Acceptance</h3><div class="text">{d.acceptance}</div>{/if}
-    {#if d.design}<h3>Design</h3><div class="text">{d.design}</div>{/if}
-
+    {#if summary || d.acceptance || d.design}
+      <details class="fold">
+        <summary>Spec</summary>
+        {#if summary}<h4>Description</h4><div class="text">{summary}</div>{/if}
+        {#if d.acceptance}<h4>Acceptance</h4><div class="text">{d.acceptance}</div>{/if}
+        {#if d.design}<h4>Design</h4><div class="text">{d.design}</div>{/if}
+      </details>
+    {/if}
     {#if d.history?.length}
-      <h3>History</h3>
-      <ol class="history">
-        {#each d.history as e, i (i)}
-          <li>
-            <span class="muted">{when(e.time)} · {e.what === "comment" ? e.who || "comment" : e.what}</span>
-            {#if e.detail}<div class="text">{e.detail}</div>{/if}
-            {#if e.link}<a href={e.link} target="_blank" rel="noreferrer">{e.link}</a>{/if}
-          </li>
-        {/each}
-      </ol>
+      <details class="fold">
+        <summary>History <span class="count">{d.history.length}</span></summary>
+        <ol class="history">
+          {#each d.history as e, i (i)}
+            <li>
+              <span class="what">{e.what === "comment" ? e.who || "Comment" : e.what}</span>
+              <span class="time">{when(e.time)}</span>
+              {#if e.detail}<div class="text">{e.detail}</div>{/if}
+              {#if e.link}<a href={e.link} target="_blank" rel="noreferrer">{e.link}</a>{/if}
+            </li>
+          {/each}
+        </ol>
+      </details>
+    {/if}
+
+    {#if d.column !== "done" && !d.dropping}
+      <div class="danger">
+        {#if dropping}
+          <p>Drop “{d.title}”? It stops all work on it.</p>
+          {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+          <div class="actions">
+            <button class="warn" disabled={busy} onclick={() => d && act(() => drop(repo, d!))}>{busy ? "Sending…" : "Drop bead"}</button>
+            <button class="quiet" disabled={busy} onclick={() => (dropping = false)}>Keep it</button>
+          </div>
+        {:else}
+          <button class="quiet" onclick={() => (dropping = true)}>Drop this bead</button>
+        {/if}
+      </div>
     {/if}
   {/if}
 </aside>
