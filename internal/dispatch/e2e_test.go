@@ -2132,6 +2132,52 @@ func TestE2ERedMainWaits(t *testing.T) {
 	})
 }
 
+// The factory-dq75 loop: a PR fails a check that main failed too, then a fix
+// lands on main and main turns green. The author's CI run starts with main
+// merged into its workspace, so it fixes the PR against main as it is now
+// and never has to ask the lead to update the branch; done pushes the merge.
+func TestE2ECIRunStartsWithTheBaseMergedIn(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.gh.mainRed = true
+	h.gh.ci = func(string, int) string { return "fail" }
+	id := h.bead("red main, then fixed", "m.txt", "m\n")
+	h.until("at ci", 10, func() bool { return h.show(id).Stage() == beads.StageCI && h.show(id).Status == "open" })
+
+	h.gh.mu.Lock()
+	fix, err := h.gh.git("commit-tree", "main^{tree}", "-p", "main", "-m", "fix: main")
+	if err == nil {
+		_, err = h.gh.git("update-ref", "refs/heads/main", fix)
+	}
+	h.gh.mainRed = false
+	// Red until a head holds main's fix, as when main broke the check.
+	h.gh.ci = func(head string, _ int) string {
+		if _, err := h.gh.git("merge-base", "--is-ancestor", fix, head); err != nil {
+			return "fail"
+		}
+		return "pass"
+	}
+	h.gh.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merge []string
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, _ *contract.Implement) {
+		if in.Mode == "changes" {
+			merge = append(merge, in.Merge)
+		}
+	}
+	h.until("reviewed again", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	if len(merge) != 1 || merge[0] != "clean" {
+		t.Fatalf("changes runs saw merges %q, want one clean merge of main", merge)
+	}
+	if _, err := h.gh.git("merge-base", "--is-ancestor", fix, h.headOf(id)); err != nil {
+		t.Errorf("the PR head %s lacks main's fix %s", h.headOf(id), fix)
+	}
+	if h.show(id).Has(beads.NeedsHuman) {
+		t.Errorf("the lead was asked")
+	}
+}
+
 // A check still runs on main past pipeline.MainRunLimit: the PR failing it
 // stops waiting and goes to its author, and the lead hears once for main's
 // head.
