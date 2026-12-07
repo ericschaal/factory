@@ -145,8 +145,9 @@ func (d *Dispatcher) heartbeat(ctx context.Context, r *Repo) {
 // recover reaps claims held by factory runs this dispatcher is not running:
 // left behind by a restart or a crash. A leftover process is stopped first.
 // Only claims with the factory's run-id prefix are touched, so a run started
-// by hand is left alone.
-func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Bead) {
+// by hand is left alone. It reports whether it reaped any.
+func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Bead) bool {
+	reaped := false
 	live := map[string]bool{}
 	for _, lr := range d.liveIn(r) {
 		live[lr.id] = true
@@ -179,7 +180,9 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 			}
 		}
 		d.finish(ctx, lr, e)
+		reaped = true
 	}
+	return reaped
 }
 
 // startRun claims a bead and launches its run, unless a drop was requested

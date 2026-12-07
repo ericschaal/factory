@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -161,10 +162,10 @@ func TestE2EFlakyFollowupFiledLater(t *testing.T) {
 	}
 }
 
-// tickRepo lists in_progress once at the start of the tick and queries only
-// blocked for busy areas, while still treating in_progress, blocked and open
-// beads past implement as holding their area busy.
-func TestTickRepoBusyAreasListsBlockedOnly(t *testing.T) {
+// tickRepo lists the beads twice, all not closed at the start of the tick and
+// open and blocked after recovery and drops, and treats in_progress, blocked
+// and open beads past implement as holding their area busy.
+func TestTickRepoListsTwiceAndHoldsBusyAreas(t *testing.T) {
 	candUI := beads.Bead{ID: "t-ui", Title: "UI cand", Status: "open", Labels: []string{beads.StageImplement, "area:ui"}}
 	candAPI := beads.Bead{ID: "t-api", Title: "API cand", Status: "open", Labels: []string{beads.StageImplement, "area:api"}}
 
@@ -216,9 +217,8 @@ func TestTickRepoBusyAreasListsBlockedOnly(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			writeJSON("in_progress.json", tc.inProgress)
-			writeJSON("blocked.json", tc.blocked)
-			writeJSON("open.json", tc.open)
+			writeJSON("all.json", slices.Concat(tc.inProgress, tc.blocked, tc.open))
+			writeJSON("open,blocked.json", slices.Concat(tc.open, tc.blocked))
 			writeJSON("ready.json", []beads.Bead{candUI, candAPI})
 			writeJSON("show-t-ui.json", []beads.Bead{candUI})
 			writeJSON("show-t-api.json", []beads.Bead{candAPI})
@@ -237,20 +237,14 @@ if [ "$cmd" = "show" ] && [ -f "` + dir + `/show-$2.json" ]; then
 	exit 0
 fi
 if [ "$cmd" = "list" ]; then
-	status=""
-	label=""
+	status="all"
 	shift
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--status) status="$2"; shift 2;;
-			--label) label="$2"; shift 2;;
 			*) shift;;
 		esac
 	done
-	if [ -n "$label" ] || [ -z "$status" ]; then
-		echo '[]'
-		exit 0
-	fi
 	if [ -f "` + dir + `/${status}.json" ]; then
 		cat "` + dir + `/${status}.json"
 		exit 0
@@ -286,19 +280,11 @@ exit 1
 			if err != nil {
 				t.Fatal(err)
 			}
-			var inProgressLists, blockedLists int
+			var lists []string
 			var claimedUI, claimedAPI bool
 			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-				if strings.Contains(line, "--status in_progress,blocked") {
-					t.Errorf("tickRepo still listed in_progress,blocked: %q", line)
-				}
-				if strings.HasPrefix(line, "list ") && !strings.Contains(line, "--label ") {
-					switch {
-					case strings.HasSuffix(line, "--status in_progress"):
-						inProgressLists++
-					case strings.HasSuffix(line, "--status blocked"):
-						blockedLists++
-					}
+				if strings.HasPrefix(line, "list ") {
+					lists = append(lists, line)
 				}
 				if strings.Contains(line, "update t-ui --claim") {
 					claimedUI = true
@@ -307,11 +293,8 @@ exit 1
 					claimedAPI = true
 				}
 			}
-			if inProgressLists != 1 {
-				t.Errorf("want 1 in_progress list call, got %d\ncalls:\n%s", inProgressLists, raw)
-			}
-			if blockedLists != 1 {
-				t.Errorf("want 1 blocked list call, got %d\ncalls:\n%s", blockedLists, raw)
+			if want := []string{"list --json --brief -n 0", "list --json --brief -n 0 --status open,blocked"}; !slices.Equal(lists, want) {
+				t.Errorf("lists %q, want %q", lists, want)
 			}
 			if claimedUI {
 				t.Errorf("t-ui should not be claimed while area:ui is busy\ncalls:\n%s", raw)
@@ -479,42 +462,24 @@ func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
 func TestNoticeNewBeadsLogsOnceAcrossLabelChanges(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	listPath := filepath.Join(dir, "list.json")
-	writeList := func(bs []beads.Bead) {
-		t.Helper()
-		data, err := json.Marshal(bs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(listPath, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bin := filepath.Join(dir, "bd")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat '"+listPath+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	log := events.Open(dir, "demo")
 	log.First = now.Add(-time.Hour)
-	r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin}, Log: log}
+	r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, Log: log}
 	d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 
 	// First tick: t-1 is new; t-2 already has drop-requested before it was ever noticed.
-	writeList([]beads.Bead{
+	d.noticeNewBeads(r, []beads.Bead{
 		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement}},
 		{ID: "t-2", Title: "Dropped early", Status: "open", CreatedAt: now, Labels: []string{beads.StageImplement, beads.DropRequested}},
 	})
-	d.noticeNewBeads(context.Background(), r)
 
 	// Second tick: t-1's labels change to stage:ci and then gain drop-requested.
-	writeList([]beads.Bead{
+	d.noticeNewBeads(r, []beads.Bead{
 		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI}},
 	})
-	d.noticeNewBeads(context.Background(), r)
-	writeList([]beads.Bead{
+	d.noticeNewBeads(r, []beads.Bead{
 		{ID: "t-1", Title: "One", Status: "open", CreatedAt: now, Labels: []string{beads.StageCI, beads.DropRequested}},
 	})
-	d.noticeNewBeads(context.Background(), r)
 
 	evs, err := events.Read(events.Path(dir))
 	if err != nil {
