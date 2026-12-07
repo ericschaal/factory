@@ -423,7 +423,7 @@ var said = map[string]string{
 	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
-	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.ReviewVerdict: "Reviewed",
+	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",
 	events.ReviewStale: "The review is out of date", events.PRConflict: "The PR conflicts", events.PRUpdated: "Updated the PR",
 	events.PRMissing: "The PR is missing", events.PRMerged: "Merged", events.BeadClosed: "Closed", events.Escalated: "Asked you",
 	events.Answered: "You answered", events.HandedUp: "Handed up to the advanced models", events.RunRetried: "Ran again",

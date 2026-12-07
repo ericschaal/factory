@@ -44,6 +44,9 @@ func TestEvaluate(t *testing.T) {
 	if ci := Evaluate([]Check{run("go", "COMPLETED", "SUCCESS")}, []string{"go", "e2e", "lint"}); !slices.Equal(ci.Missing, []string{"e2e", "lint"}) {
 		t.Errorf("missing: %+v", ci)
 	}
+	if ci := Evaluate([]Check{run("evals", "WAITING", "")}, nil); ci.State != CIPending || len(ci.Pending) != 1 || !ci.Pending[0].AwaitingApproval() {
+		t.Errorf("a check waiting for approval is not pending: %+v", ci)
+	}
 	if ci := Evaluate(nil, nil); ci.Missing != nil {
 		t.Errorf("no required names, nothing missing: %+v", ci)
 	}

@@ -48,6 +48,7 @@ const (
 	CIRerun         = "ci.rerun"
 	CIRestart       = "ci.restart"
 	CINone          = "ci.none"
+	CIWaiting       = "ci.waiting" // a check at the PR head waits for approval of its environment deployment
 	PRConflict      = "pr.conflict"
 	PRUpdated       = "pr.updated"
 	PRMissing       = "pr.missing"

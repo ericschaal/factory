@@ -533,6 +533,77 @@ func TestE2ENoChecksUpdatesTheBranch(t *testing.T) {
 	}
 }
 
+// A check waits for approval of its environment deployment: the lead hears
+// of it once per PR head, at stage ci and again in the merge line after the
+// update from the base makes a new head, and the bead waits until approved.
+func TestE2EWaitingApprovalTellsTheLeadOncePerHead(t *testing.T) {
+	h := newHarness(t, 1, true)
+	var mu sync.Mutex
+	approved := map[string]bool{}
+	h.gh.ci = func(head string, _ int) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if approved[head] {
+			return "pass"
+		}
+		return "waiting"
+	}
+	approve := func(head string) {
+		mu.Lock()
+		approved[head] = true
+		mu.Unlock()
+	}
+	notices := func() []notify.Message {
+		var ms []notify.Message
+		for _, m := range h.n.messages() {
+			if strings.Contains(m.Text, "approve their environment deployment") {
+				ms = append(ms, m)
+			}
+		}
+		return ms
+	}
+	id := h.bead("Waits", "w.txt", "w\n")
+	h.until("PR open", 10, func() bool { return h.show(id).Stage() == beads.StageCI })
+	h.tick()
+	h.tick()
+	if b := h.show(id); b.Stage() != beads.StageCI || b.Has(beads.NeedsHuman) {
+		t.Fatalf("moved while waiting for approval: %s %v", b.Status, b.Labels)
+	}
+	ms := notices()
+	if len(ms) != 1 {
+		t.Fatalf("%d notices at one head, want 1:\n%s", len(ms), h.n.texts())
+	}
+	s, _, _ := pipeline.LoadState(h.show(id))
+	if s.PR == "" || !strings.Contains(ms[0].Text, s.PR) || !strings.Contains(ms[0].Text, "test") {
+		t.Errorf("the notice does not link the PR or name the check:\n%s", ms[0].Text)
+	}
+
+	h.gh.mu.Lock()
+	h.gh.mergeErr = "error connecting to api.github.com" // holds it at merge, recording nothing
+	h.gh.mu.Unlock()
+	first := h.headOf(id)
+	approve(first)
+	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+	writeFile(t, filepath.Join(h.repo, "m.txt"), "m\n")
+	run(t, h.repo, "git", "add", "m.txt")
+	run(t, h.repo, "git", "commit", "-qm", "main moves")
+	run(t, h.repo, "git", "push", "-q", "origin", "main")
+	h.gh.mu.Lock()
+	h.gh.mergeErr = ""
+	h.gh.mu.Unlock()
+	h.until("updated", 5, func() bool { return h.headOf(id) != first })
+	h.tick()
+	h.tick()
+	if b := h.show(id); b.Stage() != beads.StageMerge || b.Status != "open" {
+		t.Fatalf("moved while waiting for approval in the merge line: %s %v", b.Status, b.Labels)
+	}
+	if n := len(notices()); n != 2 {
+		t.Fatalf("%d notices after a new head, want 2:\n%s", n, h.n.texts())
+	}
+	approve(h.headOf(id))
+	h.until("merged", 10, h.closed(id))
+}
+
 // The update that restarts CI on a head with no checks fails: nothing is
 // recorded, so the next tick tries it again, and the restart that goes
 // through is recorded on the bead.
