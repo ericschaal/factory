@@ -52,14 +52,27 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 	return out
 }
 
+// InFlight lists the beads Backlog leaves out because they are queued or in
+// flight: ready for the lead's select, in a stage, or held by a run.
+// Refinement may touch none of them, but sees them so it can tell a backlog
+// bead that repeats one.
+func InFlight(all []beadtype.Bead) []contract.InFlightBead {
+	var out []contract.InFlightBead
+	for _, b := range all {
+		if b.Status == "closed" || b.Type == "epic" || !b.Has(beadtype.Ready) && b.Stage() == "" && b.Assignee == "" {
+			continue
+		}
+		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title})
+	}
+	return out
+}
+
 func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Has(beadtype.Replan):
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Has(beadtype.Replan), b.Stage() != "":
 		return false
-	case b.Status == "deferred":
-		return true
 	}
-	return b.Status == "open" && b.Stage() == ""
+	return b.Status == "open" || b.Status == "deferred"
 }
 
 // Hash is a bead's content: what a move rewrites or decides on. A move is

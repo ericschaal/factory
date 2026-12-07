@@ -112,8 +112,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, makes the next item ready and adds ideas
-  within the repo's `.factory/charter.md`. It only sees beads nobody has
-  queued, and makes ready and closes only beads the factory filed itself
+  within the repo's `.factory/charter.md`. It touches only beads nobody has
+  queued; queued and in-flight ones it sees by title, so it can close a
+  follow-up that repeats one
+  ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It makes ready and closes only beads the factory filed itself
   (follow-ups and its own ideas); it makes ready only small, risk-free ones
   ([`contract.Refine.Check`](../internal/contract/refine.go)). When nothing else is
   going, its beads may fill every run slot; while your work is queued or in

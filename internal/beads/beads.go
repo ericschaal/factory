@@ -41,9 +41,6 @@ const (
 // Stages is beadtype.Stages.
 var Stages = beadtype.Stages
 
-// InPipeline is beadtype.InPipeline.
-func InPipeline(label string) bool { return beadtype.InPipeline(label) }
-
 // AdoptLabel is beadtype.AdoptLabel.
 func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }
 
