@@ -104,6 +104,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   lead's one yes: it gives the bead its stage and allows the risks the bead
   names, and the planner cannot do it
   ([`pipeline.Selectable`](../internal/pipeline/select.go)).
+  A bead filed not ready carries the planner's questions; the lead answers
+  them on the board, and the dispatcher's planner replans that bead alone,
+  with nobody to talk to
+  ([`dispatch.RequestReplan`](../internal/dispatch/replan.go),
+  [`contract.Plan.ReplanScope`](../internal/contract/plan.go)).
   It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, makes the next item ready and adds ideas
