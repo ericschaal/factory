@@ -212,6 +212,16 @@ func TestCommandMatch(t *testing.T) {
 		{"factory beads apply --schema", "factory beads apply --schema x", false},
 		{"npm run *:test", "npm run unit:test", true},
 		{"git * --force", "git push a\nb --force", true},
+		{"git * push:*", "git foo push", true},
+		{"git * push:*", "git -C dir push origin main", true},
+		{"git * push *", "git foo push --force", true},
+		{"git * push:*", "git foo pushx", false},
+		{"git * push:*", "git push", false},
+		{"git * push:*", "git status", false},
+		{"git push:*", "git push", true},
+		{"git push:*", "git push origin", true},
+		{"git push:*", "git pushx", false},
+		{"git push:*", "git * push", false},
 	}
 	for _, c := range cases {
 		t.Run(c.spec+"/"+c.cmd, func(t *testing.T) {
