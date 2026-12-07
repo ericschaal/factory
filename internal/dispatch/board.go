@@ -2,8 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -28,6 +30,10 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		return nil, err
 	}
 	now := time.Now()
+	titles := map[string]string{}
+	for _, x := range all {
+		titles[x.ID] = x.Title
+	}
 	out := []pipeline.BoardBead{}
 	for i := range all {
 		x := &all[i]
@@ -42,13 +48,82 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 			}
 			x = full
 		}
-		out = append(out, pipeline.Board(x, col))
+		v := pipeline.Board(x, col)
+		v.Epic = titles[x.Parent]
+		out = append(out, v)
 	}
 	return out, nil
 }
 
 func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) {
 	return Select(ctx, b.Repo, id, seen)
+}
+
+// Bead is one bead in full, with its history: its events and comments,
+// newest first.
+func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
+	x, err := b.BD.Show(ctx, id)
+	if err != nil {
+		return pipeline.BeadDetail{}, err
+	}
+	s, err := b.state(ctx, x)
+	if err != nil {
+		return pipeline.BeadDetail{}, err
+	}
+	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	if err != nil {
+		return pipeline.BeadDetail{}, err
+	}
+	titles := map[string]string{}
+	var children []pipeline.Ref
+	for _, o := range all {
+		titles[o.ID] = o.Title
+		if o.Parent == id {
+			children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
+		}
+	}
+	col := pipeline.Column(x, time.Now())
+	if col == "" {
+		col = pipeline.ColDone
+	}
+	d := pipeline.Detail(x, col, s, func(id string) string { return titles[id] })
+	d.Children = children
+	evs, err := events.Read(events.Path(b.Path))
+	if err != nil {
+		return d, err
+	}
+	notes, err := b.BD.Comments(ctx, id)
+	if err != nil {
+		return d, err
+	}
+	var es []pipeline.Entry
+	for _, e := range evs {
+		if e.Bead == id {
+			es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
+		}
+	}
+	var cs []pipeline.Entry
+	for _, n := range notes {
+		cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
+	}
+	d.History = pipeline.History(es, cs)
+	return d, nil
+}
+
+// Answer answers the question qid the bead waits on: with an option's
+// letter or "ok" (Choose), or else with the lead's own words.
+func (b boardRepo) Answer(ctx context.Context, id, qid, choice, text string) (string, error) {
+	if choice != "" {
+		_, msg, err := Choose(ctx, b.Repo, id, qid, choice)
+		return msg, err
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("say what to do")
+	}
+	if _, _, err := b.waiting(ctx, id, qid); err != nil {
+		return "", err
+	}
+	return Answer(ctx, b.Repo, id, text)
 }
 
 func (b boardRepo) Drop(ctx context.Context, id string) (string, error) {
