@@ -229,3 +229,30 @@ func TestUndropped(t *testing.T) {
 		})
 	}
 }
+
+func TestDropRequests(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   []beadtype.Bead
+		want []string
+	}{
+		{"none", nil, nil},
+		{"no requests", []beadtype.Bead{*bead("a", beadtype.StageImplement)}, nil},
+		{"mixed", []beadtype.Bead{
+			*bead("a", beadtype.StageImplement),
+			*bead("d", beadtype.StageMerge, beadtype.DropRequested),
+			*bead("b", "", beadtype.NeedsHuman),
+			*bead("e", "", beadtype.DropRequested),
+		}, []string{"d", "e"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, b := range DropRequests(c.in) {
+				got = append(got, b.ID)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
