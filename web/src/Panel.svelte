@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answer, bead, drop, replan, select, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, bead, drop, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
 
   let {
     repo,
@@ -7,6 +7,7 @@
     version,
     onopen,
     onclose,
+    onselect,
     onsaid,
   }: {
     repo: string;
@@ -15,6 +16,8 @@
     version: number;
     onopen: (id: string) => void;
     onclose: () => void;
+    // Selects the bead, showing it in Selected while the select is out.
+    onselect: (d: Detail) => Promise<Result>;
     // Says what a move did, and resolves once the board is read again.
     onsaid: (text: string, bad: boolean) => Promise<void>;
   } = $props();
@@ -274,7 +277,7 @@
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton(d.risks?.length ? "Allow and select" : "Select", false, () => d && act(() => select(repo, d!)))}
+          {@render sendButton(d.risks?.length ? "Allow and select" : "Select", false, () => d && act(() => onselect(d!)))}
         </div>
       </section>
     {:else if d.dropping}
