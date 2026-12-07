@@ -21,20 +21,33 @@ import (
 // else, writes nothing and has no network. It reads beads and GitHub, and
 // files beads into the Backlog, only through the door, the MCP server
 // started as doorCmd for this repo, outside the sandbox. It also searches
-// and reads the web, and asks the lead questions. Nothing it has selects,
+// and reads the web, and asks the lead questions. It may hand reading to
+// investigators, subagents that report back to it: they have its tools but
+// the door and AskUserQuestion, so only it files. Nothing it has selects,
 // drops or answers a bead, or writes to git or GitHub.
 func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.Spec {
 	var allowed []string
 	for _, t := range door.Tools {
 		allowed = append(allowed, "mcp__factory__"+t)
 	}
+	read := []string{"Read", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"}
 	return agent.Spec{Dir: dir, Model: model, PluginDir: pluginDir, Skill: "plan-beads", Prompt: prompt,
-		Tools:        []string{"AskUserQuestion", "Read", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"},
+		Tools:        append([]string{"AskUserQuestion"}, read...),
 		AllowedTools: allowed,
 		Sandbox:      &agent.Sandbox{Read: []string{"~/.gitconfig", "~/.config/git"}},
 		MCP:          map[string][]string{"factory": doorCmd},
 		SystemPrompt: "Read beads and GitHub, and file beads, with the factory MCP tools. Your shell reads this repository " +
-			"and nothing else, writes nothing and has no network; that is by design, so do not look for a way round it.",
+			"and nothing else, writes nothing and has no network; that is by design, so do not look for a way round it. " +
+			"For a wide read, such as an audit, hand parts to investigator subagents in parallel: they read and report " +
+			"back to you, and cannot file; you weigh their reports and file the beads.",
+		Subagents: map[string]agent.Subagent{"investigator": {
+			Description: "Investigates one question about the repository or the web, read-only, and reports what it found. " +
+				"It files nothing; give it a self-contained task and the answer you need back.",
+			Prompt: "You investigate a question for the planner and report back to it. Read the repository and the web; " +
+				"your shell reads this repository and nothing else, writes nothing and has no network, by design. " +
+				"Report what you found with file paths and line numbers, and say what you could not check.",
+			Tools: read,
+		}},
 	}
 }
 
