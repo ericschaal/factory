@@ -172,7 +172,9 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		if len(in.Failed) == 0 {
 			add("/outcome: flaky, but no check failed; only a CI failure can be flaky")
 		}
-		if wt.Head != in.Start || !wt.Clean {
+		if in.Merge != "" {
+			add("/outcome: flaky, but the dispatcher merged %s into the branch, so the failed checks ran on an older base; return done to push the merge and run CI on it", in.Base)
+		} else if wt.Head != in.Start || !wt.Clean {
 			add("/outcome: flaky changes nothing, but the worktree moved from %s; reset it, or fix the failure and return done", short(in.Start))
 		}
 		if r.Flaky != nil {
@@ -342,10 +344,12 @@ func (in ImplementInput) Brief() string {
 			}
 		}
 	}
-	switch in.Merge {
-	case "clean":
+	switch {
+	case in.Merge == "clean" && len(in.Failed) > 0:
+		fmt.Fprintf(&b, "\n## Update from %s\n\n%s had moved on since the checks above ran. The dispatcher merged origin/%s into the branch here without conflicts and committed it, so a failure that came from %s may be gone: run the tests first, fix what still fails, and return done, which pushes the merge and runs CI again.\n", in.Base, in.Base, in.Base, in.Base)
+	case in.Merge == "clean":
 		fmt.Fprintf(&b, "\n## Update from %s\n\nThe branch conflicted with %s on GitHub. The dispatcher merged origin/%s into it here without conflicts: run the tests, fix what the merge broke, and commit.\n", in.Base, in.Base, in.Base)
-	case "conflicts":
+	case in.Merge == "conflicts":
 		fmt.Fprintf(&b, "\n## Update from %s\n\nThe dispatcher started merging origin/%s into the branch; it stopped on conflicts (`git status`). Resolve them inside the bead's scope, commit the merge, and run the tests. No rebase, no force.\n", in.Base, in.Base)
 	}
 	if h := strings.TrimSpace(in.HandedUp); h != "" {
