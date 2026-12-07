@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/dispatch"
+	"github.com/ericschaal/factory/internal/plugin"
+)
+
+// load reads the global config and every registered repo. withPlugin
+// materializes each repo's plugin (only the dispatcher needs it).
+func load(ctx context.Context, withPlugin bool) (*config.Global, []*dispatch.Repo, error) {
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return nil, nil, err
+	}
+	var repos []*dispatch.Repo
+	for _, e := range g.Repos {
+		cfg, err := config.LoadRepo(e.Path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", e.Path, err)
+		}
+		r := dispatch.NewRepo(e.Path, cfg)
+		r.Mirror = filepath.Join(g.Containers.Mirrors, r.Name)
+		if withPlugin {
+			if r.PluginDir, err = plugin.Materialize(r.Name, e.Path); err != nil {
+				return nil, nil, err
+			}
+		}
+		repos = append(repos, r)
+	}
+	if len(repos) == 0 {
+		return nil, nil, fmt.Errorf("no repos registered: run `factory init` in a repo")
+	}
+	return g, repos, nil
+}
+
+// repoFor finds the registered repo whose bd knows bead, trying the current
+// directory's repo first.
+func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatch.Repo, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) (bool, error) {
+		_, err := r.BD.Show(ctx, bead)
+		if errors.Is(err, beads.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return r, err
+}
+
+// findRepo picks the repo that has bead: the one containing wd if it does,
+// else the only other one that does. has errs when it cannot tell; with no
+// match, the first such error is returned, as the likelier cause.
+func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) (bool, error)) (*dispatch.Repo, error) {
+	var lookupErr error
+	check := func(r *dispatch.Repo) bool {
+		ok, err := has(r)
+		if err != nil && lookupErr == nil {
+			lookupErr = fmt.Errorf("looking for bead %s in repo %s: %w", bead, r.Name, err)
+		}
+		return err == nil && ok
+	}
+	var here *dispatch.Repo
+	for _, r := range repos {
+		if contains(r, wd) {
+			here = r
+			break
+		}
+	}
+	if here != nil && check(here) {
+		return here, nil
+	}
+	var found []*dispatch.Repo
+	for _, r := range repos {
+		if r != here && check(r) {
+			found = append(found, r)
+		}
+	}
+	switch len(found) {
+	case 0:
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		return nil, fmt.Errorf("no registered repo has bead %s", bead)
+	case 1:
+		return found[0], nil
+	}
+	var names []string
+	for _, r := range found {
+		names = append(names, r.Name)
+	}
+	return nil, fmt.Errorf("bead %s is in several registered repos (%s); run it inside the one you mean", bead, strings.Join(names, ", "))
+}
+
+// contains reports whether path is r's directory or inside it.
+func contains(r *dispatch.Repo, path string) bool {
+	rel, err := filepath.Rel(r.Path, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// cwdRepo is the repo of the current directory and its factory config.
+func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", nil, err
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", wd, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("not in a git checkout")
+	}
+	repo := strings.TrimSpace(string(out))
+	cfg, err := config.LoadRepo(repo)
+	if err != nil {
+		return "", nil, fmt.Errorf("%s has no usable .factory/config.toml (run factory init): %w", repo, err)
+	}
+	return repo, cfg, nil
+}
