@@ -123,7 +123,13 @@ func (r *Repo) clone(ctx context.Context, path, rev, branch string) error {
 		return err
 	}
 	defer func() { _, _ = r.git(context.WithoutCancel(ctx), "update-ref", "-d", ref) }()
-	if _, err := r.git(ctx, "init", "--quiet", path); err != nil {
+	// Made with this repository's object format, not git's default: a clone
+	// of another format cannot fetch from it.
+	format, err := r.git(ctx, "rev-parse", "--show-object-format")
+	if err != nil {
+		return err
+	}
+	if _, err := r.git(ctx, "init", "--quiet", "--object-format="+format, path); err != nil {
 		return err
 	}
 	c := &Repo{Dir: path}
