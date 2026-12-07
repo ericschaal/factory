@@ -69,7 +69,7 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 
 func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Stage() != "":
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Has(beadtype.Replan), b.Stage() != "":
 		return false
 	}
 	return b.Status == "open" || b.Status == "deferred"

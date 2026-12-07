@@ -31,6 +31,8 @@ func Selectable(b *beadtype.Bead) (stage string, err error) {
 		return "", fmt.Errorf("it waits for your answer")
 	case b.Has(beadtype.DropRequested):
 		return "", fmt.Errorf("it is being dropped")
+	case b.Has(beadtype.Replan):
+		return "", fmt.Errorf("the planner is replanning it with your answers")
 	case !b.Has(beadtype.Ready):
 		return "", fmt.Errorf("it is not ready: it was filed for more planning; refine it with factory plan")
 	}

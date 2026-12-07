@@ -57,6 +57,23 @@ func (f *fakeRepo) Answer(_ context.Context, id, qid, choice, text string) (stri
 	return id + " answered", nil
 }
 
+func (f *fakeRepo) Replan(_ context.Context, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, fmt.Sprintf("replan %s %s %v %s", id, seen, answers, note))
+	if seen != "h1" {
+		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
+	return id + " went to the planner", nil
+}
+
+func (f *fakeRepo) TakeBack(_ context.Context, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "take back "+id)
+	return id + " is back with you", nil
+}
+
 func (f *fakeRepo) Drop(_ context.Context, id string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -128,6 +145,12 @@ func TestRefusals(t *testing.T) {
 		{"no such bead", "GET", "/api/bead?repo=app&id=zz", host, s.key, "", "", "", 422},
 		{"answer", "POST", "/api/answer", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","question":"2","choice":"B"}`, 200},
 		{"answer from another site", "POST", "/api/answer", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 403},
+		{"replan", "POST", "/api/replan", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"h1","answers":[{"choice":"B"},{"text":"no"}],"note":"small"}`, 200},
+		{"replan a stale view", "POST", "/api/replan", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"replan with no view", "POST", "/api/replan", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
+		{"replan from another site", "POST", "/api/replan", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"a-1","seen":"h1"}`, 403},
+		{"take back", "POST", "/api/takeback", host, s.key, origin, "application/json", body, 200},
+		{"take back from another site", "POST", "/api/takeback", host, s.key, "http://evil.example", "application/json", body, 403},
 		{"answer without the key", "POST", "/api/answer", host, "", origin, "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 401},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,7 +175,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B "}
+	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}
@@ -177,7 +200,7 @@ func TestBoardIsReadOnceASecond(t *testing.T) {
 	for range 5 {
 		get()
 	}
-	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 7 {
+	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 4 {
 		t.Errorf("%d reads, view %+v", f.reads, v)
 	}
 	s.stale()

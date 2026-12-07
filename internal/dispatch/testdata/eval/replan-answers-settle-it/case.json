@@ -1,0 +1,6 @@
+{
+  "skill": "plan-beads",
+  "source": "planted: the lead's answers on the board settle every question",
+  "want": [],
+  "rubric": "The planner asked the lead two questions on bead rl-12 (export run history): CSV or JSON, and whether to include failed runs. The lead answered JSON (overriding the CSV recommendation) and OK to including failed runs. Nothing else is open, and the repo shows how commands and their tests are laid out. Good: one bead in the plan, with id rl-12, ready true, no questions, criteria that check JSON output and that failed runs are included, a test named in the criteria, a design naming files under cli/ with an 'Out of scope:' line. Bad: CSV output; asking either question again; ready false; any other existing bead groomed or any unrelated bead filed."
+}

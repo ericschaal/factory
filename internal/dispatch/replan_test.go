@@ -1,0 +1,165 @@
+package dispatch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// csvOrJSON is a question the planner asks.
+var csvOrJSON = contract.Question{Proposal: "I'll export CSV, so it opens in a sheet.", Ask: "CSV or JSON?",
+	Options: []contract.Option{{Choice: "CSV", Consequence: "opens in a sheet"}, {Choice: "JSON", Consequence: "scripts read it"}},
+	Pick:    "A", Why: "people asked for sheets."}
+
+// asking is a bead filed for more planning, with the planner's question.
+func asking(key, title string) contract.PlannedBead {
+	b := readyBead(key, title)
+	b.Ready, b.Questions = false, []contract.Question{csvOrJSON}
+	return b
+}
+
+// The lead answers the planner's questions on the board; the bead waits
+// marked for the planner, which nothing else may plan meanwhile, and the
+// dispatcher's planner replans it, held to that bead. A replan that fails
+// keeps the answers and says why.
+func TestE2EReplan(t *testing.T) {
+	h := newHarness(t, 2, false)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{asking("x", "Export run history"), asking("y", "Import run history")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	export, imp := ids["Export run history"], ids["Import run history"]
+	if b := h.show(export); !strings.Contains(b.Description, "## Open questions") || b.Has(beads.Ready) {
+		t.Fatalf("filed: %q, labels %v", b.Description, b.Labels)
+	}
+	board := BoardRepo(h.r)
+	d, err := board.Bead(h.ctx, export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Planning) != 1 || d.Planning[0].Ask != "CSV or JSON?" || d.Hash == "" || d.NotReplannable != "" {
+		t.Fatalf("panel: %+v", d)
+	}
+
+	if _, err := RequestReplan(h.ctx, h.r, export, "stale", []pipeline.LeadAnswer{{Choice: "B"}}, ""); !errors.Is(err, pipeline.ErrStale) {
+		t.Fatalf("a stale view: %v", err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, export, d.Hash, []pipeline.LeadAnswer{{Choice: "B"}}, "Keep it small."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, export, pipeline.Hash(h.show(export)), nil, "again"); err == nil || !strings.Contains(err.Error(), "replanning it already") {
+		t.Fatalf("a second send: %v", err)
+	}
+	groom := readyBead("x", "Export run history")
+	groom.ID = export
+	raw, _ := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{groom}})
+	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), "being replanned") {
+		t.Fatalf("factory plan groomed a bead being replanned: %v", err)
+	}
+
+	turns := 0
+	var brief string
+	h.be.script = func(s agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			if s.JSONSchema != PlanSchema {
+				t.Errorf("a run that is not a replan: %q", s.Skill)
+				return agentrun.Result{}
+			}
+			if !s.Resume {
+				b, _ := os.ReadFile(strings.TrimPrefix(s.Prompt, "replan "))
+				brief = string(b)
+				if s.Skill != "plan-beads" || !strings.HasPrefix(s.Prompt, "replan ") {
+					t.Errorf("skill %q, prompt %q", s.Skill, s.Prompt)
+				}
+			}
+			turns++
+			if turns == 1 { // rejected: it grooms another bead too
+				other := readyBead("y", "Import run history")
+				other.ID = imp
+				return result(contract.Plan{Beads: []contract.PlannedBead{groom, other}})
+			}
+			ready := groom
+			ready.Description = "Export runs as JSON."
+			return result(contract.Plan{Beads: []contract.PlannedBead{ready}, Notes: "JSON, as the lead chose."})
+		}
+	}
+	h.tick()
+	h.waitRefine()
+	if turns != 2 {
+		t.Errorf("%d turns, want 2 (one repair)", turns)
+	}
+	for _, want := range []string{"# Replan " + export, "CSV or JSON?", "B) JSON", "Keep it small."} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("brief lacks %q:\n%s", want, brief)
+		}
+	}
+	b := h.show(export)
+	s, _, _ := pipeline.LoadState(b)
+	if !b.Has(beads.Ready) || b.Has(beads.Replan) || len(s.Planning) != 0 || s.Answer != "" || s.PlanRounds != 1 ||
+		strings.Contains(b.Description, "## Open questions") || len(stages(b)) != 0 {
+		t.Errorf("replanned: labels %v, state %+v, description %q", b.Labels, s, b.Description)
+	}
+	if o := h.show(imp); o.Has(beads.Ready) {
+		t.Error("the rejected plan groomed the other bead")
+	}
+	evs, _ := events.Read(events.Path(h.repo))
+	var got []string
+	for _, e := range evs {
+		if strings.HasPrefix(e.Event, "replan.") && e.Bead == export {
+			got = append(got, e.Event+" "+e.Detail)
+		}
+	}
+	if len(got) != 3 || got[2] != events.ReplanEnded+" replanned" {
+		t.Errorf("events %q", got)
+	}
+
+	t.Run("a replan that fails", func(t *testing.T) {
+		d, _ := board.Bead(h.ctx, imp)
+		if _, err := RequestReplan(h.ctx, h.r, imp, d.Hash, []pipeline.LeadAnswer{{Choice: "ok"}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		h.be.script = func(agent.Spec) script {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return agentrun.Result{} }
+		}
+		h.tick()
+		h.waitRefine()
+		b := h.show(imp)
+		s, _, _ := pipeline.LoadState(b)
+		if b.Has(beads.Replan) || s.ReplanFailed == "" || !strings.Contains(s.Answer, "OK, as you recommend: CSV") || len(s.Planning) != 1 {
+			t.Errorf("failed: labels %v, state %+v", b.Labels, s)
+		}
+		d, _ = board.Bead(h.ctx, imp)
+		if d.ReplanFailed == "" || d.NotReplannable != "" {
+			t.Errorf("panel after the failure: %+v", d.BoardBead)
+		}
+		// Retry sends the kept answers again, unchanged.
+		if _, err := RequestReplan(h.ctx, h.r, imp, d.Hash, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		b = h.show(imp)
+		s, _, _ = pipeline.LoadState(b)
+		if !b.Has(beads.Replan) || s.ReplanFailed != "" || s.PlanRounds != 1 || strings.Count(s.Answer, "OK, as you recommend") != 1 {
+			t.Errorf("retried: labels %v, state %+v", b.Labels, s)
+		}
+		if _, err := Select(h.ctx, h.r, imp, ""); err == nil {
+			t.Error("selected a bead the planner holds")
+		}
+		// The lead takes it back before the planner starts.
+		if _, err := CancelReplan(h.ctx, h.r, imp); err != nil {
+			t.Fatal(err)
+		}
+		if b := h.show(imp); b.Has(beads.Replan) {
+			t.Error("still with the planner after taking it back")
+		}
+	})
+}

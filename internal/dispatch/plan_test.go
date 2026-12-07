@@ -56,8 +56,7 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
 	g := readyBead("g", "Groomed idea")
 	g.ID = old
-	later := readyBead("l", "Ready later")
-	later.Ready = false
+	later := asking("l", "Ready later")
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, later}})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +76,7 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 		t.Errorf("status:\n%s", st)
 	}
 	// Groomed back to not ready, it is not ready any more.
-	g.Ready = false
+	g.Ready, g.Questions = false, []contract.Question{csvOrJSON}
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +95,7 @@ func TestE2ESelect(t *testing.T) {
 	h := newHarness(t, 0, true)
 	a := readyBead("a", "New A")
 	a.Risks = []string{"dependency"}
-	n := readyBead("n", "Not ready")
-	n.Ready = false
+	n := asking("n", "Not ready")
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a, n}})
 	if err != nil {
 		t.Fatal(err)

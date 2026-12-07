@@ -129,6 +129,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	}
 	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
+	d.maybeReplan(ctx, r, ctrl)
 	d.maybeRefine(ctx, r, ctrl, fetched)
 }
 

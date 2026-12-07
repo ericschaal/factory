@@ -65,6 +65,9 @@ const (
 	RefineMove      = "refine.move"
 	RefineEnded     = "refine.ended"
 	RefineNotes     = "refine.notes"
+	ReplanAsked     = "replan.asked"   // the lead sent the planner answers for a bead
+	ReplanStarted   = "replan.started" // the planner started on them
+	ReplanEnded     = "replan.ended"   // it ended; Detail says how
 )
 
 // Event is one line of the log.
