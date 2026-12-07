@@ -43,6 +43,20 @@ func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
 	return id + " selected", nil
 }
 
+func (f *fakeRepo) Bead(_ context.Context, id string) (pipeline.BeadDetail, error) {
+	if id != "a-1" {
+		return pipeline.BeadDetail{}, fmt.Errorf("%s: no such bead", id)
+	}
+	return pipeline.BeadDetail{BoardBead: pipeline.BoardBead{ID: id}, Description: "Why"}, nil
+}
+
+func (f *fakeRepo) Answer(_ context.Context, id, qid, choice, text string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "answer "+id+" "+qid+" "+choice+" "+text)
+	return id + " answered", nil
+}
+
 func (f *fakeRepo) Drop(_ context.Context, id string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -109,6 +123,12 @@ func TestRefusals(t *testing.T) {
 		{"select in no such repo", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
 		{"drop", "POST", "/api/drop", host, s.key, origin, "application/json", body, 200},
 		{"drop from another site", "POST", "/api/drop", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"bead", "GET", "/api/bead?repo=app&id=a-1", host, s.key, "", "", "", 200},
+		{"bead without the key", "GET", "/api/bead?repo=app&id=a-1", host, "", "", "", "", 401},
+		{"no such bead", "GET", "/api/bead?repo=app&id=zz", host, s.key, "", "", "", 422},
+		{"answer", "POST", "/api/answer", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","question":"2","choice":"B"}`, 200},
+		{"answer from another site", "POST", "/api/answer", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 403},
+		{"answer without the key", "POST", "/api/answer", host, "", origin, "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 401},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
@@ -132,7 +152,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "select a-1 old", "drop a-1"}
+	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B "}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}

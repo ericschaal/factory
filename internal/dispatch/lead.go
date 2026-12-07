@@ -117,47 +117,57 @@ func (d *Dispatcher) repoByKey(key string) *Repo {
 	return nil
 }
 
-// choose answers the bead's question with the option the lead pressed: "ok"
-// for the recommended one, or a letter. An option that asks the lead to act
-// first does not reopen the bead (pipeline.Choose).
+// choose answers the bead's question with the option the lead pressed on
+// Telegram (Choose), in Telegram's words.
 func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string) string {
 	tag := notify.Tag(r.Name, id)
-	b, s, err := r.question(ctx, id, qid)
+	step, msg, err := Choose(ctx, r, id, qid, choice)
 	if err != nil {
 		return fmt.Sprintf("%s: %v", tag, err)
 	}
-	c, ok := pipeline.Choose(s, choice)
-	if !ok {
-		return fmt.Sprintf("%s: the question has no option %s any more; reply with what to do.", tag, choice)
-	}
-	again := " Once you have, reply to this message, and the bead goes back to work with your words."
-	switch c.Step {
-	case pipeline.ChoiceNoted:
-		return tag + ": noted already." + again
-	case pipeline.ChoiceNote:
-		u := beads.Update{IfStatus: "blocked", Status: "blocked", State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
-		if err := d.chosen(ctx, r, b, u, c.Text); err != nil {
-			return tag + ": " + err.Error()
-		}
-		return tag + ": noted; it waits for you." + again
-	case pipeline.ChoiceHold:
-		u := beads.Update{IfStatus: "blocked", Status: "blocked", Remove: []string{beads.NeedsHuman}}
-		if err := d.chosen(ctx, r, b, u, c.Text); err != nil {
-			return tag + ": " + err.Error()
-		}
-		return fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
-			tag, id, strings.TrimPrefix(b.Stage(), "stage:"))
-	}
-	msg, err := answer(ctx, r, id, c.Text, c.Grant)
-	if err != nil {
-		return fmt.Sprintf("%s: %v", tag, err)
+	if step == pipeline.ChoiceNote || step == pipeline.ChoiceNoted {
+		return tag + ": " + msg + " Once you have, reply to this message, and the bead goes back to work with your words."
 	}
 	return msg
 }
 
+// Choose answers the bead's question with the option the lead pressed: "ok"
+// for the recommended one, or a letter; qid is the question the option was
+// shown with, so a press on an older question is refused. An option that
+// asks the lead to act first does not reopen the bead (pipeline.Choose).
+func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.ChoiceStep, string, error) {
+	b, s, err := r.question(ctx, id, qid)
+	if err != nil {
+		return 0, "", err
+	}
+	c, ok := pipeline.Choose(s, choice)
+	if !ok {
+		return 0, "", fmt.Errorf("the question has no option %s any more; say what to do", choice)
+	}
+	switch c.Step {
+	case pipeline.ChoiceNoted:
+		return c.Step, "noted already.", nil
+	case pipeline.ChoiceNote:
+		u := beads.Update{IfStatus: "blocked", Status: "blocked", State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
+		if err := chosen(ctx, r, b, u, c.Text); err != nil {
+			return 0, "", err
+		}
+		return c.Step, "noted; it waits for you.", nil
+	case pipeline.ChoiceHold:
+		u := beads.Update{IfStatus: "blocked", Status: "blocked", Remove: []string{beads.NeedsHuman}}
+		if err := chosen(ctx, r, b, u, c.Text); err != nil {
+			return 0, "", err
+		}
+		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
+			notify.Tag(r.Name, id), id, strings.TrimPrefix(b.Stage(), "stage:")), nil
+	}
+	msg, err := answer(ctx, r, id, c.Text, c.Grant)
+	return c.Step, msg, err
+}
+
 // chosen writes u, the lead's choice text that does not reopen bead b, in a
 // write guarded on b still being blocked, then leaves the choice as a comment.
-func (d *Dispatcher) chosen(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
+func chosen(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
 	if err := r.BD.Update(ctx, b.ID, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {
 			return errors.New("not waiting on you any more: answered already?")

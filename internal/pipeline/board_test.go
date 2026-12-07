@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 )
 
 func TestColumn(t *testing.T) {
@@ -57,5 +58,58 @@ func TestBoard(t *testing.T) {
 	staged.Labels = append(slices.Clone(ready.Labels), beadtype.StageImplement)
 	if v := Board(&staged, ColSelected); v.Selectable {
 		t.Errorf("a selected bead is selectable: %+v", v)
+	}
+}
+
+// The panel names the beads a bead refers to, and shows its question only
+// while the bead waits for the lead.
+func TestDetail(t *testing.T) {
+	q := &contract.Question{ID: "2", Proposal: "I'll retry.", Ask: "Retry?", Pick: "A", Why: "It is safe.",
+		Options: []contract.Option{{Choice: "Retry", Consequence: "it runs again"}, {Choice: "Fix docker, then answer", Consequence: "it waits", Lead: contract.LeadActs}}}
+	titles := map[string]string{"e-1": "Epic", "d-1": "Dep"}
+	title := func(id string) string { return titles[id] }
+	waiting := beadtype.Bead{ID: "b-1", Status: "blocked", Parent: "e-1", Labels: []string{beadtype.NeedsHuman},
+		Dependencies: []beadtype.Dep{{DependsOn: "e-1", Type: "parent-child"}, {DependsOn: "d-1", Type: "blocks"}}}
+	for _, tt := range []struct {
+		name         string
+		b            beadtype.Bead
+		s            State
+		wantQuestion bool
+	}{
+		{"waiting with a question", waiting, State{PR: "https://x/pull/1", Question: q}, true},
+		{"waiting with no question recorded", waiting, State{PR: "https://x/pull/1"}, false},
+		{"answered", func() beadtype.Bead { b := waiting; b.Labels = nil; b.Status = "open"; return b }(), State{PR: "https://x/pull/1", Question: q}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Detail(&tt.b, ColCI, tt.s, title)
+			if d.Parent == nil || *d.Parent != (Ref{"e-1", "Epic"}) || len(d.Deps) != 1 || d.Deps[0] != (Ref{"d-1", "Dep"}) || d.PR != "https://x/pull/1" {
+				t.Errorf("refs: %+v", d)
+			}
+			if (d.Question != nil) != tt.wantQuestion {
+				t.Fatalf("question %+v, want one: %v", d.Question, tt.wantQuestion)
+			}
+			if d.Question != nil {
+				if d.Question.ID != "2" || len(d.Question.Options) != 2 || d.Question.Options[1].Letter != "B" || !d.Question.Options[1].Waits || d.Question.Options[0].Waits {
+					t.Errorf("question: %+v", d.Question)
+				}
+			}
+		})
+	}
+}
+
+func TestHistory(t *testing.T) {
+	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	comments := []Entry{{Time: at, Who: "Eric", What: "comment", Detail: "Go with B:\nNever rerun."}}
+	events := []Entry{
+		{Time: at.Add(-time.Second), What: "answered", Detail: "Go with B: Never rerun."},
+		{Time: at.Add(-time.Hour), What: "answered", Detail: "Go with B: Never rerun."},
+		{Time: at.Add(time.Minute), What: "merged", Link: "https://x/pull/1"},
+	}
+	var got []string
+	for _, e := range History(events, comments) {
+		got = append(got, e.What+"@"+e.Time.Format("15:04"))
+	}
+	if want := []string{"merged@09:01", "comment@09:00", "answered@08:00"}; !slices.Equal(got, want) {
+		t.Errorf("history %v, want %v", got, want)
 	}
 }
