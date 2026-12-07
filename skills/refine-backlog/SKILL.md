@@ -55,7 +55,16 @@ reads the reasons in the report, so make them say why.
   filed itself qualify (the brief marks them `the factory's`), only at size
   `s`, and never one whose labels name a risk (`risk:…`, or `allow:github`).
   The lead's own beads, and anything bigger or risky, go to the planner
-  instead (plan, below). A ready spec has:
+  instead (`plan`, below).
+
+  Factory-filed beads carry no risk labels when filed, so before making a bead
+  ready, check whether its change needs a risk from the schema's `risks` list
+  (for example, any edit under `.github/` is `ci-workflows`). If it does, do
+  not make it ready: use an `update` move that names those `risks` so the bead
+  carries the risk label and waits for the lead to select it, and say so in
+  `notes`.
+
+  A ready spec has:
   - a title that says the change;
   - a description of what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
@@ -79,15 +88,17 @@ reads the reasons in the report, so make them say why.
 - **plan**: send a bead to the planner, which reads the code, makes it ready
   for the lead to select, or asks the lead what blocks it. Use it for the
   bead that should come next when you may not make it ready: the lead's own
-  beads, or the factory's that are bigger than `s` or name a risk. It costs
-  a planner run and, often, the lead's attention, so send only what is
-  clearly worth doing next by the charter and priority, and no more than the
-  brief allows. Give no spec: the planner writes it.
-- **update**: rewrite the spec or priority of a bead the factory filed and
-  leave it waiting. Use it when two of its beads describe related work.
-  Widen one bead's spec to cover both, and close the other (if closable) as
-  folded into it. The lead's beads are rewritten only by the planner, who
-  can ask them: send one to the planner instead.
+  beads, or the factory's that are bigger than `s` or already carry a risk
+  label. It costs a planner run and, often, the lead's attention, so send only
+  what is clearly worth doing next by the charter and priority, and no more
+  than the brief allows. Give no spec: the planner writes it.
+- **update**: rewrite the spec, priority or `risks` of a bead the factory
+  filed and leave it waiting. Use it to record a risk a factory-filed bead's
+  change needs (so the bead carries the risk label and waits for the lead to
+  select it), or when two of its beads describe related work: widen one bead's
+  spec to cover both, and close the other (if closable) as folded into it.
+  The lead's beads are rewritten only by the planner, who can ask them: send
+  one to the planner instead.
 - **defer**: set aside an open bead that can wait.
 - **close**: only beads marked `closable`: the factory's own beads with
   nothing depending on them. Close one when it is already fixed,
