@@ -276,8 +276,10 @@ func ignore(repo string, lines ...string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	_, err = fmt.Fprintf(f, "%s\n# factory\n%s\n", prefix, strings.Join(add, "\n"))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	return err
 }
 

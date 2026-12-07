@@ -167,8 +167,10 @@ func AddRepo(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
 	_, err = fmt.Fprintf(f, "\n[[repo]]\npath = %q\n", path)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	return err == nil, err
 }
 
