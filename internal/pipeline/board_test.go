@@ -126,7 +126,7 @@ func TestDetail(t *testing.T) {
 
 func TestHistory(t *testing.T) {
 	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	comments := []Entry{{Time: at, Who: "Eric", What: "comment", Detail: "Go with B:\nNever rerun."}}
+	comments := []Entry{{Time: at, Who: "lead", What: "comment", Detail: "Go with B:\nNever rerun."}}
 	events := []Entry{
 		{Time: at.Add(-time.Second), What: "answered", Detail: "Go with B: Never rerun."},
 		{Time: at.Add(-time.Hour), What: "answered", Detail: "Go with B: Never rerun."},

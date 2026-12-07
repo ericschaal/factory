@@ -1391,7 +1391,7 @@ func TestE2EExitWakesTheLoop(t *testing.T) {
 	}
 }
 
-// With auto-merge off, a merge verdict waits for Eric; a new push after the
+// With auto-merge off, a merge verdict waits for the lead; a new push after the
 // verdict sends the bead back to review; a hand merge closes it.
 func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 	h := newHarness(t, 1, false)
