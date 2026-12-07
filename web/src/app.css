@@ -69,6 +69,8 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .bead.needs.tone-act { border-inline-start: 3px solid var(--accent); cursor: grab; }
 .bead.needs.tone-act .signal { color: var(--accent); }
 .bead.done { background: none; color: var(--muted); }
+.bead.pending { opacity: 0.75; border-style: dashed; }
+.bead.pending .signal { display: flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 400; }
 .skeleton { background: linear-gradient(90deg, var(--panel), var(--raise), var(--panel)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; border-color: transparent; }
 .bead.skeleton { height: 44px; cursor: default; }
 @keyframes shimmer { to { background-position: -200% 0; } }

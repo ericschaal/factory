@@ -37,7 +37,18 @@ type Option struct {
 	// Grant is a label the factory adds to the bead when the lead picks
 	// this option, so the answer needs nothing else from them.
 	Grant string `json:"grant,omitempty" schema:"-"`
+	// Then is what picking the option does to a Backlog bead, on the
+	// planner's questions only: "" sends the answer back to the planner,
+	// ThenPark sets the bead aside, ThenClose closes it. Park and close
+	// happen at once, with no planner round.
+	Then string `json:"then,omitempty" enum:"park,close" desc:"Only on a planner's question, and only when picking this option needs no more planning: park sets the bead aside, close closes it (nothing to build). Leave it out for an option that changes the spec."`
 }
+
+// What picking a planner's option does (Option.Then).
+const (
+	ThenPark  = "park"
+	ThenClose = "close"
+)
 
 // What an option asks of the lead (Option.Lead).
 const (
@@ -92,7 +103,22 @@ var codeWords = regexp.MustCompile("`" + `|\b\w+\.(go|rs|ts|tsx|js|py|md|toml|js
 // hexWord is a commit sha when it has a digit.
 var hexWord = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
 
-func (q Question) check(path string, errs *[]string) {
+// check checks q; effects says whether its options may carry Then, which
+// only a planner's question may.
+func (q Question) check(path string, effects bool, errs *[]string) {
+	then := map[string]bool{}
+	for i, o := range q.Options {
+		switch {
+		case o.Then == "":
+		case then[o.Then]:
+			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: another option already does %s; an option that changes the spec has no then", path, i, o.Then))
+		case !effects:
+			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: only the planner's questions park or close a bead", path, i))
+		case o.Then != ThenPark && o.Then != ThenClose:
+			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: %q is neither park nor close", path, i, o.Then))
+		}
+		then[o.Then] = true
+	}
 	if _, ok := q.Choice(q.Pick); len(q.Pick) == 1 && !ok {
 		*errs = append(*errs, fmt.Sprintf("%s/pick: %s is not one of the %d options", path, q.Pick, len(q.Options)))
 	}

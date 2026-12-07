@@ -150,7 +150,7 @@ type Merge struct {
 // real merge queue.
 type Enqueue struct{ Head string }
 
-// ReadyToMerge: auto-merge is off; the PR waits for Eric's merge.
+// ReadyToMerge: auto-merge is off; the PR waits for the lead's merge.
 type ReadyToMerge struct{ Head string }
 
 func (Wait) action()         {}
