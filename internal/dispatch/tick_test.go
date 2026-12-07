@@ -592,3 +592,235 @@ func TestMainChecksAgeFromFirstSeen(t *testing.T) {
 		t.Errorf("new head: age %v, want 0", a)
 	}
 }
+
+// repoBehindMain creates a bare remote and local repo where bead/<id> has a
+// commit branched from an older main, main has moved ahead, and an open PR
+// exists on fakeGitHub.
+func repoBehindMain(t *testing.T, id string) (dir, remote, prHead string, gh *fakeGitHub) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	remote = filepath.Join(root, "remote.git")
+	dir = filepath.Join(root, "repo")
+	run(t, root, "git", "init", "-q", "--bare", "-b", "main", remote)
+	run(t, root, "git", "init", "-q", "-b", "main", dir)
+	run(t, dir, "git", "config", "user.name", "Test")
+	run(t, dir, "git", "config", "user.email", "test@example.com")
+	writeFile(t, filepath.Join(dir, "README"), "v1\n")
+	run(t, dir, "git", "add", ".")
+	run(t, dir, "git", "commit", "-qm", "init")
+	run(t, dir, "git", "remote", "add", "origin", remote)
+	run(t, dir, "git", "push", "-q", "-u", "origin", "main")
+
+	branch := "bead/" + id
+	run(t, dir, "git", "checkout", "-qb", branch)
+	writeFile(t, filepath.Join(dir, "work.txt"), "work\n")
+	run(t, dir, "git", "add", ".")
+	run(t, dir, "git", "commit", "-qm", "bead work")
+	prHead = run(t, dir, "git", "rev-parse", "HEAD")
+	run(t, dir, "git", "push", "-q", "origin", branch)
+
+	run(t, dir, "git", "checkout", "-q", "main")
+	writeFile(t, filepath.Join(dir, "fix.txt"), "fix main\n")
+	run(t, dir, "git", "add", ".")
+	run(t, dir, "git", "commit", "-qm", "fix main")
+	run(t, dir, "git", "push", "-q", "origin", "main")
+	run(t, dir, "git", "fetch", "-q", "origin")
+
+	gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
+	gh.open(branch)
+	return dir, remote, prHead, gh
+}
+
+// Repo.observe sets BaseAhead and HeadAt for a stage-ci or stage-review bead
+// whose CI failed, and skips them when CI passed.
+func TestObserveSetsBaseAheadOnFailedCI(t *testing.T) {
+	dir, _, _, gh := repoBehindMain(t, "t-1")
+	cfg := config.DefaultRepo()
+	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+
+	for _, c := range []struct {
+		name      string
+		stage     string
+		ciState   string
+		wantAhead bool
+		wantTime  bool
+	}{
+		{"stage ci, CI fail", beads.StageCI, "fail", true, true},
+		{"stage review, CI fail", beads.StageReview, "fail", true, true},
+		{"stage ci, CI pass", beads.StageCI, "pass", false, false},
+		{"stage review, CI pass", beads.StageReview, "pass", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gh.mu.Lock()
+			gh.ci = func(string, int) string { return c.ciState }
+			gh.mu.Unlock()
+			b := &beads.Bead{ID: "t-1", Title: "Red PR", Status: "open", Labels: []string{c.stage}}
+			v, err := r.observe(context.Background(), b, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.BaseAhead != c.wantAhead {
+				t.Errorf("BaseAhead = %v, want %v", v.BaseAhead, c.wantAhead)
+			}
+			if gotTime := !v.HeadAt.IsZero(); gotTime != c.wantTime {
+				t.Errorf("HeadAt set = %v (%v), want %v", gotTime, v.HeadAt, c.wantTime)
+			}
+		})
+	}
+
+	t.Run("stage ci, CI fail, up to date", func(t *testing.T) {
+		if err := gh.UpdateBranch(context.Background(), 1); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "git", "fetch", "-q", "origin")
+		gh.mu.Lock()
+		gh.ci = func(string, int) string { return "fail" }
+		gh.mu.Unlock()
+		b := &beads.Bead{ID: "t-1", Title: "Red PR", Status: "open", Labels: []string{beads.StageCI}}
+		v, err := r.observe(context.Background(), b, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.BaseAhead {
+			t.Errorf("BaseAhead = true after update, want false")
+		}
+		if v.HeadAt.IsZero() {
+			t.Errorf("HeadAt is zero, want commit time")
+		}
+	})
+}
+
+// A red stage-ci or stage-review bead behind a green main has its branch
+// updated from main, logs pr.updated with the red-behind-green-main detail,
+// and is not moved to stage:changes.
+func TestRedPRBehindGreenMainUpdatesBranch(t *testing.T) {
+	for _, stage := range []string{beads.StageCI, beads.StageReview} {
+		t.Run(stage, func(t *testing.T) {
+			dir, remote, prHead, gh := repoBehindMain(t, "t-1")
+			gh.ci = func(head string, _ int) string {
+				if head == prHead {
+					return "fail"
+				}
+				return "pending"
+			}
+
+			b := beads.Bead{ID: "t-1", Title: "Red behind green main", Status: "open", Labels: []string{stage}}
+			data, err := json.Marshal([]beads.Bead{b})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listPath := filepath.Join(dir, "beads.json")
+			if err := os.WriteFile(listPath, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			callsPath := filepath.Join(dir, "calls.log")
+			bin := filepath.Join(dir, "bd")
+			script := `#!/bin/sh
+echo "$*" >> "` + callsPath + `"
+if [ "$1" = "list" ]; then
+	for a; do
+		if [ "$a" = "--label" ]; then
+			echo '[]'
+			exit 0
+		fi
+	done
+	cat "` + listPath + `"
+	exit 0
+fi
+exit 1
+`
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := config.DefaultRepo()
+			r := &Repo{Name: "demo", Path: dir, Cfg: cfg, BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+			d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
+			d.Workspace = newFakeWorkspace(t.TempDir())
+			d.Now = func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) }
+
+			d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
+
+			gh.mu.Lock()
+			updates := gh.updates
+			gh.mu.Unlock()
+			if updates != 1 {
+				t.Fatalf("gh.updates = %d, want 1", updates)
+			}
+			newHead := run(t, remote, "git", "rev-parse", "refs/heads/bead/t-1")
+			if newHead == prHead {
+				t.Fatalf("branch head did not advance past %s", prHead)
+			}
+			run(t, remote, "git", "merge-base", "--is-ancestor", "refs/heads/main", newHead)
+
+			evs, err := events.Read(events.Path(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const wantDetail = "red on a head behind green main: merged main into the branch; CI reruns"
+			var updated bool
+			for _, e := range evs {
+				if e.Event == events.CIFailed {
+					t.Errorf("unexpected ci.failed event: %+v", e)
+				}
+				if e.Bead == "t-1" && e.Event == events.PRUpdated {
+					updated = true
+					if e.Detail != wantDetail {
+						t.Errorf("pr.updated detail = %q, want %q", e.Detail, wantDetail)
+					}
+				}
+			}
+			if !updated {
+				t.Errorf("no %s event logged; events = %+v", events.PRUpdated, evs)
+			}
+
+			raw, err := os.ReadFile(callsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				if strings.HasPrefix(line, "update ") {
+					t.Errorf("bead was updated (expected no move to stage:changes): %q", line)
+				}
+			}
+		})
+	}
+}
+
+// The merge line's own UpdateBranch keeps its existing pr.updated event detail.
+func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
+	dir, _, prHead, gh := repoBehindMain(t, "t-1")
+	gh.ci = func(string, int) string { return "pass" }
+	cfg := config.DefaultRepo()
+	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	d.Now = func() time.Time { return now }
+
+	b := &beads.Bead{ID: "t-1", Title: "Approved PR", Status: "open", Labels: []string{beads.StageMerge}}
+	v, err := r.observe(context.Background(), b, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Approval = pipeline.Approval{Reviewed: prHead, Since: now, Valid: true}
+	v.Main = github.CI{State: github.CIPass}
+
+	a := pipeline.MergeLine([]pipeline.View{v}, nil, d.policy(r), now)["t-1"]
+	u, ok := a.(pipeline.UpdateBranch)
+	if !ok || u.Reason != "" {
+		t.Fatalf("MergeLine action = %#v, want UpdateBranch with empty Reason", a)
+	}
+	d.act(context.Background(), r, v, a)
+
+	evs, err := events.Read(events.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantDetail = "merged main into the branch; CI reruns, review holds"
+	if len(evs) != 1 || evs[0].Event != events.PRUpdated || evs[0].Detail != wantDetail {
+		t.Fatalf("events = %+v, want one %s with %q", evs, events.PRUpdated, wantDetail)
+	}
+}

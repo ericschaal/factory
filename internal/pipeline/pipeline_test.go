@@ -539,8 +539,13 @@ func TestMergeLineHeadBehindMain(t *testing.T) {
 			if describe(got) != c.want {
 				t.Fatalf("%s (%+v), want %s", describe(got), got, c.want)
 			}
-			if u, ok := got.(UpdateBranch); ok && u.Head != c.head {
-				t.Errorf("update at %s, want %s", u.Head, c.head)
+			if u, ok := got.(UpdateBranch); ok {
+				if u.Head != c.head {
+					t.Errorf("update at %s, want %s", u.Head, c.head)
+				}
+				if u.Reason != "" {
+					t.Errorf("merge line UpdateBranch.Reason = %q, want empty", u.Reason)
+				}
 			}
 		})
 	}
@@ -566,6 +571,74 @@ func TestMergeLineNotHeldByRedMain(t *testing.T) {
 	if describe(got["a"]) != "Move:stage:changes" || describe(got["b"]) != "Wait" {
 		t.Fatalf("green main: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
+}
+
+// A red PR behind a green main is updated from main before its failures go to
+// the author, at stage ci, at stage review, and at the head of the merge line.
+func TestRedPRBehindGreenMain(t *testing.T) {
+	redCI := ghtype.CI{State: ghtype.CIFail, Failed: []ghtype.Check{{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "FAILURE"}}}
+	greenMain := ghtype.CI{State: ghtype.CIPass}
+	t.Run("Decide", func(t *testing.T) {
+		for _, c := range []struct {
+			name      string
+			stage     string
+			baseAhead bool
+			want      string
+		}{
+			{"stage ci behind green main", beadtype.StageCI, true, "UpdateBranch"},
+			{"stage review behind green main", beadtype.StageReview, true, "UpdateBranch"},
+			{"stage ci up to date", beadtype.StageCI, false, "Move:stage:changes"},
+			{"stage review up to date", beadtype.StageReview, false, "Move:stage:changes"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				v := View{Bead: bead("b", c.stage), State: st(), PR: pr("h1"), CI: redCI, Main: greenMain, BaseAhead: c.baseAhead}
+				got := Decide(v, policy())
+				if describe(got) != c.want {
+					t.Fatalf("got %s (%+v), want %s", describe(got), got, c.want)
+				}
+				if u, ok := got.(UpdateBranch); ok {
+					if u.Head != "h1" || u.Reason == "" {
+						t.Errorf("UpdateBranch = %+v, want head h1 with reason", u)
+					}
+				}
+			})
+		}
+	})
+	t.Run("MergeLine", func(t *testing.T) {
+		for _, c := range []struct {
+			name      string
+			baseAhead bool
+			atHead    bool
+			want      string
+		}{
+			{"head of line behind green main", true, true, "UpdateBranch"},
+			{"head of line up to date", false, true, "Move:stage:changes"},
+			{"behind head of line waits", true, false, "Wait"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				p := policy()
+				p.AutoMerge = true
+				target := line("a", "a1", "a1", t0, true)
+				target.CI, target.Main, target.BaseAhead = redCI, greenMain, c.baseAhead
+				views := []View{target}
+				if c.atHead {
+					views = append(views, line("b", "b1", "b1", t0.Add(time.Minute), true))
+				} else {
+					target.Approval.Since = t0.Add(time.Minute)
+					views = []View{line("lead", "l1", "l1", t0, true), target}
+				}
+				got := MergeLine(views, nil, p, t0)["a"]
+				if describe(got) != c.want {
+					t.Fatalf("got %s (%+v), want %s", describe(got), got, c.want)
+				}
+				if u, ok := got.(UpdateBranch); ok {
+					if u.Head != "a1" || u.Reason == "" {
+						t.Errorf("UpdateBranch = %+v, want head a1 with reason", u)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestMergeLineChangedDiffGoesBackToReview(t *testing.T) {
