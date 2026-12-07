@@ -38,3 +38,28 @@ button.link { background: none; border: none; color: var(--muted); padding: 0; t
 .empty { padding: 40px 20px; color: var(--muted); }
 .bad { color: var(--claret); padding: 0 20px; }
 .note { margin: 12px 20px 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.bead { cursor: pointer; }
+.bead:focus-visible, .bead.open { outline: 2px solid var(--teal); outline-offset: 1px; }
+main.narrow { margin-inline-end: 440px; }
+.panel { position: fixed; inset-block: 0; inset-inline-end: 0; width: 420px; overflow-y: auto; background: var(--panel); border-inline-start: 1px solid var(--line); padding: 14px 18px 40px; box-sizing: border-box; box-shadow: -8px 0 24px rgb(0 0 0 / 0.08); }
+.panel .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.panel .meta { color: var(--muted); font-size: 12px; }
+.panel .name { font-size: 17px; text-transform: none; letter-spacing: 0; margin: 8px 0; display: block; }
+.panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 18px 0 4px; }
+.panel .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.panel .ask { border: 1px solid var(--claret); border-radius: 6px; padding: 10px; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; }
+.panel .ask p { margin: 0; }
+.panel .options { display: flex; flex-direction: column; gap: 6px; }
+.panel .option { text-align: start; background: none; color: var(--ink); border: 1px solid var(--line); padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.panel .option.pick { border-color: var(--teal); }
+.panel .option:hover { background: color-mix(in srgb, var(--teal) 10%, transparent); }
+.panel .rec { color: var(--teal); font-size: 12px; }
+.panel textarea { font: inherit; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 4px; padding: 6px; background: var(--bg); color: var(--ink); }
+.panel .ask > button { align-self: flex-start; }
+.panel .refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 6px 0; }
+.panel .label { color: var(--muted); font-size: 12px; }
+.panel .ref { background: none; color: var(--teal); border: none; padding: 0; text-decoration: underline; text-align: start; }
+.panel .history { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.panel a { color: var(--teal); overflow-wrap: anywhere; }
+button:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 900px) { main.narrow { margin-inline-end: 0; } .panel { width: 100%; } }

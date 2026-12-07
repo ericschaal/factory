@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { board, drop, key, select, type Bead, type View } from "./api";
   import BeadCard from "./BeadCard.svelte";
+  import Panel from "./Panel.svelte";
 
   const titles: Record<string, string> = {
     backlog: "Backlog",
@@ -20,11 +21,14 @@
   let note = $state<{ text: string; bad: boolean } | null>(null);
   let dragging = $state<{ repo: string; bead: Bead } | null>(null);
   let over = $state(false);
+  let opened = $state<{ repo: string; id: string } | null>(null);
+  let version = $state(0);
 
   async function load() {
     try {
       view = await board();
       failed = "";
+      version++;
     } catch (e) {
       failed = String(e);
     }
@@ -64,6 +68,7 @@
   }
 
   async function doSelect(r: string, b: Bead) {
+    if (!b.selectable) return;
     if (b.risks?.length && !confirm(`Select ${b.id}?\n\nSelecting allows it:\n- ${b.risks.join("\n- ")}`)) return;
     const res = await select(r, b);
     say(res.message ?? res.error ?? "", !!res.error);
@@ -112,7 +117,7 @@
   {#if note}
     <p class="note" class:bad={note.bad}>{note.text} <button class="link" onclick={() => (note = null)}>Dismiss</button></p>
   {/if}
-  <main>
+  <main class:narrow={opened}>
     {#each view.columns as col (col)}
       {@const items = inColumn(col)}
       <section
@@ -134,16 +139,32 @@
           <BeadCard
             {bead}
             repo={many ? r : ""}
+            open={opened?.repo === r && opened?.id === bead.id}
             ondragstart={() => (dragging = { repo: r, bead })}
             ondragend={() => {
               dragging = null;
               over = false;
             }}
-            onselect={() => doSelect(r, bead)}
-            ondrop={() => doDrop(r, bead)}
+            onopen={() => (opened = { repo: r, id: bead.id })}
           />
         {/each}
       </section>
     {/each}
   </main>
+  {#if opened}
+    {@const o = opened}
+    <Panel
+      repo={o.repo}
+      id={o.id}
+      {version}
+      onopen={(id) => (opened = { repo: o.repo, id })}
+      onclose={() => (opened = null)}
+      onselect={(d) => doSelect(o.repo, d)}
+      ondrop={(d) => doDrop(o.repo, d)}
+      onsaid={(text, bad) => {
+        say(text, bad);
+        load();
+      }}
+    />
+  {/if}
 {/if}

@@ -31,6 +31,11 @@ type Repo interface {
 	// Select is the lead's yes on a Backlog bead as they saw it (seen); a
 	// bead that changed since is refused with pipeline.ErrStale.
 	Select(ctx context.Context, id, seen string) (string, error)
+	// Bead is one bead in full.
+	Bead(ctx context.Context, id string) (pipeline.BeadDetail, error)
+	// Answer answers question qid of a bead waiting on the lead: with an
+	// option (choice is its letter or "ok"), or else with text.
+	Answer(ctx context.Context, id, qid, choice, text string) (string, error)
 	// Drop asks the dispatcher to drop a bead.
 	Drop(ctx context.Context, id string) (string, error)
 	// Stamp changes whenever the repo's event log does.
@@ -93,6 +98,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/select", s.keyed(s.posted(s.selectBead)))
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
+	mux.HandleFunc("GET /api/bead", s.keyed(s.bead))
+	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
 	mux.Handle("GET /", http.FileServerFS(s.page))
 	return s.hosted(mux)
 }
@@ -235,11 +242,15 @@ func (s *Server) stamps() string {
 	return b.String()
 }
 
-// move is a select or drop from the page.
+// move is a select, drop or answer from the page.
 type move struct {
 	Repo string `json:"repo"`
 	ID   string `json:"id"`
 	Seen string `json:"seen"`
+	// An answer's: the question it answers, and the option or the words.
+	Question string `json:"question"`
+	Choice   string `json:"choice"`
+	Text     string `json:"text"`
 }
 
 // result is a move's answer: what was done, or why not.
@@ -290,6 +301,38 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := repo.Drop(r.Context(), m.ID)
+	s.stale()
+	if err != nil {
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, result{Message: msg})
+}
+
+// bead answers with one bead in full.
+func (s *Server) bead(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.repos[r.URL.Query().Get("repo")]
+	id := r.URL.Query().Get("id")
+	if !ok || id == "" {
+		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", id, r.URL.Query().Get("repo"))})
+		return
+	}
+	d, err := repo.Bead(r.Context(), id)
+	if err != nil {
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(d)
+}
+
+func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	msg, err := repo.Answer(r.Context(), m.ID, m.Question, m.Choice, m.Text)
 	s.stale()
 	if err != nil {
 		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
