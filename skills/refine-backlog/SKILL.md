@@ -18,6 +18,8 @@ product owner does in a weekly refinement meeting:
 The dispatcher wrote everything you need into the brief named in your prompt:
 - the repo's charter,
 - the backlog beads you may touch, with their text,
+- the beads already queued or being built, by id and title, which you may
+  not touch,
 - how many beads you may make ready this round.
 
 When you finish, it checks your result against that brief. Then it applies
@@ -80,6 +82,12 @@ reads the reasons in the report, so make them say why.
   no longer applies, or duplicates another bead. The lead's own beads are
   never closable. If you think one should go, say so in `notes`, and the
   lead decides.
+
+  A backlog bead that repeats one the brief lists as queued or being built
+  is a duplicate: that work is already under way, and building it again
+  costs a run and a review, and its PR conflicts with the first. Close it
+  when it is closable, and never make it ready; when it is not closable,
+  name both beads in `notes`. Your moves name backlog beads only.
 
 Leave a bead alone when you have nothing better to say about it. An empty
 round is a fine round.

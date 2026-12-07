@@ -23,8 +23,9 @@ func TestRefineCheck(t *testing.T) {
 			{ID: "h-1", Title: "Lead's idea", Type: "task", Status: "open"},
 			{ID: "r-1", Title: "Edits CI", Type: "task", Status: "open", Own: true, Labels: []string{beadtype.AllowWorkflows}},
 		},
-		Titles: []string{"taken", "dropped earlier"},
-		Ready:  1,
+		InFlight: []InFlightBead{{ID: "q-1", Title: "Being built"}},
+		Titles:   []string{"taken", "dropped earlier"},
+		Ready:    1,
 	}
 	spec := func(edit ...func(*Respec)) *Respec {
 		s := &Respec{Title: "Do it", Description: "why", Criteria: []string{"a test shows it"}, Design: "x.go. Out of scope: y.", Size: "s", Priority: 2}
@@ -46,6 +47,7 @@ func TestRefineCheck(t *testing.T) {
 			Ideas: []Idea{{Title: "Drop dead helper", Type: "chore", Description: "prune", Priority: 3}}}, ""},
 		{"update keeps it waiting", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "sharper", Spec: spec(func(s *Respec) { s.Criteria, s.Design = nil, "" })}}}, ""},
 		{"not in backlog", in, Refine{Moves: []Move{{ID: "q-9", Action: "defer", Reason: "x"}}}, "not in the backlog"},
+		{"close an in-flight bead", in, Refine{Moves: []Move{{ID: "q-1", Action: "close", Reason: "x"}}}, "not in the backlog"},
 		{"two moves", in, Refine{Moves: []Move{{ID: "h-1", Action: "defer", Reason: "x"}, {ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, "more than one move"},
 		{"two ready", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "f-2", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, "at most 1 bead(s) ready"},
 		{"two ready with two slots", idle, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "f-2", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, ""},
@@ -78,5 +80,26 @@ func TestRefineCheck(t *testing.T) {
 				t.Errorf("got %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestRefineBriefInFlight(t *testing.T) {
+	in := RefineInput{Charter: "c", Ready: 1,
+		Backlog:  []BacklogBead{{ID: "f-1", Title: "Fix the flaky kill test", Type: "bug", Status: "open", Own: true, Closable: true}},
+		InFlight: []InFlightBead{{ID: "q-1", Title: "Make the kill test stable"}},
+	}
+	brief := in.Brief()
+	backlog, inFlight := strings.Index(brief, "## Backlog"), strings.Index(brief, "## Queued or being built")
+	if backlog < 0 || inFlight < backlog {
+		t.Fatalf("no in-flight section after the backlog:\n%s", brief)
+	}
+	if !strings.Contains(brief[inFlight:], "- q-1 — Make the kill test stable") || strings.Contains(brief[:inFlight], "q-1") {
+		t.Errorf("q-1 not listed in its own section only:\n%s", brief)
+	}
+	if !strings.Contains(brief[inFlight:], "may not touch") || strings.Contains(brief[inFlight:], "f-1") {
+		t.Errorf("in-flight section:\n%s", brief[inFlight:])
+	}
+	if in.InFlight = nil; strings.Contains(in.Brief(), "## Queued") {
+		t.Error("an empty in-flight section was rendered")
 	}
 }
