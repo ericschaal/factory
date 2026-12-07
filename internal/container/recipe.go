@@ -113,14 +113,14 @@ func inRepo(root, dir, p string) (string, error) {
 	if filepath.IsAbs(p) {
 		return "", fmt.Errorf("%s: not a relative path", p)
 	}
-	real, err := filepath.EvalSymlinks(filepath.Join(dir, p))
+	resolved, err := filepath.EvalSymlinks(filepath.Join(dir, p))
 	if err != nil {
 		return "", err
 	}
-	if !within(root, real) {
+	if !within(root, resolved) {
 		return "", fmt.Errorf("%s: outside the repo", p)
 	}
-	return real, nil
+	return resolved, nil
 }
 
 // within reports whether p is root or below it; both are cleaned absolute

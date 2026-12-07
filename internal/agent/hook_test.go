@@ -67,7 +67,7 @@ func TestInstallHook(t *testing.T) {
 	}
 	hooks["lint"] = json.RawMessage(`{"PostToolUse":[{"matcher":"run_command","hooks":[{"command":"./lint.sh"}]}]}`)
 	withLint, _ := json.MarshalIndent(hooks, "", "  ")
-	os.WriteFile(file, withLint, 0o644)
+	writeFile(t, file, string(withLint))
 	if err := InstallHook(file); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestInstallHook(t *testing.T) {
 	// A stale factory entry is replaced, the other hook kept.
 	hooks["factory"] = json.RawMessage(`{"PreToolUse":[]}`)
 	stale, _ := json.Marshal(hooks)
-	os.WriteFile(file, stale, 0o644)
+	writeFile(t, file, string(stale))
 	if err := InstallHook(file); err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +88,18 @@ func TestInstallHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	var lintBefore, lintAfter any
-	json.Unmarshal(hooks["lint"], &lintBefore)
-	json.Unmarshal(after["lint"], &lintAfter)
+	if err := json.Unmarshal(hooks["lint"], &lintBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(after["lint"], &lintAfter); err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(lintBefore, lintAfter) || !strings.Contains(string(after["factory"]), "hook pretool") {
 		t.Fatalf("after replacing a stale entry:\n%s", got)
 	}
 
 	// A file that is not JSON is left alone.
-	os.WriteFile(file, []byte("{not json"), 0o644)
+	writeFile(t, file, "{not json")
 	if err := InstallHook(file); err == nil {
 		t.Fatal("no error on a broken hooks file")
 	}

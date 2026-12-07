@@ -257,12 +257,10 @@ func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func fake(t *testing.T, answer route) (*Client, *[]string) {
+func fake(t *testing.T, answer route) *Client {
 	t.Helper()
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
-	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.Method+" "+r.URL.EscapedPath())
 		code, body := answer(r.URL.EscapedPath())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(code)
@@ -272,7 +270,7 @@ func fake(t *testing.T, answer route) (*Client, *[]string) {
 	u, _ := url.Parse(srv.URL)
 	gh, _ := newFake(t, map[string]string{"'repo view --json nameWithOwner '*": "o/r\n"})
 	gh.transport = toServer{u}
-	return gh, &calls
+	return gh
 }
 
 func rulesRoute(protection func() (int, string)) route {
@@ -291,7 +289,7 @@ func rulesRoute(protection func() (int, string)) route {
 
 func TestBranchRulesWithoutClassicProtection(t *testing.T) {
 	// Recorded: GET /repos/{owner}/{repo}/branches/main/protection on a branch with none.
-	gh, _ := fake(t, rulesRoute(func() (int, string) {
+	gh := fake(t, rulesRoute(func() (int, string) {
 		return 404, `{"message":"Branch not protected","documentation_url":"https://docs.github.com/rest/branches/branch-protection#get-branch-protection","status":"404"}`
 	}))
 	r, err := gh.BranchRules(ctx, "main")
@@ -305,7 +303,7 @@ func TestBranchRulesWithoutClassicProtection(t *testing.T) {
 }
 
 func TestBranchRulesWithClassicProtection(t *testing.T) {
-	gh, _ := fake(t, rulesRoute(func() (int, string) {
+	gh := fake(t, rulesRoute(func() (int, string) {
 		return 200, `{"required_linear_history":{"enabled":true},"required_status_checks":{"strict":true,"contexts":["lint"],"checks":[{"context":"e2e","app_id":15368}]}}`
 	}))
 	r, err := gh.BranchRules(ctx, "main")
@@ -320,7 +318,7 @@ func TestBranchRulesWithClassicProtection(t *testing.T) {
 
 func TestBranchRulesProtectionErrorFails(t *testing.T) {
 	// A 403 is not "no protection": the rules are unknown.
-	gh, _ := fake(t, rulesRoute(func() (int, string) {
+	gh := fake(t, rulesRoute(func() (int, string) {
 		return 403, `{"message":"Resource not accessible by integration","status":"403"}`
 	}))
 	if _, err := gh.BranchRules(ctx, "main"); err == nil || !strings.Contains(err.Error(), "403") {

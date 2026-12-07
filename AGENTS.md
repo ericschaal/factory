@@ -5,7 +5,9 @@ agents run (`skills/`, `shared/`). How it fits together is in
 [docs/dispatcher.md](docs/dispatcher.md).
 
 - Check: `gofmt -l .` prints nothing, `go vet ./...`,
-  `go tool staticcheck ./...` and `go test ./...` pass.
+  `go tool staticcheck ./...`, `golangci-lint run ./...` and `go test ./...`
+  pass. golangci-lint is a binary, not a `go tool`: install the version
+  `.github/workflows/ci.yml` pins.
   The end-to-end tests in `internal/dispatch` need `bd` on PATH, run in
   parallel and take a minute or two.
 - The board's page is Svelte in `web/`, built into `web/dist`, which is

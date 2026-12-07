@@ -659,11 +659,12 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 				pr = s.PR
 			}
 			if state == "queued" && pr == "" { // not started: counted, not listed
-				if readyErr == nil && !isReady[x.ID] {
+				switch {
+				case readyErr == nil && !isReady[x.ID]:
 					depWait++
-				} else if pipeline.AreaWait(&x, holders) != "" {
+				case pipeline.AreaWait(&x, holders) != "":
 					areaWait[x.Area()]++
-				} else {
+				default:
 					queued++
 				}
 				continue

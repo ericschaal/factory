@@ -289,7 +289,7 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (st
 	out, err := cmd.Output()
 	if err != nil {
 		msg := ""
-		if ee, ok := err.(*exec.ExitError); ok {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			msg = string(ee.Stderr)
 		}
 		return "", &sh.Error{Cmd: "claude -p (helper)", Err: err, Stderr: msg + string(out)}
@@ -563,9 +563,9 @@ func limitReset(s string, now time.Time) time.Time {
 		return time.Time{}
 	}
 	h, _ := strconv.Atoi(m[1])
-	min := 0
+	minute := 0
 	if m[2] != "" {
-		min, _ = strconv.Atoi(m[2])
+		minute, _ = strconv.Atoi(m[2])
 	}
 	switch strings.ToLower(m[3]) {
 	case "pm":
@@ -577,10 +577,10 @@ func limitReset(s string, now time.Time) time.Time {
 			h = 0
 		}
 	}
-	if h > 23 || min > 59 {
+	if h > 23 || minute > 59 {
 		return time.Time{}
 	}
-	t := time.Date(now.Year(), now.Month(), now.Day(), h, min, 0, 0, now.Location())
+	t := time.Date(now.Year(), now.Month(), now.Day(), h, minute, 0, 0, now.Location())
 	if !t.After(now) {
 		t = t.Add(24 * time.Hour)
 	}

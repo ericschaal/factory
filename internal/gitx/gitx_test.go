@@ -165,8 +165,8 @@ func TestExists(t *testing.T) {
 
 // symlinkedClone makes a bare remote with one commit on main and clones it,
 // all under a directory reached through a symlink, and returns the clone's
-// path unresolved and that commit's sha.
-func symlinkedClone(t *testing.T) (dir, baseSHA string) {
+// path unresolved.
+func symlinkedClone(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(t.TempDir(), root); err != nil {
@@ -174,17 +174,17 @@ func symlinkedClone(t *testing.T) (dir, baseSHA string) {
 	}
 	seed := filepath.Join(root, "seed")
 	remote := filepath.Join(root, "remote.git")
-	dir = filepath.Join(root, "repo")
+	dir := filepath.Join(root, "repo")
 	if err := os.Mkdir(seed, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	run(t, seed, "init", "--quiet", "-b", "main")
 	configure(t, seed)
-	baseSHA = commit(t, seed, "start", map[string]string{"a.txt": "a\n"})
+	commit(t, seed, "start", map[string]string{"a.txt": "a\n"})
 	run(t, root, "clone", "--quiet", "--bare", seed, remote)
 	run(t, root, "clone", "--quiet", remote, dir)
 	configure(t, dir)
-	return dir, baseSHA
+	return dir
 }
 
 func TestRemoveBranch(t *testing.T) {
@@ -201,7 +201,7 @@ func TestRemoveBranch(t *testing.T) {
 			run(t, r.Dir, "branch", "bead/bead-1", "origin/main")
 			run(t, r.Dir, "push", "--quiet", "origin", "bead/bead-1")
 		}},
-		{"gone already", func(t *testing.T, r *Repo) {}},
+		{"gone already", func(*testing.T, *Repo) {}},
 		{"checked out in a linked worktree", func(t *testing.T, r *Repo) {
 			run(t, r.Dir, "worktree", "add", "--quiet", "-b", "bead/bead-1", filepath.Join(r.WorktreesDir(), "bead-1"), "origin/main")
 		}},
@@ -214,7 +214,7 @@ func TestRemoveBranch(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dir, _ := symlinkedClone(t)
+			dir := symlinkedClone(t)
 			r := &Repo{Dir: dir}
 			c.prepare(t, r)
 			if err := r.RemoveBranch(ctx, "bead/bead-1"); err != nil {
@@ -260,7 +260,7 @@ func ran(t *testing.T, dir string) []string {
 func TestHooksDoNotRun(t *testing.T) {
 	needGit(t)
 	ctx := context.Background()
-	dir, _ := symlinkedClone(t)
+	dir := symlinkedClone(t)
 	markers := t.TempDir()
 
 	hooks := []string{"post-checkout", "post-merge", "pre-push"}

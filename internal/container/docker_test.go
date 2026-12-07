@@ -31,7 +31,7 @@ USER agent
 
 // needDocker skips the test under -short, or when there is no docker daemon
 // to talk to.
-func needDocker(t *testing.T) Docker {
+func needDocker(t *testing.T) Docker { //nolint:unparam // the caller takes its client from the check that skips without one
 	t.Helper()
 	if testing.Short() {
 		t.Skip("docker test skipped under -short")

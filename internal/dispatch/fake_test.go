@@ -193,7 +193,7 @@ func (g *fakeGitHub) Merge(_ context.Context, n int, method, head string) error 
 	}
 	cur, _ := g.git("rev-parse", "refs/heads/"+p.branch)
 	if cur != head {
-		return fmt.Errorf("Head branch was modified. Review and try the merge again.")
+		return fmt.Errorf("Head branch was modified. Review and try the merge again.") //nolint:revive // GitHub's wording, which the client classifies
 	}
 	if g.queued {
 		g.queues++
@@ -201,7 +201,7 @@ func (g *fakeGitHub) Merge(_ context.Context, n int, method, head string) error 
 	}
 	if g.rules.Strict {
 		if _, err := g.git("merge-base", "--is-ancestor", "main", head); err != nil {
-			return fmt.Errorf("Base branch was modified. Review and try the merge again.")
+			return fmt.Errorf("Base branch was modified. Review and try the merge again.") //nolint:revive // GitHub's wording, as the fake GitHub answers
 		}
 	}
 	tree, err := g.git("merge-tree", "--write-tree", "main", head)
@@ -298,7 +298,7 @@ func (g *fakeGitHub) ReviewBodies(_ context.Context, n int) ([]string, error) {
 	return append([]string(nil), p.reviews...), nil
 }
 
-func (g *fakeGitHub) CreatePR(_ context.Context, branch, base, title, body string) (*github.PR, error) {
+func (g *fakeGitHub) CreatePR(_ context.Context, branch, _, title, body string) (*github.PR, error) {
 	g.open(branch)
 	g.mu.Lock()
 	p := g.find(branch)

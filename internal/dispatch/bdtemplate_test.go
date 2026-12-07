@@ -30,7 +30,9 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	os.Setenv("FACTORY_HOME", home)
+	if err := os.Setenv("FACTORY_HOME", home); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	os.RemoveAll(home)
 	if bdTemplate.dir != "" {
@@ -72,7 +74,7 @@ func initBeads(t *testing.T, repo string) {
 	t.Cleanup(func() {
 		cmd := exec.Command("bd", "dolt", "stop")
 		cmd.Dir = repo
-		cmd.Run()
+		_ = cmd.Run() // best effort: the test is over
 	})
 }
 

@@ -94,7 +94,9 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBacke
 		}
 		tr.slugs[path] = "o/" + name
 		r := &Repo{Name: name, Path: path, Cfg: config.DefaultRepo(), Log: events.Open(path, name)}
-		r.Log.Add(events.Event{Time: now.Add(-2 * time.Hour), Bead: name + "-1", Title: name + " secret title", Event: events.Escalated, Detail: "why it asked"})
+		if err := r.Log.Add(events.Event{Time: now.Add(-2 * time.Hour), Bead: name + "-1", Title: name + " secret title", Event: events.Escalated, Detail: "why it asked"}); err != nil {
+			t.Fatal(err)
+		}
 		repos = append(repos, r)
 	}
 	be := &askBackend{answer: answer}
@@ -137,7 +139,9 @@ func TestRetro(t *testing.T) {
 	if _, err = d.runRetro(ctx); err != nil || len(be.prompts) != 1 {
 		t.Errorf("no new friction still asked the model: err %v, prompts %d", err, len(be.prompts))
 	}
-	d.Repos[0].Log.Add(events.Event{Time: now.Add(-time.Hour), Bead: "factory-2", Event: events.Escalated})
+	if err := d.Repos[0].Log.Add(events.Event{Time: now.Add(-time.Hour), Bead: "factory-2", Event: events.Escalated}); err != nil {
+		t.Fatal(err)
+	}
 	be.answer = `{"findings":[{"key":"asks-too-much","title":"again","problem":"Once more.","items":["factory-2"]}]}`
 	if _, err = d.runRetro(ctx); err != nil {
 		t.Fatal(err)

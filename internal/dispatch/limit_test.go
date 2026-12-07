@@ -33,7 +33,7 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d.resumeAfterLimit(context.Background(), snapshot)
+	d.resumeAfterLimit(snapshot)
 
 	c, err := d.Control.Load()
 	if err != nil {
@@ -90,7 +90,7 @@ func TestProbeLimits(t *testing.T) {
 		}, time.Minute, false, until},
 		{"limit set during the probe", func(d *Dispatcher) probeFunc {
 			return func(context.Context, string) (agentrun.Result, error) {
-				d.pauseForLimit(context.Background(), "claude:claude-opus-5-5", &agentrun.LimitError{Reset: until.Add(time.Hour)})
+				d.pauseForLimit("claude:claude-opus-5-5", &agentrun.LimitError{Reset: until.Add(time.Hour)})
 				return agentrun.Result{}, nil
 			}
 		}, LimitCheck, true, until.Add(time.Hour)},
@@ -98,7 +98,7 @@ func TestProbeLimits(t *testing.T) {
 		// reset time, which leaves Until as the probe found it.
 		{"limit confirmed during the probe", func(d *Dispatcher) probeFunc {
 			return func(context.Context, string) (agentrun.Result, error) {
-				d.pauseForLimit(context.Background(), "claude:claude-opus-5-5", &agentrun.LimitError{Reset: until})
+				d.pauseForLimit("claude:claude-opus-5-5", &agentrun.LimitError{Reset: until})
 				return agentrun.Result{}, nil
 			}
 		}, LimitCheck, true, until},
@@ -327,7 +327,7 @@ func TestProbeAfterRestart(t *testing.T) {
 		set       func(d *Dispatcher)
 		wantProbe string
 	}{
-		{"the model that hit it", func(d *Dispatcher) { d.pauseForLimit(context.Background(), "agy:claude-opus-5-5-high", opus) }, "claude-opus-5-5-high"},
+		{"the model that hit it", func(d *Dispatcher) { d.pauseForLimit("agy:claude-opus-5-5-high", opus) }, "claude-opus-5-5-high"},
 		{"recorded without one", func(d *Dispatcher) {
 			if _, err := d.Control.Update(func(c *config.Control) { c.Limits = map[string]config.Limit{"agy": {Until: now.Add(time.Hour)}} }); err != nil {
 				t.Fatal(err)
