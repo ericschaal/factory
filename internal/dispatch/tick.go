@@ -18,6 +18,14 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
+// observed is what observeAndDecide gathered for the merge line and run starts.
+type observed struct {
+	cands      []pipeline.Candidate
+	views      map[string]pipeline.View
+	merge      []pipeline.View
+	unobserved []string // stage:merge beads whose view failed: they hold the line
+}
+
 // tickRepo is one pass over one repo: recover, drop, observe, decide, act,
 // start, close finished epics, clean up after closed beads.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
@@ -63,12 +71,33 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	// are there until the drop closes it.
 	queued, waiting := pipeline.Undropped(open), pipeline.Undropped(blocked)
 	p := d.policy(r)
+	obs := d.observeAndDecide(ctx, r, ctrl, queued, fetched, p)
+	for id, a := range pipeline.MergeLine(obs.merge, obs.unobserved, p, d.Now()) {
+		if v, ok := obs.views[id]; ok {
+			d.act(ctx, r, v, a)
+		}
+	}
+	for _, v := range pipeline.Stuck(obs.merge, p, d.Now()) {
+		day := d.Now().Format("2006-01-02")
+		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
+	}
+	if fetched {
+		d.closeOutWaiting(ctx, r, waiting)
+		d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy)
+	}
+	d.closeDoneEpics(ctx, r, queued)
+	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
+	d.maybeReplan(ctx, r, ctrl)
+	d.maybeRefine(ctx, r, ctrl, fetched)
+}
+
+// observeAndDecide observes the repo's default branch and queued beads, acts
+// on non-merge decisions, updates unobservedLast, and returns the candidates
+// and merge-line inputs for the rest of the tick.
+func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config.Control, queued []beads.Bead, fetched bool, p pipeline.Policy) observed {
 	mainCI, mainAge := d.observeMain(ctx, r)
 	paused := pipeline.InForce(ctrl.Limits, d.Now())
-	var cands []pipeline.Candidate
-	views := map[string]pipeline.View{}
-	var merge []pipeline.View
-	var unobserved []string // stage:merge beads whose view failed: they hold the line
+	obs := observed{views: map[string]pipeline.View{}}
 	unobservedBefore := d.unobservedLast[r.Name]
 	for i := range queued {
 		b := &queued[i]
@@ -88,7 +117,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.logf("%s %s: observe: %v", r.Name, b.ID, err)
 			switch {
 			case stage == beads.StageMerge:
-				unobserved = append(unobserved, b.ID)
+				obs.unobserved = append(obs.unobserved, b.ID)
 				if pipeline.MergeHeldNotice(err, slices.Contains(unobservedBefore, b.ID)) {
 					d.mergeHeld(ctx, r, b, err)
 				}
@@ -101,13 +130,14 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		v.Paused, v.LastStart = paused, d.lastStarts()
 		d.waitingApproval(ctx, r, v)
 		if stage == beads.StageMerge {
-			merge = append(merge, v)
+			obs.merge = append(obs.merge, v)
+			obs.views[b.ID] = v
 			continue
 		}
 		switch a := pipeline.Decide(v, p).(type) {
 		case pipeline.Start:
-			cands = append(cands, pipeline.Candidate{Bead: b, Start: a})
-			views[b.ID] = v
+			obs.cands = append(obs.cands, pipeline.Candidate{Bead: b, Start: a})
+			obs.views[b.ID] = v
 		default:
 			d.act(ctx, r, v, a)
 		}
@@ -115,26 +145,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 			d.noChecks(ctx, r, v)
 		}
 	}
-	d.unobservedLast[r.Name] = unobserved
-	for id, a := range pipeline.MergeLine(merge, unobserved, p, d.Now()) {
-		for _, v := range merge {
-			if v.Bead.ID == id {
-				d.act(ctx, r, v, a)
-			}
-		}
-	}
-	for _, v := range pipeline.Stuck(merge, p, d.Now()) {
-		day := d.Now().Format("2006-01-02")
-		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
-	}
-	if fetched {
-		d.closeOutWaiting(ctx, r, waiting)
-		d.startRuns(ctx, r, ctrl, cands, views, busy)
-	}
-	d.closeDoneEpics(ctx, r, queued)
-	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
-	d.maybeReplan(ctx, r, ctrl)
-	d.maybeRefine(ctx, r, ctrl, fetched)
+	d.unobservedLast[r.Name] = obs.unobserved
+	return obs
 }
 
 // closeDoneEpics closes each epic in open whose children are all closed now
