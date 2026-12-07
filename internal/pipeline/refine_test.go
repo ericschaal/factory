@@ -21,8 +21,9 @@ func TestBacklog(t *testing.T) {
 		{ID: "e-1", Status: "open", Type: "epic"},
 		{ID: "n-1", Status: "open", Labels: []string{beadtype.NeedsHuman}},
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
-		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},     // waits for the lead's select
-		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}}, // the same, deferred
+		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},           // waits for the lead's select
+		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}},       // the same, deferred
+		{ID: "s-1", Status: "deferred", Labels: []string{beadtype.StageReview}}, // set aside in a stage
 	}
 	got, own := map[string]bool{}, map[string]bool{}
 	for _, b := range Backlog(all) {
