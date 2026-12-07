@@ -6,6 +6,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
@@ -54,5 +57,42 @@ func TestOneLineShowsShErrorStderr(t *testing.T) {
 	got := oneLine(err.Error(), 160)
 	if !strings.HasPrefix(got, "GraphQL: Pull request is already closed") {
 		t.Errorf("oneLine(err.Error(), 160) = %q, want it to start with stderr", got)
+	}
+}
+
+func TestLiveRunEvent(t *testing.T) {
+	r := &Repo{Name: "demo", Path: t.TempDir()}
+	tests := []struct {
+		name      string
+		usage     agentrun.Usage
+		wantUsage bool
+	}{
+		{name: "without usage"},
+		{name: "with usage", usage: agentrun.Usage{Input: 100, Output: 50, CostUSD: 0.12}, wantUsage: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lr := &liveRun{
+				id:    "factory-run-1",
+				repo:  r,
+				bead:  &beads.Bead{ID: "t-1", Title: "Fix bug"},
+				start: pipeline.Start{Model: "claude:sonnet"},
+				usage: tc.usage,
+			}
+			ev := lr.event()
+			if ev.Bead != "t-1" || ev.Title != "Fix bug" || ev.Run != "factory-run-1" || ev.Model != "claude:sonnet" {
+				t.Errorf("event identity = %+v", ev)
+			}
+			if want := logPath(r, "factory-run-1"); ev.Link != want {
+				t.Errorf("Link = %q, want %q", ev.Link, want)
+			}
+			if tc.wantUsage {
+				if ev.Usage == nil || *ev.Usage != tc.usage {
+					t.Errorf("Usage = %+v, want %+v", ev.Usage, tc.usage)
+				}
+			} else if ev.Usage != nil {
+				t.Errorf("Usage = %+v, want nil", ev.Usage)
+			}
+		})
 	}
 }
