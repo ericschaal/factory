@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { board, key, select, type Bead, type View } from "./api";
+  import { board, key, select, type Bead, type Result, type View } from "./api";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
@@ -32,6 +32,8 @@
       if (n < shownRead) return;
       shownRead = n;
       view = v;
+      // A select shows as done once a read that started after it returns.
+      moving = Object.fromEntries(Object.entries(moving).filter(([, after]) => n <= after));
       failed = "";
       version++;
     } catch (e) {
@@ -71,8 +73,27 @@
   const urgency: Record<string, number> = { alarm: 0, ask: 1, act: 2 };
   const rank = (b: Bead) => (b.needs ? (urgency[b.tone ?? ""] ?? 3) : 4);
 
+  // Beads being selected: they show in Selected at once, and go back with
+  // the reason if the factory refuses. Each maps to the last read started
+  // before the select returned (Infinity while it is out).
+  let moving = $state<Record<string, number>>({});
+  const columnOf = (r: string, b: Bead) => (`${r}/${b.id}` in moving ? "selected" : b.column);
+
+  async function selectBead(r: string, b: Bead): Promise<Result> {
+    const k = `${r}/${b.id}`;
+    moving = { ...moving, [k]: Infinity };
+    const res = await select(r, b);
+    if (res.error) {
+      const { [k]: _, ...rest } = moving;
+      moving = rest;
+    } else {
+      moving = { ...moving, [k]: reads };
+    }
+    return res;
+  }
+
   function inColumn(col: string): Item[] {
-    const items = shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
+    const items = shown.flatMap((r) => r.beads.filter((b) => columnOf(r.name, b) === col).map((b) => ({ repo: r.name, bead: b })));
     return items.sort((a, b) => rank(a.bead) - rank(b.bead));
   }
 
@@ -129,7 +150,7 @@
       opened = { repo: d.repo, id: d.bead.id };
       return;
     }
-    const res = await select(d.repo, d.bead);
+    const res = await selectBead(d.repo, d.bead);
     say(res.message ?? res.error ?? "", !!res.error);
     await load();
   }
@@ -139,6 +160,7 @@
   <BeadCard
     {bead}
     repo={many ? r : ""}
+    pending={`${r}/${bead.id}` in moving}
     open={opened?.repo === r && opened?.id === bead.id}
     ondragstart={() => (dragging = { repo: r, bead })}
     ondragend={() => {
@@ -247,6 +269,7 @@
         {version}
         onopen={(id) => (opened = { repo: o.repo, id })}
         onclose={() => (opened = null)}
+        onselect={(d) => selectBead(o.repo, d)}
         onsaid={async (text, bad) => {
           say(text, bad);
           await load();
