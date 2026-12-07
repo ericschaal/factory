@@ -107,6 +107,9 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 		cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
 	}
 	d.History = pipeline.History(es, cs)
+	if d.Replanning {
+		d.PlannerSince = pipeline.PlannerSince(es)
+	}
 	return d, nil
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 )
 
 // The board's columns, in order: a bead waits in the Backlog until the lead
@@ -226,6 +227,9 @@ type BeadDetail struct {
 	// NotReplannable is why the lead cannot send the planner answers now,
 	// "" when they can.
 	NotReplannable string `json:"notReplannable,omitempty"`
+	// PlannerSince is when the planner started on the lead's answers, zero
+	// while they wait for a run slot (PlannerSince).
+	PlannerSince time.Time `json:"plannerSince,omitzero"`
 	// Hash is the bead as the panel shows it, for a replan sent from it.
 	Hash    string  `json:"hash,omitempty"`
 	History []Entry `json:"history,omitempty"`
@@ -337,15 +341,53 @@ func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string,
 	return "The lead's answers for the planner:\n\n" + b.String(), nil
 }
 
-// History is a bead's events and comments, newest first. An event that only
-// repeats a comment written with it, as an answer's does, is left out.
-func History(events, comments []Entry) []Entry {
+// PlannerSince is when the planner started on the lead's latest answers,
+// from a bead's events oldest first; zero when it has not started, or has
+// ended.
+func PlannerSince(evs []Entry) time.Time {
+	var since time.Time
+	for _, e := range evs {
+		switch e.What {
+		case events.ReplanStarted:
+			since = e.Time
+		case events.ReplanAsked, events.ReplanEnded:
+			since = time.Time{}
+		}
+	}
+	return since
+}
+
+// said is an event in the lead's words.
+var said = map[string]string{
+	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.RunStarted: "A run started",
+	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
+	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
+	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.ReviewVerdict: "Reviewed",
+	events.ReviewStale: "The review is out of date", events.PRConflict: "The PR conflicts", events.PRUpdated: "Updated the PR",
+	events.PRMissing: "The PR is missing", events.PRMerged: "Merged", events.BeadClosed: "Closed", events.Escalated: "Asked you",
+	events.Answered: "You answered", events.HandedUp: "Handed up to the advanced models", events.RunRetried: "Ran again",
+	events.RunCrashed: "The run crashed", events.ReadyToMerge: "Ready to merge", events.MergeQueued: "Queued to merge",
+	events.MergePending: "Merging", events.MergeRefused: "The merge was refused", events.MergeStuck: "The merge is stuck",
+	events.MergeHeld: "Merges held", events.StateUnreadable: "Its state could not be read", events.DropRequested: "You asked to drop it",
+	events.DropFailed: "Dropping failed", events.BeadUnreadied: "No longer ready", events.RefineStarted: "Refinement started",
+	events.RefineMove: "Refined", events.RefineEnded: "Refinement ended", events.RefineNotes: "Refinement notes",
+	events.ReplanAsked: "You sent the planner answers", events.ReplanStarted: "The planner started",
+	events.ReplanEnded: "The planner ended",
+}
+
+// History is a bead's events, in the lead's words, and its comments, newest
+// first. An event that only repeats a comment written with it, as an
+// answer's does, is left out.
+func History(evs, comments []Entry) []Entry {
 	out := slices.Clone(comments)
-	for _, e := range events {
+	for _, e := range evs {
 		if !slices.ContainsFunc(comments, func(c Entry) bool {
 			return e.Detail != "" && strings.HasPrefix(strings.Join(strings.Fields(c.Detail), " "), strings.TrimSuffix(e.Detail, "…")) &&
 				c.Time.Sub(e.Time).Abs() < time.Minute
 		}) {
+			if w, ok := said[e.What]; ok {
+				e.What = w
+			}
 			out = append(out, e)
 		}
 	}

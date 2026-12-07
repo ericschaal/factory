@@ -9,6 +9,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 )
 
 func TestColumn(t *testing.T) {
@@ -110,8 +111,31 @@ func TestHistory(t *testing.T) {
 	for _, e := range History(events, comments) {
 		got = append(got, e.What+"@"+e.Time.Format("15:04"))
 	}
-	if want := []string{"merged@09:01", "comment@09:00", "answered@08:00"}; !slices.Equal(got, want) {
+	if want := []string{"merged@09:01", "comment@09:00", "You answered@08:00"}; !slices.Equal(got, want) {
 		t.Errorf("history %v, want %v", got, want)
+	}
+}
+
+func TestPlannerSince(t *testing.T) {
+	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	asked := Entry{Time: at, What: events.ReplanAsked}
+	started := Entry{Time: at.Add(time.Minute), What: events.ReplanStarted}
+	ended := Entry{Time: at.Add(2 * time.Minute), What: events.ReplanEnded}
+	for _, tt := range []struct {
+		name string
+		evs  []Entry
+		want time.Time
+	}{
+		{"queued", []Entry{asked}, time.Time{}},
+		{"working", []Entry{asked, started}, started.Time},
+		{"ended", []Entry{asked, started, ended}, time.Time{}},
+		{"sent again after a failure", []Entry{asked, started, ended, {Time: at.Add(time.Hour), What: events.ReplanAsked}}, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := PlannerSince(tt.evs); !got.Equal(tt.want) {
+				t.Errorf("PlannerSince = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
