@@ -60,6 +60,8 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s (%s: %v)", msg, e.Cmd, e.Err)
 }
 
+func (e *Error) Unwrap() error { return e.Err }
+
 // Run runs name args in dir and returns stdout.
 func Run(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, error) {
 	return RunEnv(ctx, dir, nil, stdin, name, args...)
