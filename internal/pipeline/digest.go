@@ -261,7 +261,7 @@ func (d Digest) beadsErrLine() string {
 	return "Could not read the beads."
 }
 
-// WaitingMarkdown is the body of "Waiting on Eric".
+// WaitingMarkdown is the body of "Waiting on you".
 func (d Digest) WaitingMarkdown(now time.Time) string {
 	if d.BeadsErr != "" {
 		return d.beadsErrLine()
@@ -383,7 +383,7 @@ func (d Digest) Markdown(prose string, now time.Time) string {
 	if shipped == "" && flight == "" {
 		shipped = strings.TrimSpace(prose) // keep what the model wrote rather than lose it
 	}
-	return fmt.Sprintf("## Shipped\n%s\n\n## Waiting on Eric\n%s\n\n## Stuck\n%s\n\n## In flight\n%s\n\n## Numbers\n%s",
+	return fmt.Sprintf("## Shipped\n%s\n\n## Waiting on you\n%s\n\n## Stuck\n%s\n\n## In flight\n%s\n\n## Numbers\n%s",
 		or(shipped), d.WaitingMarkdown(now), d.StuckMarkdown(now),
 		or(flight), d.NumbersMarkdown())
 }

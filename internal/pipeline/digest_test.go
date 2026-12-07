@@ -164,7 +164,7 @@ func TestDigestBeadsError(t *testing.T) {
 			if got := tc.digest.NumbersMarkdown(); got != tc.wantNumbers {
 				t.Errorf("NumbersMarkdown = %q, want %q", got, tc.wantNumbers)
 			}
-			wantMD := "## Shipped\nPR #1\n\n## Waiting on Eric\n" + tc.wantWaiting +
+			wantMD := "## Shipped\nPR #1\n\n## Waiting on you\n" + tc.wantWaiting +
 				"\n\n## Stuck\n" + tc.wantStuck +
 				"\n\n## In flight\nWork in progress\n\n## Numbers\n" + tc.wantNumbers
 			if got := tc.digest.Markdown(prose, digestNow); got != wantMD {

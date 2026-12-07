@@ -39,7 +39,7 @@ const (
 	RunCrashed     = "run.crashed"
 	FactoryPaused  = "factory.paused"
 	FactoryResumed = "factory.resumed"
-	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for Eric
+	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for the lead
 	MainRed        = "main.red"    // checks fail at the default branch's head; no bead
 	MainUnreadable = "main.unreadable"
 	MainStalled    = "main.stalled" // checks still run at the default branch's head past the limit; no bead
