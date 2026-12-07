@@ -17,6 +17,7 @@ var (
 		Allow: []string{"Read", "Grep", "Glob", "Bash(bd show:*)", "Bash(bd list:*)", "Bash(git log:*)", "Bash(git status:*)",
 			"Bash(factory beads apply --schema)"},
 		Deny: []string{"Bash(bd comments add:*)"}}
+	starDenyPolicy  = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git * push:*)"}}
 	globDenyPolicy  = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git * --force)"}}
 	globAllowPolicy = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash(git commit * --signoff)"}}
 	sessionPolicy   = Policy{Dir: "/w/repo", Tools: []string{"Write", "Read", "Bash"},
@@ -180,6 +181,16 @@ func TestJudge(t *testing.T) {
 		{"glob deny spans a newline in double quotes", globDenyPolicy, run("git push \"a\nb\" --force"), false},
 		{"glob deny spans a newline in single quotes", globDenyPolicy, run("git push -m 'a\nb' --force"), false},
 		{"glob deny spans a newline beside an expansion", globDenyPolicy, run("git push \"$x\" 'a\nb' --force"), false},
+
+		// A standalone * in a deny rule against words only known at runtime.
+		{"star deny, quoted expansion as the subcommand", starDenyPolicy, run(`x=push; git "$x"`), false},
+		{"star deny, quoted expansion after an option", starDenyPolicy, run(`x=push; git -C dir "$x"`), false},
+		{"star deny, quoted expansion then arguments", starDenyPolicy, run(`x=push; git "$x" origin main`), false},
+		{"star deny, unquoted expansion", starDenyPolicy, run("x=push; git $x"), false},
+		{"star deny leaves git status", starDenyPolicy, run("git status"), true},
+		{"star deny leaves another command's expansion", starDenyPolicy, run(`x=push; echo "$x"`), true},
+		{"star deny, quoted expansion after another word", starDenyPolicy, run(`git log "$x"`), false},
+
 		{"glob allow", globAllowPolicy, run("git commit -m 'a b' --signoff"), true},
 		{"glob allow spans a newline in single quotes", globAllowPolicy, run("git commit -m 'a\nb' --signoff"), true},
 		{"glob allow spans a newline in double quotes", globAllowPolicy, run("git commit -m \"a\nb\" --signoff"), true},
