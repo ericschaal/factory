@@ -2,6 +2,8 @@
 
 You may make one bead ready this round.
 
+You may send one bead to the planner this round.
+
 ## Charter
 
 1. Keep the CLI's error messages clear and consistent.

@@ -125,20 +125,37 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 					in.Failed = append(in.Failed, f)
 				}
 			}
-		case pipeline.ChangesUpdate:
-			name, email := r.Git.Identity(ctx)
-			merged, err := d.Workspace.Merge(ctx, r, beadWS(r, b.ID), base, baseAt, name, email)
+			// The checks may have failed on a base that has moved on, fixed
+			// since: the author works on the base as it is now, so it never
+			// has to wait for main or ask the lead to update the branch.
+			merged, err := d.mergeBase(ctx, r, b.ID, base, baseAt)
 			if err != nil {
 				return nil, nil, err
 			}
-			in.Merge = "clean"
+			if merged != container.MergeUpToDate {
+				in.Merge = merged
+			}
+		case pipeline.ChangesUpdate:
+			merged, err := d.mergeBase(ctx, r, b.ID, base, baseAt)
+			if err != nil {
+				return nil, nil, err
+			}
+			in.Merge = container.MergeClean
 			if merged == container.MergeConflicts {
-				in.Merge = "conflicts"
+				in.Merge = container.MergeConflicts
 			}
 		}
 	}
 	in.NewClone = isNew
 	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
+}
+
+// mergeBase merges the base branch, at baseAt, into the bead's workspace,
+// committing as the repo's git identity: container.MergeClean,
+// MergeConflicts (left for the run to resolve) or MergeUpToDate.
+func (d *Dispatcher) mergeBase(ctx context.Context, r *Repo, bead, base, baseAt string) (string, error) {
+	name, email := r.Git.Identity(ctx)
+	return d.Workspace.Merge(ctx, r, beadWS(r, bead), base, baseAt, name, email)
 }
 
 // readyWorkspace makes sure bead has a workspace with branch checked out,

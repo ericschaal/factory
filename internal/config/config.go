@@ -39,7 +39,7 @@ type Global struct {
 	// state, so `factory cap N` can change it while the dispatcher runs.
 	RepoCap int `toml:"repo_cap"`
 	// Merge on a merge verdict. Off: the bead waits at stage:merge as
-	// "ready to merge" until Eric merges the PR by hand.
+	// "ready to merge" until the lead merges the PR by hand.
 	AutoMerge bool `toml:"auto_merge"`
 	// Local time for the daily digest, "HH:MM". Empty turns it off.
 	DigestAt string `toml:"digest_at"`

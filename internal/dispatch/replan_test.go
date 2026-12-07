@@ -162,4 +162,104 @@ func TestE2EReplan(t *testing.T) {
 			t.Error("still with the planner after taking it back")
 		}
 	})
+
+	t.Run("an answer that parks, then Plan it", func(t *testing.T) {
+		later := asking("z", "Archive old runs")
+		later.Questions = []contract.Question{{Proposal: "I'll archive runs older than a year.", Ask: "Archive now?",
+			Options: []contract.Option{{Choice: "Now", Consequence: "smaller history"}, {Choice: "Not now", Consequence: "nothing changes", Then: contract.ThenPark}},
+			Pick:    "A", Why: "the history is slow."}}
+		ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{later}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ids["Archive old runs"]
+		d, _ := board.Bead(h.ctx, id)
+		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "B"}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		b := h.show(id)
+		s, _, _ := pipeline.LoadState(b)
+		if b.Status != "deferred" || !b.Has(beads.SetAside) || b.Has(beads.Replan) || len(s.Planning) != 0 || s.PlanRounds != 0 {
+			t.Fatalf("parked: status %s, labels %v, state %+v", b.Status, b.Labels, s)
+		}
+		if pipeline.Owner(b, s) != pipeline.OwnerParked || pipeline.Sendable(b, s) {
+			t.Errorf("parked by the lead: owner %q, sendable %v", pipeline.Owner(b, s), pipeline.Sendable(b, s))
+		}
+		h.be.script = func(sp agent.Spec) script {
+			t.Errorf("a run started for a parked bead: %q", sp.Skill)
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return agentrun.Result{} }
+		}
+		h.tick()
+		h.waitRefine()
+		// Plan it: sent with nothing, which is no round of questions.
+		if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		b = h.show(id)
+		s, _, _ = pipeline.LoadState(b)
+		if !b.Has(beads.Replan) || b.Has(beads.SetAside) || s.Answer != "" || s.PlanRounds != 0 {
+			t.Errorf("sent to plan: labels %v, state %+v", b.Labels, s)
+		}
+		// The planner makes it ready, and the lead selects it, deferred as it
+		// was.
+		var brief string
+		h.be.script = func(sp agent.Spec) script {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				raw, _ := os.ReadFile(strings.TrimPrefix(sp.Prompt, "replan "))
+				brief = string(raw)
+				ready := readyBead("z", "Archive old runs")
+				ready.ID = id
+				return result(contract.Plan{Beads: []contract.PlannedBead{ready}, Notes: "the repo settles it"})
+			}
+		}
+		h.tick()
+		h.waitRefine()
+		if !strings.HasPrefix(brief, "# Plan "+id) {
+			t.Errorf("brief:\n%s", brief)
+		}
+		d, _ = board.Bead(h.ctx, id)
+		if !d.Selectable || d.Owner != pipeline.OwnerReady {
+			t.Fatalf("planned from parked: %+v", d.BoardBead)
+		}
+		if _, err := Select(h.ctx, h.r, id, d.Hash); err != nil {
+			t.Fatal(err)
+		}
+		if b := h.show(id); b.Status != "open" || b.Stage() != beads.StageImplement {
+			t.Errorf("selected: status %s, labels %v", b.Status, b.Labels)
+		}
+	})
+
+	t.Run("an answer that closes", func(t *testing.T) {
+		done := asking("d", "Retry flaky checks")
+		done.Questions = []contract.Question{{Proposal: "I'll close it: retries already exist.", Ask: "Close it?",
+			Options: []contract.Option{{Choice: "Close it", Consequence: "nothing to build", Then: contract.ThenClose}, {Choice: "Keep it", Consequence: "plan it again"}},
+			Pick:    "A", Why: "the code already retries."}}
+		ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{done}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ids["Retry flaky checks"]
+		d, _ := board.Bead(h.ctx, id)
+		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "ok"}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if b := h.show(id); !b.Has(beads.DropRequested) || b.Has(beads.Replan) {
+			t.Errorf("closed by answer: labels %v", b.Labels)
+		}
+	})
+
+	t.Run("Not now on a bead filed by hand", func(t *testing.T) {
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Loose idea", Type: "task", Description: "rough", Priority: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Park(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil {
+			t.Fatal(err)
+		}
+		b := h.show(id)
+		s, _, err := pipeline.LoadState(b)
+		if err != nil || pipeline.Owner(b, s) != pipeline.OwnerParked {
+			t.Errorf("parked by hand: %v, owner %q", err, pipeline.Owner(b, s))
+		}
+	})
 }

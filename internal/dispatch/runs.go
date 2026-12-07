@@ -578,10 +578,11 @@ func (d *Dispatcher) Shutdown() {
 	d.stopProbes()
 }
 
+// oneLine collapses whitespace in s and cuts it to n runes.
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > n {
-		s = s[:n] + "…"
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n]) + "…"
 	}
 	return s
 }

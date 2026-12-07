@@ -18,7 +18,9 @@ var (
 		Allow: []string{"Read", "Grep", "Glob", "Bash(bd show:*)", "Bash(bd list:*)", "Bash(git log:*)", "Bash(git status:*)",
 			"Bash(factory beads apply --schema)"},
 		Deny: []string{"Bash(bd comments add:*)"}}
-	sessionPolicy = Policy{Dir: "/w/repo", Tools: []string{"Write", "Read", "Bash"},
+	globDenyPolicy  = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git * --force)"}}
+	globAllowPolicy = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash(git commit * --signoff)"}}
+	sessionPolicy   = Policy{Dir: "/w/repo", Tools: []string{"Write", "Read", "Bash"},
 		Allow: []string{"Edit(//w/plans/**)", "Read", "Bash(factory beads apply:*)"}}
 )
 
@@ -172,6 +174,17 @@ func TestJudge(t *testing.T) {
 		{"owner duplicates input", ownerPolicy, run("git log <&0"), true},
 		{"owner hides behind an allowed prefix", ownerPolicy, run("git log; rm -rf ."), false},
 		{"owner hides after a newline", ownerPolicy, run("git status\nrm -rf ."), false},
+
+		// A newline inside a quoted argument against a glob rule.
+		{"glob deny", globDenyPolicy, run("git push origin --force"), false},
+		{"glob deny leaves other commands", globDenyPolicy, run("git push origin"), true},
+		{"glob deny spans a newline in double quotes", globDenyPolicy, run("git push \"a\nb\" --force"), false},
+		{"glob deny spans a newline in single quotes", globDenyPolicy, run("git push -m 'a\nb' --force"), false},
+		{"glob deny spans a newline beside an expansion", globDenyPolicy, run("git push \"$x\" 'a\nb' --force"), false},
+		{"glob allow", globAllowPolicy, run("git commit -m 'a b' --signoff"), true},
+		{"glob allow spans a newline in single quotes", globAllowPolicy, run("git commit -m 'a\nb' --signoff"), true},
+		{"glob allow spans a newline in double quotes", globAllowPolicy, run("git commit -m \"a\nb\" --signoff"), true},
+		{"glob allow stops at an unquoted newline", globAllowPolicy, run("git commit -m a\nrm -rf . --signoff"), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -198,6 +211,7 @@ func TestCommandMatch(t *testing.T) {
 		{"factory beads apply --schema", "factory beads apply --schema", true},
 		{"factory beads apply --schema", "factory beads apply --schema x", false},
 		{"npm run *:test", "npm run unit:test", true},
+		{"git * --force", "git push a\nb --force", true},
 	}
 	for _, c := range cases {
 		t.Run(c.spec+"/"+c.cmd, func(t *testing.T) {

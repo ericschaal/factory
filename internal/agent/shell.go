@@ -3,6 +3,7 @@ package agent
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -15,11 +16,22 @@ import (
 // it redirects output to a file, substitutes a command's output, or runs
 // code that cannot be checked statically.
 type shellInfo struct {
-	commands    []string
 	cmds        []shellCmd
 	writes      bool
 	substitutes bool
 	opaque      bool
+}
+
+// texts is each command as a rule's specifier is matched against it.
+func (sh shellInfo) texts() []string {
+	if len(sh.cmds) == 0 {
+		return nil
+	}
+	texts := make([]string, len(sh.cmds))
+	for i, c := range sh.cmds {
+		texts[i] = c.text()
+	}
+	return texts
 }
 
 // shellCmd is one normalized command's words. An empty slice represents a
@@ -735,17 +747,14 @@ func dropLeadingDashDash(words []shellWord) []shellWord {
 }
 
 func (sh *shellInfo) addCmd(words []shellWord) {
-	sh.commands = append(sh.commands, joinWords(words))
 	sh.cmds = append(sh.cmds, shellCmd{words: words})
 }
 
 func (sh *shellInfo) addEmpty() {
-	sh.commands = append(sh.commands, "")
 	sh.cmds = append(sh.cmds, shellCmd{})
 }
 
 func (sh *shellInfo) addRaw(line string) {
-	sh.commands = append(sh.commands, line)
 	sh.cmds = append(sh.cmds, shellCmd{words: []shellWord{{text: line, dynamic: true, splittable: true}}})
 }
 
@@ -761,12 +770,7 @@ func joinWords(words []shellWord) string {
 }
 
 func anyDynamic(words []shellWord) bool {
-	for _, w := range words {
-		if w.dynamic {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(words, func(w shellWord) bool { return w.dynamic })
 }
 
 func isSafeOutput(s string) bool {
@@ -789,13 +793,6 @@ func isWrapper(name string) bool {
 	return ok
 }
 
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
 func allDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if !isDigit(s[i]) {
-			return false
-		}
-	}
-	return s != ""
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
 }

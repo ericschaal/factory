@@ -127,6 +127,13 @@
     localStorage.setItem("folded", JSON.stringify(folded));
   }
 
+  // Parked beads stay folded unless the lead opens them.
+  let parkedOpen = $state(localStorage.getItem("parkedOpen") === "1");
+  function toggleParked() {
+    parkedOpen = !parkedOpen;
+    localStorage.setItem("parkedOpen", parkedOpen ? "1" : "0");
+  }
+
   const doneShown = 5;
   let allDone = $state(false);
   function latest(items: Item[]) {
@@ -223,7 +230,8 @@
         {:else if col === "backlog"}
           {@const first = items.filter((it) => it.bead.needs)}
           {#each first as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#each byEpic(items.filter((it) => !it.bead.needs)) as g (g.key)}
+          {@const parked = items.filter((it) => !it.bead.needs && it.bead.owner === "parked")}
+          {#each byEpic(items.filter((it) => !it.bead.needs && it.bead.owner !== "parked")) as g (g.key)}
             {@const shut = folded.includes(g.key)}
             <div class="group">
               <div class="fold">
@@ -241,6 +249,19 @@
               {/if}
             </div>
           {/each}
+          {#if parked.length}
+            <div class="group">
+              <div class="fold">
+                <button class="quiet name" aria-expanded={parkedOpen} onclick={toggleParked}>
+                  <span class="chev" class:shut={!parkedOpen}>▾</span><span class="trunc">Parked</span>
+                  <span class="count">{parked.length}</span>
+                </button>
+              </div>
+              {#if parkedOpen}
+                {#each parked as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+              {/if}
+            </div>
+          {/if}
           {#if !items.length}<p class="hint">Nothing filed. Plan work with <code>factory plan</code>.</p>{/if}
         {:else if col === "done"}
           {#each latest(items) as it (it.repo + it.bead.id)}{@render card(it)}{/each}

@@ -372,7 +372,7 @@ func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error)
 	return &r, nil
 }
 
-// mergeByHand merges a PR the way Eric would on GitHub.
+// mergeByHand merges a PR the way the lead would on GitHub.
 func (g *fakeGitHub) mergeByHand(t *testing.T, n int) {
 	t.Helper()
 	head, _ := g.git("rev-parse", "refs/heads/"+g.find(strconv.Itoa(n)).branch)
