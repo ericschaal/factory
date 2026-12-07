@@ -2,6 +2,8 @@
 
 Nothing else is going: you may make up to 2 beads ready this round, to keep every run slot busy.
 
+You may send up to 2 beads to the planner this round.
+
 ## Charter
 
 1. Keep the CLI's error messages clear and consistent.

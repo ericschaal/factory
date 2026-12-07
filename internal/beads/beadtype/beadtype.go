@@ -79,9 +79,15 @@ const (
 	adopt = "adopt:"
 )
 
-// Replan marks a Backlog bead the lead sent answers for: the dispatcher's
-// planner replans it with them, and until it has, nothing else plans it.
+// Replan marks a Backlog bead sent to the dispatcher's planner, by the lead
+// (with their answers, or none) or by refinement: the planner plans it, and
+// until it has, nothing else plans it.
 const Replan = "replan"
+
+// SetAside marks a Backlog bead the lead set aside, by parking it or taking
+// it back from the planner: refinement leaves it until the lead sends it to
+// the planner again.
+const SetAside = "set-aside"
 
 // AdoptLabel is the label naming the branch a bead adopts when selected.
 func AdoptLabel(branch string) string { return adopt + branch }

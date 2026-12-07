@@ -25,11 +25,13 @@ export type Bead = {
   signal?: string;
   tone?: "act" | "ask" | "alarm" | "quiet";
   needs?: boolean;
+  // Whose turn a Backlog bead is.
+  owner?: "parked" | "planner" | "lead" | "ready";
   updated: string;
 };
 
 export type Ref = { id: string; title: string };
-export type Option = { letter: string; choice: string; consequence: string; waits?: boolean };
+export type Option = { letter: string; choice: string; consequence: string; waits?: boolean; then?: "park" | "close" };
 export type Question = { id: string; ask: string; proposal: string; why: string; pick: string; options: Option[] };
 export type Entry = { time: string; who?: string; what: string; detail?: string; link?: string };
 export type Detail = Bead & {
@@ -45,6 +47,9 @@ export type Detail = Bead & {
   answers?: string;
   notReplannable?: string;
   plannerSince?: string;
+  // The planner has asked all its rounds: only an answer that parks or
+  // closes the bead goes through.
+  lastRound?: boolean;
   hash?: string;
   history?: Entry[];
 };
@@ -96,3 +101,4 @@ export const answer = (repo: string, id: string, question: string, choice: strin
 export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: string) =>
   move("/api/replan", { repo, id: d.id, seen: d.hash, answers, note });
 export const takeBack = (repo: string, id: string) => move("/api/takeback", { repo, id });
+export const park = (repo: string, d: Detail) => move("/api/park", { repo, id: d.id, seen: d.hash });

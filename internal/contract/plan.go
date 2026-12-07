@@ -125,7 +125,7 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 			add("%s/questions: at most %d at a time; ask the ones that decide the most", at, MaxQuestions)
 		}
 		for j, q := range b.Questions {
-			q.check(fmt.Sprintf("%s/questions/%d", at, j), &errs)
+			q.check(fmt.Sprintf("%s/questions/%d", at, j), true, &errs)
 		}
 		if b.Type == "bug" && !strings.Contains(strings.ToLower(b.Description), "## steps to reproduce") {
 			add("%s/description: a bug has a '## Steps to Reproduce' section", at)

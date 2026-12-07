@@ -104,18 +104,29 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   lead's one yes: it gives the bead its stage and allows the risks the bead
   names, and the planner cannot do it
   ([`pipeline.Selectable`](../internal/pipeline/select.go)).
-  A bead filed not ready carries the planner's questions; the lead answers
-  them on the board, and the dispatcher's planner replans that bead alone,
-  with nobody to talk to
+  Every Backlog bead is one owner's turn: parked (nothing works on it),
+  the lead's (the planner's questions, a failed replan, or not planned
+  yet), the planner's, or ready for the lead's select
+  ([`pipeline.Owner`](../internal/pipeline/owner.go)). A bead filed not
+  ready carries the planner's questions; the lead answers them on the
+  board, and the dispatcher's planner replans that bead alone, with nobody
+  to talk to; "Plan it" sends a bead with nothing to answer
   ([`dispatch.RequestReplan`](../internal/dispatch/replan.go),
-  [`contract.Plan.ReplanScope`](../internal/contract/plan.go)).
+  [`contract.Plan.ReplanScope`](../internal/contract/plan.go)). An answer
+  that parks or closes the bead does so on the board, and the rounds of
+  questions are capped ([`pipeline.PlanSend`](../internal/pipeline/board.go)).
   It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
-  closes stale review follow-ups, makes the next item ready and adds ideas
-  within the repo's `.factory/charter.md`. It touches only beads nobody has
+  closes stale review follow-ups, makes the next small item ready, sends
+  the next bead it may not make ready to the planner, and adds ideas
+  within the repo's `.factory/charter.md`. It never touches a bead the lead
+  parked or must answer, and its sends to the planner count against a
+  limit like its ready beads, until the lead selects, parks or drops them
+  ([`pipeline.Sendable`](../internal/pipeline/owner.go),
+  [`pipeline.PlanSlots`](../internal/pipeline/refine.go)). It touches only beads nobody has
   queued; queued and in-flight ones it sees by title, so it can close a
   follow-up that repeats one
-  ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It makes ready and closes only beads the factory filed itself
+  ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It makes ready, rewrites and closes only beads the factory filed itself
   (follow-ups and its own ideas); it makes ready only small, risk-free ones
   ([`contract.Refine.Check`](../internal/contract/refine.go)). When nothing else is
   going, its beads may fill every run slot; while your work is queued or in

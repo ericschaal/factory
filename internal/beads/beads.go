@@ -35,6 +35,7 @@ const (
 	TierAdvanced   = beadtype.TierAdvanced
 	Ready          = beadtype.Ready
 	Replan         = beadtype.Replan
+	SetAside       = beadtype.SetAside
 	MetaKey        = beadtype.MetaKey
 )
 

@@ -233,11 +233,19 @@ func TestQuestionCheck(t *testing.T) {
 		{"commit", "I'll revert 2e4aa60 first.", "A", "reads as code"},
 		{"pick past the options", "I'll keep it.", "C", "not one of the 2 options"},
 	}
+	t.Run("an escalation parks nothing", func(t *testing.T) {
+		q := Question{Proposal: "I'll keep it.", Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y", Then: ThenPark}}, Pick: "A", Why: "w"}
+		var errs []string
+		q.check("/question", false, &errs)
+		if got := strings.Join(errs, "; "); !strings.Contains(got, "only the planner's questions") {
+			t.Errorf("errors %q", got)
+		}
+	})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: c.pick, Why: "w"}
 			var errs []string
-			q.check("/question", &errs)
+			q.check("/question", false, &errs)
 			got := strings.Join(errs, "; ")
 			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 				t.Errorf("errors %q, want %q", got, c.want)
