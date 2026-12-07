@@ -17,9 +17,12 @@ var (
 		Allow: []string{"Read", "Grep", "Glob", "Bash(bd show:*)", "Bash(bd list:*)", "Bash(git log:*)", "Bash(git status:*)",
 			"Bash(factory beads apply --schema)"},
 		Deny: []string{"Bash(bd comments add:*)"}}
-	globDenyPolicy  = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git * --force)"}}
-	globAllowPolicy = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash(git commit * --signoff)"}}
-	sessionPolicy   = Policy{Dir: "/w/repo", Tools: []string{"Write", "Read", "Bash"},
+	innerDenyPolicy  = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git * push:*)"}}
+	pushDenyPolicy   = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git push:*)"}}
+	innerAllowPolicy = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash(git * push:*)"}}
+	globDenyPolicy   = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash"}, Deny: []string{"Bash(git * --force)"}}
+	globAllowPolicy  = Policy{Dir: "/w/wt", Tools: []string{"Bash"}, Allow: []string{"Bash(git commit * --signoff)"}}
+	sessionPolicy    = Policy{Dir: "/w/repo", Tools: []string{"Write", "Read", "Bash"},
 		Allow: []string{"Edit(//w/plans/**)", "Read", "Bash(factory beads apply:*)"}}
 )
 
@@ -184,6 +187,20 @@ func TestJudge(t *testing.T) {
 		{"glob allow spans a newline in single quotes", globAllowPolicy, run("git commit -m 'a\nb' --signoff"), true},
 		{"glob allow spans a newline in double quotes", globAllowPolicy, run("git commit -m \"a\nb\" --signoff"), true},
 		{"glob allow stops at an unquoted newline", globAllowPolicy, run("git commit -m a\nrm -rf . --signoff"), false},
+
+		// A "*" between two words of a rule, against a command parseShell
+		// shortened.
+		{"inner * deny with a dropped git option", innerDenyPolicy, run("git -C dir push origin main"), false},
+		{"inner * deny with no word between", innerDenyPolicy, run("git push origin main"), false},
+		{"inner * deny with a word between", innerDenyPolicy, run("git foo push"), false},
+		{"inner * deny behind a wrapper", innerDenyPolicy, run("env git push"), false},
+		{"inner * deny keeps word boundaries", innerDenyPolicy, run("git pushx"), true},
+		{"inner * deny leaves other commands", innerDenyPolicy, run("git status"), true},
+		{"inner * deny catches an expansion", innerDenyPolicy, run("git $x"), false},
+		{"prefix deny with a dropped git option", pushDenyPolicy, run("git -C dir push origin main"), false},
+		{"prefix deny behind a wrapper", pushDenyPolicy, run("env git push"), false},
+		{"inner * allow needs a word between", innerAllowPolicy, run("git push origin main"), false},
+		{"inner * allow with a word between", innerAllowPolicy, run("git foo push origin main"), true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -226,6 +243,40 @@ func TestCommandMatch(t *testing.T) {
 		t.Run(c.spec+"/"+c.cmd, func(t *testing.T) {
 			if got := commandMatch(c.spec, c.cmd); got != c.want {
 				t.Fatalf("commandMatch(%q, %q) = %v", c.spec, c.cmd, got)
+			}
+		})
+	}
+}
+
+func TestGlobMatchEmptyInner(t *testing.T) {
+	cases := []struct {
+		pat, s string
+		want   bool
+	}{
+		{"git * push", "git push", true},
+		{"git * push", "git foo bar push", true},
+		{"git * push", "git pushx", false},
+		{"git * push", "gitpush", false},
+		{"git * push", "git xpush", false},
+		{"git * * push", "git push", true},
+		{"git * * push", "git a b push", true},
+		{"rm * -rf *", "rm -rf /", true},
+		{"rm * -rf *", "rm -rf", false},
+		{"git push *", "git push", false},
+		{"* push", "push", false},
+		{"git*push", "gitpush", true},
+		{"git *push", "git push", true},
+		{"git *push", "gitpush", false},
+		{"a.b * c", "a.b c", true},
+		{"a.b * c", "axb c", false},
+	}
+	for _, c := range cases {
+		t.Run(c.pat+"/"+c.s, func(t *testing.T) {
+			if got := globMatch(c.pat, c.s, true); got != c.want {
+				t.Fatalf("globMatch(%q, %q, true) = %v", c.pat, c.s, got)
+			}
+			if globMatch(c.pat, c.s, false) && !c.want {
+				t.Fatalf("globMatch(%q, %q, false) matches what the wider match does not", c.pat, c.s)
 			}
 		})
 	}
