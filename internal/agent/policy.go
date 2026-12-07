@@ -361,7 +361,7 @@ func parseBashSpec(spec string) bashSpec {
 func (b bashSpec) matches(cmd string) bool {
 	switch b.form {
 	case prefixSpec:
-		return cmd == b.text || strings.HasPrefix(cmd, b.text+" ")
+		return globStringMatch(b.text, cmd) || globStringMatch(b.text+" *", cmd)
 	case globSpec:
 		return globStringMatch(b.text, cmd)
 	}

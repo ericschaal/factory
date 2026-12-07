@@ -273,6 +273,9 @@ func TestDenyDynamicGlobAndExact(t *testing.T) {
 		{"exact matches dynamic arg", "git $x", false},
 		{"exact allows unrelated static", "git status", true},
 		{"middle wildcard matches quoted dynamics", `git "$a" "$b" push`, false},
+		{"middle wildcard matches a static word", "git foo push", false},
+		{"middle wildcard matches static words and arguments", "git foo bar push origin main", false},
+		{"middle wildcard needs the whole word", "git foo pushx", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
