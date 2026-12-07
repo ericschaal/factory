@@ -69,12 +69,10 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 
 func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready):
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Stage() != "":
 		return false
-	case b.Status == "deferred":
-		return true
 	}
-	return b.Status == "open" && b.Stage() == ""
+	return b.Status == "open" || b.Status == "deferred"
 }
 
 // Hash is a bead's content: what a move rewrites or decides on. A move is
