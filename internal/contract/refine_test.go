@@ -1,16 +1,57 @@
 package contract
 
 import (
-	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/schema"
 )
 
 func TestRefineSchema(t *testing.T) {
-	if s := schema.For[Refine](); !strings.Contains(s, `"moves"`) || !strings.Contains(s, `"ideas"`) {
+	if s := schema.For[Refine](); !strings.Contains(s, `"moves"`) || !strings.Contains(s, `"ideas"`) || !strings.Contains(s, `"risks"`) {
 		t.Fatalf("schema: %s", s)
+	}
+	bad := []byte(`{"moves":[{"id":"f-1","action":"update","reason":"r","spec":{"title":"t","description":"d","criteria":[],"design":"","size":"s","advanced":false,"priority":2,"risks":["bogus"]}}],"ideas":[],"notes":""}`)
+	if _, err := schema.Decode[Refine](bad); err == nil || !strings.Contains(err.Error(), "ci-workflows") {
+		t.Errorf("unknown risk decoded as %v, want enum error", err)
+	}
+}
+
+// Respec's risk enum and description match PlannedBead's and the factory's list.
+func TestRefineRisksMatchTheList(t *testing.T) {
+	rf, _ := reflect.TypeOf(Respec{}).FieldByName("Risks")
+	pf, _ := reflect.TypeOf(PlannedBead{}).FieldByName("Risks")
+	var names []string
+	for _, r := range beadtype.Risks {
+		names = append(names, r.Name)
+	}
+	if got := rf.Tag.Get("enum"); got != strings.Join(names, ",") {
+		t.Errorf("risks enum %q, want %q", got, strings.Join(names, ","))
+	}
+	if rf.Tag.Get("desc") != pf.Tag.Get("desc") {
+		t.Errorf("risks desc differs from PlannedBead:\ngot  %q\nwant %q", rf.Tag.Get("desc"), pf.Tag.Get("desc"))
+	}
+}
+
+func TestRespecRiskLabels(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		risks []string
+		want  []string
+	}{
+		{"none", nil, nil},
+		{"ci-workflows", []string{"ci-workflows"}, []string{beadtype.AllowWorkflows}},
+		{"another risk", []string{"security"}, []string{"risk:security"}},
+		{"multiple deduplicated", []string{"ci-workflows", "stored-data", "ci-workflows"}, []string{beadtype.AllowWorkflows, "risk:stored-data"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := (Respec{Risks: c.risks}).RiskLabels(); !slices.Equal(got, c.want) {
+				t.Errorf("RiskLabels(%v) = %v, want %v", c.risks, got, c.want)
+			}
+		})
 	}
 }
 
@@ -58,8 +99,12 @@ func TestRefineCheck(t *testing.T) {
 		{"advanced without a reason", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Advanced = true })}}}, "starting 'Advanced:'"},
 		{"ready the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "ready", Reason: "x", Spec: spec()}}}, "only the lead selects it"},
 		{"ready a size m bead", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Size = "m" })}}}, "only size s"},
-		{"ready with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "ready", Reason: "x", Spec: spec()}}}, "only the lead's select allows a risk"},
+		{"ready with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "ready", Reason: "x", Spec: spec()}}}, "changes CI workflows, which run with the repository's secrets); only the lead's select allows a risk"},
+		{"ready naming ci-workflows risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"ci-workflows"} })}}}, "changes CI workflows, which run with the repository's secrets); only the lead's select allows a risk"},
+		{"ready naming another risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"security"} })}}}, "touches security); only the lead's select allows a risk"},
 		{"update with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "update", Reason: "x", Spec: spec()}}}, ""},
+		{"update naming ci-workflows risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"ci-workflows"} })}}}, ""},
+		{"update naming another risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"stored-data"} })}}}, ""},
 		{"ready without spec", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x"}}}, "give a spec"},
 		{"close with spec", in, Refine{Moves: []Move{{ID: "b-1", Action: "close", Reason: "x", Spec: spec()}}}, "give a spec"},
 		{"close the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "close", Reason: "x"}}}, "not closable"},

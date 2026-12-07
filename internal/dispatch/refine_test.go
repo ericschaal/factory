@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -256,5 +257,82 @@ func TestRefineUpdateTier(t *testing.T) {
 				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
 			}
 		})
+	}
+}
+
+// An update move adds the label for each named risk and never removes a risk
+// label the bead already carries.
+func TestRefineUpdateRisks(t *testing.T) {
+	spec := func(risks ...string) *contract.Respec {
+		return &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: risks}
+	}
+	for _, c := range []struct {
+		name        string
+		labels      []string
+		risks       []string
+		add, remove []string
+	}{
+		{"ci-workflows adds allow:github", nil, []string{"ci-workflows"}, []string{"size:s", beadtype.AllowWorkflows}, nil},
+		{"other risk adds risk: label", nil, []string{"security"}, []string{"size:s", "risk:security"}, nil},
+		{"multiple risks", nil, []string{"ci-workflows", "stored-data"}, []string{"size:s", beadtype.AllowWorkflows, "risk:stored-data"}, nil},
+		{"omitting risks keeps existing risk labels", []string{beadtype.AllowWorkflows, "risk:security"}, nil, []string{"size:s"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
+			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.risks...)})
+			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
+				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
+			}
+		})
+	}
+}
+
+// Applying an update move writes risk labels to bd and leaves existing risk
+// labels in place when the spec names none.
+func TestApplyRefineRisks(t *testing.T) {
+	h := newHarness(t, 1, false)
+	mk := func(title string) string {
+		t.Helper()
+		id, err := h.bd.Create(h.ctx, "eric", title, "task", "3", "desc", []string{"discovered-from:" + h.source()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	ciBead := mk("Show failing test logs in CI")
+	secBead := mk("Rotate signing keys")
+	keepBead := mk("Already risky")
+	if err := h.bd.Update(h.ctx, keepBead, "eric", beads.Update{Add: []string{beadtype.AllowWorkflows, beadtype.RiskLabel("security")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := contract.RefineInput{Backlog: pipeline.Backlog(all), Ready: 1}
+	out := contract.Refine{
+		Moves: []contract.Move{
+			{ID: ciBead, Action: "update", Reason: "edits .github/", Spec: &contract.Respec{
+				Title: "Show failing test logs in CI", Description: "desc", Size: "s", Priority: 3, Risks: []string{"ci-workflows"}}},
+			{ID: secBead, Action: "update", Reason: "touches security", Spec: &contract.Respec{
+				Title: "Rotate signing keys", Description: "desc", Size: "s", Priority: 2, Risks: []string{"security"}}},
+			{ID: keepBead, Action: "update", Reason: "sharper spec", Spec: &contract.Respec{
+				Title: "Already risky, updated", Description: "desc", Size: "s", Priority: 2}},
+		},
+	}
+	if err := out.Check(in); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	h.d.applyRefine(h.ctx, h.r, "r-risks", in, out, "claude:sonnet", "s-1")
+
+	if b := h.show(ciBead); !b.Has(beadtype.AllowWorkflows) || b.Stage() != "" {
+		t.Errorf("ci bead: labels %v stage %q, want %s and no stage", b.Labels, b.Stage(), beadtype.AllowWorkflows)
+	}
+	if b := h.show(secBead); !b.Has(beadtype.RiskLabel("security")) || b.Stage() != "" {
+		t.Errorf("security bead: labels %v stage %q, want risk:security and no stage", b.Labels, b.Stage())
+	}
+	if b := h.show(keepBead); b.Title != "Already risky, updated" || !b.Has(beadtype.AllowWorkflows) || !b.Has(beadtype.RiskLabel("security")) {
+		t.Errorf("keep bead: title %q labels %v, want updated title and existing risk labels kept", b.Title, b.Labels)
 	}
 }

@@ -361,6 +361,7 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		case cur.Has(beads.TierAdvanced):
 			u.Remove = append(u.Remove, beads.TierAdvanced)
 		}
+		u.Add = append(u.Add, s.RiskLabels()...)
 	}
 	switch m.Action {
 	case "ready":

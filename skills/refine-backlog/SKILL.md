@@ -52,7 +52,15 @@ reads the reasons in the report, so make them say why.
   filed itself qualify (the brief marks them `the factory's`), only at size
   `s`, and never one whose labels name a risk (`risk:…`, or `allow:github`).
   The lead's own beads, and anything bigger or risky, wait for the lead to
-  select them: update them instead. A ready spec has:
+  select them: update them instead.
+
+  Factory-filed beads carry no risk labels when filed, so before making a bead
+  ready, check whether its change needs a risk from the schema's `risks` list
+  (for example, any edit under `.github/` is `ci-workflows`). If it does, do
+  not make it ready: use an `update` move that names those `risks` so the bead
+  waits for the lead to select it, and say so in `notes`.
+
+  A ready spec has:
   - a title that says the change;
   - a description of what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
@@ -73,9 +81,10 @@ reads the reasons in the report, so make them say why.
   theirs out. When nothing else is going, it can be several, so idle run
   slots get used. That is an upper bound, not a target: make ready only what
   is clearly worth doing.
-- **update**: rewrite a bead's spec or priority and leave it waiting. Use it
-  when two beads describe related work. Widen one bead's spec to cover both,
-  and close the other (if closable) as folded into it.
+- **update**: rewrite a bead's spec, priority or `risks` and leave it waiting.
+  Use it to record a risk a bead's change needs so the bead waits for the lead
+  to select it, or when two beads describe related work: widen one bead's spec
+  to cover both, and close the other (if closable) as folded into it.
 - **defer**: set aside an open bead that can wait.
 - **close**: only beads marked `closable`: the factory's own beads with
   nothing depending on them. Close one when it is already fixed,
