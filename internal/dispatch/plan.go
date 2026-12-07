@@ -35,19 +35,26 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) 
 	if err != nil {
 		return p, err
 	}
+	return p, checkPlan(ctx, r, p, "")
+}
+
+// checkPlan holds plan p against the repo's beads. replanning is the bead
+// the dispatcher's planner is replanning, which only that plan may groom.
+func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string) error {
 	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
 	if err != nil {
-		return p, err
+		return err
 	}
 	byID, byTitle := map[string]contract.Existing{}, map[string]contract.Existing{}
 	for _, b := range all {
-		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type, Assignee: b.Assignee}
+		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type, Assignee: b.Assignee,
+			Replanning: b.Has(beads.Replan) && b.ID != replanning}
 		byID[b.ID] = e
 		if b.Status != "closed" {
 			byTitle[strings.ToLower(strings.TrimSpace(b.Title))] = e
 		}
 	}
-	return p, p.Check(byID, byTitle)
+	return p.Check(byID, byTitle)
 }
 
 // ApplyPlan files and grooms a checked plan's beads into the Backlog,
@@ -72,7 +79,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 		if p.Adopt != nil && p.Adopt.Key == pb.Key {
 			branch = p.Adopt.Branch
 		}
-		spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Description,
+		spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Body(),
 			Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(), Parent: ref(pb.Parent)}
 		for _, d := range pb.Deps {
 			spec.Deps = append(spec.Deps, ref(d))
@@ -124,6 +131,11 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
 			}
 			u.IfStatus = cur.Status
+			// A groom ends a replan: checkPlan let only the replan's own
+			// plan groom the bead.
+			if cur.Has(beads.Replan) {
+				u.Remove = append(u.Remove, beads.Replan)
+			}
 			// The plan's gate replaces the one the bead had.
 			for _, l := range cur.Labels {
 				if (l == beads.Ready || cur.Adopts() != "" && l == beads.AdoptLabel(cur.Adopts())) && !slices.Contains(gate, l) {
@@ -136,7 +148,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 			ready = "yes"
 		}
 		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Mode: mode, Model: model, Session: session,
-			Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(p.Notes)}
+			Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(p.Notes), Planning: pb.Questions}
 		if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 			warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
 		} else if err != nil {

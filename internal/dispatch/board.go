@@ -126,6 +126,14 @@ func (b boardRepo) Answer(ctx context.Context, id, qid, choice, text string) (st
 	return Answer(ctx, b.Repo, id, text)
 }
 
+func (b boardRepo) Replan(ctx context.Context, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
+	return RequestReplan(ctx, b.Repo, id, seen, answers, note)
+}
+
+func (b boardRepo) TakeBack(ctx context.Context, id string) (string, error) {
+	return CancelReplan(ctx, b.Repo, id)
+}
+
 func (b boardRepo) Drop(ctx context.Context, id string) (string, error) {
 	return Drop(ctx, b.Repo, id)
 }

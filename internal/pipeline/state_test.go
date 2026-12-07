@@ -349,3 +349,33 @@ func TestStepHandedUp(t *testing.T) {
 		t.Errorf("the next implement run kept it: %q", s.HandedUp)
 	}
 }
+
+// A plan record sets the planner's questions; the lead's answers for it
+// count a round and wait for the planner, through a failed replan too.
+func TestStepPlanning(t *testing.T) {
+	q := []contract.Question{{Ask: "CSV or JSON?"}}
+	filed := ev(1, runrec.Doc{Skill: runrec.SkillPlan, Mode: "plan", Planning: q})
+	replan := Event{Answer: "1. CSV or JSON? CSV", Replan: true}
+	failed := ev(3, runrec.Doc{Mode: runrec.ModeReplan, Handoff: "the planner ran past the timeout"})
+	groomed := ev(4, runrec.Doc{Skill: runrec.SkillPlan, Mode: "groom"})
+	for _, tt := range []struct {
+		name             string
+		es               []Event
+		planning, rounds int
+		answer, failed   string
+	}{
+		{"filed", []Event{filed}, 1, 0, "", ""},
+		{"answered", []Event{filed, replan}, 1, 1, "1. CSV or JSON? CSV", ""},
+		{"replan failed", []Event{filed, replan, failed}, 1, 1, "1. CSV or JSON? CSV", "the planner ran past the timeout"},
+		{"sent again", []Event{filed, replan, failed, replan}, 1, 2, "1. CSV or JSON? CSV\n\n1. CSV or JSON? CSV", ""},
+		{"replanned", []Event{filed, replan, failed, groomed}, 0, 1, "", ""},
+		{"sent again unchanged", []Event{filed, replan, failed, {Replan: true}}, 1, 1, "1. CSV or JSON? CSV", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := fold(tt.es...)
+			if len(s.Planning) != tt.planning || s.PlanRounds != tt.rounds || s.Answer != tt.answer || s.ReplanFailed != tt.failed {
+				t.Errorf("%+v", s)
+			}
+		})
+	}
+}

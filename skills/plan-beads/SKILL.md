@@ -1,7 +1,7 @@
 ---
 name: plan-beads
 description: "Plan work with the team lead and file it as beads in the Backlog, groom existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, groomed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
-argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]"
+argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch> | replan <brief>]"
 ---
 
 # plan-beads
@@ -56,9 +56,16 @@ and you have.
 
 Ask only about goal, scope and risk, and only what reading could not settle.
 Before you ask, file what you have: each bead that needs no answer as
-ready, and each bead that waits on one as not ready, with its questions in a
-`## Open questions` section of its description. A question then outlives
-the conversation if the lead walks away, and their answer grooms the bead.
+ready, and each bead that waits on one as not ready, with its questions in
+the bead's `questions`. A question then outlives the conversation if the
+lead walks away: they can answer it later on the factory's board, and their
+answers come back to you to replan the bead (the replan mode below).
+
+Each filed question is the decision and why it matters (`ask`), what you
+will do if the lead says OK (`proposal`), two or three options, one of them
+the proposal, and which one you pick and why. Write the proposal and the
+options for a lead who has not read the code. Never put the questions in the
+description: the factory shows them there for people.
 
 Put all of a round's questions in one plain message, numbered, so the lead
 can answer them together, each with why it matters and what you recommend:
@@ -108,8 +115,8 @@ plan's schema says what each field holds; on top of that:
   relative to this skill's base directory).
 - A bead is not ready while its approach waits on the lead, or on a fact
   nobody has checked: how an outside tool behaves when neither you nor the
-  code shows it. File it not ready, with a `## Open questions` section in the
-  description that says what would make it ready.
+  code shows it. File it not ready, with the questions that would make it
+  ready. A ready bead asks nothing.
 - Mark a bead advanced only when a default model would likely get it wrong
   after reading the code, never for size alone. Most beads are not.
 
@@ -145,6 +152,23 @@ need that, say so and leave it out.
   you cannot tell what it is for, ask. Put `adopt` in the plan; when the lead
   selects the bead its PR is kept or one is opened, and the branch itself is
   never pushed to.
+
+- **replan**: the lead answered a bead's questions on the board, and nobody
+  is there to talk to. The argument is a brief: the bead, the questions you
+  asked, the lead's answers and note, the round, and its epic. Read the
+  checkout as usual; you have no factory tools. Return the plan as your
+  result, in the plan's schema, and the factory files it.
+  - Groom only that bead, by its `id`. If the answers make it too big for
+    one PR, make it an epic and file the slices under it; touch no other
+    bead.
+  - Record each answer where it shapes the bead (description, design or
+    criteria), so the implementer never needs the questions, and drop the
+    question.
+  - Make it ready if the answers settle it. Otherwise ask only what is still
+    open: never ask again what the lead answered, and follow their note. An
+    answer in their own words that leaves the choice to you is yours to make.
+  - In the last round, ask only what truly blocks the bead.
+  - Say in `notes` what you changed and why.
 
 With no argument, ask what to plan.
 

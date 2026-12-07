@@ -23,6 +23,7 @@ func TestBacklog(t *testing.T) {
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
 		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},     // waits for the lead's select
 		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}}, // the same, deferred
+		{ID: "p-1", Status: "open", Labels: []string{beadtype.Replan}},    // the planner replans it
 	}
 	got, own := map[string]bool{}, map[string]bool{}
 	for _, b := range Backlog(all) {

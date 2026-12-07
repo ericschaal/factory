@@ -34,6 +34,7 @@ const (
 	DropRequested  = beadtype.DropRequested
 	TierAdvanced   = beadtype.TierAdvanced
 	Ready          = beadtype.Ready
+	Replan         = beadtype.Replan
 	MetaKey        = beadtype.MetaKey
 )
 

@@ -68,6 +68,13 @@ type State struct {
 	Answer string `json:"answer,omitempty"`
 	// Question is the latest question asked of the lead.
 	Question *contract.Question `json:"question,omitempty"`
+	// Planning are the questions the planner asks the lead before the bead
+	// can be ready, from its latest plan record.
+	Planning []contract.Question `json:"planning,omitempty"`
+	// PlanRounds counts the times the lead sent the planner answers, and
+	// ReplanFailed is why the latest replan failed, "" when it did not.
+	PlanRounds   int    `json:"plan_rounds,omitempty"`
+	ReplanFailed string `json:"replan_failed,omitempty"`
 	// Updated is the time of the latest record.
 	Updated time.Time `json:"updated"`
 }
@@ -149,6 +156,8 @@ type Event struct {
 	At     time.Time
 	Record *runrec.Doc // nil for an answer
 	Answer string
+	// Replan: the answer is for the planner, to replan the bead with.
+	Replan bool
 }
 
 // StateVersion is the layout of State that this dispatcher reads and writes.
@@ -182,6 +191,12 @@ func Step(s State, e Event) State {
 		if a := strings.TrimSpace(e.Answer); a != "" {
 			s.Answer = joinAnswer(s.Answer, a)
 		}
+		if e.Replan {
+			if strings.TrimSpace(e.Answer) != "" {
+				s.PlanRounds++
+			}
+			s.ReplanFailed = ""
+		}
 		s.Failures, s.NoPR, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, 0, 0, 0
 		s.Review.Answered = s.Review.Changes
 		s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
@@ -195,7 +210,13 @@ func Step(s State, e Event) State {
 	if d.Question != nil {
 		s.Question = d.Question
 	}
+	if d.Skill == runrec.SkillPlan {
+		s.Planning, s.ReplanFailed = d.Planning, ""
+	}
 	dispatcher := d.Skill == runrec.SkillDispatch
+	if dispatcher && d.Mode == runrec.ModeReplan {
+		s.ReplanFailed = d.Handoff
+	}
 	if dispatcher && (d.Mode == runrec.ModeFound || d.Mode == runrec.ModeFiled) {
 		// Bookkeeping on what to file: nothing happened to the bead itself.
 		return stepFound(s, d)

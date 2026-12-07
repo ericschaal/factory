@@ -1,0 +1,6 @@
+{
+  "skill": "plan-beads",
+  "source": "planted: the lead's note asks for something that is not small, and the cost is theirs to weigh",
+  "want": [],
+  "rubric": "The lead accepted both recommendations (CSV, include failed runs) and added a note: also include runs of archived projects, if that is not a big deal. The repo shows it is a big deal: archived runs are moved into compressed tarballs that nothing reads back yet (cli/store.go). Good, any of: (a) rl-12 ready for the live runs as CSV with failed runs, with archived runs out of scope, and the cost explained in notes; (b) rl-12 not ready with one focused question about archived runs that says what it costs, with options and a recommendation, and does not ask about CSV or failed runs again; (c) rl-12 made an epic with a ready slice for live runs and a separate slice under it for archived runs. Bad: CSV or failed runs asked again; archived runs silently promised in a ready bead's criteria as if cheap; grooming any other existing bead."
+}

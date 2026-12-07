@@ -54,7 +54,7 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 
 func touchable(b *beadtype.Bead) bool {
 	switch {
-	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready):
+	case b.Assignee != "", b.Type == "epic", b.Has(beadtype.NeedsHuman), b.Has(beadtype.Ready), b.Has(beadtype.Replan):
 		return false
 	case b.Status == "deferred":
 		return true

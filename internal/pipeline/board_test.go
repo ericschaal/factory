@@ -113,3 +113,62 @@ func TestHistory(t *testing.T) {
 		t.Errorf("history %v, want %v", got, want)
 	}
 }
+
+func TestReplannable(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		b    beadtype.Bead
+		want string
+	}{
+		{"filed for planning", beadtype.Bead{Status: "open"}, ""},
+		{"ready", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, ""},
+		{"deferred", beadtype.Bead{Status: "deferred"}, ""},
+		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, "an epic"},
+		{"selected", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, "you selected it"},
+		{"held", beadtype.Bead{Status: "open", Assignee: "eric"}, "eric holds it"},
+		{"closed", beadtype.Bead{Status: "closed"}, "closed"},
+		{"replanning", beadtype.Bead{Status: "open", Labels: []string{beadtype.Replan}}, "replanning it already"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := Replannable(&tt.b)
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestReplanAnswer(t *testing.T) {
+	qs := []contract.Question{
+		{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}},
+		{Ask: "Include failed runs?", Pick: "B", Options: []contract.Option{{Choice: "Yes"}, {Choice: "No"}}},
+	}
+	head := "The lead's answers for the planner:\n\n"
+	for _, tt := range []struct {
+		name    string
+		as      []LeadAnswer
+		note    string
+		want    string
+		wantErr string
+	}{
+		{"options", []LeadAnswer{{Choice: "B"}, {Choice: "ok"}}, "", head + "1. CSV or JSON?\n   B) JSON\n2. Include failed runs?\n   OK, as you recommend: No\n", ""},
+		{"words and a skip", []LeadAnswer{{Text: " Both, CSV first "}, {}}, "Keep it small.", head + "1. CSV or JSON?\n   Both, CSV first\n\nKeep it small.\n", ""},
+		{"only a note", nil, "Split it per command.", head + "Split it per command.\n", ""},
+		{"nothing", []LeadAnswer{{}, {}}, " ", "", "answer a question"},
+		{"no such option", []LeadAnswer{{Choice: "C"}}, "", "", "no option C"},
+		{"too many", []LeadAnswer{{}, {}, {}}, "", "", "3 answers to 2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ReplanAnswer(qs, tt.as, tt.note)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("got %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("got %q, %v\nwant %q", got, err, tt.want)
+			}
+		})
+	}
+}

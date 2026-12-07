@@ -37,22 +37,26 @@ const (
 	ModeModel       = "model"       // the bead's model: label has no agent backend: escalated
 	ModeFound       = "found"       // CI passed after a flaky rerun: beads found to file
 	ModeFiled       = "filed"       // beads found earlier were filed
+	ModeReplan      = "replan"      // the planner could not replan a bead with the lead's answers
 )
 
 // Doc is a record.
 type Doc struct {
-	Run       string                 `json:"run"`
-	Skill     string                 `json:"skill"`
-	Mode      string                 `json:"mode"`
-	Model     string                 `json:"model"`
-	Session   string                 `json:"session"`
-	Started   time.Time              `json:"started"`
-	Ended     time.Time              `json:"ended"`
-	Outcome   string                 `json:"outcome"`
-	PR        string                 `json:"pr"`
-	Head      string                 `json:"head"`
-	Handoff   string                 `json:"handoff"`
-	Question  *contract.Question     `json:"question,omitempty"`
+	Run      string             `json:"run"`
+	Skill    string             `json:"skill"`
+	Mode     string             `json:"mode"`
+	Model    string             `json:"model"`
+	Session  string             `json:"session"`
+	Started  time.Time          `json:"started"`
+	Ended    time.Time          `json:"ended"`
+	Outcome  string             `json:"outcome"`
+	PR       string             `json:"pr"`
+	Head     string             `json:"head"`
+	Handoff  string             `json:"handoff"`
+	Question *contract.Question `json:"question,omitempty"`
+	// Planning are the questions a plan record leaves the bead asking the
+	// lead before it can be ready; none once it is.
+	Planning  []contract.Question    `json:"planning,omitempty"`
 	Review    *contract.ReviewRecord `json:"review,omitempty"`
 	Implement *contract.Implement    `json:"implement,omitempty"`
 	Rerun     *Rerun                 `json:"rerun,omitempty"`
@@ -96,6 +100,7 @@ type Write struct {
 	Run, Skill, Mode, Model, Session, Outcome, PR, Head, Handoff string
 	Started, Ended                                               time.Time
 	Question                                                     *contract.Question
+	Planning                                                     []contract.Question
 	Review                                                       *contract.ReviewRecord
 	Implement                                                    *contract.Implement
 	Rerun                                                        *Rerun
@@ -109,7 +114,7 @@ func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Infra: w.Infra}
+		Question: w.Question, Planning: w.Planning, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Infra: w.Infra}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}
@@ -168,6 +173,8 @@ func headline(d Doc) string {
 		return "The run ended without a result"
 	case ModeTimeout:
 		return "The run was stopped at the timeout"
+	case ModeReplan:
+		return "Replanning failed"
 	case ModeInterrupted:
 		return "The run was interrupted"
 	case ModeCI:

@@ -24,7 +24,7 @@ import (
 // under testdata/eval holds case.json and the files the run had next to its
 // brief.
 type evalCase struct {
-	Skill   string   `json:"skill"`   // implement-bead, review-pr or refine-backlog
+	Skill   string   `json:"skill"`   // implement-bead, review-pr, refine-backlog or plan-beads
 	Source  string   `json:"source"`  // the bead and run it was recorded from
 	Context string   `json:"context"` // what the run had already found, if the replay starts midway
 	Want    []string `json:"want"`    // the outcomes (author) or verdicts (reviewer) that pass; empty for a skill with no decision field
@@ -33,12 +33,15 @@ type evalCase struct {
 }
 
 // evalSkills is what each skill under eval returns: its schema and the field
-// that holds its decision ("" for none: the grader alone judges it), and the
-// pinned model it runs on by default.
-var evalSkills = map[string]struct{ schema, decision, model string }{
-	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First()},
-	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First()},
-	"refine-backlog": {RefineSchema, "", config.DefaultRepo().Models.Plan.First()},
+// that holds its decision ("" for none: the grader alone judges it), the
+// pinned model it runs on by default, and the mode its prompt starts with
+// before the brief's path, as the dispatcher runs it. plan-beads runs
+// unattended only to replan a bead.
+var evalSkills = map[string]struct{ schema, decision, model, mode string }{
+	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First(), ""},
+	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First(), ""},
+	"refine-backlog": {RefineSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
+	"plan-beads":     {PlanSchema, "", config.DefaultRepo().Models.Plan.First(), "replan "},
 }
 
 // evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs
@@ -172,7 +175,7 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
 	if !ok {
 		t.Fatalf("no eval backend for provider %q of %s", provider, pinned)
 	}
-	spec := agent.Spec{Dir: dir, Model: model, Skill: c.Skill, Prompt: filepath.Join(dir, "brief.md"),
+	spec := agent.Spec{Dir: dir, Model: model, Skill: c.Skill, Prompt: sk.mode + filepath.Join(dir, "brief.md"),
 		JSONSchema: sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{pluginDir}, PluginDir: pluginDir,
 		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: sys,
 		LogPath: filepath.Join(t.TempDir(), "run.log")}
@@ -250,21 +253,22 @@ func TestEvalModels(t *testing.T) {
 	review := evalSkills["review-pr"].model
 	implement := evalSkills["implement-bead"].model
 	refine := evalSkills["refine-backlog"].model
+	plan := evalSkills["plan-beads"].model
 	for _, tt := range []struct {
 		name, env string
 		want      map[string]string // nil for an error
 	}{
-		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review, "refine-backlog": refine}},
+		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review, "refine-backlog": refine, "plan-beads": plan}},
 		{"one skill", "review-pr=claude:claude-sonnet-5-5",
-			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine}},
+			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine, "plan-beads": plan}},
 		{"both skills, spaced", " review-pr=claude:claude-sonnet-5-5 , implement-bead=claude:claude-haiku-5-5 ",
-			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine}},
+			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine, "plan-beads": plan}},
 		{"agy", "review-pr=agy:gemini-4-neon-xhigh",
-			map[string]string{"implement-bead": implement, "review-pr": "agy:gemini-4-neon-xhigh", "refine-backlog": refine}},
+			map[string]string{"implement-bead": implement, "review-pr": "agy:gemini-4-neon-xhigh", "refine-backlog": refine, "plan-beads": plan}},
 		{"provider with no backend", "review-pr=nosuch:some-model", nil},
 		{"no provider", "review-pr=claude-sonnet-5-5", nil},
 		{"no model", "review-pr=claude:", nil},
-		{"unknown skill", "plan-beads=claude:claude-sonnet-5-5", nil},
+		{"unknown skill", "plan-ahead=claude:claude-sonnet-5-5", nil},
 		{"no skill", "claude:claude-sonnet-5-5", nil},
 		{"skill twice", "review-pr=claude:claude-sonnet-5-5,review-pr=claude:claude-haiku-5-5", nil},
 	} {

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -81,6 +82,12 @@ type BoardBead struct {
 	Ready    bool     `json:"ready,omitempty"`    // the planner judged it ready
 	Parent   string   `json:"parent,omitempty"`   // its epic
 	Epic     string   `json:"epic,omitempty"`     // its epic's title
+	// Questions counts the planner's questions waiting for the lead.
+	// Replanning: the planner is replanning it with the lead's answers;
+	// ReplanFailed is why the latest replan failed.
+	Questions    int    `json:"questions,omitempty"`
+	Replanning   bool   `json:"replanning,omitempty"`
+	ReplanFailed string `json:"replanFailed,omitempty"`
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
 	// Selectable: the lead may select it now. Seen is its content as the
@@ -102,6 +109,10 @@ func Board(b *beadtype.Bead, col string) BoardBead {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
 		}
+	}
+	if col == ColBacklog {
+		s, _, _ := LoadState(b) // an unreadable state shows no questions
+		v.Questions, v.Replanning, v.ReplanFailed = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed
 	}
 	if col == ColBacklog && v.Ready {
 		if _, err := Selectable(b); err != nil {
@@ -159,7 +170,16 @@ type BeadDetail struct {
 	Children    []Ref          `json:"children,omitempty"`
 	PR          string         `json:"pr,omitempty"`
 	Question    *BoardQuestion `json:"question,omitempty"`
-	History     []Entry        `json:"history,omitempty"`
+	// Planning are the planner's questions, and Answers what the lead last
+	// sent it, kept while the planner has not replanned with it.
+	Planning []BoardQuestion `json:"planning,omitempty"`
+	Answers  string          `json:"answers,omitempty"`
+	// NotReplannable is why the lead cannot send the planner answers now,
+	// "" when they can.
+	NotReplannable string `json:"notReplannable,omitempty"`
+	// Hash is the bead as the panel shows it, for a replan sent from it.
+	Hash    string  `json:"hash,omitempty"`
+	History []Entry `json:"history,omitempty"`
 }
 
 // Detail is b in full in column col, with its state s; title names the
@@ -177,14 +197,95 @@ func Detail(b *beadtype.Bead, col string, s State, title func(id string) string)
 		}
 	}
 	if q := s.Question; d.Waiting && q != nil && q.Proposal != "" {
-		bq := &BoardQuestion{ID: s.QuestionID(), Ask: q.Ask, Proposal: q.Proposal, Why: q.Why, Pick: q.Pick}
-		for i, o := range q.Options {
-			bq.Options = append(bq.Options, BoardOption{Letter: string(rune('A' + i)), Choice: o.Choice,
-				Consequence: o.Consequence, Waits: o.Lead == contract.LeadActs})
+		bq := boardQuestion(*q)
+		bq.ID = s.QuestionID()
+		d.Question = &bq
+	}
+	if col == ColBacklog {
+		for _, q := range s.Planning {
+			d.Planning = append(d.Planning, boardQuestion(q))
 		}
-		d.Question = bq
+		d.Answers, d.Hash = s.Answer, Hash(b)
+		if err := Replannable(b); err != nil {
+			d.NotReplannable = err.Error()
+		}
 	}
 	return d
+}
+
+func boardQuestion(q contract.Question) BoardQuestion {
+	bq := BoardQuestion{Ask: q.Ask, Proposal: q.Proposal, Why: q.Why, Pick: q.Pick}
+	for i, o := range q.Options {
+		bq.Options = append(bq.Options, BoardOption{Letter: string(rune('A' + i)), Choice: o.Choice,
+			Consequence: o.Consequence, Waits: o.Lead == contract.LeadActs})
+	}
+	return bq
+}
+
+// Replannable says why the lead cannot send bead b's planner answers, nil
+// when they can: only a Backlog bead nobody holds, and not an epic, which
+// is planned through its beads.
+func Replannable(b *beadtype.Bead) error {
+	switch {
+	case b.Type == "epic":
+		return errors.New("an epic is planned through its beads")
+	case b.Status == "closed":
+		return errors.New("it is closed")
+	case b.Stage() != "":
+		return errors.New("you selected it; only dropping it is left")
+	case b.Assignee != "":
+		return fmt.Errorf("%s holds it", b.Assignee)
+	case b.Has(beadtype.Replan):
+		return errors.New("the planner is replanning it already")
+	}
+	return nil
+}
+
+// LeadAnswer is the lead's answer to one of the planner's questions: "ok"
+// for the recommendation, an option's letter, or their own words.
+type LeadAnswer struct {
+	Choice string `json:"choice"`
+	Text   string `json:"text"`
+}
+
+// ReplanAnswer renders the lead's answers to the planner's questions qs,
+// in order, and their note, as the planner reads them. An answer may be
+// left out (no choice, no words), but not all of them with no note.
+func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string, error) {
+	if len(as) > len(qs) {
+		return "", fmt.Errorf("%d answers to %d questions; look again", len(as), len(qs))
+	}
+	var b strings.Builder
+	for i, a := range as {
+		q := qs[i]
+		var ans string
+		switch t := strings.TrimSpace(a.Text); {
+		case a.Choice == "ok":
+			o, _ := q.Choice(q.Pick)
+			ans = "OK, as you recommend: " + o.Choice
+		case a.Choice != "":
+			o, ok := q.Choice(a.Choice)
+			if !ok {
+				return "", fmt.Errorf("question %d has no option %s", i+1, a.Choice)
+			}
+			ans = a.Choice + ") " + o.Choice
+		case t != "":
+			ans = t
+		default:
+			continue
+		}
+		fmt.Fprintf(&b, "%d. %s\n   %s\n", i+1, strings.Join(strings.Fields(q.Ask), " "), ans)
+	}
+	if n := strings.TrimSpace(note); n != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(n + "\n")
+	}
+	if b.Len() == 0 {
+		return "", errors.New("answer a question or say what to change")
+	}
+	return "The lead's answers for the planner:\n\n" + b.String(), nil
 }
 
 // History is a bead's events and comments, newest first. An event that only
