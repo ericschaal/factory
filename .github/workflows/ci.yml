@@ -51,8 +51,10 @@ jobs:
       - name: go test
         run: |
           log="$RUNNER_TEMP/test.log"
+          set +o pipefail
           go test -race -count=1 -v ./... 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
+          set -o pipefail
           bd=0
           if grep -- 'bd not installed' "$log"; then
             echo 'bd was not installed, so the end-to-end tests did not run'
@@ -60,7 +62,7 @@ jobs:
           fi
           if [ "$status" -ne 0 ]; then
             echo "===== go test failed (exit $status) ====="
-            grep -E -B30 -A5 -- '^\s*--- FAIL|^FAIL\s|^panic:|\[build failed\]' "$log" || true
+            grep -E -B30 -A5 -- '^[[:space:]]*--- FAIL:|^FAIL[[:space:]]|^panic:|^fatal error:|\[build failed\]|^# [^[:space:]]+ \[[^[:space:]]+\.test\]$' "$log" || true
             exit "$status"
           fi
           exit "$bd"
