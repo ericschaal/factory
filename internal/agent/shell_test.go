@@ -22,7 +22,7 @@ func TestParseShell(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := parseShell(c.line).commands; !reflect.DeepEqual(got, c.want) {
+			if got := parseShell(c.line).texts(); !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("parseShell(%q) = %q, want %q", c.line, got, c.want)
 			}
 		})
@@ -55,8 +55,8 @@ func TestParseShellScript(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := parseShell(c.line)
-			if !reflect.DeepEqual(got.commands, c.want) || got.opaque != c.opaque {
-				t.Fatalf("parseShell(%q) = %q, opaque %v; want %q, opaque %v", c.line, got.commands, got.opaque, c.want, c.opaque)
+			if !reflect.DeepEqual(got.texts(), c.want) || got.opaque != c.opaque {
+				t.Fatalf("parseShell(%q) = %q, opaque %v; want %q, opaque %v", c.line, got.texts(), got.opaque, c.want, c.opaque)
 			}
 		})
 	}
@@ -176,10 +176,10 @@ func TestParseShellBypasses(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			got := parseShell(c.line)
 			if got.opaque != c.opaque {
-				t.Errorf("parseShell(%q).opaque = %v, want %v (commands: %q)", c.line, got.opaque, c.opaque, got.commands)
+				t.Errorf("parseShell(%q).opaque = %v, want %v (commands: %q)", c.line, got.opaque, c.opaque, got.texts())
 			}
 			if ok, why := shellPolicy.Judge(run(c.line)); ok {
-				t.Fatalf("shellPolicy.Judge(%q) allowed, want refused (commands: %q, opaque: %v)", c.line, got.commands, got.opaque)
+				t.Fatalf("shellPolicy.Judge(%q) allowed, want refused (commands: %q, opaque: %v)", c.line, got.texts(), got.opaque)
 			} else if why == "" {
 				t.Fatal("a refusal must say why")
 			}
