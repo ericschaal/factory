@@ -294,6 +294,10 @@ func Replannable(b *beadtype.Bead) error {
 	return nil
 }
 
+// PlanItAgain is what the lead sends for a bead the planner asked nothing
+// about, when they have nothing to add.
+const PlanItAgain = "Nothing to add: make it ready if the repo settles it, else ask only what blocks it."
+
 // LeadAnswer is the lead's answer to one of the planner's questions: "ok"
 // for the recommendation, an option's letter, or their own words.
 type LeadAnswer struct {
@@ -303,7 +307,8 @@ type LeadAnswer struct {
 
 // ReplanAnswer renders the lead's answers to the planner's questions qs,
 // in order, and their note, as the planner reads them. An answer may be
-// left out (no choice, no words), but not all of them with no note.
+// left out (no choice, no words), but not all of them with no note, unless
+// the planner asked nothing: then the lead only asks it to plan the bead.
 func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string, error) {
 	if len(as) > len(qs) {
 		return "", fmt.Errorf("%d answers to %d questions; look again", len(as), len(qs))
@@ -334,6 +339,9 @@ func ReplanAnswer(qs []contract.Question, as []LeadAnswer, note string) (string,
 			b.WriteString("\n")
 		}
 		b.WriteString(n + "\n")
+	}
+	if b.Len() == 0 && len(qs) == 0 {
+		b.WriteString(PlanItAgain + "\n")
 	}
 	if b.Len() == 0 {
 		return "", errors.New("answer a question or say what to change")

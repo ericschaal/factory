@@ -21,35 +21,38 @@ import (
 // tickRepo is one pass over one repo: recover, drop, observe, decide, act,
 // start, close finished epics, clean up after closed beads.
 func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
-	inProgress, err := r.BD.List(ctx, "in_progress", "")
+	notClosed, err := r.BD.List(ctx, "", "")
 	if err != nil {
 		d.logf("%s: bd unavailable, skipping this tick: %v", r.Name, err)
 		return
 	}
+	inProgress := pipeline.WithStatus(notClosed, "in_progress")
 	d.heartbeat(ctx, r)
-	d.recover(ctx, r, inProgress)
-	dropping := d.dropRequested(ctx, r)
-	d.noticeNewBeads(ctx, r)
+	if d.recover(ctx, r, inProgress) {
+		// A bead whose lost run was reaped may be droppable now.
+		if fresh, err := r.BD.List(ctx, "", ""); err == nil {
+			notClosed = fresh
+		}
+	}
+	dropping := d.dropRequested(ctx, r, pipeline.DropRequests(notClosed))
+	d.noticeNewBeads(r, notClosed)
 
-	open, err := r.BD.List(ctx, "open", "")
+	// Recovery and drops may have moved beads since: list the ones the steps
+	// below work on again.
+	pending, err := r.BD.List(ctx, "open,blocked", "")
 	if err != nil {
 		d.logf("%s: bd list: %v", r.Name, err)
 		return
 	}
+	open, blocked := pipeline.WithStatus(pending, "open"), pipeline.WithStatus(pending, "blocked")
 	fetched := r.fetch(ctx) == nil
 	if !fetched {
 		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
 	}
 
 	// Busy areas: a live run's, and those with a PR in flight, including
-	// beads waiting on the lead or held by hand. Reusing inProgress avoids
-	// listing it twice; a bead dropped earlier in this tick may keep its
-	// area busy until the next tick.
-	blocked, err := r.BD.List(ctx, "blocked", "")
-	if err != nil {
-		d.logf("%s: bd list: %v", r.Name, err)
-		return
-	}
+	// beads waiting on the lead or held by hand. A bead dropped earlier in
+	// this tick may keep its area busy until the next tick.
 	busy := pipeline.BusyAreas(slices.Concat(inProgress, blocked, open))
 	for _, lr := range d.liveIn(r) {
 		pipeline.Hold(busy, lr.bead)
@@ -216,14 +219,9 @@ func (d *Dispatcher) removeLeftover(ctx context.Context, r *Repo, id, branch str
 // once; its end frees any claim it holds (finish) and a later tick drops the
 // bead. Another claim is waited for. The lead hears once when a drop is done
 // (a dropped bead is closed and no longer listed), and once per distinct error
-// while it fails. It returns the beads it listed, as listed: those it drops
-// were not closed yet at the start of the tick.
-func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo) []beads.Bead {
-	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.DropRequested)
-	if err != nil {
-		d.logf("%s: bd list drop requests: %v", r.Name, err)
-		return nil
-	}
+// while it fails. bs are the beads the tick listed with drop-requested, after
+// recovery; it returns them as listed.
+func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead) []beads.Bead {
 	for i := range bs {
 		b := &bs[i]
 		live := d.runsOn(r, b.ID)
@@ -641,13 +639,10 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind
 	d.send(ctx, n.Message())
 }
 
-// noticeNewBeads logs bead.filed once per bead created since the log began.
-func (d *Dispatcher) noticeNewBeads(ctx context.Context, r *Repo) {
-	all, err := r.BD.List(ctx, "", "")
-	if err != nil {
-		return
-	}
-	for _, b := range all {
+// noticeNewBeads logs bead.filed once per bead in listed created since the
+// log began.
+func (d *Dispatcher) noticeNewBeads(r *Repo, listed []beads.Bead) {
+	for _, b := range listed {
 		if b.CreatedAt.After(r.Log.First) && !b.Has(beads.DropRequested) && !r.Log.SeenEvent(b.ID, events.BeadFiled) {
 			_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadFiled, Detail: strings.Join(b.Labels, " ")})
 		}

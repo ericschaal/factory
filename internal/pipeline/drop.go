@@ -65,6 +65,11 @@ func Undropped(bs []beadtype.Bead) []beadtype.Bead {
 	return slices.DeleteFunc(slices.Clone(bs), func(b beadtype.Bead) bool { return b.Has(beadtype.DropRequested) })
 }
 
+// DropRequests is the beads in bs the lead asked to drop, in a new slice.
+func DropRequests(bs []beadtype.Bead) []beadtype.Bead {
+	return slices.DeleteFunc(slices.Clone(bs), func(b beadtype.Bead) bool { return !b.Has(beadtype.DropRequested) })
+}
+
 // DropLabels are the pipeline labels on b to strip when it is dropped: any
 // stage: label, drop-requested, needs-human and ready. Other labels (area:, size:,
 // tier:, …) stay.
