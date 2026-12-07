@@ -34,7 +34,9 @@ func TestWriteConfigKeepsEdits(t *testing.T) {
 	p := filepath.Join(dir, ".factory", "config.toml")
 	b, _ := os.ReadFile(p)
 	edited := strings.Replace(string(b), `test = "make test"`, `test = "cargo xtask check"`, 1)
-	os.WriteFile(p, []byte(edited), 0o644)
+	if err := os.WriteFile(p, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	d.MergeMethods = []string{"squash", "merge"}
 	if err := writeConfig(dir, d); err != nil {
 		t.Fatal(err)
@@ -66,7 +68,9 @@ func TestWrittenConfigLoads(t *testing.T) {
 
 func TestIgnoreIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("target/"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("target/"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		if err := ignore(dir, ".factory/events.jsonl", ".factory/runs/"); err != nil {
 			t.Fatal(err)

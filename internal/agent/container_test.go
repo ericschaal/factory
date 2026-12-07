@@ -476,7 +476,7 @@ printf '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","r
 
 // needDocker skips the test under -short, or when there is no docker daemon
 // to talk to.
-func needDocker(t *testing.T) container.Docker {
+func needDocker(t *testing.T) container.Docker { //nolint:unparam // the caller takes its client from the check that skips without one
 	t.Helper()
 	if testing.Short() {
 		t.Skip("docker test skipped under -short")

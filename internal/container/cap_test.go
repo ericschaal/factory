@@ -47,7 +47,7 @@ func TestOutputCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Docker{Bin: bin}
-	n := func(i int) string { return strconv.Itoa(i) }
+	n := strconv.Itoa
 	for name, c := range map[string]struct {
 		stdout, stderr int
 		err            bool

@@ -258,7 +258,7 @@ func prPrelude(v View, stage string, p Policy) Action {
 		return a
 	}
 	if conflicting(v.PR) {
-		return toChanges(stage, p.DefaultBranch, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
+		return toChanges(stage, runrec.ModeUpdate, UpdateHandoff(p.DefaultBranch), "conflicts with "+p.DefaultBranch)
 	}
 	return nil
 }
@@ -286,7 +286,7 @@ func closedDrop(pr *ghtype.PR) Drop {
 
 func conflicting(pr *ghtype.PR) bool { return pr != nil && pr.Mergeable == ghtype.MergeableConflicting }
 
-func toChanges(from, base, mode, handoff, detail string) Move {
+func toChanges(from, mode, handoff, detail string) Move {
 	ev := events.CIFailed
 	if mode == runrec.ModeUpdate {
 		ev = events.PRConflict

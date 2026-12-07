@@ -2,8 +2,10 @@ package contract
 
 import (
 	"fmt"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"slices"
 	"strings"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 // Backlog refinement is the product owner's second job, next to planning: it
@@ -73,7 +75,7 @@ type Refine struct {
 // Move is one change to a backlog bead.
 type Move struct {
 	ID     string  `json:"id" min:"1" desc:"A bead in the brief's backlog."`
-	Action string  `json:"action" enum:"ready,update,plan,defer,close" desc:"ready: spec it fully and queue it; only a bead the factory filed, size s, with no risk. update: rewrite its spec or priority, leave it waiting; only a bead the factory filed. plan: send it to the planner, who makes it ready or asks the lead; for a bead worth doing next that you may not make ready. defer: set it aside. close: only a closable bead."`
+	Action string  `json:"action" enum:"ready,update,plan,defer,close" desc:"ready: spec it fully and queue it; only a bead the factory filed, size s, with no risk. update: rewrite its spec, priority or risks, leave it waiting; only a bead the factory filed. plan: send it to the planner, who makes it ready or asks the lead; for a bead worth doing next that you may not make ready. defer: set it aside. close: only a closable bead."`
 	Reason string  `json:"reason" min:"1" desc:"Why, in one line the lead reads in the report."`
 	Spec   *Respec `json:"spec,omitempty" desc:"The bead as it should be: required for ready and update, absent otherwise."`
 }
@@ -87,6 +89,7 @@ type Respec struct {
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
+	Risks       []string `json:"risks,omitempty" enum:"ci-workflows,stored-data,dependency,security,deletes-data" desc:"What the change needs the lead to allow: ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds one), security, deletes-data. Selecting the bead allows exactly these; empty for none."`
 }
 
 // Idea is a new bead refinement files, deferred, within the charter.
@@ -138,7 +141,11 @@ func (r Refine) Check(in RefineInput) error {
 			if m.Spec != nil && m.Spec.Size != "s" {
 				add("%s/spec/size: the factory selects only size s beads; split it or leave it for the lead", at)
 			}
-			if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
+			labels := b.Labels
+			if m.Spec != nil && len(m.Spec.Risks) > 0 {
+				labels = append(slices.Clone(labels), m.Spec.RiskLabels()...)
+			}
+			if risks := beadtype.RiskWords(labels); len(risks) > 0 {
 				add("%s: %s names a risk (it %s); only the lead's select allows a risk, so leave it for the lead", at, m.ID, strings.Join(risks, "; it "))
 			}
 			if ready == in.Ready+1 {
@@ -204,6 +211,17 @@ func (r Refine) Check(in RefineInput) error {
 // Acceptance renders the criteria as the bead's checklist.
 func (s Respec) Acceptance() string {
 	return PlannedBead{Criteria: s.Criteria}.Acceptance()
+}
+
+// RiskLabels are the bead labels for the risks s names.
+func (s Respec) RiskLabels() []string {
+	var out []string
+	for _, r := range s.Risks {
+		if l := beadtype.RiskLabel(r); !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Brief renders the input as the refinement run reads it.

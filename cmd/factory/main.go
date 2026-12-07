@@ -55,16 +55,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var c cli
-	k := newParser(&c, ctx)
+	k := newParser(ctx, &c)
 	kc, err := parse(k, os.Args[1:])
 	exitOnParseError(k, err)
 	if err := kc.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "factory:", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:gocritic // stop only unregisters the signal handler, and the process is exiting
 	}
 }
 
-func newParser(c *cli, ctx context.Context, opts ...kong.Option) *kong.Kong {
+func newParser(ctx context.Context, c *cli, opts ...kong.Option) *kong.Kong {
 	return kong.Must(c, append([]kong.Option{
 		kong.Name("factory"),
 		kong.Description("Runs the dispatcher and its controls."),

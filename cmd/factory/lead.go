@@ -22,7 +22,7 @@ import (
 type statusCmd struct{}
 
 func (statusCmd) Run(ctx context.Context) error {
-	g, repos, err := load(ctx, false)
+	g, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -43,14 +43,14 @@ func loadRules(ctx context.Context, repos []*dispatch.Repo, w io.Writer) {
 
 type pauseCmd struct{}
 
-func (pauseCmd) Run(ctx context.Context) error { return setPaused(ctx, true) }
+func (pauseCmd) Run() error { return setPaused(true) }
 
 type resumeCmd struct{}
 
-func (resumeCmd) Run(ctx context.Context) error { return setPaused(ctx, false) }
+func (resumeCmd) Run() error { return setPaused(false) }
 
-func setPaused(ctx context.Context, paused bool) error {
-	_, repos, err := load(ctx, false)
+func setPaused(paused bool) error {
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ type answerCmd struct {
 }
 
 func (c answerCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ type dropCmd struct {
 }
 
 func (c dropCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ type selectCmd struct {
 // Run selects each bead in turn and says what it did; a bead that cannot
 // be selected is reported and the rest still go.
 func (c selectCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ type boardCmd struct{}
 // the key in it, in this terminal only. The key lives as long as this
 // process: stopping it locks every page it served.
 func (boardCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}

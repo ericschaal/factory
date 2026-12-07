@@ -305,7 +305,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 		ctrl = &config.Control{Cap: 1}
 	}
 	d.probeLimits(ctx, ctrl)
-	d.resumeAfterLimit(ctx, ctrl)
+	d.resumeAfterLimit(ctrl)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
@@ -320,7 +320,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 // snapshot c only says whether to look: a run may have set a later limit
 // since, so the limits to clear are chosen again from the state being
 // updated.
-func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
+func (d *Dispatcher) resumeAfterLimit(c *config.Control) {
 	if len(pipeline.ExpiredLimits(c.Limits, d.Now())) == 0 {
 		return
 	}

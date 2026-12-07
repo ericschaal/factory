@@ -41,8 +41,7 @@ func TestAgyArgs(t *testing.T) {
 func TestAgyPrompt(t *testing.T) {
 	plugin := t.TempDir()
 	dir := filepath.Join(plugin, "skills", "review-pr")
-	os.MkdirAll(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: review-pr\n---\n\n# review-pr\n\nReview it.\n"), 0o644)
+	writeFile(t, filepath.Join(dir, "SKILL.md"), "---\nname: review-pr\n---\n\n# review-pr\n\nReview it.\n")
 	cases := []struct {
 		name string
 		s    Spec
@@ -87,7 +86,9 @@ func TestAgyPromptOtherSkills(t *testing.T) {
 	write("review-pr", "---\nname: review-pr\ndescription: Review a PR.\n---\n\nReview it.\n")
 	creator := write("skill-creator", "---\nname: skill-creator\ndescription: Create new skills.\n---\n\nCreate.\n")
 	folded := write("folded-skill", "---\nname: folded-skill\ndescription: >\n  Quality review\n  of a change.\n---\n\nLook.\n")
-	os.MkdirAll(filepath.Join(plugin, "skills", "no-skill-md"), 0o755)
+	if err := os.MkdirAll(filepath.Join(plugin, "skills", "no-skill-md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	got, err := agyPrompt(Spec{PluginDir: plugin, Skill: "review-pr", Prompt: "/b.md"})
 	if err != nil {
@@ -300,7 +301,7 @@ func TestAgyStartReinstallsHook(t *testing.T) {
 		run.Wait()
 	}
 	start("r1")
-	os.WriteFile(a.HooksFile, []byte(`{"lint":{"PostToolUse":[]}}`), 0o644)
+	writeFile(t, a.HooksFile, `{"lint":{"PostToolUse":[]}}`)
 	start("r2")
 	b, err := os.ReadFile(a.HooksFile)
 	if err != nil || !strings.Contains(string(b), "hook pretool") || !strings.Contains(string(b), "lint") {

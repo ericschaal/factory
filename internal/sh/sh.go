@@ -82,7 +82,7 @@ func RunEnv(ctx context.Context, dir string, env []string, stdin []byte, name st
 	err := cmd.Run()
 	if err != nil {
 		code := -1
-		if ee, ok := err.(*exec.ExitError); ok {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			code = ee.ExitCode()
 		}
 		return out.Bytes(), &Error{Cmd: name + " " + strings.Join(args, " "), Code: code, Stderr: errb.String() + out.String(), Err: err}
@@ -92,7 +92,7 @@ func RunEnv(ctx context.Context, dir string, env []string, stdin []byte, name st
 
 // Code returns a command error's exit code, or 0.
 func Code(err error) int {
-	if e, ok := err.(*Error); ok {
+	if e, ok := errors.AsType[*Error](err); ok {
 		return e.Code
 	}
 	return 0

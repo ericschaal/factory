@@ -307,7 +307,7 @@ func DryRun(ctx context.Context, repo string, d *Detected, out io.Writer) error 
 			if len(tail) > 2000 {
 				tail = tail[len(tail)-2000:]
 			}
-			return fmt.Errorf("%s failed after %s: %v\n%s", c.name, time.Since(start).Round(time.Second), err, tail)
+			return fmt.Errorf("%s failed after %s: %w\n%s", c.name, time.Since(start).Round(time.Second), err, tail)
 		}
 		fmt.Fprintf(out, "  %s passed in %s\n", c.name, time.Since(start).Round(time.Second))
 	}

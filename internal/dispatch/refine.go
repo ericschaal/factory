@@ -204,7 +204,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 	d.mu.Unlock()
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
-		d.pauseForLimit(ctx, r.Cfg.Models.Plan.First(), limit)
+		d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
 	}
 	if failure != "" {
 		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
@@ -361,6 +361,7 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		case cur.Has(beads.TierAdvanced):
 			u.Remove = append(u.Remove, beads.TierAdvanced)
 		}
+		u.Add = append(u.Add, s.RiskLabels()...)
 	}
 	switch m.Action {
 	case "ready":

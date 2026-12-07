@@ -248,7 +248,7 @@ func TestPRBodyAndReply(t *testing.T) {
 	if got := Section(done(ch, "h1").PRBody(ch, []string{"b-10", "b-9"}), "Filed"); got != "b-10, b-9" {
 		t.Errorf("filed after a rewrite: %q", got)
 	}
-	reply := done(ch, "h1").Reply(ch, "<!-- m -->")
+	reply := done(ch, "h1").Reply("<!-- m -->")
 	if !strings.Contains(reply, "4. fixed — fixed") || !strings.Contains(reply, "<!-- m -->") {
 		t.Errorf("reply:\n%s", reply)
 	}

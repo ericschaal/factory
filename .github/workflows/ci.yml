@@ -21,6 +21,9 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go tool staticcheck ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
       # The end-to-end tests in internal/dispatch skip without bd. They run it
       # with --proxied-server, which spawns dolt from PATH, and their git
       # commits need an identity.

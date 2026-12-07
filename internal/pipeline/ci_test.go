@@ -51,7 +51,7 @@ func running(v View) View {
 	return v
 }
 
-func inWorkflow(v View, workflow, name string) View {
+func inWorkflow(v View, workflow, name string) View { //nolint:unparam // the cases name both workflows to compare them
 	v.CI.Failed[0].WorkflowName = workflow
 	v.CI.Failed[0].Name = name
 	return v
