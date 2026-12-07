@@ -439,6 +439,7 @@ func wordsMayMatch(pat []string, prefix bool, cmdWords []shellWord) bool {
 	}
 	cur := make([]bool, len(pat)+1)
 	cur[0] = true
+	skipStars(pat, cur)
 	for _, w := range cmdWords {
 		next := make([]bool, len(pat)+1)
 		for j := 0; j <= len(pat); j++ {
@@ -473,12 +474,24 @@ func wordsMayMatch(pat []string, prefix bool, cmdWords []shellWord) bool {
 				}
 			}
 		}
+		skipStars(pat, next)
 		cur = next
 		if prefix && cur[len(pat)] {
 			return true
 		}
 	}
 	return cur[len(pat)]
+}
+
+// skipStars marks the states reachable from the ones in reach without using
+// up a command word: a standalone "*" in a rule also matches no words, so
+// `git "$x"` cannot slip a push past `git * push`.
+func skipStars(pat []string, reach []bool) {
+	for j, p := range pat {
+		if reach[j] && p == "*" {
+			reach[j+1] = true
+		}
+	}
 }
 
 // globWordsMayMatch reports whether cmdWords could expand into a command string
