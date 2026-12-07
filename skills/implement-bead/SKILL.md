@@ -78,7 +78,11 @@ The brief says why the bead is back:
   failure is a timeout or race), change nothing and return `flaky` with the
   checks and your evidence. The dispatcher reruns the failed jobs first and
   files a bead for the flake only if the rerun passes; if it fails again,
-  the bead comes back to you.
+  the bead comes back to you. When the base branch had moved on, the brief
+  also says the dispatcher merged it in: run the tests first, since a
+  failure the base has fixed is gone, and return `done` rather than
+  `flaky`, so CI runs on the merged head. Never ask the lead to update the
+  branch or wait for the base: the merge is already in your worktree.
 - **Update from the base branch**: the dispatcher has merged it in, or
   stopped on conflicts. Resolve them inside the bead's scope (escalate if one
   needs a decision outside it), commit the merge, run the tests. No rebase.

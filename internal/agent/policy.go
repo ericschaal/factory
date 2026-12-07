@@ -400,7 +400,7 @@ func globStringMatch(pat, s string) bool {
 	for i := range parts {
 		parts[i] = regexp.QuoteMeta(parts[i])
 	}
-	re, err := regexp.Compile("^" + strings.Join(parts, ".*") + "$")
+	re, err := regexp.Compile("(?s)^" + strings.Join(parts, ".*") + "$")
 	return err == nil && re.MatchString(s)
 }
 
