@@ -17,25 +17,25 @@ import (
 
 func TestParseLog(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
-	os.WriteFile(p, []byte(`No conversation found with session ID: abc
+	writeFile(t, p, `No conversation found with session ID: abc
 {"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"abc","errors":["No conversation found with session ID: abc"]}
-`), 0o644)
+`)
 	var r agentrun.Result
 	parseLog(p, &r, time.Now())
 	if !errors.Is(r.Err, agentrun.ErrSessionNotFound) || !r.IsError || (limitOf(r) != nil) {
 		t.Fatalf("%+v", r)
 	}
-	os.WriteFile(p, []byte(`{"type":"assistant"}
+	writeFile(t, p, `{"type":"assistant"}
 {"type":"result","is_error":true,"result":"Claude AI usage limit reached|1796200000","session_id":"s"}
-`), 0o644)
+`)
 	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if limitOf(r) == nil || resetOf(r).Unix() != 1796200000 {
 		t.Fatalf("%+v", r)
 	}
 	// A limit word in the agent's normal final message is not a limit.
-	os.WriteFile(p, []byte(`{"type":"result","is_error":false,"result":"Added retry for the rate limit response","session_id":"s"}
-`), 0o644)
+	writeFile(t, p, `{"type":"result","is_error":false,"result":"Added retry for the rate limit response","session_id":"s"}
+`)
 	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if limitOf(r) != nil {
@@ -47,30 +47,30 @@ func TestParseLog(t *testing.T) {
 // the wording matched no pattern, so the run read as "no result".
 func TestParseLogUsageLimit(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
-	os.WriteFile(p, []byte(`{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+	writeFile(t, p, `{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
 {"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400,"rateLimitType":"five_hour"},"session_id":"s"}
 {"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)"}]},"error":"rate_limit","session_id":"s"}
 {"type":"result","subtype":"success","is_error":true,"api_error_status":429,"api_error_type":"rate_limit_error","api_error":"usage_limit_reached","result":"You've hit your 5-hour limit · resets 4:30pm (Europe/Paris)","session_id":"s"}
-`), 0o644)
+`)
 	var r agentrun.Result
 	parseLog(p, &r, time.Now())
 	if limitOf(r) == nil || resetOf(r).Unix() != 1796225400 {
 		t.Fatalf("%+v", r)
 	}
 	// Typed error with a wording no pattern knows, and no event: still a limit.
-	os.WriteFile(p, []byte(`{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"agentrun.Quota spent","session_id":"s"}
-`), 0o644)
+	writeFile(t, p, `{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"agentrun.Quota spent","session_id":"s"}
+`)
 	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if limitOf(r) == nil {
 		t.Fatalf("%+v", r)
 	}
 	// A limit hit earlier, then a resumed turn that succeeds: not a limit.
-	os.WriteFile(p, []byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400},"session_id":"s"}
+	writeFile(t, p, `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400},"session_id":"s"}
 {"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"agentrun.Quota spent","session_id":"s"}
 {"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
 {"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
-`), 0o644)
+`)
 	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if (limitOf(r) != nil) || r.Structured == nil {
@@ -115,9 +115,9 @@ func TestParseLogLastTurn(t *testing.T) {
 // next run can resume it.
 func TestParseLogStoppedBeforeResult(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
-	os.WriteFile(p, []byte(`{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s-1"}
+	writeFile(t, p, `{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s-1"}
 {"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5}},"session_id":"s-1"}
-`), 0o644)
+`)
 	var r agentrun.Result
 	parseLog(p, &r, time.Now())
 	if r.SessionID != "s-1" || r.Structured != nil || r.Usage.Input != 10 {
@@ -128,18 +128,18 @@ func TestParseLogStoppedBeforeResult(t *testing.T) {
 func TestParseLogStructured(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "run.log")
 	// A run, then a repair turn resumed into the same log: the last result wins.
-	os.WriteFile(p, []byte(`{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
+	writeFile(t, p, `{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
 {"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
 {"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
 {"type":"result","subtype":"success","result":"I could not","session_id":"s"}
-`), 0o644)
+`)
 	var r agentrun.Result
 	parseLog(p, &r, time.Now())
 	if r.Structured != nil || r.Model != "claude-opus-x" {
 		t.Fatalf("%+v", r)
 	}
-	os.WriteFile(p, []byte(`{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
-`), 0o644)
+	writeFile(t, p, `{"type":"result","subtype":"success","structured_output":{"verdict":"merge"},"session_id":"s"}
+`)
 	r = agentrun.Result{}
 	parseLog(p, &r, time.Now())
 	if string(r.Structured) != `{"verdict":"merge"}` {

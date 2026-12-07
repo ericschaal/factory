@@ -166,7 +166,7 @@ func (d Docker) listen(ctx context.Context) (int, func(), error) {
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 	name := fmt.Sprintf("factory-doctor-%d", os.Getpid())
-	stop := func() { d.Remove(context.Background(), name) }
+	stop := func() { _ = d.Remove(context.Background(), name) }
 	if _, err := d.Output(ctx, "run", "--detach", "--rm", "--name", name, "--network", "host",
 		"--entrypoint", "httpd", probeImage, "-f", "-p", strconv.Itoa(port)); err != nil {
 		stop()

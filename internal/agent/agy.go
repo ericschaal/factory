@@ -290,7 +290,7 @@ func (c *Container) seedAgy(ctx context.Context) error {
 
 // Parse reads a run's log. It runs no command: a limit it cannot read from
 // the log is left to the run's exit, which looks up the quota.
-func (a *Agy) Parse(logPath string, now time.Time) agentrun.Result {
+func (a *Agy) Parse(logPath string, _ time.Time) agentrun.Result {
 	var r agentrun.Result
 	if f, err := os.Open(logPath); err == nil {
 		parseAgyLog(f, &r)
@@ -555,7 +555,7 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt, schema string) (strin
 	var r agentrun.Result
 	parseAgyLog(bytes.NewReader(out), &r)
 	if err != nil || r.IsError {
-		return "", &sh.Error{Cmd: "agy -p (helper)", Err: fmt.Errorf("%v %s", err, r.Text), Stderr: stderr.String()}
+		return "", &sh.Error{Cmd: "agy -p (helper)", Err: fmt.Errorf("%v %s", err, r.Text), Stderr: stderr.String()} //nolint:errorlint // err is nil when only the log reports the error
 	}
 	if schema != "" {
 		if r.Structured == nil {

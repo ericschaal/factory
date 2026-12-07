@@ -64,7 +64,7 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	t.Cleanup(func() {
 		cmd := exec.Command("bd", "dolt", "stop")
 		cmd.Dir = dir
-		cmd.Run()
+		_ = cmd.Run() // best effort: the test is over
 	})
 	c := &Client{Dir: dir}
 	if _, err := c.Show(t.Context(), "t-nope"); !errors.Is(err, ErrNotFound) {

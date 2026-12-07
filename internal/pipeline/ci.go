@@ -253,11 +253,11 @@ func TriageCI(v View, from string, p Policy) Action {
 	}
 	claim := v.State.FlakyAt(head)
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {
-		return toChanges(from, p.DefaultBranch, runrec.ModeCI, ciHandoff(v.CI), "")
+		return toChanges(from, runrec.ModeCI, ciHandoff(v.CI), "")
 	}
 	reruns := v.State.RerunsAt(head)
 	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
-		return toChanges(from, p.DefaultBranch, runrec.ModeCI,
+		return toChanges(from, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
 	}
 	// The first flaky rerun, or a retry of one GitHub refused: MaxInfraReruns

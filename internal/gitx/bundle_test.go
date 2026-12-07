@@ -38,7 +38,9 @@ func TestFetchBundle(t *testing.T) {
 	if err := host.FetchBundle(context.Background(), bundle, "bead/x", "refs/factory/run/1"); err != nil {
 		t.Fatal(err)
 	}
-	os.Unsetenv("GIT_DIR") // t.Setenv restores it after the test
+	if err := os.Unsetenv("GIT_DIR"); err != nil { // t.Setenv restores it after the test
+		t.Fatal(err)
+	}
 	if got := run(t, host.Dir, "rev-parse", "refs/factory/run/1"); got != sha {
 		t.Errorf("refs/factory/run/1 = %s, want %s", got, sha)
 	}

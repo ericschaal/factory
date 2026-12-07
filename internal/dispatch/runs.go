@@ -61,8 +61,8 @@ func (d *Dispatcher) superviseRuns(ctx context.Context) {
 	if !d.lastTick.IsZero() {
 		delta = now.Sub(d.lastTick)
 		// A long gap is the laptop waking up, not work time.
-		if max := 2 * d.Interval; delta > max {
-			delta = max
+		if longest := 2 * d.Interval; delta > longest {
+			delta = longest
 		}
 	}
 	d.lastTick = now
@@ -332,7 +332,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why
 		_ = r.Log.Add(ev)
 		if isLimit {
-			d.pauseForLimit(ctx, lr.start.Model, limit)
+			d.pauseForLimit(lr.start.Model, limit)
 		}
 	case pipeline.Failed:
 		d.finishFailed(ctx, lr, e, "")
@@ -507,7 +507,7 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 // pipeline.ScopeLimits) until it resets, or for an hour when the reset time
 // is unknown (the next start is the probe). Runs on other scopes go on
 // starting.
-func (d *Dispatcher) pauseForLimit(ctx context.Context, model string, limit *agentrun.LimitError) {
+func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
 	until := limit.Reset
 	if until.IsZero() || until.Before(d.Now()) {
 		until = d.Now().Add(LimitProbe)

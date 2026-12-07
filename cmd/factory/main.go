@@ -79,16 +79,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var c cli
-	k := newParser(&c, ctx)
+	k := newParser(ctx, &c)
 	kc, err := parse(k, os.Args[1:])
 	exitOnParseError(k, err)
 	if err := kc.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "factory:", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:gocritic // stop only unregisters the signal handler, and the process is exiting
 	}
 }
 
-func newParser(c *cli, ctx context.Context, opts ...kong.Option) *kong.Kong {
+func newParser(ctx context.Context, c *cli, opts ...kong.Option) *kong.Kong {
 	return kong.Must(c, append([]kong.Option{
 		kong.Name("factory"),
 		kong.Description("Runs the dispatcher and its controls."),
@@ -159,7 +159,7 @@ func (runCmd) Run(ctx context.Context) error { return run(ctx) }
 type statusCmd struct{}
 
 func (statusCmd) Run(ctx context.Context) error {
-	g, repos, err := load(ctx, false)
+	g, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -180,14 +180,14 @@ func loadRules(ctx context.Context, repos []*dispatch.Repo, w io.Writer) {
 
 type pauseCmd struct{}
 
-func (pauseCmd) Run(ctx context.Context) error { return setPaused(ctx, true) }
+func (pauseCmd) Run() error { return setPaused(true) }
 
 type resumeCmd struct{}
 
-func (resumeCmd) Run(ctx context.Context) error { return setPaused(ctx, false) }
+func (resumeCmd) Run() error { return setPaused(false) }
 
-func setPaused(ctx context.Context, paused bool) error {
-	_, repos, err := load(ctx, false)
+func setPaused(paused bool) error {
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ type answerCmd struct {
 }
 
 func (c answerCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -236,7 +236,7 @@ type dropCmd struct {
 }
 
 func (c dropCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -258,7 +258,7 @@ type selectCmd struct {
 // Run selects each bead in turn and says what it did; a bead that cannot
 // be selected is reported and the rest still go.
 func (c selectCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ type boardCmd struct{}
 // the key in it, in this terminal only. The key lives as long as this
 // process: stopping it locks every page it served.
 func (boardCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -331,8 +331,8 @@ type refineCmd struct {
 	Repo string `arg:"" optional:"" help:"Registered repo name; default: the repo you are in."`
 }
 
-func (c refineCmd) Run(ctx context.Context) error {
-	_, repos, err := load(ctx, false)
+func (c refineCmd) Run() error {
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
@@ -354,7 +354,7 @@ func (c refineCmd) Run(ctx context.Context) error {
 
 // load reads the global config and every registered repo. withPlugin
 // materializes each repo's plugin (only the dispatcher needs it).
-func load(ctx context.Context, withPlugin bool) (*config.Global, []*dispatch.Repo, error) {
+func load(withPlugin bool) (*config.Global, []*dispatch.Repo, error) {
 	g, err := config.LoadGlobal()
 	if err != nil {
 		return nil, nil, err
@@ -456,7 +456,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
-	g, repos, err := load(ctx, true)
+	g, repos, err := load(true)
 	if err != nil {
 		return err
 	}

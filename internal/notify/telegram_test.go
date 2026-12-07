@@ -85,7 +85,7 @@ func TestTelegram(t *testing.T) {
 // tokenLeaker answers every call with a non-JSON body holding the token; the
 // library copies such a body into its error.
 func tokenLeaker(t *testing.T) *httptest.Server {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("gateway says SECRET"))
 	}))
 	t.Cleanup(srv.Close)
@@ -129,7 +129,7 @@ func TestTokenNotInOnError(t *testing.T) {
 func htmlPage(t *testing.T) *httptest.Server {
 	t.Helper()
 	page := "<html><body>" + strings.Repeat("<p>Bad Gateway SECRET</p>", 200) + "END-OF-PAGE</body></html>"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		w.Write([]byte(page))
 	}))
@@ -340,7 +340,7 @@ func TestScrubbedPassesThrough(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := tc.tg.scrubbed(tc.err); got != tc.err {
+			if got := tc.tg.scrubbed(tc.err); got != tc.err { //nolint:errorlint // the same error value, not one that wraps it
 				t.Errorf("scrubbed(%v) = %v, want it unchanged", tc.err, got)
 			}
 		})

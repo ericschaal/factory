@@ -139,7 +139,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) 
 		// It stays marked, and starts again once the limit ends.
 		ev.Detail = "usage limit"
 		_ = r.Log.Add(ev)
-		d.pauseForLimit(ctx, r.Cfg.Models.Plan.First(), limit)
+		d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
 		return
 	}
 	if failure != "" {

@@ -331,7 +331,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 				return err
 			}
 			if !slices.ContainsFunc(bodies, func(s string) bool { return strings.Contains(s, marker) }) {
-				if err := r.GH.Comment(ctx, in.PR.Number, out.Reply(in, marker)); err != nil {
+				if err := r.GH.Comment(ctx, in.PR.Number, out.Reply(marker)); err != nil {
 					return err
 				}
 			}

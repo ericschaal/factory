@@ -3,6 +3,7 @@ package container
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -122,10 +123,10 @@ func (c *capWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// run runs docker with args, stdin from in unless it is nil, at most max
+// run runs docker with args, stdin from in unless it is nil, at most limit
 // bytes of stdout to w, bounded by ctx only: a build, a clone or a bundle can
 // take longer than sh.Timeout.
-func (d Docker) run(ctx context.Context, in io.Reader, w io.Writer, max int64, args ...string) error {
+func (d Docker) run(ctx context.Context, in io.Reader, w io.Writer, limit int64, args ...string) error {
 	env, err := HostEnv(os.Environ(), d.Env)
 	if err != nil {
 		return err
@@ -133,19 +134,19 @@ func (d Docker) run(ctx context.Context, in io.Reader, w io.Writer, max int64, a
 	cmd := sh.Command(ctx, d.bin(), args...)
 	cmd.Env, cmd.Stdin = env, in
 	var errb bytes.Buffer
-	out, stderr := &capWriter{w: w, left: max}, &capWriter{w: &errb, left: MaxOutput}
+	out, stderr := &capWriter{w: w, left: limit}, &capWriter{w: &errb, left: MaxOutput}
 	cmd.Stdout, cmd.Stderr = out, stderr
 	err = cmd.Run()
 	name := d.bin() + " " + strings.Join(args, " ")
 	if err != nil {
 		code := -1
-		if ee, ok := err.(*exec.ExitError); ok {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			code = ee.ExitCode()
 		}
 		return &sh.Error{Cmd: name, Code: code, Stderr: errb.String(), Err: err}
 	}
 	if out.over || stderr.over {
-		return &sh.Error{Cmd: name, Code: -1, Stderr: errb.String(), Err: fmt.Errorf("output past its cap (%d bytes stdout, %d stderr)", max, MaxOutput)}
+		return &sh.Error{Cmd: name, Code: -1, Stderr: errb.String(), Err: fmt.Errorf("output past its cap (%d bytes stdout, %d stderr)", limit, MaxOutput)}
 	}
 	return nil
 }

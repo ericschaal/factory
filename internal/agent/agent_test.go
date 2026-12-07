@@ -39,7 +39,8 @@ func TestKillStaleAnyAdapter(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
 	pidFile := filepath.Join(t.TempDir(), "run.pid")
 
-	if os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); KillStale(pidFile) {
+	writeFile(t, pidFile, strconv.Itoa(cmd.Process.Pid))
+	if KillStale(pidFile) {
 		t.Fatal("a pid file with no binary is Claude's, and sleep is not claude")
 	}
 	writePID(pidFile, cmd.Process.Pid, bin, "")
@@ -95,4 +96,15 @@ func lineOf(r agentrun.Result) string {
 		return l.Line
 	}
 	return ""
+}
+
+// writeFile writes body to path, creating its directories.
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
