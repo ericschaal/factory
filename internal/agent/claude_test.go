@@ -265,6 +265,47 @@ func TestInteractiveArgs(t *testing.T) {
 	}
 }
 
+// A session with subagents runs as an agent whose tools name them, so
+// Claude Code starts no other; each has only its own tools, never the MCP
+// servers'.
+func TestInteractiveArgsSubagents(t *testing.T) {
+	s := Spec{Model: "opus", Tools: []string{"Read", "Bash"}, MCP: map[string][]string{"door": {"/bin/door"}},
+		Subagents: map[string]Subagent{"b": {"B", "be b", []string{"Read"}}, "a": {"A", "be a", []string{"Grep"}}}}
+	got, err := (&Claude{}).InteractiveArgs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.Index(got, "--tools"); i < 0 || got[i+1] != "Read,Bash,Agent" {
+		t.Errorf("tools in %q, want Read,Bash,Agent", got)
+	}
+	if i := slices.Index(got, "--agent"); i < 0 || got[i+1] != sessionAgent {
+		t.Errorf("args %q do not run as %s", got, sessionAgent)
+	}
+	i := slices.Index(got, "--agents")
+	if i < 0 {
+		t.Fatalf("no --agents in %q", got)
+	}
+	want := `{"a":{"description":"A","prompt":"be a","tools":["Grep"]},"b":{"description":"B","prompt":"be b","tools":["Read"]},` +
+		`"factory-session":{"description":"The session the lead started.","prompt":"","tools":["Read","Bash","mcp__door","Agent(a, b)"]}}`
+	if got[i+1] != want {
+		t.Errorf("agents\n%s\nwant\n%s", got[i+1], want)
+	}
+	if s.Tools[len(s.Tools)-1] != "Bash" {
+		t.Errorf("the spec's tools were changed to %q", s.Tools)
+	}
+
+	for name, sub := range map[string]map[string]Subagent{
+		"no tools":         {"a": {"A", "", nil}},
+		"the session name": {sessionAgent: {"A", "", []string{"Read"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := (&Claude{}).InteractiveArgs(Spec{Subagents: sub}); err == nil {
+				t.Error("accepted")
+			}
+		})
+	}
+}
+
 // The sandbox: on or not at all, never asking to run a command outside it;
 // reads only the repo and what Read adds of the home directory; no writes
 // in the repo.
