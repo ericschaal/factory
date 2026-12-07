@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -382,6 +383,40 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 		}
 		if _, err := os.Stat(be.spec.Dir); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("clone %s left after a failed session: %v", be.spec.Dir, err)
+		}
+	})
+
+	// Claude Code asks the lead to trust each new folder, so every session
+	// is in the one they trusted the first time.
+	t.Run("the same folder every session", func(t *testing.T) {
+		be := &recordingBackend{}
+		err := planSession(context.Background(), r, map[string]agent.Backend{"claude": be}, "/plugin", "/bin/factory", "", func(cmd *exec.Cmd) (bool, error) {
+			return false, cmd.Run()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if be.spec.Dir != clone {
+			t.Errorf("second session in %s, want the first's %s", be.spec.Dir, clone)
+		}
+	})
+
+	t.Run("refused while another session runs", func(t *testing.T) {
+		var second error
+		err := planSession(context.Background(), r, map[string]agent.Backend{"claude": &recordingBackend{}}, "/plugin", "/bin/factory", "", func(cmd *exec.Cmd) (bool, error) {
+			second = planSession(context.Background(), r, map[string]agent.Backend{"claude": &recordingBackend{}}, "/plugin", "/bin/factory", "", func(*exec.Cmd) (bool, error) {
+				return false, errors.New("a second session ran")
+			})
+			if _, err := os.Stat(filepath.Join(cmd.Dir, "f")); err != nil {
+				return false, fmt.Errorf("the second session touched the first's clone: %w", err)
+			}
+			return false, cmd.Run()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(second, dispatch.ErrPlanRunning) {
+			t.Errorf("second session = %v, want %v", second, dispatch.ErrPlanRunning)
 		}
 	})
 }

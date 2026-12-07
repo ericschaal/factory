@@ -2,14 +2,17 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/door"
+	"github.com/ericschaal/factory/internal/filelock"
 )
 
 // OwnerSession is the product owner the lead talks to in the terminal:
@@ -35,23 +38,35 @@ func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.
 	}
 }
 
+// ErrPlanRunning is PlanClone's error while another plan session of the repo
+// holds its clone.
+var ErrPlanRunning = errors.New("another factory plan is running for this repo")
+
 // PlanClone fetches r's origin and makes a new clone of its default branch,
 // as just fetched, for a plan session to read: the lead's checkout may be
-// behind it or carry local edits. Each call makes its own, in the repo's
-// throwaway clones (gitx.Repo.WorktreesDir), apart from the workspaces of
-// the dispatcher's runs. remove removes it.
+// behind it or carry local edits. It is in the repo's throwaway clones
+// (gitx.Repo.WorktreesDir), apart from the workspaces of the dispatcher's
+// runs, and always at the same path: Claude Code asks the lead to trust each
+// new folder it starts in, so a fixed one is asked about once, not on every
+// session. One session holds it at a time; while one does, PlanClone fails
+// with ErrPlanRunning. remove removes it and lets the next session have it.
 func PlanClone(ctx context.Context, r *Repo) (dir string, remove func() error, err error) {
-	if err := r.fetch(ctx); err != nil {
-		return "", nil, err
+	dir = filepath.Join(r.Git.WorktreesDir(), "plan")
+	lock, err := filelock.TryLock(dir + ".lock")
+	if errors.Is(err, filelock.ErrLocked) {
+		return "", nil, ErrPlanRunning
 	}
-	if err := os.MkdirAll(r.Git.WorktreesDir(), 0o755); err != nil {
-		return "", nil, err
-	}
-	dir, err = os.MkdirTemp(r.Git.WorktreesDir(), "plan-")
 	if err != nil {
 		return "", nil, err
 	}
-	remove = func() error { return os.RemoveAll(dir) }
+	remove = func() error {
+		defer lock.Close()
+		return os.RemoveAll(dir)
+	}
+	if err := r.fetch(ctx); err != nil {
+		_ = remove()
+		return "", nil, err
+	}
 	if err := r.Git.CheckoutDetached(ctx, dir, "origin/"+r.Cfg.Repo.DefaultBranch); err != nil {
 		_ = remove()
 		return "", nil, err
