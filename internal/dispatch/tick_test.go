@@ -19,6 +19,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -822,5 +823,54 @@ func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
 	const wantDetail = "merged main into the branch; CI reruns, review holds"
 	if len(evs) != 1 || evs[0].Event != events.PRUpdated || evs[0].Detail != wantDetail {
 		t.Fatalf("events = %+v, want one %s with %q", evs, events.PRUpdated, wantDetail)
+	}
+}
+
+func TestOwnRecord(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
+	d := New(&config.Global{}, nil, nil, nil, nil)
+	d.Now = func() time.Time { return now }
+
+	w := d.ownRecord(runrec.ModeRerun, beads.StageCI)
+	wantPrefix := runrec.RunPrefix + "dispatch-20261207T123000Z-"
+	if !strings.HasPrefix(w.Run, wantPrefix) {
+		t.Errorf("Run = %q, want prefix %q", w.Run, wantPrefix)
+	}
+	if w.Mode != runrec.ModeRerun || w.Outcome != beads.StageCI {
+		t.Errorf("Mode, Outcome = %q, %q; want %q, %q", w.Mode, w.Outcome, runrec.ModeRerun, beads.StageCI)
+	}
+	if !w.Started.Equal(now) || !w.Ended.Equal(now) {
+		t.Errorf("Started, Ended = %v, %v; want %v", w.Started, w.Ended, now)
+	}
+}
+
+func TestNoticeOnce(t *testing.T) {
+	dir := t.TempDir()
+	r := &Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}
+	n := &fakeNotifier{}
+	d := New(&config.Global{}, []*Repo{r}, nil, n, nil)
+	ev := events.Event{Bead: "t-1", Title: "Task", Event: events.ReadyToMerge, Detail: "sha1"}
+	notice := notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: "t-1", Title: "Task", Line: "Ready."}
+
+	d.noticeOnce(context.Background(), r, ev, notice)
+	d.noticeOnce(context.Background(), r, ev, notice)
+	if got := len(n.messages()); got != 1 {
+		t.Fatalf("sent %d messages for duplicate event, want 1", got)
+	}
+	if got, want := n.messages()[0].Text, notice.Message().Text; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+
+	ev.Detail = "sha2"
+	d.noticeOnce(context.Background(), r, ev, notice)
+	if got := len(n.messages()); got != 2 {
+		t.Fatalf("sent %d messages after new detail, want 2", got)
+	}
+	evs, err := events.Read(events.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("logged %d events, want 2: %+v", len(evs), evs)
 	}
 }

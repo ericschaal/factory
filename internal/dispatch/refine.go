@@ -292,13 +292,8 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	var ready []string // the beads made ready, for the lead
 	skipped := 0
 	for _, m := range out.Moves {
-		cur, err := r.BD.Show(ctx, m.ID)
+		cur, s, err := r.read(ctx, m.ID)
 		if err != nil || pipeline.Hash(cur) != brief[m.ID].Hash {
-			skipped++
-			continue
-		}
-		s, err := r.state(ctx, cur)
-		if err != nil {
 			skipped++
 			continue
 		}

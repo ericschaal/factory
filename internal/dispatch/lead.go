@@ -211,11 +211,7 @@ func (d *Dispatcher) more(ctx context.Context, r *Repo, id, qid string) {
 // button's question id, is the id of the bead's latest question: a button
 // sent with another question is stale.
 func (r *Repo) waiting(ctx context.Context, id, qid string) (*beads.Bead, pipeline.State, error) {
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return nil, pipeline.State{}, err
-	}
-	s, err := r.state(ctx, b)
+	b, s, err := r.read(ctx, id)
 	if err != nil {
 		return nil, pipeline.State{}, err
 	}

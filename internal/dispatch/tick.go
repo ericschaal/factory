@@ -269,11 +269,11 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead
 // unreadable tells the lead, once, that a bead's stored state cannot be
 // read: the dispatcher leaves the bead alone until it is fixed.
 func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: oneLine(err.Error(), 160)}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+	d.noticeOnce(ctx, r,
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.StateUnreadable, Detail: oneLine(err.Error(), 160)},
+		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Its saved progress cannot be read, so the factory leaves it alone.",
-			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}}.Message())
-	}
+			Body: []string{fmt.Sprintf("To start it over: bd update %s --unset-metadata %s", b.ID, beads.MetaKey)}})
 }
 
 // mergeHeld tells the lead, once per distinct error, that a stage:merge bead
@@ -283,16 +283,15 @@ func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err
 // is what cannot be read.
 func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	detail := oneLine(err.Error(), 160)
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail}); !ok {
-		return
-	}
 	fix := "Fix the cause, or drop it: factory drop " + b.ID
 	if errors.Is(err, pipeline.ErrStateUnreadable) {
 		fix = fmt.Sprintf("To start it over: bd update %s --unset-metadata %s, or drop it: factory drop %s", b.ID, beads.MetaKey, b.ID)
 	}
-	d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-		Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
-		Body: []string{fix}}.Message())
+	d.noticeOnce(ctx, r,
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.MergeHeld, Detail: detail},
+		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+			Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
+			Body: []string{fix}})
 }
 
 // dropFailed logs a drop that failed and tells the lead once per distinct
@@ -300,11 +299,11 @@ func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err 
 func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
 	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
 	detail := oneLine(err.Error(), 160)
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
+	d.noticeOnce(ctx, r,
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail},
+		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: "Your drop failed: " + detail,
-			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}}.Message())
-	}
+			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}})
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
@@ -318,31 +317,32 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 	if err != nil {
 		d.logf("%s: checks on %s: %v", r.Name, branch, err)
 		day := d.Now().Format("2006-01-02")
-		if ok, _ := r.Log.Once(events.Event{Event: events.MainUnreadable, Detail: oneLine(err.Error(), 160) + " (" + day + ")"}); ok {
-			d.send(ctx, notify.Notice{Kind: notify.Failed,
+		detail := oneLine(err.Error(), 160)
+		d.noticeOnce(ctx, r,
+			events.Event{Event: events.MainUnreadable, Detail: detail + " (" + day + ")"},
+			notify.Notice{Kind: notify.Failed,
 				Title: fmt.Sprintf("[%s] the checks on %s cannot be read", r.Name, branch),
-				Line:  oneLine(err.Error(), 160),
-				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}}.Message())
-		}
+				Line:  detail,
+				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}})
 		return ci, 0
 	}
 	sha := head.Oid
 	at := sha[:min(12, len(sha))]
 	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
-		if ok, _ := r.Log.Once(events.Event{Event: events.MainRed, Detail: sha}); ok {
-			d.send(ctx, notify.Notice{Kind: notify.Failed,
+		d.noticeOnce(ctx, r,
+			events.Event{Event: events.MainRed, Detail: sha},
+			notify.Notice{Kind: notify.Failed,
 				Title: fmt.Sprintf("[%s] %s is red at %s", r.Name, branch, at),
 				Line:  "Failing: " + strings.Join(names, ", ") + ".",
-				Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}}.Message())
-		}
+				Body:  []string{"PRs failing the same checks wait instead of going to their authors. The merge line keeps running, so a fix can merge."}})
 	}
 	if names := pipeline.MainStalledNotice(ci, age); len(names) > 0 {
-		if ok, _ := r.Log.Once(events.Event{Event: events.MainStalled, Detail: sha}); ok {
-			d.send(ctx, notify.Notice{Kind: notify.Failed,
+		d.noticeOnce(ctx, r,
+			events.Event{Event: events.MainStalled, Detail: sha},
+			notify.Notice{Kind: notify.Failed,
 				Title: fmt.Sprintf("[%s] checks still run on %s at %s", r.Name, branch, at),
 				Line:  fmt.Sprintf("Still running %s after the commit: %s.", age.Round(time.Minute), strings.Join(names, ", ")),
-				Body:  []string{"PRs failing the same checks no longer wait for them and go to their authors. Look at why the runs hang, or cancel them."}}.Message())
-		}
+				Body:  []string{"PRs failing the same checks no longer wait for them and go to their authors. Look at why the runs hang, or cancel them."}})
 	}
 	return ci, age
 }
@@ -605,18 +605,22 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 		d.act(ctx, r, v, a.Then)
 	case pipeline.ReadyToMerge:
 		ev.Event, ev.Detail = events.ReadyToMerge, a.Head
-		if ok, _ := r.Log.Once(ev); ok {
-			d.send(ctx, notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
-				Line: "Reviewed and green; merge when you are ready."}.Message())
-		}
+		d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
+			Line: "Reviewed and green; merge when you are ready."})
 	}
+}
+
+// ownRecord is the base of a record the dispatcher itself writes, stamped with
+// a dispatch- run id and d.Now().
+func (d *Dispatcher) ownRecord(mode, outcome string) runrec.Write {
+	now := d.Now()
+	return runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: mode, Outcome: outcome, Started: now, Ended: now}
 }
 
 // dispatcherRecord is the dispatcher's record of a move or escalation.
 func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff string, question *contract.Question) runrec.Write {
-	now := d.Now()
-	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: mode, Outcome: outcome,
-		Started: now, Ended: now, Handoff: handoff, Question: question}
+	w := d.ownRecord(mode, outcome)
+	w.Handoff, w.Question = handoff, question
 	if v.PR != nil {
 		w.PR, w.Head = v.PR.URL, v.PR.HeadRefOid
 	} else {
@@ -680,11 +684,9 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	if a.Kind == pipeline.RerunFlaky {
 		why = "the author judged the failure flaky and unrelated to the change"
 	}
-	now := d.Now()
-	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeRerun, Outcome: b.Stage(),
-		PR: v.PR.URL, Head: a.Head, Started: now, Ended: now,
-		Handoff: "reran " + strings.Join(names, ", ") + ": " + why,
-		Rerun:   pipeline.RerunFacts(a)}
+	w := d.ownRecord(runrec.ModeRerun, b.Stage())
+	w.PR, w.Head = v.PR.URL, a.Head
+	w.Handoff, w.Rerun = "reran "+strings.Join(names, ", ")+": "+why, pipeline.RerunFacts(a)
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: rerun record, nothing rerun: %v", r.Name, b.ID, err)
@@ -707,10 +709,9 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 // recordFound records on the bead the beads a found to file, and returns
 // the state after it.
 func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, a pipeline.WithFollowups) (pipeline.State, error) {
-	now := d.Now()
-	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeFound, Outcome: v.Bead.Stage(),
-		PR: v.State.PR, Head: a.Head, Started: now, Ended: now, Found: a.Beads,
-		Handoff: "CI passed after the rerun of checks the author judged flaky, so the flake is confirmed"}
+	w := d.ownRecord(runrec.ModeFound, v.Bead.Stage())
+	w.PR, w.Head, w.Found = v.State.PR, a.Head, a.Beads
+	w.Handoff = "CI passed after the rerun of checks the author judged flaky, so the flake is confirmed"
 	if v.PR != nil {
 		w.PR = v.PR.URL
 	}
@@ -751,9 +752,8 @@ func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (p
 	if len(filed) == 0 {
 		return v.State, false
 	}
-	now := d.Now()
-	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeFiled, Outcome: b.Stage(),
-		PR: v.State.PR, Started: now, Ended: now, Found: filed}
+	w := d.ownRecord(runrec.ModeFiled, b.Stage())
+	w.PR, w.Found = v.State.PR, filed
 	s, err := d.step(ctx, r, b.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
 	if err != nil {
 		// Filed all the same: the next try finds them open.
@@ -772,11 +772,11 @@ func (d *Dispatcher) waitingApproval(ctx context.Context, r *Repo, v pipeline.Vi
 		return
 	}
 	b, head := v.Bead, v.PR.HeadRefOid
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIWaiting, Detail: "waiting for approval at " + head, Link: v.PR.URL}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
+	d.noticeOnce(ctx, r,
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.CIWaiting, Detail: "waiting for approval at " + head, Link: v.PR.URL},
+		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.WaitingApprovalLine(checks),
-			Body: []string{"Approve it on the PR's workflow run (Review deployments) to let CI run; the bead waits until then."}}.Message())
-	}
+			Body: []string{"Approve it on the PR's workflow run (Review deployments) to let CI run; the bead waits until then."}})
 }
 
 // noChecks restarts CI on a PR head whose checks stalled, or tells the lead.
@@ -799,9 +799,9 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 		}
 		d.logf("%s %s: update branch to restart CI, trying again next tick: %v", r.Name, b.ID, err)
 	}
-	if ok, _ := r.Log.Once(events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL}); ok {
-		d.send(ctx, notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
+	d.noticeOnce(ctx, r,
+		events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL},
+		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.NoChecksLine(v.CI),
-			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}}.Message())
-	}
+			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
 }
