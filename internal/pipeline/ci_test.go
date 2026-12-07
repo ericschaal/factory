@@ -41,6 +41,8 @@ func aged(v View, age time.Duration) View { v.MainAge = age; return v }
 
 func unread(v View) View { v.Main = ghtype.CI{}; return v }
 
+func behind(v View) View { v.BaseAhead = true; return v }
+
 // running is main's new head with the check not finished yet.
 func running(v View) View {
 	c := failed("")
@@ -139,6 +141,8 @@ func TestMainStalledNotice(t *testing.T) {
 }
 
 func TestTriageCI(t *testing.T) {
+	mixed := ciView("CANCELLED")
+	mixed.CI.Failed = append(mixed.CI.Failed, failed("FAILURE"))
 	cases := []struct {
 		name string
 		v    View
@@ -151,6 +155,14 @@ func TestTriageCI(t *testing.T) {
 		{"cancelled after the lead's answer: rerun", ciView("CANCELLED", rerunRec("infra"), rerunRec("infra"), leadRec("Fixed the runners.")), "Rerun:infra"},
 		{"cancelled again after the answer's reruns: lead", ciView("CANCELLED", rerunRec("infra"), leadRec("Fixed the runners."), rerunRec("infra"), rerunRec("infra")), "Escalate"},
 		{"a failed check: straight to the author", ciView("FAILURE"), "Move:stage:changes"},
+		{"failed check, main green, behind main: update branch", behind(ciView("FAILURE")), "UpdateBranch"},
+		{"failed check and infra, main green, behind main: update branch", behind(mixed), "UpdateBranch"},
+		{"only infra failures, main green, behind main: rerun", behind(ciView("CANCELLED")), "Rerun:infra"},
+		{"fails on main too, behind main: wait", behind(onMain(ciView("FAILURE"), macos)), "Wait"},
+		{"main pending, behind main: wait", behind(running(ciView("FAILURE"))), "Wait"},
+		{"main pending past limit, behind main: author", behind(aged(running(ciView("FAILURE")), MainRunLimit+time.Minute)), "Move:stage:changes"},
+		{"main pending without check past limit, behind main: author", behind(aged(withMain(ciView("FAILURE"), ghtype.CI{State: "pending"}), MainChecksAfter+time.Minute)), "Move:stage:changes"},
+		{"main fails another check, behind main: author", behind(onMain(ciView("FAILURE"), "e2e")), "Move:stage:changes"},
 		{"author called it flaky: rerun, no bead yet", ciView("FAILURE", authorRec("h1", "flaky: "+macos)), "Rerun:flaky"},
 		{"flaky claim for another head: author", ciView("FAILURE", authorRec("h0", "flaky: "+macos)), "Move:stage:changes"},
 		{"flaky claim for another check: author", ciView("FAILURE", authorRec("h1", "flaky: e2e")), "Move:stage:changes"},
@@ -178,8 +190,17 @@ func TestTriageCI(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := describe(Decide(c.v, policy())); got != c.want {
+			a := Decide(c.v, policy())
+			if got := describe(a); got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
+			}
+			if u, ok := a.(UpdateBranch); ok {
+				if u.Head != c.v.PR.HeadRefOid {
+					t.Errorf("UpdateBranch.Head = %q, want %q", u.Head, c.v.PR.HeadRefOid)
+				}
+				if u.Reason == "" {
+					t.Errorf("UpdateBranch.Reason is empty")
+				}
 			}
 		})
 	}

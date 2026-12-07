@@ -46,8 +46,8 @@ type View struct {
 	// later, by the dispatcher's clock.
 	MainAge  time.Duration
 	Approval Approval
-	// Observed at stage merge, and at stage ci when the PR head has no
-	// checks:
+	// Observed at stage merge, at stage ci when the PR head has no checks,
+	// and at stage ci or review when CI failed:
 	// BaseAhead: the base branch has commits the PR head lacks.
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
@@ -133,7 +133,12 @@ type PostMerge struct{}
 type Drop struct{ Reason string }
 
 // UpdateBranch: bring the PR up to date with the base branch on GitHub.
-type UpdateBranch struct{ Head string }
+// Reason, when set, is logged as the event detail instead of the merge
+// line's default.
+type UpdateBranch struct {
+	Head   string
+	Reason string
+}
 
 // Merge: merge the PR, only at this head.
 type Merge struct {
