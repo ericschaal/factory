@@ -308,7 +308,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		question = e.Question
 	}
 	if _, moves := act.(pipeline.Move); out.Outcome == "done" && moves {
-		if prURL, err = j.publish(ctx, d, lr, filed); err != nil {
+		if prURL, err = j.publish(ctx, lr, filed); err != nil {
 			return err
 		}
 	}
@@ -328,7 +328,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 // publish pushes the done result's checked commit, records it as the
 // workspace's base, opens the PR (or finds the open one) or rewrites its
 // body, and answers the review on it once per run. It returns the PR's URL.
-func (j *implementJob) publish(ctx context.Context, d *Dispatcher, lr *liveRun, filed []string) (string, error) {
+func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string) (string, error) {
 	r, in, out := lr.repo, j.In, j.out
 	// The commit checked and guarded, not the ref: a later harvest may
 	// have moved that.
