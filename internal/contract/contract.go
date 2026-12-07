@@ -15,6 +15,13 @@ import (
 	"strings"
 )
 
+// Agent run modes: an implement run is new or changes, a review run review.
+const (
+	ModeNew     = "new"
+	ModeChanges = "changes"
+	ModeReview  = "review"
+)
+
 // Question is an escalation to the team lead, asked as an engineer asks a
 // lead: the path the agent recommends, which the lead takes with one OK, and
 // the decision behind it, for when the lead asks to hear more.

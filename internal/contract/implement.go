@@ -13,7 +13,7 @@ import (
 type ImplementInput struct {
 	Bead     Bead        `json:"bead"`
 	Criteria []Criterion `json:"criteria"` // numbered from 1; none means derive them
-	Mode     string      `json:"mode"`     // new or changes
+	Mode     string      `json:"mode"`     // ModeNew or ModeChanges
 	Branch   string      `json:"branch"`
 	Base     string      `json:"base"`
 	Worktree string      `json:"worktree"`
@@ -40,9 +40,13 @@ type ImplementInput struct {
 	StoppedModel string `json:"stopped_model,omitempty"`
 }
 
-// OutcomeAdvanced is the implement outcome that hands a bead up to the
-// advanced models.
-const OutcomeAdvanced = "advanced"
+// Implement outcomes. OutcomeAdvanced hands a bead up to the advanced models.
+const (
+	OutcomeDone     = "done"
+	OutcomeFlaky    = "flaky"
+	OutcomeEscalate = "escalate"
+	OutcomeAdvanced = "advanced"
+)
 
 // CIFailed is one failed check at the PR head.
 type CIFailed struct {
@@ -108,10 +112,10 @@ type Worktree struct {
 func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	var errs []string
 	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
-	if (r.Outcome == "flaky") != (r.Flaky != nil) {
+	if (r.Outcome == OutcomeFlaky) != (r.Flaky != nil) {
 		add("/flaky: give flaky with outcome flaky, and only then")
 	}
-	if (r.Outcome == "escalate") != (r.Question != nil) {
+	if (r.Outcome == OutcomeEscalate) != (r.Question != nil) {
 		add("/question: give a question with outcome escalate, and only then")
 	}
 	if r.Question != nil {
@@ -121,7 +125,7 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		add("/advanced: give the reason with outcome advanced, and only then")
 	}
 	switch r.Outcome {
-	case "done":
+	case OutcomeDone:
 		if !wt.Clean {
 			add("/outcome: done, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
 		}
@@ -133,7 +137,7 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		// so review items need no commit; a CI failure or a conflict does. A
 		// commit the PR lacks counts, though an earlier round made it: done
 		// pushes it.
-		if since := in.handedOver(); in.Mode == "changes" && wt.Head == since && len(in.Items) == 0 {
+		if since := in.handedOver(); in.Mode == ModeChanges && wt.Head == since && len(in.Items) == 0 {
 			add("/outcome: done in changes mode, but nothing was committed since %s; fix it, or escalate", short(since))
 		}
 		if r.Tested != wt.Head {
@@ -168,7 +172,7 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		if !wt.Clean {
 			add("/outcome: advanced, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
 		}
-	case "flaky":
+	case OutcomeFlaky:
 		if len(in.Failed) == 0 {
 			add("/outcome: flaky, but no check failed; only a CI failure can be flaky")
 		}

@@ -84,15 +84,15 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 		n++
 	}
 	switch r.Verdict {
-	case "merge":
+	case contract.VerdictMerge:
 		return rr, Move{From: beadtype.StageReview, To: beadtype.StageMerge}
-	case "changes":
+	case contract.VerdictChanges:
 		// After the lead answered (often this very escalation), the items go
 		// to the author instead of back to the lead.
 		if in.Round < in.MaxRounds || strings.TrimSpace(in.Answer) != "" {
 			return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 		}
-		rr.Verdict = "escalate"
+		rr.Verdict = contract.VerdictEscalate
 		rr.Question = &contract.Question{
 			Proposal: "I'll give the author one more round on the open review items, since each one can be fixed in this pull request.",
 			Ask:      fmt.Sprintf("Review round %d of %d still has open items.", in.Round, in.MaxRounds),
@@ -103,5 +103,5 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 			Pick: "A", Why: "the open items are listed and each is fixable in this PR.",
 		}
 	}
-	return rr, Escalate{Mode: "review", Question: rr.Question, Handoff: rr.Handoff()}
+	return rr, Escalate{Mode: contract.ModeReview, Question: rr.Question, Handoff: rr.Handoff()}
 }
