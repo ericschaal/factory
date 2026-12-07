@@ -53,6 +53,7 @@ func TestSelectable(t *testing.T) {
 		{"held", readyBead(func(b *beadtype.Bead) { b.Assignee = "run-1" }), "", "run-1 holds it"},
 		{"waits for an answer", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.NeedsHuman) }), "", "answer"},
 		{"being dropped", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.DropRequested) }), "", "dropped"},
+		{"with the planner", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.Replan) }), "", "replanning"},
 		{"criteria edited away", readyBead(func(b *beadtype.Bead) { b.AcceptanceCriteria = " " }), "", "no acceptance criteria"},
 		{"scope edited away", readyBead(func(b *beadtype.Bead) { b.Design = "x.go" }), "", "out of scope"},
 		{"no size", readyBead(func(b *beadtype.Bead) { b.Labels = []string{beadtype.Ready} }), "", "no size"},

@@ -18,6 +18,13 @@ export type Bead = {
   notWhy?: string;
   parent?: string;
   epic?: string;
+  questions?: number;
+  replanning?: boolean;
+  replanFailed?: string;
+  // One word or two on where it stands, and whether the lead must act.
+  signal?: string;
+  tone?: "act" | "ask" | "alarm" | "quiet";
+  needs?: boolean;
   updated: string;
 };
 
@@ -34,8 +41,15 @@ export type Detail = Bead & {
   children?: Ref[];
   pr?: string;
   question?: Question;
+  planning?: Question[];
+  answers?: string;
+  notReplannable?: string;
+  plannerSince?: string;
+  hash?: string;
   history?: Entry[];
 };
+
+export type LeadAnswer = { choice: string; text: string };
 
 export type RepoBeads = { name: string; beads: Bead[]; error?: string };
 export type View = { columns: string[]; repos: RepoBeads[] };
@@ -79,3 +93,6 @@ export const select = (repo: string, b: Bead) => move("/api/select", { repo, id:
 export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
 export const answer = (repo: string, id: string, question: string, choice: string, text = "") =>
   move("/api/answer", { repo, id, question, choice, text });
+export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: string) =>
+  move("/api/replan", { repo, id: d.id, seen: d.hash, answers, note });
+export const takeBack = (repo: string, id: string) => move("/api/takeback", { repo, id });

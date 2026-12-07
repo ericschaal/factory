@@ -23,6 +23,7 @@ func TestBacklog(t *testing.T) {
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
 		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},           // waits for the lead's select
 		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}},       // the same, deferred
+		{ID: "p-1", Status: "open", Labels: []string{beadtype.Replan}},          // the planner replans it
 		{ID: "s-1", Status: "deferred", Labels: []string{beadtype.StageReview}}, // set aside in a stage
 	}
 	got, own := map[string]bool{}, map[string]bool{}

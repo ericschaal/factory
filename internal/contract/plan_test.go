@@ -25,9 +25,19 @@ func TestPlanCheck(t *testing.T) {
 		"b-3": {ID: "b-3", Title: "Reviewing", Status: "open", Stage: "stage:review"},
 		"b-4": {ID: "b-4", Title: "Selected", Status: "open", Stage: "stage:implement"},
 		"e-1": {ID: "e-1", Title: "An epic", Status: "open", Type: "epic"},
+		"b-5": {ID: "b-5", Title: "Replanning", Status: "open", Replanning: true},
 	}
 	byTitle := map[string]Existing{"old one": byID["b-1"]}
 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
+	q := Question{Proposal: "I'll use CSV.", Ask: "CSV or JSON?", Options: []Option{{Choice: "CSV", Consequence: "opens in a sheet"}, {Choice: "JSON", Consequence: "scripts read it"}}, Pick: "A", Why: "people asked for sheets."}
+	asks := func(n int) func(*PlannedBead) {
+		return func(b *PlannedBead) {
+			b.Ready, b.Questions = false, nil
+			for range n {
+				b.Questions = append(b.Questions, q)
+			}
+		}
+	}
 	cases := []struct {
 		name string
 		p    Plan
@@ -37,7 +47,14 @@ func TestPlanCheck(t *testing.T) {
 			bead("b", func(b *PlannedBead) { b.Parent = "e"; b.Deps = []string{"a"} })}}, ""},
 		{"groom", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
 		{"existing parent and dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"b-1"} })}}, ""},
-		{"not ready may lack the bar", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready, b.Criteria, b.Design = false, nil, "" })}}, ""},
+		{"not ready may lack the bar", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) { b.Criteria, b.Design = nil, "" })}}, ""},
+		{"not ready asks nothing", Plan{Beads: []PlannedBead{bead("a", asks(0))}}, "asks the lead what would make it ready"},
+		{"ready asks", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) { b.Ready = true })}}, "a ready bead asks nothing"},
+		{"too many questions", Plan{Beads: []PlannedBead{bead("a", asks(6))}}, "at most 5"},
+		{"a question in code", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
+			b.Questions[0].Proposal = "I'll call parseFlags()."
+		})}}, "reads as code"},
+		{"groom being replanned", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-5" })}}, "being replanned"},
 		{"filed twice", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
 		{"duplicate key", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},
 		{"duplicate title", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
@@ -67,7 +84,7 @@ func TestPlanCheck(t *testing.T) {
 		{"cycle", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
 		{"adopt", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
 		{"adopt unknown key", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},
-		{"adopt not ready", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready = false })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
+		{"adopt not ready", Plan{Beads: []PlannedBead{bead("a", asks(1))}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -147,5 +164,45 @@ func TestPlanRisksMatchTheList(t *testing.T) {
 	}
 	if got := f.Tag.Get("enum"); got != strings.Join(names, ",") {
 		t.Errorf("risks enum %q, want %q", got, strings.Join(names, ","))
+	}
+}
+
+func TestPlanBody(t *testing.T) {
+	q := Question{Proposal: "I'll use CSV.", Ask: "CSV or JSON?", Options: []Option{{Choice: "CSV"}, {Choice: "JSON"}}}
+	b := bead("a", func(b *PlannedBead) {
+		b.Description = "Export runs.\n\n## Open questions\n1. stale\n\n## Notes\nkeep"
+		b.Questions = []Question{q}
+	})
+	want := "Export runs.\n\n## Notes\nkeep\n\n## Open questions\n\n1. CSV or JSON?\n   I'll use CSV.\n   A) CSV\n   B) JSON\n"
+	if got := b.Body(); got != want {
+		t.Errorf("body\n%q\nwant\n%q", got, want)
+	}
+	b.Questions = nil
+	if got := b.Body(); got != "Export runs.\n\n## Notes\nkeep" {
+		t.Errorf("body with no questions %q", got)
+	}
+}
+
+func TestReplanScope(t *testing.T) {
+	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
+	for _, tt := range []struct {
+		name string
+		p    Plan
+		want string
+	}{
+		{"groom it", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" })}}, ""},
+		{"split it", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.ID = "b-1" }),
+			bead("x", func(b *PlannedBead) { b.Parent = "e" })}}, ""},
+		{"leave it", Plan{Beads: []PlannedBead{bead("a")}}, "does not groom b-1"},
+		{"groom another", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" }), bead("o", func(b *PlannedBead) { b.ID = "b-2" })}}, "groom only b-1"},
+		{"file beside it", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" }), bead("x")}}, "goes under b-1"},
+		{"adopt", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "adopts no branch"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.p.ReplanScope("b-1")
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
 	}
 }

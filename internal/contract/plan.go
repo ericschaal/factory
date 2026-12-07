@@ -20,22 +20,26 @@ type Plan struct {
 
 // PlannedBead is one bead in a plan.
 type PlannedBead struct {
-	Key         string   `json:"key" pattern:"^[a-z0-9][a-z0-9-]*$" desc:"A short name for this bead within the plan; deps and parent refer to it."`
-	ID          string   `json:"id" desc:"An existing bead to groom instead of filing a new one; empty to file a new bead."`
-	Title       string   `json:"title" min:"1" desc:"Says the change, not the area."`
-	Type        string   `json:"type" enum:"task,bug,feature,chore,epic"`
-	Description string   `json:"description" min:"1" desc:"What is wrong or wanted and why, in plain words. A bug has a '## Steps to Reproduce' section."`
-	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
-	Design      string   `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
-	Size        string   `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
-	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
-	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
-	Risks       []string `json:"risks,omitempty" enum:"ci-workflows,stored-data,dependency,security,deletes-data" desc:"What the change needs the lead to allow: ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds one), security, deletes-data. Selecting the bead allows exactly these; empty for none."`
-	Area        string   `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
-	Deps        []string `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
-	Parent      string   `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
-	Ready       bool     `json:"ready" desc:"It meets the whole bar, so the lead may select it into the pipeline. False files it for more planning."`
+	Key         string     `json:"key" pattern:"^[a-z0-9][a-z0-9-]*$" desc:"A short name for this bead within the plan; deps and parent refer to it."`
+	ID          string     `json:"id" desc:"An existing bead to groom instead of filing a new one; empty to file a new bead."`
+	Title       string     `json:"title" min:"1" desc:"Says the change, not the area."`
+	Type        string     `json:"type" enum:"task,bug,feature,chore,epic"`
+	Description string     `json:"description" min:"1" desc:"What is wrong or wanted and why, in plain words. A bug has a '## Steps to Reproduce' section."`
+	Criteria    []string   `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
+	Design      string     `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
+	Size        string     `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
+	Advanced    bool       `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
+	Priority    int        `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
+	Risks       []string   `json:"risks,omitempty" enum:"ci-workflows,stored-data,dependency,security,deletes-data" desc:"What the change needs the lead to allow: ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds one), security, deletes-data. Selecting the bead allows exactly these; empty for none."`
+	Area        string     `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
+	Deps        []string   `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
+	Parent      string     `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
+	Ready       bool       `json:"ready" desc:"It meets the whole bar, so the lead may select it into the pipeline. False files it for more planning."`
+	Questions   []Question `json:"questions,omitempty" max:"5" desc:"Only on a bead that is not ready, and then at least one: what the lead must decide for it to be ready, each with your recommendation and two or three options. Ask them here, never in the description."`
 }
+
+// MaxQuestions is how many questions one bead may ask the lead at a time.
+const MaxQuestions = 5
 
 // Adopt brings a branch made outside the factory into the pipeline under one
 // of the plan's beads.
@@ -47,6 +51,8 @@ type Adopt struct {
 // Existing is what bd knows about a bead a plan refers to.
 type Existing struct {
 	ID, Title, Status, Stage, Type, Assignee string
+	// Replanning: the factory's planner is working on it for the lead.
+	Replanning bool
 }
 
 // Check holds a structurally valid plan against the beads that exist: every
@@ -82,6 +88,8 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 				add("%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
 			case e.Stage != "":
 				add("%s/id: %s was selected (%s); only the lead can drop it now", at, b.ID, e.Stage)
+			case e.Replanning:
+				add("%s/id: %s is being replanned with the lead's answers; leave it until that ends", at, b.ID)
 			}
 		}
 		if b.Type == "epic" {
@@ -107,6 +115,17 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 			if !strings.Contains(strings.ToLower(b.Design), "out of scope") {
 				add("%s/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
 			}
+		}
+		switch {
+		case b.Ready && len(b.Questions) > 0:
+			add("%s/questions: a ready bead asks nothing; drop the questions or set ready false", at)
+		case !b.Ready && b.Type != "epic" && len(b.Questions) == 0:
+			add("%s/questions: a bead that is not ready asks the lead what would make it ready", at)
+		case len(b.Questions) > MaxQuestions:
+			add("%s/questions: at most %d at a time; ask the ones that decide the most", at, MaxQuestions)
+		}
+		for j, q := range b.Questions {
+			q.check(fmt.Sprintf("%s/questions/%d", at, j), &errs)
 		}
 		if b.Type == "bug" && !strings.Contains(strings.ToLower(b.Description), "## steps to reproduce") {
 			add("%s/description: a bug has a '## Steps to Reproduce' section", at)
@@ -244,6 +263,40 @@ func HasAdvancedReason(design string) bool {
 	return false
 }
 
+// Body is the bead's description as filed: the description, then its open
+// questions, for people reading the bead in bd. A section of open questions
+// already in the description is replaced, so grooming never stacks them.
+func (b PlannedBead) Body() string {
+	d := strings.TrimSpace(WithoutQuestions(b.Description))
+	if len(b.Questions) == 0 {
+		return d
+	}
+	var s strings.Builder
+	s.WriteString(d + "\n\n" + questionsHeading + "\n")
+	for i, q := range b.Questions {
+		fmt.Fprintf(&s, "\n%d. %s\n   %s\n", i+1, oneLine(q.Ask), oneLine(q.Proposal))
+		for l, o := range q.Options {
+			fmt.Fprintf(&s, "   %c) %s\n", 'A'+l, oneLine(o.Choice))
+		}
+	}
+	return s.String()
+}
+
+const questionsHeading = "## Open questions"
+
+// WithoutQuestions is description d without its section of open questions.
+func WithoutQuestions(d string) string {
+	i := strings.Index(d, questionsHeading)
+	if i < 0 {
+		return d
+	}
+	rest := d[i+len(questionsHeading):]
+	if j := strings.Index(rest, "\n## "); j >= 0 {
+		return d[:i] + rest[j+1:]
+	}
+	return d[:i]
+}
+
 // Acceptance renders the criteria as the bead's checklist.
 func (b PlannedBead) Acceptance() string {
 	var s strings.Builder
@@ -282,4 +335,39 @@ func (b PlannedBead) Gate(adopt string) []string {
 		return []string{beadtype.Ready, beadtype.AdoptLabel(adopt)}
 	}
 	return []string{beadtype.Ready}
+}
+
+// ReplanScope holds a replan of bead id to that bead and the beads it splits
+// into: the plan grooms id once, and files nothing but beads under it, which
+// it then must make an epic. It adopts nothing.
+func (p Plan) ReplanScope(id string) error {
+	var errs []string
+	key := ""
+	for _, b := range p.Beads {
+		if b.ID == id {
+			if key != "" {
+				errs = append(errs, fmt.Sprintf("%s is in the plan twice", id))
+			}
+			key = b.Key
+		}
+	}
+	if key == "" {
+		return fmt.Errorf("the plan does not groom %s; groom it (set its id)", id)
+	}
+	for i, b := range p.Beads {
+		switch {
+		case b.Key == key:
+		case b.ID != "":
+			errs = append(errs, fmt.Sprintf("/beads/%d/id: groom only %s; leave %s for the lead", i, id, b.ID))
+		case b.Parent != key:
+			errs = append(errs, fmt.Sprintf("/beads/%d/parent: a new bead goes under %s (key %q), split from it", i, id, key))
+		}
+	}
+	if p.Adopt != nil {
+		errs = append(errs, "/adopt: a replan adopts no branch")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return nil
 }

@@ -79,6 +79,10 @@ const (
 	adopt = "adopt:"
 )
 
+// Replan marks a Backlog bead the lead sent answers for: the dispatcher's
+// planner replans it with them, and until it has, nothing else plans it.
+const Replan = "replan"
+
 // AdoptLabel is the label naming the branch a bead adopts when selected.
 func AdoptLabel(branch string) string { return adopt + branch }
 

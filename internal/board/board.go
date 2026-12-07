@@ -36,6 +36,11 @@ type Repo interface {
 	// Answer answers question qid of a bead waiting on the lead: with an
 	// option (choice is its letter or "ok"), or else with text.
 	Answer(ctx context.Context, id, qid, choice, text string) (string, error)
+	// Replan sends the planner the lead's answers to a Backlog bead's
+	// questions and their note, for the bead as they saw it (seen).
+	Replan(ctx context.Context, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error)
+	// TakeBack takes a bead back from the planner.
+	TakeBack(ctx context.Context, id string) (string, error)
 	// Drop asks the dispatcher to drop a bead.
 	Drop(ctx context.Context, id string) (string, error)
 	// Stamp changes whenever the repo's event log does.
@@ -100,6 +105,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
 	mux.HandleFunc("GET /api/bead", s.keyed(s.bead))
 	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
+	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
+	mux.HandleFunc("POST /api/takeback", s.keyed(s.posted(s.takeBack)))
 	mux.Handle("GET /", http.FileServerFS(s.page))
 	return s.hosted(mux)
 }
@@ -143,7 +150,7 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "send JSON", http.StatusUnsupportedMediaType)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 		h(w, r)
 	}
 }
@@ -251,6 +258,9 @@ type move struct {
 	Question string `json:"question"`
 	Choice   string `json:"choice"`
 	Text     string `json:"text"`
+	// A replan's: the answers to the planner's questions, and a note.
+	Answers []pipeline.LeadAnswer `json:"answers"`
+	Note    string                `json:"note"`
 }
 
 // result is a move's answer: what was done, or why not.
@@ -333,6 +343,41 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := repo.Answer(r.Context(), m.ID, m.Question, m.Choice, m.Text)
+	s.stale()
+	if err != nil {
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, result{Message: msg})
+}
+
+func (s *Server) replan(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	if m.Seen == "" {
+		reply(w, http.StatusBadRequest, result{Error: "a replan needs the bead as you saw it"})
+		return
+	}
+	msg, err := repo.Replan(r.Context(), m.ID, m.Seen, m.Answers, m.Note)
+	s.stale()
+	switch {
+	case errors.Is(err, pipeline.ErrStale):
+		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+	case err != nil:
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+	default:
+		reply(w, http.StatusOK, result{Message: msg})
+	}
+}
+
+func (s *Server) takeBack(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	msg, err := repo.TakeBack(r.Context(), m.ID)
 	s.stale()
 	if err != nil {
 		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})

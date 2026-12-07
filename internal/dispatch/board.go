@@ -107,6 +107,9 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 		cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
 	}
 	d.History = pipeline.History(es, cs)
+	if d.Replanning {
+		d.PlannerSince = pipeline.PlannerSince(es)
+	}
 	return d, nil
 }
 
@@ -124,6 +127,14 @@ func (b boardRepo) Answer(ctx context.Context, id, qid, choice, text string) (st
 		return "", err
 	}
 	return Answer(ctx, b.Repo, id, text)
+}
+
+func (b boardRepo) Replan(ctx context.Context, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
+	return RequestReplan(ctx, b.Repo, id, seen, answers, note)
+}
+
+func (b boardRepo) TakeBack(ctx context.Context, id string) (string, error) {
+	return CancelReplan(ctx, b.Repo, id)
 }
 
 func (b boardRepo) Drop(ctx context.Context, id string) (string, error) {
