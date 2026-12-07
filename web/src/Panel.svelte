@@ -27,15 +27,19 @@
   let refused = $state("");
 
   let reads = 0;
+  let shownRead = 0;
   async function read() {
     const n = ++reads;
     try {
       const x = await bead(repo, id);
-      if (n !== reads) return;
+      if (n < shownRead) return;
+      shownRead = n;
+      // The bead changed under the lead's picks: they were for what it was.
+      if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
       failed = "";
     } catch (e) {
-      if (n === reads) failed = String(e);
+      if (n >= shownRead) failed = String(e);
     }
   }
 

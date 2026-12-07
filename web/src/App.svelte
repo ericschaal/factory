@@ -21,19 +21,21 @@
   let opened = $state<{ repo: string; id: string } | null>(null);
   let version = $state(0);
 
-  // Only the latest read shows: an older one still out when a move's read
-  // returns would put the board back as it was.
+  // A read that returns after a later one is dropped: it would put the
+  // board back as it was.
   let reads = 0;
+  let shownRead = 0;
   async function load() {
     const n = ++reads;
     try {
       const v = await board();
-      if (n !== reads) return;
+      if (n < shownRead) return;
+      shownRead = n;
       view = v;
       failed = "";
       version++;
     } catch (e) {
-      if (n === reads) failed = String(e);
+      if (n >= shownRead) failed = String(e);
     }
   }
 
