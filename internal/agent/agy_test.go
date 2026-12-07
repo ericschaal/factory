@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -360,8 +362,58 @@ func TestAgyAsk(t *testing.T) {
 		t.Fatalf("Ask with a schema = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_AGY", "fail")
-	if got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi", ""); err == nil || !strings.Contains(err.Error(), "the model stopped") {
+	got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi", "")
+	if _, exited := errors.AsType[*exec.ExitError](err); !exited || !strings.Contains(err.Error(), "the model stopped") {
 		t.Fatalf("Ask = %q, %v", got, err)
+	}
+}
+
+// Ask's error says what failed: the result's text when agy exits 0 with an
+// ERROR result, and the command's own error, still visible to errors.Is,
+// when the command fails.
+func TestAgyAskError(t *testing.T) {
+	ctx := t.Context()
+	cases := []struct {
+		name   string
+		script string
+		check  func(t *testing.T, err error)
+	}{
+		{
+			name: "error result, exit 0",
+			script: `echo '{"event":"result","result":{"conversation_id":"c9","status":"ERROR","error":"boom"}}'
+`,
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "boom") || strings.Contains(err.Error(), "<nil>") {
+					t.Fatalf("Ask error = %v", err)
+				}
+			},
+		},
+		{
+			name: "timed out",
+			script: `exec sleep 30
+`,
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Ask error = %v, want one wrapping context.DeadlineExceeded", err)
+				}
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "agy")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+			a := &Agy{Bin: bin, Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
+			_, err := a.Ask(ctx, dir, "gemini-4-neon-low", "hi", "")
+			c.check(t, err)
+		})
 	}
 }
 
