@@ -26,6 +26,10 @@ type RefineInput struct {
 	// has other work going, every free slot when nothing else is going, less
 	// the earlier rounds' beads still in the pipeline.
 	Ready int `json:"ready"`
+	// Plan is how many beads this round may send to the planner: one while
+	// other work is going, every slot when nothing is, less the earlier
+	// rounds' sends the planner or the lead still has.
+	Plan int `json:"plan"`
 	// Titles are every other bead's title, closed ones too, lower-cased.
 	Titles []string `json:"titles"`
 }
@@ -43,8 +47,8 @@ type BacklogBead struct {
 	Design      string   `json:"design,omitempty"`
 	Criteria    string   `json:"criteria,omitempty"`
 	// Own: the factory filed it, as a follow-up or an earlier round's idea.
-	// Only an own bead may be made ready; the lead's beads wait for the
-	// lead's select.
+	// Only an own bead may be made ready or rewritten; the lead's beads are
+	// sent to the planner, who may ask the lead.
 	Own bool `json:"own"`
 	// Closable: an own bead with nothing depending on it. Anything else is
 	// only ever suggested for closing.
@@ -69,7 +73,7 @@ type Refine struct {
 // Move is one change to a backlog bead.
 type Move struct {
 	ID     string  `json:"id" min:"1" desc:"A bead in the brief's backlog."`
-	Action string  `json:"action" enum:"ready,update,defer,close" desc:"ready: spec it fully and queue it; only a bead the factory filed, size s, with no risk. update: rewrite its spec or priority, leave it waiting. defer: set it aside. close: only a closable bead."`
+	Action string  `json:"action" enum:"ready,update,plan,defer,close" desc:"ready: spec it fully and queue it; only a bead the factory filed, size s, with no risk. update: rewrite its spec or priority, leave it waiting; only a bead the factory filed. plan: send it to the planner, who makes it ready or asks the lead; for a bead worth doing next that you may not make ready. defer: set it aside. close: only a closable bead."`
 	Reason string  `json:"reason" min:"1" desc:"Why, in one line the lead reads in the report."`
 	Spec   *Respec `json:"spec,omitempty" desc:"The bead as it should be: required for ready and update, absent otherwise."`
 }
@@ -106,7 +110,7 @@ func (r Refine) Check(in RefineInput) error {
 		titles[t] = true
 	}
 	seen := map[string]bool{}
-	ready := 0
+	ready, plan := 0, 0
 	for i, m := range r.Moves {
 		at := fmt.Sprintf("/moves/%d", i)
 		b, ok := backlog[m.ID]
@@ -147,6 +151,15 @@ func (r Refine) Check(in RefineInput) error {
 				if !strings.Contains(strings.ToLower(m.Spec.Design), "out of scope") {
 					add("%s/spec/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
 				}
+			}
+		case "update":
+			if !b.Own {
+				add("%s: %s was filed by the lead, so only the planner rewrites it; send it to the planner (plan) or leave it", at, m.ID)
+			}
+		case "plan":
+			plan++
+			if plan == in.Plan+1 {
+				add("%s: this round may send at most %d bead(s) to the planner", at, in.Plan)
 			}
 		case "defer":
 			if b.Status == "deferred" {
@@ -204,6 +217,14 @@ func (in RefineInput) Brief() string {
 		b.WriteString("You may make one bead ready this round.\n\n")
 	default:
 		fmt.Fprintf(&b, "Nothing else is going: you may make up to %d beads ready this round, to keep every run slot busy.\n\n", in.Ready)
+	}
+	switch in.Plan {
+	case 0:
+		b.WriteString("The planner or the lead still has the beads you sent the planner: send none this round.\n\n")
+	case 1:
+		b.WriteString("You may send one bead to the planner this round.\n\n")
+	default:
+		fmt.Fprintf(&b, "You may send up to %d beads to the planner this round.\n\n", in.Plan)
 	}
 	fmt.Fprintf(&b, "## Charter\n\n%s\n\n## Backlog (%d beads you may touch)\n", strings.TrimSpace(in.Charter), len(in.Backlog))
 	for _, x := range in.Backlog {

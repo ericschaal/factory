@@ -137,6 +137,10 @@ func (b boardRepo) TakeBack(ctx context.Context, id string) (string, error) {
 	return CancelReplan(ctx, b.Repo, id)
 }
 
+func (b boardRepo) Park(ctx context.Context, id, seen string) (string, error) {
+	return Park(ctx, b.Repo, id, seen)
+}
+
 func (b boardRepo) Drop(ctx context.Context, id string) (string, error) {
 	return Drop(ctx, b.Repo, id)
 }

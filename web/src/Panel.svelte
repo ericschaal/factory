@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answer, bead, drop, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, bead, drop, park, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
 
   let {
     repo,
@@ -85,6 +85,16 @@
   }
 
   const pickOf = (i: number, q: Question) => picks[i] ?? q.pick;
+
+  // What sending the picks does: an option that closes wins over one that
+  // parks, and either over planning (pipeline.PlanSend).
+  function outcome(qs: Question[]): "close" | "park" | "" {
+    const thens = qs.map((q, i) => q.options.find((o) => o.letter === pickOf(i, q))?.then);
+    return thens.includes("close") ? "close" : thens.includes("park") ? "park" : "";
+  }
+  const sendLabel = { close: "Close it", park: "Park it", "": "Send to planner" };
+  // On the last round only an answer that parks or closes goes through.
+  const spent = $derived(!!d?.lastRound && outcome(d.planning ?? []) === "");
   const changed = $derived(Object.keys(picks).length > 0);
 
   function leadAnswers(qs: Question[]): LeadAnswer[] {
@@ -161,13 +171,16 @@
       {/if}
     </fieldset>
   {/each}
-  {#if noting || !qs.length}
-    <textarea rows="3" bind:value={note} disabled={busy} placeholder={qs.length ? "A note for the planner" : "What should the planner change?"}></textarea>
+  {#if spent}
+    <p class="lede">The planner has asked twice already. Pick an answer that parks or closes it, drop it, or plan it with the planner in your terminal.</p>
+  {:else if noting}
+    <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
   {/if}
   <div class="actions">
-    {@render sendButton("Send to planner", ownMissing || (!qs.length && !note.trim()), () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
-    {#if qs.length && !noting}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
+    {@render sendButton(qs.length ? sendLabel[outcome(qs)] : "Plan it", ownMissing || spent, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
+    {#if !noting && !d?.lastRound}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
     {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
+    {#if d?.owner !== "parked"}<button class="quiet" disabled={busy} onclick={() => d && act(() => park(repo, d!))}>Not now</button>{/if}
   </div>
 {/snippet}
 
@@ -260,8 +273,12 @@
         </section>
       {:else}
         <section class="act" class:tone-ask={qs.length > 0}>
-          <h3>{qs.length ? `The planner needs ${plural(qs.length, "answer", "answers")}` : "Filed for more planning"}</h3>
-          {#if !qs.length}<p class="lede">Tell the planner what to change, and it plans the bead again.</p>{/if}
+          {#if qs.length}
+            <h3>The planner needs {plural(qs.length, "answer", "answers")}</h3>
+          {:else}
+            <h3>{d.owner === "parked" ? "Parked" : "Not planned yet"}</h3>
+            <p class="lede">Nothing works on it until it goes to the planner, which makes it ready or asks you what blocks it.</p>
+          {/if}
           {@render plannerForm(qs, true)}
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>

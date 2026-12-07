@@ -41,6 +41,9 @@ type Repo interface {
 	Replan(ctx context.Context, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error)
 	// TakeBack takes a bead back from the planner.
 	TakeBack(ctx context.Context, id string) (string, error)
+	// Park sets a Backlog bead aside, as the lead saw it (seen): nothing
+	// works on it until they send it to the planner.
+	Park(ctx context.Context, id, seen string) (string, error)
 	// Drop asks the dispatcher to drop a bead.
 	Drop(ctx context.Context, id string) (string, error)
 	// Stamp changes whenever the repo's event log does.
@@ -107,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
 	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
 	mux.HandleFunc("POST /api/takeback", s.keyed(s.posted(s.takeBack)))
+	mux.HandleFunc("POST /api/park", s.keyed(s.posted(s.park)))
 	mux.Handle("GET /", http.FileServerFS(s.page))
 	return s.hosted(mux)
 }
@@ -384,6 +388,27 @@ func (s *Server) takeBack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, result{Message: msg})
+}
+
+func (s *Server) park(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	if m.Seen == "" {
+		reply(w, http.StatusBadRequest, result{Error: "parking needs the bead as you saw it"})
+		return
+	}
+	msg, err := repo.Park(r.Context(), m.ID, m.Seen)
+	s.stale()
+	switch {
+	case errors.Is(err, pipeline.ErrStale):
+		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+	case err != nil:
+		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+	default:
+		reply(w, http.StatusOK, result{Message: msg})
+	}
 }
 
 func reply(w http.ResponseWriter, code int, res result) {
