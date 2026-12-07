@@ -324,3 +324,37 @@ func TestBeadBranches(t *testing.T) {
 		t.Errorf("BeadBranches = %v, want %v", got, want)
 	}
 }
+
+func TestCheckoutDetachedObjectFormat(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			// git's default format is the other one, as a lead's global
+			// init.defaultObjectFormat could make it.
+			other := map[string]string{"sha1": "sha256", "sha256": "sha1"}[format]
+			t.Setenv("GIT_DEFAULT_HASH", other)
+			host := filepath.Join(t.TempDir(), "repo")
+			run(t, t.TempDir(), "init", "--quiet", "-b", "main", "--object-format="+format, host)
+			configure(t, host)
+			commit(t, host, "start", map[string]string{"a.txt": "a\n"})
+			origin := filepath.Join(t.TempDir(), "origin.git")
+			run(t, host, "init", "--quiet", "--bare", "--object-format="+format, origin)
+			run(t, host, "remote", "add", "origin", origin)
+			run(t, host, "push", "--quiet", "origin", "main")
+			run(t, host, "fetch", "--quiet", "origin")
+			r := &Repo{Dir: host}
+
+			path := filepath.Join(r.WorktreesDir(), "plan")
+			if err := r.CheckoutDetached(ctx, path, "origin/main"); err != nil {
+				t.Fatal(err)
+			}
+			if got := run(t, path, "rev-parse", "--show-object-format"); got != format {
+				t.Errorf("clone object format %s, want %s", got, format)
+			}
+			if got, want := run(t, path, "rev-parse", "HEAD"), run(t, host, "rev-parse", "origin/main"); got != want {
+				t.Errorf("clone at %s, want %s", got, want)
+			}
+		})
+	}
+}
