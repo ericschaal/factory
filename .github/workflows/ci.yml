@@ -46,14 +46,13 @@ jobs:
           git config --global user.email ci@example.com
       - run: bd version && dolt version
       # Verbose, and failing if bd was missing, so the log shows the
-      # end-to-end tests ran. They spend their time waiting on bd and git, so
-      # -parallel runs more of them at once than the runner's 4 cores would. On failure, the markers -v buries far above the
+      # end-to-end tests ran. On failure, the markers -v buries far above the
       # tail are listed again at the end.
       - name: go test
         run: |
           set -o pipefail
           status=0
-          go test -race -count=1 -parallel 16 -v ./... | tee "$RUNNER_TEMP/test.log" || status=$?
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log" || status=$?
           if [ "$status" -ne 0 ]; then
             echo
             echo '=== failures ==='
