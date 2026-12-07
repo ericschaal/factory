@@ -90,6 +90,15 @@ func TestImplementCheck(t *testing.T) {
 			in.Failed = []CIFailed{{Check: "test"}}
 			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
 		}, "the worktree moved"},
+		{"flaky after the base was merged in", "changes", Worktree{Head: "m1", Clean: true, Ahead: 2}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers = nil, nil
+			in.Failed, in.Merge = []CIFailed{{Check: "test"}}, "clean"
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
+		}, "return done to push the merge"},
+		{"CI failure, done with only the base merged in", "changes", Worktree{Head: "m1", Clean: true, Ahead: 2}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers, r.Tested = nil, nil, "m1"
+			in.Failed, in.Merge = []CIFailed{{Check: "test"}}, "clean"
+		}, ""},
 		{"flaky field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Flaky = &Flaky{Checks: []string{"t"}, Evidence: "e"} }, "give flaky with outcome flaky"},
 		{"escalate", "new", Worktree{Head: "s0", Clean: false}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: "escalate", Question: q}
@@ -276,6 +285,41 @@ func TestImplementBriefSetup(t *testing.T) {
 			}
 			if len(lines) != 1 || !strings.Contains(lines[0], c.want) {
 				t.Errorf("setup lines = %q, want one with %q", lines, c.want)
+			}
+		})
+	}
+}
+
+func TestImplementBriefUpdateFromBase(t *testing.T) {
+	const head = "## Update from main"
+	cases := []struct {
+		name   string
+		failed bool
+		merge  string
+		want   string // a part of the section; "": no section
+	}{
+		{"CI failure, base up to date", true, "", ""},
+		{"CI failure, base merged cleanly", true, "clean", "main had moved on since the checks above ran"},
+		{"CI failure, base merge conflicts", true, "conflicts", "stopped on conflicts"},
+		{"conflict on GitHub, merged cleanly", false, "clean", "The branch conflicted with main on GitHub"},
+		{"conflict on GitHub, conflicts", false, "conflicts", "stopped on conflicts"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := implementInput("changes")
+			in.Items, in.Merge = nil, c.merge
+			if c.failed {
+				in.Failed = []CIFailed{{Check: "test"}}
+			}
+			brief := in.Brief()
+			if c.want == "" {
+				if strings.Contains(brief, head) {
+					t.Errorf("brief has an update section:\n%s", brief)
+				}
+				return
+			}
+			if !strings.Contains(brief, head) || !strings.Contains(brief, c.want) {
+				t.Errorf("brief lacks %q under %q:\n%s", c.want, head, brief)
 			}
 		})
 	}
