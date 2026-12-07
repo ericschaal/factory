@@ -268,6 +268,65 @@ func TestE2EStaleQuestionButton(t *testing.T) {
 	}
 }
 
+// Picking an implement escalation's then:close option requests a drop with a
+// comment instead of reopening the bead, so no new implement run starts.
+func TestE2EChooseCloseOption(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Already on main", "a.txt", "a\n")
+	q := &contract.Question{
+		Proposal: "I'll close the bead because main already has this change.",
+		Ask:      "Main already has this change. Close the bead?",
+		Options: []contract.Option{
+			{Choice: "Keep it open and add a test", Consequence: "a new implement run starts"},
+			{Choice: "Close the bead; nothing to build", Consequence: "the bead is dropped", Then: contract.ThenClose},
+		},
+		Pick: "B", Why: "the change is already on main.",
+	}
+	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q}
+	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+
+	step, msg, err := Choose(h.ctx, h.r, id, rec.Question.ID, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if step != pipeline.ChoiceClose || !strings.Contains(msg, "drop requested") {
+		t.Errorf("Choose = (%v, %q), want ChoiceClose with drop requested", step, msg)
+	}
+	b := h.show(id)
+	if b.Status == "open" || !b.Has(beads.DropRequested) {
+		t.Fatalf("after Choose B: status %s, labels %v; want not open with %s", b.Status, b.Labels, beads.DropRequested)
+	}
+	if st, _, err := pipeline.LoadState(b); err != nil || st.Answer != "" {
+		t.Errorf("state after Choose B: answer %q (err %v), want empty", st.Answer, err)
+	}
+	comments, err := h.bd.Comments(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantComment = "The lead closed it: Close the bead; nothing to build"
+	found := false
+	for _, c := range comments {
+		if c.Text == wantComment {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("comments = %+v, want %q", comments, wantComment)
+	}
+
+	// On the next tick, the dispatcher drops the bead and starts no implement run.
+	h.tick()
+	if b := h.show(id); b.Status != "closed" {
+		t.Errorf("after tick: status %s, want closed", b.Status)
+	}
+	if n := len(h.be.specs); n != 0 {
+		t.Errorf("%d agent run(s) started, want 0", n)
+	}
+}
+
 // The Stop of an escalation without a question is bound to the bead's latest
 // question too: pressed while the bead is back at work, or after a newer
 // question, it changes nothing; the Stop of the escalation now open drops.

@@ -12,6 +12,7 @@ package contract
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -37,14 +38,14 @@ type Option struct {
 	// Grant is a label the factory adds to the bead when the lead picks
 	// this option, so the answer needs nothing else from them.
 	Grant string `json:"grant,omitempty" schema:"-"`
-	// Then is what picking the option does to a Backlog bead, on the
-	// planner's questions only: "" sends the answer back to the planner,
-	// ThenPark sets the bead aside, ThenClose closes it. Park and close
-	// happen at once, with no planner round.
-	Then string `json:"then,omitempty" enum:"park,close" desc:"Only on a planner's question, and only when picking this option needs no more planning: park sets the bead aside, close closes it (nothing to build). Leave it out for an option that changes the spec."`
+	// Then is what picking the option does without sending the bead back to
+	// an agent: ThenPark sets a Backlog bead aside (planner only), ThenClose
+	// closes the bead (planner, or an implementer when nothing is left to
+	// build). "" sends the answer on as usual.
+	Then string `json:"then,omitempty" enum:"park,close" desc:"On a planner's question: park sets the bead aside, close closes it. On an implement escalation: close only, when the change is already on the base branch (nothing to build). Leave it out otherwise."`
 }
 
-// What picking a planner's option does (Option.Then).
+// What picking an option with Option.Then does.
 const (
 	ThenPark  = "park"
 	ThenClose = "close"
@@ -103,19 +104,22 @@ var codeWords = regexp.MustCompile("`" + `|\b\w+\.(go|rs|ts|tsx|js|py|md|toml|js
 // hexWord is a commit sha when it has a digit.
 var hexWord = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
 
-// check checks q; effects says whether its options may carry Then, which
-// only a planner's question may.
-func (q Question) check(path string, effects bool, errs *[]string) {
+// check checks q; allow is the set of Option.Then values the caller permits.
+func (q Question) check(path string, allow []string, errs *[]string) {
 	then := map[string]bool{}
 	for i, o := range q.Options {
 		switch {
 		case o.Then == "":
-		case then[o.Then]:
-			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: another option already does %s; an option that changes the spec has no then", path, i, o.Then))
-		case !effects:
-			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: only the planner's questions park or close a bead", path, i))
 		case o.Then != ThenPark && o.Then != ThenClose:
 			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: %q is neither park nor close", path, i, o.Then))
+		case !slices.Contains(allow, o.Then):
+			if o.Then == ThenPark {
+				*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: only the planner's questions park a bead", path, i))
+			} else {
+				*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: only the planner's questions and implement escalations close a bead", path, i))
+			}
+		case then[o.Then]:
+			*errs = append(*errs, fmt.Sprintf("%s/options/%d/then: another option already does %s; leave then out on options that do not", path, i, o.Then))
 		}
 		then[o.Then] = true
 	}

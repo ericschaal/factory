@@ -134,7 +134,8 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string
 // Choose answers the bead's question with the option the lead pressed: "ok"
 // for the recommended one, or a letter; qid is the question the option was
 // shown with, so a press on an older question is refused. An option that
-// asks the lead to act first does not reopen the bead (pipeline.Choose).
+// asks the lead to act first or closes the bead does not reopen it
+// (pipeline.Choose).
 func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.ChoiceStep, string, error) {
 	b, s, err := r.question(ctx, id, qid)
 	if err != nil {
@@ -160,6 +161,10 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		}
 		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
 			notify.Tag(r.Name, id), id, strings.TrimPrefix(b.Stage(), "stage:")), nil
+	case pipeline.ChoiceClose:
+		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+c.Why)
+		msg, err := Drop(ctx, r, id)
+		return c.Step, msg, err
 	}
 	msg, err := answer(ctx, r, id, c.Text, c.Grant)
 	return c.Step, msg, err

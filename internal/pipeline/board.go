@@ -205,7 +205,7 @@ type BoardOption struct {
 	// Waits: the lead acts first, so the bead keeps waiting for them.
 	Waits bool `json:"waits,omitempty"`
 	// Then: picking it parks or closes the bead (contract.ThenPark,
-	// contract.ThenClose) rather than sending it to the planner.
+	// contract.ThenClose) rather than sending it back to an agent.
 	Then string `json:"then,omitempty"`
 }
 
