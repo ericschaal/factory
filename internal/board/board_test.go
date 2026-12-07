@@ -200,7 +200,7 @@ func TestBoardIsReadOnceASecond(t *testing.T) {
 	for range 5 {
 		get()
 	}
-	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 7 {
+	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 4 {
 		t.Errorf("%d reads, view %+v", f.reads, v)
 	}
 	s.stale()

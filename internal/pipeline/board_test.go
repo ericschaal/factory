@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -21,11 +22,11 @@ func TestColumn(t *testing.T) {
 		{"deferred", beadtype.Bead{Status: "deferred"}, ColBacklog},
 		{"ready", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, ColBacklog},
 		{"selected, not taken", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, ColSelected},
-		{"a run holds it", beadtype.Bead{Status: "in_progress", Assignee: "run-1", Labels: []string{beadtype.StageImplement}}, ColImplementing},
-		{"sent back for changes", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageChanges}}, ColImplementing},
-		{"ci", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI}}, ColCI},
-		{"review", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageReview}}, ColReview},
-		{"merge, waiting on the lead", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColMerge},
+		{"a run holds it", beadtype.Bead{Status: "in_progress", Assignee: "run-1", Labels: []string{beadtype.StageImplement}}, ColBuilding},
+		{"sent back for changes", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageChanges}}, ColBuilding},
+		{"ci", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI}}, ColBuilding},
+		{"review", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageReview}}, ColBuilding},
+		{"merge, waiting on the lead", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColBuilding},
 		{"closed today", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-time.Hour)}, ColDone},
 		{"closed long ago", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-DoneFor - time.Hour)}, ""},
 		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, ""},
@@ -81,7 +82,7 @@ func TestDetail(t *testing.T) {
 		{"answered", func() beadtype.Bead { b := waiting; b.Labels = nil; b.Status = "open"; return b }(), State{PR: "https://x/pull/1", Question: q}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			d := Detail(&tt.b, ColCI, tt.s, title)
+			d := Detail(&tt.b, ColBuilding, tt.s, title)
 			if d.Parent == nil || *d.Parent != (Ref{"e-1", "Epic"}) || len(d.Deps) != 1 || d.Deps[0] != (Ref{"d-1", "Dep"}) || d.PR != "https://x/pull/1" {
 				t.Errorf("refs: %+v", d)
 			}
@@ -168,6 +169,48 @@ func TestReplanAnswer(t *testing.T) {
 			}
 			if err != nil || got != tt.want {
 				t.Errorf("got %q, %v\nwant %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSignal(t *testing.T) {
+	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
+		Labels: []string{beadtype.Ready, "size:s"}}
+	with := func(b beadtype.Bead, labels ...string) beadtype.Bead {
+		b.Labels = append(slices.Clone(b.Labels), labels...)
+		return b
+	}
+	asked := func(n int, failed string) beadtype.Bead {
+		qs := make([]contract.Question, n)
+		raw, _ := json.Marshal(State{V: StateVersion, Planning: qs, ReplanFailed: failed})
+		return beadtype.Bead{Status: "open", Metadata: map[string]json.RawMessage{beadtype.MetaKey: raw}}
+	}
+	for _, tt := range []struct {
+		name         string
+		b            beadtype.Bead
+		col          string
+		signal, tone string
+		needs        bool
+	}{
+		{"ready", ready, ColBacklog, "Ready", ToneAct, true},
+		{"ready with a risk", with(ready, beadtype.AllowWorkflows), ColBacklog, "Ready · 1 risk", ToneAct, true},
+		{"two questions", asked(2, ""), ColBacklog, "2 questions", ToneAsk, true},
+		{"one question", asked(1, ""), ColBacklog, "1 question", ToneAsk, true},
+		{"with the planner", with(asked(1, ""), beadtype.Replan), ColBacklog, "With the planner", ToneQuiet, false},
+		{"replan failed", asked(1, "it timed out"), ColBacklog, "Replan failed", ToneAlarm, true},
+		{"filed, nothing asked", beadtype.Bead{Status: "open"}, ColBacklog, "", "", false},
+		{"selected", with(ready, beadtype.StageImplement), ColSelected, "", "", false},
+		{"implementing", func() beadtype.Bead { b := with(ready, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), ColBuilding, "Implementing", ToneQuiet, false},
+		{"in CI", with(ready, beadtype.StageCI), ColBuilding, "In CI", ToneQuiet, false},
+		{"waits on the lead in review", with(ready, beadtype.StageReview, beadtype.NeedsHuman), ColBuilding, "Answer needed", ToneAlarm, true},
+		{"dropping beats waiting", with(ready, beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested), ColBuilding, "Dropping", ToneQuiet, false},
+		{"done", func() beadtype.Bead { b := ready; b.Status = "closed"; return b }(), ColDone, "", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := Board(&tt.b, tt.col)
+			if v.Signal != tt.signal || v.Tone != tt.tone || v.Needs != tt.needs {
+				t.Errorf("signal %q %q %v, want %q %q %v", v.Signal, v.Tone, v.Needs, tt.signal, tt.tone, tt.needs)
 			}
 		})
 	}

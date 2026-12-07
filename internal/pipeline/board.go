@@ -12,27 +12,25 @@ import (
 )
 
 // The board's columns, in order: a bead waits in the Backlog until the lead
-// selects it, then the factory carries it to Done.
+// selects it, then the factory builds it, and it is Done. The stage it is
+// at while building is its signal (Signal).
 const (
-	ColBacklog      = "backlog"
-	ColSelected     = "selected"
-	ColImplementing = "implementing"
-	ColCI           = "ci"
-	ColReview       = "review"
-	ColMerge        = "merge"
-	ColDone         = "done"
+	ColBacklog  = "backlog"
+	ColSelected = "selected"
+	ColBuilding = "building"
+	ColDone     = "done"
 )
 
 // Columns are the board's columns in order.
-var Columns = []string{ColBacklog, ColSelected, ColImplementing, ColCI, ColReview, ColMerge, ColDone}
+var Columns = []string{ColBacklog, ColSelected, ColBuilding, ColDone}
 
 // DoneFor is how long a closed bead stays in Done.
 const DoneFor = 7 * 24 * time.Hour
 
 // Column is the board column bead b shows in, "" for none: epics are only
 // names on their beads, and a bead closed longer than DoneFor has left the
-// board. A selected bead nobody has taken yet waits in Selected; one a run
-// holds, or one sent back for changes, is Implementing.
+// board. A selected bead nobody has taken yet waits in Selected; once a run
+// takes it, it is Building until it closes.
 func Column(b *beadtype.Bead, now time.Time) string {
 	switch {
 	case b.Type == "epic":
@@ -50,15 +48,9 @@ func Column(b *beadtype.Bead, now time.Time) string {
 		if b.Assignee == "" {
 			return ColSelected
 		}
-		return ColImplementing
-	case beadtype.StageChanges:
-		return ColImplementing
-	case beadtype.StageCI:
-		return ColCI
-	case beadtype.StageReview:
-		return ColReview
-	case beadtype.StageMerge:
-		return ColMerge
+		return ColBuilding
+	case beadtype.StageChanges, beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge:
+		return ColBuilding
 	}
 	return ""
 }
@@ -88,6 +80,11 @@ type BoardBead struct {
 	Questions    int    `json:"questions,omitempty"`
 	Replanning   bool   `json:"replanning,omitempty"`
 	ReplanFailed string `json:"replanFailed,omitempty"`
+	// Signal is the one thing the board says about it, and Needs that it
+	// waits on the lead: those go first, and only those stand out.
+	Signal string `json:"signal,omitempty"`
+	Tone   string `json:"tone,omitempty"`
+	Needs  bool   `json:"needs,omitempty"`
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
 	// Selectable: the lead may select it now. Seen is its content as the
@@ -96,6 +93,57 @@ type BoardBead struct {
 	Selectable bool   `json:"selectable,omitempty"`
 	Seen       string `json:"seen,omitempty"`
 	NotWhy     string `json:"notWhy,omitempty"`
+}
+
+// Signal tones.
+const (
+	ToneAct   = "act"   // the lead can move it on: it is ready
+	ToneAsk   = "ask"   // a question for the lead
+	ToneAlarm = "alarm" // it waits on the lead because something went wrong
+	ToneQuiet = "quiet" // the factory is on it
+)
+
+// Signal is the one thing the board says about bead b, shown as v: what
+// waits on the lead first, then what the factory is doing with it. needs
+// is whether it waits on the lead.
+func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
+	switch {
+	case v.Column == ColDone:
+		return "", "", false
+	case v.Dropping:
+		return "Dropping", ToneQuiet, false
+	case v.Waiting:
+		return "Answer needed", ToneAlarm, true
+	case v.ReplanFailed != "":
+		return "Replan failed", ToneAlarm, true
+	case v.Replanning:
+		return "With the planner", ToneQuiet, false
+	case v.Questions == 1:
+		return "1 question", ToneAsk, true
+	case v.Questions > 1:
+		return fmt.Sprintf("%d questions", v.Questions), ToneAsk, true
+	case v.Selectable && len(v.Risks) == 1:
+		return "Ready · 1 risk", ToneAct, true
+	case v.Selectable && len(v.Risks) > 1:
+		return fmt.Sprintf("Ready · %d risks", len(v.Risks)), ToneAct, true
+	case v.Selectable:
+		return "Ready", ToneAct, true
+	}
+	switch b.Stage() {
+	case beadtype.StageImplement:
+		if b.Assignee != "" {
+			return "Implementing", ToneQuiet, false
+		}
+	case beadtype.StageChanges:
+		return "Making changes", ToneQuiet, false
+	case beadtype.StageCI:
+		return "In CI", ToneQuiet, false
+	case beadtype.StageReview:
+		return "In review", ToneQuiet, false
+	case beadtype.StageMerge:
+		return "Merging", ToneQuiet, false
+	}
+	return "", "", false
 }
 
 // Board is b as the board shows it in column col. b must be the bead as
@@ -121,6 +169,7 @@ func Board(b *beadtype.Bead, col string) BoardBead {
 			v.Selectable, v.Seen = true, Hash(b)
 		}
 	}
+	v.Signal, v.Tone, v.Needs = Signal(b, v)
 	return v
 }
 
