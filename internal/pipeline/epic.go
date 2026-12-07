@@ -10,11 +10,11 @@ const EpicReason = "Every child closed"
 // merged, dropped or otherwise. An epic with no children yet is still being
 // planned.
 func EpicDone(epic *beadtype.Bead, kids []beadtype.Bead) bool {
-	if epic.Type != "epic" || epic.Status != "open" || len(kids) == 0 {
+	if epic.Type != "epic" || epic.Status != beadtype.StatusOpen || len(kids) == 0 {
 		return false
 	}
 	for _, k := range kids {
-		if k.Status != "closed" {
+		if k.Status != beadtype.StatusClosed {
 			return false
 		}
 	}

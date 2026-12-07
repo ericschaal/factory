@@ -77,7 +77,7 @@ func (d *Dispatcher) recordRestart(ctx context.Context, r *Repo, v pipeline.View
 	b := v.Bead
 	w := d.ownRecord(runrec.ModeStalled, b.Stage())
 	w.PR, w.Head, w.Handoff = v.PR.URL, head, handoff
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: CI restart record: %v", r.Name, b.ID, err)
 	}
@@ -142,7 +142,7 @@ func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, 
 	w := d.ownRecord(runrec.ModeMergeTry, v.Bead.Stage())
 	w.PR, w.Head, w.Handoff = v.PR.URL, m.Head, handoff
 	w.MergeTry = &runrec.MergeTry{Method: m.Method, Refused: refused}
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
 	if err := d.commit(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: merge record: %v", r.Name, v.Bead.ID, err)
 	}

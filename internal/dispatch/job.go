@@ -231,12 +231,12 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 // actionUpdate is the status and label update for act. The caller adds its
 // guard (open unassigned, or a run's claim).
 func actionUpdate(act pipeline.Action) beads.Update {
-	u := beads.Update{Status: "open"}
+	u := beads.Update{Status: beads.StatusOpen}
 	switch a := act.(type) {
 	case pipeline.Move:
 		u.Remove, u.Add = []string{a.From}, []string{a.To}
 	case pipeline.Escalate:
-		u.Status, u.Add = "blocked", []string{beads.NeedsHuman}
+		u.Status, u.Add = beads.StatusBlocked, []string{beads.NeedsHuman}
 	case pipeline.HandUp:
 		u.Add = []string{beads.TierAdvanced}
 	}

@@ -29,7 +29,7 @@ const (
 // takes back the lead's turn.
 func Owner(b *beadtype.Bead, s State) string {
 	switch {
-	case b.Status == "closed", b.Type == "epic", b.Stage() != "", b.Assignee != "":
+	case b.Status == beadtype.StatusClosed, b.Type == "epic", b.Stage() != "", b.Assignee != "":
 		return OwnerNone
 	case b.Has(beadtype.Replan):
 		return OwnerPlanner
@@ -37,7 +37,7 @@ func Owner(b *beadtype.Bead, s State) string {
 		return OwnerReady
 	case b.Has(beadtype.NeedsHuman), s.ReplanFailed != "", len(s.Planning) > 0:
 		return OwnerLead
-	case b.Status == "deferred":
+	case b.Status == beadtype.StatusDeferred:
 		return OwnerParked
 	}
 	return OwnerLead

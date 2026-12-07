@@ -169,7 +169,7 @@ func (r Refine) Check(in RefineInput) error {
 				add("%s: this round may send at most %d bead(s) to the planner", at, in.Plan)
 			}
 		case "defer":
-			if b.Status == "deferred" {
+			if b.Status == beadtype.StatusDeferred {
 				add("%s: %s is already deferred", at, m.ID)
 			}
 		case "close":
