@@ -196,6 +196,19 @@ func TestReplanAnswer(t *testing.T) {
 			}
 		})
 	}
+	// A bead the planner asked nothing about: the lead may send nothing.
+	for _, tt := range []struct {
+		name, note, want string
+	}{
+		{"nothing to add", " ", head + PlanItAgain + "\n"},
+		{"a note", "Split it.", head + "Split it.\n"},
+	} {
+		t.Run("no questions/"+tt.name, func(t *testing.T) {
+			if got, err := ReplanAnswer(nil, nil, tt.note); err != nil || got != tt.want {
+				t.Errorf("got %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
 }
 
 func TestSignal(t *testing.T) {

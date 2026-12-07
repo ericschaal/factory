@@ -159,10 +159,10 @@
     </fieldset>
   {/each}
   {#if noting || !qs.length}
-    <textarea rows="3" bind:value={note} disabled={busy} placeholder={qs.length ? "A note for the planner" : "What should the planner change?"}></textarea>
+    <textarea rows="3" bind:value={note} disabled={busy} placeholder={qs.length ? "A note for the planner" : "Anything the planner should know (optional)"}></textarea>
   {/if}
   <div class="actions">
-    {@render sendButton("Send to planner", ownMissing || (!qs.length && !note.trim()), () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
+    {@render sendButton("Send to planner", ownMissing, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
     {#if qs.length && !noting}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
     {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
   </div>
@@ -258,7 +258,7 @@
       {:else}
         <section class="act" class:tone-ask={qs.length > 0}>
           <h3>{qs.length ? `The planner needs ${plural(qs.length, "answer", "answers")}` : "Filed for more planning"}</h3>
-          {#if !qs.length}<p class="lede">Tell the planner what to change, and it plans the bead again.</p>{/if}
+          {#if !qs.length}<p class="lede">The planner plans it again: it makes it ready, or asks you what blocks it.</p>{/if}
           {@render plannerForm(qs, true)}
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>
