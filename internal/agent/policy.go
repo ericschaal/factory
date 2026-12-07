@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -63,17 +64,26 @@ type ToolCall struct {
 // argument that rule specifiers are matched against.
 type family struct {
 	tools []string // Claude Code's names; a rule naming any of them applies
-	kind  string   // "path", "command" or "" (rules with a specifier never allow)
-	free  bool     // needs no permission in Claude Code: every run may use it
+	kind  subjectKind
+	free  bool // needs no permission in Claude Code: every run may use it
 }
 
+// subjectKind is what a family's rule specifiers are matched against.
+type subjectKind int
+
+const (
+	noSubject      subjectKind = iota // a rule with a specifier never allows
+	pathSubject                       // the file the call names
+	commandSubject                    // each command the call would run
+)
+
 var (
-	readFamily  = family{tools: []string{"Read", "Grep", "Glob"}, kind: "path"}
-	editFamily  = family{tools: []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}, kind: "path"}
-	bashFamily  = family{tools: []string{"Bash"}, kind: "command"}
-	fetchFamily = family{tools: []string{"WebFetch"}, kind: ""}
-	webFamily   = family{tools: []string{"WebSearch"}, kind: ""}
-	taskFamily  = family{tools: []string{"Task", "Agent"}, kind: ""}
+	readFamily  = family{tools: []string{"Read", "Grep", "Glob"}, kind: pathSubject}
+	editFamily  = family{tools: []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}, kind: pathSubject}
+	bashFamily  = family{tools: []string{"Bash"}, kind: commandSubject}
+	fetchFamily = family{tools: []string{"WebFetch"}}
+	webFamily   = family{tools: []string{"WebSearch"}}
+	taskFamily  = family{tools: []string{"Task", "Agent"}}
 	freeFamily  = family{free: true}
 )
 
@@ -119,7 +129,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 	}
 	var subjects []subject // what rule specifiers match: the path, or each command
 	switch fam.kind {
-	case "path":
+	case pathSubject:
 		pth := stringArg(c.Args, pathArgs...)
 		if pth == "" {
 			return false, c.Name + " has no path to check"
@@ -133,7 +143,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 			}
 		}
 		subjects = []subject{{text: pth}}
-	case "command":
+	case commandSubject:
 		line := stringArg(c.Args, "CommandLine", "Command")
 		if strings.TrimSpace(line) == "" {
 			return false, c.Name + " has no command to check"
@@ -160,7 +170,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 		} else {
 			subjects = make([]subject, len(sh.cmds))
 			for i, cmd := range sh.cmds {
-				subjects[i] = subject{text: sh.commands[i], cmd: cmd}
+				subjects[i] = subject{text: cmd.text(), cmd: cmd}
 			}
 		}
 	default:
@@ -196,14 +206,7 @@ func describe(tool, subject string) string {
 }
 
 func (p Policy) hasTool(f family) bool {
-	for _, t := range p.Tools {
-		for _, n := range f.tools {
-			if t == n {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.Tools, func(t string) bool { return slices.Contains(f.tools, t) })
 }
 
 func stringArg(args map[string]any, names ...string) string {
@@ -274,25 +277,21 @@ func (p Policy) matches(r string, f family, s subject, deny bool) bool {
 	if err != nil {
 		return deny
 	}
-	named := false
-	for _, t := range f.tools {
-		named = named || ru.tool == t
-	}
-	if !named {
+	if !slices.Contains(f.tools, ru.tool) {
 		return false
 	}
 	if ru.bare || ru.spec == "*" {
 		return true
 	}
 	switch f.kind {
-	case "path":
+	case pathSubject:
 		ok, err := doublestar.Match(p.rulePath(ru.spec), s.text)
 		if err != nil {
 			return deny
 		}
 		return ok
-	case "command":
-		return commandMatchCmd(ru.spec, s.cmd, deny)
+	case commandSubject:
+		return parseBashSpec(ru.spec).covers(s.cmd, deny)
 	}
 	return deny
 }
@@ -326,24 +325,74 @@ func escapeGlob(s string) string {
 	return b.String()
 }
 
-// commandMatch matches one command against a Bash rule's specifier with
-// Claude Code's semantics: "git push:*" is the command git push with any
-// arguments, as is "git push *", a "*" elsewhere is any text, and anything
-// else is that exact command.
-func commandMatch(spec, cmd string) bool {
+// bashSpec is a Bash rule's specifier with Claude Code's semantics:
+// "git push:*" is the command git push with any arguments, as is
+// "git push *", a "*" elsewhere is any text, and anything else is that exact
+// command.
+type bashSpec struct {
+	form bashSpecForm
+	text string // the command, its prefix or its glob, with single spaces
+}
+
+type bashSpecForm int
+
+const (
+	exactSpec bashSpecForm = iota
+	prefixSpec
+	globSpec
+)
+
+func parseBashSpec(spec string) bashSpec {
 	prefix, ok := strings.CutSuffix(spec, ":*")
 	if !ok {
 		prefix, ok = strings.CutSuffix(spec, " *")
 	}
 	if ok {
-		prefix = strings.Join(strings.Fields(prefix), " ")
-		return cmd == prefix || strings.HasPrefix(cmd, prefix+" ")
+		return bashSpec{form: prefixSpec, text: strings.Join(strings.Fields(prefix), " ")}
 	}
-	spec = strings.Join(strings.Fields(spec), " ")
-	if !strings.Contains(spec, "*") {
-		return cmd == spec
+	text := strings.Join(strings.Fields(spec), " ")
+	if strings.Contains(text, "*") {
+		return bashSpec{form: globSpec, text: text}
 	}
-	return globStringMatch(spec, cmd)
+	return bashSpec{form: exactSpec, text: text}
+}
+
+// matches reports whether the specifier covers the command cmd as written.
+func (b bashSpec) matches(cmd string) bool {
+	switch b.form {
+	case prefixSpec:
+		return cmd == b.text || strings.HasPrefix(cmd, b.text+" ")
+	case globSpec:
+		return globStringMatch(b.text, cmd)
+	}
+	return cmd == b.text
+}
+
+// mayMatch reports whether the words could expand at runtime into a command
+// the specifier covers.
+func (b bashSpec) mayMatch(words []shellWord) bool {
+	switch b.form {
+	case prefixSpec:
+		return wordsMayMatch(strings.Fields(b.text), true, words)
+	case globSpec:
+		return globWordsMayMatch(b.text, words)
+	}
+	return wordsMayMatch(strings.Fields(b.text), false, words)
+}
+
+// covers reports whether a rule with this specifier applies to cmd. When
+// denying, dynamic words (expansions, substitutions, globs, braces) match
+// conservatively so runtime expansion cannot hide a forbidden command or
+// subcommand (such as `x=push; git $x` against `Bash(git push:*)`).
+func (b bashSpec) covers(cmd shellCmd, deny bool) bool {
+	if b.matches(cmd.text()) {
+		return true
+	}
+	return deny && cmd.hasDynamic() && b.mayMatch(cmd.words)
+}
+
+func commandMatch(spec, cmd string) bool {
+	return parseBashSpec(spec).matches(cmd)
 }
 
 func globStringMatch(pat, s string) bool {
@@ -353,31 +402,6 @@ func globStringMatch(pat, s string) bool {
 	}
 	re, err := regexp.Compile("(?s)^" + strings.Join(parts, ".*") + "$")
 	return err == nil && re.MatchString(s)
-}
-
-// commandMatchCmd matches a parsed command against a Bash rule's specifier.
-// When denying, dynamic words (expansions, substitutions, globs, braces) match
-// conservatively so runtime expansion cannot hide a forbidden command or
-// subcommand (such as `x=push; git $x` against `Bash(git push:*)`).
-func commandMatchCmd(spec string, cmd shellCmd, deny bool) bool {
-	if commandMatch(spec, cmd.text()) {
-		return true
-	}
-	if !deny || !cmd.hasDynamic() {
-		return false
-	}
-	prefix, isPrefix := strings.CutSuffix(spec, ":*")
-	if !isPrefix {
-		prefix, isPrefix = strings.CutSuffix(spec, " *")
-	}
-	if isPrefix {
-		return wordsMayMatch(strings.Fields(prefix), true, cmd.words)
-	}
-	norm := strings.Join(strings.Fields(spec), " ")
-	if !strings.Contains(norm, "*") {
-		return wordsMayMatch(strings.Fields(norm), false, cmd.words)
-	}
-	return globWordsMayMatch(norm, cmd.words)
 }
 
 // wordsMayMatch reports whether cmdWords could expand at runtime into a word

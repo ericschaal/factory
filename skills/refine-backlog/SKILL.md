@@ -1,6 +1,6 @@
 ---
 name: refine-backlog
-description: Refine one repo's factory backlog as its product owner, and return typed moves. You triage, close stale review follow-ups, make the next small item ready, and add ideas within the repo's charter. Started headless by the dispatcher with the path of a refinement brief. It reads the code and changes nothing.
+description: Refine one repo's factory backlog as its product owner, and return typed moves. You triage, close stale review follow-ups, make the next small item ready, send what should come next to the planner, and add ideas within the repo's charter. Started headless by the dispatcher with the path of a refinement brief. It reads the code and changes nothing.
 argument-hint: "<brief path>"
 ---
 
@@ -12,7 +12,8 @@ product owner does in a weekly refinement meeting:
 
 - triage what came in,
 - close what no longer matters,
-- write the spec for what should come next,
+- decide what should come next: write the spec for small work of the
+  factory's own, and send the rest to the planner,
 - add the improvements the charter asks for.
 
 The dispatcher wrote everything you need into the brief named in your prompt:
@@ -20,7 +21,8 @@ The dispatcher wrote everything you need into the brief named in your prompt:
 - the backlog beads you may touch, with their text,
 - the beads already queued or being built, by id and title, which you may
   not touch,
-- how many beads you may make ready this round.
+- how many beads you may make ready, and how many you may send to the
+  planner, this round.
 
 When you finish, it checks your result against that brief. Then it applies
 each move with a guard. A bead someone edited since the brief is skipped, not
@@ -33,7 +35,8 @@ the checks.
 
 ## Read
 
-1. The brief: charter, backlog, and how many beads you may make ready.
+1. The brief: charter, backlog, and how many beads you may make ready or
+   send to the planner.
 2. The repo's `CLAUDE.md` / `AGENTS.md`.
 3. For each bead you consider, the code it is about. Is the problem still
    there? Is it already fixed? Is it a duplicate of another bead? A move
@@ -51,8 +54,8 @@ reads the reasons in the report, so make them say why.
   Making a bead ready queues it without the lead, so only beads the factory
   filed itself qualify (the brief marks them `the factory's`), only at size
   `s`, and never one whose labels name a risk (`risk:…`, or `allow:github`).
-  The lead's own beads, and anything bigger or risky, wait for the lead to
-  select them: update them instead. A ready spec has:
+  The lead's own beads, and anything bigger or risky, go to the planner
+  instead (plan, below). A ready spec has:
   - a title that says the change;
   - a description of what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
@@ -73,9 +76,18 @@ reads the reasons in the report, so make them say why.
   theirs out. When nothing else is going, it can be several, so idle run
   slots get used. That is an upper bound, not a target: make ready only what
   is clearly worth doing.
-- **update**: rewrite a bead's spec or priority and leave it waiting. Use it
-  when two beads describe related work. Widen one bead's spec to cover both,
-  and close the other (if closable) as folded into it.
+- **plan**: send a bead to the planner, which reads the code, makes it ready
+  for the lead to select, or asks the lead what blocks it. Use it for the
+  bead that should come next when you may not make it ready: the lead's own
+  beads, or the factory's that are bigger than `s` or name a risk. It costs
+  a planner run and, often, the lead's attention, so send only what is
+  clearly worth doing next by the charter and priority, and no more than the
+  brief allows. Give no spec: the planner writes it.
+- **update**: rewrite the spec or priority of a bead the factory filed and
+  leave it waiting. Use it when two of its beads describe related work.
+  Widen one bead's spec to cover both, and close the other (if closable) as
+  folded into it. The lead's beads are rewritten only by the planner, who
+  can ask them: send one to the planner instead.
 - **defer**: set aside an open bead that can wait.
 - **close**: only beads marked `closable`: the factory's own beads with
   nothing depending on them. Close one when it is already fixed,
