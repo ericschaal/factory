@@ -287,7 +287,11 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (st
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			msg = string(ee.Stderr)
 		}
-		return "", &sh.Error{Cmd: "claude -p (helper)", Err: err, Stderr: msg + string(out)}
+		shErr := &sh.Error{Cmd: "claude -p (helper)", Err: err, Stderr: msg + string(out)}
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("claude helper: %w: %w", ctx.Err(), shErr)
+		}
+		return "", shErr
 	}
 	s := strings.TrimSpace(string(out))
 	if isLimit(s) && len(s) < 300 {
