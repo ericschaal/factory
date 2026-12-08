@@ -195,6 +195,66 @@ func TestPlanBody(t *testing.T) {
 	}
 }
 
+func TestPlanLint(t *testing.T) {
+	withDesc := func(d string) func(*PlannedBead) {
+		return func(b *PlannedBead) { b.Description = d }
+	}
+	for _, tt := range []struct {
+		name string
+		p    Plan
+		want []string
+	}{
+		{
+			name: "starts with You get",
+			p:    Plan{Beads: []PlannedBead{bead("a", withDesc("You get: faster exports.\nWatch out: nothing notable.\n\nDetail."))}},
+		},
+		{
+			name: "leading whitespace before You get",
+			p:    Plan{Beads: []PlannedBead{bead("a", withDesc("\n  You get: faster exports.\nWatch out: nothing notable."))}},
+		},
+		{
+			name: "filed bead missing You get",
+			p:    Plan{Beads: []PlannedBead{bead("a", withDesc("Internals first."))}},
+			want: []string{`a: description does not start with "You get:"`},
+		},
+		{
+			name: "You get not at the start",
+			p:    Plan{Beads: []PlannedBead{bead("a", withDesc("Internals first.\nYou get: faster exports."))}},
+			want: []string{`a: description does not start with "You get:"`},
+		},
+		{
+			name: "groomed bead missing You get",
+			p: Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) {
+				b.ID = "b-1"
+				b.Description = "Internals first."
+			})}},
+			want: []string{`b-1: description does not start with "You get:"`},
+		},
+		{
+			name: "groomed bead starts with You get",
+			p: Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) {
+				b.ID = "b-1"
+				b.Description = "You get: clearer errors.\nWatch out: nothing notable."
+			})}},
+		},
+		{
+			name: "mixed plan warns only on missing",
+			p: Plan{Beads: []PlannedBead{
+				bead("ok", withDesc("You get: x.\nWatch out: nothing notable.")),
+				bead("bad", withDesc("Details only.")),
+			}},
+			want: []string{`bad: description does not start with "You get:"`},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.p.Lint()
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("Lint() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestReplanScope(t *testing.T) {
 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
 	for _, tt := range []struct {

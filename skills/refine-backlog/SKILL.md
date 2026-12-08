@@ -45,6 +45,22 @@ the checks.
 Keep it proportional. A round is triage, not implementation. Look closely at
 the few beads you act on, and leave the rest as they are.
 
+## Writing for the lead
+
+The reader is a software developer who knows the project and its goals, not
+its internals: high-level and general technical terms are fine, the project's
+own function, file and type names are not. Every description you write or
+rewrite (`ready`, `update`, or an `idea`) opens with two lines for that
+reader, then a blank line, then the detail:
+
+- `You get:` — the outcome for the lead.
+- `Watch out:` — the cost or risk in plain words, or `nothing notable`.
+
+A question to the lead (in `notes`, or why you send a bead to `plan`) asks
+only **what** to build or **whether** (goal, scope, or risk the lead accepts),
+never **how** to build it. Choices about how to build it go in the bead's
+`design`.
+
 ## Moves
 
 Each move names one backlog bead, an action and a one-line reason. The lead
@@ -66,7 +82,8 @@ reads the reasons in the report, so make them say why.
 
   A ready spec has:
   - a title that says the change;
-  - a description of what is wrong and why it matters (a bug keeps its
+  - a description opening with `You get:` and `Watch out:` as above, then a
+    blank line and what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
   - acceptance criteria, each checkable yes or no, including the test that
     proves it;
@@ -118,7 +135,8 @@ round is a fine round.
 ## Ideas
 
 You may add up to 2 ideas from reading the code. Each idea must serve a
-clause of the charter, and its description names the clause and the payoff.
+clause of the charter, and its description opens with `You get:` and
+`Watch out:` and names the clause and the payoff.
 The charter is the boundary because the lead wrote it. Anything else you
 notice that seems worth doing goes in `notes` as a suggestion, not as an
 idea. Ideas are filed deferred, and a later round decides whether one is

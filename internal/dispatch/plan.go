@@ -160,8 +160,9 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", id, pb.Title, pb.Size, pb.Priority, ready, riskList(spec.Labels))
 	}
 	tw.Flush()
+	warnings = append(warnings, p.Lint()...)
 	if len(warnings) > 0 {
-		b.WriteString("\nbd lint:\n" + strings.Join(warnings, "\n") + "\n")
+		b.WriteString("\nlint:\n" + strings.Join(warnings, "\n") + "\n")
 	}
 	return b.String(), nil
 }
