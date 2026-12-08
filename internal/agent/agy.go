@@ -185,21 +185,11 @@ func (a *Agy) setup(s Spec, file string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("installing the factory hook for agy: %w", err)
 	}
-	bin := a.Factory
-	if bin == "" {
-		var err error
-		if bin, err = os.Executable(); err != nil {
-			return nil, err
-		}
-	}
-	b, err := json.MarshalIndent(PolicyFor(s, file, hooks), "", "  ")
+	bin, err := factoryBin(a.Factory)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(file, b, 0o644); err != nil {
+	if err := savePolicy(file, PolicyFor(s, file, hooks)); err != nil {
 		return nil, err
 	}
 	return []string{PolicyEnv + "=" + file, BinEnv + "=" + bin}, nil

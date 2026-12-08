@@ -36,6 +36,27 @@ func PolicyFor(s Spec, protect ...string) Policy {
 	return Policy{Dir: s.Dir, Tools: s.Tools, Allow: s.AllowedTools, Deny: s.DisallowedTools, Protect: protect}
 }
 
+// factoryBin is the factory binary a hook runs: bin, or this executable
+// when bin is "".
+func factoryBin(bin string) (string, error) {
+	if bin != "" {
+		return bin, nil
+	}
+	return os.Executable()
+}
+
+// savePolicy writes a confined run's policy to file.
+func savePolicy(file string, p Policy) error {
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, b, 0o644)
+}
+
 // LoadPolicy reads a policy file and checks its rules.
 func LoadPolicy(file string) (Policy, error) {
 	var p Policy

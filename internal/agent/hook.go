@@ -24,24 +24,37 @@ func PreToolUse(policyFile string, in io.Reader) HookReply {
 	if policyFile == "" {
 		return HookReply{Decision: "allow"}
 	}
-	deny := func(why string) HookReply { return HookReply{Decision: "deny", Reason: "factory: " + why} }
-	p, err := LoadPolicy(policyFile)
-	if err != nil {
-		return deny("cannot read this run's policy: " + err.Error())
-	}
-	var input struct {
-		ToolCall *ToolCall `json:"toolCall"`
-	}
-	if err := json.NewDecoder(in).Decode(&input); err != nil {
-		return deny("cannot read the hook input: " + err.Error())
-	}
-	if input.ToolCall == nil || input.ToolCall.Name == "" {
-		return deny("the hook input has no tool call")
-	}
-	if ok, why := p.Judge(*input.ToolCall); !ok {
-		return deny(why)
+	ok, why := judgeHook(policyFile, in, func(in io.Reader) (*ToolCall, error) {
+		var input struct {
+			ToolCall *ToolCall `json:"toolCall"`
+		}
+		err := json.NewDecoder(in).Decode(&input)
+		return input.ToolCall, err
+	})
+	if !ok {
+		return HookReply{Decision: "deny", Reason: why}
 	}
 	return HookReply{Decision: "allow"}
+}
+
+// judgeHook judges the tool call that read finds in a hook's input in
+// against the policy in policyFile, and says why it is refused.
+func judgeHook(policyFile string, in io.Reader, read func(io.Reader) (*ToolCall, error)) (bool, string) {
+	p, err := LoadPolicy(policyFile)
+	if err != nil {
+		return false, "factory: cannot read this run's policy: " + err.Error()
+	}
+	call, err := read(in)
+	if err != nil {
+		return false, "factory: cannot read the hook input: " + err.Error()
+	}
+	if call == nil || call.Name == "" {
+		return false, "factory: the hook input has no tool call"
+	}
+	if ok, why := p.Judge(*call); !ok {
+		return false, "factory: " + why
+	}
+	return true, ""
 }
 
 // BinEnv names the factory binary in a run's environment, for the hook.
