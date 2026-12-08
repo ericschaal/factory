@@ -8,8 +8,6 @@ import (
 	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
-// ---- drops ----
-
 // DropStep is what the tick does with a bead that carries a drop request
 // (beadtype.DropRequested).
 type DropStep int
