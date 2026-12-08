@@ -124,7 +124,20 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel .fold { border-top: 1px solid var(--line); padding-top: 10px; display: block; }
 .panel .fold > summary { font-weight: 600; }
 .panel h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 14px 0 4px; }
-.panel .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Markdown in bead and question text (markdown.ts). */
+.panel .md { overflow-wrap: anywhere; }
+.panel .md > :first-child { margin-top: 0; }
+.panel .md > :last-child { margin-bottom: 0; }
+.panel .md :is(p, ul, ol, pre, blockquote) { margin: 0 0 6px; }
+.panel .md :is(h1, h2, h3, h4, h5, h6) { font-size: 14px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--ink); margin: 10px 0 4px; padding: 0; display: block; }
+.panel .md :is(ul, ol) { padding-inline-start: 20px; }
+.panel .md :is(ul, ol) :is(ul, ol) { margin: 0; }
+.panel .md li.task { list-style: none; margin-inline-start: -18px; }
+.panel .md li.task input { margin: 0 4px 0 0; vertical-align: -1px; pointer-events: none; accent-color: var(--accent); }
+.panel .md blockquote { padding-inline-start: 10px; border-inline-start: 3px solid var(--line); color: var(--soft); }
+.panel :is(.md, .summary, .act) code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 4px; padding: 1px 4px; }
+.panel .md pre { background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 6px; padding: 8px 10px; overflow-x: auto; }
+.panel .md pre code { background: none; padding: 0; }
 .panel .history { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 10px; }
 .panel .history .what { font-weight: 500; }
 .panel .history .time { color: var(--muted); font-size: 13px; margin-inline-start: 6px; }
