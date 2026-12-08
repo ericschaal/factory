@@ -521,6 +521,13 @@ func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 	}
 }
 
+// noticeOnce logs ev once and sends n only the first time.
+func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) {
+	if ok, _ := r.Log.Once(ev); ok {
+		d.send(ctx, n.Message())
+	}
+}
+
 func newID(prefix string, now time.Time) string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)

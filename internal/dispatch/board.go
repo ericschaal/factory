@@ -62,11 +62,7 @@ func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) 
 // Bead is one bead in full, with its history: its events and comments,
 // newest first.
 func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
-	x, err := b.BD.Show(ctx, id)
-	if err != nil {
-		return pipeline.BeadDetail{}, err
-	}
-	s, err := b.state(ctx, x)
+	x, s, err := b.read(ctx, id)
 	if err != nil {
 		return pipeline.BeadDetail{}, err
 	}

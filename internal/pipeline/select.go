@@ -23,7 +23,7 @@ func Selectable(b *beadtype.Bead) (stage string, err error) {
 		return "", fmt.Errorf("it is an epic; select its beads instead")
 	case b.Stage() != "":
 		return "", fmt.Errorf("it is already selected (%s)", b.Stage())
-	case b.Status != "open" && b.Status != "deferred":
+	case b.Status != beadtype.StatusOpen && b.Status != beadtype.StatusDeferred:
 		return "", fmt.Errorf("it is %s", b.Status)
 	case b.Assignee != "":
 		return "", fmt.Errorf("%s holds it", b.Assignee)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -180,8 +181,9 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 			d.mu.Lock()
 			d.runs[lr.id] = lr
 			d.mu.Unlock()
-			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Event: events.RunRetried, Run: lr.id, Model: lr.start.Model,
-				Detail: fmt.Sprintf("result rejected, repair turn %d", lr.repairs), Link: logPath(r, lr.id)})
+			ev := lr.event()
+			ev.Event, ev.Detail, ev.Usage = events.RunRetried, fmt.Sprintf("result rejected, repair turn %d", lr.repairs), nil
+			_ = r.Log.Add(ev)
 			return
 		}
 		err = serr
@@ -230,12 +232,12 @@ func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.Stat
 // actionUpdate is the status and label update for act. The caller adds its
 // guard (open unassigned, or a run's claim).
 func actionUpdate(act pipeline.Action) beads.Update {
-	u := beads.Update{Status: "open"}
+	u := beads.Update{Status: beads.StatusOpen}
 	switch a := act.(type) {
 	case pipeline.Move:
 		u.Remove, u.Add = []string{a.From}, []string{a.To}
 	case pipeline.Escalate:
-		u.Status, u.Add = "blocked", []string{beads.NeedsHuman}
+		u.Status, u.Add = beads.StatusBlocked, []string{beads.NeedsHuman}
 	case pipeline.HandUp:
 		u.Add = []string{beads.TierAdvanced}
 	}
@@ -256,8 +258,9 @@ func outcome(act pipeline.Action) string {
 // ended logs how an applied run ended and, for an escalation, asks the lead.
 func (d *Dispatcher) ended(ctx context.Context, lr *liveRun, w runrec.Write, detail string) {
 	r := lr.repo
-	ev := events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Link: w.PR, Usage: lr.spent()}
-	ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", w.Outcome, d.Now().Sub(lr.started).Round(1e9))
+	ev := lr.event()
+	ev.Link = w.PR
+	ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("%s after %s", w.Outcome, d.Now().Sub(lr.started).Round(time.Second))
 	_ = r.Log.Add(ev)
 	if detail != "" {
 		ev.Event, ev.Detail, ev.Usage = events.ReviewVerdict, detail, nil

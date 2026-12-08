@@ -79,27 +79,6 @@ func TestRenderNeedsYou(t *testing.T) {
 	}
 }
 
-func TestStatusWord(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		b    beads.Bead
-		want string
-	}{
-		{"agent", beads.Bead{Status: "in_progress", Assignee: "factory-123", Labels: []string{beads.StageImplement}}, "working"},
-		{"hand claim", beads.Bead{Status: "in_progress", Assignee: "eric", Labels: []string{beads.StageImplement}}, "held:eric"},
-		{"taken over", beads.Bead{Status: "blocked", Labels: []string{beads.StageReview}}, "held"},
-		{"unstarted", beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}, "queued"},
-		{"review slot", beads.Bead{Status: "open", Labels: []string{beads.StageReview}}, "queued"},
-		{"ci", beads.Bead{Status: "open", Labels: []string{beads.StageCI}}, "waiting"},
-		{"merge line", beads.Bead{Status: "open", Labels: []string{beads.StageMerge}}, "waiting"},
-		{"drop requested", beads.Bead{Status: "in_progress", Assignee: "factory-123", Labels: []string{beads.StageImplement, beads.DropRequested}}, "dropping"},
-	} {
-		if got := statusWord(&c.b); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
 // A needs-human bead is listed with the first line of its question and its PR.
 func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	h := newHarness(t, 1, true)

@@ -19,6 +19,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -822,5 +823,167 @@ func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
 	const wantDetail = "merged main into the branch; CI reruns, review holds"
 	if len(evs) != 1 || evs[0].Event != events.PRUpdated || evs[0].Detail != wantDetail {
 		t.Fatalf("events = %+v, want one %s with %q", evs, events.PRUpdated, wantDetail)
+	}
+}
+
+func TestOwnRecord(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
+	d := New(&config.Global{}, nil, nil, nil, nil)
+	d.Now = func() time.Time { return now }
+
+	w := d.ownRecord(runrec.ModeRerun, beads.StageCI)
+	wantPrefix := runrec.RunPrefix + "dispatch-20261207T123000Z-"
+	if !strings.HasPrefix(w.Run, wantPrefix) {
+		t.Errorf("Run = %q, want prefix %q", w.Run, wantPrefix)
+	}
+	if w.Mode != runrec.ModeRerun || w.Outcome != beads.StageCI {
+		t.Errorf("Mode, Outcome = %q, %q; want %q, %q", w.Mode, w.Outcome, runrec.ModeRerun, beads.StageCI)
+	}
+	if !w.Started.Equal(now) || !w.Ended.Equal(now) {
+		t.Errorf("Started, Ended = %v, %v; want %v", w.Started, w.Ended, now)
+	}
+}
+
+func TestNoticeOnce(t *testing.T) {
+	dir := t.TempDir()
+	r := &Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}
+	n := &fakeNotifier{}
+	d := New(&config.Global{}, []*Repo{r}, nil, n, nil)
+	ev := events.Event{Bead: "t-1", Title: "Task", Event: events.ReadyToMerge, Detail: "sha1"}
+	notice := notify.Notice{Kind: notify.ReadyToMerge, Repo: r.Name, Bead: "t-1", Title: "Task", Line: "Ready."}
+
+	d.noticeOnce(context.Background(), r, ev, notice)
+	d.noticeOnce(context.Background(), r, ev, notice)
+	if got := len(n.messages()); got != 1 {
+		t.Fatalf("sent %d messages for duplicate event, want 1", got)
+	}
+	if got, want := n.messages()[0].Text, notice.Message().Text; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+
+	ev.Detail = "sha2"
+	d.noticeOnce(context.Background(), r, ev, notice)
+	if got := len(n.messages()); got != 2 {
+		t.Fatalf("sent %d messages after new detail, want 2", got)
+	}
+	evs, err := events.Read(events.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("logged %d events, want 2: %+v", len(evs), evs)
+	}
+}
+
+func TestObserveAndDecide(t *testing.T) {
+	dir, _, _, gh := repoBehindMain(t, "t-merge")
+	gh.ci = func(string, int) string { return "pass" }
+	cfg := config.DefaultRepo()
+	cfg.Models.Implement = config.ModelList{"claude:sonnet"}
+	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
+	d.Now = func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) }
+
+	queued := []beads.Bead{
+		{ID: "t-impl", Title: "Start candidate", Status: "open", Labels: []string{beads.StageImplement}},
+		{ID: "t-merge", Title: "Merge bead", Status: "open", Labels: []string{beads.StageMerge}},
+		{ID: "t-bad", Title: "Unreadable merge bead", Status: "open", Labels: []string{beads.StageMerge},
+			Metadata: map[string]json.RawMessage{beads.MetaKey: json.RawMessage(`"bad"`)}},
+	}
+	obs := d.observeAndDecide(context.Background(), r, &config.Control{Cap: 1}, queued, true, d.policy(r))
+
+	if len(obs.cands) != 1 || obs.cands[0].Bead.ID != "t-impl" {
+		t.Fatalf("cands = %+v, want [t-impl]", obs.cands)
+	}
+	if _, ok := obs.views["t-impl"]; !ok {
+		t.Errorf("obs.views missing candidate t-impl")
+	}
+	if len(obs.merge) != 1 || obs.merge[0].Bead.ID != "t-merge" {
+		t.Fatalf("merge = %+v, want [t-merge]", obs.merge)
+	}
+	if v, ok := obs.views["t-merge"]; !ok || v.Bead.ID != "t-merge" {
+		t.Errorf("obs.views[t-merge] = (%+v, %v), want t-merge view", v, ok)
+	}
+	if !slices.Equal(obs.unobserved, []string{"t-bad"}) {
+		t.Errorf("obs.unobserved = %v, want [t-bad]", obs.unobserved)
+	}
+	if !slices.Equal(d.unobservedLast[r.Name], []string{"t-bad"}) {
+		t.Errorf("unobservedLast = %v, want [t-bad]", d.unobservedLast[r.Name])
+	}
+
+	// Next pass without the unreadable merge bead clears unobservedLast.
+	obs = d.observeAndDecide(context.Background(), r, &config.Control{Cap: 1}, queued[:2], true, d.policy(r))
+	if len(obs.unobserved) != 0 || len(d.unobservedLast[r.Name]) != 0 {
+		t.Errorf("after clearing unreadable bead: obs.unobserved=%v unobservedLast=%v, want empty", obs.unobserved, d.unobservedLast[r.Name])
+	}
+}
+
+func TestTickRepoAppliesMergeLine(t *testing.T) {
+	dir, _, prHead, gh := repoBehindMain(t, "t-merge")
+	gh.ci = func(string, int) string { return "pass" }
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+
+	pr, err := gh.FindPR(context.Background(), "bead/t-merge")
+	if err != nil || pr == nil {
+		t.Fatalf("FindPR: %v, %v", pr, err)
+	}
+	rawState, err := json.Marshal(pipeline.State{
+		V:  pipeline.StateVersion,
+		PR: pr.URL,
+		Review: pipeline.Review{
+			PR:      pr.URL,
+			Verdict: "merge",
+			Head:    prHead,
+			Since:   now,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := beads.Bead{
+		ID:       "t-merge",
+		Title:    "Approved PR",
+		Status:   "open",
+		Labels:   []string{beads.StageMerge},
+		Metadata: map[string]json.RawMessage{beads.MetaKey: rawState},
+	}
+	listData, err := json.Marshal([]beads.Bead{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listPath := filepath.Join(dir, "beads.json")
+	if err := os.WriteFile(listPath, listData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bd")
+	script := `#!/bin/sh
+if [ "$1" = "list" ]; then
+	for a; do
+		if [ "$a" = "--label" ]; then
+			echo '[]'
+			exit 0
+		fi
+	done
+	cat "` + listPath + `"
+	exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Repo{Name: "demo", Path: dir, Cfg: config.DefaultRepo(), BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+	d.Workspace = newFakeWorkspace(t.TempDir())
+	d.Now = func() time.Time { return now }
+
+	d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
+
+	gh.mu.Lock()
+	updates := gh.updates
+	gh.mu.Unlock()
+	if updates != 1 {
+		t.Fatalf("gh.updates = %d, want 1", updates)
 	}
 }

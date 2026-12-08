@@ -75,10 +75,9 @@ func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View) {
 // recordRestart records on the bead a CI restart that left the PR at head.
 func (d *Dispatcher) recordRestart(ctx context.Context, r *Repo, v pipeline.View, head, handoff string) {
 	b := v.Bead
-	now := d.Now()
-	w := runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeStalled, Outcome: b.Stage(),
-		PR: v.PR.URL, Head: head, Started: now, Ended: now, Handoff: handoff}
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+	w := d.ownRecord(runrec.ModeStalled, b.Stage())
+	w.PR, w.Head, w.Handoff = v.PR.URL, head, handoff
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
 	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: CI restart record: %v", r.Name, b.ID, err)
 	}
@@ -136,16 +135,15 @@ func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipe
 // recordMerge records on the bead a merge of m that left the PR open, with
 // GitHub's refusal ("" when it accepted the merge).
 func (d *Dispatcher) recordMerge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, refused string) {
-	now := d.Now()
 	handoff := "GitHub accepted the merge at " + m.Head + "; the PR is not merged yet"
 	if refused != "" {
 		handoff = "GitHub refused the merge at " + m.Head + ": " + refused
 	}
-	w := &runrec.Write{Run: newID(runrec.RunPrefix+"dispatch-", now), Mode: runrec.ModeMergeTry, Outcome: v.Bead.Stage(),
-		PR: v.PR.URL, Head: m.Head, Started: now, Ended: now, Handoff: handoff,
-		MergeTry: &runrec.MergeTry{Method: m.Method, Refused: refused}}
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
-	if err := d.commit(ctx, r, v.Bead.ID, actorDispatcher, v.State, w, u); err != nil {
+	w := d.ownRecord(runrec.ModeMergeTry, v.Bead.Stage())
+	w.PR, w.Head, w.Handoff = v.PR.URL, m.Head, handoff
+	w.MergeTry = &runrec.MergeTry{Method: m.Method, Refused: refused}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen}
+	if err := d.commit(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, u); err != nil {
 		d.logf("%s %s: merge record: %v", r.Name, v.Bead.ID, err)
 	}
 }
@@ -181,18 +179,15 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	if pr.MergeCommit != nil {
 		sha = pr.MergeCommit.Oid
 	}
-	ev := events.Event{Bead: b.ID, Title: b.Title, Link: pr.URL}
-	ev.Event, ev.Detail = events.PRMerged, sha
+	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
 	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
-	if ok, _ := r.Log.Once(ev); ok {
-		n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
-		if k := len(followups); k == 1 {
-			n.Line = "1 follow-up filed."
-		} else if k > 1 {
-			n.Line = fmt.Sprintf("%d follow-ups filed.", k)
-		}
-		d.send(ctx, n.Message())
+	n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
+	if k := len(followups); k == 1 {
+		n.Line = "1 follow-up filed."
+	} else if k > 1 {
+		n.Line = fmt.Sprintf("%d follow-ups filed.", k)
 	}
+	d.noticeOnce(ctx, r, ev, n)
 
 	var filed bool
 	if v.State, filed = d.fileFound(ctx, r, v); !filed {

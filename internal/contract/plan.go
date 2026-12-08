@@ -84,7 +84,7 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 			switch e, ok := byID[b.ID]; {
 			case !ok:
 				add("%s/id: no bead %s", at, b.ID)
-			case e.Status == "in_progress" || e.Status == "closed":
+			case e.Status == beadtype.StatusInProgress || e.Status == beadtype.StatusClosed:
 				add("%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
 			case e.Stage != "":
 				add("%s/id: %s was selected (%s); only the lead can drop it now", at, b.ID, e.Stage)

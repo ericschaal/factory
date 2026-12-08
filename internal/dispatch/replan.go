@@ -153,11 +153,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) 
 
 // replanFailed takes the replan mark off the bead and records why.
 func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why string) error {
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return err
-	}
-	s, err := r.state(ctx, b)
+	_, s, err := r.read(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -241,11 +237,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 // replanInput is bead id with the lead's answers and its epic, as the
 // planner reads them.
 func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput, error) {
-	b, err := r.BD.Show(ctx, id)
-	if err != nil {
-		return contract.ReplanInput{}, err
-	}
-	s, err := r.state(ctx, b)
+	b, s, err := r.read(ctx, id)
 	if err != nil {
 		return contract.ReplanInput{}, err
 	}
@@ -264,7 +256,7 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 				in.Epic = o.ID + " — " + o.Title
 			case o.Parent == b.Parent && o.ID != b.ID:
 				sib := o.ID + " — " + o.Title
-				if o.Status == "closed" {
+				if o.Status == beads.StatusClosed {
 					sib += " (closed)"
 				}
 				in.Siblings = append(in.Siblings, sib)
@@ -278,7 +270,7 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 // with the planner's questions taken off, and left alone by refinement
 // until the lead sends it to the planner again. why goes on the bead.
 func park(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: "deferred", Add: []string{beads.SetAside},
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusDeferred, Add: []string{beads.SetAside},
 		Remove: []string{beads.Replan, pipeline.RefineSent}, State: pipeline.Parked(s)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)

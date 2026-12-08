@@ -36,7 +36,7 @@ func Column(b *beadtype.Bead, now time.Time) string {
 	switch {
 	case b.Type == "epic":
 		return ""
-	case b.Status == "closed":
+	case b.Status == beadtype.StatusClosed:
 		if now.Sub(b.UpdatedAt) > DoneFor {
 			return ""
 		}
@@ -294,7 +294,7 @@ func Replannable(b *beadtype.Bead) error {
 	switch {
 	case b.Type == "epic":
 		return errors.New("an epic is planned through its beads")
-	case b.Status == "closed":
+	case b.Status == beadtype.StatusClosed:
 		return errors.New("it is closed")
 	case b.Stage() != "":
 		return errors.New("you selected it; only dropping it is left")

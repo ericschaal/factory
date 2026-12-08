@@ -50,7 +50,7 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type, Assignee: b.Assignee,
 			Replanning: b.Has(beads.Replan) && b.ID != replanning}
 		byID[b.ID] = e
-		if b.Status != "closed" {
+		if b.Status != beads.StatusClosed {
 			byTitle[strings.ToLower(strings.TrimSpace(b.Title))] = e
 		}
 	}
@@ -192,7 +192,7 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
 		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead selected it"}
 	// Open, as bd ready skips a deferred bead.
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: "open", Add: []string{stage}, Remove: []string{beads.Ready}}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready}}
 	if branch := b.Adopts(); branch != "" {
 		pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
 		if errors.Is(err, errPRNotOpen) {

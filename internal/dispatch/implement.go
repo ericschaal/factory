@@ -110,44 +110,54 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
 	}
 	if in.Mode == "changes" {
-		switch s.Changes {
-		case pipeline.ChangesReview:
-			if pr != nil {
-				in.Items = pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds).Earlier
-			}
-		case pipeline.ChangesCI:
-			if pr != nil {
-				for _, c := range github.Evaluate(pr.Checks, r.Cfg.Repo.RequiredChecks).Failed {
-					f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
-					if id := c.RunID(); id != 0 {
-						f.Log, _ = r.GH.FailedLog(ctx, id, 150)
-					}
-					in.Failed = append(in.Failed, f)
-				}
-			}
-			// The checks may have failed on a base that has moved on, fixed
-			// since: the author works on the base as it is now, so it never
-			// has to wait for main or ask the lead to update the branch.
-			merged, err := d.mergeBase(ctx, r, b.ID, base, baseAt)
-			if err != nil {
-				return nil, nil, err
-			}
-			if merged != container.MergeUpToDate {
-				in.Merge = merged
-			}
-		case pipeline.ChangesUpdate:
-			merged, err := d.mergeBase(ctx, r, b.ID, base, baseAt)
-			if err != nil {
-				return nil, nil, err
-			}
-			in.Merge = container.MergeClean
-			if merged == container.MergeConflicts {
-				in.Merge = container.MergeConflicts
-			}
+		if err := d.changesInputs(ctx, r, b.ID, pr, s, base, baseAt, &in); err != nil {
+			return nil, nil, err
 		}
 	}
 	in.NewClone = isNew
 	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
+}
+
+// changesInputs gathers, into in, why bead is back in changes mode as
+// s.Changes says: the review's items on pr, the failed checks with their
+// logs, or the base branch at baseAt merged into its workspace.
+func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr *github.PR, s pipeline.State, base, baseAt string, in *contract.ImplementInput) error {
+	switch s.Changes {
+	case pipeline.ChangesReview:
+		if pr != nil {
+			in.Items = pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds).Earlier
+		}
+	case pipeline.ChangesCI:
+		if pr != nil {
+			for _, c := range github.Evaluate(pr.Checks, r.Cfg.Repo.RequiredChecks).Failed {
+				f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
+				if id := c.RunID(); id != 0 {
+					f.Log, _ = r.GH.FailedLog(ctx, id, 150)
+				}
+				in.Failed = append(in.Failed, f)
+			}
+		}
+		// The checks may have failed on a base that has moved on, fixed
+		// since: the author works on the base as it is now, so it never
+		// has to wait for main or ask the lead to update the branch.
+		merged, err := d.mergeBase(ctx, r, bead, base, baseAt)
+		if err != nil {
+			return err
+		}
+		if merged != container.MergeUpToDate {
+			in.Merge = merged
+		}
+	case pipeline.ChangesUpdate:
+		merged, err := d.mergeBase(ctx, r, bead, base, baseAt)
+		if err != nil {
+			return err
+		}
+		in.Merge = container.MergeClean
+		if merged == container.MergeConflicts {
+			in.Merge = container.MergeConflicts
+		}
+	}
+	return nil
 }
 
 // mergeBase merges the base branch, at baseAt, into the bead's workspace,
@@ -298,43 +308,8 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		question = e.Question
 	}
 	if _, moves := act.(pipeline.Move); out.Outcome == "done" && moves {
-		// The commit checked and guarded, not the ref: a later harvest may
-		// have moved that.
-		if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
-			return failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
-		}
-		// The workspace has what it pushed: the next harvest bundles from there.
-		if err := r.Git.UpdateRef(ctx, baseRef(in.Bead.ID), j.wt.Head); err != nil {
+		if prURL, err = j.publish(ctx, lr, filed); err != nil {
 			return err
-		}
-		if in.PR == nil {
-			pr, err := r.GH.FindPR(ctx, in.Branch)
-			if err != nil {
-				return err
-			}
-			if pr == nil || pr.State != github.PROpen {
-				if pr, err = r.GH.CreatePR(ctx, in.Branch, in.Base, out.Title, out.PRBody(in, filed)); err != nil {
-					return err
-				}
-			}
-			prURL = pr.URL
-		} else {
-			// The reviewer reads the body, and the author cannot edit it.
-			if err := r.GH.EditBody(ctx, in.PR.Number, out.PRBody(in, filed)); err != nil {
-				return err
-			}
-		}
-		if in.PR != nil && len(in.Items) > 0 {
-			marker := "<!-- factory-run: " + lr.id + " -->"
-			bodies, err := r.GH.CommentBodies(ctx, in.PR.Number)
-			if err != nil {
-				return err
-			}
-			if !slices.ContainsFunc(bodies, func(s string) bool { return strings.Contains(s, marker) }) {
-				if err := r.GH.Comment(ctx, in.PR.Number, out.Reply(marker)); err != nil {
-					return err
-				}
-			}
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
@@ -348,6 +323,51 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	}
 	d.ended(ctx, lr, w, "")
 	return nil
+}
+
+// publish pushes the done result's checked commit, records it as the
+// workspace's base, opens the PR (or finds the open one) or rewrites its
+// body, and answers the review on it once per run. It returns the PR's URL.
+func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string) (string, error) {
+	r, in, out := lr.repo, j.In, j.out
+	// The commit checked and guarded, not the ref: a later harvest may
+	// have moved that.
+	if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
+		return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+	}
+	// The workspace has what it pushed: the next harvest bundles from there.
+	if err := r.Git.UpdateRef(ctx, baseRef(in.Bead.ID), j.wt.Head); err != nil {
+		return "", err
+	}
+	if in.PR == nil {
+		pr, err := r.GH.FindPR(ctx, in.Branch)
+		if err != nil {
+			return "", err
+		}
+		if pr == nil || pr.State != github.PROpen {
+			if pr, err = r.GH.CreatePR(ctx, in.Branch, in.Base, out.Title, out.PRBody(in, filed)); err != nil {
+				return "", err
+			}
+		}
+		return pr.URL, nil
+	}
+	// The reviewer reads the body, and the author cannot edit it.
+	if err := r.GH.EditBody(ctx, in.PR.Number, out.PRBody(in, filed)); err != nil {
+		return "", err
+	}
+	if len(in.Items) > 0 {
+		marker := "<!-- factory-run: " + lr.id + " -->"
+		bodies, err := r.GH.CommentBodies(ctx, in.PR.Number)
+		if err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(bodies, func(s string) bool { return strings.Contains(s, marker) }) {
+			if err := r.GH.Comment(ctx, in.PR.Number, out.Reply(marker)); err != nil {
+				return "", err
+			}
+		}
+	}
+	return in.PR.URL, nil
 }
 
 // fileDiscovered files the run's discovered beads, skipping a title already

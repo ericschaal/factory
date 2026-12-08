@@ -164,6 +164,9 @@ func TestError(t *testing.T) {
 			if got := c.err.Error(); got != c.want {
 				t.Errorf("Error() = %q, want %q", got, c.want)
 			}
+			if !errors.Is(c.err, exitErr) {
+				t.Errorf("errors.Is(%v, %v) = false", c.err, exitErr)
+			}
 		})
 	}
 }

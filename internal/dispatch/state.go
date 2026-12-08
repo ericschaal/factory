@@ -17,6 +17,19 @@ func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 	return s, err
 }
 
+// read reads bead id and its pipeline state.
+func (r *Repo) read(ctx context.Context, id string) (*beads.Bead, pipeline.State, error) {
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return nil, pipeline.State{}, err
+	}
+	s, err := r.state(ctx, b)
+	if err != nil {
+		return nil, pipeline.State{}, err
+	}
+	return b, s, nil
+}
+
 // commit writes one step of a bead's pipeline: the state after w, in the
 // same guarded update as u (the stage, status and claim), then w as the
 // bead's comment, for people. The update is the

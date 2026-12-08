@@ -1,6 +1,10 @@
 package pipeline
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+)
 
 // ---- leftover branches ----
 
@@ -12,7 +16,7 @@ func LeftoverBranches(branches []string, status map[string]string) []string {
 	var out []string
 	for _, br := range branches {
 		id, ok := strings.CutPrefix(br, "bead/")
-		if ok && id != "" && status[id] == "closed" {
+		if ok && id != "" && status[id] == beadtype.StatusClosed {
 			out = append(out, id)
 		}
 	}
