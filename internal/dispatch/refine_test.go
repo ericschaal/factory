@@ -21,7 +21,7 @@ import (
 // waitRefine waits for the refinement round going in the background to end.
 // A round that never ends is caught by the test timeout.
 func (h *harness) waitRefine() {
-	h.d.refineWG.Wait()
+	h.d.planningWG.Wait()
 }
 
 func (h *harness) refineEvents(name string) []events.Event {
@@ -128,7 +128,7 @@ func TestE2ERefine(t *testing.T) {
 	}
 
 	h.tick() // no charter: nothing happens
-	if h.d.refining(nil) != 0 || len(h.refineEvents(events.RefineStarted)) != 0 {
+	if h.d.planningCount(nil) != 0 || len(h.refineEvents(events.RefineStarted)) != 0 {
 		t.Fatal("refined without a charter")
 	}
 	if _, err := RequestRefine(h.d.Control, h.r); err == nil {

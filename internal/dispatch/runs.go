@@ -137,6 +137,38 @@ func (d *Dispatcher) liveIn(r *Repo) []*liveRun {
 	return out
 }
 
+// freeSlots returns the free run slots globally and in r, counting both live
+// bead runs and planning rounds, along with how many refined beads are live
+// in r.
+func (d *Dispatcher) freeSlots(r *Repo, ctrl *config.Control) pipeline.Slots {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	inRepo, refined := 0, 0
+	for _, lr := range d.runs {
+		if lr.repo == r {
+			inRepo++
+			if lr.bead != nil && lr.bead.Has(pipeline.Refined) {
+				refined++
+			}
+		}
+	}
+	planInRepo := 0
+	if _, ok := d.planning[r.Name]; ok {
+		planInRepo = 1
+	}
+	return pipeline.Slots{
+		Global:  ctrl.Cap - len(d.runs) - len(d.planning),
+		Repo:    d.Global.RepoCap - inRepo - planInRepo,
+		Refined: refined,
+	}
+}
+
+// hasFreeSlot reports whether a run slot is free globally and in r.
+func (d *Dispatcher) hasFreeSlot(r *Repo, ctrl *config.Control) bool {
+	s := d.freeSlots(r, ctrl)
+	return s.Global > 0 && s.Repo > 0
+}
+
 // heartbeat keeps each live run's claim lease fresh. It runs as the run's
 // actor: only the holder may heartbeat, and a lease that expired while the
 // laptop slept is renewed (checked against bd 1.3.4).
@@ -577,7 +609,7 @@ func (d *Dispatcher) Shutdown() {
 		d.mu.Unlock()
 		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
 	}
-	d.stopRefines()
+	d.stopPlanning()
 	d.stopProbes()
 }
 
