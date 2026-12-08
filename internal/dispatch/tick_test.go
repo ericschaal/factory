@@ -987,3 +987,224 @@ exit 1
 		t.Fatalf("gh.updates = %d, want 1", updates)
 	}
 }
+
+// repoUpToDateWithMain makes a repo whose bead/<id> branch has main as an
+// ancestor (BaseAhead is false) and an open PR on fakeGitHub.
+func repoUpToDateWithMain(t *testing.T, id string) (dir, remote, prHead string, gh *fakeGitHub) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	remote = filepath.Join(root, "remote.git")
+	dir = filepath.Join(root, "repo")
+	run(t, root, "git", "init", "-q", "--bare", "-b", "main", remote)
+	run(t, root, "git", "init", "-q", "-b", "main", dir)
+	run(t, dir, "git", "config", "user.name", "Test")
+	run(t, dir, "git", "config", "user.email", "test@example.com")
+	writeFile(t, filepath.Join(dir, "README"), "v1\n")
+	run(t, dir, "git", "add", ".")
+	run(t, dir, "git", "commit", "-qm", "init")
+	run(t, dir, "git", "remote", "add", "origin", remote)
+	run(t, dir, "git", "push", "-q", "-u", "origin", "main")
+
+	branch := "bead/" + id
+	run(t, dir, "git", "checkout", "-qb", branch)
+	writeFile(t, filepath.Join(dir, "work.txt"), "work\n")
+	run(t, dir, "git", "add", ".")
+	run(t, dir, "git", "commit", "-qm", "bead work")
+	prHead = run(t, dir, "git", "rev-parse", "HEAD")
+	run(t, dir, "git", "push", "-q", "origin", branch)
+	run(t, dir, "git", "fetch", "-q", "origin")
+
+	gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
+	gh.open(branch)
+	return dir, remote, prHead, gh
+}
+
+// At stage ci and in the merge line, a stalled head whose base has nothing new
+// is restarted with an empty commit, logging ci.restart and writing the
+// restart record at the new head without bothering the lead.
+func TestNoChecksEmptyCommitRestartsCI(t *testing.T) {
+	for _, stage := range []string{beads.StageCI, beads.StageMerge} {
+		t.Run(stage, func(t *testing.T) {
+			id := "t-stalled"
+			dir, remote, prHead, gh := repoUpToDateWithMain(t, id)
+			gh.ci = func(string, int) string { return "none" }
+
+			pr, err := gh.FindPR(context.Background(), "bead/"+id)
+			if err != nil || pr == nil {
+				t.Fatalf("FindPR: %v, %v", pr, err)
+			}
+			headAt, err := (&gitx.Repo{Dir: dir}).CommitTime(context.Background(), prHead)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := headAt.Add(pipeline.NoChecksAfter + time.Minute)
+			state := pipeline.State{V: pipeline.StateVersion, PR: pr.URL, Updated: headAt}
+			if stage == beads.StageMerge {
+				state.Review = pipeline.Review{PR: pr.URL, Verdict: "merge", Head: prHead, Since: headAt}
+			}
+			rawState, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := beads.Bead{
+				ID:       id,
+				Title:    "Stalled PR",
+				Status:   "open",
+				Labels:   []string{stage},
+				Metadata: map[string]json.RawMessage{beads.MetaKey: rawState},
+			}
+			listData, err := json.Marshal([]beads.Bead{b})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listPath := filepath.Join(dir, "beads.json")
+			if err := os.WriteFile(listPath, listData, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(dir, "bd")
+			script := `#!/bin/sh
+if [ "$1" = "list" ]; then
+	for a; do
+		if [ "$a" = "--label" ]; then
+			echo '[]'
+			exit 0
+		fi
+	done
+	cat "` + listPath + `"
+	exit 0
+fi
+for a; do
+	case "$a" in
+	update|comment|comments)
+		exit 0
+		;;
+	esac
+done
+exit 1
+`
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var recs []runrec.Doc
+			n := &fakeNotifier{}
+			r := &Repo{
+				Name: "demo", Path: dir, Cfg: config.DefaultRepo(),
+				BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir},
+				Log:      events.Open(dir, "demo"),
+				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
+			}
+			d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, n, &bytes.Buffer{})
+			d.Workspace = newFakeWorkspace(t.TempDir())
+			d.Now = func() time.Time { return now }
+
+			d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
+
+			gh.mu.Lock()
+			empties, updates := gh.emptyCommits, gh.updates
+			gh.mu.Unlock()
+			if empties != 1 || updates != 0 {
+				t.Fatalf("emptyCommits=%d updates=%d, want 1 and 0", empties, updates)
+			}
+
+			newHead := run(t, remote, "git", "rev-parse", "refs/heads/bead/"+id)
+			if newHead == prHead {
+				t.Fatalf("branch head did not advance past %s", prHead)
+			}
+			if gotTree, wantTree := run(t, remote, "git", "rev-parse", newHead+"^{tree}"), run(t, remote, "git", "rev-parse", prHead+"^{tree}"); gotTree != wantTree {
+				t.Errorf("tree = %s, want %s", gotTree, wantTree)
+			}
+			if parents := run(t, remote, "git", "rev-list", "--parents", "-n", "1", newHead); parents != newHead+" "+prHead {
+				t.Errorf("parents = %q, want %q", parents, newHead+" "+prHead)
+			}
+			if msg := run(t, remote, "git", "log", "-1", "--format=%s", newHead); msg != "Start CI again" {
+				t.Errorf("commit message = %q, want %q", msg, "Start CI again")
+			}
+
+			if stage == beads.StageMerge {
+				run(t, dir, "git", "fetch", "-q", "origin")
+				ok, err := r.Git.CleanUpdate(context.Background(), prHead, newHead, "origin/main")
+				if err != nil || !ok {
+					t.Errorf("CleanUpdate after empty commit = %v, %v; want true", ok, err)
+				}
+			}
+
+			if len(n.messages()) != 0 {
+				t.Errorf("unexpected notices to lead: %s", n.texts())
+			}
+			evs, err := events.Read(events.Path(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restarted bool
+			for _, e := range evs {
+				if e.Event == events.CINone || e.Event == events.Escalated {
+					t.Errorf("unexpected event %s: %+v", e.Event, e)
+				}
+				if e.Bead == id && e.Event == events.CIRestart {
+					restarted = true
+					if e.Detail != "empty commit at "+prHead {
+						t.Errorf("ci.restart detail = %q, want %q", e.Detail, "empty commit at "+prHead)
+					}
+				}
+			}
+			if !restarted {
+				t.Errorf("no %s event logged; events = %+v", events.CIRestart, evs)
+			}
+			if len(recs) != 1 || recs[0].Mode != runrec.ModeStalled || recs[0].Head != newHead || recs[0].Outcome != stage {
+				t.Errorf("records = %+v, want one stalled record at %s with outcome %s", recs, newHead, stage)
+			}
+		})
+	}
+}
+
+// In the merge line, a transient error from EmptyCommit records nothing so the
+// next tick retries, while a non-transient refusal records the restart at the
+// old head so the next deadline asks the lead.
+func TestRestartChecksEmptyCommitErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		errText  string
+		wantRecs int
+	}{
+		{"transient records nothing", "HTTP 502: Bad Gateway", 0},
+		{"refusal records at old head", "gh: Update is not a fast forward (HTTP 422)", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "t-err"
+			dir, _, prHead, gh := repoUpToDateWithMain(t, id)
+			gh.emptyErr = tc.errText
+			pr, err := gh.FindPR(context.Background(), "bead/"+id)
+			if err != nil || pr == nil {
+				t.Fatalf("FindPR: %v, %v", pr, err)
+			}
+			bin := filepath.Join(dir, "bd")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var recs []runrec.Doc
+			r := &Repo{
+				Name: "demo", Path: dir, Cfg: config.DefaultRepo(),
+				BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir},
+				Log:      events.Open(dir, "demo"),
+				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
+			}
+			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+			d.Now = func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }
+			v := pipeline.View{
+				Bead: &beads.Bead{ID: id, Title: "Err", Status: "open", Labels: []string{beads.StageMerge}},
+				PR:   pr,
+			}
+			d.restartChecks(context.Background(), r, v, pipeline.RestartChecks{Head: prHead, Method: pipeline.RestartEmptyCommit})
+			if len(recs) != tc.wantRecs {
+				t.Fatalf("records = %+v, want %d", recs, tc.wantRecs)
+			}
+			if tc.wantRecs == 1 && (recs[0].Mode != runrec.ModeStalled || recs[0].Head != prHead) {
+				t.Errorf("record = %+v, want ModeStalled at %s", recs[0], prHead)
+			}
+		})
+	}
+}

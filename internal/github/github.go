@@ -403,6 +403,51 @@ func (c *Client) UpdateBranch(ctx context.Context, number int) error {
 	return err
 }
 
+// EmptyCommit creates a commit with head's tree and head as its only parent,
+// then moves branch to it without force so a head that moved in between fails
+// instead of losing work. It returns the new commit's sha.
+func (c *Client) EmptyCommit(ctx context.Context, branch, head, message string) (string, error) {
+	if branch == "" || head == "" || message == "" {
+		return "", fmt.Errorf("github: empty commit needs branch, head and message")
+	}
+	var parent struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := c.ghJSON(ctx, &parent, "api", "repos/{owner}/{repo}/git/commits/"+url.PathEscape(head)); err != nil {
+		return "", err
+	}
+	if parent.Tree.SHA == "" {
+		return "", fmt.Errorf("github: commit %s has no tree", head)
+	}
+	var created struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.ghJSON(ctx, &created, "api", "-X", "POST", "repos/{owner}/{repo}/git/commits",
+		"-f", "message="+message, "-f", "tree="+parent.Tree.SHA, "-f", "parents[]="+head); err != nil {
+		return "", err
+	}
+	if created.SHA == "" {
+		return "", fmt.Errorf("github: create commit returned no sha")
+	}
+	if _, err := c.gh(ctx, nil, "api", "-X", "PATCH", "repos/{owner}/{repo}/git/refs/heads/"+escapeRefPath(branch),
+		"-f", "sha="+created.SHA, "-F", "force=false"); err != nil {
+		return "", err
+	}
+	return created.SHA, nil
+}
+
+// escapeRefPath escapes each segment of a git branch name while keeping the
+// slashes between them, as GitHub's git/refs endpoint expects.
+func escapeRefPath(branch string) string {
+	parts := strings.Split(branch, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
 // Slug returns owner/name of the checkout's GitHub repo, as gh resolves it.
 func (c *Client) Slug(ctx context.Context) (string, error) {
 	out, err := c.gh(ctx, nil, "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")

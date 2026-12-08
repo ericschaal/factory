@@ -63,7 +63,7 @@ func (d *Dispatcher) stopPlanning() {
 // preparePlanningWS fetches origin, syncs r's mirror, and clones a fresh
 // planning workspace on r's default branch.
 func (d *Dispatcher) preparePlanningWS(ctx context.Context, r *Repo) (string, error) {
-	ws := refineWS(r)
+	ws := planningWS(r)
 	if err := r.fetch(ctx); err != nil {
 		return "", err
 	}

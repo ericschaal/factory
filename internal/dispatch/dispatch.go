@@ -48,6 +48,7 @@ type GitHub interface {
 	FindPR(ctx context.Context, branch string) (*github.PR, error)
 	Merge(ctx context.Context, number int, method, head string) error
 	UpdateBranch(ctx context.Context, number int) error
+	EmptyCommit(ctx context.Context, branch, head, message string) (string, error)
 	ClosePR(ctx context.Context, number int, comment string) error
 	RerunFailed(ctx context.Context, runID int64) error
 	BranchRules(ctx context.Context, branch string) (*github.Rules, error)

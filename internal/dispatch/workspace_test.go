@@ -258,7 +258,7 @@ func (w *fakeWorkspace) exists(id string) bool {
 	return err == nil
 }
 
-// The sweep at the start removes its home's review, refinement and probe
+// The sweep at the start removes its home's review, planning and probe
 // workspaces of every repo; it keeps bead workspaces, logs and keeps those of
 // repos no longer registered, and never touches another home's workspaces
 // or unlabelled ones.

@@ -27,7 +27,7 @@ type reviewJob struct {
 }
 
 func (j *reviewJob) skill() string            { return runrec.SkillReview }
-func (j *reviewJob) mode() string             { return "review" }
+func (j *reviewJob) mode() string             { return contract.ModeReview }
 func (j *reviewJob) workdir() string          { return j.In.Worktree }
 func (j *reviewJob) schema() string           { return reviewSchema }
 func (j *reviewJob) workspace(r *Repo) string { return reviewWS(r, j.In.Bead.ID) }
@@ -195,7 +195,7 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pip
 			return err
 		}
 	}
-	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: "review", Model: lr.start.Model, Session: lr.session,
+	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: contract.ModeReview, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
 		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
 	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {

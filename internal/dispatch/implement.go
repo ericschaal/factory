@@ -56,7 +56,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		return nil, nil, err
 	}
 	var pr *github.PR
-	if lr.start.Mode == "changes" {
+	if lr.start.Mode == contract.ModeChanges {
 		if pr, err = r.findPR(ctx, b, s.PR); err != nil {
 			return nil, nil, err
 		}
@@ -109,7 +109,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if pr != nil && pr.State == github.PROpen {
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
 	}
-	if in.Mode == "changes" {
+	if in.Mode == contract.ModeChanges {
 		if err := d.changesInputs(ctx, r, b.ID, pr, s, base, baseAt, &in); err != nil {
 			return nil, nil, err
 		}
@@ -291,7 +291,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		prURL = in.PR.URL
 	}
 	var held []string
-	if out.Outcome == "done" {
+	if out.Outcome == contract.OutcomeDone {
 		from, err := r.Git.PRBase(ctx, j.wt.Head, "refs/remotes/origin/"+in.Base)
 		if err != nil {
 			return err
@@ -307,7 +307,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question
 	}
-	if _, moves := act.(pipeline.Move); out.Outcome == "done" && moves {
+	if _, moves := act.(pipeline.Move); out.Outcome == contract.OutcomeDone && moves {
 		if prURL, err = j.publish(ctx, lr, filed); err != nil {
 			return err
 		}

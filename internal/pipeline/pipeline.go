@@ -97,7 +97,7 @@ type Wait struct{ Reason string }
 // Start: claim the bead and start a run.
 type Start struct {
 	Skill   string // runrec.SkillImplement or runrec.SkillReview
-	Mode    string // new, changes, review
+	Mode    string // ModeNew, ModeChanges or ModeReview from contract
 	Model   string
 	Session string // to resume; "" starts fresh
 }
@@ -182,13 +182,13 @@ func Decide(v View, p Policy) Action {
 			return a
 		}
 		if st := resumable(v, p.Backends); st != nil {
-			return Start{Skill: runrec.SkillImplement, Mode: "new", Model: st.Model, Session: st.Session}
+			return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: st.Model, Session: st.Session}
 		}
 		model, ok := ImplementModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
-		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: model}
+		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: model}
 	case beadtype.StageChanges:
 		if a := labelWithoutBackend(v, p.Backends); a != nil {
 			return a
@@ -197,7 +197,7 @@ func Decide(v View, p Policy) Action {
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
-		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
+		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeChanges, Model: model, Session: session}
 	case beadtype.StageReview:
 		if a := prPrelude(v, beadtype.StageReview, p); a != nil {
 			return a
@@ -214,7 +214,7 @@ func Decide(v View, p Policy) Action {
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
-		return Start{Skill: runrec.SkillReview, Mode: "review", Model: model}
+		return Start{Skill: runrec.SkillReview, Mode: contract.ModeReview, Model: model}
 	case beadtype.StageCI:
 		if a := prPrelude(v, beadtype.StageCI, p); a != nil {
 			return a
@@ -311,7 +311,7 @@ func ciHandoff(ci ghtype.CI) string {
 func ReviewApproval(s State, prURL string) Approval {
 	r := s.ReviewOf(prURL)
 	a := Approval{Since: r.Since}
-	if prURL != "" && r.Verdict == "merge" {
+	if prURL != "" && r.Verdict == contract.VerdictMerge {
 		a.Reviewed = r.Head
 	}
 	return a

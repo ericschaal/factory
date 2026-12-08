@@ -1,5 +1,6 @@
 <script lang="ts">
   import { answer, bead, drop, park, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { markdown } from "./markdown";
 
   let {
     repo,
@@ -152,13 +153,13 @@
 {#snippet plannerForm(qs: Question[], primary: boolean)}
   {#each qs as q, i (i)}
     <fieldset class="question" disabled={busy}>
-      <legend>{q.ask}</legend>
+      <legend>{@html markdown(q.ask, true)}</legend>
       {#each q.options as o (o.letter)}
         <label class="option" class:on={pickOf(i, q) === o.letter}>
           <input type="radio" name="q{i}" checked={pickOf(i, q) === o.letter} onchange={() => (picks = { ...picks, [i]: o.letter })} />
           <span>
-            <span class="head"><span class="choice">{o.choice}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
-            <span class="why">{o.consequence}</span>
+            <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
+            <span class="why">{@html markdown(o.consequence, true)}</span>
           </span>
         </label>
       {/each}
@@ -206,16 +207,16 @@
       <section class="act tone-alarm">
         {#if d.question}
           {@const q = d.question}
-          <h3>{q.ask}</h3>
-          <p class="lede">{q.proposal}</p>
+          <h3><span>{@html markdown(q.ask, true)}</span></h3>
+          <p class="lede">{@html markdown(q.proposal, true)}</p>
           <fieldset disabled={busy}>
             <legend class="sr">Your answer</legend>
             {#each q.options as o (o.letter)}
               <label class="option" class:on={(chosen || q.pick) === o.letter}>
                 <input type="radio" name="answer" checked={(chosen || q.pick) === o.letter} onchange={() => (chosen = o.letter)} />
                 <span>
-                  <span class="head"><span class="choice">{o.choice}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
-                  <span class="why">{o.consequence}{o.waits ? " It keeps waiting for you." : ""}</span>
+                  <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
+                  <span class="why">{@html markdown(o.consequence, true)}{o.waits ? " It keeps waiting for you." : ""}</span>
                 </span>
               </label>
             {/each}
@@ -225,7 +226,7 @@
             </label>
           </fieldset>
           {#if chosen === "own"}<textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do instead"></textarea>{/if}
-          <p class="why">Recommended because {q.why}</p>
+          <p class="why">Recommended because {@html markdown(q.why, true)}</p>
         {:else}
           <h3>It waits for your answer</h3>
           <textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do"></textarea>
@@ -244,7 +245,7 @@
         {#if d.answers}
           <details>
             <summary>What you sent</summary>
-            <div class="text">{d.answers.replace(/^The lead's answers for the planner:\s*/, "")}</div>
+            <div class="md">{@html markdown(d.answers.replace(/^The lead's answers for the planner:\s*/, ""))}</div>
           </details>
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
@@ -306,7 +307,7 @@
     {/if}
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
-    {#if summary}<p class="summary">{summary}</p>{/if}
+    {#if summary}<p class="summary">{@html markdown(summary, true)}</p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
     {#if d.deps?.length}{@render refs("After", d.deps)}{/if}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
@@ -314,9 +315,9 @@
     {#if summary || d.acceptance || d.design}
       <details class="fold">
         <summary>Spec</summary>
-        {#if summary}<h4>Description</h4><div class="text">{summary}</div>{/if}
-        {#if d.acceptance}<h4>Acceptance</h4><div class="text">{d.acceptance}</div>{/if}
-        {#if d.design}<h4>Design</h4><div class="text">{d.design}</div>{/if}
+        {#if summary}<h4>Description</h4><div class="md">{@html markdown(summary)}</div>{/if}
+        {#if d.acceptance}<h4>Acceptance</h4><div class="md">{@html markdown(d.acceptance)}</div>{/if}
+        {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
       </details>
     {/if}
     {#if d.history?.length}
@@ -327,7 +328,7 @@
             <li>
               <span class="what">{e.what === "comment" ? e.who || "Comment" : e.what}</span>
               <span class="time">{when(e.time)}</span>
-              {#if e.detail}<div class="text">{e.detail}</div>{/if}
+              {#if e.detail}<div class="md">{@html markdown(e.detail)}</div>{/if}
               {#if e.link}<a href={e.link} target="_blank" rel="noreferrer">{e.link}</a>{/if}
             </li>
           {/each}
