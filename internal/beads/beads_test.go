@@ -5,8 +5,48 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
+
+// TestEditType runs Edit on a stand-in bd that records its arguments, one per
+// line.
+func TestEditType(t *testing.T) {
+	cases := []struct {
+		name     string
+		typ      string
+		wantType string // "" when no --type should be passed
+	}{
+		{name: "type set", typ: "epic", wantType: "epic"},
+		{name: "type empty", typ: ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, rec := filepath.Join(dir, "bd"), filepath.Join(dir, "args")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+rec+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s := Spec{Title: "A bead", Type: c.typ, Parent: "t-p"}
+			if err := (&Client{Bin: bin}).Edit(t.Context(), "eric", "t-x", s, nil); err != nil {
+				t.Fatal(err)
+			}
+			out, err := os.ReadFile(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			i := slices.Index(args, "--type")
+			switch {
+			case c.wantType == "" && i >= 0:
+				t.Errorf("Edit passed --type with type empty: %q", args)
+			case c.wantType != "" && (i < 0 || i+1 >= len(args) || args[i+1] != c.wantType):
+				t.Errorf("Edit args %q, want --type %s", args, c.wantType)
+			}
+		})
+	}
+}
 
 // TestShowNotFound runs Show on a stand-in bd that replays recorded output.
 // testdata/show-not-found.json is the stdout of `bd show <unknown id> --json`
