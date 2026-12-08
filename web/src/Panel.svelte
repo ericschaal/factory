@@ -309,7 +309,8 @@
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if summary}<p class="summary">{@html markdown(summary, true)}</p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {#if d.deps?.length}{@render refs("After", d.deps)}{/if}
+    {#if d.waitsOn?.length}{@render refs("Waits on", d.waitsOn)}{/if}
+    {#if d.unlocks?.length}{@render refs("Unlocks", d.unlocks)}{/if}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}
