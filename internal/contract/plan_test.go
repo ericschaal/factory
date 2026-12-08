@@ -26,6 +26,7 @@ func TestPlanCheck(t *testing.T) {
 		"b-4": {ID: "b-4", Title: "Selected", Status: "open", Stage: "stage:implement"},
 		"e-1": {ID: "e-1", Title: "An epic", Status: "open", Type: "epic"},
 		"b-5": {ID: "b-5", Title: "Replanning", Status: "open", Replanning: true},
+		"b-6": {ID: "b-6", Title: "Child bead", Status: "open", Type: "task", Parent: "e-1"},
 	}
 	byTitle := map[string]Existing{"old one": byID["b-1"]}
 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
@@ -93,6 +94,18 @@ func TestPlanCheck(t *testing.T) {
 			byID["b-1"] = Existing{ID: "b-1", Status: "open", Type: "task"}
 		})}}, "b-1 is not an epic"},
 		{"self dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "depend on itself"},
+		{"groom dep on existing parent", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"e-1"} })}}, `/beads/0/deps/0: "e-1" is the bead's parent epic, not a dep`},
+		{"groom dep on existing parent at index 1", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"b-1", "e-1"} })}}, `/beads/0/deps/1: "e-1" is the bead's parent epic, not a dep`},
+		{"groom dep on existing parent via plan key", Plan{Beads: []PlannedBead{
+			bead("e", epic, func(b *PlannedBead) { b.ID = "e-1" }),
+			bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"e"} }),
+		}}, `/beads/1/deps/0: "e" is the bead's parent epic, not a dep`},
+		{"new bead dep on plan parent", Plan{Beads: []PlannedBead{
+			bead("e", epic),
+			bead("a", func(b *PlannedBead) { b.Parent = "e"; b.Deps = []string{"e"} }),
+		}}, `/beads/1/deps/0: "e" is the bead's parent epic, not a dep`},
+		{"new bead dep on existing parent", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"e-1"} })}}, `/beads/0/deps/0: "e-1" is the bead's parent epic, not a dep`},
+		{"groom dep on unrelated bead", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"b-1"} })}}, ""},
 		{"cycle", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
 		{"adopt", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
 		{"adopt unknown key", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},

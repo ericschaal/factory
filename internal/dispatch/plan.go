@@ -48,7 +48,7 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 	byID, byTitle := map[string]contract.Existing{}, map[string]contract.Existing{}
 	for _, b := range all {
 		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type, Assignee: b.Assignee,
-			Replanning: b.Has(beads.Replan) && b.ID != replanning}
+			Parent: b.Parent, Replanning: b.Has(beads.Replan) && b.ID != replanning}
 		byID[b.ID] = e
 		if b.Status != beads.StatusClosed {
 			byTitle[strings.ToLower(strings.TrimSpace(b.Title))] = e
