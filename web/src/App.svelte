@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { board, key, select, type Bead, type Result, type View } from "./api";
+  import { compareRank, nextKey, relationOf } from "./graph";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
@@ -19,6 +20,7 @@
   let dragging = $state<{ repo: string; bead: Bead } | null>(null);
   let over = $state(false);
   let opened = $state<{ repo: string; id: string } | null>(null);
+  let hovered = $state<{ repo: string; id: string } | null>(null);
   let version = $state(0);
 
   // A read that returns after a later one is dropped: it would put the
@@ -92,9 +94,18 @@
     return res;
   }
 
+  const next = $derived(nextKey(shown, columnOf));
+  const active = $derived.by(() => {
+    const ref = hovered ?? opened;
+    if (!ref) return null;
+    const r = shown.find((x) => x.name === ref.repo);
+    const b = r?.beads.find((x) => x.id === ref.id);
+    return b ? { repo: ref.repo, bead: b } : null;
+  });
+
   function inColumn(col: string): Item[] {
     const items = shown.flatMap((r) => r.beads.filter((b) => columnOf(r.name, b) === col).map((b) => ({ repo: r.name, bead: b })));
-    return items.sort((a, b) => rank(a.bead) - rank(b.bead));
+    return items.sort((a, b) => rank(a.bead) - rank(b.bead) || compareRank(a.bead, b.bead));
   }
 
   // The rest of the Backlog by epic: each epic with its beads, then the
@@ -169,7 +180,16 @@
     repo={many ? r : ""}
     pending={`${r}/${bead.id}` in moving}
     open={opened?.repo === r && opened?.id === bead.id}
-    ondragstart={() => (dragging = { repo: r, bead })}
+    next={next === `${r}/${bead.id}`}
+    relation={relationOf({ repo: r, id: bead.id }, active)}
+    onhover={(on) => {
+      if (on) hovered = { repo: r, id: bead.id };
+      else if (hovered?.repo === r && hovered?.id === bead.id) hovered = null;
+    }}
+    ondragstart={() => {
+      hovered = null;
+      dragging = { repo: r, bead };
+    }}
     ondragend={() => {
       dragging = null;
       over = false;
