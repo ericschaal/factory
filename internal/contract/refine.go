@@ -83,7 +83,7 @@ type Move struct {
 // Respec is a bead's planning fields, as refinement rewrites them.
 type Respec struct {
 	Title       string   `json:"title" min:"1" desc:"Says the change, not the area."`
-	Description string   `json:"description" min:"1" desc:"What is wrong or wanted and why. A bug keeps its '## Steps to Reproduce' section."`
+	Description string   `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug keeps its '## Steps to Reproduce' section."`
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no, including the test that proves the change."`
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and an 'Out of scope:' line."`
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
@@ -96,7 +96,7 @@ type Respec struct {
 type Idea struct {
 	Title       string `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string `json:"type" enum:"task,chore"`
-	Description string `json:"description" min:"1" desc:"What to change and the payoff, citing the charter clause it serves."`
+	Description string `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail, citing the charter clause it serves."`
 	Priority    int    `json:"priority" min:"2" max:"4"`
 }
 
