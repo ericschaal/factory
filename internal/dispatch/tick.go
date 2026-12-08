@@ -521,13 +521,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 			ok = append(ok, c)
 		}
 	}
-	// A refinement round holds a slot like any run.
-	slots := pipeline.Slots{Global: ctrl.Cap - len(d.liveRuns()) - d.refining(nil), Repo: d.Global.RepoCap - len(d.liveIn(r)) - d.refining(r)}
-	for _, lr := range d.liveIn(r) {
-		if lr.bead.Has(pipeline.Refined) {
-			slots.Refined++
-		}
-	}
+	slots := d.freeSlots(r, ctrl)
 	p := d.policy(r)
 	for _, c := range pipeline.Schedule(ok, busy, slots) {
 		// The view's state, not the listed bead's: this tick may have

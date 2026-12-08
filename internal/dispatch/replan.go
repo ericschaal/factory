@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -85,8 +84,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 // refinement or replan, and the lead's answers go first.
 func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Control) {
 	model := r.Cfg.Models.Plan.First()
-	free := ctrl.Cap-len(d.liveRuns())-d.refining(nil) > 0 && d.Global.RepoCap-len(d.liveIn(r))-d.refining(r) > 0
-	if d.refining(r) > 0 || !free || d.paused(ctrl, model) != "" {
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r, ctrl) || d.paused(ctrl, model) != "" {
 		return
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
@@ -94,42 +92,26 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	b := pipeline.NextReplan(waiting)
-	ws := refineWS(r)
-	err = r.fetch(ctx)
-	if err == nil {
-		err = r.syncMirror(ctx)
-	}
-	if err == nil {
-		err = d.Workspace.Remove(ctx, ws)
-	}
-	if err == nil {
-		_, err = d.Workspace.Clone(ctx, r, ws, r.Cfg.Repo.DefaultBranch, r.Cfg.Repo.DefaultBranch)
-	}
+	ws, err := d.preparePlanningWS(ctx, r)
 	if err != nil {
 		d.logf("%s %s: replan: %v", r.Name, b.ID, err)
 		return
 	}
 	id := newID(runrec.RunPrefix+"replan-", d.Now())
-	d.mu.Lock()
-	d.refines[r.Name] = &refineRun{}
-	d.mu.Unlock()
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Link: logPath(r, id)})
-	d.refineWG.Add(1)
-	go d.replan(context.Background(), r, id, ws, b.ID)
+	d.startPlanning(r, func(ctx context.Context) {
+		d.replan(ctx, r, id, ws, b.ID)
+	})
 }
 
 // replan runs the planner on bead, applies its plan, and ends the replan in
 // the event log. A failure keeps the lead's answers on the bead and says
 // why, for the lead to send it again.
 func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) {
-	defer d.refineWG.Done()
 	failure, res := d.replanRound(ctx, r, run, ws, bead)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the replan's workspace: %v", r.Name, err)
 	}
-	d.mu.Lock()
-	delete(d.refines, r.Name)
-	d.mu.Unlock()
 	ev := events.Event{Bead: bead, Event: events.ReplanEnded, Run: run, Detail: "replanned"}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
@@ -157,10 +139,10 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why str
 	if err != nil {
 		return err
 	}
-	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Cfg.Models.Plan.First(), Started: time.Now(), Ended: time.Now(),
+	now := d.Now()
+	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Cfg.Models.Plan.First(), Started: now, Ended: now,
 		Outcome: "backlog", Handoff: why}
-	_, err = r.commit(ctx, id, actorDispatcher, s, &w, beads.Update{Remove: []string{beads.Replan}}, time.Now(), func(error) {})
-	return err
+	return d.commit(ctx, r, id, actorDispatcher, s, &w, beads.Update{Remove: []string{beads.Replan}})
 }
 
 // replanRound briefs and runs the planner, repairs a rejected plan in the
@@ -171,10 +153,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err != nil {
 		return "the planner could not be briefed: " + err.Error(), agentrun.Result{}
 	}
-	if err := os.MkdirAll(runDir(r, run), 0o755); err != nil {
-		return err.Error(), agentrun.Result{}
-	}
-	if err := os.WriteFile(briefPath(r, run), []byte(in.Brief()), 0o644); err != nil {
+	if err := writeRunFiles(r, run, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return err.Error(), agentrun.Result{}
 	}
 	model := r.Cfg.Models.Plan.First()
@@ -183,54 +162,39 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err := d.prepareSpec(ctx, r, run, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
 	}
-	for turn := 0; ; turn++ {
-		a, err := d.start(ctx, model, spec)
+	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+		p, err := schema.Decode[contract.Plan](raw)
 		if err != nil {
-			return "the planner could not start: " + err.Error(), agentrun.Result{}
+			return false, err
 		}
-		d.mu.Lock()
-		if rr := d.refines[r.Name]; rr != nil {
-			rr.run = a
+		if err := p.ReplanScope(id); err != nil {
+			return false, err
 		}
-		d.mu.Unlock()
-		stop := time.AfterFunc(d.Timeout, a.Kill)
-		res := a.Wait()
-		stop.Stop()
-		var limit *agentrun.LimitError
-		if errors.As(res.Err, &limit) {
-			return "", res
+		if err := checkPlan(ctx, r, p, id); err != nil {
+			return false, err
 		}
-		err = errNoResult
-		var p contract.Plan
-		if res.Structured != nil {
-			if p, err = schema.Decode[contract.Plan](res.Structured); err == nil {
-				if err = p.ReplanScope(id); err == nil {
-					err = checkPlan(ctx, r, p, id)
-				}
-			}
+		out, err := ApplyPlan(ctx, r, p, model, session)
+		if err != nil {
+			return true, fmt.Errorf("its plan could not be filed: %w", err)
 		}
-		if err == nil {
-			out, err := ApplyPlan(ctx, r, p, model, res.SessionID)
-			if err != nil {
-				return "its plan could not be filed: " + err.Error(), res
-			}
-			// A groom whose guarded write did not hold leaves the mark on,
-			// and the next tick would plan it again.
-			if b, err := r.BD.Show(ctx, id); err == nil && b.Has(beads.Replan) {
-				return "its plan was filed, but the bead changed meanwhile: " + oneLine(out, 300), res
-			}
-			return "", res
+		// A groom whose guarded write did not hold leaves the mark on,
+		// and the next tick would plan it again.
+		if b, err := r.BD.Show(ctx, id); err == nil && b.Has(beads.Replan) {
+			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", oneLine(out, 300))
 		}
-		if res.Killed {
-			return "the planner ran past the timeout, or the dispatcher stopped", res
-		}
-		if turn == pipeline.MaxRepairs {
-			return "the planner's plan did not hold: " + oneLine(err.Error(), 300), res
-		}
-		if errors.Is(err, errNoResult) {
-			err = nil
-		}
-		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
+		return true, nil
+	})
+	switch end {
+	case planningApplied, planningLimit:
+		return "", res
+	case planningStartErr:
+		return "the planner could not start: " + err.Error(), agentrun.Result{}
+	case planningApplyErr:
+		return err.Error(), res
+	case planningKilled:
+		return "the planner ran past the timeout, or the dispatcher stopped", res
+	default:
+		return "the planner's plan did not hold: " + oneLine(err.Error(), 300), res
 	}
 }
 

@@ -55,6 +55,20 @@ func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id)
 func briefPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "brief.md") }
 func jobPath(r *Repo, id string) string   { return filepath.Join(runDir(r, id), "job.json") }
 
+// writeRunFiles creates the run folder for id and writes each named file.
+func writeRunFiles(r *Repo, id string, files map[string]string) error {
+	dir := runDir(r, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // saved is a job as written next to its log.
 type saved struct {
 	Skill     string        `json:"skill"`
@@ -91,13 +105,8 @@ func (d *Dispatcher) prepare(ctx context.Context, lr *liveRun, st pipeline.State
 		return nil, err
 	}
 	files["job.json"] = string(js)
-	if err := os.MkdirAll(runDir(lr.repo, lr.id), 0o755); err != nil {
+	if err := writeRunFiles(lr.repo, lr.id, files); err != nil {
 		return nil, err
-	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(runDir(lr.repo, lr.id), name), []byte(body), 0o644); err != nil {
-			return nil, err
-		}
 	}
 	return j, nil
 }
