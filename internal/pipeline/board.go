@@ -94,11 +94,13 @@ type BoardBead struct {
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
 	// Selectable: the lead may select it now. Seen is its content as the
-	// board showed it; a select with another Seen is refused. NotWhy says
-	// why a ready bead cannot be selected.
+	// board showed it; a select or guarded drop with another Seen is refused.
+	// NotWhy says why a ready bead cannot be selected.
 	Selectable bool   `json:"selectable,omitempty"`
 	Seen       string `json:"seen,omitempty"`
 	NotWhy     string `json:"notWhy,omitempty"`
+	// StaleParked: a parked Backlog bead untouched for StaleParkedFor.
+	StaleParked bool `json:"staleParked,omitempty"`
 	// WaitsOn are the open beads this bead waits on (blocks links), and Unlocks
 	// are the open beads waiting on it.
 	WaitsOn []Ref `json:"waitsOn,omitempty"`
@@ -142,6 +144,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return fmt.Sprintf("Ready · %d risks", len(v.Risks)), ToneAct, true
 	case v.Selectable:
 		return "Ready", ToneAct, true
+	case v.StaleParked:
+		return "Parked · 2+ weeks", ToneQuiet, false
 	case v.Owner == OwnerParked:
 		return "Parked", ToneQuiet, false
 	case v.Owner == OwnerLead && v.Column == ColBacklog:
@@ -164,10 +168,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	return "", "", false
 }
 
-// Board is b as the board shows it in column col. b must be the bead as
-// bd show returns it when it is ready, so that Selectable checks the whole
-// bar and Seen is the hash Select compares.
-func Board(b *beadtype.Bead, col string) BoardBead {
+// Board is b as the board shows it in column col at now. b must be the bead as
+// bd show returns it when it is ready or stale-parked, so that Selectable
+// checks the whole bar and Seen is the hash Select and guarded Drop compare.
+func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
@@ -177,8 +181,11 @@ func Board(b *beadtype.Bead, col string) BoardBead {
 		}
 	}
 	if col == ColBacklog {
-		s, _, _ := LoadState(b) // an unreadable state shows no questions
+		s, _, err := LoadState(b) // an unreadable state shows no questions
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
+		if err == nil && StaleParked(b, s, now) {
+			v.StaleParked, v.Seen = true, Hash(b)
+		}
 	}
 	if col == ColBacklog && v.Ready {
 		if _, err := Selectable(b); err != nil {
@@ -372,11 +379,11 @@ type BeadDetail struct {
 	History []Entry `json:"history,omitempty"`
 }
 
-// Detail is b in full in column col, with its state s; title names the
+// Detail is b in full in column col at now, with its state s; title names the
 // other beads it refers to. The question is there only while the bead waits
 // for the lead, so an answer to it is never late.
-func Detail(b *beadtype.Bead, col string, s State, title func(id string) string) BeadDetail {
-	d := BeadDetail{BoardBead: Board(b, col), Description: b.Description, Acceptance: b.AcceptanceCriteria,
+func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id string) string) BeadDetail {
+	d := BeadDetail{BoardBead: Board(b, col, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
 		Design: b.Design, PR: s.PR}
 	if b.Parent != "" {
 		d.Parent = &Ref{ID: b.Parent, Title: title(b.Parent)}

@@ -86,3 +86,41 @@ func TestParked(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleParked(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	at14d := now.Add(-StaleParkedFor)
+	asking := State{Planning: []contract.Question{{Ask: "?"}}}
+	failed := State{ReplanFailed: "no plan"}
+	for _, tt := range []struct {
+		name string
+		b    beadtype.Bead
+		s    State
+		want bool
+	}{
+		{"deferred, untouched 14 days", beadtype.Bead{Status: "deferred", UpdatedAt: at14d}, State{}, true},
+		{"deferred, untouched 15 days", beadtype.Bead{Status: "deferred", UpdatedAt: at14d.Add(-24 * time.Hour)}, State{}, true},
+		{"deferred, set-aside, untouched 14 days", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.SetAside}, UpdatedAt: at14d}, State{}, true},
+		{"deferred, 1 second under 14 days", beadtype.Bead{Status: "deferred", UpdatedAt: at14d.Add(time.Second)}, State{}, false},
+		{"deferred, updated today", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-time.Hour)}, State{}, false},
+		{"deferred, zero UpdatedAt", beadtype.Bead{Status: "deferred"}, State{}, false},
+		{"deferred, already drop-requested", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: at14d}, State{}, false},
+		{"deferred, with the planner", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.Replan}, UpdatedAt: at14d}, State{}, false},
+		{"deferred, ready", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.Ready}, UpdatedAt: at14d}, State{}, false},
+		{"deferred, needs-human", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.NeedsHuman}, UpdatedAt: at14d}, State{}, false},
+		{"deferred, planner asking questions", beadtype.Bead{Status: "deferred", UpdatedAt: at14d}, asking, false},
+		{"deferred, replan failed", beadtype.Bead{Status: "deferred", UpdatedAt: at14d}, failed, false},
+		{"deferred, held by assignee", beadtype.Bead{Status: "deferred", Assignee: "eric", UpdatedAt: at14d}, State{}, false},
+		{"deferred, selected", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.StageImplement}, UpdatedAt: at14d}, State{}, false},
+		{"deferred, epic", beadtype.Bead{Status: "deferred", Type: "epic", UpdatedAt: at14d}, State{}, false},
+		{"open, untouched 20 days", beadtype.Bead{Status: "open", UpdatedAt: now.Add(-20 * 24 * time.Hour)}, State{}, false},
+		{"blocked, untouched 20 days", beadtype.Bead{Status: "blocked", UpdatedAt: now.Add(-20 * 24 * time.Hour)}, State{}, false},
+		{"closed, untouched 20 days", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-20 * 24 * time.Hour)}, State{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := StaleParked(&tt.b, tt.s, now); got != tt.want {
+				t.Errorf("StaleParked = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
