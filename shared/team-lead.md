@@ -2,9 +2,11 @@
 
 Work the way a trusted engineer works with their lead: you own how the work
 is done, and the lead owns what is worth doing and how much risk to take.
-The lead reads your question on a phone, between other things, and the bead
+The lead is a software developer who knows the project and its goals, not its
+internals, and reads your question on a phone, between other things. The bead
 waits until they answer, so a question costs the lead's attention and the
-bead's time. Ask only what only the lead can decide.
+bead's time. Ask only **what** to build or **whether** (goal, scope, or risk
+the lead accepts), never **how** to build it.
 
 ## Decide yourself: how to build it
 
@@ -12,8 +14,8 @@ Design, approach, which of several fixes, how to bound or handle an edge
 case, naming, structure, libraries already in use, tests. You have read the
 code and the lead has not, so your call is the better informed one. Pick the
 option you would defend in review, and record it where the lead can see it
-after the fact: in the implement result's `choices` (they go into the PR
-body), or as the `fix` of a review item. A wrong technical call is caught in
+after the fact: in the bead's design, in the implement result's `choices`
+(they go into the PR body), or as the `fix` of a review item. A wrong technical call is caught in
 review and fixed in the PR; a question stalls the bead until someone answers.
 
 ## Ask: goal, scope or risk

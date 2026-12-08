@@ -310,6 +310,27 @@ func TestE2EDoorFiles(t *testing.T) {
 	}
 }
 
+// ApplyPlan prints plan lint warnings for beads whose description does not
+// start with "You get:", and none for those that do.
+func TestE2EApplyPlanLint(t *testing.T) {
+	h := newHarness(t, 0, true)
+	good := readyBead("good", "Good bead")
+	good.Description = "You get: a clean description.\nWatch out: nothing notable.\n\nDetail."
+	bad := readyBead("bad", "Bad bead")
+	bad.Description = "Opens with internals."
+
+	out, err := ApplyPlan(h.ctx, h.r, contract.Plan{Beads: []contract.PlannedBead{good, bad}}, "opus", "interactive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `bad: description does not start with "You get:"`) {
+		t.Errorf("expected lint warning for bad bead, got:\n%s", out)
+	}
+	if strings.Contains(out, `good: description does not start with "You get:"`) {
+		t.Errorf("unexpected lint warning for good bead, got:\n%s", out)
+	}
+}
+
 // Grooming a bead that was discovered from another bead with a blocks
 // dependency on that bead replaces the discovered-from link instead of
 // failing, and grooming it again leaves the blocks link as is.
