@@ -65,9 +65,9 @@ type Workspace interface {
 }
 
 // Workspace ids: one per bead for implement runs, kept until the bead closes
-// (pipeline.LeftoverWorkspaces); one per review and refinement round, fresh
-// each time. Each starts with the repo, since docker volumes are shared by
-// every repo, and goes on with its kind.
+// (pipeline.LeftoverWorkspaces); one per review and one shared by planning
+// rounds (refinement and replan), fresh each time. Each starts with the repo,
+// since docker volumes are shared by every repo, and goes on with its kind.
 var wsName = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 func wsPrefix(r *Repo) string {
@@ -75,7 +75,7 @@ func wsPrefix(r *Repo) string {
 }
 func beadWS(r *Repo, bead string) string   { return wsPrefix(r) + pipeline.WorkspaceBead + bead }
 func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + pipeline.WorkspaceReview + bead }
-func refineWS(r *Repo) string              { return wsPrefix(r) + pipeline.WorkspaceRefine }
+func planningWS(r *Repo) string            { return wsPrefix(r) + pipeline.WorkspacePlanning }
 func probeWS(r *Repo, scope string) string {
 	return wsPrefix(r) + pipeline.WorkspaceProbe + strings.Trim(wsName.ReplaceAllString(scope, "-"), "-.")
 }
@@ -204,7 +204,7 @@ func (d *Dispatcher) probeIn(ctx context.Context, r *Repo, scope, provider strin
 }
 
 // sweepWorkspaces removes, at the dispatcher's start, what its stopped runs
-// left: agent containers, and every repo's review, refinement and probe
+// left: agent containers, and every repo's review, planning and probe
 // workspaces, which no run resumes. It logs, and keeps, its workspaces of
 // repos no longer registered (pipeline.UnregisteredWorkspaces).
 func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
@@ -223,7 +223,7 @@ func (d *Dispatcher) sweepWorkspaces(ctx context.Context) error {
 	for _, r := range d.Repos {
 		prefixes = append(prefixes, wsPrefix(r))
 		for _, id := range own {
-			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceProbe) || id == refineWS(r) {
+			if strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceReview) || strings.HasPrefix(id, wsPrefix(r)+pipeline.WorkspaceProbe) || id == planningWS(r) {
 				gone = append(gone, id)
 			}
 		}

@@ -90,18 +90,19 @@ func LeftoverWorkspaces(beads []string, status map[string]string) []string {
 
 // Workspace kinds: what follows its repo's prefix in a workspace's id. A
 // bead's and a review's go on with the bead they are for, a usage-limit
-// probe's with its scope; a repo has one refinement workspace.
+// probe's with its scope; a repo has one workspace that its planning rounds
+// (refinement and replan) share.
 const (
-	WorkspaceBead   = "bead."
-	WorkspaceReview = "review."
-	WorkspaceProbe  = "probe."
-	WorkspaceRefine = "refine"
+	WorkspaceBead     = "bead."
+	WorkspaceReview   = "review."
+	WorkspaceProbe    = "probe."
+	WorkspacePlanning = "refine" // value kept so existing workspaces are still recognised and swept
 )
 
 // workspaceKind reports whether rest, an id with its repo's prefix cut off,
 // names a workspace of one of the kinds.
 func workspaceKind(rest string) bool {
-	if rest == WorkspaceRefine {
+	if rest == WorkspacePlanning {
 		return true
 	}
 	for _, k := range []string{WorkspaceBead, WorkspaceReview, WorkspaceProbe} {

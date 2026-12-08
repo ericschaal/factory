@@ -150,7 +150,7 @@ func TestE2ERefine(t *testing.T) {
 	if got := lead(); got != leadBefore {
 		t.Errorf("the lead's checkout changed:\n%s\nwas\n%s", got, leadBefore)
 	}
-	if _, err := os.Stat(h.ws.dir(refineWS(h.r))); err == nil {
+	if _, err := os.Stat(h.ws.dir(planningWS(h.r))); err == nil {
 		t.Error("the round's worktree is left after it")
 	}
 	if c := h.show(cache); c.Status != "open" || c.Stage() != beads.StageImplement || !c.Has(pipeline.Refined) || c.Priority != 2 {
