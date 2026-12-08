@@ -12,8 +12,6 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 )
 
-// ---- backlog refinement ----
-
 // Refined labels a bead that refinement made ready. While one is in flight,
 // refinement makes no other bead ready.
 const Refined = "refined"
