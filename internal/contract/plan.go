@@ -24,7 +24,7 @@ type PlannedBead struct {
 	ID          string     `json:"id" desc:"An existing bead to groom instead of filing a new one; empty to file a new bead."`
 	Title       string     `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string     `json:"type" enum:"task,bug,feature,chore,epic"`
-	Description string     `json:"description" min:"1" desc:"What is wrong or wanted and why, in plain words. A bug has a '## Steps to Reproduce' section."`
+	Description string     `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
 	Criteria    []string   `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
 	Design      string     `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
 	Size        string     `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
@@ -184,6 +184,25 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 		return fmt.Errorf("%s", strings.Join(errs, "\n"))
 	}
 	return nil
+}
+
+// Lint returns warnings for beads in the plan that meet Check's bar but miss
+// a convention, such as opening their description with "You get:".
+func (p Plan) Lint() []string {
+	var out []string
+	for i, b := range p.Beads {
+		if !strings.HasPrefix(strings.TrimSpace(b.Description), "You get:") {
+			ref := b.ID
+			if ref == "" {
+				ref = b.Key
+			}
+			if ref == "" {
+				ref = fmt.Sprintf("/beads/%d", i)
+			}
+			out = append(out, fmt.Sprintf(`%s: description does not start with "You get:"`, ref))
+		}
+	}
+	return out
 }
 
 // cycle returns a dependency cycle among the plan's own beads, nil if none.
