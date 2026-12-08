@@ -296,8 +296,10 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []string) error {
 	args := []string{"--actor", actor, "update", id, "--title", s.Title, "--description", s.Description,
 		"--acceptance", s.Acceptance, "--design", s.Design, "--priority", strconv.Itoa(s.Priority)}
-	if s.Parent != "" {
-		args = append(args, "--parent", s.Parent)
+	for _, kv := range [][2]string{{"--type", s.Type}, {"--parent", s.Parent}} {
+		if kv[1] != "" {
+			args = append(args, kv[0], kv[1])
+		}
 	}
 	for _, l := range remove {
 		args = append(args, "--remove-label", l)
