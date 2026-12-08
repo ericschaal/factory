@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -88,6 +89,8 @@ type BoardBead struct {
 	Signal string `json:"signal,omitempty"`
 	Tone   string `json:"tone,omitempty"`
 	Needs  bool   `json:"needs,omitempty"`
+	// Created is when it was filed, to break ties when ranking selectable beads.
+	Created time.Time `json:"created,omitzero"`
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
 	// Selectable: the lead may select it now. Seen is its content as the
@@ -96,6 +99,14 @@ type BoardBead struct {
 	Selectable bool   `json:"selectable,omitempty"`
 	Seen       string `json:"seen,omitempty"`
 	NotWhy     string `json:"notWhy,omitempty"`
+	// WaitsOn are the open beads this bead waits on (blocks links), and Unlocks
+	// are the open beads waiting on it.
+	WaitsOn []Ref `json:"waitsOn,omitempty"`
+	Unlocks []Ref `json:"unlocks,omitempty"`
+	// Rank is a selectable Backlog bead's order (1 is next to select); Next is
+	// true for the top-ranked one.
+	Rank int  `json:"rank,omitempty"`
+	Next bool `json:"next,omitempty"`
 }
 
 // Signal tones.
@@ -159,7 +170,7 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 func Board(b *beadtype.Bead, col string) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready), Parent: b.Parent, Updated: b.UpdatedAt}
+		Ready: b.Has(beadtype.Ready), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
@@ -178,6 +189,104 @@ func Board(b *beadtype.Bead, col string) BoardBead {
 	}
 	v.Signal, v.Tone, v.Needs = Signal(b, v)
 	return v
+}
+
+// boardLinks builds the open-bead blocks graph from all: for each open
+// (non-closed, non-epic) bead, the open beads it waits on and the open beads
+// that wait on it.
+func boardLinks(all []beadtype.Bead) (open map[string]beadtype.Bead, waitsOn, unlocks map[string][]Ref) {
+	open = make(map[string]beadtype.Bead, len(all))
+	for _, b := range all {
+		if b.Status == beadtype.StatusClosed || b.Type == "epic" {
+			continue
+		}
+		open[b.ID] = b
+	}
+	waitsOn = map[string][]Ref{}
+	unlocks = map[string][]Ref{}
+	for _, b := range open {
+		seen := map[string]bool{}
+		for _, dep := range b.Dependencies {
+			if dep.Type != "blocks" || dep.DependsOn == b.Parent || dep.DependsOn == b.ID || seen[dep.DependsOn] {
+				continue
+			}
+			target, ok := open[dep.DependsOn]
+			if !ok {
+				continue
+			}
+			seen[dep.DependsOn] = true
+			waitsOn[b.ID] = append(waitsOn[b.ID], Ref{ID: target.ID, Title: target.Title})
+			unlocks[target.ID] = append(unlocks[target.ID], Ref{ID: b.ID, Title: b.Title})
+		}
+	}
+	cmpRef := func(a, b Ref) int {
+		ba, bb := open[a.ID], open[b.ID]
+		return cmp.Or(
+			cmp.Compare(ba.Priority, bb.Priority),
+			ba.CreatedAt.Compare(bb.CreatedAt),
+			cmp.Compare(a.ID, b.ID),
+		)
+	}
+	for id := range waitsOn {
+		slices.SortFunc(waitsOn[id], cmpRef)
+	}
+	for id := range unlocks {
+		slices.SortFunc(unlocks[id], cmpRef)
+	}
+	return open, waitsOn, unlocks
+}
+
+// BeadLinks returns the open beads id waits on and the open beads that wait on
+// it, from the blocks links among open beads in all.
+func BeadLinks(id string, all []beadtype.Bead) (waitsOn, unlocks []Ref) {
+	_, w, u := boardLinks(all)
+	return w[id], u[id]
+}
+
+// BoardDeps fills each open bead's WaitsOn and Unlocks from the blocks links
+// among open beads in all, and ranks the selectable Backlog beads: unblocked
+// first, then lower priority number, then more open beads waiting on it, then
+// oldest (Created). The top-ranked selectable bead has Next set.
+func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
+	res := slices.Clone(board)
+	open, waitsOn, unlocks := boardLinks(all)
+	var selectable []int
+	for i := range res {
+		res[i].WaitsOn = waitsOn[res[i].ID]
+		res[i].Unlocks = unlocks[res[i].ID]
+		res[i].Rank = 0
+		res[i].Next = false
+		if res[i].Column == ColBacklog && res[i].Selectable {
+			selectable = append(selectable, i)
+		}
+	}
+	created := func(b BoardBead) time.Time {
+		if !b.Created.IsZero() {
+			return b.Created
+		}
+		return open[b.ID].CreatedAt
+	}
+	blocked := func(b BoardBead) int {
+		if len(b.WaitsOn) > 0 {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(selectable, func(i, j int) int {
+		a, b := res[i], res[j]
+		return cmp.Or(
+			cmp.Compare(blocked(a), blocked(b)),
+			cmp.Compare(a.Priority, b.Priority),
+			cmp.Compare(len(b.Unlocks), len(a.Unlocks)),
+			created(a).Compare(created(b)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+	for pos, idx := range selectable {
+		res[idx].Rank = pos + 1
+		res[idx].Next = pos == 0
+	}
+	return res
 }
 
 // Ref names another bead.
@@ -225,7 +334,6 @@ type BeadDetail struct {
 	Acceptance  string         `json:"acceptance,omitempty"`
 	Design      string         `json:"design,omitempty"`
 	Parent      *Ref           `json:"parent,omitempty"`
-	Deps        []Ref          `json:"deps,omitempty"`
 	Children    []Ref          `json:"children,omitempty"`
 	PR          string         `json:"pr,omitempty"`
 	Question    *BoardQuestion `json:"question,omitempty"`
@@ -255,11 +363,6 @@ func Detail(b *beadtype.Bead, col string, s State, title func(id string) string)
 		Design: b.Design, PR: s.PR}
 	if b.Parent != "" {
 		d.Parent = &Ref{ID: b.Parent, Title: title(b.Parent)}
-	}
-	for _, dep := range b.Dependencies {
-		if dep.Type == "blocks" && dep.DependsOn != b.Parent {
-			d.Deps = append(d.Deps, Ref{ID: dep.DependsOn, Title: title(dep.DependsOn)})
-		}
 	}
 	if q := s.Question; d.Waiting && q != nil && q.Proposal != "" {
 		bq := boardQuestion(*q)

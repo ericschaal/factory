@@ -93,10 +93,9 @@ func TestDetailLastRound(t *testing.T) {
 func TestDetail(t *testing.T) {
 	q := &contract.Question{ID: "2", Proposal: "I'll retry.", Ask: "Retry?", Pick: "A", Why: "It is safe.",
 		Options: []contract.Option{{Choice: "Retry", Consequence: "it runs again"}, {Choice: "Fix docker, then answer", Consequence: "it waits", Lead: contract.LeadActs}}}
-	titles := map[string]string{"e-1": "Epic", "d-1": "Dep"}
+	titles := map[string]string{"e-1": "Epic"}
 	title := func(id string) string { return titles[id] }
-	waiting := beadtype.Bead{ID: "b-1", Status: "blocked", Parent: "e-1", Labels: []string{beadtype.NeedsHuman},
-		Dependencies: []beadtype.Dep{{DependsOn: "e-1", Type: "parent-child"}, {DependsOn: "d-1", Type: "blocks"}}}
+	waiting := beadtype.Bead{ID: "b-1", Status: "blocked", Parent: "e-1", Labels: []string{beadtype.NeedsHuman}}
 	for _, tt := range []struct {
 		name         string
 		b            beadtype.Bead
@@ -109,7 +108,7 @@ func TestDetail(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := Detail(&tt.b, ColBuilding, tt.s, title)
-			if d.Parent == nil || *d.Parent != (Ref{"e-1", "Epic"}) || len(d.Deps) != 1 || d.Deps[0] != (Ref{"d-1", "Dep"}) || d.PR != "https://x/pull/1" {
+			if d.Parent == nil || *d.Parent != (Ref{"e-1", "Epic"}) || d.PR != "https://x/pull/1" {
 				t.Errorf("refs: %+v", d)
 			}
 			if (d.Question != nil) != tt.wantQuestion {
@@ -305,6 +304,183 @@ func TestPlanSend(t *testing.T) {
 			}
 			if err != nil || got.Then != tt.then || got.Why != tt.why || (got.Answer != "") != tt.answer {
 				t.Errorf("got %+v, %v; want then %q why %q answer %v", got, err, tt.then, tt.why, tt.answer)
+			}
+		})
+	}
+}
+
+func TestBoardDepsLinks(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	dep := func(id string) beadtype.Dep { return beadtype.Dep{DependsOn: id, Type: "blocks"} }
+	all := []beadtype.Bead{
+		{ID: "epic", Title: "Epic", Type: "epic", Status: beadtype.StatusOpen},
+		{ID: "closed-blocker", Title: "Already done", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: t0},
+		{ID: "a", Title: "Schema", Type: "task", Status: beadtype.StatusInProgress, Parent: "epic", Priority: 2, CreatedAt: t0,
+			Labels:       []string{beadtype.StageImplement},
+			Assignee:     "run-1",
+			Dependencies: []beadtype.Dep{{DependsOn: "epic", Type: "parent-child"}, dep("closed-blocker")}},
+		{ID: "b", Title: "API", Type: "task", Status: beadtype.StatusOpen, Parent: "epic", Priority: 2, CreatedAt: t0.Add(time.Hour),
+			Dependencies: []beadtype.Dep{dep("a"), dep("a"), dep("closed-blocker"), {DependsOn: "epic", Type: "blocks"}, {DependsOn: "a", Type: "discovered-from"}}},
+		{ID: "c", Title: "UI", Type: "task", Status: beadtype.StatusOpen, Priority: 1, CreatedAt: t0.Add(2 * time.Hour),
+			Dependencies: []beadtype.Dep{dep("a"), dep("b")}},
+		{ID: "closed-dep", Title: "Dropped follow-up", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: t0,
+			Dependencies: []beadtype.Dep{dep("a"), dep("b")}},
+		{ID: "d", Title: "Standalone", Type: "task", Status: beadtype.StatusOpen, Priority: 3, CreatedAt: t0.Add(3 * time.Hour)},
+	}
+	var board []BoardBead
+	for i := range all {
+		col := Column(&all[i], t0)
+		if col == "" {
+			continue
+		}
+		board = append(board, Board(&all[i], col))
+	}
+	got := BoardDeps(board, all)
+	byID := map[string]BoardBead{}
+	for _, b := range got {
+		byID[b.ID] = b
+	}
+	for _, tt := range []struct {
+		name    string
+		id      string
+		waitsOn []Ref
+		unlocks []Ref
+	}{
+		{"building bead ignores closed blocker and closed dependent", "a", nil, []Ref{{ID: "c", Title: "UI"}, {ID: "b", Title: "API"}}},
+		{"middle bead deduplicates and ignores closed, parent, and non-blocks", "b", []Ref{{ID: "a", Title: "Schema"}}, []Ref{{ID: "c", Title: "UI"}}},
+		{"leaf waits on two open beads", "c", []Ref{{ID: "a", Title: "Schema"}, {ID: "b", Title: "API"}}, nil},
+		{"standalone has no links", "d", nil, nil},
+		{"closed bead has no links", "closed-blocker", nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := byID[tt.id]
+			if !slices.Equal(b.WaitsOn, tt.waitsOn) {
+				t.Errorf("%s WaitsOn = %+v, want %+v", tt.id, b.WaitsOn, tt.waitsOn)
+			}
+			if !slices.Equal(b.Unlocks, tt.unlocks) {
+				t.Errorf("%s Unlocks = %+v, want %+v", tt.id, b.Unlocks, tt.unlocks)
+			}
+			w, u := BeadLinks(tt.id, all)
+			if !slices.Equal(w, tt.waitsOn) || !slices.Equal(u, tt.unlocks) {
+				t.Errorf("BeadLinks(%s) = (%+v, %+v), want (%+v, %+v)", tt.id, w, u, tt.waitsOn, tt.unlocks)
+			}
+		})
+	}
+}
+
+func TestBoardDepsRanking(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	dep := func(id string) beadtype.Dep { return beadtype.Dep{DependsOn: id, Type: "blocks"} }
+	ready := func(id string, prio int, age time.Duration, deps ...beadtype.Dep) beadtype.Bead {
+		return beadtype.Bead{
+			ID: id, Title: id, Type: "task", Status: beadtype.StatusOpen, Priority: prio,
+			CreatedAt: t0.Add(age), AcceptanceCriteria: "- [ ] tested", Design: "x.go. Out of scope: y.",
+			Labels: []string{beadtype.Ready, "size:s"}, Dependencies: deps,
+		}
+	}
+	unplanned := func(id string, deps ...beadtype.Dep) beadtype.Bead {
+		return beadtype.Bead{ID: id, Title: id, Type: "task", Status: beadtype.StatusOpen, Priority: 1, CreatedAt: t0, Dependencies: deps}
+	}
+
+	for _, tt := range []struct {
+		name      string
+		all       []beadtype.Bead
+		wantOrder []string // selectable IDs in rank order (first is Next)
+	}{
+		{
+			name: "priority beats unlocks and age",
+			all: []beadtype.Bead{
+				ready("p2-old-unlocks", 2, 0),
+				unplanned("waiter-1", dep("p2-old-unlocks")),
+				unplanned("waiter-2", dep("p2-old-unlocks")),
+				ready("p1-new", 1, 5*time.Hour),
+			},
+			wantOrder: []string{"p1-new", "p2-old-unlocks"},
+		},
+		{
+			name: "more open beads waiting on it beats age at same priority",
+			all: []beadtype.Bead{
+				ready("older-no-waiters", 2, 0),
+				ready("newer-two-waiters", 2, 3*time.Hour),
+				ready("middle-one-waiter", 2, time.Hour),
+				unplanned("w1", dep("newer-two-waiters")),
+				unplanned("w2", dep("newer-two-waiters")),
+				unplanned("w3", dep("middle-one-waiter")),
+				// Closed waiter must not count toward unlocks.
+				{ID: "closed-w", Title: "done", Type: "task", Status: beadtype.StatusClosed, Dependencies: []beadtype.Dep{dep("older-no-waiters")}},
+			},
+			wantOrder: []string{"newer-two-waiters", "middle-one-waiter", "older-no-waiters"},
+		},
+		{
+			name: "oldest wins when priority and unlocks tie",
+			all: []beadtype.Bead{
+				ready("newest", 2, 3*time.Hour),
+				ready("oldest", 2, 0),
+				ready("middle", 2, time.Hour),
+			},
+			wantOrder: []string{"oldest", "middle", "newest"},
+		},
+		{
+			name: "unblocked beats blocked even with lower priority number",
+			all: []beadtype.Bead{
+				ready("blocker-p3", 3, 2*time.Hour),
+				ready("blocked-p1", 1, 0, dep("blocker-p3")),
+			},
+			wantOrder: []string{"blocker-p3", "blocked-p1"},
+		},
+		{
+			name: "all selectable beads blocked still picks one Next",
+			all: []beadtype.Bead{
+				{ID: "in-flight", Title: "Building", Type: "task", Status: beadtype.StatusInProgress, Assignee: "run-1", Labels: []string{beadtype.StageImplement}},
+				ready("p2", 2, 0, dep("in-flight")),
+				ready("p1", 1, time.Hour, dep("in-flight")),
+			},
+			wantOrder: []string{"p1", "p2"},
+		},
+		{
+			name: "no selectable beads marks none Next",
+			all: []beadtype.Bead{
+				unplanned("u1"),
+				{ID: "selected", Title: "Selected", Type: "task", Status: beadtype.StatusOpen, Labels: []string{beadtype.StageImplement}},
+			},
+			wantOrder: nil,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var board []BoardBead
+			for i := range tt.all {
+				if col := Column(&tt.all[i], t0); col != "" {
+					board = append(board, Board(&tt.all[i], col))
+				}
+			}
+			got := BoardDeps(board, tt.all)
+			var ranked []BoardBead
+			var nexts []string
+			for _, b := range got {
+				if b.Next {
+					nexts = append(nexts, b.ID)
+				}
+				if b.Rank > 0 {
+					ranked = append(ranked, b)
+				}
+			}
+			slices.SortFunc(ranked, func(a, b BoardBead) int { return a.Rank - b.Rank })
+			var gotOrder []string
+			for i, b := range ranked {
+				if b.Rank != i+1 {
+					t.Errorf("rank gap: %s has rank %d, want %d", b.ID, b.Rank, i+1)
+				}
+				gotOrder = append(gotOrder, b.ID)
+			}
+			if !slices.Equal(gotOrder, tt.wantOrder) {
+				t.Errorf("order = %v, want %v", gotOrder, tt.wantOrder)
+			}
+			var wantNext []string
+			if len(tt.wantOrder) > 0 {
+				wantNext = tt.wantOrder[:1]
+			}
+			if !slices.Equal(nexts, wantNext) {
+				t.Errorf("next = %v, want %v", nexts, wantNext)
 			}
 		})
 	}
