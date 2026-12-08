@@ -79,26 +79,13 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
 	d.refineLast[r.Name] = l
 }
 
-// refining counts the refinement rounds going, in all repos or in one.
-func (d *Dispatcher) refining(r *Repo) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if r != nil {
-		if _, ok := d.refines[r.Name]; ok {
-			return 1
-		}
-		return 0
-	}
-	return len(d.refines)
-}
-
 // maybeRefine starts a refinement round when pipeline.RefineDue says so. It
 // runs after the tick's starts, so a round only takes a slot no bead wanted.
 func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
 	charter, _ := os.ReadFile(CharterPath(r.Path))
 	now := d.Now()
 	last := d.lastRefine(r)
-	if last.Lost(now, d.Timeout) && d.refining(r) == 0 {
+	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
 		// Left by a restart: stop the process if it is still there.
 		agent.KillStale(pidPath(r, last.Run))
 		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: "lost"})
@@ -108,11 +95,11 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		Charter:  strings.TrimSpace(string(charter)) != "",
 		Fetched:  fetched,
 		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
-		FreeSlot: ctrl.Cap-len(d.liveRuns())-d.refining(nil) > 0 && d.Global.RepoCap-len(d.liveIn(r))-d.refining(r) > 0,
+		FreeSlot: d.hasFreeSlot(r, ctrl),
 		Forced:   slices.Contains(ctrl.Refine, r.Name),
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
-	if d.refining(r) > 0 || !n.Possible() {
+	if d.planningCount(r) > 0 || !n.Possible() {
 		return
 	}
 	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
@@ -130,17 +117,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	// branch as fetched now, not the lead's checkout, which may be behind,
 	// in a new workspace of its own. A failure keeps a forced request for
 	// the next tick.
-	ws := refineWS(r)
-	err = r.fetch(ctx)
-	if err == nil {
-		err = r.syncMirror(ctx)
-	}
-	if err == nil {
-		err = d.Workspace.Remove(ctx, ws)
-	}
-	if err == nil {
-		_, err = d.Workspace.Clone(ctx, r, ws, r.Cfg.Repo.DefaultBranch, r.Cfg.Repo.DefaultBranch)
-	}
+	ws, err := d.preparePlanningWS(ctx, r)
 	if err != nil {
 		d.logf("%s: refinement: %v", r.Name, err)
 		return
@@ -151,35 +128,16 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		})
 	}
 	id := newID(runrec.RunPrefix+"refine-", now)
-	d.mu.Lock()
-	d.refines[r.Name] = &refineRun{}
-	d.mu.Unlock()
 	d.noteRefine(r, events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)})
-	d.refineWG.Add(1)
-	go d.refine(context.Background(), r, id, ws, string(charter), all, slots)
-}
-
-// refineRun is a round going: its current agent run, once started.
-type refineRun struct{ run agent.Run }
-
-// stopRefines stops the rounds going and waits for each to end itself in
-// the event log, so a restart does not leave one that blocks the next.
-func (d *Dispatcher) stopRefines() {
-	d.mu.Lock()
-	for _, rr := range d.refines {
-		if rr.run != nil {
-			go rr.run.Kill()
-		}
-	}
-	d.mu.Unlock()
-	d.refineWG.Wait()
+	d.startPlanning(r, func(ctx context.Context) {
+		d.refine(ctx, r, id, ws, string(charter), all, slots)
+	})
 }
 
 // refine runs one round in the workspace ws, applies it, ends it in the event
 // log with the backlog's fingerprint as it is now (so its own writes do not
 // start another), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) {
-	defer d.refineWG.Done()
 	notice, failure, res, applied := d.refineRound(ctx, r, id, ws, charter, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
@@ -199,9 +157,6 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 		ev.Usage = &res.Usage
 	}
 	d.noteRefine(r, ev)
-	d.mu.Lock()
-	delete(d.refines, r.Name)
-	d.mu.Unlock()
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
 		d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
@@ -228,10 +183,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter s
 	for _, b := range append(all, closed...) {
 		in.Titles = append(in.Titles, strings.ToLower(strings.TrimSpace(b.Title)))
 	}
-	if err := os.MkdirAll(runDir(r, id), 0o755); err != nil {
-		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
-	}
-	if err := os.WriteFile(briefPath(r, id), []byte(in.Brief()), 0o644); err != nil {
+	if err := writeRunFiles(r, id, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
 	model := r.Cfg.Models.Plan.First()
@@ -240,43 +192,29 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter s
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
 	}
-	for turn := 0; ; turn++ {
-		run, err := d.start(ctx, model, spec)
+	var notice *notify.Notice
+	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+		out, err := schema.Decode[contract.Refine](raw)
 		if err != nil {
-			return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
+			return false, err
 		}
-		d.mu.Lock()
-		if rr := d.refines[r.Name]; rr != nil {
-			rr.run = run
+		if err := out.Check(in); err != nil {
+			return false, err
 		}
-		d.mu.Unlock()
-		stop := time.AfterFunc(d.Timeout, run.Kill)
-		res := run.Wait()
-		stop.Stop()
-		var limit *agentrun.LimitError
-		if errors.As(res.Err, &limit) {
-			return nil, "", res, false
-		}
-		err = errNoResult
-		var out contract.Refine
-		if res.Structured != nil {
-			if out, err = schema.Decode[contract.Refine](res.Structured); err == nil {
-				err = out.Check(in)
-			}
-		}
-		if err == nil {
-			return d.applyRefine(ctx, r, id, in, out, model, res.SessionID), "", res, true
-		}
-		if res.Killed {
-			return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
-		}
-		if turn == pipeline.MaxRepairs {
-			return nil, "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false
-		}
-		if errors.Is(err, errNoResult) {
-			err = nil
-		}
-		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
+		notice = d.applyRefine(ctx, r, id, in, out, model, session)
+		return true, nil
+	})
+	switch end {
+	case planningApplied:
+		return notice, "", res, true
+	case planningLimit:
+		return nil, "", res, false
+	case planningStartErr:
+		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
+	case planningKilled:
+		return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
+	default:
+		return nil, "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false
 	}
 }
 
