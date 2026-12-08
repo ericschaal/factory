@@ -12,12 +12,15 @@ import (
 )
 
 // fakeBase is a stand-in for factory-base: the agent CLIs and the plugin
-// where factory-base has them, the CLIs scripts that print a version.
+// where factory-base has them, the CLIs scripts that print a version. codex
+// is a link into its package, as there.
 const fakeBase = `FROM busybox:1.37
-RUN mkdir -p /home/agent/.local/bin /home/agent/.agents/skills /factory/plugin \
+RUN mkdir -p /home/agent/.local/bin /home/agent/.local/lib/codex/bin /home/agent/.agents/skills /factory/plugin \
  && printf '#!/bin/sh\necho 9.9.9\n' > /home/agent/.local/bin/claude \
  && printf '#!/bin/sh\necho 9.9.9\n' > /home/agent/.local/bin/agy \
- && chmod 0755 /home/agent/.local/bin/claude /home/agent/.local/bin/agy
+ && printf '#!/bin/sh\necho 9.9.9\n' > /home/agent/.local/lib/codex/bin/codex \
+ && ln -s ../lib/codex/bin/codex /home/agent/.local/bin/codex \
+ && chmod 0755 /home/agent/.local/bin/claude /home/agent/.local/bin/agy /home/agent/.local/lib/codex/bin/codex
 `
 
 // needDocker skips the test under -short, or when there is no docker daemon.
@@ -99,11 +102,11 @@ func TestLayerDockerfile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("layering it: %v\n%s", err, out)
 			}
-			got, err := docker(t, "run", "--rm", layered, "sh", "-c", "id -un; id -u; echo $HOME; pwd; claude --version; agy --version; git --version >/dev/null && echo git")
+			got, err := docker(t, "run", "--rm", layered, "sh", "-c", "id -un; id -u; echo $HOME; pwd; claude --version; agy --version; codex --version; stat -c %U /home/agent/.codex; git --version >/dev/null && echo git")
 			if err != nil {
 				t.Fatalf("running the layered image: %v\n%s", err, got)
 			}
-			if want := "agent\n1000\n/home/agent\n/work\n9.9.9\n9.9.9\ngit\n"; got != want {
+			if want := "agent\n1000\n/home/agent\n/work\n9.9.9\n9.9.9\n9.9.9\nagent\ngit\n"; got != want {
 				t.Errorf("layered image says %q, want %q", got, want)
 			}
 		})
