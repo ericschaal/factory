@@ -11,6 +11,9 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    # Turns off bd's anonymous usage metrics.
+    env:
+      BD_DISABLE_METRICS: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
