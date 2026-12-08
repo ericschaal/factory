@@ -52,7 +52,7 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
-	return out, nil
+	return pipeline.BoardDeps(out, all), nil
 }
 
 func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) {
@@ -83,6 +83,7 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 		col = pipeline.ColDone
 	}
 	d := pipeline.Detail(x, col, s, func(id string) string { return titles[id] })
+	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, all)
 	d.Children = children
 	evs, err := events.Read(events.Path(b.Path))
 	if err != nil {

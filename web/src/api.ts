@@ -1,6 +1,8 @@
 // The board's API (internal/board). The key comes from the link factory
 // board printed, in the fragment, and is kept in memory only.
 
+export type Ref = { id: string; title: string };
+
 export type Bead = {
   id: string;
   title: string;
@@ -27,10 +29,13 @@ export type Bead = {
   needs?: boolean;
   // Whose turn a Backlog bead is.
   owner?: "parked" | "planner" | "lead" | "ready";
+  waitsOn?: Ref[];
+  unlocks?: Ref[];
+  rank?: number;
+  next?: boolean;
   updated: string;
 };
 
-export type Ref = { id: string; title: string };
 export type Option = { letter: string; choice: string; consequence: string; waits?: boolean; then?: "park" | "close" };
 export type Question = { id: string; ask: string; proposal: string; why: string; pick: string; options: Option[] };
 export type Entry = { time: string; who?: string; what: string; detail?: string; link?: string };
@@ -39,7 +44,6 @@ export type Detail = Bead & {
   acceptance?: string;
   design?: string;
   parent?: Ref;
-  deps?: Ref[];
   children?: Ref[];
   pr?: string;
   question?: Question;

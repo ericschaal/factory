@@ -1,6 +1,9 @@
 package dispatch
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,4 +72,118 @@ func TestE2EBoardAnswersAQuestion(t *testing.T) {
 			t.Errorf("answer %q", st.Answer)
 		}
 	})
+}
+
+func TestBoardDepsWithFakeBD(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	// Fake bd: list returns open and closed beads with list-format deps; show
+	// returns full text without list-format depends_on_id so the test proves
+	// BoardRepo reads links from list, not show.
+	script := `#!/bin/sh
+case "$1" in
+  list)
+    cat <<'JSON'
+[
+  {"id":"b-done","title":"Done","issue_type":"task","status":"closed","priority":2,"updated_at":"2026-12-08T10:00:00Z"},
+  {"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"labels":["ready","size:s"],"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z","dependencies":[{"depends_on_id":"b-done","type":"blocks"}]},
+  {"id":"b-2","title":"Second","issue_type":"task","status":"open","priority":1,"labels":["ready","size:s"],"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z","dependencies":[{"depends_on_id":"b-1","type":"blocks"}]}
+]
+JSON
+    ;;
+  show)
+    case "$2" in
+      b-1) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"labels":["ready","size:s"],"acceptance_criteria":"- [ ] ok","design":"x.go. Out of scope: y.","created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
+      b-2) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","priority":1,"labels":["ready","size:s"],"acceptance_criteria":"- [ ] ok","design":"x.go. Out of scope: y.","created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  comments)
+    echo '[]'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}}
+	board := BoardRepo(repo)
+
+	got, err := board.Beads(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]pipeline.BoardBead{}
+	for _, b := range got {
+		byID[b.ID] = b
+	}
+	b1, b2 := byID["b-1"], byID["b-2"]
+	if !b1.Next || b1.Rank != 1 || len(b1.WaitsOn) != 0 || !slices.Equal(b1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
+		t.Errorf("b-1 = %+v", b1)
+	}
+	if b2.Next || b2.Rank != 2 || !slices.Equal(b2.WaitsOn, []pipeline.Ref{{ID: "b-1", Title: "First"}}) || len(b2.Unlocks) != 0 {
+		t.Errorf("b-2 = %+v", b2)
+	}
+
+	d1, err := board.Bead(t.Context(), "b-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d1.WaitsOn) != 0 || !slices.Equal(d1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
+		t.Errorf("detail b-1 links = waitsOn:%+v unlocks:%+v", d1.WaitsOn, d1.Unlocks)
+	}
+	d2, err := board.Bead(t.Context(), "b-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d2.WaitsOn, []pipeline.Ref{{ID: "b-1", Title: "First"}}) || len(d2.Unlocks) != 0 {
+		t.Errorf("detail b-2 links = waitsOn:%+v unlocks:%+v", d2.WaitsOn, d2.Unlocks)
+	}
+}
+
+func TestE2EBoardDeps(t *testing.T) {
+	h := newHarness(t, 1, false)
+	board := BoardRepo(h.r)
+	file := func(title string, prio int, deps ...string) string {
+		t.Helper()
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+			Title: title, Type: "task", Description: "why", Acceptance: "- [ ] ok",
+			Design: "x.go. Out of scope: y.", Priority: prio, Labels: []string{beads.Ready, "size:s"}, Deps: deps,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	done := file("Done blocker", 2)
+	if err := h.bd.Close(h.ctx, done, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	first := file("First", 2, done)
+	second := file("Second", 1, first)
+
+	bs, err := board.Beads(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]pipeline.BoardBead{}
+	for _, b := range bs {
+		byID[b.ID] = b
+	}
+	if b := byID[first]; !b.Next || len(b.WaitsOn) != 0 || !slices.Equal(b.Unlocks, []pipeline.Ref{{ID: second, Title: "Second"}}) {
+		t.Errorf("first = %+v", b)
+	}
+	if b := byID[second]; b.Next || !slices.Equal(b.WaitsOn, []pipeline.Ref{{ID: first, Title: "First"}}) || len(b.Unlocks) != 0 {
+		t.Errorf("second = %+v", b)
+	}
+	d, err := board.Bead(h.ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.WaitsOn, []pipeline.Ref{{ID: first, Title: "First"}}) || len(d.Unlocks) != 0 {
+		t.Errorf("detail second = waitsOn:%+v unlocks:%+v", d.WaitsOn, d.Unlocks)
+	}
 }
