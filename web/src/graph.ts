@@ -40,3 +40,10 @@ export function relationOf(target: { repo: string; id: string }, active: { repo:
   if (unlocks.some((r) => r.id === target.id)) return "unlocks";
   return "dim";
 }
+
+// Parked beads show stale ones first (oldest updated first), then the rest.
+export function orderParked<T extends { bead: Bead }>(items: T[]): { stale: T[]; ordered: T[] } {
+  const stale = items.filter((it) => it.bead.staleParked).sort((a, b) => a.bead.updated.localeCompare(b.bead.updated));
+  const fresh = items.filter((it) => !it.bead.staleParked);
+  return { stale, ordered: [...stale, ...fresh] };
+}

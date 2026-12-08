@@ -56,7 +56,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 	switch send.Then {
 	case contract.ThenClose:
 		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
-		return Drop(ctx, r, id)
+		return Drop(ctx, r, id, "")
 	case contract.ThenPark:
 		return park(ctx, r, b, s, "The lead parked it: "+send.Why)
 	}

@@ -94,6 +94,10 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .chev.shut { transform: rotate(-90deg); }
 .fold .name + button { font-size: 13px; }
 .more { align-self: flex-start; font-size: 13px; }
+.stale { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.stale p { margin: 0; }
+.stale > button.quiet { align-self: flex-start; }
+.stale .actions { display: flex; gap: 8px; }
 
 /* The panel: the title, one action, a short summary, the rest folded. */
 .panel { position: fixed; inset-block: 0; inset-inline-end: 0; width: 420px; overflow-y: auto; background: var(--panel); border-inline-start: 1px solid var(--line); padding: 12px 20px 40px; box-sizing: border-box; box-shadow: -8px 0 24px rgb(0 0 0 / 0.08); display: flex; flex-direction: column; gap: 12px; }

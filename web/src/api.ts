@@ -18,6 +18,7 @@ export type Bead = {
   selectable?: boolean;
   seen?: string;
   notWhy?: string;
+  staleParked?: boolean;
   parent?: string;
   epic?: string;
   questions?: number;
@@ -62,7 +63,8 @@ export type LeadAnswer = { choice: string; text: string };
 
 export type RepoBeads = { name: string; beads: Bead[]; error?: string };
 export type View = { columns: string[]; repos: RepoBeads[] };
-export type Result = { message?: string; error?: string; stale?: boolean };
+export type DropTarget = { repo: string; id: string; seen: string };
+export type Result = { message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };
 
 export const key = new URLSearchParams(location.hash.slice(1)).get("key") ?? "";
 
@@ -100,6 +102,7 @@ async function move(path: string, body: object): Promise<Result> {
 
 export const select = (repo: string, b: Bead) => move("/api/select", { repo, id: b.id, seen: b.seen });
 export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
+export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });
 export const answer = (repo: string, id: string, question: string, choice: string, text = "") =>
   move("/api/answer", { repo, id, question, choice, text });
 export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: string) =>

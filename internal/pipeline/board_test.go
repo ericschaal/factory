@@ -41,25 +41,40 @@ func TestColumn(t *testing.T) {
 }
 
 func TestBoard(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
 		Labels: []string{beadtype.Ready, "size:s", beadtype.AllowWorkflows}}
-	v := Board(&ready, ColBacklog)
+	v := Board(&ready, ColBacklog, now)
 	if !v.Selectable || v.Seen != Hash(&ready) || v.Size != "s" || len(v.Risks) != 1 || v.NotWhy != "" {
 		t.Errorf("ready bead: %+v", v)
 	}
 	edited := ready
 	edited.Design = "x.go"
-	if v := Board(&edited, ColBacklog); v.Selectable || v.Seen != "" || !strings.Contains(v.NotWhy, "out of scope") {
+	if v := Board(&edited, ColBacklog, now); v.Selectable || v.Seen != "" || !strings.Contains(v.NotWhy, "out of scope") {
 		t.Errorf("a ready bead edited below the bar: %+v", v)
 	}
 	filed := beadtype.Bead{ID: "b-2", Status: "open"}
-	if v := Board(&filed, ColBacklog); v.Selectable || v.NotWhy != "" {
+	if v := Board(&filed, ColBacklog, now); v.Selectable || v.NotWhy != "" {
 		t.Errorf("a bead filed for more planning: %+v", v)
 	}
 	staged := ready
 	staged.Labels = append(slices.Clone(ready.Labels), beadtype.StageImplement)
-	if v := Board(&staged, ColSelected); v.Selectable {
+	if v := Board(&staged, ColSelected, now); v.Selectable {
 		t.Errorf("a selected bead is selectable: %+v", v)
+	}
+	stale := beadtype.Bead{ID: "b-3", Title: "Old follow-up", Status: "deferred", Description: "details", UpdatedAt: now.Add(-StaleParkedFor)}
+	if v := Board(&stale, ColBacklog, now); !v.StaleParked || v.Seen != Hash(&stale) || v.Owner != OwnerParked || v.Needs {
+		t.Errorf("stale parked bead: %+v", v)
+	}
+	fresh := stale
+	fresh.UpdatedAt = now.Add(-StaleParkedFor + time.Second)
+	if v := Board(&fresh, ColBacklog, now); v.StaleParked || v.Seen != "" {
+		t.Errorf("fresh parked bead: %+v", v)
+	}
+	unreadable := stale
+	unreadable.Metadata = map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}
+	if v := Board(&unreadable, ColBacklog, now); v.StaleParked || v.Seen != "" {
+		t.Errorf("stale parked bead with unreadable state: %+v", v)
 	}
 }
 
@@ -79,7 +94,7 @@ func TestDetailLastRound(t *testing.T) {
 		{"no questions", State{PlanRounds: contract.MaxPlanRounds}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			d := Detail(&b, ColBacklog, tt.s, func(string) string { return "" })
+			d := Detail(&b, ColBacklog, tt.s, time.Time{}, func(string) string { return "" })
 			if d.LastRound != tt.want {
 				t.Errorf("last round %v, want %v", d.LastRound, tt.want)
 			}
@@ -107,7 +122,7 @@ func TestDetail(t *testing.T) {
 		{"answered", func() beadtype.Bead { b := waiting; b.Labels = nil; b.Status = "open"; return b }(), State{PR: "https://x/pull/1", Question: q}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			d := Detail(&tt.b, ColBuilding, tt.s, title)
+			d := Detail(&tt.b, ColBuilding, tt.s, time.Time{}, title)
 			if d.Parent == nil || *d.Parent != (Ref{"e-1", "Epic"}) || d.PR != "https://x/pull/1" {
 				t.Errorf("refs: %+v", d)
 			}
@@ -223,6 +238,7 @@ func TestReplanAnswer(t *testing.T) {
 }
 
 func TestSignal(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
 		Labels: []string{beadtype.Ready, "size:s"}}
 	with := func(b beadtype.Bead, labels ...string) beadtype.Bead {
@@ -249,6 +265,8 @@ func TestSignal(t *testing.T) {
 		{"replan failed", asked(1, "it timed out"), ColBacklog, "Replan failed", ToneAlarm, true},
 		{"filed, nothing asked", beadtype.Bead{Status: "open"}, ColBacklog, "Not planned", ToneQuiet, false},
 		{"parked", beadtype.Bead{Status: "deferred"}, ColBacklog, "Parked", ToneQuiet, false},
+		{"stale parked", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-StaleParkedFor)}, ColBacklog, "Parked · 2+ weeks", ToneQuiet, false},
+		{"stale parked dropping", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: now.Add(-StaleParkedFor)}, ColBacklog, "Dropping", ToneQuiet, false},
 		{"selected", with(ready, beadtype.StageImplement), ColSelected, "", "", false},
 		{"implementing", func() beadtype.Bead { b := with(ready, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), ColBuilding, "Implementing", ToneQuiet, false},
 		{"in CI", with(ready, beadtype.StageCI), ColBuilding, "In CI", ToneQuiet, false},
@@ -257,7 +275,7 @@ func TestSignal(t *testing.T) {
 		{"done", func() beadtype.Bead { b := ready; b.Status = "closed"; return b }(), ColDone, "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			v := Board(&tt.b, tt.col)
+			v := Board(&tt.b, tt.col, now)
 			if v.Signal != tt.signal || v.Tone != tt.tone || v.Needs != tt.needs {
 				t.Errorf("signal %q %q %v, want %q %q %v", v.Signal, v.Tone, v.Needs, tt.signal, tt.tone, tt.needs)
 			}
@@ -333,7 +351,7 @@ func TestBoardDepsLinks(t *testing.T) {
 		if col == "" {
 			continue
 		}
-		board = append(board, Board(&all[i], col))
+		board = append(board, Board(&all[i], col, t0))
 	}
 	got := BoardDeps(board, all)
 	byID := map[string]BoardBead{}
@@ -450,7 +468,7 @@ func TestBoardDepsRanking(t *testing.T) {
 			var board []BoardBead
 			for i := range tt.all {
 				if col := Column(&tt.all[i], t0); col != "" {
-					board = append(board, Board(&tt.all[i], col))
+					board = append(board, Board(&tt.all[i], col, t0))
 				}
 			}
 			got := BoardDeps(board, tt.all)

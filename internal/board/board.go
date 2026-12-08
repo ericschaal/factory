@@ -44,8 +44,9 @@ type Repo interface {
 	// Park sets a Backlog bead aside, as the lead saw it (seen): nothing
 	// works on it until they send it to the planner.
 	Park(ctx context.Context, id, seen string) (string, error)
-	// Drop asks the dispatcher to drop a bead.
-	Drop(ctx context.Context, id string) (string, error)
+	// Drop asks the dispatcher to drop a bead; when seen is non-empty, a bead
+	// that changed since is refused with pipeline.ErrStale.
+	Drop(ctx context.Context, id, seen string) (string, error)
 	// Stamp changes whenever the repo's event log does.
 	Stamp() string
 }
@@ -106,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/select", s.keyed(s.posted(s.selectBead)))
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
+	mux.HandleFunc("POST /api/drop-many", s.keyed(s.posted(s.dropMany)))
 	mux.HandleFunc("GET /api/bead", s.keyed(s.bead))
 	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
 	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
@@ -272,11 +274,26 @@ type move struct {
 	Note    string                `json:"note"`
 }
 
+// dropTarget is one bead to drop, with the content hash it was seen with.
+type dropTarget struct {
+	Repo string `json:"repo"`
+	ID   string `json:"id"`
+	Seen string `json:"seen"`
+}
+
+// dropBatch is a bulk drop request from the page.
+type dropBatch struct {
+	Beads []dropTarget `json:"beads"`
+}
+
 // result is a move's answer: what was done, or why not.
 type result struct {
-	Message string `json:"message,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Stale   bool   `json:"stale,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	Stale   bool     `json:"stale,omitempty"`
+	Dropped []string `json:"dropped,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+	Failed  []string `json:"failed,omitempty"`
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request) (Repo, move, bool) {
@@ -319,13 +336,94 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	msg, err := repo.Drop(r.Context(), m.ID)
+	msg, err := repo.Drop(r.Context(), m.ID, m.Seen)
 	s.stale()
-	if err != nil {
+	switch {
+	case errors.Is(err, pipeline.ErrStale):
+		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+	case err != nil:
 		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+	default:
+		reply(w, http.StatusOK, result{Message: msg})
+	}
+}
+
+func (s *Server) dropMany(w http.ResponseWriter, r *http.Request) {
+	var req dropBatch
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		reply(w, http.StatusBadRequest, result{Error: "bad move: " + err.Error()})
 		return
 	}
-	reply(w, http.StatusOK, result{Message: msg})
+	if len(req.Beads) == 0 {
+		reply(w, http.StatusBadRequest, result{Error: "drop needs at least one bead"})
+		return
+	}
+	seen := make(map[string]bool, len(req.Beads))
+	targets := make([]dropTarget, 0, len(req.Beads))
+	for _, it := range req.Beads {
+		if _, ok := s.repos[it.Repo]; !ok || it.ID == "" {
+			reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", it.ID, it.Repo)})
+			return
+		}
+		if it.Seen == "" {
+			reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("%s: bulk drop needs each bead as you saw it", it.ID)})
+			return
+		}
+		k := it.Repo + "/" + it.ID
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		targets = append(targets, it)
+	}
+	manyRepos := len(s.names) > 1
+	label := func(it dropTarget) string {
+		if manyRepos {
+			return it.Repo + "/" + it.ID
+		}
+		return it.ID
+	}
+	var dropped, skipped, failed []string
+	for _, it := range targets {
+		_, err := s.repos[it.Repo].Drop(r.Context(), it.ID, it.Seen)
+		switch {
+		case err == nil:
+			dropped = append(dropped, label(it))
+		case errors.Is(err, pipeline.ErrStale):
+			skipped = append(skipped, label(it))
+		default:
+			failed = append(failed, fmt.Sprintf("%s (%s)", label(it), err.Error()))
+		}
+	}
+	s.stale()
+	msg := dropManyMessage(dropped, skipped, failed)
+	switch {
+	case len(dropped) > 0:
+		reply(w, http.StatusOK, result{Message: msg, Stale: len(skipped) > 0, Dropped: dropped, Skipped: skipped, Failed: failed})
+	case len(skipped) > 0 && len(failed) == 0:
+		reply(w, http.StatusConflict, result{Error: msg, Stale: true, Skipped: skipped})
+	default:
+		reply(w, http.StatusUnprocessableEntity, result{Error: msg, Stale: len(skipped) > 0, Skipped: skipped, Failed: failed})
+	}
+}
+
+func dropManyMessage(dropped, skipped, failed []string) string {
+	var parts []string
+	switch len(dropped) {
+	case 0:
+		parts = append(parts, "Dropped none.")
+	case 1:
+		parts = append(parts, "Drop requested for 1 bead.")
+	default:
+		parts = append(parts, fmt.Sprintf("Drop requested for %d beads.", len(dropped)))
+	}
+	if len(skipped) > 0 {
+		parts = append(parts, fmt.Sprintf("Skipped %d that changed since the board loaded: %s.", len(skipped), strings.Join(skipped, ", ")))
+	}
+	if len(failed) > 0 {
+		parts = append(parts, fmt.Sprintf("Could not drop %d: %s.", len(failed), strings.Join(failed, ", ")))
+	}
+	return strings.Join(parts, " ")
 }
 
 // bead answers with one bead in full.

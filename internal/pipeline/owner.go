@@ -3,6 +3,7 @@ package pipeline
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
@@ -86,4 +87,14 @@ func Parked(s State) State {
 	s.V = StateVersion
 	s.Planning, s.Answer, s.ReplanFailed, s.PlanRounds = nil, "", "", 0
 	return s
+}
+
+// StaleParkedFor is how long a parked bead stays untouched before the board
+// offers to drop it.
+const StaleParkedFor = 14 * 24 * time.Hour
+
+// StaleParked reports whether bead b, with state s, is a parked Backlog bead
+// untouched for at least StaleParkedFor at now and not already being dropped.
+func StaleParked(b *beadtype.Bead, s State, now time.Time) bool {
+	return Owner(b, s) == OwnerParked && !b.Has(beadtype.DropRequested) && !b.UpdatedAt.IsZero() && now.Sub(b.UpdatedAt) >= StaleParkedFor
 }

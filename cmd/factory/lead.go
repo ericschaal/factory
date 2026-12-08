@@ -107,7 +107,7 @@ func (c dropCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	msg, err := dispatch.Drop(ctx, r, c.ID)
+	msg, err := dispatch.Drop(ctx, r, c.ID, "")
 	if err == nil {
 		fmt.Println(msg)
 	}

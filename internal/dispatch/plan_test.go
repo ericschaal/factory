@@ -261,7 +261,7 @@ func TestE2EDropBacklogBead(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := ids["New A"]
-	if _, err := Drop(h.ctx, h.r, id); err != nil {
+	if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.until("the bead closed", 5, h.closed(id))

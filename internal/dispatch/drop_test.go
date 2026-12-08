@@ -973,7 +973,7 @@ func TestEscalatedButtons(t *testing.T) {
 func TestE2EFactoryDrop(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.readyToMerge("Dropped")
-	msg, err := Drop(h.ctx, h.r, id)
+	msg, err := Drop(h.ctx, h.r, id, "")
 	if err != nil || !strings.Contains(msg, "drops it when factory run starts") {
 		t.Fatalf("Drop = %q, %v", msg, err)
 	}
@@ -987,7 +987,7 @@ func TestE2EFactoryDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, err = Drop(h.ctx, h.r, id)
+	msg, err = Drop(h.ctx, h.r, id, "")
 	f.Close()
 	if err != nil || !strings.Contains(msg, "drops it on its next tick") {
 		t.Fatalf("Drop with the dispatcher running = %q, %v", msg, err)
@@ -997,7 +997,7 @@ func TestE2EFactoryDrop(t *testing.T) {
 	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); strings.Contains(st, id) {
 		t.Errorf("status still lists the dropped bead:\n%s", st)
 	}
-	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already dropped") {
+	if msg, err := Drop(h.ctx, h.r, id, ""); err != nil || !strings.Contains(msg, "already dropped") {
 		t.Fatalf("Drop after the drop = %q, %v", msg, err)
 	}
 	if got := h.beadEvents(id, events.DropRequested); len(got) != 1 || got[0].Detail != beads.StageMerge {
@@ -1016,7 +1016,7 @@ func TestE2EFactoryDropClosed(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Merged", "m.txt", "m\n")
 	h.until("merged", 20, h.closed(id))
-	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already merged: too late") {
+	if msg, err := Drop(h.ctx, h.r, id, ""); err != nil || !strings.Contains(msg, "already merged: too late") {
 		t.Fatalf("Drop = %q, %v", msg, err)
 	}
 	if b := h.show(id); b.Has(beads.DropRequested) {
@@ -1025,7 +1025,7 @@ func TestE2EFactoryDropClosed(t *testing.T) {
 	if got := h.beadEvents(id, events.DropRequested); len(got) != 0 {
 		t.Errorf("Drop on a closed bead logged drop.requested: %+v", got)
 	}
-	if msg, err := Drop(h.ctx, h.r, id+"-missing"); err == nil {
+	if msg, err := Drop(h.ctx, h.r, id+"-missing", ""); err == nil {
 		t.Errorf("Drop of a missing bead = %q, want an error", msg)
 	}
 }
@@ -1041,7 +1041,7 @@ func TestE2EStatusDroppingInsteadOfNeedsYou(t *testing.T) {
 	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Drop(h.ctx, h.r, id); err != nil {
+	if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now())
@@ -1061,7 +1061,7 @@ func TestE2EStatusDroppingDeferred(t *testing.T) {
 	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); strings.Contains(st, id) {
 		t.Fatalf("status lists a deferred bead with no drop request:\n%s", st)
 	}
-	if _, err := Drop(h.ctx, h.r, id); err != nil {
+	if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "dropping  "+id) {
@@ -1170,7 +1170,7 @@ func TestE2EDropStripsLabelsAndLogsRequest(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "in_progress", Assignee: beads.Ptr("eric")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Drop(h.ctx, h.r, id); err != nil {
+	if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.tick()
