@@ -3,6 +3,7 @@ package dispatch
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -377,4 +378,39 @@ func TestE2EApplyReplacesDiscoveredFromWithBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkBlocked("after grooming again")
+}
+
+func TestCheckPlanParentDep(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	listed := `[{"id":"e-1","title":"An epic","status":"open","issue_type":"epic"},` +
+		`{"id":"b-1","title":"Child bead","status":"open","issue_type":"task","parent":"e-1"},` +
+		`{"id":"b-2","title":"Other bead","status":"open","issue_type":"task"}]`
+	script := "#!/bin/sh\ncat <<'EOF'\n" + listed + "\nEOF\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}}
+	cases := []struct {
+		name string
+		deps []string
+		want string
+	}{
+		{name: "existing parent rejected", deps: []string{"e-1"}, want: "/beads/0/deps/0:"},
+		{name: "unrelated bead accepted", deps: []string{"b-2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := readyBead("g", "Child bead")
+			g.ID = "b-1"
+			g.Deps = tc.deps
+			err := checkPlan(t.Context(), r, contract.Plan{Beads: []contract.PlannedBead{g}}, "")
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("checkPlan() = %v, want nil", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("checkPlan() = %v, want %q", err, tc.want)
+			}
+		})
+	}
 }
