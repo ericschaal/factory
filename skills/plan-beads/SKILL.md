@@ -187,13 +187,16 @@ need that, say so and leave it out.
   to. Either the lead answered its questions on the board, or the bead was
   sent with nothing from the lead (the lead pressed Plan it, or refinement
   judged it worth doing next). The argument is a brief: the bead, the
-  questions you asked and the lead's answers and note if any, the round, and
-  its epic. Read the
+  questions you asked and the lead's answers and note if any, the round, its
+  epic and its children. Read the
   checkout as usual; you have no factory tools. Return the plan as your
   result, in the plan's schema, and the factory files it.
   - Groom only that bead, by its `id`. If the answers make it too big for
     one PR, make it an epic and file the slices under it; touch no other
     bead.
+  - Its children, open or closed, are slices already filed or built: never
+    file a bead that one of them covers. File only what no child covers; if
+    they cover it all, groom the bead to say so, or ask whether to close it.
   - Record each answer where it shapes the bead (description, design or
     criteria), so the implementer never needs the questions, and drop the
     question.

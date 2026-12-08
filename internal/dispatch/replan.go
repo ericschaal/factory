@@ -198,8 +198,8 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	}
 }
 
-// replanInput is bead id with the lead's answers and its epic, as the
-// planner reads them.
+// replanInput is bead id with the lead's answers, its epic and its
+// children, as the planner reads them.
 func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput, error) {
 	b, s, err := r.read(ctx, id)
 	if err != nil {
@@ -209,25 +209,37 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 		Labels:      slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return l == beads.Replan }),
 		Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
 		Questions: s.Planning, Answer: s.Answer, Round: s.PlanRounds}
-	if b.Parent != "" {
-		all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
-		if err != nil {
-			return in, err
-		}
-		for _, o := range all {
-			switch {
-			case o.ID == b.Parent:
-				in.Epic = o.ID + " — " + o.Title
-			case o.Parent == b.Parent && o.ID != b.ID:
-				sib := o.ID + " — " + o.Title
-				if o.Status == beads.StatusClosed {
-					sib += " (closed)"
-				}
-				in.Siblings = append(in.Siblings, sib)
-			}
+	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	if err != nil {
+		return in, err
+	}
+	in.Epic, in.Siblings, in.Children = family(b, all)
+	return in, nil
+}
+
+// family is bead b's epic, the other beads in it and b's own children,
+// found among all, as the replan brief lists them.
+func family(b *beads.Bead, all []beads.Bead) (epic string, siblings, children []string) {
+	for _, o := range all {
+		switch {
+		case o.ID == b.ID:
+		case b.Parent != "" && o.ID == b.Parent:
+			epic = o.ID + " — " + o.Title
+		case b.Parent != "" && o.Parent == b.Parent:
+			siblings = append(siblings, listed(o))
+		case o.Parent == b.ID:
+			children = append(children, listed(o))
 		}
 	}
-	return in, nil
+	return epic, siblings, children
+}
+
+// listed is bead o as the replan brief lists it.
+func listed(o beads.Bead) string {
+	if o.Status == beads.StatusClosed {
+		return o.ID + " — " + o.Title + " (closed)"
+	}
+	return o.ID + " — " + o.Title
 }
 
 // park sets Backlog bead b, with state s, aside for the lead: deferred,
