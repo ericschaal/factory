@@ -30,14 +30,14 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
 - **A bead keeps its workspace until it closes.** Each review and CI round
   then finds its clone set up and its session there, which saves a clone,
   a setup and a cold session per round
-  ([`pipeline.LeftoverWorkspaces`](../internal/pipeline/container.go)).
+  ([`pipeline.LeftoverWorkspaces`](../internal/pipeline/workspace.go)).
   Reviews and refinements start clean each time. Every volume and
   container is labelled with the factory home that made it, and a
   dispatcher's sweeps touch only its own home's
-  ([`pipeline.OwnWorkspaces`](../internal/pipeline/container.go)): one
+  ([`pipeline.OwnWorkspaces`](../internal/pipeline/workspace.go)): one
   docker may serve several homes. The workspaces of a repo that is no
   longer registered are logged at start and kept, since it may come back
-  ([`pipeline.UnregisteredWorkspaces`](../internal/pipeline/container.go)).
+  ([`pipeline.UnregisteredWorkspaces`](../internal/pipeline/workspace.go)).
 - **The runtime's failures are interruptions, up to a point.** A run
   docker fails is tried again, not counted against the bead, until it has
   happened too often in a row; then the lead is asked
@@ -45,7 +45,7 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
 - **Changes to `.github/` need the bead's say-so.** Workflows run with the
   repo's secrets, so a run whose commits touch `.github/` hands nothing
   over unless the bead is labelled `allow:github`; otherwise the lead is
-  asked ([`pipeline.GuardWorkflows`](../internal/pipeline/container.go)).
+  asked ([`pipeline.GuardWorkflows`](../internal/pipeline/workflows.go)).
 - **There is no switch back to the host.** `factory run` refuses to start
   until `factory doctor` passes, and an unconfined run with no container
   is refused ([`placed`](../internal/agent/container.go)). Agy signs in

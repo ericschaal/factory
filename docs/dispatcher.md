@@ -57,10 +57,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   default branch. So GitHub's "Update branch" keeps the review, and any other
   push is reviewed again.
 - **Avoid conflicts instead of rebasing in cascades.** Small beads, one bead
-  per `area:` in flight ([`pipeline.Schedule`](../internal/pipeline/runs.go)),
+  per `area:` in flight ([`pipeline.Schedule`](../internal/pipeline/schedule.go)),
   no stacked PRs, and only the head of the merge line is brought up to date,
   right before it merges
-  ([`pipeline.MergeLine`](../internal/pipeline/pipeline.go)). The GitHub
+  ([`pipeline.MergeLine`](../internal/pipeline/mergeline.go)). The GitHub
   merge queue path is not yet tested against a real queue.
 - **A failed check goes to the author first; a runner that did not come is
   rerun before anyone is asked**
@@ -83,7 +83,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
 - **A usage limit holds only on its quota.** A limit on one of a
   provider's quotas, as agy has one per model group, pauses only the models
-  that quota covers ([`pipeline.ScopeLimits`](../internal/pipeline/runs.go)).
+  that quota covers ([`pipeline.ScopeLimits`](../internal/pipeline/limits.go)).
 - **A usage limit can end early.** While a quota is at its limit, the
   dispatcher probes it every few minutes with the model that hit it and
   lifts the limit as soon as the probe gets through, so a limit reset by
@@ -96,7 +96,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Step`](../internal/pipeline/state.go)).
 - **A run is judged by the bead's state, never by its exit code**, save
   docker's own failure to run it, which is an interruption
-  ([`pipeline.Classify`](../internal/pipeline/runs.go)).
+  ([`pipeline.Classify`](../internal/pipeline/outcome.go)).
 - **The product owner plans and refines.** It turns requests into beads
   (plan-beads, in `factory plan`) and files them into the Backlog, where
   they wait with no stage. Selecting a ready bead (`factory select`, or a
@@ -132,7 +132,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   going, its beads may fill every run slot; while your work is queued or in
   flight, it keeps one going and starts no more
   ([`pipeline.ReadySlots`](../internal/pipeline/refine.go),
-  [`pipeline.Schedule`](../internal/pipeline/runs.go)). A round runs in a free
+  [`pipeline.Schedule`](../internal/pipeline/schedule.go)). A round runs in a free
   run slot when the backlog changed: right away when it may make work ready,
   else at most hourly. `factory refine` starts one now. Without a charter, no
   round runs ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
