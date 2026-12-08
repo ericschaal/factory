@@ -325,15 +325,15 @@ func TestPreparePlanningWS(t *testing.T) {
 	d.Workspace = ws
 
 	// Leave a stale file in the planning workspace to verify it is replaced cleanly.
-	stalePath := filepath.Join(ws.RepoDir(refineWS(r)), "stale.txt")
+	stalePath := filepath.Join(ws.RepoDir(planningWS(r)), "stale.txt")
 	writeFile(t, stalePath, "stale\n")
 
 	id, err := d.preparePlanningWS(context.Background(), r)
 	if err != nil {
 		t.Fatalf("preparePlanningWS: %v", err)
 	}
-	if id != refineWS(r) {
-		t.Errorf("workspace id = %q, want %q", id, refineWS(r))
+	if id != planningWS(r) {
+		t.Errorf("workspace id = %q, want %q", id, planningWS(r))
 	}
 	if _, err := os.Stat(stalePath); err == nil {
 		t.Error("stale file survived preparePlanningWS")
