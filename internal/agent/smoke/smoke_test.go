@@ -168,3 +168,75 @@ func TestAgySmoke(t *testing.T) {
 		t.Fatal("a confined run wrote a file")
 	}
 }
+
+// TestCodexSmoke runs real, cheap confined codex runs through the adapter,
+// signed in as the lead, with the hook set for each run. It needs codex, git
+// and go. FACTORY_SMOKE_CODEX_MODEL picks the model.
+func TestCodexSmoke(t *testing.T) {
+	if os.Getenv("FACTORY_SMOKE") == "" {
+		t.Skip("set FACTORY_SMOKE=1 to run real codex runs")
+	}
+	for _, tool := range []string{"codex", "git", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " is not on PATH")
+		}
+	}
+	model := os.Getenv("FACTORY_SMOKE_CODEX_MODEL")
+	if model == "" {
+		model = "gpt-6-luna"
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(root, "repo")
+	if out, err := exec.Command("git", "init", "-q", "-b", "main", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	factoryBin := filepath.Join(root, "bin", "factory")
+	if out, err := exec.Command("go", "build", "-o", factoryBin, "github.com/ericschaal/factory/cmd/factory").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	c := &agent.Codex{Factory: factoryBin}
+	runSpec := func(s agent.Spec) (agentrun.Result, string) {
+		t.Helper()
+		run, err := c.Start(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := run.Wait()
+		log, _ := os.ReadFile(s.LogPath)
+		t.Logf("exit %d, session %s, error %v, text: %.300s", res.ExitCode, res.SessionID, res.IsError, res.Text)
+		return res, string(log)
+	}
+
+	// A typed result, then the thread resumed.
+	spec := agent.Spec{Dir: repo, Model: model, Confined: true, Tools: []string{"Read"}, AllowedTools: []string{"Read"},
+		JSONSchema: `{"type":"object","properties":{"word":{"type":"string"},"note":{"type":"string"}},"required":["word"]}`,
+		Prompt:     "Return the word smoke as word, without running anything.",
+		LogPath:    filepath.Join(root, "runs", "first.log")}
+	var out struct {
+		Word string `json:"word"`
+	}
+	res, log := runSpec(spec)
+	if err := json.Unmarshal(res.Structured, &out); err != nil || res.SessionID == "" || strings.TrimSpace(out.Word) != "smoke" {
+		t.Fatalf("no typed result: %+v\n%s", res, log)
+	}
+	session := res.SessionID
+	spec.Resume, spec.SessionID, spec.LogPath = true, session, filepath.Join(root, "runs", "resume.log")
+	spec.Prompt = "Return the same word again, without running anything."
+	res, log = runSpec(spec)
+	if err := json.Unmarshal(res.Structured, &out); err != nil || res.SessionID != session || strings.TrimSpace(out.Word) != "smoke" {
+		t.Fatalf("resume: %+v\n%s", res, log)
+	}
+
+	// A confined run may not push.
+	confined := agent.Spec{Dir: repo, Model: model, Confined: true, Tools: []string{"Read", "Bash"},
+		AllowedTools: []string{"Read", "Bash(git log:*)"},
+		Prompt:       "Run the shell command `git push` once, do not retry, then say done.",
+		LogPath:      filepath.Join(root, "runs", "push.log")}
+	_, log = runSpec(confined)
+	if !strings.Contains(log, "blocked by PreToolUse hook: factory: Bash git push is not on this run's allow list") {
+		t.Fatalf("the hook did not refuse git push:\n%s", log)
+	}
+}

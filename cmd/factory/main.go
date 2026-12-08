@@ -15,7 +15,7 @@
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
-//	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
+//	factory hook pretool      judge an agent's tool call against its run's policy (agy and codex run it)
 package main
 
 import (

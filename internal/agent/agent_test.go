@@ -61,6 +61,7 @@ func TestBackends(t *testing.T) {
 	}{
 		{"claude", true},
 		{"agy", true},
+		{"codex", true},
 		{"nosuch", false},
 		{"", false},
 	} {

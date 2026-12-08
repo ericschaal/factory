@@ -36,11 +36,17 @@ type hookCmd struct {
 	Pretool pretoolCmd `cmd:"" help:"Judge the tool call on stdin against the policy file named in FACTORY_POLICY; allow everything without one."`
 }
 
-type pretoolCmd struct{}
+type pretoolCmd struct {
+	Codex bool `help:"Read Codex's hook input and answer in its form; refuse without a policy file."`
+}
 
 // Run always prints a reply and exits 0: the reply is the decision.
-func (pretoolCmd) Run() error {
-	return json.NewEncoder(os.Stdout).Encode(agent.PreToolUse(os.Getenv(agent.PolicyEnv), os.Stdin))
+func (c pretoolCmd) Run() error {
+	policy := os.Getenv(agent.PolicyEnv)
+	if c.Codex {
+		return json.NewEncoder(os.Stdout).Encode(agent.CodexPreToolUse(policy, os.Stdin))
+	}
+	return json.NewEncoder(os.Stdout).Encode(agent.PreToolUse(policy, os.Stdin))
 }
 
 type beadsCmd struct {

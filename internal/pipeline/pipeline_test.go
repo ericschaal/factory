@@ -321,10 +321,10 @@ func TestChangesRun(t *testing.T) {
 		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"claude": {}}, "agy:gemini-4", "", true},
 		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"agy": {}}, "claude:claude-sonnet-5-5", "s-1", true},
 		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]config.Limit{"claude": {}, "agy": {}}, "", "", false},
-		{"author's provider has no backend: fallback model, fresh session", author("codex:gpt-5", "s-1"), nil, "claude:claude-opus-5-5", "", true},
+		{"author's provider has no backend: fallback model, fresh session", author("ollama:llama-5", "s-1"), nil, "claude:claude-opus-5-5", "", true},
 		{"a stopped run resumes before the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, nil, "agy:gemini-4", "s-2", true},
 		{"a stopped run's provider paused: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-2"}}, map[string]config.Limit{"agy": {}}, "claude:claude-sonnet-5-5", "s-1", true},
-		{"a stopped run's provider has no backend: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-2"}}, nil, "claude:claude-sonnet-5-5", "s-1", true},
+		{"a stopped run's provider has no backend: the author", State{Author: &Author{Model: "claude:claude-sonnet-5-5", Session: "s-1"}, Stopped: &Stopped{Model: "ollama:llama-5", Session: "s-2"}}, nil, "claude:claude-sonnet-5-5", "s-1", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{Bead: bead("b", beadtype.StageChanges), State: c.s, Paused: c.paused}
@@ -374,7 +374,7 @@ func TestDecideResumesStoppedRun(t *testing.T) {
 		{"nothing stopped", bead("b", beadtype.StageImplement), State{}, nil, fresh},
 		{"provider paused", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "agy:gemini-4", Session: "s-1"}}, map[string]config.Limit{"agy": {}}, fresh},
 		{"unpinned model", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "sonnet", Session: "s-1"}}, nil, fresh},
-		{"provider has no backend", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "codex:gpt-5", Session: "s-1"}}, nil, fresh},
+		{"provider has no backend", bead("b", beadtype.StageImplement), State{Stopped: &Stopped{Model: "ollama:llama-5", Session: "s-1"}}, nil, fresh},
 		{"label names another model", bead("b", beadtype.StageImplement, "model:claude:claude-opus-5-5"), stopped, nil, fresh},
 		{"label names the same model", bead("b", beadtype.StageImplement, "model:claude:claude-sonnet-5-5"), stopped, nil,
 			Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}},

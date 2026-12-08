@@ -132,3 +132,36 @@ func TestHookCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexPreToolUse(t *testing.T) {
+	policy := writePolicy(t, ownerPolicy)
+	bash := func(cmd string) string {
+		return `{"session_id":"t1","hook_event_name":"PreToolUse","cwd":"/w/wt","tool_name":"Bash","tool_input":{"command":"` + cmd + `"},"tool_use_id":"call_1"}`
+	}
+	cases := []struct {
+		name, policy, input, want string
+	}{
+		{"no policy refuses", "", bash("git log"), "deny"},
+		{"allowed call", policy, bash("git log"), "allow"},
+		{"refused call", policy, bash("git push"), "deny"},
+		{"a tool with no rule", policy, `{"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch"}}`, "deny"},
+		{"bad input", policy, `{`, "deny"},
+		{"no tool call", policy, `{"hook_event_name":"PreToolUse"}`, "deny"},
+		{"missing policy", filepath.Join(t.TempDir(), "gone.json"), bash("git log"), "deny"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := CodexPreToolUse(c.policy, strings.NewReader(c.input))
+			if got.Output.Decision != c.want || got.Output.Event != "PreToolUse" {
+				t.Fatalf("CodexPreToolUse = %+v, want %s", got, c.want)
+			}
+			if got.Output.Decision == "deny" && !strings.HasPrefix(got.Output.Reason, "factory: ") {
+				t.Fatal("a refusal must say why")
+			}
+		})
+	}
+	b, _ := json.Marshal(CodexPreToolUse(policy, strings.NewReader(bash("git push"))))
+	if !strings.Contains(string(b), `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"factory: `) {
+		t.Fatalf("reply %s is not in Codex's form", b)
+	}
+}
