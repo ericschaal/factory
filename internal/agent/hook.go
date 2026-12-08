@@ -37,6 +37,46 @@ func PreToolUse(policyFile string, in io.Reader) HookReply {
 	return HookReply{Decision: "allow"}
 }
 
+// CodexHookReply is a PreToolUse hook's answer to Codex, in Claude Code's
+// form.
+type CodexHookReply struct {
+	Output CodexDecision `json:"hookSpecificOutput"`
+}
+
+// CodexDecision is the decision in a CodexHookReply.
+type CodexDecision struct {
+	Event    string `json:"hookEventName"`      // "PreToolUse"
+	Decision string `json:"permissionDecision"` // "allow" or "deny"
+	Reason   string `json:"permissionDecisionReason,omitempty"`
+}
+
+// CodexPreToolUse answers Codex's PreToolUse hook: the call in the hook's
+// input in (tool_name and tool_input), judged against the policy in
+// policyFile. The hook is configured only for a factory run, so a missing
+// policy refuses, as does any error.
+func CodexPreToolUse(policyFile string, in io.Reader) CodexHookReply {
+	reply := func(decision, why string) CodexHookReply {
+		return CodexHookReply{CodexDecision{Event: "PreToolUse", Decision: decision, Reason: why}}
+	}
+	if policyFile == "" {
+		return reply("deny", "factory: no policy names what this run may do ("+PolicyEnv+" is unset)")
+	}
+	ok, why := judgeHook(policyFile, in, func(in io.Reader) (*ToolCall, error) {
+		var input struct {
+			Tool  string         `json:"tool_name"`
+			Input map[string]any `json:"tool_input"`
+		}
+		if err := json.NewDecoder(in).Decode(&input); err != nil {
+			return nil, err
+		}
+		return &ToolCall{Name: input.Tool, Args: input.Input}, nil
+	})
+	if !ok {
+		return reply("deny", why)
+	}
+	return reply("allow", "")
+}
+
 // judgeHook judges the tool call that read finds in a hook's input in
 // against the policy in policyFile, and says why it is refused.
 func judgeHook(policyFile string, in io.Reader, read func(io.Reader) (*ToolCall, error)) (bool, string) {

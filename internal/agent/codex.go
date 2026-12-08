@@ -1,0 +1,512 @@
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/sh"
+)
+
+// Codex runs OpenAI's Codex CLI headless: codex exec --json, signed in as
+// the lead (codex login, in ~/.codex). It runs only confined runs, on the
+// host, in Codex's read-only sandbox; the factory's PreToolUse hook, set
+// for the one run with -c, judges each tool call against the run's Policy.
+type Codex struct {
+	Bin     string // default "codex"
+	Factory string // the factory binary the hook runs; default this executable
+}
+
+func (c *Codex) bin() string {
+	if c.Bin != "" {
+		return c.Bin
+	}
+	return "codex"
+}
+
+// errCodexUncontained refuses a codex run that is not confined: those run in
+// a container, which the codex adapter does not start yet.
+var errCodexUncontained = errors.New("codex runs only confined runs, on the host: running a codex agent in a container comes with the codex container slice")
+
+// Interactive is unsupported: the factory starts codex only headless.
+func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// codexHook is the hook command: the factory binary and policy file are in
+// the run's environment (BinEnv, PolicyEnv). Codex lets a call through when
+// its hook fails, so a failure refuses here.
+var codexHook = `"$` + BinEnv + `" hook pretool --codex || echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"factory hook pretool failed"}}'`
+
+// codexHooks is the -c value that sets the factory's PreToolUse hook on
+// every tool for one run. A JSON string is a TOML basic string.
+func codexHooks() string {
+	cmd, _ := json.Marshal(codexHook)
+	return `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command=` + string(cmd) + `}]}]`
+}
+
+// Args builds the command line of a confined run of s sent prompt, with the
+// result's strict schema in schemaFile ("" for none). Codex refuses -s, -C
+// and --add-dir after resume, so resume <id> comes last, before the prompt.
+func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
+	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`,
+		"--dangerously-bypass-hook-trust", "-c", codexHooks()}
+	for _, d := range s.AddDirs {
+		args = append(args, "--add-dir", d)
+	}
+	args = append(args, "-C", s.Dir)
+	if schemaFile != "" {
+		args = append(args, "--output-schema", schemaFile)
+	}
+	if s.Resume {
+		args = append(args, "resume", s.SessionID)
+	}
+	return append(args, "--", prompt)
+}
+
+// schemaPath is where a run's strict result schema is written: next to its
+// log.
+func schemaPath(logPath string) string {
+	return strings.TrimSuffix(logPath, filepath.Ext(logPath)) + ".schema.json"
+}
+
+// setup writes a confined run's policy to policyFile and, when s has a
+// result schema, its strict form to schemaFile. It returns the environment
+// that names the policy and the factory binary to the hook, and the schema
+// file to pass, "" for none.
+func (c *Codex) setup(s Spec, policyFile, schemaFile string) ([]string, string, error) {
+	bin, err := factoryBin(c.Factory)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := savePolicy(policyFile, PolicyFor(s, policyFile)); err != nil {
+		return nil, "", err
+	}
+	if s.JSONSchema == "" {
+		schemaFile = ""
+	} else {
+		strict, err := StrictSchema(s.JSONSchema)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := os.WriteFile(schemaFile, []byte(strict), 0o644); err != nil {
+			return nil, "", err
+		}
+	}
+	return []string{PolicyEnv + "=" + policyFile, BinEnv + "=" + bin}, schemaFile, nil
+}
+
+// Start launches a confined run on the host. Codex picks a new run's thread
+// id; the result reads it from the log.
+func (c *Codex) Start(_ context.Context, s Spec) (Run, error) {
+	if !s.Confined {
+		return nil, errCodexUncontained
+	}
+	if !s.Resume {
+		s.SessionID = ""
+	}
+	prompt, err := agyPrompt(s)
+	if err != nil {
+		return nil, err
+	}
+	env, schema, err := c.setup(s, policyPath(s.LogPath), schemaPath(s.LogPath))
+	if err != nil {
+		return nil, err
+	}
+	return start(c.bin(), c.Args(s, prompt, schema), s, slices.Concat(os.Environ(), s.Env, env), parseCodexFile, "")
+}
+
+// Parse reads a run's log.
+func (c *Codex) Parse(logPath string, now time.Time) agentrun.Result {
+	var r agentrun.Result
+	parseCodexFile(logPath, &r, now)
+	return r
+}
+
+func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	parseCodexLog(f, r, now)
+}
+
+// confinedRun runs a one-shot confined run of s in a temporary directory
+// for its files, and parses its output.
+func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.Result, []byte, error) {
+	tmp, err := os.MkdirTemp("", "factory-codex-"+name+"-")
+	if err != nil {
+		return agentrun.Result{}, nil, err
+	}
+	defer os.RemoveAll(tmp)
+	env, schema, err := c.setup(s, filepath.Join(tmp, name+".policy.json"), filepath.Join(tmp, name+".schema.json"))
+	if err != nil {
+		return agentrun.Result{}, nil, err
+	}
+	cmd := sh.Command(ctx, c.bin(), c.Args(s, s.Prompt, schema)...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), env...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	runErr := cmd.Run()
+	var r agentrun.Result
+	parseCodexLog(bytes.NewReader(out.Bytes()), &r, time.Now())
+	if runErr != nil && ctx.Err() != nil {
+		runErr = fmt.Errorf("%w: %w", ctx.Err(), runErr)
+	}
+	return r, out.Bytes(), runErr
+}
+
+// askTools are the only tools of a helper run.
+var askTools = []string{"Read", "Grep", "Glob"}
+
+// Ask runs a one-shot confined prompt that may only read.
+func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, Tools: askTools, AllowedTools: askTools, JSONSchema: schema}
+	r, out, err := c.confinedRun(ctx, s, "ask")
+	if err != nil || r.IsError {
+		switch {
+		case err != nil && r.Text != "":
+			err = fmt.Errorf("%w: %s", err, r.Text)
+		case err == nil && r.Text != "":
+			err = errors.New(r.Text)
+		case err == nil:
+			err = errors.New("codex reported an error with no text")
+		}
+		return "", &sh.Error{Cmd: "codex exec (helper)", Err: err, Stderr: string(out)}
+	}
+	if schema != "" {
+		if r.Structured == nil {
+			return "", fmt.Errorf("codex helper: no structured output: %s", r.Text)
+		}
+		return string(r.Structured), nil
+	}
+	return strings.TrimSpace(r.Text), nil
+}
+
+// Probe sends s.Model a one-word prompt from an empty directory, in a
+// confined run with no tools. A request the usage limit rejects costs
+// nothing; one it accepts is a single short turn. It runs on the host,
+// signed in as the confined runs are.
+func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "factory-probe-")
+	if err != nil {
+		return agentrun.Result{}, err
+	}
+	defer os.RemoveAll(dir)
+	r, out, err := c.confinedRun(ctx, Spec{Dir: dir, Model: s.Model, Prompt: "Reply with OK.", Confined: true}, "probe")
+	if _, limited := errors.AsType[*agentrun.LimitError](r.Err); limited {
+		return r, nil
+	}
+	if err != nil || r.IsError {
+		if err == nil {
+			err = errors.New(r.Text)
+		}
+		return r, &sh.Error{Cmd: "codex exec (limit probe)", Err: err, Stderr: string(out)}
+	}
+	return r, nil
+}
+
+// codexEvent is a line of codex exec --json.
+type codexEvent struct {
+	Type     string      `json:"type"`
+	ThreadID string      `json:"thread_id"` // thread.started
+	Message  string      `json:"message"`   // error
+	Usage    *codexUsage `json:"usage"`     // turn.completed
+	Error    *struct {
+		Message string `json:"message"`
+	} `json:"error"` // turn.failed
+	Item *struct {
+		Type string `json:"type"` // "agent_message", "command_execution", "error" (a warning), …
+		Text string `json:"text"`
+	} `json:"item"` // item.completed
+}
+
+// codexUsage is a turn's token usage, summed over its thread so far:
+// a resumed thread's turns count its earlier turns too. input_tokens holds
+// the cached ones and output_tokens the reasoning ones.
+type codexUsage struct {
+	Input      int64 `json:"input_tokens"`
+	Cached     int64 `json:"cached_input_tokens"`
+	CacheWrite int64 `json:"cache_write_input_tokens"`
+	Output     int64 `json:"output_tokens"`
+}
+
+// noRollout is what codex exec resume says of a thread it cannot find.
+const noRollout = "no rollout found for thread id"
+
+// parseCodexLog reads a codex exec --json log (its stderr mixed in) and
+// fills in the result fields. A resumed turn appends to the log, so only the
+// last turn's message counts, and the run is judged on what came after the
+// last turn that completed. Usage is each thread's last count in the log.
+// Codex reports no cost, so usage is marked NoPrice.
+func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
+	var (
+		text   string // the last turn's final agent message
+		failed string // why the last turn failed, if it did
+		turned bool   // a turn has ended
+		// since the last turn that completed: stderr lines and error events
+		since  []string
+		thread string
+		usage  = map[string]codexUsage{}
+	)
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		ln := sc.Bytes()
+		var e codexEvent
+		if len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
+			if s := strings.TrimSpace(string(ln)); s != "" {
+				since = append(since, s)
+			}
+			continue
+		}
+		switch e.Type {
+		case "thread.started":
+			text, failed, turned = "", "", false
+			thread = e.ThreadID
+			r.SessionID = thread
+		case "turn.started":
+			text, failed, turned = "", "", false
+		case "item.completed":
+			if e.Item != nil && e.Item.Type == "agent_message" {
+				text = e.Item.Text
+			}
+		case "turn.completed":
+			turned, since = true, nil
+			if e.Usage != nil {
+				usage[thread] = *e.Usage
+			}
+		case "turn.failed":
+			turned, failed = true, "the turn failed"
+			if e.Error != nil && e.Error.Message != "" {
+				failed = e.Error.Message
+				since = append(since, failed)
+			}
+		case "error":
+			if e.Message != "" {
+				since = append(since, e.Message)
+			}
+		}
+	}
+	var u agentrun.Usage
+	for _, t := range usage {
+		u.Input += t.Input - t.Cached
+		u.CacheRead += t.Cached
+		u.CacheWrite += t.CacheWrite
+		u.Output += t.Output
+	}
+	u.NoPrice = u != (agentrun.Usage{})
+	r.Usage = u
+	r.IsError = failed != ""
+	r.Text, r.Structured = text, nil
+	if failed != "" && text == "" {
+		r.Text = failed
+	}
+	if turned && failed == "" {
+		r.Structured = typedResult(text)
+	}
+	var errs []error
+	var limit *agentrun.LimitError
+	for _, s := range since {
+		if strings.Contains(s, noRollout) && !slices.Contains(errs, agentrun.ErrSessionNotFound) {
+			// The resume started no thread: the turn before it is not this
+			// run's result.
+			r.IsError, r.Text, r.Structured = true, s, nil
+			errs = append(errs, agentrun.ErrSessionNotFound)
+		}
+		if codexLimitRE.MatchString(s) {
+			limit = &agentrun.LimitError{Line: s, Reset: codexReset(s, now)}
+		}
+	}
+	if limit != nil {
+		errs = append(errs, limit)
+	}
+	r.Err = errors.Join(errs...)
+}
+
+// typedResult is a final message that is a JSON object, with its null
+// fields dropped, or nil. A strict schema makes an optional field nullable,
+// where the dispatcher's own schema leaves it out.
+func typedResult(text string) []byte {
+	var v any
+	if json.Unmarshal([]byte(strings.TrimSpace(text)), &v) != nil {
+		return nil
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil
+	}
+	b, err := json.Marshal(dropNulls(v))
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// dropNulls removes every object field whose value is null, at any depth.
+func dropNulls(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, f := range x {
+			if f == nil {
+				delete(x, k)
+			} else {
+				x[k] = dropNulls(f)
+			}
+		}
+	case []any:
+		for i, f := range x {
+			x[i] = dropNulls(f)
+		}
+	}
+	return v
+}
+
+// codexLimitRE matches Codex's usage limit ("You've hit your usage limit.
+// … try again at 2:26 PM.") and a rate limit it gave up retrying.
+var codexLimitRE = regexp.MustCompile(`(?i)usage limit|rate limit|429 Too Many Requests`)
+
+var (
+	codexDateRE  = regexp.MustCompile(`try again at ([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) (\d{1,2}:\d{2} [AP]M)`)
+	codexClockRE = regexp.MustCompile(`try again at (\d{1,2}:\d{2} [AP]M)`)
+)
+
+// codexReset reads when a usage limit resets from Codex's message, which
+// gives the local time of the machine codex runs on: a date and time, or a
+// time of day within the next 24 hours. Zero if it says neither.
+func codexReset(s string, now time.Time) time.Time {
+	if m := codexDateRE.FindStringSubmatch(s); m != nil {
+		t, err := time.ParseInLocation("Jan 2 2006 3:04 PM", m[1]+" "+m[2]+" "+m[3]+" "+m[4], now.Location())
+		if err == nil {
+			return t
+		}
+		return time.Time{}
+	}
+	m := codexClockRE.FindStringSubmatch(s)
+	if m == nil {
+		return time.Time{}
+	}
+	c, err := time.Parse("3:04 PM", m[1])
+	if err != nil {
+		return time.Time{}
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day(), c.Hour(), c.Minute(), 0, 0, now.Location())
+	if !t.After(now) {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t
+}
+
+// StrictSchema rewrites a JSON Schema for OpenAI's strict structured
+// output: every object lists all its properties in required, a property
+// that was optional may be null instead, and no object takes other
+// properties.
+func StrictSchema(schema string) (string, error) {
+	var v any
+	if err := json.Unmarshal([]byte(schema), &v); err != nil {
+		return "", fmt.Errorf("result schema: %w", err)
+	}
+	b, err := json.Marshal(strict(v))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// strict rewrites one schema node and the schemas under it.
+func strict(v any) any {
+	s, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	for _, k := range []string{"items", "additionalItems", "not"} {
+		if sub, ok := s[k]; ok {
+			s[k] = strict(sub)
+		}
+	}
+	for _, k := range []string{"anyOf", "oneOf", "allOf", "prefixItems"} {
+		if subs, ok := s[k].([]any); ok {
+			for i, sub := range subs {
+				subs[i] = strict(sub)
+			}
+		}
+	}
+	for _, k := range []string{"$defs", "definitions"} {
+		if defs, ok := s[k].(map[string]any); ok {
+			for name, sub := range defs {
+				defs[name] = strict(sub)
+			}
+		}
+	}
+	props, ok := s["properties"].(map[string]any)
+	if !ok {
+		return s
+	}
+	required := map[string]bool{}
+	if req, ok := s["required"].([]any); ok {
+		for _, k := range req {
+			if name, ok := k.(string); ok {
+				required[name] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(props))
+	for name, sub := range props {
+		sub = strict(sub)
+		if !required[name] {
+			sub = nullable(sub)
+		}
+		props[name] = sub
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	all := make([]any, len(names))
+	for i, n := range names {
+		all[i] = n
+	}
+	s["required"] = all
+	s["additionalProperties"] = false
+	return s
+}
+
+// nullable lets a schema node also be null.
+func nullable(v any) any {
+	s, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	switch t := s["type"].(type) {
+	case string:
+		if t != "null" {
+			s["type"] = []any{t, "null"}
+		}
+	case []any:
+		if !slices.Contains(t, any("null")) {
+			s["type"] = append(t, "null")
+		}
+	default:
+		return map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}}
+	}
+	if enum, ok := s["enum"].([]any); ok && !slices.Contains(enum, nil) {
+		s["enum"] = append(enum, nil)
+	}
+	return s
+}

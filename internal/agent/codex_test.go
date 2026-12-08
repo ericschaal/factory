@@ -1,0 +1,477 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/schema"
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+func TestCodexArgs(t *testing.T) {
+	c := &Codex{}
+	s := Spec{Dir: "/w/wt", Model: "gpt-5.5-codex", AddDirs: []string{"/w/repo", "/w/wts"}, Confined: true, SessionID: "t1"}
+	head := []string{"exec", "--json", "-m", "gpt-5.5-codex", "--ignore-user-config", "--skip-git-repo-check",
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`,
+		"--dangerously-bypass-hook-trust", "-c", codexHooks(), "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
+	cases := []struct {
+		name   string
+		resume bool
+		schema string
+		want   []string
+	}{
+		{"new", false, "", slices.Concat(head, []string{"--", "-go"})},
+		{"typed", false, "/runs/r1.schema.json", slices.Concat(head, []string{"--output-schema", "/runs/r1.schema.json", "--", "-go"})},
+		{"resume", true, "", slices.Concat(head, []string{"resume", "t1", "--", "-go"})},
+	}
+	for _, c2 := range cases {
+		t.Run(c2.name, func(t *testing.T) {
+			s := s
+			s.Resume = c2.resume
+			if got := c.Args(s, "-go", c2.schema); !slices.Equal(got, c2.want) {
+				t.Fatalf("Args =\n%q\nwant\n%q", got, c2.want)
+			}
+		})
+	}
+}
+
+// The -c value is TOML that sets one PreToolUse hook on every tool, which
+// runs factory hook pretool --codex from the run's environment.
+func TestCodexHooks(t *testing.T) {
+	var cfg struct {
+		Hooks struct {
+			PreToolUse []struct {
+				Matcher string
+				Hooks   []struct{ Type, Command string }
+			}
+		}
+	}
+	if _, err := toml.Decode(codexHooks(), &cfg); err != nil {
+		t.Fatalf("%s: %v", codexHooks(), err)
+	}
+	pre := cfg.Hooks.PreToolUse
+	if len(pre) != 1 || pre[0].Matcher != "*" || len(pre[0].Hooks) != 1 || pre[0].Hooks[0].Type != "command" || pre[0].Hooks[0].Command != codexHook {
+		t.Fatalf("hooks = %+v", cfg.Hooks)
+	}
+	if !strings.Contains(codexHook, `"$`+BinEnv+`" hook pretool --codex`) {
+		t.Fatalf("the hook does not run factory hook pretool --codex: %s", codexHook)
+	}
+	// A failing factory binary refuses: Codex would let the call through.
+	cmd := exec.Command("sh", "-c", codexHook)
+	cmd.Env = append(os.Environ(), BinEnv+"=/bin/false")
+	out, err := cmd.Output()
+	var reply CodexHookReply
+	if err != nil || json.Unmarshal(out, &reply) != nil || reply.Output.Decision != "deny" {
+		t.Fatalf("hook with a failing binary = %s, %v", out, err)
+	}
+}
+
+// fakeCodex writes a codex that prints its environment's policy and binary
+// on stderr, checks that its stdin is at its end at once, and replays the
+// fixture named by FAKE_CODEX (typed.jsonl by default), exiting 1 for a
+// failed one.
+func fakeCodex(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("testdata", "codex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+echo "env $FACTORY_POLICY $FACTORY_BIN" >&2
+if [ -t 0 ] || [ -n "$(cat)" ]; then echo "stdin is open" >&2; fi
+echo "args $*" >&2
+f=${FAKE_CODEX:-typed.jsonl}
+cat '` + dir + `'/$f
+case $f in limit*|not-found*) exit 1;; esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// Start writes a confined run's policy and strict schema next to its log,
+// names the policy and binary to the hook, and closes the run's stdin.
+func TestCodexStart(t *testing.T) {
+	dir := t.TempDir()
+	c := &Codex{Bin: fakeCodex(t), Factory: "/bin/factory"}
+	s := Spec{Dir: dir, Model: "gpt-5.5-codex", Prompt: "go", SessionID: "ignored", Confined: true, Tools: []string{"Read", "Bash"},
+		AllowedTools: []string{"Read", "Bash(git log:*)"}, DisallowedTools: []string{"Bash(git push:*)"},
+		JSONSchema: `{"type":"object","properties":{"word":{"type":"string"},"note":{"type":"string"}},"required":["word"]}`,
+		LogPath:    filepath.Join(dir, "runs", "r1.log"), PIDPath: filepath.Join(dir, "r1.pid")}
+	// The test's own stdin has input: the run must not see it.
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("input"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	stdin := os.Stdin
+	os.Stdin = in
+	t.Cleanup(func() { os.Stdin = stdin; in.Close() })
+	run, err := c.Start(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := run.Wait()
+	if res.SessionID != "01a255a3-7421-7d50-817c-28ace3939554" || string(res.Structured) != `{"word":"smoke"}` || res.IsError || res.Err != nil {
+		t.Fatalf("result %+v (structured %s)", res, res.Structured)
+	}
+	policy := filepath.Join(dir, "runs", "r1.policy.json")
+	schemaFile := filepath.Join(dir, "runs", "r1.schema.json")
+	log, _ := os.ReadFile(s.LogPath)
+	if !strings.Contains(string(log), "env "+policy+" /bin/factory") {
+		t.Fatalf("the run's environment does not name the policy and binary:\n%s", log)
+	}
+	if strings.Contains(string(log), "stdin is open") {
+		t.Fatalf("the run's stdin is open:\n%s", log)
+	}
+	if !strings.Contains(string(log), "--output-schema "+schemaFile+" -- go") || strings.Contains(string(log), " resume ") {
+		t.Fatalf("args:\n%s", log)
+	}
+	p, err := LoadPolicy(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Policy{Dir: dir, Tools: s.Tools, Allow: s.AllowedTools, Deny: s.DisallowedTools, Protect: []string{policy}}
+	pj, _ := json.Marshal(p)
+	wj, _ := json.Marshal(want)
+	if string(pj) != string(wj) {
+		t.Fatalf("policy %s, want %s", pj, wj)
+	}
+	b, err := os.ReadFile(schemaFile)
+	if want := `{"additionalProperties":false,"properties":{"note":{"type":["string","null"]},"word":{"type":"string"}},"required":["note","word"],"type":"object"}`; err != nil || string(b) != want {
+		t.Fatalf("schema file %s, %v; want %s", b, err, want)
+	}
+}
+
+// A run that is not confined would run in a container, which codex does
+// not start yet: Start refuses it and runs nothing.
+func TestCodexStartRefusesUnconfined(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch \"$0.ran\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &Codex{Bin: bin}
+	for name, s := range map[string]Spec{
+		"no container": {Dir: dir, Model: "m", Prompt: "go", LogPath: filepath.Join(dir, "a.log")},
+		"container":    {Dir: dir, Model: "m", Prompt: "go", LogPath: filepath.Join(dir, "b.log"), Container: &Container{RunID: "r1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := c.Start(t.Context(), s)
+			if !errors.Is(err, errCodexUncontained) || !strings.Contains(err.Error(), "container slice") {
+				t.Errorf("Start = %v, want errCodexUncontained", err)
+			}
+		})
+	}
+	if _, err := os.Stat(bin + ".ran"); err == nil {
+		t.Error("codex ran")
+	}
+}
+
+func TestParseCodexLog(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 30, 0, 0, time.UTC)
+	const thread = "01a255a3-7421-7d50-817c-28ace3939554"
+	cases := []struct {
+		file     string
+		session  string
+		text     string
+		typed    string
+		isError  bool
+		notFound bool
+		reset    time.Time // when a limit is expected
+		usage    agentrun.Usage
+	}{
+		// The final agent message, its null field dropped.
+		{"typed.jsonl", thread, `{"word":"smoke","note":null}`, `{"word":"smoke"}`, false, false, time.Time{},
+			agentrun.Usage{Input: 60, CacheRead: 40, Output: 20, NoPrice: true}},
+		// A repair turn appended to the run's own log: the last turn's
+		// message; the thread's last count, which holds both turns.
+		{"resumed.jsonl", thread, `{"word":"again"}`, `{"word":"again"}`, false, false, time.Time{},
+			agentrun.Usage{Input: 120, CacheRead: 80, Output: 40, NoPrice: true}},
+		// A message that is not a JSON object is no typed result.
+		{"refused.jsonl", "01a255a3-9c8d-72c1-b868-bc25f38840f3", "done", "", false, false, time.Time{},
+			agentrun.Usage{Input: 180, CacheRead: 120, Output: 60, NoPrice: true}},
+		{"not-found.jsonl", "", "Error: thread/resume: thread/resume failed: no rollout found for thread id 01a255a3-0000-7000-8000-000000000000 (code -32600)",
+			"", true, true, time.Time{}, agentrun.Usage{}},
+		{"limit.jsonl", "01a255a3-9eab-7ed2-98ab-d0fad780f87e", "", "", true, false, time.Date(2026, 12, 11, 14, 40, 0, 0, time.UTC), agentrun.Usage{}},
+		{"limit-clock.jsonl", "01a255a3-9f55-7f72-be7c-0dfbea1f28d9", "", "", true, false, time.Date(2026, 12, 8, 14, 26, 0, 0, time.UTC), agentrun.Usage{}},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			r := (&Codex{}).Parse(filepath.Join("testdata", "codex", c.file), now)
+			if r.SessionID != c.session || string(r.Structured) != c.typed || r.IsError != c.isError ||
+				errors.Is(r.Err, agentrun.ErrSessionNotFound) != c.notFound || r.Usage != c.usage {
+				t.Fatalf("Parse = %+v (structured %s)", r, r.Structured)
+			}
+			if c.text != "" && r.Text != c.text {
+				t.Fatalf("text %q, want %q", r.Text, c.text)
+			}
+			limit := limitOf(r)
+			if (limit != nil) != !c.reset.IsZero() {
+				t.Fatalf("limit %+v, want one resetting %v", limit, c.reset)
+			}
+			if limit != nil && (!limit.Reset.Equal(c.reset) || !strings.Contains(limit.Line, "usage limit") || !strings.Contains(r.Text, "usage limit")) {
+				t.Fatalf("limit %+v, want reset %v", limit, c.reset)
+			}
+		})
+	}
+}
+
+// A resume that fails, or dies before its turn ends, appended to the log of
+// a run that succeeded does not keep that run's result.
+func TestParseCodexLogFailedResume(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("testdata", "codex", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	typed := read("typed.jsonl")
+	cases := []struct {
+		name     string
+		log      string
+		notFound bool
+	}{
+		{"not found", typed + read("not-found.jsonl"), true},
+		{"died in its turn", typed + `{"type":"thread.started","thread_id":"01a255a3-7421-7d50-817c-28ace3939554"}` + "\n" + `{"type":"turn.started"}` + "\n", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var r agentrun.Result
+			parseCodexLog(strings.NewReader(c.log), &r, time.Now())
+			if r.Structured != nil || errors.Is(r.Err, agentrun.ErrSessionNotFound) != c.notFound || strings.Contains(r.Text, "smoke") {
+				t.Fatalf("parseCodexLog = %+v (structured %s)", r, r.Structured)
+			}
+		})
+	}
+}
+
+func TestCodexReset(t *testing.T) {
+	loc := time.FixedZone("EST", -5*3600)
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, loc)
+	cases := []struct {
+		name, msg string
+		want      time.Time
+	}{
+		{"later today", "You’ve hit your usage limit. … try again at 4:05 PM.", time.Date(2026, 12, 8, 16, 5, 0, 0, loc)},
+		{"tomorrow", "You’ve hit your usage limit. … try again at 2:26 PM.", time.Date(2026, 12, 9, 14, 26, 0, 0, loc)},
+		{"morning", "try again at 9:00 AM.", time.Date(2026, 12, 9, 9, 0, 0, 0, loc)},
+		{"a date", "… or try again at Dec 11th, 2026 2:40 PM.", time.Date(2026, 12, 11, 14, 40, 0, 0, loc)},
+		{"a date in the first", "try again at Jan 1st, 2027 12:05 AM.", time.Date(2027, 1, 1, 0, 5, 0, 0, loc)},
+		{"none", "You’ve hit your usage limit. Try again later.", time.Time{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := codexReset(c.msg, now); !got.Equal(c.want) {
+				t.Fatalf("codexReset = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// resultSchemas are the result schemas the dispatcher sends to agents.
+var resultSchemas = map[string]string{
+	"implement": schema.For[contract.Implement](),
+	"review":    schema.For[contract.Review](),
+	"refine":    schema.For[contract.Refine](),
+	"plan":      schema.For[contract.Plan](),
+}
+
+// checkStrict fails unless every object in the schema node v lists all its
+// properties in required and takes no others.
+func checkStrict(t *testing.T, path string, v any) {
+	t.Helper()
+	switch x := v.(type) {
+	case map[string]any:
+		if props, ok := x["properties"].(map[string]any); ok {
+			var req []string
+			for _, r := range x["required"].([]any) {
+				req = append(req, r.(string))
+			}
+			for name := range props {
+				if !slices.Contains(req, name) {
+					t.Errorf("%s: %s is not required", path, name)
+				}
+			}
+			if x["additionalProperties"] != false {
+				t.Errorf("%s: additionalProperties is %v", path, x["additionalProperties"])
+			}
+		}
+		for k, sub := range x {
+			checkStrict(t, path+"/"+k, sub)
+		}
+	case []any:
+		for _, sub := range x {
+			checkStrict(t, path, sub)
+		}
+	}
+}
+
+func TestStrictSchema(t *testing.T) {
+	cases := map[string]struct {
+		in, want string
+	}{
+		"optional becomes nullable": {
+			`{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"integer"}},"required":["a"]}`,
+			`{"additionalProperties":false,"properties":{"a":{"type":"string"},"b":{"type":["integer","null"]}},"required":["a","b"],"type":"object"}`},
+		"optional enum takes null": {
+			`{"type":"object","properties":{"then":{"type":"string","enum":["park","close"]}},"required":[]}`,
+			`{"additionalProperties":false,"properties":{"then":{"enum":["park","close",null],"type":["string","null"]}},"required":["then"],"type":"object"}`},
+		"nested in arrays": {
+			`{"type":"object","properties":{"xs":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}}}}},"required":["xs"]}`,
+			`{"additionalProperties":false,"properties":{"xs":{"items":{"additionalProperties":false,"properties":{"n":{"type":["integer","null"]}},"required":["n"],"type":"object"},"type":"array"}},"required":["xs"],"type":"object"}`},
+		"no type": {
+			`{"type":"object","properties":{"a":{"anyOf":[{"type":"string"},{"type":"integer"}]}}}`,
+			`{"additionalProperties":false,"properties":{"a":{"anyOf":[{"anyOf":[{"type":"string"},{"type":"integer"}]},{"type":"null"}]}},"required":["a"],"type":"object"}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := StrictSchema(c.in)
+			if err != nil || got != c.want {
+				t.Fatalf("StrictSchema =\n%s, %v\nwant\n%s", got, err, c.want)
+			}
+		})
+	}
+	if _, err := StrictSchema("{"); err == nil {
+		t.Fatal("no error for a schema that is not JSON")
+	}
+}
+
+// The rewrite of each result schema the dispatcher sends is a valid, strict
+// JSON Schema, which takes a result with null for every optional field.
+func TestStrictResultSchemas(t *testing.T) {
+	for name, s := range resultSchemas {
+		t.Run(name, func(t *testing.T) {
+			got, err := StrictSchema(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc any
+			if err := json.Unmarshal([]byte(got), &doc); err != nil {
+				t.Fatal(err)
+			}
+			checkStrict(t, "", doc)
+			var js jsonschema.Schema
+			if err := json.Unmarshal([]byte(got), &js); err != nil {
+				t.Fatalf("not a JSON Schema: %v", err)
+			}
+			if _, err := js.Resolve(nil); err != nil {
+				t.Fatalf("not a valid JSON Schema: %v", err)
+			}
+		})
+	}
+}
+
+// A strict run returns null for an optional field; the typed result drops
+// it, so the dispatcher's own schema check passes.
+func TestCodexTypedResultPassesTheDispatcherCheck(t *testing.T) {
+	question := `{"proposal":"p","ask":"a","options":[{"choice":"c","consequence":"q","then":null},{"choice":"d","consequence":"r","then":"close"}],"pick":"A","why":"w"}`
+	cases := []struct {
+		name, msg string
+		decode    func([]byte) error
+	}{
+		{"implement done", `{"outcome":"done","title":"t","summary":"s","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"abc","flaky":null,"question":null,"advanced":null,"discovered":[],"notes":""}`,
+			func(b []byte) error { _, err := schema.Decode[contract.Implement](b); return err }},
+		{"implement escalate, nested null", `{"outcome":"escalate","title":"t","summary":"s","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"","flaky":null,"question":` + question + `,"advanced":null,"discovered":[],"notes":""}`,
+			func(b []byte) error { _, err := schema.Decode[contract.Implement](b); return err }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.decode([]byte(c.msg)) == nil {
+				t.Fatal("the dispatcher's check takes the nulls: the case shows nothing")
+			}
+			got := typedResult(c.msg)
+			if got == nil {
+				t.Fatal("no typed result")
+			}
+			if err := c.decode(got); err != nil {
+				t.Fatalf("%s: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCodexAsk(t *testing.T) {
+	dir := t.TempDir()
+	c := &Codex{Bin: fakeCodex(t), Factory: "/bin/factory"}
+	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", `{"type":"object"}`); err != nil || got != `{"word":"smoke"}` {
+		t.Fatalf("Ask with a schema = %q, %v", got, err)
+	}
+	t.Setenv("FAKE_CODEX", "refused.jsonl")
+	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", ""); err != nil || got != "done" {
+		t.Fatalf("Ask = %q, %v", got, err)
+	}
+	t.Setenv("FAKE_CODEX", "limit.jsonl")
+	got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", "")
+	if _, exited := errors.AsType[*exec.ExitError](err); !exited || !strings.Contains(err.Error(), "usage limit") {
+		t.Fatalf("Ask = %q, %v", got, err)
+	}
+}
+
+// Ask's run may only read: its policy has the read tools and no shell.
+func TestCodexAskMayOnlyRead(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "codex")
+	copied := filepath.Join(dir, "policy.json")
+	script := "#!/bin/sh\ncp \"$FACTORY_POLICY\" '" + copied + "'\necho '{\"type\":\"turn.started\"}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'\necho '{\"type\":\"turn.completed\"}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (&Codex{Bin: bin, Factory: "/bin/factory"}).Ask(t.Context(), dir, "m", "hi", ""); err != nil || got != "ok" {
+		t.Fatalf("Ask = %q, %v", got, err)
+	}
+	p, err := LoadPolicy(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := p.Judge(ToolCall{Name: "Bash", Args: map[string]any{"command": "cat a"}}); ok {
+		t.Fatal("Ask's run may use the shell")
+	}
+	if !slices.Equal(p.Tools, []string{"Read", "Grep", "Glob"}) || !slices.Equal(p.Allow, p.Tools) {
+		t.Fatalf("policy %+v", p)
+	}
+}
+
+func TestCodexProbe(t *testing.T) {
+	c := &Codex{Bin: fakeCodex(t), Factory: "/bin/factory"}
+	r, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
+	if err != nil || limitOf(r) != nil {
+		t.Fatalf("Probe = %+v, %v", r, err)
+	}
+	t.Setenv("FAKE_CODEX", "limit.jsonl")
+	r, err = c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
+	if err != nil || limitOf(r) == nil {
+		t.Fatalf("Probe at the limit = %+v, %v", r, err)
+	}
+	t.Setenv("FAKE_CODEX", "not-found.jsonl")
+	if _, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"}); err == nil {
+		t.Fatal("a failed probe reported no error")
+	}
+	if ProbeContained("codex") {
+		t.Fatal("codex's probe asks in a container")
+	}
+}
+
+// The factory starts codex only headless, so factory plan cannot run on it.
+func TestCodexHasNoInteractiveSession(t *testing.T) {
+	if _, err := (&Codex{}).Interactive(Spec{}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Interactive = %v, want errors.ErrUnsupported", err)
+	}
+}

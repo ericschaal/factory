@@ -1,6 +1,6 @@
 // Package agent starts headless agent runs. The dispatcher only knows the
 // Backend interface: start an agent with this model and prompt in this
-// directory, and say how it exited. Claude and Agy are its adapters.
+// directory, and say how it exited. Claude, Agy and Codex are its adapters.
 package agent
 
 import (
@@ -106,5 +106,5 @@ func ProbeContained(provider string) bool { return provider == "agy" }
 // the provider prefix of a pinned model id (see agentrun.Split). The dispatcher and the
 // judgment evals both take theirs from here, so a new adapter reaches both.
 func Backends() map[string]Backend {
-	return map[string]Backend{"claude": &Claude{}, "agy": &Agy{}}
+	return map[string]Backend{"claude": &Claude{}, "agy": &Agy{}, "codex": &Codex{}}
 }

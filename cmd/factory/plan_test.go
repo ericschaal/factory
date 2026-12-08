@@ -34,7 +34,7 @@ func TestOwnerCommand(t *testing.T) {
 	for _, c := range []struct{ name, id, model, err string }{
 		{"claude", "claude:claude-opus-5-5", "claude-opus-5-5", ""},
 		{"agy has no interactive session", "agy:gemini-4-neon", "", "agy has no interactive session"},
-		{"no backend", "codex:gpt-5", "", `no "codex" provider`},
+		{"no backend", "ollama:llama-5", "", `no "ollama" provider`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var model string

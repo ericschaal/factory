@@ -81,7 +81,7 @@ type ToolCall struct {
 	Args map[string]any `json:"args"`
 }
 
-// family is the Claude Code tools whose rules govern an agy tool, and the
+// family is the Claude Code tools whose rules govern a hook's tool, and the
 // argument that rule specifiers are matched against.
 type family struct {
 	tools []string // Claude Code's names; a rule naming any of them applies
@@ -108,10 +108,13 @@ var (
 	freeFamily  = family{free: true}
 )
 
-// agyTools maps the tool names agy's PreToolUse hook sees (its step types)
-// to the Claude Code tools whose rules govern them. A search agy runs
-// through run_command is a command, so it needs Bash.
-var agyTools = map[string]family{
+// hookTools maps the tool names agy's and Codex's PreToolUse hooks see
+// (agy's step types, and Codex's Bash) to the Claude Code tools whose rules
+// govern them. A search agy runs through run_command is a command, so it
+// needs Bash. Codex's other tools (apply_patch, MCP tools) have no entry, so
+// a confined run refuses them.
+var hookTools = map[string]family{
+	"Bash":      bashFamily,
 	"read_file": readFamily, "view_file": readFamily, "list_dir": readFamily,
 	"grep_search": readFamily, "find_by_name": readFamily,
 	"write_file": editFamily, "edit_file": editFamily, "write_to_file": editFamily,
@@ -138,7 +141,7 @@ var pathArgs = []string{"Path", "AbsolutePath", "TargetFile", "File", "Directory
 // redirecting, substitute a command's output or run code that cannot be
 // checked.
 func (p Policy) Judge(c ToolCall) (bool, string) {
-	fam, known := agyTools[c.Name]
+	fam, known := hookTools[c.Name]
 	if !known {
 		return false, c.Name + " is not one of this run's tools"
 	}
@@ -165,7 +168,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 		}
 		subjects = []subject{{text: pth}}
 	case commandSubject:
-		line := stringArg(c.Args, "CommandLine", "Command")
+		line := stringArg(c.Args, "CommandLine", "Command", "command")
 		if strings.TrimSpace(line) == "" {
 			return false, c.Name + " has no command to check"
 		}
