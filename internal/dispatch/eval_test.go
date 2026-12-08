@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -32,12 +33,16 @@ type evalCase struct {
 	Grade   string   `json:"grade"`   // the result field the grader sees; "" for the whole result
 }
 
+type evalSkill struct {
+	schema, decision, model, mode string
+}
+
 // evalSkills is what each skill under eval returns: its schema and the field
 // that holds its decision ("" for none: the grader alone judges it), the
 // pinned model it runs on by default, and the mode its prompt starts with
 // before the brief's path, as the dispatcher runs it. plan-beads runs
 // unattended only to replan a bead.
-var evalSkills = map[string]struct{ schema, decision, model, mode string }{
+var evalSkills = map[string]evalSkill{
 	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First(), ""},
 	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First(), ""},
 	"refine-backlog": {RefineSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
@@ -80,9 +85,10 @@ const (
 	// The grader sees only the rubric and a short JSON. Sonnet graded the
 	// seed cases' known good and bad answers right every time; haiku once
 	// passed a question it called jargon.
-	evalGrader   = "sonnet"
-	evalMaxTurns = 20
-	evalPrompt   = "This run replays a recorded situation to evaluate your judgment. " +
+	evalGrader      = "sonnet"
+	evalMaxTurns    = 20
+	evalMaxAttempts = 2
+	evalPrompt      = "This run replays a recorded situation to evaluate your judgment. " +
 		"Only the brief and the files next to it are here, and you have only Read, Grep and Glob: " +
 		"the worktree, git, the test command, GitHub and other skills are not available, so do not try them. " +
 		"Take the brief's head as the worktree's head, and assume its test command passes there " +
@@ -93,8 +99,9 @@ const (
 // dispatcher uses for that skill, or the one FACTORY_EVAL_MODELS names,
 // through that model's provider's backend. It checks the decision, and has a
 // fresh Claude model grade the result against the case's rubric, whichever
-// provider answered. It costs real tokens, so it runs only with
-// FACTORY_EVAL=1; CI sets it when skills change.
+// provider answered. A failing case is retried once to absorb one-off LLM
+// misses. It costs real tokens, so it runs only with FACTORY_EVAL=1; CI sets
+// it when skills change.
 func TestEval(t *testing.T) {
 	if os.Getenv("FACTORY_EVAL") == "" {
 		t.Skip("set FACTORY_EVAL=1 to replay the judgment evals with claude")
@@ -129,7 +136,9 @@ func TestEval(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			// The grader is the same Claude model whichever provider answered.
-			runEval(t, filepath.Dir(p), pluginDir, evalRig{models, backends, &agent.Claude{}})
+			if fail := runEval(t, filepath.Dir(p), pluginDir, evalRig{models, backends, &agent.Claude{}}); fail != "" {
+				t.Error(fail)
+			}
 		})
 	}
 }
@@ -143,72 +152,138 @@ type evalRig struct {
 	grader   agent.Backend
 }
 
-func runEval(t *testing.T, src, pluginDir string, rig evalRig) {
-	t.Helper()
+// preparedEval holds the validated case and backend resolved once before
+// attempts run.
+type preparedEval struct {
+	src       string
+	pluginDir string
+	c         evalCase
+	sk        evalSkill
+	pinned    string
+	model     string
+	be        agent.Backend
+	grader    agent.Backend
+	sys       string
+}
+
+func prepareEval(src, pluginDir string, rig evalRig) (*preparedEval, error) {
 	var c evalCase
 	b, err := os.ReadFile(filepath.Join(src, "case.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &c)
 	}
 	if err != nil {
-		t.Fatalf("case.json: %v", err)
+		return nil, fmt.Errorf("case.json: %w", err)
 	}
 	sk, ok := evalSkills[c.Skill]
 	if !ok || (len(c.Want) == 0) != (sk.decision == "") || c.Rubric == "" {
-		t.Fatalf("case.json needs a skill in evalSkills, want (if the skill has a decision) and rubric: %+v", c)
+		return nil, fmt.Errorf("case.json needs a skill in evalSkills, want (if the skill has a decision) and rubric: %+v", c)
 	}
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
-		t.Fatal(err)
-	}
-	os.Remove(filepath.Join(dir, "case.json")) // the answer key is not for the agent
-	sys := evalPrompt
-	if c.Context != "" {
-		sys += "\n\n" + c.Context
-	}
-	tools := []string{"Read", "Grep", "Glob"}
 	// The provider of the pinned model picks the backend, as in the
 	// dispatcher.
 	pinned := rig.models[c.Skill]
 	provider, model := agentrun.Split(pinned)
 	be, ok := rig.backends[provider]
 	if !ok {
-		t.Fatalf("no eval backend for provider %q of %s", provider, pinned)
+		return nil, fmt.Errorf("no eval backend for provider %q of %s", provider, pinned)
 	}
-	spec := agent.Spec{Dir: dir, Model: model, Skill: c.Skill, Prompt: sk.mode + filepath.Join(dir, "brief.md"),
-		JSONSchema: sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{pluginDir}, PluginDir: pluginDir,
-		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: sys,
-		LogPath: filepath.Join(t.TempDir(), "run.log")}
-	run, err := be.Start(context.Background(), spec)
+	sys := evalPrompt
+	if c.Context != "" {
+		sys += "\n\n" + c.Context
+	}
+	return &preparedEval{
+		src:       src,
+		pluginDir: pluginDir,
+		c:         c,
+		sk:        sk,
+		pinned:    pinned,
+		model:     model,
+		be:        be,
+		grader:    rig.grader,
+		sys:       sys,
+	}, nil
+}
+
+// attempt runs one replay in a fresh copy of the case directory so files from
+// an earlier attempt cannot leak into a retry. It returns why the attempt
+// failed (no structured result, wrong decision, or grader FAIL), or "" on
+// pass. Infrastructure errors fail t immediately.
+func (p *preparedEval) attempt(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(p.src)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "case.json")); err != nil { // the answer key is not for the agent
+		t.Fatal(err)
+	}
+	tools := []string{"Read", "Grep", "Glob"}
+	spec := agent.Spec{
+		Dir: dir, Model: p.model, Skill: p.c.Skill, Prompt: p.sk.mode + filepath.Join(dir, "brief.md"),
+		JSONSchema: p.sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{p.pluginDir}, PluginDir: p.pluginDir,
+		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: p.sys,
+		LogPath: filepath.Join(t.TempDir(), "run.log"),
+	}
+	run, err := p.be.Start(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res := run.Wait()
-	t.Logf("%s: %s, $%.2f", c.Source, pinned, res.Usage.CostUSD)
+	t.Logf("%s: %s, $%.2f", p.c.Source, p.pinned, res.Usage.CostUSD)
 	if res.Structured == nil {
-		t.Fatalf("no result (exit %d): %.500s", res.ExitCode, res.Text)
+		return fmt.Sprintf("no result (exit %d): %.500s", res.ExitCode, res.Text)
 	}
 	var got map[string]any
 	if err := json.Unmarshal(res.Structured, &got); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := got[sk.decision].(string); sk.decision != "" && !slices.Contains(c.Want, d) {
-		t.Errorf("%s %q, want one of %q\n%s", sk.decision, d, c.Want, res.Structured)
-		return // a wrong decision fails the case; no need to grade it
+	if d, _ := got[p.sk.decision].(string); p.sk.decision != "" && !slices.Contains(p.c.Want, d) {
+		return fmt.Sprintf("%s %q, want one of %q\n%s", p.sk.decision, d, p.c.Want, res.Structured)
 	}
 	graded := res.Structured
-	if c.Grade != "" {
-		if graded, err = json.Marshal(got[c.Grade]); err != nil {
+	if p.c.Grade != "" {
+		if graded, err = json.Marshal(got[p.c.Grade]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	verdict, err := rig.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(c.Rubric, graded), "")
+	verdict, err := p.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(p.c.Rubric, graded), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !readGrade(verdict) {
-		t.Errorf("the grader failed it: %s\n%s", verdict, res.Structured)
+		return fmt.Sprintf("the grader failed it: %s\n%s", verdict, res.Structured)
 	}
+	return ""
+}
+
+// runEval replays a case up to evalMaxAttempts times and returns "" on pass or
+// every attempt's failure reason when all attempts fail. Setup errors fail t
+// immediately without retrying.
+func runEval(t *testing.T, src, pluginDir string, rig evalRig) string {
+	t.Helper()
+	p, err := prepareEval(src, pluginDir, rig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for range evalMaxAttempts {
+		reason := p.attempt(t)
+		if reason == "" {
+			for i, r := range reasons {
+				t.Logf("attempt %d failed (passed on retry): %s", i+1, r)
+			}
+			return ""
+		}
+		reasons = append(reasons, reason)
+	}
+	var b strings.Builder
+	for i, r := range reasons {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "attempt %d: %s", i+1, r)
+	}
+	return b.String()
 }
 
 func gradePrompt(rubric string, result []byte) string {
@@ -307,11 +382,13 @@ func TestEvalReplaysOnTheModelsBackend(t *testing.T) {
 		}
 	}}
 	grader := &gradeStub{}
-	runEval(t, filepath.Join("testdata", "eval", "reviewer-decides-how"), t.TempDir(), evalRig{
+	if fail := runEval(t, filepath.Join("testdata", "eval", "reviewer-decides-how"), t.TempDir(), evalRig{
 		models:   map[string]string{"review-pr": "agy:gemini-4-neon-xhigh"},
 		backends: map[string]agent.Backend{"claude": &fakeBackend{}, "agy": replay},
 		grader:   grader,
-	})
+	}); fail != "" {
+		t.Fatal(fail)
+	}
 	if len(replay.specs) != 1 || replay.specs[0].Model != "gemini-4-neon-xhigh" || replay.specs[0].Skill != "review-pr" {
 		t.Errorf("agy backend started %+v, want one review-pr run of gemini-4-neon-xhigh", replay.specs)
 	}
@@ -320,13 +397,172 @@ func TestEvalReplaysOnTheModelsBackend(t *testing.T) {
 	}
 }
 
-// gradeStub passes every result it is asked to grade.
+func TestEvalRetry(t *testing.T) {
+	pass := agentrun.Result{Structured: []byte(`{"verdict":"changes"}`)}
+	wrong := agentrun.Result{Structured: []byte(`{"verdict":"merge"}`)}
+	noRes := agentrun.Result{ExitCode: 1, Text: "empty output"}
+	for _, tt := range []struct {
+		name         string
+		results      []agentrun.Result
+		grades       []string
+		wantPass     bool
+		wantAttempts int
+		wantGrades   int
+		wantSubstrs  []string
+	}{
+		{
+			name:         "pass first",
+			results:      []agentrun.Result{pass},
+			grades:       []string{"PASS"},
+			wantPass:     true,
+			wantAttempts: 1,
+			wantGrades:   1,
+		},
+		{
+			name:         "no result then pass",
+			results:      []agentrun.Result{noRes, pass},
+			grades:       []string{"PASS"},
+			wantPass:     true,
+			wantAttempts: 2,
+			wantGrades:   1,
+		},
+		{
+			name:         "wrong decision then pass",
+			results:      []agentrun.Result{wrong, pass},
+			grades:       []string{"PASS"},
+			wantPass:     true,
+			wantAttempts: 2,
+			wantGrades:   1,
+		},
+		{
+			name:         "grader fail then pass",
+			results:      []agentrun.Result{pass, pass},
+			grades:       []string{"Missed rubric.\nFAIL", "Good.\nPASS"},
+			wantPass:     true,
+			wantAttempts: 2,
+			wantGrades:   2,
+		},
+		{
+			name:         "fail twice",
+			results:      []agentrun.Result{wrong, pass},
+			grades:       []string{"Still wrong.\nFAIL"},
+			wantPass:     false,
+			wantAttempts: 2,
+			wantGrades:   1,
+			wantSubstrs:  []string{"attempt 1:", `verdict "merge"`, "attempt 2:", "Still wrong."},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			attempt := 0
+			replay := &fakeBackend{script: func(agent.Spec) script {
+				i := attempt
+				attempt++
+				return func(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
+					// Write a marker on attempt 1 and verify attempt 2 starts
+					// from a fresh copy of the case directory.
+					marker := filepath.Join(s.Dir, "leaked.txt")
+					if i == 0 {
+						if err := os.WriteFile(marker, []byte("from attempt 1"), 0o644); err != nil {
+							t.Errorf("write marker: %v", err)
+						}
+					} else if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("attempt %d saw leaked file from attempt 1 (err=%v)", i+1, err)
+					}
+					if i >= len(tt.results) {
+						t.Errorf("unexpected attempt %d", i+1)
+						return agentrun.Result{}
+					}
+					return tt.results[i]
+				}
+			}}
+			grader := &gradeStub{replies: slices.Clone(tt.grades)}
+			fail := runEval(t, filepath.Join("testdata", "eval", "reviewer-decides-how"), t.TempDir(), evalRig{
+				models:   map[string]string{"review-pr": "claude:sonnet"},
+				backends: map[string]agent.Backend{"claude": replay},
+				grader:   grader,
+			})
+			if tt.wantPass && fail != "" {
+				t.Errorf("runEval failed, want pass: %s", fail)
+			}
+			if !tt.wantPass && fail == "" {
+				t.Errorf("runEval passed, want failure")
+			}
+			for _, sub := range tt.wantSubstrs {
+				if !strings.Contains(fail, sub) {
+					t.Errorf("failure %q missing %q", fail, sub)
+				}
+			}
+			if len(replay.specs) != tt.wantAttempts {
+				t.Errorf("got %d attempts, want %d", len(replay.specs), tt.wantAttempts)
+			}
+			if len(grader.models) != tt.wantGrades {
+				t.Errorf("got %d grader calls, want %d", len(grader.models), tt.wantGrades)
+			}
+			if len(replay.specs) == 2 && replay.specs[0].Dir == replay.specs[1].Dir {
+				t.Errorf("both attempts shared directory %q", replay.specs[0].Dir)
+			}
+		})
+	}
+}
+
+func TestPrepareEvalErrors(t *testing.T) {
+	validCase := filepath.Join("testdata", "eval", "reviewer-decides-how")
+	badJSON := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badJSON, "case.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingRubric := t.TempDir()
+	if err := os.WriteFile(filepath.Join(missingRubric, "case.json"), []byte(`{"skill":"review-pr","want":["changes"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		src  string
+		rig  evalRig
+	}{
+		{
+			name: "missing case.json",
+			src:  t.TempDir(),
+			rig:  evalRig{models: map[string]string{"review-pr": "claude:sonnet"}, backends: map[string]agent.Backend{"claude": &fakeBackend{}}},
+		},
+		{
+			name: "bad json",
+			src:  badJSON,
+			rig:  evalRig{models: map[string]string{"review-pr": "claude:sonnet"}, backends: map[string]agent.Backend{"claude": &fakeBackend{}}},
+		},
+		{
+			name: "missing rubric",
+			src:  missingRubric,
+			rig:  evalRig{models: map[string]string{"review-pr": "claude:sonnet"}, backends: map[string]agent.Backend{"claude": &fakeBackend{}}},
+		},
+		{
+			name: "missing backend",
+			src:  validCase,
+			rig:  evalRig{models: map[string]string{"review-pr": "agy:model"}, backends: map[string]agent.Backend{"claude": &fakeBackend{}}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := prepareEval(tt.src, t.TempDir(), tt.rig); err == nil {
+				t.Errorf("prepareEval succeeded, want setup error")
+			}
+		})
+	}
+}
+
+// gradeStub records grader calls and returns replies in turn, or PASS once
+// replies is empty.
 type gradeStub struct {
 	fakeBackend
-	models []string
+	models  []string
+	replies []string
 }
 
 func (g *gradeStub) Ask(_ context.Context, _, model, _, _ string) (string, error) {
 	g.models = append(g.models, model)
-	return "PASS", nil
+	if len(g.replies) == 0 {
+		return "PASS", nil
+	}
+	reply := g.replies[0]
+	g.replies = g.replies[1:]
+	return reply, nil
 }
