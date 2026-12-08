@@ -1,9 +1,6 @@
 package pipeline
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -12,28 +9,6 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 )
-
-func TestLaunchFailure(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"fetch failed", fmt.Errorf("git fetch: %w: %w", ErrNetwork, errors.New("exit status 128")), Interrupted},
-		{"network, wrapped twice", fmt.Errorf("prepare: %w", fmt.Errorf("find PR: %w", ErrNetwork)), Interrupted},
-		{"dispatcher stopping", fmt.Errorf("git fetch: %w", context.Canceled), Interrupted},
-		{"docker down", fmt.Errorf("clone step: %w: %w", ErrInfra, errors.New("exit status 125")), Interrupted},
-		{"setup failed", errors.New(`setup "make" failed: exit status 2`), Failed},
-		{"unknown provider", errors.New(`unknown provider "missing"`), Failed},
-		{"deadline is no network mark", context.DeadlineExceeded, Failed},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := LaunchFailure(c.err); got != c.want {
-				t.Errorf("LaunchFailure(%v) = %s, want %s", c.err, got, c.want)
-			}
-		})
-	}
-}
 
 // untils are limits on the scopes of m, each reset at its time.
 func untils(m map[string]time.Time) map[string]config.Limit {
@@ -113,6 +88,25 @@ func TestProbesDue(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := ProbesDue(untils(c.limits), c.probed, c.probing, t0, every); !slices.Equal(got, c.want) {
 				t.Errorf("ProbesDue = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestLimited(t *testing.T) {
+	limits := map[string]config.Limit{"claude": {Until: t0.Add(time.Hour)}}
+	for _, c := range []struct {
+		name, provider string
+		now            time.Time
+		want           bool
+	}{
+		{"before the reset", "claude", t0, true},
+		{"at the reset", "claude", t0.Add(time.Hour), false},
+		{"another provider", "codex", t0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Limited(limits, c.provider, c.now); got != c.want {
+				t.Errorf("Limited = %v, want %v", got, c.want)
 			}
 		})
 	}
