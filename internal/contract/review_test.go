@@ -70,6 +70,14 @@ func TestReviewCheck(t *testing.T) {
 		{"escalate without question", input(1), func(r *Review) { r.Verdict = "escalate" }, "give a question"},
 		{"question without escalate", input(1), func(r *Review) { r.Question = q }, "give a question"},
 		{"escalate", input(1), func(r *Review) { r.Verdict = "escalate"; r.Question = q }, ""},
+		{"escalate with then close", input(1), func(r *Review) {
+			r.Verdict = "escalate"
+			r.Question = &Question{Ask: "?", Options: []Option{{Choice: "x", Consequence: "y"}, {Choice: "Close", Consequence: "w", Then: ThenClose}}, Pick: "A", Why: "w"}
+		}, "only the planner's questions and implement escalations close a bead"},
+		{"escalate with then park", input(1), func(r *Review) {
+			r.Verdict = "escalate"
+			r.Question = &Question{Ask: "?", Options: []Option{{Choice: "x", Consequence: "y"}, {Choice: "Park", Consequence: "w", Then: ThenPark}}, Pick: "A", Why: "w"}
+		}, "only the planner's questions park a bead"},
 		{"pick out of range", input(1), func(r *Review) {
 			r.Verdict = "escalate"
 			r.Question = &Question{Ask: "?", Options: q.Options, Pick: "C", Why: "w"}
@@ -236,7 +244,7 @@ func TestQuestionCheck(t *testing.T) {
 	t.Run("an escalation parks nothing", func(t *testing.T) {
 		q := Question{Proposal: "I'll keep it.", Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y", Then: ThenPark}}, Pick: "A", Why: "w"}
 		var errs []string
-		q.check("/question", false, &errs)
+		q.check("/question", nil, &errs)
 		if got := strings.Join(errs, "; "); !strings.Contains(got, "only the planner's questions") {
 			t.Errorf("errors %q", got)
 		}
@@ -245,7 +253,7 @@ func TestQuestionCheck(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: c.pick, Why: "w"}
 			var errs []string
-			q.check("/question", false, &errs)
+			q.check("/question", nil, &errs)
 			got := strings.Join(errs, "; ")
 			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 				t.Errorf("errors %q, want %q", got, c.want)

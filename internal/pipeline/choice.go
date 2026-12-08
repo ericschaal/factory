@@ -22,6 +22,9 @@ const (
 	// ChoiceHold: the lead takes the bead over. It stays blocked, without
 	// needs-human, so nothing runs on it until they move it on by hand.
 	ChoiceHold
+	// ChoiceClose: the lead closes the bead; the dispatcher drops it rather
+	// than reopening it.
+	ChoiceClose
 )
 
 // Choice is the lead's answer from a button and what it does.
@@ -32,6 +35,8 @@ type Choice struct {
 	Step ChoiceStep
 	// Grant is a label the answer adds to the bead (contract.Option.Grant).
 	Grant string
+	// Why is the option's choice text when Step is ChoiceClose.
+	Why string
 }
 
 // Choose reads the lead's press on the latest question in s: "ok" for the
@@ -53,10 +58,13 @@ func Choose(s State, choice string) (c Choice, ok bool) {
 		c.Text = "Go with " + choice + ": " + o.Choice + "."
 	}
 	c.Grant = o.Grant
-	switch o.Lead {
-	case contract.LeadTakes:
+	switch {
+	case o.Then == contract.ThenClose:
+		c.Step = ChoiceClose
+		c.Why = o.Choice
+	case o.Lead == contract.LeadTakes:
 		c.Step = ChoiceHold
-	case contract.LeadActs:
+	case o.Lead == contract.LeadActs:
 		c.Step = ChoiceNote
 		if strings.Contains(s.Answer, c.Text) {
 			c.Step = ChoiceNoted
