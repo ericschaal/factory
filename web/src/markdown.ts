@@ -23,8 +23,8 @@ const emphasis = (s: string) =>
 function spans(text: string): string {
   const kept: string[] = [];
   const keep = (html: string) => `\0${kept.push(html) - 1}\0`;
-  let s = text.replace(/(`+)(.+?)\1(?!`)/g, (_, _ticks, code: string) => keep(`<code>${code.replace(/^ (.+) $/, "$1")}</code>`));
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t: string, href: string) => keep(link(href, emphasis(t))));
+  let s = text.replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, code: string) => keep(`<code>${code.replace(/^ (.+) $/, "$1")}</code>`));
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, t: string, href: string) => keep(link(href, emphasis(t))));
   s = s.replace(/https?:\/\/(?:(?!&lt;|&gt;|&quot;|&#39;)[^\s\0])+/g, (url: string) => {
     const end = url.match(/[.,;:!?)*_]*$/)![0];
     const href = url.slice(0, url.length - end.length);
@@ -34,7 +34,7 @@ function spans(text: string): string {
   return restore(emphasis(s));
 }
 
-const fence = /^( *)(`{3,}|~{3,})/;
+const fence = /^( *)(`{3,}(?=[^`]*$)|~{3,})/;
 const heading = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const item = /^( *)([-*+]|(\d+)[.)])\s+(.*)$/;
 const quote = /^ {0,3}&gt; ?(.*)$/;
