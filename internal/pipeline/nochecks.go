@@ -50,20 +50,44 @@ func NoChecks(v View, now time.Time) bool {
 		ChecksStalled(v.CI) && !since.IsZero() && now.Sub(since) > NoChecksAfter
 }
 
-// RestartCI reports whether a PR head with no checks running is brought up
-// to date with the base: the new head starts CI. It is not when the base has
-// nothing to add, since no generic trigger keeps the head, nor when a CI
-// restart since the lead's latest answer left the PR at this head: the
-// restart did not help, so the lead is told instead.
+// How RestartChecks makes a new PR head to start CI.
+const (
+	RestartUpdate      = "update"
+	RestartEmptyCommit = "empty-commit"
+)
+
+// RestartCommitMessage is the commit message of the empty commit added to
+// start CI again.
+const RestartCommitMessage = "Start CI again"
+
+// RestartCI reports whether a PR head with no checks running is restarted to
+// start CI, by updating from the base when it is ahead or by adding an empty
+// commit otherwise. It is false once a CI restart since the lead's latest
+// answer left the PR at this head: the restart did not help, so the lead is
+// told instead.
 func RestartCI(v View) bool {
-	return v.BaseAhead && v.State.MergesAt(v.PR.HeadRefOid).Restarts == 0
+	return v.PR != nil && v.State.MergesAt(v.PR.HeadRefOid).Restarts == 0
 }
 
-// RestartChecks: bring the PR, whose checks stopped reporting at Head, up to
-// date with the base, so the new head starts CI, and record the restart.
-type RestartChecks struct{ Head string }
+// RestartChecks: restart CI on a PR whose checks stopped reporting at Head,
+// by bringing it up to date with the base (RestartUpdate) or adding an empty
+// commit on top of Head (RestartEmptyCommit), and record the restart.
+type RestartChecks struct {
+	Head   string
+	Method string // RestartUpdate or RestartEmptyCommit
+}
 
 func (RestartChecks) action() {}
+
+// RestartFor returns the RestartChecks action for v: an update from the base
+// when the base is ahead, otherwise an empty commit.
+func RestartFor(v View) RestartChecks {
+	m := RestartEmptyCommit
+	if v.BaseAhead {
+		m = RestartUpdate
+	}
+	return RestartChecks{Head: v.PR.HeadRefOid, Method: m}
+}
 
 // waitChecks decides for a merge-line PR whose CI is pending: it waits, until
 // nothing has been running for NoChecksAfter since the latest of the head's
@@ -85,7 +109,7 @@ func waitChecks(v View, wait Wait, now time.Time) Action {
 		return wait
 	}
 	if RestartCI(v) {
-		return RestartChecks{Head: head}
+		return RestartFor(v)
 	}
 	waited := now.Sub(since).Round(time.Minute)
 	missing := stalledChecks(v.CI)

@@ -77,8 +77,13 @@ func TestCleanUpdate(t *testing.T) {
 	run(t, dir, "checkout", "--quiet", "main")
 	commit(t, dir, "main moves", map[string]string{"shared.txt": "two\n"})
 	run(t, dir, "checkout", "--quiet", "feature")
+	run(t, dir, "commit", "--quiet", "--allow-empty", "-m", "Start CI again")
+	emptyOnReviewed := run(t, dir, "rev-parse", "HEAD")
+	run(t, dir, "reset", "--quiet", "--hard", reviewed)
 	run(t, dir, "merge", "--quiet", "--no-edit", "main")
 	merged := run(t, dir, "rev-parse", "HEAD")
+	run(t, dir, "commit", "--quiet", "--allow-empty", "-m", "Start CI again")
+	emptyOnMerged := run(t, dir, "rev-parse", "HEAD")
 	extra := commit(t, dir, "more after review", map[string]string{"f.txt": "f2\n"})
 
 	// A branch whose reviewed change conflicts with main, resolved by hand.
@@ -97,7 +102,9 @@ func TestCleanUpdate(t *testing.T) {
 		want           bool
 	}{
 		{"reviewed is head", reviewed, reviewed, true},
+		{"empty commit on reviewed", reviewed, emptyOnReviewed, true},
 		{"clean merge of newer base", reviewed, merged, true},
+		{"empty commit on clean merge", reviewed, emptyOnMerged, true},
 		{"commit on top of the merge", reviewed, extra, false},
 		{"merging base conflicts", clashReviewed, clashHead, false},
 	} {

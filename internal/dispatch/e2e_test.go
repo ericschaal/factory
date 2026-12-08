@@ -1622,8 +1622,9 @@ func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 
 // The head of the merge line waits on a required check that never reports,
 // with nothing running. The base moving past it updates the branch at once,
-// whatever the deadline; with nothing left to update, the lead is asked past
-// the deadline, naming the check. The lead's answer starts the deadline over.
+// whatever the deadline; with nothing left to update, an empty commit restarts
+// CI once past the deadline, and the lead is asked only if that did not help
+// either, naming the check. The lead's answer starts it over.
 func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	h := newHarness(t, 1, true)
 	h.gh.rules.Strict = false // the update does not wait on the repo's rules
@@ -1657,9 +1658,20 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 
 	start := time.Now()
 	h.d.Now = func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) }
+	h.until("restarted with empty commit", 3, func() bool { return h.headOf(id) != updated })
+	restarted := h.headOf(id)
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("asked the lead instead of restarting CI: %v", b.Labels)
+	}
+	h.tick()
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("asked the lead inside the restart's deadline: %v", b.Labels)
+	}
+
+	h.d.Now = func() time.Time { return start.Add(2 * (pipeline.NoChecksAfter + time.Minute)) }
 	h.until("asked", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
-	if h.headOf(id) != updated {
-		t.Errorf("the up-to-date head moved before the lead was asked")
+	if h.headOf(id) != restarted {
+		t.Errorf("the head moved a second time before the lead was asked")
 	}
 	s, _, _ := pipeline.LoadState(h.show(id))
 	if s.Question == nil || !strings.Contains(s.Question.Ask, "never reported: e2e") {
@@ -1678,14 +1690,20 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	if b := h.show(id); b.Has(beads.NeedsHuman) || b.Status != "open" {
 		t.Fatalf("asked again inside the deadline the answer started: %s %v", b.Status, b.Labels)
 	}
-	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	afterAnswer := time.Now()
+	h.d.Now = func() time.Time { return afterAnswer.Add(pipeline.NoChecksAfter + time.Minute) }
+	h.until("restarted again", 3, func() bool { return h.headOf(id) != restarted })
+	if b := h.show(id); b.Has(beads.NeedsHuman) {
+		t.Fatalf("asked again instead of restarting CI after the answer: %v", b.Labels)
+	}
+	h.d.Now = func() time.Time { return afterAnswer.Add(2 * (pipeline.NoChecksAfter + time.Minute)) }
 	h.until("asked again", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 	evs, _ := events.Read(events.Path(h.repo))
-	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 0 {
-		t.Errorf("%d CI restarts, want none (the update came first, then nothing to update)", n)
+	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 2 {
+		t.Errorf("%d CI restarts, want 2 (one before the answer, one after)", n)
 	}
-	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled }); n != 2 {
-		t.Errorf("%d stalled records, want two questions", n)
+	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled }); n != 4 {
+		t.Errorf("%d stalled records, want 4 (two restarts and two questions)", n)
 	}
 }
 
