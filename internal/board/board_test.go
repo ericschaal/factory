@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,12 +20,13 @@ import (
 
 // fakeRepo records the moves that reached it.
 type fakeRepo struct {
-	name  string
-	beads []pipeline.BoardBead
-	mu    sync.Mutex
-	moves []string
-	reads int
-	stamp string
+	name     string
+	beads    []pipeline.BoardBead
+	dropErrs map[string]error
+	mu       sync.Mutex
+	moves    []string
+	reads    int
+	stamp    string
 }
 
 func (f *fakeRepo) Name() string {
@@ -94,10 +97,16 @@ func (f *fakeRepo) Park(_ context.Context, id, seen string) (string, error) {
 	return id + " is parked", nil
 }
 
-func (f *fakeRepo) Drop(_ context.Context, id string) (string, error) {
+func (f *fakeRepo) Drop(_ context.Context, id, seen string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.moves = append(f.moves, "drop "+id)
+	f.moves = append(f.moves, strings.TrimSpace("drop "+id+" "+seen))
+	if err, ok := f.dropErrs[id]; ok {
+		return "", err
+	}
+	if seen != "" && seen != "h1" {
+		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
 	return id + ": drop requested", nil
 }
 
@@ -159,7 +168,15 @@ func TestRefusals(t *testing.T) {
 		{"select with no view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
 		{"select in no such repo", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
 		{"drop", "POST", "/api/drop", host, s.key, origin, "application/json", body, 200},
+		{"drop without seen", "POST", "/api/drop", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 200},
+		{"drop a stale view", "POST", "/api/drop", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
 		{"drop from another site", "POST", "/api/drop", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"drop many", "POST", "/api/drop-many", host, s.key, origin, "application/json", `{"beads":[{"repo":"app","id":"a-1","seen":"h1"}]}`, 200},
+		{"drop many empty", "POST", "/api/drop-many", host, s.key, origin, "application/json", `{"beads":[]}`, 400},
+		{"drop many without seen", "POST", "/api/drop-many", host, s.key, origin, "application/json", `{"beads":[{"repo":"app","id":"a-1"}]}`, 400},
+		{"drop many unknown repo", "POST", "/api/drop-many", host, s.key, origin, "application/json", `{"beads":[{"repo":"x","id":"a-1","seen":"h1"}]}`, 400},
+		{"drop many without key", "POST", "/api/drop-many", host, "", origin, "application/json", `{"beads":[{"repo":"app","id":"a-1","seen":"h1"}]}`, 401},
+		{"drop many from another site", "POST", "/api/drop-many", host, s.key, "http://evil.example", "application/json", `{"beads":[{"repo":"app","id":"a-1","seen":"h1"}]}`, 403},
 		{"bead", "GET", "/api/bead?repo=app&id=a-1", host, s.key, "", "", "", 200},
 		{"bead without the key", "GET", "/api/bead?repo=app&id=a-1", host, "", "", "", "", 401},
 		{"no such bead", "GET", "/api/bead?repo=app&id=zz", host, s.key, "", "", "", 422},
@@ -199,7 +216,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "select a-1 old", "drop a-1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
+	want := []string{"select a-1 h1", "select a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}
@@ -302,5 +319,155 @@ func TestBoardRanksAcrossRepos(t *testing.T) {
 	b1, b2 := v.Repos[1].Beads[0], v.Repos[1].Beads[1]
 	if !b1.Next || b1.Rank != 1 || a1.Next || a1.Rank != 2 || b2.Next || b2.Rank != 3 {
 		t.Errorf("ranks: b1=%+v a1=%+v b2=%+v", b1, a1, b2)
+	}
+}
+
+func TestDropMany(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		repos       []*fakeRepo
+		beads       []dropTarget
+		wantCode    int
+		wantStale   bool
+		wantMsg     string
+		wantErr     string
+		wantDropped []string
+		wantSkipped []string
+		wantFailed  []string
+		wantMoves   map[string][]string
+	}{
+		{
+			name:        "drops one bead",
+			repos:       []*fakeRepo{{name: "app"}},
+			beads:       []dropTarget{{Repo: "app", ID: "a-1", Seen: "h1"}},
+			wantCode:    http.StatusOK,
+			wantMsg:     "Drop requested for 1 bead.",
+			wantDropped: []string{"a-1"},
+			wantMoves:   map[string][]string{"app": {"drop a-1 h1"}},
+		},
+		{
+			name:  "drops several and deduplicates repeats",
+			repos: []*fakeRepo{{name: "app"}},
+			beads: []dropTarget{
+				{Repo: "app", ID: "a-1", Seen: "h1"},
+				{Repo: "app", ID: "a-2", Seen: "h1"},
+				{Repo: "app", ID: "a-1", Seen: "h1"},
+			},
+			wantCode:    http.StatusOK,
+			wantMsg:     "Drop requested for 2 beads.",
+			wantDropped: []string{"a-1", "a-2"},
+			wantMoves:   map[string][]string{"app": {"drop a-1 h1", "drop a-2 h1"}},
+		},
+		{
+			name:  "changed bead is skipped and reported while others drop",
+			repos: []*fakeRepo{{name: "app"}},
+			beads: []dropTarget{
+				{Repo: "app", ID: "a-1", Seen: "h1"},
+				{Repo: "app", ID: "a-2", Seen: "old"},
+				{Repo: "app", ID: "a-3", Seen: "h1"},
+			},
+			wantCode:    http.StatusOK,
+			wantStale:   true,
+			wantMsg:     "Drop requested for 2 beads. Skipped 1 that changed since the board loaded: a-2.",
+			wantDropped: []string{"a-1", "a-3"},
+			wantSkipped: []string{"a-2"},
+			wantMoves:   map[string][]string{"app": {"drop a-1 h1", "drop a-2 old", "drop a-3 h1"}},
+		},
+		{
+			name:  "all changed returns conflict",
+			repos: []*fakeRepo{{name: "app"}},
+			beads: []dropTarget{
+				{Repo: "app", ID: "a-1", Seen: "old"},
+				{Repo: "app", ID: "a-2", Seen: "old"},
+			},
+			wantCode:    http.StatusConflict,
+			wantStale:   true,
+			wantErr:     "Dropped none. Skipped 2 that changed since the board loaded: a-1, a-2.",
+			wantSkipped: []string{"a-1", "a-2"},
+			wantMoves:   map[string][]string{"app": {"drop a-1 old", "drop a-2 old"}},
+		},
+		{
+			name:  "mixed drop, skipped and failure",
+			repos: []*fakeRepo{{name: "app", dropErrs: map[string]error{"a-3": errors.New("bd locked")}}},
+			beads: []dropTarget{
+				{Repo: "app", ID: "a-1", Seen: "h1"},
+				{Repo: "app", ID: "a-2", Seen: "old"},
+				{Repo: "app", ID: "a-3", Seen: "h1"},
+			},
+			wantCode:    http.StatusOK,
+			wantStale:   true,
+			wantMsg:     "Drop requested for 1 bead. Skipped 1 that changed since the board loaded: a-2. Could not drop 1: a-3 (bd locked).",
+			wantDropped: []string{"a-1"},
+			wantSkipped: []string{"a-2"},
+			wantFailed:  []string{"a-3 (bd locked)"},
+			wantMoves:   map[string][]string{"app": {"drop a-1 h1", "drop a-2 old", "drop a-3 h1"}},
+		},
+		{
+			name:       "only failure returns unprocessable entity",
+			repos:      []*fakeRepo{{name: "app", dropErrs: map[string]error{"a-1": errors.New("bd locked")}}},
+			beads:      []dropTarget{{Repo: "app", ID: "a-1", Seen: "h1"}},
+			wantCode:   http.StatusUnprocessableEntity,
+			wantErr:    "Dropped none. Could not drop 1: a-1 (bd locked).",
+			wantFailed: []string{"a-1 (bd locked)"},
+			wantMoves:  map[string][]string{"app": {"drop a-1 h1"}},
+		},
+		{
+			name:  "multi-repo prefixes skipped and dropped labels with repo",
+			repos: []*fakeRepo{{name: "alpha"}, {name: "beta"}},
+			beads: []dropTarget{
+				{Repo: "alpha", ID: "a-1", Seen: "h1"},
+				{Repo: "beta", ID: "b-1", Seen: "old"},
+			},
+			wantCode:    http.StatusOK,
+			wantStale:   true,
+			wantMsg:     "Drop requested for 1 bead. Skipped 1 that changed since the board loaded: beta/b-1.",
+			wantDropped: []string{"alpha/a-1"},
+			wantSkipped: []string{"beta/b-1"},
+			wantMoves:   map[string][]string{"alpha": {"drop a-1 h1"}, "beta": {"drop b-1 old"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rs := make([]Repo, len(tt.repos))
+			for i, r := range tt.repos {
+				rs[i] = r
+			}
+			s, err := New(rs, fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, _, err := s.Listen()
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.Close()
+			body, err := json.Marshal(dropBatch{Beads: tt.beads})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/api/drop-many", strings.NewReader(string(body)))
+			req.Host = s.host
+			req.Header.Set(KeyHeader, s.key)
+			req.Header.Set("Origin", "http://"+s.host)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, req)
+			if w.Code != tt.wantCode {
+				t.Fatalf("status %d %q, want %d", w.Code, w.Body.String(), tt.wantCode)
+			}
+			var got result
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Message != tt.wantMsg || got.Error != tt.wantErr || got.Stale != tt.wantStale ||
+				!slices.Equal(got.Dropped, tt.wantDropped) || !slices.Equal(got.Skipped, tt.wantSkipped) || !slices.Equal(got.Failed, tt.wantFailed) {
+				t.Errorf("got %+v, want msg=%q err=%q stale=%v dropped=%v skipped=%v failed=%v",
+					got, tt.wantMsg, tt.wantErr, tt.wantStale, tt.wantDropped, tt.wantSkipped, tt.wantFailed)
+			}
+			for _, r := range tt.repos {
+				if want := tt.wantMoves[r.Name()]; !slices.Equal(r.moves, want) {
+					t.Errorf("repo %s moves = %v, want %v", r.Name(), r.moves, want)
+				}
+			}
+		})
 	}
 }

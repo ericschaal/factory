@@ -21,9 +21,9 @@ type boardRepo struct{ *Repo }
 
 func (b boardRepo) Name() string { return b.Repo.Name }
 
-// Beads are r's beads by column. A ready Backlog bead is read again in
-// full, so the board checks the whole bar and shows the content Select
-// compares.
+// Beads are r's beads by column. Ready and stale-parked Backlog beads are read
+// again in full, so the board checks the whole bar and shows the content
+// Select and guarded Drop compare.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
 	if err != nil {
@@ -41,14 +41,15 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		if col == "" {
 			continue
 		}
-		if col == pipeline.ColBacklog && x.Has(beads.Ready) {
+		s, _, err := pipeline.LoadState(x)
+		if col == pipeline.ColBacklog && (x.Has(beads.Ready) || err == nil && pipeline.StaleParked(x, s, now)) {
 			full, err := b.BD.Show(ctx, x.ID)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", x.ID, err)
 			}
 			x = full
 		}
-		v := pipeline.Board(x, col)
+		v := pipeline.Board(x, col, now)
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
@@ -78,11 +79,12 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 			children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
 		}
 	}
-	col := pipeline.Column(x, time.Now())
+	now := time.Now()
+	col := pipeline.Column(x, now)
 	if col == "" {
 		col = pipeline.ColDone
 	}
-	d := pipeline.Detail(x, col, s, func(id string) string { return titles[id] })
+	d := pipeline.Detail(x, col, s, now, func(id string) string { return titles[id] })
 	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, all)
 	d.Children = children
 	evs, err := events.Read(events.Path(b.Path))
@@ -138,8 +140,8 @@ func (b boardRepo) Park(ctx context.Context, id, seen string) (string, error) {
 	return Park(ctx, b.Repo, id, seen)
 }
 
-func (b boardRepo) Drop(ctx context.Context, id string) (string, error) {
-	return Drop(ctx, b.Repo, id)
+func (b boardRepo) Drop(ctx context.Context, id, seen string) (string, error) {
+	return Drop(ctx, b.Repo, id, seen)
 }
 
 // Stamp is the event log's size and time, which change with every event.

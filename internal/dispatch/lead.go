@@ -161,7 +161,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 			notify.Tag(r.Name, id), id, strings.TrimPrefix(b.Stage(), "stage:")), nil
 	case pipeline.ChoiceClose:
 		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+c.Why)
-		msg, err := Drop(ctx, r, id)
+		msg, err := Drop(ctx, r, id, "")
 		return c.Step, msg, err
 	}
 	msg, err := answer(ctx, r, id, c.Text, c.Grant)
@@ -291,7 +291,7 @@ func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error
 // (dropRequested), in the goroutine that claims, so it never races a claim.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	tag := notify.Tag(r.Name, id)
-	b, step, err := requestDrop(ctx, r, id, func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
+	b, step, err := requestDrop(ctx, r, id, "", func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
 	switch {
 	case err != nil:
 		return tag + ": " + err.Error()
@@ -307,11 +307,12 @@ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 
 // Drop is factory drop: the lead's drop from the terminal. It writes the
 // same request as /drop, for the dispatcher to carry out. A closed bead is
-// no error: the message says why it cannot be dropped.
-func Drop(ctx context.Context, r *Repo, id string) (string, error) {
+// no error: the message says why it cannot be dropped. A non-empty seen
+// refuses a bead that changed since (see requestDrop).
+func Drop(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	tag := notify.Tag(r.Name, id)
 	// Only the dispatcher knows its live runs; here only DropClosed matters.
-	b, step, err := requestDrop(ctx, r, id, func(*beads.Bead) bool { return false })
+	b, step, err := requestDrop(ctx, r, id, seen, func(*beads.Bead) bool { return false })
 	if err != nil {
 		return "", err
 	}
@@ -327,18 +328,31 @@ func Drop(ctx context.Context, r *Repo, id string) (string, error) {
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
 // request on it in one update and logs drop.requested when it was not already
-// requested. live says whether a claim is a live run of the caller. It
-// returns the bead as read and what DropRequest decided.
-func requestDrop(ctx context.Context, r *Repo, id string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
+// requested. When seen is non-empty, a bead whose content (pipeline.Hash)
+// differs, or whose status or assignee changes before the write, is refused
+// with pipeline.ErrStale. live says whether a claim is a live run of the
+// caller. It returns the bead as read and what DropRequest decided.
+func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return nil, 0, err
+	}
+	if seen != "" && pipeline.Hash(b) != seen {
+		return b, 0, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
 	}
 	step := pipeline.DropRequest(b, live(b))
 	if step == pipeline.DropClosed {
 		return b, step, nil
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
+	u := beads.Update{Add: []string{beads.DropRequested}}
+	if seen != "" {
+		// bd's guards need a field to write: the status, unchanged.
+		u.IfAssignee, u.IfStatus, u.Status = beads.Ptr(b.Assignee), b.Status, b.Status
+	}
+	if err := r.BD.Update(ctx, id, "", u); err != nil {
+		if seen != "" && errors.Is(err, beads.ErrGuard) {
+			return b, 0, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
+		}
 		return nil, 0, err
 	}
 	if !b.Has(beads.DropRequested) {

@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -185,5 +188,153 @@ func TestE2EBoardDeps(t *testing.T) {
 	}
 	if !slices.Equal(d.WaitsOn, []pipeline.Ref{{ID: first, Title: "First"}}) || len(d.Unlocks) != 0 {
 		t.Errorf("detail second = waitsOn:%+v unlocks:%+v", d.WaitsOn, d.Unlocks)
+	}
+}
+
+func TestBoardStaleParkedWithFakeBD(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	updates := filepath.Join(dir, "updates.log")
+	staleAt := time.Now().UTC().Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+	freshAt := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	// Fake bd: list omits description (--brief); show returns full description
+	// for stale beads so the test proves BoardRepo reads them in full for Seen.
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  list)
+    cat <<'JSON'
+[
+  {"id":"b-stale","title":"Old follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
+  {"id":"b-race","title":"Raced follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
+  {"id":"b-fresh","title":"Recent parked","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
+]
+JSON
+    ;;
+  show)
+    case "$2" in
+      b-stale)
+        if [ -f %q ]; then
+          echo '[{"id":"b-stale","title":"Old follow-up (edited)","description":"full body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
+        else
+          echo '[{"id":"b-stale","title":"Old follow-up","description":"full body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
+        fi
+        ;;
+      b-race)
+        echo '[{"id":"b-race","title":"Raced follow-up","description":"raced body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  update)
+    printf '%%s\n' "$*" >> %q
+    if [ "$2" = "b-race" ]; then
+      exit 13
+    fi
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`, staleAt, staleAt, freshAt, filepath.Join(dir, "edited"), staleAt, staleAt, staleAt, updates)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
+	board := BoardRepo(repo)
+
+	got, err := board.Beads(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]pipeline.BoardBead{}
+	for _, b := range got {
+		byID[b.ID] = b
+	}
+	if b := byID["b-stale"]; !b.StaleParked || b.Seen == "" || b.Owner != pipeline.OwnerParked {
+		t.Fatalf("b-stale = %+v, want StaleParked with Seen", b)
+	}
+	if b := byID["b-fresh"]; b.StaleParked || b.Seen != "" || b.Owner != pipeline.OwnerParked {
+		t.Fatalf("b-fresh = %+v, want non-stale parked", b)
+	}
+
+	// Matching Seen drops with status/assignee guards and logs drop.requested.
+	if _, err := board.Drop(t.Context(), "b-stale", byID["b-stale"].Seen); err != nil {
+		t.Fatalf("Drop matching seen: %v", err)
+	}
+	raw, err := os.ReadFile(updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(raw))
+	for _, want := range []string{"update b-stale", "--if-assignee ", "--if-status deferred", "--status deferred", "--add-label drop-requested"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("update call %q lacks %q", line, want)
+		}
+	}
+	evs, err := events.Read(events.Path(dir))
+	if err != nil || len(evs) != 1 || evs[0].Bead != "b-stale" || evs[0].Event != events.DropRequested {
+		t.Errorf("events = %+v, %v", evs, err)
+	}
+
+	// A bead edited after the board loaded is refused with ErrStale and not updated.
+	if err := os.WriteFile(filepath.Join(dir, "edited"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := board.Drop(t.Context(), "b-stale", byID["b-stale"].Seen); !errors.Is(err, pipeline.ErrStale) {
+		t.Errorf("Drop edited bead: err = %v, want ErrStale", err)
+	}
+	rawAfter, _ := os.ReadFile(updates)
+	if string(rawAfter) != string(raw) {
+		t.Errorf("edited bead triggered an update: %q", string(rawAfter))
+	}
+
+	// A guard mismatch (exit 13) during update also reports ErrStale.
+	if _, err := board.Drop(t.Context(), "b-race", byID["b-race"].Seen); !errors.Is(err, pipeline.ErrStale) {
+		t.Errorf("Drop raced bead: err = %v, want ErrStale", err)
+	}
+}
+
+func TestE2EDropSeen(t *testing.T) {
+	h := newHarness(t, 1, false)
+	board := BoardRepo(h.r)
+	fileDeferred := func(title string) string {
+		t.Helper()
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+			Title: title, Type: "task", Description: "follow-up", Status: beads.StatusDeferred, Priority: 3,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	keep := fileDeferred("Changed parked bead")
+	drop := fileDeferred("Untouched parked bead")
+	seenKeep := pipeline.Hash(h.show(keep))
+	seenDrop := pipeline.Hash(h.show(drop))
+
+	// Edit keep after the board loaded it.
+	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed parked bead (edited)", Description: "follow-up", Priority: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := board.Drop(h.ctx, keep, seenKeep); !errors.Is(err, pipeline.ErrStale) {
+		t.Fatalf("Drop on edited bead: err = %v, want ErrStale", err)
+	}
+	if b := h.show(keep); b.Has(beads.DropRequested) {
+		t.Errorf("edited bead got drop-requested: %v", b.Labels)
+	}
+
+	// Unchanged bead drops and closes on the next tick.
+	if _, err := board.Drop(h.ctx, drop, seenDrop); err != nil {
+		t.Fatalf("Drop on unchanged bead: %v", err)
+	}
+	if b := h.show(drop); !b.Has(beads.DropRequested) {
+		t.Fatalf("unchanged bead missing drop-requested: %v", b.Labels)
+	}
+	h.tick()
+	if b := h.show(drop); b.Status != beads.StatusClosed || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
+		t.Errorf("after tick: status %s, close reason %q; want dropped", b.Status, b.CloseReason)
+	}
+	if b := h.show(keep); b.Status != beads.StatusDeferred {
+		t.Errorf("edited bead status = %s, want deferred", b.Status)
 	}
 }
