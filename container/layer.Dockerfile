@@ -31,8 +31,8 @@ RUN other="$(getent passwd 1000 | cut -d: -f1)" \
  && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent \
  && chmod 0440 /etc/sudoers.d/agent \
  && git config --system safe.directory '*' \
- && mkdir -p /work /home/agent/.gemini /home/agent/.claude \
- && chown agent:agent /work /home/agent/.gemini /home/agent/.claude
+ && mkdir -p /work /home/agent/.gemini /home/agent/.claude /home/agent/.codex \
+ && chown agent:agent /work /home/agent/.gemini /home/agent/.claude /home/agent/.codex
 COPY --from=base /factory/plugin /factory/plugin
 COPY --from=base --chown=agent:agent /home/agent/.agents /home/agent/.agents
 COPY --from=base --chown=agent:agent /home/agent/.local /home/agent/.local
@@ -40,7 +40,8 @@ USER agent
 ENV HOME=/home/agent PATH=/home/agent/.local/bin:$PATH DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=1
 RUN command -v timeout git \
  && claude --version \
- && agy --version
+ && agy --version \
+ && codex --version
 WORKDIR /work
 # Runs name their command whole: the image's own entrypoint would wrap it.
 ENTRYPOINT []

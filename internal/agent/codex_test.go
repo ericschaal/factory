@@ -158,28 +158,36 @@ func TestCodexStart(t *testing.T) {
 	}
 }
 
-// A run that is not confined would run in a container, which codex does
-// not start yet: Start refuses it and runs nothing.
-func TestCodexStartRefusesUnconfined(t *testing.T) {
+// A run that is not confined and has no container is refused, and runs
+// nothing.
+func TestCodexStartRefusesUncontained(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "codex")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch \"$0.ran\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	c := &Codex{Bin: bin}
-	for name, s := range map[string]Spec{
-		"no container": {Dir: dir, Model: "m", Prompt: "go", LogPath: filepath.Join(dir, "a.log")},
-		"container":    {Dir: dir, Model: "m", Prompt: "go", LogPath: filepath.Join(dir, "b.log"), Container: &Container{RunID: "r1"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := c.Start(t.Context(), s)
-			if !errors.Is(err, errCodexUncontained) || !strings.Contains(err.Error(), "container slice") {
-				t.Errorf("Start = %v, want errCodexUncontained", err)
-			}
-		})
+	_, err := c.Start(t.Context(), Spec{Dir: dir, Model: "m", Prompt: "go", LogPath: filepath.Join(dir, "a.log")})
+	if !errors.Is(err, errUncontained) {
+		t.Errorf("Start = %v, want errUncontained", err)
 	}
 	if _, err := os.Stat(bin + ".ran"); err == nil {
 		t.Error("codex ran")
+	}
+}
+
+// The factory's own notes in a run's log are not Codex's errors.
+func TestParseCodexLogSkipsFactoryNotes(t *testing.T) {
+	log := `{"type":"thread.started","thread_id":"t1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}
+factory: saving the sign-in codex refreshed: pull rate limit, no rollout found for thread id t0
+`
+	var r agentrun.Result
+	parseCodexLog(strings.NewReader(log), &r, time.Now())
+	if r.Err != nil || r.IsError || r.Text != "done" {
+		t.Errorf("result %+v", r)
 	}
 }
 

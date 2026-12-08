@@ -28,6 +28,7 @@ type DockerWorkspace struct {
 	Limits        container.Limits
 	ClaudeEnvFile string // Claude's sign-in, KEY=value lines
 	AgyAuth       string // docker volume with agy's signed-in ~/.gemini
+	CodexAuth     string // docker volume with Codex's signed-in auth.json
 	// Home is the factory home that labels the volumes and containers this
 	// dispatcher makes: List and Sweep see only those.
 	Home string
@@ -49,7 +50,7 @@ type imageBuild struct {
 // NewDockerWorkspace is a DockerWorkspace with the settings c.
 func NewDockerWorkspace(c config.Containers) *DockerWorkspace {
 	return &DockerWorkspace{Limits: container.Limits{CPUs: c.CPUs, Memory: c.Memory, PIDs: c.PIDs},
-		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume, Home: config.Home()}
+		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume, CodexAuth: c.CodexAuthVolume, Home: config.Home()}
 }
 
 // Step deadlines. Clone and bundle grow with the repo; the rest are small.
@@ -154,14 +155,21 @@ func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider str
 		return err
 	}
 	c := &agent.Container{Image: img, RunID: id, Home: w.Home, Mirror: r.Mirror, Limits: w.Limits, Inputs: inputs}
+	w.signIn(c, provider)
+	spec.Container, spec.Dir = c, container.RepoDir
+	return nil
+}
+
+// signIn gives c provider's sign-in, and no other's.
+func (w *DockerWorkspace) signIn(c *agent.Container, provider string) {
 	switch provider {
 	case "claude":
 		c.EnvFile = w.ClaudeEnvFile
 	case "agy":
 		c.AgyAuth = w.AgyAuth
+	case "codex":
+		c.CodexAuth = w.CodexAuth
 	}
-	spec.Container, spec.Dir = c, container.RepoDir
-	return nil
 }
 
 func (w *DockerWorkspace) RepoDir(string) string { return container.RepoDir }

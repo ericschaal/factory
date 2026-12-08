@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/config"
@@ -58,9 +59,29 @@ func run(ctx context.Context) error {
 	if _, err := os.Stat(g.Containers.ClaudeEnvFile); err != nil {
 		return fmt.Errorf("claude runs need its token in %s, a line CLAUDE_CODE_OAUTH_TOKEN=<token from `claude setup-token`>: %w", g.Containers.ClaudeEnvFile, err)
 	}
+	if err := codexSignedIn(ctx, container.Docker{}, g.Containers.CodexAuthVolume, repos); err != nil {
+		return err
+	}
 	d := dispatch.New(g, repos, agent.Backends(), n, os.Stdout)
 	d.Workspace = dispatch.NewDockerWorkspace(g.Containers)
 	c, _ := config.LoadControl()
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
 	return d.Run(ctx)
+}
+
+// codexSignedIn refuses a start that would run codex in containers with no
+// sign-in volume to seed them from. Repos that name no codex model need none.
+func codexSignedIn(ctx context.Context, d container.Docker, volume string, repos []*dispatch.Repo) error {
+	if !slices.ContainsFunc(repos, func(r *dispatch.Repo) bool { return r.Cfg.Models.Uses("codex") }) {
+		return nil
+	}
+	ok, err := d.VolumeExists(ctx, volume)
+	if err != nil {
+		return fmt.Errorf("looking for the codex sign-in volume %s: %w", volume, err)
+	}
+	if !ok {
+		return fmt.Errorf("codex runs need the sign-in volume %s, which does not exist: %s", volume,
+			agent.CodexSignIn(volume, "<an image the factory built: docker image ls 'factory-*'>"))
+	}
+	return nil
 }

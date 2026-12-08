@@ -17,12 +17,14 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/sh"
 )
 
 // Codex runs OpenAI's Codex CLI headless: codex exec --json, signed in as
-// the lead (codex login, in ~/.codex). It runs only confined runs, on the
-// host, in Codex's read-only sandbox; the factory's PreToolUse hook, set
+// the lead. A run that is not confined starts in its container, signed in
+// from the sign-in volume. A confined run runs on the host (codex login, in
+// ~/.codex) in Codex's read-only sandbox; the factory's PreToolUse hook, set
 // for the one run with -c, judges each tool call against the run's Policy.
 type Codex struct {
 	Bin     string // default "codex"
@@ -35,10 +37,6 @@ func (c *Codex) bin() string {
 	}
 	return "codex"
 }
-
-// errCodexUncontained refuses a codex run that is not confined: those run in
-// a container, which the codex adapter does not start yet.
-var errCodexUncontained = errors.New("codex runs only confined runs, on the host: running a codex agent in a container comes with the codex container slice")
 
 // Interactive is unsupported: the factory starts codex only headless.
 func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
@@ -97,26 +95,33 @@ func (c *Codex) setup(s Spec, policyFile, schemaFile string) ([]string, string, 
 	}
 	if s.JSONSchema == "" {
 		schemaFile = ""
-	} else {
-		strict, err := StrictSchema(s.JSONSchema)
-		if err != nil {
-			return nil, "", err
-		}
-		if err := os.WriteFile(schemaFile, []byte(strict), 0o644); err != nil {
-			return nil, "", err
-		}
+	} else if err := writeStrict(schemaFile, s.JSONSchema); err != nil {
+		return nil, "", err
 	}
 	return []string{PolicyEnv + "=" + policyFile, BinEnv + "=" + bin}, schemaFile, nil
 }
 
-// Start launches a confined run on the host. Codex picks a new run's thread
-// id; the result reads it from the log.
-func (c *Codex) Start(_ context.Context, s Spec) (Run, error) {
-	if !s.Confined {
-		return nil, errCodexUncontained
+// writeStrict writes the strict form of the result schema to file.
+func writeStrict(file, schema string) error {
+	strict, err := StrictSchema(schema)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(strict), 0o644)
+}
+
+// Start launches the run. Codex picks a new run's thread id; the result
+// reads it from the log.
+func (c *Codex) Start(ctx context.Context, s Spec) (Run, error) {
+	in, err := placed(s)
+	if err != nil {
+		return nil, err
 	}
 	if !s.Resume {
 		s.SessionID = ""
+	}
+	if in {
+		return c.startIn(ctx, s)
 	}
 	prompt, err := agyPrompt(s)
 	if err != nil {
@@ -127,6 +132,147 @@ func (c *Codex) Start(_ context.Context, s Spec) (Run, error) {
 		return nil, err
 	}
 	return start(c.bin(), c.Args(s, prompt, schema), s, slices.Concat(os.Environ(), s.Env, env), parseCodexFile, "")
+}
+
+// codexVars are set in a container run's container.
+var codexVars = []string{"CODEX_HOME=" + container.CodexHomeTarget}
+
+// codexHome mounts Codex's home from the run volume, where CodexSeedArgs
+// made it, so a later run's resume finds the thread.
+func codexHome(c *Container) []container.SubpathMount {
+	return []container.SubpathMount{{Volume: container.Volume(c.RunID), Subpath: container.CodexHome, Target: container.CodexHomeTarget}}
+}
+
+// codexCmd is the command a container run of s starts, sent prompt, with
+// the result's strict schema in schemaFile ("" for none): codex with every
+// permission, since the container is the boundary. resume <id> comes last,
+// as in Args.
+func codexCmd(s Spec, prompt, schemaFile string) []string {
+	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check", "-C", container.RepoDir}
+	if schemaFile != "" {
+		cmd = append(cmd, "--output-schema", schemaFile)
+	}
+	if s.Resume {
+		cmd = append(cmd, "resume", s.SessionID)
+	}
+	return append(cmd, "--", prompt)
+}
+
+// inContainer is what a container run of s starts: its command, sent the
+// skill as the image has it and told where it runs, and the host file its
+// strict result schema goes in before it is delivered to the run, "" when s
+// has no schema.
+func (c *Codex) inContainer(s Spec) (cmd []string, schemaFile string, err error) {
+	s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
+	prompt, err := agyPromptAt(s, container.PluginDir)
+	if err != nil {
+		return nil, "", err
+	}
+	delivered := ""
+	if s.JSONSchema != "" {
+		schemaFile = schemaPath(s.LogPath)
+		delivered = container.InputDir + "/" + filepath.Base(schemaFile)
+	}
+	return codexCmd(s, prompt, delivered), schemaFile, nil
+}
+
+// ContainerArgs is the docker command line of a run in the container name.
+func (c *Codex) ContainerArgs(s Spec, name string) ([]string, error) {
+	cmd, _, err := c.inContainer(s)
+	if err != nil {
+		return nil, err
+	}
+	return dockerArgs(s, name, cmd, codexVars, codexHome(s.Container))
+}
+
+// startIn starts a run in its container, once Codex's home is in the run
+// volume with the current sign-in and the strict schema is among the run's
+// inputs. When the run exits, however it does, the sign-in it refreshed
+// goes back to the sign-in volume.
+func (c *Codex) startIn(ctx context.Context, s Spec) (Run, error) {
+	cmd, schemaFile, err := c.inContainer(s)
+	if err != nil {
+		return nil, err
+	}
+	ctr := *s.Container
+	if schemaFile != "" {
+		if err := os.MkdirAll(filepath.Dir(schemaFile), 0o755); err != nil {
+			return nil, err
+		}
+		if err := writeStrict(schemaFile, s.JSONSchema); err != nil {
+			return nil, err
+		}
+		ctr.Inputs = append(slices.Clone(ctr.Inputs), schemaFile)
+	}
+	s.Container = &ctr
+	exited := func(path string, r *agentrun.Result, now time.Time) {
+		parseCodexFile(path, r, now)
+		if err := ctr.saveCodex(); err != nil {
+			note(path, "saving the sign-in codex refreshed: %v", err)
+		}
+	}
+	return startIn(ctx, s, cmd, codexVars, codexHome(&ctr), ctr.seedCodex, exited)
+}
+
+// CodexSignIn says how the lead signs in to Codex in the sign-in volume,
+// with the codex of image. It is a sign-in of the volume's own: a copy of
+// the host's would be superseded by the host's next refresh.
+func CodexSignIn(volume, image string) string {
+	return "sign in to Codex in it with `docker run --rm -it --mount type=volume,src=" + volume + ",dst=" + container.CodexHomeTarget +
+		" " + image + " codex login --device-auth`"
+}
+
+// codexAuth is c's sign-in volume, which a codex run cannot start without:
+// docker would make a missing one, empty.
+func (c *Container) codexAuth(ctx context.Context) error {
+	if c.CodexAuth == "" {
+		return errors.New("a codex run in a container needs the sign-in volume, and this one names none")
+	}
+	ok, err := container.Docker{}.VolumeExists(ctx, c.CodexAuth)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("codex sign-in volume %s does not exist: %s", c.CodexAuth, CodexSignIn(c.CodexAuth, c.Image))
+	}
+	return nil
+}
+
+// seedCodex makes Codex's home in c's volume, with the current sign-in.
+func (c *Container) seedCodex(ctx context.Context) error {
+	if err := c.codexAuth(ctx); err != nil {
+		return err
+	}
+	args, err := container.CodexSeedArgs(c.step(), c.CodexAuth)
+	if err != nil {
+		return err
+	}
+	if err := (container.Docker{}).Run(ctx, args...); err != nil {
+		return fmt.Errorf("making codex's home in the run from the sign-in volume %s (%s): %w", c.CodexAuth, CodexSignIn(c.CodexAuth, c.Image), err)
+	}
+	return nil
+}
+
+// saveCodex copies the sign-in a finished run's Codex refreshed back to the
+// sign-in volume. No context stops it: it runs when the run is over, a
+// killed one included.
+func (c *Container) saveCodex() error {
+	ctx, cancel := context.WithTimeout(context.Background(), stepDeadline+removeTimeout)
+	defer cancel()
+	if err := c.codexAuth(ctx); err != nil {
+		return err
+	}
+	args, err := container.CodexSaveArgs(c.step(), c.CodexAuth)
+	if err != nil {
+		return err
+	}
+	out, err := container.Docker{}.Output(ctx, args...)
+	if err != nil {
+		return err
+	}
+	_, err = container.ParseCodexSave(out)
+	return err
 }
 
 // Parse reads a run's log.
@@ -253,8 +399,9 @@ type codexUsage struct {
 // noRollout is what codex exec resume says of a thread it cannot find.
 const noRollout = "no rollout found for thread id"
 
-// parseCodexLog reads a codex exec --json log (its stderr mixed in) and
-// fills in the result fields. A resumed turn appends to the log, so only the
+// parseCodexLog reads a codex exec --json log (its stderr mixed in, and the
+// factory's own notes, which are not Codex's and skipped) and fills in the
+// result fields. A resumed turn appends to the log, so only the
 // last turn's message counts, and the run is judged on what came after the
 // last turn that completed. Usage is each thread's last count in the log.
 // Codex reports no cost, so usage is marked NoPrice.
@@ -274,7 +421,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		ln := sc.Bytes()
 		var e codexEvent
 		if len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
-			if s := strings.TrimSpace(string(ln)); s != "" {
+			if s := strings.TrimSpace(string(ln)); s != "" && !strings.HasPrefix(s, factoryNote) {
 				since = append(since, s)
 			}
 			continue

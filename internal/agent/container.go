@@ -29,6 +29,10 @@ type Container struct {
 	// AgyAuth is a docker volume holding a signed-in ~/.gemini, copied into
 	// an agy run's volume at each start; or "".
 	AgyAuth string
+	// CodexAuth is a docker volume holding a signed-in Codex's auth.json,
+	// copied into a codex run's volume at each start and copied back when
+	// the run refreshed it; or "".
+	CodexAuth string
 	// Inputs are host files delivered to container.InputDir, by their base
 	// names, which must differ, before the agent starts: a prompt names them
 	// there.
@@ -59,7 +63,7 @@ func placed(s Spec) (bool, error) {
 	return contained(s), nil
 }
 
-// stepDeadline bounds each short step that runs before the agent.
+// stepDeadline bounds each short step that runs before or after the agent.
 const stepDeadline = 2 * time.Minute
 
 func (c *Container) step() container.Step {
