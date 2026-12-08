@@ -55,9 +55,11 @@ type fakeGitHub struct {
 	// does and whose rerun GitHub refuses.
 	lint bool
 	// updateErr, when set, makes UpdateBranch fail with it; updates counts
-	// the calls.
-	updateErr string
-	updates   int
+	// the calls. emptyErr / emptyCommits do the same for EmptyCommit.
+	updateErr    string
+	updates      int
+	emptyErr     string
+	emptyCommits int
 	// closeErr, when set, makes ClosePR fail with it; closeMerges makes the
 	// PR merge just before ClosePR reaches it.
 	closeErr    string
@@ -238,6 +240,34 @@ func (g *fakeGitHub) UpdateBranch(_ context.Context, n int) error {
 	}
 	_, err = g.git("update-ref", "refs/heads/"+p.branch, sha)
 	return err
+}
+
+func (g *fakeGitHub) EmptyCommit(_ context.Context, branch, head, message string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.emptyCommits++
+	if g.emptyErr != "" {
+		return "", fmt.Errorf("%s", g.emptyErr)
+	}
+	cur, err := g.git("rev-parse", "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	if cur != head {
+		return "", fmt.Errorf("gh: Update is not a fast forward (HTTP 422)")
+	}
+	tree, err := g.git("rev-parse", head+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	sha, err := g.git("commit-tree", tree, "-p", head, "-m", message)
+	if err != nil {
+		return "", err
+	}
+	if _, err := g.git("update-ref", "refs/heads/"+branch, sha, head); err != nil {
+		return "", err
+	}
+	return sha, nil
 }
 
 func (g *fakeGitHub) ClosePR(_ context.Context, n int, comment string) error {

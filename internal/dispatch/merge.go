@@ -33,43 +33,71 @@ func (d *Dispatcher) updateBranch(ctx context.Context, r *Repo, v pipeline.View,
 	return true
 }
 
+// doRestart carries out a.Method on GitHub, returning the new head sha when
+// the call itself produced one (empty commit; update returns "").
+func doRestart(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) (string, error) {
+	switch a.Method {
+	case pipeline.RestartEmptyCommit:
+		return r.GH.EmptyCommit(ctx, v.PR.HeadRefName, a.Head, pipeline.RestartCommitMessage)
+	case pipeline.RestartUpdate:
+		return "", r.GH.UpdateBranch(ctx, v.PR.Number)
+	default:
+		return "", fmt.Errorf("unknown CI restart method %q", a.Method)
+	}
+}
+
 // restartChecks restarts CI on a merge-line PR whose checks stopped
-// reporting, as pipeline.waitChecks decided: it brings the branch up to date
-// with the base, then records the restart at the head the PR has after it, so
-// the restart counts there. An update GitHub refused counts too, at the old
-// head, so the next deadline asks the lead instead of trying again; no answer
-// from GitHub records nothing, and a conflict sends the bead to its author.
+// reporting, as pipeline.waitChecks decided: it updates the branch from the
+// base or adds an empty commit on top of Head, then records the restart at the
+// head the PR has after it, so the restart counts there. A restart GitHub
+// refused counts too, at the old head, so the next deadline asks the lead
+// instead of trying again; no answer from GitHub records nothing, and an
+// update conflict sends the bead to its author.
 func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) {
 	b := v.Bead
-	base := r.Cfg.Repo.DefaultBranch
-	err := r.GH.UpdateBranch(ctx, v.PR.Number)
+	what := "update branch"
+	failHandoff := "updating the branch from " + r.Cfg.Repo.DefaultBranch
+	if a.Method == pipeline.RestartEmptyCommit {
+		what = "empty commit"
+		failHandoff = "adding an empty commit"
+	}
+	head, err := doRestart(ctx, r, v, a)
 	switch {
 	case err != nil && github.Transient(err):
-		d.logf("%s %s: update branch to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
+		d.logf("%s %s: %s to restart CI: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, what, err)
 		return
-	case err != nil && isConflict(err):
+	case err != nil && a.Method == pipeline.RestartUpdate && isConflict(err):
 		d.updateConflicts(ctx, r, v)
 		return
 	case err != nil:
-		d.logf("%s %s: update branch to restart CI: %v", r.Name, b.ID, err)
-		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; updating the branch from "+base+" to start CI failed: "+oneLine(err.Error(), 300))
+		d.logf("%s %s: %s to restart CI: %v", r.Name, b.ID, what, err)
+		d.recordRestart(ctx, r, v, a.Head, "no check running at "+a.Head+"; "+failHandoff+" to start CI failed: "+oneLine(err.Error(), 300))
 		return
 	}
-	d.restarted(ctx, r, v)
+	d.restarted(ctx, r, v, a, head)
 }
 
-// restarted logs and records a CI restart that brought the PR up to date
-// with the base, at the head the PR has after it (the one it read before,
-// when it cannot read it again): pipeline.RestartCI reads the record so the
+// restarted logs and records a CI restart at the head the PR has after it
+// (newHead when the restart returned it, else read back from GitHub, falling
+// back to the head before): pipeline.RestartCI reads the record so the
 // restart is not tried again at that head.
-func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View) {
-	from, head := v.PR.HeadRefOid, v.PR.HeadRefOid
-	if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
-		head = pr.HeadRefOid
+func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks, newHead string) {
+	from, head := a.Head, newHead
+	if head == "" {
+		head = from
+		if pr, err := r.GH.PR(ctx, strconv.Itoa(v.PR.Number)); err == nil && pr.HeadRefOid != "" {
+			head = pr.HeadRefOid
+		}
+	}
+	detail := "update at " + from
+	handoff := "no check running at " + from + "; merged " + r.Cfg.Repo.DefaultBranch + " into the branch to start CI"
+	if a.Method == pipeline.RestartEmptyCommit {
+		detail = "empty commit at " + from
+		handoff = "no check running at " + from + "; added an empty commit to start CI"
 	}
 	b := v.Bead
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: "update at " + from, Link: v.PR.URL})
-	d.recordRestart(ctx, r, v, head, "no check running at "+from+"; merged "+r.Cfg.Repo.DefaultBranch+" into the branch to start CI")
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRestart, Detail: detail, Link: v.PR.URL})
+	d.recordRestart(ctx, r, v, head, handoff)
 }
 
 // recordRestart records on the bead a CI restart that left the PR at head.

@@ -108,23 +108,30 @@ func TestNoChecksLine(t *testing.T) {
 
 func TestRestartCI(t *testing.T) {
 	cases := []struct {
-		name      string
-		baseAhead bool
-		events    []Event
-		want      bool
+		name       string
+		baseAhead  bool
+		events     []Event
+		want       bool
+		wantMethod string
 	}{
-		{"the base moved past the head", true, nil, true},
-		{"nothing to update", false, nil, false},
-		{"a restart left the PR at this head", true, []Event{restart(1, "h1")}, false},
-		{"a restart at another head", true, []Event{restart(1, "h0")}, true},
-		{"the lead answered since the restart", true, []Event{restart(1, "h1"), answerAt(2)}, true},
-		{"a question is no restart", true, []Event{stalled(1, "h1")}, true},
+		{"the base moved past the head", true, nil, true, RestartUpdate},
+		{"nothing to update uses an empty commit", false, nil, true, RestartEmptyCommit},
+		{"a restart left the PR at this head", true, []Event{restart(1, "h1")}, false, RestartUpdate},
+		{"a restart at this head with nothing to update", false, []Event{restart(1, "h1")}, false, RestartEmptyCommit},
+		{"a restart at another head", true, []Event{restart(1, "h0")}, true, RestartUpdate},
+		{"a restart at another head with nothing to update", false, []Event{restart(1, "h0")}, true, RestartEmptyCommit},
+		{"the lead answered since the restart", true, []Event{restart(1, "h1"), answerAt(2)}, true, RestartUpdate},
+		{"the lead answered since the restart with nothing to update", false, []Event{restart(1, "h1"), answerAt(2)}, true, RestartEmptyCommit},
+		{"a question is no restart", true, []Event{stalled(1, "h1")}, true, RestartUpdate},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			v := View{PR: pr("h1"), BaseAhead: c.baseAhead, State: fold(c.events...)}
 			if got := RestartCI(v); got != c.want {
-				t.Errorf("got %v", got)
+				t.Errorf("RestartCI = %v, want %v", got, c.want)
+			}
+			if got := RestartFor(v); got.Head != "h1" || got.Method != c.wantMethod {
+				t.Errorf("RestartFor = %+v, want head h1 method %s", got, c.wantMethod)
 			}
 		})
 	}
@@ -148,10 +155,10 @@ func answerAt(m int) Event {
 }
 
 // A PR in the merge line waits on checks with nothing running: after
-// NoChecksAfter, CI is restarted once, then the lead is asked; the lead's
-// answer starts it over. It runs under GitHub's merge queue: without it, a
-// head the base moved past is updated before its checks are looked at
-// (TestMergeLineHeadBehindMain), so only the lead is asked.
+// NoChecksAfter, CI is restarted once (updating from the base when it is
+// ahead, otherwise adding an empty commit), then the lead is asked; the
+// lead's answer starts it over. It runs under GitHub's merge queue so cases
+// with baseAhead reach waitChecks instead of UpdateBranch.
 func TestMergeLineStalledChecks(t *testing.T) {
 	deadline := int(NoChecksAfter / time.Minute)
 	cases := []struct {
@@ -165,17 +172,23 @@ func TestMergeLineStalledChecks(t *testing.T) {
 		want      string
 	}{
 		{"inside the deadline waits", nil, "h1", 0, ghtype.CI{State: "pending"}, true, deadline, "Wait"},
-		{"past the deadline restarts CI", nil, "h1", 0, ghtype.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
+		{"past the deadline updates when base is ahead", nil, "h1", 0, ghtype.CI{State: "pending"}, true, deadline + 1, "RestartChecks:update"},
+		{"past the deadline adds empty commit when base is not ahead", nil, "h1", 0, ghtype.CI{State: "pending"}, false, deadline + 1, "RestartChecks:empty-commit"},
 		{"a check running waits", nil, "h1", 0, ghtype.CI{State: "pending", Pending: []ghtype.Check{{Name: "go", Status: "IN_PROGRESS"}}}, true, deadline + 1, "Wait"},
-		{"a required check missing restarts CI", nil, "h1", 0, ghtype.CI{State: "pending", Missing: []string{"e2e"}}, true, deadline + 1, "RestartChecks"},
-		{"nothing to update asks the lead", nil, "h1", 0, ghtype.CI{State: "pending"}, false, deadline + 1, "Escalate"},
+		{"a required check missing restarts CI", nil, "h1", 0, ghtype.CI{State: "pending", Missing: []string{"e2e"}}, true, deadline + 1, "RestartChecks:update"},
+		{"a required check missing with nothing to update adds empty commit", nil, "h1", 0, ghtype.CI{State: "pending", Missing: []string{"e2e"}}, false, deadline + 1, "RestartChecks:empty-commit"},
 		{"no commit time waits", nil, "h1", -1, ghtype.CI{State: "pending"}, true, deadline + 1, "Wait"},
 		{"the restart gets its own deadline", hist(restart(deadline+1, "h2")), "h2", 0, ghtype.CI{State: "pending"}, true, 2*deadline + 1, "Wait"},
+		{"the empty-commit restart gets its own deadline", hist(restart(deadline+1, "h2")), "h2", 0, ghtype.CI{State: "pending"}, false, 2*deadline + 1, "Wait"},
 		{"quiet after the restart asks the lead", hist(restart(deadline+1, "h2")), "h2", 0, ghtype.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
+		{"quiet after the empty-commit restart asks the lead", hist(restart(deadline+1, "h2")), "h2", 0, ghtype.CI{State: "pending"}, false, 2*deadline + 2, "Escalate"},
 		{"a failed restart at the same head asks the lead", hist(restart(deadline+1, "h1")), "h1", 0, ghtype.CI{State: "pending"}, true, 2*deadline + 2, "Escalate"},
+		{"a failed empty-commit restart at the same head asks the lead", hist(restart(deadline+1, "h1")), "h1", 0, ghtype.CI{State: "pending"}, false, 2*deadline + 2, "Escalate"},
 		{"the lead's answer starts the deadline over", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, ghtype.CI{State: "pending"}, true, 100 + deadline, "Wait"},
-		{"after the answer CI is restarted again", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, ghtype.CI{State: "pending"}, true, 100 + deadline + 1, "RestartChecks"},
-		{"a restart at another head counts nothing", hist(restart(deadline+1, "h0")), "h1", 0, ghtype.CI{State: "pending"}, true, deadline + 1, "RestartChecks"},
+		{"after the answer CI is restarted again", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, ghtype.CI{State: "pending"}, true, 100 + deadline + 1, "RestartChecks:update"},
+		{"after the answer CI is restarted again with empty commit", hist(restart(deadline+1, "h2"), stalled(2*deadline+2, "h2"), answerAt(100)), "h2", 0, ghtype.CI{State: "pending"}, false, 100 + deadline + 1, "RestartChecks:empty-commit"},
+		{"a restart at another head counts nothing", hist(restart(deadline+1, "h0")), "h1", 0, ghtype.CI{State: "pending"}, true, deadline + 1, "RestartChecks:update"},
+		{"a restart at another head counts nothing when base is not ahead", hist(restart(deadline+1, "h0")), "h1", 0, ghtype.CI{State: "pending"}, false, deadline + 1, "RestartChecks:empty-commit"},
 		{"green is handed to the queue", nil, "h1", 0, ghtype.CI{State: "pass"}, true, deadline + 1, "Enqueue"},
 	}
 	p := policy()
@@ -211,7 +224,7 @@ func TestMergeLineStalledChecksQuestion(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := line("a", "h1", "h1", t0, true)
-			v.CI, v.HeadAt = ghtype.CI{State: "pending", Missing: c.missing}, t0
+			v.State, v.CI, v.HeadAt = fold(restart(0, "h1")), ghtype.CI{State: "pending", Missing: c.missing}, t0
 			e, ok := MergeLine([]View{v}, nil, policy(), t0.Add(NoChecksAfter+time.Minute))["a"].(Escalate)
 			if !ok || e.Question == nil || e.Mode != runrec.ModeStalled {
 				t.Fatalf("%+v, want an escalation with a question", e)
@@ -227,14 +240,19 @@ func TestMergeLineStalledChecksQuestion(t *testing.T) {
 }
 
 // With a merge queue, a PR anywhere in the line waits on stalled checks the
-// same way.
+// same way: restarting once, then asking the lead.
 func TestMergeQueueStalledChecks(t *testing.T) {
 	p := policy()
 	p.MergeQueue, p.AutoMerge = true, true
 	a, b := line("a", "a1", "a1", t0, true), line("b", "b1", "b1", t0.Add(time.Minute), true)
 	b.CI, b.HeadAt = ghtype.CI{State: "pending", Missing: []string{"e2e"}}, t0
 	got := MergeLine([]View{a, b}, nil, p, t0.Add(NoChecksAfter+time.Minute))
+	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "RestartChecks:empty-commit" {
+		t.Fatalf("before restart: a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+	b.State = fold(restart(0, "b1"))
+	got = MergeLine([]View{a, b}, nil, p, t0.Add(NoChecksAfter+time.Minute))
 	if describe(got["a"]) != "Enqueue" || describe(got["b"]) != "Escalate" {
-		t.Fatalf("a=%s b=%s", describe(got["a"]), describe(got["b"]))
+		t.Fatalf("after restart: a=%s b=%s", describe(got["a"]), describe(got["b"]))
 	}
 }

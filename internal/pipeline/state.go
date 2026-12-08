@@ -268,7 +268,7 @@ func Step(s State, e Event) State {
 	case runrec.SkillReview:
 		s.Changes = ChangesReview
 		s.Review = stepReview(s.Review, d, e.At)
-		if d.Review != nil && d.Review.Verdict == "merge" {
+		if d.Review != nil && d.Review.Verdict == contract.VerdictMerge {
 			s.Followups = d.Review.Followups
 		}
 	case runrec.SkillDispatch:
@@ -297,7 +297,7 @@ func Step(s State, e Event) State {
 }
 
 func stepReview(r Review, d *runrec.Doc, at time.Time) Review {
-	if d.PR == "" || d.Review == nil || d.Review.Verdict == "" || d.Review.Verdict == "none" {
+	if d.PR == "" || d.Review == nil || !d.Review.Reviewed() {
 		return r
 	}
 	if r.PR != d.PR {
@@ -306,9 +306,9 @@ func stepReview(r Review, d *runrec.Doc, at time.Time) Review {
 	rr := d.Review
 	r.Verdict, r.Head, r.Items = rr.Verdict, d.Head, rr.Items
 	switch rr.Verdict {
-	case "changes":
+	case contract.VerdictChanges:
 		r.Changes++
-	case "merge":
+	case contract.VerdictMerge:
 		if r.Since.IsZero() {
 			r.Since = at
 		}

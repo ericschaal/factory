@@ -285,3 +285,14 @@ func TestReviewBriefSinceDiff(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewRecordReviewed(t *testing.T) {
+	cases := map[string]bool{"": false, VerdictNone: false, VerdictMerge: true, VerdictChanges: true, VerdictEscalate: true}
+	for verdict, want := range cases {
+		t.Run(verdict, func(t *testing.T) {
+			if got := (ReviewRecord{Verdict: verdict}).Reviewed(); got != want {
+				t.Errorf("Reviewed() = %v, want %v", got, want)
+			}
+		})
+	}
+}

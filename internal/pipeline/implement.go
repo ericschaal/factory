@@ -15,18 +15,18 @@ import (
 // to the lead, with nothing pushed.
 func DecideImplement(stage string, out contract.Implement, held []string) (Action, string) {
 	switch out.Outcome {
-	case "done":
+	case contract.OutcomeDone:
 		if len(held) > 0 {
 			return Escalate{Question: WorkflowQuestion(held)}, "not pushed: the change touches .github/"
 		}
 		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
-	case "flaky":
+	case contract.OutcomeFlaky:
 		handoff := "flaky"
 		if out.Flaky != nil {
 			handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
 		}
 		return Move{From: stage, To: beadtype.StageCI}, handoff
-	case "escalate":
+	case contract.OutcomeEscalate:
 		handoff := "escalated"
 		if out.Question != nil {
 			handoff = "escalated: " + out.Question.Proposal

@@ -786,24 +786,25 @@ func (d *Dispatcher) waitingApproval(ctx context.Context, r *Repo, v pipeline.Vi
 }
 
 // noChecks restarts CI on a PR head whose checks stalled, or tells the lead.
-// When pipeline.RestartCI says so, it updates the branch from the base (the
-// new head starts CI) and records the restart; a conflict sends the bead to
-// its author. An update that failed records nothing, so the next tick tries
-// it again. Otherwise the lead hears of it once per head: the bead keeps
-// waiting, and a push starts CI again.
+// When pipeline.RestartCI says so, it updates the branch from the base or
+// adds an empty commit (the new head starts CI) and records the restart; an
+// update conflict sends the bead to its author. A restart that failed records
+// nothing, so the next tick tries it again. Otherwise the lead hears of it
+// once per head: the bead keeps waiting, and a push starts CI again.
 func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 	b, head := v.Bead, v.PR.HeadRefOid
 	if pipeline.RestartCI(v) {
-		err := r.GH.UpdateBranch(ctx, v.PR.Number)
+		a := pipeline.RestartFor(v)
+		newHead, err := doRestart(ctx, r, v, a)
 		switch {
 		case err == nil:
-			d.restarted(ctx, r, v)
+			d.restarted(ctx, r, v, a, newHead)
 			return
-		case isConflict(err):
+		case a.Method == pipeline.RestartUpdate && isConflict(err):
 			d.updateConflicts(ctx, r, v)
 			return
 		}
-		d.logf("%s %s: update branch to restart CI, trying again next tick: %v", r.Name, b.ID, err)
+		d.logf("%s %s: %s to restart CI, trying again next tick: %v", r.Name, b.ID, a.Method, err)
 	}
 	d.noticeOnce(ctx, r,
 		events.Event{Bead: b.ID, Title: b.Title, Event: events.CINone, Detail: "no checks at " + head, Link: v.PR.URL},

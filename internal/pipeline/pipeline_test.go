@@ -284,7 +284,7 @@ func describe(a Action) string {
 	case UpdateBranch:
 		return "UpdateBranch"
 	case RestartChecks:
-		return "RestartChecks"
+		return "RestartChecks:" + x.Method
 	case Merge:
 		return "Merge"
 	case Enqueue:
