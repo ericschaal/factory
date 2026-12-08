@@ -50,7 +50,7 @@ type Adopt struct {
 
 // Existing is what bd knows about a bead a plan refers to.
 type Existing struct {
-	ID, Title, Status, Stage, Type, Assignee string
+	ID, Title, Status, Stage, Type, Assignee, Parent string
 	// Replanning: the factory's planner is working on it for the lead.
 	Replanning bool
 }
@@ -147,11 +147,25 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 			add("%s: %q is neither a key in this plan nor an existing bead", at, ref)
 		}
 	}
+	beadID := func(ref string) string {
+		if pb, ok := keys[ref]; ok && pb.ID != "" {
+			return pb.ID
+		}
+		return ref
+	}
 	for i, b := range p.Beads {
 		at := fmt.Sprintf("/beads/%d", i)
+		existingParent := ""
+		if b.ID != "" {
+			existingParent = byID[b.ID].Parent
+		}
 		for j, d := range b.Deps {
 			if d == b.Key || d == b.ID && d != "" {
 				add("%s/deps/%d: a bead cannot depend on itself", at, j)
+				continue
+			}
+			if d != "" && (b.Parent != "" && beadID(d) == beadID(b.Parent) || existingParent != "" && beadID(d) == existingParent) {
+				add("%s/deps/%d: %q is the bead's parent epic, not a dep", at, j, d)
 				continue
 			}
 			resolve(fmt.Sprintf("%s/deps/%d", at, j), d)
