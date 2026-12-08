@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, RepoBeads } from "./api.ts";
-import { compareRank, nextKey, relationOf, waitsOnText } from "./graph.ts";
+import { compareRank, nextKey, orderParked, relationOf, waitsOnText } from "./graph.ts";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   id,
@@ -70,4 +70,22 @@ test("relationOf highlights waitsOn and unlocks and dims others", () => {
   assert.equal(relationOf({ repo: "app", id: "other" }, active), "dim");
   // Same id in another repo is dimmed, never linked across repos.
   assert.equal(relationOf({ repo: "other-repo", id: "pre" }, active), "dim");
+});
+
+test("orderParked puts stale parked beads first, oldest updated first", () => {
+  const items = [
+    { repo: "app", bead: bead("fresh-1", { owner: "parked", updated: "2026-12-07T10:00:00Z" }) },
+    { repo: "app", bead: bead("stale-newer", { owner: "parked", staleParked: true, updated: "2026-11-20T10:00:00Z" }) },
+    { repo: "app", bead: bead("fresh-2", { owner: "parked", updated: "2026-12-01T10:00:00Z" }) },
+    { repo: "app", bead: bead("stale-older", { owner: "parked", staleParked: true, updated: "2026-11-10T10:00:00Z" }) },
+  ];
+  const { stale, ordered } = orderParked(items);
+  assert.deepEqual(
+    stale.map((it) => it.bead.id),
+    ["stale-older", "stale-newer"],
+  );
+  assert.deepEqual(
+    ordered.map((it) => it.bead.id),
+    ["stale-older", "stale-newer", "fresh-1", "fresh-2"],
+  );
 });

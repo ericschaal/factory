@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { board, key, select, type Bead, type Result, type View } from "./api";
-  import { compareRank, nextKey, relationOf } from "./graph";
+  import { board, dropMany, key, select, type Bead, type Result, type View } from "./api";
+  import { compareRank, nextKey, orderParked, relationOf } from "./graph";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
@@ -145,6 +145,17 @@
     localStorage.setItem("parkedOpen", parkedOpen ? "1" : "0");
   }
 
+  // Dropping the stale parked beads asks once more, naming how many it closes.
+  let droppingStale = $state(false);
+  let busyStale = $state(false);
+  async function dropStale(stale: Item[]) {
+    busyStale = true;
+    const res = await dropMany(stale.map((it) => ({ repo: it.repo, id: it.bead.id, seen: it.bead.seen ?? "" })));
+    busyStale = droppingStale = false;
+    say(res.message ?? res.error ?? "", !!res.error);
+    await load();
+  }
+
   const doneShown = 5;
   let allDone = $state(false);
   function latest(items: Item[]) {
@@ -250,7 +261,7 @@
         {:else if col === "backlog"}
           {@const first = items.filter((it) => it.bead.needs)}
           {#each first as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {@const parked = items.filter((it) => !it.bead.needs && it.bead.owner === "parked")}
+          {@const parked = orderParked(items.filter((it) => !it.bead.needs && it.bead.owner === "parked"))}
           {#each byEpic(items.filter((it) => !it.bead.needs && it.bead.owner !== "parked")) as g (g.key)}
             {@const shut = folded.includes(g.key)}
             <div class="group">
@@ -269,16 +280,30 @@
               {/if}
             </div>
           {/each}
-          {#if parked.length}
+          {#if parked.ordered.length}
+            {@const n = parked.stale.length}
             <div class="group">
               <div class="fold">
                 <button class="quiet name" aria-expanded={parkedOpen} onclick={toggleParked}>
                   <span class="chev" class:shut={!parkedOpen}>▾</span><span class="trunc">Parked</span>
-                  <span class="count">{parked.length}</span>
+                  <span class="count">{parked.ordered.length}</span>
                 </button>
               </div>
               {#if parkedOpen}
-                {#each parked as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+                {#if n}
+                  <div class="stale">
+                    {#if droppingStale}
+                      <p>Close {n} parked {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
+                      <div class="actions">
+                        <button class="warn" disabled={busyStale} onclick={() => dropStale(parked.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
+                        <button class="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</button>
+                      </div>
+                    {:else}
+                      <button class="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</button>
+                    {/if}
+                  </div>
+                {/if}
+                {#each parked.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
               {/if}
             </div>
           {/if}
