@@ -90,7 +90,7 @@ type BoardBead struct {
 	Tone   string `json:"tone,omitempty"`
 	Needs  bool   `json:"needs,omitempty"`
 	// Created is when it was filed, to break ties when ranking selectable beads.
-	Created time.Time `json:"created,omitzero"`
+	Created time.Time `json:"-"`
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
 	// Selectable: the lead may select it now. Seen is its content as the
@@ -244,49 +244,66 @@ func BeadLinks(id string, all []beadtype.Bead) (waitsOn, unlocks []Ref) {
 }
 
 // BoardDeps fills each open bead's WaitsOn and Unlocks from the blocks links
-// among open beads in all, and ranks the selectable Backlog beads: unblocked
-// first, then lower priority number, then more open beads waiting on it, then
-// oldest (Created). The top-ranked selectable bead has Next set.
+// among open beads in all, and ranks the selectable Backlog beads using
+// RankBoard.
 func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	res := slices.Clone(board)
 	open, waitsOn, unlocks := boardLinks(all)
-	var selectable []int
 	for i := range res {
 		res[i].WaitsOn = waitsOn[res[i].ID]
 		res[i].Unlocks = unlocks[res[i].ID]
-		res[i].Rank = 0
-		res[i].Next = false
-		if res[i].Column == ColBacklog && res[i].Selectable {
-			selectable = append(selectable, i)
+		if res[i].Created.IsZero() {
+			res[i].Created = open[res[i].ID].CreatedAt
 		}
 	}
-	created := func(b BoardBead) time.Time {
-		if !b.Created.IsZero() {
-			return b.Created
-		}
-		return open[b.ID].CreatedAt
-	}
-	blocked := func(b BoardBead) int {
-		if len(b.WaitsOn) > 0 {
+	return RankBoard([][]BoardBead{res})[0]
+}
+
+func compareSelectable(a, b BoardBead) int {
+	blocked := func(x BoardBead) int {
+		if len(x.WaitsOn) > 0 {
 			return 1
 		}
 		return 0
 	}
-	slices.SortFunc(selectable, func(i, j int) int {
-		a, b := res[i], res[j]
+	return cmp.Or(
+		cmp.Compare(blocked(a), blocked(b)),
+		cmp.Compare(a.Priority, b.Priority),
+		cmp.Compare(len(b.Unlocks), len(a.Unlocks)),
+		a.Created.Compare(b.Created),
+		cmp.Compare(a.ID, b.ID),
+	)
+}
+
+// RankBoard ranks selectable Backlog beads across every repo on the board:
+// unblocked first, then lower priority number, then more open beads waiting on
+// it, then oldest (Created). It sets a board-wide Rank (1 is next to select)
+// and marks the top-ranked bead Next.
+func RankBoard(repos [][]BoardBead) [][]BoardBead {
+	out := make([][]BoardBead, len(repos))
+	type loc struct{ r, i int }
+	var selectable []loc
+	for r, bs := range repos {
+		out[r] = slices.Clone(bs)
+		for i := range out[r] {
+			out[r][i].Rank = 0
+			out[r][i].Next = false
+			if out[r][i].Column == ColBacklog && out[r][i].Selectable {
+				selectable = append(selectable, loc{r, i})
+			}
+		}
+	}
+	slices.SortFunc(selectable, func(a, b loc) int {
 		return cmp.Or(
-			cmp.Compare(blocked(a), blocked(b)),
-			cmp.Compare(a.Priority, b.Priority),
-			cmp.Compare(len(b.Unlocks), len(a.Unlocks)),
-			created(a).Compare(created(b)),
-			cmp.Compare(a.ID, b.ID),
+			compareSelectable(out[a.r][a.i], out[b.r][b.i]),
+			cmp.Compare(a.r, b.r),
 		)
 	})
-	for pos, idx := range selectable {
-		res[idx].Rank = pos + 1
-		res[idx].Next = pos == 0
+	for pos, at := range selectable {
+		out[at.r][at.i].Rank = pos + 1
+		out[at.r][at.i].Next = pos == 0
 	}
-	return res
+	return out
 }
 
 // Ref names another bead.

@@ -485,3 +485,102 @@ func TestBoardDepsRanking(t *testing.T) {
 		})
 	}
 }
+
+func TestRankBoard(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	sel := func(id string, prio int, age time.Duration, unlocks int, blocked bool) BoardBead {
+		b := BoardBead{ID: id, Column: ColBacklog, Selectable: true, Priority: prio, Created: t0.Add(age)}
+		for range unlocks {
+			b.Unlocks = append(b.Unlocks, Ref{ID: "u"})
+		}
+		if blocked {
+			b.WaitsOn = []Ref{{ID: "pre"}}
+		}
+		return b
+	}
+	for _, tt := range []struct {
+		name      string
+		repos     [][]BoardBead
+		wantOrder []string // "repoIndex/id" in board-wide rank order
+	}{
+		{
+			name: "priority across repos",
+			repos: [][]BoardBead{
+				{sel("a-1", 2, 0, 2, false)},
+				{sel("b-1", 1, time.Hour, 0, false)},
+			},
+			wantOrder: []string{"1/b-1", "0/a-1"},
+		},
+		{
+			name: "unlocks then age across repos",
+			repos: [][]BoardBead{
+				{sel("old", 2, 0, 0, false), sel("unlocks-one", 2, 2*time.Hour, 1, false)},
+				{sel("newer", 2, time.Hour, 0, false), sel("unlocks-two", 2, 3*time.Hour, 2, false)},
+			},
+			wantOrder: []string{"1/unlocks-two", "0/unlocks-one", "0/old", "1/newer"},
+		},
+		{
+			name: "unblocked beats blocked across repos",
+			repos: [][]BoardBead{
+				{sel("blocked-p1", 1, 0, 1, true)},
+				{sel("open-p3", 3, time.Hour, 0, false)},
+			},
+			wantOrder: []string{"1/open-p3", "0/blocked-p1"},
+		},
+		{
+			name: "identical tie breaks by repo order",
+			repos: [][]BoardBead{
+				{sel("same", 2, 0, 0, false)},
+				{sel("same", 2, 0, 0, false)},
+			},
+			wantOrder: []string{"0/same", "1/same"},
+		},
+		{
+			name: "non-selectable and other columns unranked",
+			repos: [][]BoardBead{
+				{{ID: "u", Column: ColBacklog}, {ID: "s", Column: ColSelected, Selectable: true}},
+				{},
+			},
+			wantOrder: nil,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := RankBoard(tt.repos)
+			type entry struct {
+				key  string
+				rank int
+			}
+			var ranked []entry
+			var nexts []string
+			for r, bs := range got {
+				for _, b := range bs {
+					k := string(rune('0'+r)) + "/" + b.ID
+					if b.Next {
+						nexts = append(nexts, k)
+					}
+					if b.Rank > 0 {
+						ranked = append(ranked, entry{k, b.Rank})
+					}
+				}
+			}
+			slices.SortFunc(ranked, func(a, b entry) int { return a.rank - b.rank })
+			var gotOrder []string
+			for i, e := range ranked {
+				if e.rank != i+1 {
+					t.Errorf("rank gap: %s has rank %d, want %d", e.key, e.rank, i+1)
+				}
+				gotOrder = append(gotOrder, e.key)
+			}
+			if !slices.Equal(gotOrder, tt.wantOrder) {
+				t.Errorf("order = %v, want %v", gotOrder, tt.wantOrder)
+			}
+			var wantNext []string
+			if len(tt.wantOrder) > 0 {
+				wantNext = tt.wantOrder[:1]
+			}
+			if !slices.Equal(nexts, wantNext) {
+				t.Errorf("next = %v, want %v", nexts, wantNext)
+			}
+		})
+	}
+}

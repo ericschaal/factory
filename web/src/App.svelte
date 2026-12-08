@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { board, key, select, type Bead, type Result, type View } from "./api";
-  import { compareSelectable, nextKey, relationOf } from "./graph";
+  import { compareRank, nextKey, relationOf } from "./graph";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
@@ -105,7 +105,7 @@
 
   function inColumn(col: string): Item[] {
     const items = shown.flatMap((r) => r.beads.filter((b) => columnOf(r.name, b) === col).map((b) => ({ repo: r.name, bead: b })));
-    return items.sort((a, b) => rank(a.bead) - rank(b.bead) || (a.bead.selectable && b.bead.selectable ? compareSelectable(a, b) : 0));
+    return items.sort((a, b) => rank(a.bead) - rank(b.bead) || compareRank(a.bead, b.bead));
   }
 
   // The rest of the Backlog by epic: each epic with its beads, then the

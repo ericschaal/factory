@@ -7,29 +7,26 @@ export function waitsOnText(refs: Ref[] | undefined): { lead: string; more: numb
   return { lead: `Waits on ${refs[0].title || refs[0].id}`, more: refs.length - 1 };
 }
 
-export function compareSelectable(a: { repo: string; bead: Bead }, b: { repo: string; bead: Bead }): number {
-  if (a.repo === b.repo && a.bead.rank && b.bead.rank) return a.bead.rank - b.bead.rank;
-  const ab = (a.bead.waitsOn?.length ?? 0) > 0 ? 1 : 0;
-  const bb = (b.bead.waitsOn?.length ?? 0) > 0 ? 1 : 0;
-  if (ab !== bb) return ab - bb;
-  if (a.bead.priority !== b.bead.priority) return a.bead.priority - b.bead.priority;
-  const au = a.bead.unlocks?.length ?? 0;
-  const bu = b.bead.unlocks?.length ?? 0;
-  if (au !== bu) return bu - au;
-  const ac = a.bead.created ?? "";
-  const bc = b.bead.created ?? "";
-  if (ac !== bc) return ac.localeCompare(bc);
-  return a.bead.id.localeCompare(b.bead.id);
+export function compareRank(a: Bead, b: Bead): number {
+  const ar = a.rank || 0;
+  const br = b.rank || 0;
+  if (ar === br) return 0;
+  if (!ar) return 1;
+  if (!br) return -1;
+  return ar - br;
 }
 
-// One Backlog card gets "Next" when any bead is selectable, and none otherwise.
+// One Backlog card gets "Next" when any bead is selectable, and none otherwise,
+// following the server's board-wide Rank.
 export function nextKey(repos: RepoBeads[], columnOf: (repo: string, b: Bead) => string): string {
-  const candidates = repos.flatMap((r) =>
-    r.beads.filter((b) => columnOf(r.name, b) === "backlog" && b.selectable).map((b) => ({ repo: r.name, bead: b })),
-  );
-  if (!candidates.length) return "";
-  candidates.sort(compareSelectable);
-  return `${candidates[0].repo}/${candidates[0].bead.id}`;
+  let best: { repo: string; bead: Bead } | null = null;
+  for (const r of repos) {
+    for (const b of r.beads) {
+      if (columnOf(r.name, b) !== "backlog" || !b.selectable) continue;
+      if (!best || compareRank(b, best.bead) < 0) best = { repo: r.name, bead: b };
+    }
+  }
+  return best ? `${best.repo}/${best.bead.id}` : "";
 }
 
 export function relationOf(target: { repo: string; id: string }, active: { repo: string; bead: Bead } | null): Relation {

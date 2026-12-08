@@ -33,7 +33,6 @@ export type Bead = {
   unlocks?: Ref[];
   rank?: number;
   next?: boolean;
-  created?: string;
   updated: string;
 };
 

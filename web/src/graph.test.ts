@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, RepoBeads } from "./api.ts";
-import { nextKey, relationOf, waitsOnText } from "./graph.ts";
+import { compareRank, nextKey, relationOf, waitsOnText } from "./graph.ts";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   id,
@@ -28,32 +28,30 @@ test("waitsOnText", () => {
   assert.deepEqual(waitsOnText([{ id: "a", title: "" }]), { lead: "Waits on a", more: 0 });
 });
 
-test("nextKey picks one selectable backlog bead or none", () => {
+test("compareRank orders by server rank with unranked last", () => {
+  assert.equal(compareRank(bead("a"), bead("b")), 0);
+  assert.ok(compareRank(bead("a", { rank: 1 }), bead("b", { rank: 3 })) < 0);
+  assert.ok(compareRank(bead("a", { rank: 3 }), bead("b", { rank: 1 })) > 0);
+  assert.ok(compareRank(bead("a", { rank: 2 }), bead("b")) < 0);
+  assert.ok(compareRank(bead("a"), bead("b", { rank: 2 })) > 0);
+});
+
+test("nextKey picks the lowest-ranked selectable backlog bead or none", () => {
   const col = (_r: string, b: Bead) => b.column;
-  assert.equal(nextKey([{ name: "app", beads: [bead("a"), bead("b", { column: "selected", selectable: true })] }], col), "");
+  assert.equal(nextKey([{ name: "app", beads: [bead("a"), bead("b", { column: "selected", selectable: true, rank: 1 })] }], col), "");
 
   const repos: RepoBeads[] = [
-    {
-      name: "app",
-      beads: [
-        bead("second", { selectable: true, rank: 2, priority: 2 }),
-        bead("first", { selectable: true, rank: 1, next: true, priority: 2 }),
-      ],
-    },
+    { name: "a", beads: [bead("x", { selectable: true, rank: 2 }), bead("z", { selectable: true, rank: 4 })] },
+    { name: "b", beads: [bead("y", { selectable: true, rank: 1, next: true }), bead("w", { selectable: true, rank: 3 })] },
   ];
-  assert.equal(nextKey(repos, col), "app/first");
+  assert.equal(nextKey(repos, col), "b/y");
   // When the top one is optimistically moving to selected, the next rank wins.
   assert.equal(
-    nextKey(repos, (_r, b) => (b.id === "first" ? "selected" : b.column)),
-    "app/second",
+    nextKey(repos, (_r, b) => (b.id === "y" ? "selected" : b.column)),
+    "a/x",
   );
-
-  // Across multiple repos, still picks exactly one.
-  const multi: RepoBeads[] = [
-    { name: "a", beads: [bead("x", { selectable: true, rank: 1, next: true, priority: 2, created: "2026-12-08T08:00:00Z" })] },
-    { name: "b", beads: [bead("y", { selectable: true, rank: 1, next: true, priority: 1, created: "2026-12-08T09:00:00Z" })] },
-  ];
-  assert.equal(nextKey(multi, col), "b/y");
+  // Filtered to one repo, the subset preserves the server's order.
+  assert.equal(nextKey([repos[0]], col), "a/x");
 });
 
 test("relationOf highlights waitsOn and unlocks and dims others", () => {
