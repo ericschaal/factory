@@ -103,6 +103,21 @@ func TestImplementCheck(t *testing.T) {
 		{"escalate", "new", Worktree{Head: "s0", Clean: false}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: "escalate", Question: q}
 		}, ""},
+		{"escalate with then close", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: "escalate", Question: &Question{Ask: "?",
+				Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "Close it", Consequence: "nothing to build", Then: ThenClose}},
+				Pick:    "B", Why: "already on main"}}
+		}, ""},
+		{"escalate with two then close", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: "escalate", Question: &Question{Ask: "?",
+				Options: []Option{{Choice: "a", Consequence: "x", Then: ThenClose}, {Choice: "b", Consequence: "y", Then: ThenClose}},
+				Pick:    "A", Why: "w"}}
+		}, "another option already does close"},
+		{"escalate with then park", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: "escalate", Question: &Question{Ask: "?",
+				Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "Park it", Consequence: "later", Then: ThenPark}},
+				Pick:    "A", Why: "w"}}
+		}, "only the planner's questions park a bead"},
 		{"escalate without question", "new", moved, func(_ *ImplementInput, r *Implement) { *r = Implement{Outcome: "escalate"} }, "give a question"},
 		{"hand-up", "changes", Worktree{Head: "s1", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.HandUp = true

@@ -54,6 +54,9 @@ func TestPlanCheck(t *testing.T) {
 		{"a question in code", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
 			b.Questions[0].Proposal = "I'll call parseFlags()."
 		})}}, "reads as code"},
+		{"an option that parks", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
+			b.Questions[0].Options = []Option{{Choice: "Park it", Consequence: "later", Then: ThenPark}, {Choice: "Plan it again", Consequence: "x"}}
+		})}}, ""},
 		{"an option that closes", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
 			b.Questions[0].Options = []Option{{Choice: "Close it", Consequence: "done by #143", Then: ThenClose}, {Choice: "Plan it again", Consequence: "x"}}
 		})}}, ""},
