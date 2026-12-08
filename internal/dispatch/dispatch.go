@@ -131,10 +131,11 @@ type Dispatcher struct {
 	// unobservedLast is, by repo, the stage:merge beads that failed to
 	// observe on its last tick (pipeline.MergeHeldNotice).
 	unobservedLast map[string][]string
-	// Backlog refinement: rounds going, by repo, and each repo's last round.
-	refines    map[string]*refineRun
+	// Planning rounds going (backlog refinement and replan), by repo, and
+	// each repo's last refinement round.
+	planning   map[string]*planningRun
 	refineLast map[string]pipeline.LastRefine
-	refineWG   sync.WaitGroup
+	planningWG sync.WaitGroup
 	// Usage-limit probes, by scope: when each was last probed (or paused),
 	// and the probes going.
 	probedAt map[string]time.Time
@@ -155,7 +156,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
-		refines:        map[string]*refineRun{}, refineLast: map[string]pipeline.LastRefine{},
+		planning:       map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 }
 

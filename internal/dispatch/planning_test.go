@@ -1,0 +1,382 @@
+package dispatch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
+)
+
+func TestFreeSlotsAndHasFreeSlot(t *testing.T) {
+	rA := &Repo{Name: "repo-a"}
+	rB := &Repo{Name: "repo-b"}
+	refinedBead := &beads.Bead{ID: "b-ref", Labels: []string{pipeline.Refined}}
+	plainBead := &beads.Bead{ID: "b-plain"}
+
+	cases := []struct {
+		name      string
+		globalCap int
+		repoCap   int
+		runs      map[string]*liveRun
+		planning  map[string]*planningRun
+		want      pipeline.Slots
+		wantFree  bool
+	}{
+		{
+			name:      "all free",
+			globalCap: 3, repoCap: 2,
+			want:     pipeline.Slots{Global: 3, Repo: 2},
+			wantFree: true,
+		},
+		{
+			name:      "repo cap full from live runs",
+			globalCap: 3, repoCap: 1,
+			runs: map[string]*liveRun{
+				"r1": {repo: rA, bead: refinedBead},
+			},
+			want:     pipeline.Slots{Global: 2, Repo: 0, Refined: 1},
+			wantFree: false,
+		},
+		{
+			name:      "global cap full from other repo",
+			globalCap: 1, repoCap: 2,
+			runs: map[string]*liveRun{
+				"r1": {repo: rB, bead: refinedBead},
+			},
+			want:     pipeline.Slots{Global: 0, Repo: 2, Refined: 0},
+			wantFree: false,
+		},
+		{
+			name:      "planning round in this repo consumes both",
+			globalCap: 2, repoCap: 1,
+			planning: map[string]*planningRun{rA.Name: {}},
+			want:     pipeline.Slots{Global: 1, Repo: 0},
+			wantFree: false,
+		},
+		{
+			name:      "planning round in other repo consumes global only",
+			globalCap: 2, repoCap: 1,
+			planning: map[string]*planningRun{rB.Name: {}},
+			want:     pipeline.Slots{Global: 1, Repo: 1},
+			wantFree: true,
+		},
+		{
+			name:      "mixed runs and planning",
+			globalCap: 4, repoCap: 3,
+			runs: map[string]*liveRun{
+				"r1": {repo: rA, bead: refinedBead},
+				"r2": {repo: rA, bead: plainBead},
+			},
+			planning: map[string]*planningRun{rB.Name: {}},
+			want:     pipeline.Slots{Global: 1, Repo: 1, Refined: 1},
+			wantFree: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := New(&config.Global{RepoCap: tc.repoCap}, []*Repo{rA, rB}, nil, nil, nil)
+			if tc.runs != nil {
+				d.runs = tc.runs
+			}
+			if tc.planning != nil {
+				d.planning = tc.planning
+			}
+			ctrl := &config.Control{Cap: tc.globalCap}
+			if got := d.freeSlots(rA, ctrl); got != tc.want {
+				t.Errorf("freeSlots = %+v, want %+v", got, tc.want)
+			}
+			if got := d.hasFreeSlot(rA, ctrl); got != tc.wantFree {
+				t.Errorf("hasFreeSlot = %v, want %v", got, tc.wantFree)
+			}
+		})
+	}
+}
+
+func TestPlanningTurns(t *testing.T) {
+	rawOK := json.RawMessage(`{"ok":true}`)
+	rawBad := json.RawMessage(`{"ok":false}`)
+	limitErr := &agentrun.LimitError{Model: "sonnet"}
+
+	cases := []struct {
+		name      string
+		model     string
+		results   []agentrun.Result
+		accept    func(turn int, raw []byte, session string) (bool, error)
+		wantEnd   planningEnd
+		wantTurns int
+		wantErr   string
+	}{
+		{
+			name:      "accepted first turn",
+			model:     "claude:sonnet",
+			results:   []agentrun.Result{{Structured: rawOK}},
+			accept:    func(int, []byte, string) (bool, error) { return true, nil },
+			wantEnd:   planningApplied,
+			wantTurns: 1,
+		},
+		{
+			name:  "repaired after validation error",
+			model: "claude:sonnet",
+			results: []agentrun.Result{
+				{Structured: rawBad},
+				{Structured: rawOK},
+			},
+			accept: func(turn int, _ []byte, _ string) (bool, error) {
+				if turn == 1 {
+					return false, errors.New("bad move")
+				}
+				return true, nil
+			},
+			wantEnd:   planningApplied,
+			wantTurns: 2,
+		},
+		{
+			name:  "repaired after missing result",
+			model: "claude:sonnet",
+			results: []agentrun.Result{
+				{},
+				{Structured: rawOK},
+			},
+			accept:    func(int, []byte, string) (bool, error) { return true, nil },
+			wantEnd:   planningApplied,
+			wantTurns: 2,
+		},
+		{
+			name:      "exhausts max repairs",
+			model:     "claude:sonnet",
+			results:   []agentrun.Result{{Structured: rawBad}},
+			accept:    func(int, []byte, string) (bool, error) { return false, errors.New("still invalid") },
+			wantEnd:   planningRejected,
+			wantTurns: pipeline.MaxRepairs + 1,
+			wantErr:   "still invalid",
+		},
+		{
+			name:    "apply error does not retry",
+			model:   "claude:sonnet",
+			results: []agentrun.Result{{Structured: rawOK}},
+			accept:  func(int, []byte, string) (bool, error) { return true, errors.New("filing failed") },
+			wantEnd: planningApplyErr, wantTurns: 1, wantErr: "filing failed",
+		},
+		{
+			name:    "killed stops immediately",
+			model:   "claude:sonnet",
+			results: []agentrun.Result{{Killed: true}},
+			accept:  func(int, []byte, string) (bool, error) { return false, errors.New("unexpected") },
+			wantEnd: planningKilled, wantTurns: 1,
+		},
+		{
+			name:    "usage limit stops immediately",
+			model:   "claude:sonnet",
+			results: []agentrun.Result{{Err: limitErr}},
+			accept:  func(int, []byte, string) (bool, error) { return false, errors.New("unexpected") },
+			wantEnd: planningLimit, wantTurns: 1,
+		},
+		{
+			name:      "unknown backend fails to start",
+			model:     "unknown:model",
+			wantEnd:   planningStartErr,
+			wantTurns: 0,
+			wantErr:   "no agent backend",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Repo{Name: "demo"}
+			be := &fakeBackend{}
+			call := 0
+			be.script = func(agent.Spec) script {
+				i := min(call, len(tc.results)-1)
+				call++
+				return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+					return tc.results[i]
+				}
+			}
+			d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
+			d.planning[r.Name] = &planningRun{}
+
+			acceptCalls := 0
+			var gotSession string
+			res, end, err := d.planningTurns(context.Background(), r, tc.model, agent.Spec{Skill: "refine-backlog", Prompt: "initial"},
+				func(raw []byte, session string) (bool, error) {
+					acceptCalls++
+					gotSession = session
+					return tc.accept(acceptCalls, raw, session)
+				})
+			if end != tc.wantEnd {
+				t.Errorf("end = %v, want %v (err=%v)", end, tc.wantEnd, err)
+			}
+			if acceptCalls > 0 && gotSession != "session-1" {
+				t.Errorf("accept session = %q, want session-1", gotSession)
+			}
+			if len(be.specs) != tc.wantTurns {
+				t.Errorf("turns = %d, want %d", len(be.specs), tc.wantTurns)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("err = %v, want substring %q", err, tc.wantErr)
+				}
+			}
+			if tc.wantTurns > 1 && len(be.specs) > 1 {
+				if !be.specs[1].Resume || be.specs[1].SessionID != "session-1" {
+					t.Errorf("repair turn spec = %+v, want Resume with session-1", be.specs[1])
+				}
+				if be.specs[1].Skill != "" {
+					t.Errorf("repair turn skill = %q, want empty", be.specs[1].Skill)
+				}
+				if be.specs[1].Prompt == "initial" || be.specs[1].Prompt == "" {
+					t.Errorf("repair turn prompt = %q, want repair prompt", be.specs[1].Prompt)
+				}
+			}
+			if tc.wantEnd == planningLimit {
+				var got *agentrun.LimitError
+				if !errors.As(res.Err, &got) {
+					t.Errorf("res.Err = %v, want *agentrun.LimitError", res.Err)
+				}
+			}
+		})
+	}
+}
+
+func TestStartAndStopPlanning(t *testing.T) {
+	r := &Repo{Name: "demo"}
+	started := make(chan struct{})
+	be := &fakeBackend{script: func(agent.Spec) script {
+		return func(_ context.Context, _ agent.Spec, killed <-chan struct{}) agentrun.Result {
+			close(started)
+			<-killed
+			return agentrun.Result{Killed: true}
+		}
+	}}
+	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
+
+	var gotEnd planningEnd
+	d.startPlanning(r, func(ctx context.Context) {
+		_, gotEnd, _ = d.planningTurns(ctx, r, "claude:sonnet", agent.Spec{Skill: "refine-backlog"}, func([]byte, string) (bool, error) {
+			return true, nil
+		})
+	})
+	<-started
+	if d.planningCount(r) != 1 || d.planningCount(nil) != 1 {
+		t.Fatalf("planningCount while running: repo=%d all=%d, want 1", d.planningCount(r), d.planningCount(nil))
+	}
+	d.stopPlanning()
+	if gotEnd != planningKilled {
+		t.Errorf("end = %v, want planningKilled", gotEnd)
+	}
+	if d.planningCount(r) != 0 || d.planningCount(nil) != 0 {
+		t.Errorf("planningCount after stop: repo=%d all=%d, want 0", d.planningCount(r), d.planningCount(nil))
+	}
+}
+
+func TestPreparePlanningWS(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	tmp := t.TempDir()
+	remote := filepath.Join(tmp, "remote.git")
+	repoDir := filepath.Join(tmp, "repo")
+	other := filepath.Join(tmp, "other")
+	mirror := filepath.Join(tmp, "mirror.git")
+
+	run(t, tmp, "git", "init", "-q", "--bare", "-b", "main", remote)
+	run(t, tmp, "git", "clone", "-q", remote, repoDir)
+	run(t, repoDir, "git", "config", "user.name", "Test")
+	run(t, repoDir, "git", "config", "user.email", "t@example.com")
+	writeFile(t, filepath.Join(repoDir, "a.txt"), "one\n")
+	run(t, repoDir, "git", "add", "a.txt")
+	run(t, repoDir, "git", "commit", "-qm", "init")
+	run(t, repoDir, "git", "push", "-q", "origin", "main")
+
+	// Push a newer commit from another clone that the host checkout doesn't have yet.
+	run(t, tmp, "git", "clone", "-q", remote, other)
+	run(t, other, "git", "config", "user.name", "Test")
+	run(t, other, "git", "config", "user.email", "t@example.com")
+	writeFile(t, filepath.Join(other, "fresh.txt"), "fresh\n")
+	run(t, other, "git", "add", "fresh.txt")
+	run(t, other, "git", "commit", "-qm", "fresh")
+	run(t, other, "git", "push", "-q", "origin", "main")
+
+	ws := newFakeWorkspace(t.TempDir())
+	cfg := &config.Repo{}
+	cfg.Repo.DefaultBranch = "main"
+	r := &Repo{
+		Name:   "demo",
+		Path:   repoDir,
+		Mirror: mirror,
+		Cfg:    cfg,
+		Git:    &gitx.Repo{Dir: repoDir},
+	}
+	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+	d.Workspace = ws
+
+	// Leave a stale file in the planning workspace to verify it is replaced cleanly.
+	stalePath := filepath.Join(ws.RepoDir(refineWS(r)), "stale.txt")
+	writeFile(t, stalePath, "stale\n")
+
+	id, err := d.preparePlanningWS(context.Background(), r)
+	if err != nil {
+		t.Fatalf("preparePlanningWS: %v", err)
+	}
+	if id != refineWS(r) {
+		t.Errorf("workspace id = %q, want %q", id, refineWS(r))
+	}
+	if _, err := os.Stat(stalePath); err == nil {
+		t.Error("stale file survived preparePlanningWS")
+	}
+	if _, err := os.Stat(filepath.Join(ws.RepoDir(id), "fresh.txt")); err != nil {
+		t.Errorf("fresh commit missing in planning workspace: %v", err)
+	}
+}
+
+func TestReplanFailedUsesDispatcherNow(t *testing.T) {
+	dir := t.TempDir()
+	beadJSON, err := json.Marshal([]beads.Bead{{
+		ID:     "t-1",
+		Title:  "Replan me",
+		Status: beads.StatusOpen,
+		Labels: []string{beads.Replan},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bd")
+	script := "#!/bin/sh\nif [ \"$1\" = \"show\" ]; then\ncat <<'EOF'\n" + string(beadJSON) + "\nEOF\nfi\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
+	var recorded runrec.Doc
+	r := &Repo{
+		Name: "demo",
+		Path: dir,
+		Cfg:  &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:sonnet"}}},
+		BD:   &beads.Client{Dir: dir, Bin: bin},
+		onRecord: func(_ string, doc runrec.Doc) {
+			recorded = doc
+		},
+	}
+	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+	d.Now = func() time.Time { return fixed }
+
+	if err := d.replanFailed(context.Background(), r, "t-1", "run-replan-1", "plan did not hold"); err != nil {
+		t.Fatalf("replanFailed: %v", err)
+	}
+	if !recorded.Started.Equal(fixed) || !recorded.Ended.Equal(fixed) {
+		t.Errorf("record times = (%v, %v), want both %v", recorded.Started, recorded.Ended, fixed)
+	}
+}

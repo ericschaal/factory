@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -41,5 +43,25 @@ func TestActionUpdate(t *testing.T) {
 				t.Errorf("actionUpdate(%T) = %+v, want %+v", c.act, got, c.want)
 			}
 		})
+	}
+}
+
+func TestWriteRunFiles(t *testing.T) {
+	r := &Repo{Name: "demo", Path: t.TempDir()}
+	want := map[string]string{
+		"brief.md": "# Brief\nhello\n",
+		"job.json": `{"skill":"implement-bead"}`,
+	}
+	if err := writeRunFiles(r, "run-1", want); err != nil {
+		t.Fatalf("writeRunFiles: %v", err)
+	}
+	for name, body := range want {
+		got, err := os.ReadFile(filepath.Join(runDir(r, "run-1"), name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if string(got) != body {
+			t.Errorf("%s = %q, want %q", name, got, body)
+		}
 	}
 }
