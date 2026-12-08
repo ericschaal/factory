@@ -138,6 +138,85 @@ func TestActions(t *testing.T) {
 	}
 }
 
+func TestEmptyCommit(t *testing.T) {
+	const (
+		branch   = "bead/factory-oaqu"
+		head     = "1111111111111111111111111111111111111111"
+		tree     = "2222222222222222222222222222222222222222"
+		newHead  = "3333333333333333333333333333333333333333"
+		message  = "Start CI again"
+		getCall  = "api repos/{owner}/{repo}/git/commits/" + head
+		postCall = "api -X POST repos/{owner}/{repo}/git/commits -f message=" + message + " -f tree=" + tree + " -f parents[]=" + head
+		patCall  = "api -X PATCH repos/{owner}/{repo}/git/refs/heads/" + branch + " -f sha=" + newHead + " -F force=false"
+	)
+
+	t.Run("creates commit and moves branch without force", func(t *testing.T) {
+		gh, f := newFake(t, map[string]string{
+			"'" + getCall + "'":  `{"sha":"` + head + `","tree":{"sha":"` + tree + `"}}`,
+			"'" + postCall + "'": `{"sha":"` + newHead + `"}`,
+			"'" + patCall + "'":  `{"ref":"refs/heads/` + branch + `","object":{"sha":"` + newHead + `"}}`,
+		})
+		got, err := gh.EmptyCommit(ctx, branch, head, message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != newHead {
+			t.Errorf("sha = %q, want %q", got, newHead)
+		}
+		wantCalls := []string{getCall, postCall, patCall}
+		if !reflect.DeepEqual(f.calls(), wantCalls) {
+			t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(f.calls(), "\n"), strings.Join(wantCalls, "\n"))
+		}
+	})
+
+	t.Run("head moved fails without moving branch", func(t *testing.T) {
+		gh, f := newFake(t, map[string]string{
+			"'" + getCall + "'":  `{"sha":"` + head + `","tree":{"sha":"` + tree + `"}}`,
+			"'" + postCall + "'": `{"sha":"` + newHead + `"}`,
+			"'" + patCall + "'":  "!gh: Update is not a fast forward (HTTP 422)",
+		})
+		got, err := gh.EmptyCommit(ctx, branch, head, message)
+		if err == nil || !strings.Contains(err.Error(), "not a fast forward") {
+			t.Fatalf("got (%q, %v), want non-fast-forward error", got, err)
+		}
+		if got != "" {
+			t.Errorf("sha = %q, want empty on error", got)
+		}
+		if Transient(err) {
+			t.Errorf("422 head-moved classified as transient: %v", err)
+		}
+		wantCalls := []string{getCall, postCall, patCall}
+		if !reflect.DeepEqual(f.calls(), wantCalls) {
+			t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(f.calls(), "\n"), strings.Join(wantCalls, "\n"))
+		}
+	})
+
+	t.Run("commit without tree stops before moving branch", func(t *testing.T) {
+		gh, f := newFake(t, map[string]string{
+			"'" + getCall + "'": `{"sha":"` + head + `","tree":{}}`,
+		})
+		if _, err := gh.EmptyCommit(ctx, branch, head, message); err == nil {
+			t.Fatal("expected error for commit without tree")
+		}
+		if len(f.calls()) != 1 {
+			t.Errorf("calls = %q, want only the commit read", f.calls())
+		}
+	})
+
+	t.Run("missing arguments", func(t *testing.T) {
+		gh, _ := newFake(t, map[string]string{})
+		for _, tc := range [][3]string{
+			{"", head, message},
+			{branch, "", message},
+			{branch, head, ""},
+		} {
+			if _, err := gh.EmptyCommit(ctx, tc[0], tc[1], tc[2]); err == nil {
+				t.Errorf("EmptyCommit(%q, %q, %q) succeeded, want error", tc[0], tc[1], tc[2])
+			}
+		}
+	})
+}
+
 func TestBodiesGoOnStdin(t *testing.T) {
 	body := "verdict: merge\n\n\"quoted\" `code` $HOME"
 	gh, f := newFake(t, map[string]string{
