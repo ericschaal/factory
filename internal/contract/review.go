@@ -54,6 +54,14 @@ type Criterion struct {
 	Text string `json:"text"`
 }
 
+// Review verdicts. VerdictNone is a stored review that gave no verdict.
+const (
+	VerdictMerge    = "merge"
+	VerdictChanges  = "changes"
+	VerdictEscalate = "escalate"
+	VerdictNone     = "none"
+)
+
 // Review is a review run's result.
 type Review struct {
 	Verdict   string           `json:"verdict" enum:"merge,changes,escalate" desc:"merge: every criterion met and nothing open. changes: at least one open item. escalate: the lead must decide (question required)."`
@@ -125,7 +133,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 	unmet := slices.ContainsFunc(r.Criteria, func(c CriterionCheck) bool { return !c.Met })
 	open := slices.ContainsFunc(r.Earlier, func(c EarlierCheck) bool { return !c.Fixed })
 	switch r.Verdict {
-	case "merge":
+	case VerdictMerge:
 		if len(in.Criteria) == 0 && strings.TrimSpace(in.Answer) == "" {
 			add("/verdict: merge needs acceptance criteria to check, and the brief has none: escalate")
 		}
@@ -138,12 +146,12 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		if len(r.Changes) > 0 {
 			add("/verdict: merge with changes listed; use changes")
 		}
-	case "changes":
+	case VerdictChanges:
 		if !open && len(r.Changes) == 0 {
 			add("/verdict: changes with no open earlier item and no new change; use merge")
 		}
 	}
-	if (r.Verdict == "escalate") != (r.Question != nil) {
+	if (r.Verdict == VerdictEscalate) != (r.Question != nil) {
 		add("/question: give a question with verdict escalate, and only then")
 	}
 	if r.Question != nil {
@@ -174,7 +182,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 			add("%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier review passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
 		}
 	}
-	if r.Verdict != "merge" && len(r.Followups) > 0 {
+	if r.Verdict != VerdictMerge && len(r.Followups) > 0 {
 		add("/followups: only a merge verdict names follow-ups; leave them empty and put anything worth saying in notes")
 	}
 	checkFollowups(r.Followups, &errs)
@@ -219,12 +227,21 @@ type ReviewRecord struct {
 	Notes     string           `json:"notes,omitempty"`
 }
 
+// Reviewed reports whether the record holds a verdict.
+func (rr ReviewRecord) Reviewed() bool {
+	switch rr.Verdict {
+	case "", VerdictNone:
+		return false
+	}
+	return true
+}
+
 // Handoff is the record's short summary for the next run.
 func (rr ReviewRecord) Handoff() string {
 	switch rr.Verdict {
-	case "merge":
+	case VerdictMerge:
 		return "approved"
-	case "escalate":
+	case VerdictEscalate:
 		if rr.Question != nil {
 			return "escalated: " + oneLine(rr.Question.Proposal)
 		}
