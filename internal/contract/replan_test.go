@@ -10,9 +10,11 @@ func TestReplanBrief(t *testing.T) {
 		Description: "Export runs.\n\n## Open questions\n\n1. stale", Round: 1,
 		Questions: []Question{{Proposal: "I'll use CSV.", Ask: "CSV or JSON?", Options: []Option{{Choice: "CSV", Consequence: "sheets"}, {Choice: "JSON", Consequence: "scripts"}}, Pick: "A", Why: "people asked."}},
 		Answer:    "The lead's answers for the planner:\n\n1. CSV or JSON?\n   B) JSON\n",
-		Epic:      "e-1 — History", Siblings: []string{"b-2 — Show history"}}
+		Epic:      "e-1 — History", Siblings: []string{"b-2 — Show history"},
+		Children: []string{"b-1.1 — Export as CSV (closed)", "b-1.2 — Export as JSON"}}
 	got := in.Brief()
-	for _, want := range []string{"# Replan b-1", "round 1 of 2", "Export runs.", "1. I'll use CSV.\n\nCSV or JSON?", "A) CSV: sheets", "## The lead's answers\n\n1. CSV or JSON?\n   B) JSON", "## Its epic: e-1 — History", "- b-2 — Show history"} {
+	for _, want := range []string{"# Replan b-1", "round 1 of 2", "Export runs.", "1. I'll use CSV.\n\nCSV or JSON?", "A) CSV: sheets", "## The lead's answers\n\n1. CSV or JSON?\n   B) JSON", "## Its epic: e-1 — History", "- b-2 — Show history",
+		"## Its children, already filed\n- b-1.1 — Export as CSV (closed)\n- b-1.2 — Export as JSON\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("brief lacks %q:\n%s", want, got)
 		}
