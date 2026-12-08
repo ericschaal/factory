@@ -103,9 +103,10 @@ only with a weakened test, or when it fails for a reason outside the bead
   numbered criterion (or the `derived` ones), and your reversible `choices`.
 - **flaky**: as above; nothing committed.
 - **escalate**: only for a goal, scope or risk decision; how to build it is
-  yours, recorded in `choices`. Read `../../shared/team-lead.md` (relative to
-  this skill's base directory) for when and how to ask. Your commits stay in
-  the worktree.
+  yours, recorded in `choices`. If the change is already on the base branch
+  and there is nothing to commit, offer an option with `then: close`. Read
+  `../../shared/team-lead.md` (relative to this skill's base directory) for
+  when and how to ask. Your commits stay in the worktree.
 - **advanced**: only when the brief has a Hand-up section. Return it once
   you have read the code and found a difficulty that needs more reasoning
   than you can give (subtle concurrency, a change whose correctness you
