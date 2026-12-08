@@ -127,8 +127,8 @@ func (w Write) String() string {
 	d := w.Doc()
 	var b strings.Builder
 	b.WriteString(headline(d))
-	if d.Outcome != "" && d.Outcome != d.Mode {
-		b.WriteString(" → " + d.Outcome)
+	if o := d.Outcome; o != "" && o != d.Mode {
+		b.WriteString(" → " + o)
 	}
 	b.WriteString("\n")
 	if h := d.Handoff; h != "" {

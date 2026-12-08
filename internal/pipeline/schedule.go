@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
@@ -60,8 +61,8 @@ func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candida
 	}
 	// While other new work waits, refinement's beads keep one run going and
 	// start no more: they fill only slots nothing else wants.
-	refined := func(c Candidate) bool { return c.Start.Mode == "new" && c.Bead.Has(Refined) }
-	othersWait := slices.ContainsFunc(cands, func(c Candidate) bool { return c.Start.Mode == "new" && !c.Bead.Has(Refined) })
+	refined := func(c Candidate) bool { return c.Start.Mode == contract.ModeNew && c.Bead.Has(Refined) }
+	othersWait := slices.ContainsFunc(cands, func(c Candidate) bool { return c.Start.Mode == contract.ModeNew && !c.Bead.Has(Refined) })
 	refinedRuns := s.Refined
 	var out []Candidate
 	for _, c := range cands {
@@ -72,7 +73,7 @@ func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candida
 			continue
 		}
 		area := c.Bead.Area()
-		if c.Start.Mode == "new" && area != "" && busy[area] {
+		if c.Start.Mode == contract.ModeNew && area != "" && busy[area] {
 			continue
 		}
 		if c.Bead.Has(Refined) {
