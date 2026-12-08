@@ -46,15 +46,18 @@ Go through the request with this list and note each gap:
 - **Risk.** Does it touch anything on the risk list below?
 - **Worth.** Might the lead not want part of it once they see what it costs?
 
-How to build it is yours, never a gap: the approach, the files, names,
-where a section or option goes, tests and edge cases go into the bead's
-design. So is anything the repo's rules or existing behaviour already
-settle: follow them and say so on the bead. The lead has not read the code
-and you have.
+A question to the lead asks only **what** to build or **whether** (goal,
+scope, or risk the lead accepts), never **how** to build it. Any choice about
+how to build it — approach, mechanism, files, names, where a section or option
+goes, tests and edge cases — is yours to make and record in the bead's design.
+So is anything the repo's rules or existing behaviour already settle: follow
+them and say so on the bead.
 
 ## Ask in rounds
 
-Ask only about goal, scope and risk, and only what reading could not settle.
+Ask only what to build or whether (goal, scope and risk), never how to build
+it, and only what reading could not settle. Read `../../shared/team-lead.md`
+(relative to this skill's base directory) for when and how to ask.
 Before you ask, file what you have: each bead that needs no answer as
 ready, and each bead that waits on one as not ready, with its questions in
 the bead's `questions`. A question then outlives the conversation if the
@@ -64,7 +67,8 @@ answers come back to you to replan the bead (the replan mode below).
 Each filed question is the decision and why it matters (`ask`), what you
 will do if the lead says OK (`proposal`), two or three options, one of them
 the proposal, and which one you pick and why. Write the proposal and the
-options for a lead who has not read the code. Never put the questions in the
+options without relying on the code's internals (and never code names in
+`proposal`). Never put the questions in the
 description: the factory shows them there for people. Never use the title or
 the description to talk to the lead either: the title says the change, and
 anything you want from the lead is a question.
@@ -114,6 +118,20 @@ Put the beads under an epic only when they make one result together, so that
 dropping any one of them leaves the request unmet; an epic is never ready
 itself. Add a dependency only when one bead's code must merge before the
 other can be built; beads that merely belong together have none.
+
+## Descriptions
+
+The reader is a software developer who knows the project and its goals, not
+its internals: high-level and general technical terms are fine, the project's
+own function, file and type names are not. Every description you write or
+rewrite opens with two lines for that reader, then a blank line, then the
+detail:
+
+- `You get:` — the outcome for the lead.
+- `Watch out:` — the cost or risk in plain words, or `nothing notable`.
+
+Keep the project's own file, function and type names in `design`, not in those
+opening lines.
 
 ## The bar for ready
 
@@ -169,13 +187,16 @@ need that, say so and leave it out.
   to. Either the lead answered its questions on the board, or the bead was
   sent with nothing from the lead (the lead pressed Plan it, or refinement
   judged it worth doing next). The argument is a brief: the bead, the
-  questions you asked and the lead's answers and note if any, the round, and
-  its epic. Read the
+  questions you asked and the lead's answers and note if any, the round, its
+  epic and its children. Read the
   checkout as usual; you have no factory tools. Return the plan as your
   result, in the plan's schema, and the factory files it.
   - Groom only that bead, by its `id`. If the answers make it too big for
     one PR, make it an epic and file the slices under it; touch no other
     bead.
+  - Its children, open or closed, are slices already filed or built: never
+    file a bead that one of them covers. File only what no child covers; if
+    they cover it all, groom the bead to say so, or ask whether to close it.
   - Record each answer where it shapes the bead (description, design or
     criteria), so the implementer never needs the questions, and drop the
     question.

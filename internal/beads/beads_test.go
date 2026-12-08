@@ -5,8 +5,48 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
+
+// TestEditType runs Edit on a stand-in bd that records its arguments, one per
+// line.
+func TestEditType(t *testing.T) {
+	cases := []struct {
+		name     string
+		typ      string
+		wantType string // "" when no --type should be passed
+	}{
+		{name: "type set", typ: "epic", wantType: "epic"},
+		{name: "type empty", typ: ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, rec := filepath.Join(dir, "bd"), filepath.Join(dir, "args")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+rec+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s := Spec{Title: "A bead", Type: c.typ, Parent: "t-p"}
+			if err := (&Client{Bin: bin}).Edit(t.Context(), "eric", "t-x", s, nil); err != nil {
+				t.Fatal(err)
+			}
+			out, err := os.ReadFile(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			i := slices.Index(args, "--type")
+			switch {
+			case c.wantType == "" && i >= 0:
+				t.Errorf("Edit passed --type with type empty: %q", args)
+			case c.wantType != "" && (i < 0 || i+1 >= len(args) || args[i+1] != c.wantType):
+				t.Errorf("Edit args %q, want --type %s", args, c.wantType)
+			}
+		})
+	}
+}
 
 // TestShowNotFound runs Show on a stand-in bd that replays recorded output.
 // testdata/show-not-found.json is the stdout of `bd show <unknown id> --json`
@@ -79,5 +119,148 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	}
 	if ns, err := c.Comments(t.Context(), id); err != nil || len(ns) != 1 || ns[0].Text != "line one\nline two" || ns[0].Author != "eric" {
 		t.Errorf("Comments = %+v, %v", ns, err)
+	}
+}
+
+func TestEditDeps(t *testing.T) {
+	cases := []struct {
+		name      string
+		existing  string // JSON output of `bd dep list --direction down --json`
+		deps      []string
+		failCmd   string // subcommand prefix to fail (e.g. "dep list", "dep remove", "dep add")
+		wantCalls []string
+		wantErr   bool
+	}{
+		{
+			name:      "no deps skips dep list",
+			existing:  `[{"id":"t-1","dependency_type":"discovered-from"}]`,
+			wantCalls: []string{"--actor dispatcher update t-2"},
+		},
+		{
+			name:     "new dep adds blocks",
+			existing: `[]`,
+			deps:     []string{"t-1"},
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+				"--actor dispatcher dep add t-2 t-1",
+			},
+		},
+		{
+			name:     "replaces discovered-from with blocks",
+			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
+			deps:     []string{"t-1"},
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+				"--actor dispatcher dep remove t-2 t-1",
+				"--actor dispatcher dep add t-2 t-1",
+			},
+		},
+		{
+			name:     "replaces another non-blocks link",
+			existing: `[{"id":"t-1","dependency_type":"related"}]`,
+			deps:     []string{"t-1"},
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+				"--actor dispatcher dep remove t-2 t-1",
+				"--actor dispatcher dep add t-2 t-1",
+			},
+		},
+		{
+			name:     "leaves existing blocks link as is",
+			existing: `[{"id":"t-1","dependency_type":"blocks"}]`,
+			deps:     []string{"t-1"},
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+			},
+		},
+		{
+			name:     "mixed and duplicate deps",
+			existing: `[{"id":"t-1","dependency_type":"discovered-from"},{"id":"t-3","dependency_type":"blocks"}]`,
+			deps:     []string{"t-1", "t-3", "t-4", "t-1"},
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+				"--actor dispatcher dep remove t-2 t-1",
+				"--actor dispatcher dep add t-2 t-1",
+				"--actor dispatcher dep add t-2 t-4",
+			},
+		},
+		{
+			name:    "dep list fails",
+			deps:    []string{"t-1"},
+			failCmd: "dep list",
+			wantErr: true,
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+			},
+		},
+		{
+			name:     "dep remove fails",
+			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
+			deps:     []string{"t-1"},
+			failCmd:  "--actor dispatcher dep remove",
+			wantErr:  true,
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+				"--actor dispatcher dep remove t-2 t-1",
+			},
+		},
+		{
+			name:     "dep add fails",
+			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
+			deps:     []string{"t-1"},
+			failCmd:  "--actor dispatcher dep add",
+			wantErr:  true,
+			wantCalls: []string{
+				"--actor dispatcher update t-2",
+				"dep list t-2 --direction down --json",
+				"--actor dispatcher dep remove t-2 t-1",
+				"--actor dispatcher dep add t-2 t-1",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "calls.log")
+			existingPath := filepath.Join(dir, "deps.json")
+			if err := os.WriteFile(existingPath, []byte(c.existing), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(dir, "bd")
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" = \"--actor\" ] && [ \"$3\" = \"update\" ]; then\n" +
+				"  printf '%s %s %s %s\\n' \"$1\" \"$2\" \"$3\" \"$4\" >> '" + logPath + "'\n" +
+				"else\n" +
+				"  printf '%s\\n' \"$*\" >> '" + logPath + "'\n" +
+				"fi\n"
+			if c.failCmd != "" {
+				script += "case \"$*\" in '" + c.failCmd + "'*) echo 'boom' >&2; exit 1;; esac\n"
+			}
+			script += "if [ \"$1\" = \"dep\" ] && [ \"$2\" = \"list\" ]; then\n" +
+				"  cat '" + existingPath + "'\n" +
+				"fi\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := (&Client{Bin: bin}).Edit(t.Context(), "dispatcher", "t-2", Spec{Title: "T", Deps: c.deps}, nil)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("Edit() error = %v, wantErr %v", err, c.wantErr)
+			}
+			raw, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if !slices.Equal(got, c.wantCalls) {
+				t.Errorf("bd calls =\n  %q\nwant:\n  %q", got, c.wantCalls)
+			}
+		})
 	}
 }
