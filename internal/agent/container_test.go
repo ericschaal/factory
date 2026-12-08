@@ -112,6 +112,119 @@ func TestAgyContainerArgs(t *testing.T) {
 	}
 }
 
+// A codex run in a container has every permission, Codex's home from the run
+// volume, the skill as the image has it and the strict schema where the
+// run's inputs are delivered.
+func TestCodexContainerArgs(t *testing.T) {
+	plugin := t.TempDir()
+	dir := filepath.Join(plugin, "skills", "implement-bead")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: implement-bead\ndescription: D.\n---\n\nDo it.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctr := testContainer()
+	ctr.EnvFile = ""
+	base := Spec{Model: "gpt-5.5-codex", Prompt: "go", SessionID: "t1", Container: ctr, LogPath: "/host/runs/r1.log",
+		// None of these reach the container.
+		Dir: "/host/wt", AddDirs: []string{"/host/run"}, PluginDir: plugin}
+	env := []string{"--env", "CODEX_HOME",
+		"--mount", "type=volume,src=run-r1,dst=/home/agent/.codex,volume-subpath=codex-home",
+		"--workdir", "/work/repo", "factory-default",
+		"codex", "exec", "--json", "-m", "gpt-5.5-codex", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", "/work/repo"}
+	for name, c := range map[string]struct {
+		edit func(*Spec)
+		want []string
+	}{
+		"new":    {edit: func(*Spec) {}, want: slices.Concat(dockerHead, env, []string{"--", ContainerNote + "\n\ngo"})},
+		"resume": {edit: func(s *Spec) { s.Resume = true }, want: slices.Concat(dockerHead, env, []string{"resume", "t1", "--", ContainerNote + "\n\ngo"})},
+		"schema": {
+			edit: func(s *Spec) { s.JSONSchema = `{"type":"object"}` },
+			want: slices.Concat(dockerHead, env, []string{"--output-schema", "/work/.factory/r1.schema.json", "--", ContainerNote + "\n\ngo"}),
+		},
+		"skill and system prompt": {
+			edit: func(s *Spec) {
+				s.Skill, s.Prompt, s.SystemPrompt = "implement-bead", "/work/.factory/brief.md", "Be brief."
+			},
+			want: slices.Concat(dockerHead, env, []string{"--", "Be brief.\n\n" + ContainerNote +
+				"\n\nBase directory for this skill: /factory/plugin/skills/implement-bead\n\nDo it.\n\nARGUMENTS: /work/.factory/brief.md"}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := base
+			c.edit(&s)
+			got, err := (&Codex{}).ContainerArgs(s, testName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got\n  %q\nwant\n  %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A codex run seeds Codex's home, delivers its strict schema with its
+// inputs, and, when it exits, killed here, saves the sign-in back; the
+// caller's Container is left as it was.
+func TestCodexRunSeedsAndSaves(t *testing.T) {
+	calls, envFile := standInDocker(t)
+	dir := t.TempDir()
+	brief := filepath.Join(dir, "brief.md")
+	if err := os.WriteFile(brief, []byte("the brief"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctr := testContainer()
+	ctr.EnvFile, ctr.CodexAuth, ctr.Inputs = "", "factory-codex-auth", []string{brief}
+	logPath := filepath.Join(dir, "run.log")
+	r, err := (&Codex{}).Start(context.Background(), Spec{Model: "m", Prompt: "go", JSONSchema: `{"type":"object","properties":{"a":{"type":"string"}}}`,
+		Container: ctr, LogPath: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(envFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the agent never started")
+		}
+	}
+	r.Kill()
+	if !r.Wait().Killed {
+		t.Error("the run is not marked killed")
+	}
+	got := readLines(t, calls)
+	want := []string{
+		"volume inspect --format {{.Name}} run-r1",
+		"volume inspect --format {{.Name}} factory-codex-auth",
+		"run --rm --name factory-r1-seed ",
+		"run --interactive --rm --name factory-r1-input ",
+		"run --interactive --rm --name factory-r1-input ",
+		"run --rm --init --name factory-r1-agent-",
+		"rm --force factory-r1-agent-",
+		"volume inspect --format {{.Name}} factory-codex-auth",
+		"run --rm --name factory-r1-save ",
+	}
+	ok := len(got) == len(want)
+	for i := 0; ok && i < len(want); i++ {
+		ok = strings.HasPrefix(got[i], want[i])
+	}
+	if !ok {
+		t.Errorf("docker calls:\n%s\nwant them to start:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if b, err := os.ReadFile(schemaPath(logPath)); err != nil || !strings.Contains(string(b), `"additionalProperties":false`) {
+		t.Errorf("the strict schema: %s, %v", b, err)
+	}
+	if !slices.Contains(readLines(t, envFile), "CODEX_HOME=/home/agent/.codex") {
+		t.Error("the docker CLI lacks CODEX_HOME")
+	}
+	if !slices.Equal(ctr.Inputs, []string{brief}) {
+		t.Errorf("Start changed the caller's inputs: %q", ctr.Inputs)
+	}
+}
+
 // An agy run in a container is told the skills' paths in the image.
 func TestAgyPromptInContainer(t *testing.T) {
 	plugin := t.TempDir()
@@ -288,6 +401,10 @@ func TestStartRefuses(t *testing.T) {
 			ran: []string{"volume inspect --format {{.Name}} run-missing-r1"}},
 		"no sign-in volume": {be: &Agy{}, edit: func(c *Container) { c.AgyAuth = "missing-auth" }, err: "missing-auth does not exist",
 			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
+		"no codex sign-in volume": {be: &Codex{}, edit: func(c *Container) { c.CodexAuth = "missing-auth" }, err: "sign in to Codex in it with `docker run --rm -it --mount type=volume,src=missing-auth,dst=/home/agent/.codex factory-default codex login --device-auth`",
+			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
+		"codex sign-in volume unnamed": {be: &Codex{}, edit: func(*Container) {}, err: "needs the sign-in volume",
+			ran: []string{"volume inspect --format {{.Name}} run-r1"}},
 		"inputs on one file": {be: &Claude{}, edit: func(c *Container) { c.Inputs = []string{a, b} }, err: "would both be brief.md"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -433,18 +550,21 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 	}
 }
 
-// fakeImage is a tiny image set up as the factory's are (user agent, /work
-// and ~/.gemini owned by it) whose claude and agy are scripts that print a
-// stream-json run reporting what they saw: their input file, environment,
-// working folder and agy's sign-in. A prompt of "sleep" makes claude hang,
-// deaf to SIGTERM, so only removing its container stops it.
+// fakeImage is a tiny image set up as the factory's are (user agent, /work,
+// ~/.gemini and ~/.codex owned by it, jq) whose claude, agy and codex are
+// scripts that print a run reporting what they saw: their input file,
+// environment, working folder and sign-in. A prompt of "sleep" makes claude
+// hang, deaf to SIGTERM, so only removing its container stops it; one that
+// ends in "refresh" makes codex rotate its sign-in, as Codex does when it
+// is stale.
 const fakeImage = "factory-itest-agent"
 
 const fakeDockerfile = `FROM alpine:3.22
-RUN adduser -D -u 1000 agent \
- && mkdir -p /work /home/agent/.gemini \
- && chown agent:agent /work /home/agent/.gemini
-COPY claude agy /usr/local/bin/
+RUN apk add --no-cache jq \
+ && adduser -D -u 1000 agent \
+ && mkdir -p /work /home/agent/.gemini /home/agent/.codex \
+ && chown agent:agent /work /home/agent/.gemini /home/agent/.codex
+COPY claude agy codex /usr/local/bin/
 USER agent
 `
 
@@ -474,6 +594,24 @@ printf '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","r
   "$(cat /home/agent/.gemini/token)" "$AGY_CLI_DISABLE_AUTO_UPDATE" "$(printf '%s\n' "$p" | head -n 1 | cut -c1-32)" "$(printf '%s\n' "$p" | tail -n 1)"
 `
 
+const imageCodex = `#!/bin/sh
+schema=/dev/null; thread=t1; prev=
+for a in "$@"; do
+  case "$prev" in --output-schema) schema=$a ;; resume) thread=$a ;; esac
+  prev=$a; last=$a
+done
+auth=$CODEX_HOME/auth.json
+token=$(jq -r .tokens.refresh_token "$auth")
+case "$last" in *refresh)
+  jq -c '.tokens.refresh_token = "rotated" | .last_refresh = (now | todateiso8601)' "$auth" > "$auth.new" && mv "$auth.new" "$auth" ;;
+esac
+echo thread > "$CODEX_HOME/$thread"
+printf '{"type":"thread.started","thread_id":"%s"}\n{"type":"turn.started"}\n' "$thread"
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s|%s|%s|%s|%s"}}\n' \
+  "$token" "$(tr -d '"' < "$schema")" "$(pwd)" "$(printf '%s\n' "$last" | head -n 1 | cut -c1-32)" "$(ls "$CODEX_HOME" | tr '\n' ' ')"
+printf '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}\n'
+`
+
 // needDocker skips the test under -short, or when there is no docker daemon
 // to talk to.
 func needDocker(t *testing.T) container.Docker { //nolint:unparam // the caller takes its client from the check that skips without one
@@ -496,7 +634,7 @@ func TestContainerRun(t *testing.T) {
 	d := needDocker(t)
 	ctx := context.Background()
 	build := t.TempDir()
-	for name, body := range map[string]string{"Dockerfile": fakeDockerfile, "claude": imageClaude, "agy": imageAgy} {
+	for name, body := range map[string]string{"Dockerfile": fakeDockerfile, "claude": imageClaude, "agy": imageAgy, "codex": imageCodex} {
 		if err := os.WriteFile(filepath.Join(build, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -578,7 +716,7 @@ func TestContainerRun(t *testing.T) {
 		t.Helper()
 		id := "itest-" + name + "-" + suffix
 		t.Cleanup(func() {
-			for _, c := range append(agents(t, id), container.Name(id)+"-input", container.Name(id)+"-seed") {
+			for _, c := range append(agents(t, id), container.Name(id)+"-input", container.Name(id)+"-seed", container.Name(id)+"-save") {
 				if err := d.Remove(context.Background(), c); err != nil {
 					t.Error(err)
 				}
@@ -658,6 +796,73 @@ func TestContainerRun(t *testing.T) {
 		var limit *agentrun.LimitError
 		if !errors.As(res.Err, &limit) {
 			t.Errorf("result %+v: no usage limit", res)
+		}
+	})
+
+	// A codex run is signed in from the sign-in volume; the sign-in it
+	// refreshed is in the volume when it has exited, for the next run, and
+	// a resumed run finds its thread.
+	t.Run("codex", func(t *testing.T) {
+		codexAuth := "factory-itest-codex-" + suffix
+		t.Cleanup(func() {
+			if err := d.VolumeRemove(context.Background(), codexAuth); err != nil {
+				t.Error(err)
+			}
+		})
+		// inAuth runs script as root with the sign-in volume at /a.
+		inAuth := func(t *testing.T, script string) string {
+			t.Helper()
+			out, err := d.Output(ctx, "run", "--rm", "--network", "none", "--user", "0", "--mount", "type=volume,src="+codexAuth+",dst=/a",
+				"--entrypoint", "sh", fakeImage, "-c", script)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(out)
+		}
+		inAuth(t, "true")
+		ctr := newRun(t, "codex")
+		ctr.EnvFile, ctr.AgyAuth, ctr.CodexAuth = "", "", codexAuth
+		run := func(t *testing.T, s Spec) agentrun.Result {
+			t.Helper()
+			s.Model, s.Container, s.JSONSchema, s.LogPath = "m", ctr, `{"type":"object"}`, filepath.Join(t.TempDir(), "run.log")
+			r, err := (&Codex{}).Start(ctx, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := r.Wait()
+			if b, _ := os.ReadFile(s.LogPath); res.ExitCode != 0 || res.IsError {
+				t.Fatalf("result %+v\nlog:\n%s", res, b)
+			}
+			return res
+		}
+
+		_, err := (&Codex{}).Start(ctx, Spec{Model: "m", Prompt: "go", Container: ctr, LogPath: filepath.Join(t.TempDir(), "run.log")})
+		if err == nil || !strings.Contains(err.Error(), "has no auth.json") || !strings.Contains(err.Error(), "codex login --device-auth") {
+			t.Fatalf("Start with an empty sign-in volume: %v", err)
+		}
+		// A sign-in as one made in another image leaves it: of another
+		// user, readable by it alone.
+		inAuth(t, `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"signed-in"},"last_refresh":"2026-01-01T00:00:00Z"}' > /a/auth.json && chmod 600 /a/auth.json && chown -R 1001:1001 /a`)
+		const saw = "|{type:object}|/work/repo|You run in a throwaway container|"
+
+		res := run(t, Spec{Prompt: "go"})
+		if res.SessionID != "t1" || res.Text != "signed-in"+saw+"auth.json t1 " {
+			t.Errorf("the first run: %+v", res)
+		}
+		const volume = `jq -r .tokens.refresh_token /a/auth.json; stat -c '%u %a' /a/auth.json; ls -A /a | wc -l`
+		if got := inAuth(t, volume); got != "signed-in\n1001 600\n1\n" {
+			t.Errorf("after a run that refreshed nothing, the volume holds %q", got)
+		}
+
+		if res := run(t, Spec{Prompt: "go refresh", Resume: true, SessionID: "t1"}); res.SessionID != "t1" || res.Text != "signed-in"+saw+"auth.json t1 " {
+			t.Errorf("the resumed run: %+v", res)
+		}
+		if got := inAuth(t, volume); got != "rotated\n1001 600\n1\n" {
+			t.Errorf("after a run that refreshed, the volume holds %q", got)
+		}
+
+		if res := run(t, Spec{Prompt: "go", Resume: true, SessionID: "t1"}); res.Text != "rotated"+saw+"auth.json t1 " {
+			t.Errorf("the run after the refresh: %+v", res)
 		}
 	})
 

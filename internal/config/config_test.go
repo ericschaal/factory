@@ -128,7 +128,7 @@ func TestGlobalContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Containers{Mirrors: "/home/x/.factory/mirrors", ClaudeEnvFile: "/home/x/.config/factory/claude-oauth-token",
-		AgyAuthVolume: "factory-agy-gemini", CPUs: 4, Memory: "8g", PIDs: 4096}
+		AgyAuthVolume: "factory-agy-gemini", CodexAuthVolume: "factory-codex-auth", CPUs: 4, Memory: "8g", PIDs: 4096}
 	if g.Containers != want {
 		t.Errorf("defaults %+v, want %+v", g.Containers, want)
 	}
@@ -341,5 +341,26 @@ func TestUpdateControlChild(t *testing.T) {
 		if _, err := UpdateControl(func(c *Control) { c.Cap++ }); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestModelsUses(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit func(*Models)
+		want bool
+	}{
+		"defaults":         {edit: func(*Models) {}},
+		"first of a list":  {edit: func(m *Models) { m.Review = ModelList{"codex:gpt-5.5-codex", "claude:claude-opus-5-5"} }, want: true},
+		"later in a list":  {edit: func(m *Models) { m.Implement = ModelList{"claude:claude-opus-5-5", "codex:gpt-5.5-codex"} }, want: true},
+		"helper":           {edit: func(m *Models) { m.Helper = ModelList{"codex:gpt-5.5-codex"} }, want: true},
+		"codex in a model": {edit: func(m *Models) { m.Plan = ModelList{"claude:codex"} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := DefaultRepo().Models
+			c.edit(&m)
+			if got := m.Uses("codex"); got != c.want {
+				t.Errorf("Uses(codex) = %v, want %v", got, c.want)
+			}
+		})
 	}
 }

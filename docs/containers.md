@@ -11,12 +11,18 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   agent: a run clones the host's bare mirror, and the host pushes its
   result with its own credentials.
 - **The container is the boundary, so the agent has no rules.** Claude
-  Code and agy run with every permission and no allow or deny lists. The
-  model's sign-in is the one secret that enters (Claude's by env file,
-  agy's as a copy of a signed-in volume), and the agent's session state
-  lives in the run volume so a later run resumes it
+  Code, agy and Codex run with every permission and no allow or deny lists.
+  The model's sign-in is the one secret that enters (Claude's by env file,
+  agy's and Codex's as a copy of a signed-in volume), and the agent's
+  session state lives in the run volume so a later run resumes it
   ([internal/agent/container.go](../internal/agent/container.go)). Confined
   runs, whose allowed commands use the lead's credentials, stay on the host.
+- **Codex's sign-in comes back out.** Codex rotates the refresh token of a
+  ChatGPT sign-in and a superseded copy stops working, so the volume has a
+  sign-in of its own, not a copy of the host's, and a run that refreshed it
+  writes it back ([`CodexSaveArgs`](../internal/container/args.go)); the
+  later refresh of two always wins. Two runs that refresh at once leave one
+  failing to sign in, which the retry of a failed run covers.
 - **A run's result leaves as a stream, never as files.** A container with
   no network and the run volume read-only prints a git bundle on stdout; the
   host writes it to a file it made and fetches that as hostile input

@@ -62,6 +62,9 @@ type Containers struct {
 	ClaudeEnvFile string `toml:"claude_env_file"`
 	// AgyAuthVolume is a docker volume holding a signed-in ~/.gemini.
 	AgyAuthVolume string `toml:"agy_auth_volume"`
+	// CodexAuthVolume is a docker volume holding a signed-in Codex's
+	// auth.json, which runs refresh in place.
+	CodexAuthVolume string `toml:"codex_auth_volume"`
 	// Each run's container's share of the docker host.
 	CPUs   float64 `toml:"cpus"`
 	Memory string  `toml:"memory"`
@@ -79,6 +82,9 @@ func (c *Containers) defaults() {
 	}
 	if c.AgyAuthVolume == "" {
 		c.AgyAuthVolume = "factory-agy-gemini"
+	}
+	if c.CodexAuthVolume == "" {
+		c.CodexAuthVolume = "factory-codex-auth"
 	}
 	if c.CPUs <= 0 {
 		c.CPUs = 4
@@ -116,6 +122,7 @@ retro_issues = ""
 # mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
 # claude_env_file = "~/.config/factory/claude-oauth-token"   # CLAUDE_CODE_OAUTH_TOKEN=...
 # agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
+# codex_auth_volume = "factory-codex-auth"   # docker volume with a signed-in Codex's auth.json
 # cpus = 4
 # memory = "8g"
 # pids = 4096
@@ -225,6 +232,18 @@ func (m *Models) Roles() iter.Seq2[string, ModelList] {
 			}
 		}
 	}
+}
+
+// Uses reports whether a role's list names a model of provider.
+func (m *Models) Uses(provider string) bool {
+	for _, r := range m.roles() {
+		for _, id := range *r.list {
+			if p, _ := agentrun.Split(id); p == provider {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // check rejects a backend other than claude and a model with no provider.

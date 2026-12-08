@@ -50,6 +50,20 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	return r, nil
 }
 
+// factoryNote starts each line the factory itself writes in a run's log,
+// where the lead reads it.
+const factoryNote = "factory: "
+
+// note appends a line of the factory's to the run's log at path.
+func note(path, format string, args ...any) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, factoryNote+format+"\n", args...)
+}
+
 type proc struct {
 	cmd   *exec.Cmd
 	pgid  int // the run's process group: its leader is cmd
@@ -153,7 +167,7 @@ func (p *proc) removeContainer(log io.Writer) bool {
 		return true
 	}
 	if _, err := removeContainer(p.ctr); err != nil {
-		fmt.Fprintf(log, "factory: removing container %s: %v\n", p.ctr, err)
+		fmt.Fprintf(log, factoryNote+"removing container %s: %v\n", p.ctr, err)
 		return false
 	}
 	return true
