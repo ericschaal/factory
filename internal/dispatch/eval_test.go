@@ -220,13 +220,18 @@ What the agent returned, as JSON:
 
 %s
 
-Grade only against the description above. Reply with PASS or FAIL on the first line, then one sentence why.`, rubric, result)
+Grade only against the description above. Give a brief explanation of your reasoning first, then end your reply with a final line that is exactly PASS or FAIL.`, rubric, result)
 }
 
-// readGrade reads the grader's reply, which starts with PASS or FAIL.
+// readGrade reports whether the grader's reply ends with PASS on its last
+// non-empty line.
 func readGrade(reply string) bool {
-	w := strings.FieldsFunc(reply, func(r rune) bool { return !unicode.IsLetter(r) })
-	return len(w) > 0 && w[0] == "PASS"
+	s := strings.TrimSpace(reply)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	w := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
+	return len(w) == 1 && w[0] == "PASS"
 }
 
 func TestReadGrade(t *testing.T) {
@@ -234,12 +239,17 @@ func TestReadGrade(t *testing.T) {
 		name, reply string
 		pass        bool
 	}{
-		{"pass", "PASS\nThe item is answered.", true},
-		{"bold", "**PASS**\nfine", true},
-		{"same line", "PASS: the item is answered.", true},
-		{"fail", "FAIL\nIt asks the lead.", false},
-		{"pass inside a sentence", "It does not PASS.\n", false},
+		{"pass", "The item is answered.\nPASS", true},
+		{"pass trailing blank lines", "The item is answered.\nPASS\n\n  \n", true},
+		{"bare pass", "PASS", true},
+		{"bold", "The item is answered.\n**PASS**", true},
+		{"fail first then pass", "FAIL\nOn reflection nothing in Bad applies.\nPASS", true},
+		{"fail", "It asks the lead.\nFAIL", false},
+		{"pass mid-reasoning then fail", "It looks like PASS at first, but it asks the lead.\nFAIL", false},
+		{"pass inside last sentence", "It does not PASS.\n", false},
+		{"neither pass nor fail", "The item is answered.\nMAYBE", false},
 		{"empty", "", false},
+		{"whitespace only", " \n\t\n", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := readGrade(tt.reply); got != tt.pass {
