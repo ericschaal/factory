@@ -152,6 +152,25 @@ func (c *Client) Blocks(ctx context.Context, id string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, "dep", "list", id, "--direction", "up", "--type", "blocks", "--json"))
 }
 
+// depEntry is one row of `bd dep list --json`.
+type depEntry struct {
+	ID   string `json:"id"`
+	Type string `json:"dependency_type"`
+}
+
+// Deps returns bead id's outgoing dependencies with their types.
+func (c *Client) Deps(ctx context.Context, id string) ([]Dep, error) {
+	ds, err := decode[[]depEntry](c.bd(ctx, "dep", "list", id, "--direction", "down", "--json"))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Dep, len(ds))
+	for i, d := range ds {
+		out[i] = Dep{DependsOn: d.ID, Type: d.Type}
+	}
+	return out, nil
+}
+
 // Claim atomically claims the bead for actor.
 func (c *Client) Claim(ctx context.Context, id, actor string) error {
 	_, err := c.bd(ctx, "--actor", actor, "update", id, "--claim")
@@ -292,7 +311,9 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 	return strings.TrimSpace(string(out)), err
 }
 
-// Edit changes a bead's planning fields; labels in Remove go, Labels come.
+// Edit changes a bead's planning fields; labels in Remove go, Labels come,
+// and Deps are added as blocks dependencies (replacing any existing link of
+// another type to the same bead, leaving an existing blocks link as is).
 func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []string) error {
 	args := []string{"--actor", actor, "update", id, "--title", s.Title, "--description", s.Description,
 		"--acceptance", s.Acceptance, "--design", s.Design, "--priority", strconv.Itoa(s.Priority)}
@@ -310,10 +331,30 @@ func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []st
 	if _, err := c.bd(ctx, args...); err != nil {
 		return err
 	}
+	if len(s.Deps) == 0 {
+		return nil
+	}
+	cur, err := c.Deps(ctx, id)
+	if err != nil {
+		return err
+	}
+	have := make(map[string]string, len(cur))
+	for _, d := range cur {
+		have[d.DependsOn] = d.Type
+	}
 	for _, d := range s.Deps {
+		if have[d] == "blocks" {
+			continue
+		}
+		if have[d] != "" {
+			if _, err := c.bd(ctx, "--actor", actor, "dep", "remove", id, d); err != nil {
+				return err
+			}
+		}
 		if _, err := c.bd(ctx, "--actor", actor, "dep", "add", id, d); err != nil {
 			return err
 		}
+		have[d] = "blocks"
 	}
 	return nil
 }

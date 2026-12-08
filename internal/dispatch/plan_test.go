@@ -330,3 +330,51 @@ func TestE2EApplyPlanLint(t *testing.T) {
 		t.Errorf("unexpected lint warning for good bead, got:\n%s", out)
 	}
 }
+
+// Grooming a bead that was discovered from another bead with a blocks
+// dependency on that bead replaces the discovered-from link instead of
+// failing, and grooming it again leaves the blocks link as is.
+func TestE2EApplyReplacesDiscoveredFromWithBlocks(t *testing.T) {
+	h := newHarness(t, 0, true)
+	source, err := h.bd.Create(h.ctx, "eric", "Source bead", "task", "2", "original work", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := h.bd.Create(h.ctx, "eric", "Found while working", "task", "3", "discovered", []string{"discovered-from:" + source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := readyBead("f", "Found while working")
+	g.ID = found
+	g.Deps = []string{source}
+	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
+		t.Fatal(err)
+	}
+	checkBlocked := func(when string) {
+		t.Helper()
+		deps, err := h.bd.Deps(h.ctx, found)
+		if err != nil {
+			t.Fatalf("%s: deps: %v", when, err)
+		}
+		want := []beads.Dep{{DependsOn: source, Type: "blocks"}}
+		if !slices.Equal(deps, want) {
+			t.Errorf("%s: deps = %+v, want %+v", when, deps, want)
+		}
+		blocked, err := h.bd.Blocks(h.ctx, source)
+		if err != nil {
+			t.Fatalf("%s: blocks: %v", when, err)
+		}
+		if len(blocked) != 1 || blocked[0].ID != found {
+			t.Errorf("%s: blocks(%s) = %+v, want [%s]", when, source, blocked, found)
+		}
+		if b := h.show(found); !b.Has(beads.Ready) {
+			t.Errorf("%s: groomed bead not ready: %v", when, b.Labels)
+		}
+	}
+	checkBlocked("after replacing discovered-from")
+	// Grooming again when the blocks link already exists leaves it as is.
+	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
+		t.Fatal(err)
+	}
+	checkBlocked("after grooming again")
+}
