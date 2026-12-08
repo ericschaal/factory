@@ -22,9 +22,11 @@ type ReplanInput struct {
 	// Round counts the times the lead has sent answers, this one included.
 	Round int
 	// Epic is the bead's epic, "" for none, and Siblings the other beads in
-	// it, each "id — title".
+	// it, each "id — title", with " (closed)" on closed ones.
 	Epic     string
 	Siblings []string
+	// Children are the bead's own children, written as Siblings are.
+	Children []string
 }
 
 // MaxPlanRounds is how many times the planner asks the lead about one bead
@@ -68,6 +70,12 @@ func (in ReplanInput) Brief() string {
 		fmt.Fprintf(&b, "\n## Its epic: %s\n", in.Epic)
 		for _, s := range in.Siblings {
 			fmt.Fprintf(&b, "- %s\n", s)
+		}
+	}
+	if len(in.Children) > 0 {
+		b.WriteString("\n## Its children, already filed\n")
+		for _, c := range in.Children {
+			fmt.Fprintf(&b, "- %s\n", c)
 		}
 	}
 	return b.String()
