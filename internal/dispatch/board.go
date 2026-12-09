@@ -22,8 +22,8 @@ type boardRepo struct{ *Repo }
 
 func (b boardRepo) Name() string { return b.Repo.Name }
 
-// Beads are r's beads by state. Ready and stale-parked beads with no stage
-// are read again in full, so the board checks the whole bar and shows the
+// Beads are r's beads by state. Ready beads and those in Later with no
+// stage are read again in full, so the board checks the whole bar and shows the
 // content Select, Approve and guarded Drop compare.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
@@ -41,8 +41,8 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		if x.Type == "epic" || x.Status == beads.StatusClosed && now.Sub(x.UpdatedAt) > pipeline.DoneFor {
 			continue
 		}
-		s, _, err := pipeline.LoadState(x)
-		if x.Status != beads.StatusClosed && x.Stage() == "" && (x.Has(beads.Ready) || err == nil && pipeline.StaleParked(x, s, now)) {
+		s, _, _ := pipeline.LoadState(x) // an unreadable state shows no questions
+		if x.Status != beads.StatusClosed && x.Stage() == "" && (x.Has(beads.Ready) || x.Status == beads.StatusDeferred || x.Has(beads.SetAside)) {
 			full, err := b.BD.Show(ctx, x.ID)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", x.ID, err)

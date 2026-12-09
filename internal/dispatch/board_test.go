@@ -223,6 +223,9 @@ JSON
       b-race)
         echo '[{"id":"b-race","title":"Raced follow-up","description":"raced body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
         ;;
+      b-fresh)
+        echo '[{"id":"b-fresh","title":"Recent parked","description":"fresh body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
+        ;;
       *) exit 1 ;;
     esac
     ;;
@@ -236,7 +239,7 @@ JSON
     exit 1
     ;;
 esac
-`, staleAt, staleAt, freshAt, filepath.Join(dir, "edited"), staleAt, staleAt, staleAt, updates)
+`, staleAt, staleAt, freshAt, filepath.Join(dir, "edited"), staleAt, staleAt, staleAt, freshAt, updates)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -254,8 +257,9 @@ esac
 	if b := byID["b-stale"]; !b.StaleParked || b.Seen == "" || b.Owner != pipeline.OwnerParked {
 		t.Fatalf("b-stale = %+v, want StaleParked with Seen", b)
 	}
-	if b := byID["b-fresh"]; b.StaleParked || b.Seen != "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-fresh = %+v, want non-stale parked", b)
+	// Every bead in Later may be queued, so it too is read in full for Seen.
+	if b := byID["b-fresh"]; b.StaleParked || !b.CanQueue || b.Seen == "" || b.Owner != pipeline.OwnerParked {
+		t.Fatalf("b-fresh = %+v, want non-stale parked, with Queue it and Seen", b)
 	}
 
 	// Matching Seen drops with status/assignee guards and logs drop.requested.

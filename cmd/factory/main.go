@@ -11,13 +11,13 @@
 //	factory drop <id>         ask the dispatcher to drop a bead (Deny, on a risk)
 //	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
 //	factory approve <id>...   approve the risks shaped beads name; each joins the queue on its turn
-//	factory queue <id>...     Queue it: put ready beads in the queue now, allowing the risks they name
+//	factory queue <id>...     Queue it: put ready beads in the queue now; others in Later join once shaped
 //	factory later <id>        Not now: a bead waits in Later until you queue it
 //	factory board             serve the board on this machine: every bead by state; act on one from it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
-//	factory hook pretool      judge an agent's tool call against its run's policy (agy and codex run it)
+//	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
 package main
 
 import (
@@ -45,7 +45,7 @@ type cli struct {
 	Drop    dropCmd    `cmd:"" help:"Ask the dispatcher to drop a bead."`
 	Plan    planCmd    `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
 	Approve approveCmd `cmd:"" help:"Approve the risks shaped beads name; each then joins the queue on its turn."`
-	Queue   queueCmd   `cmd:"" help:"Queue it: put ready beads in the queue now, past their turn, allowing the risks they name."`
+	Queue   queueCmd   `cmd:"" help:"Queue it: put ready beads in the queue now, past their turn, allowing the risks they name; one in Later not shaped yet joins once refinement shapes it."`
 	Later   laterCmd   `cmd:"" help:"Not now: a bead waits in Later until you queue it or send it to the planner."`
 	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by state, live; act on one from it."`
 	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`

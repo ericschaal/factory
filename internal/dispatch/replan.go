@@ -252,7 +252,7 @@ func listed(o beads.Bead) string {
 // until the lead sends it to the planner again. why goes on the bead.
 func park(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusDeferred, Add: []string{beads.SetAside},
-		Remove: []string{beads.Replan, pipeline.RefineSent}, State: pipeline.Parked(s)}
+		Remove: []string{beads.Replan, pipeline.RefineSent, pipeline.QueueRequest}, State: pipeline.Parked(s)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
 	} else if err != nil {

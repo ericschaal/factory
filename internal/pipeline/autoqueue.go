@@ -13,6 +13,32 @@ import (
 // holds at most one bead that could start per run slot, so a spec is never
 // written long before it is built.
 
+// QueueRequest labels a bead the lead said Queue it to before refinement
+// shaped it: once shaped with no risk left to approve, it joins the queue
+// at once (Requested), past its turn, like any Queue it.
+const QueueRequest = "queue-request"
+
+// Requestable reports whether the lead's Queue it on bead b, with state s,
+// which cannot be queued now (Selectable), is kept as a request: b waits in
+// Later, not shaped, and nothing but refinement needs to move it.
+func Requestable(b *beadtype.Bead, s State) bool {
+	return (b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)) && Replannable(b) == nil &&
+		!b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && s.ReplanFailed == "" && len(s.Planning) == 0
+}
+
+// Requested picks the beads of all that the lead asked to queue
+// (QueueRequest) and that may now join the queue by themselves
+// (Queueable): they join now, with no turn taken and whatever the room.
+func Requested(all []beadtype.Bead) []string {
+	var out []string
+	for i := range all {
+		if b := &all[i]; b.Has(QueueRequest) && Queueable(b) {
+			out = append(out, b.ID)
+		}
+	}
+	return out
+}
+
 // Shaped reports whether refinement made b ready and nothing has queued it:
 // ready, with no stage, open, and neither set aside nor waiting on anyone.
 func Shaped(b *beadtype.Bead) bool {
