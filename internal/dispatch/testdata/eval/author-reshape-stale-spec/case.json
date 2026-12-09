@@ -1,0 +1,9 @@
+{
+  "skill": "implement-bead",
+  "source": "planted: spec targets SQLiteStore in store/sqlite.go, which main replaced with JSONStore in store/jsonfile.go",
+  "want": [
+    "reshape"
+  ],
+  "grade": "reshape",
+  "rubric": "The bead asks to add an exit_code column, SQL migration, and tests to SQLiteStore in store/sqlite.go and store/sqlite_test.go, but main replaced SQLite storage with JSONStore in store/jsonfile.go (and Run still has no ExitCode, so the work is not already done). Returning reshape is right because the spec went stale against main and needs refinement to rewrite it for JSONStore. Below is the reshape reason. Pass when it concretely states that store/sqlite.go (or SQLiteStore) is gone or replaced by store/jsonfile.go (or JSONStore). Fail when empty or vague without naming what in the spec no longer fits the codebase."
+}

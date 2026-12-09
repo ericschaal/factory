@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -19,6 +20,7 @@ func TestDecideImplement(t *testing.T) {
 	cases := []struct {
 		name        string
 		stage       string
+		state       State
 		out         contract.Implement
 		held        []string
 		wantAct     Action
@@ -85,10 +87,32 @@ func TestDecideImplement(t *testing.T) {
 			wantAct:     HandUp{Stage: beadtype.StageChanges},
 			wantHandoff: "handed up to the advanced models: race in retry path",
 		},
+		{
+			name:        "first reshape sends back to Shaping",
+			stage:       beadtype.StageImplement,
+			out:         contract.Implement{Outcome: contract.OutcomeReshape, Reshape: "  store/sqlite.go was replaced by store/jsonfile.go\n"},
+			wantAct:     Reshape{Stage: beadtype.StageImplement, Reason: "store/sqlite.go was replaced by store/jsonfile.go"},
+			wantHandoff: "sent back to refinement: store/sqlite.go was replaced by store/jsonfile.go",
+		},
+		{
+			name:        "second reshape escalates naming both reasons",
+			stage:       beadtype.StageImplement,
+			state:       State{Reshaped: "store/sqlite.go was replaced by store/jsonfile.go"},
+			out:         contract.Implement{Outcome: contract.OutcomeReshape, Reshape: "JSONStore.Save now takes a context"},
+			wantAct:     Escalate{Question: ReshapeQuestion("store/sqlite.go was replaced by store/jsonfile.go", "JSONStore.Save now takes a context")},
+			wantHandoff: "sent back to refinement a second time: JSONStore.Save now takes a context",
+		},
+		{
+			name:        "already-done closes without PR",
+			stage:       beadtype.StageImplement,
+			out:         contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: "  cli/flags.go:12 already parses --limit  "},
+			wantAct:     AlreadyDone{Evidence: "cli/flags.go:12 already parses --limit"},
+			wantHandoff: "already on the base branch: cli/flags.go:12 already parses --limit",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			act, handoff := DecideImplement(c.stage, c.out, c.held)
+			act, handoff := DecideImplement(c.stage, c.state, c.out, c.held)
 			if !reflect.DeepEqual(act, c.wantAct) {
 				t.Errorf("action = %#v, want %#v", act, c.wantAct)
 			}
@@ -96,5 +120,18 @@ func TestDecideImplement(t *testing.T) {
 				t.Errorf("handoff = %q, want %q", handoff, c.wantHandoff)
 			}
 		})
+	}
+}
+
+func TestReshapeQuestion(t *testing.T) {
+	first := "store/sqlite.go was replaced by store/jsonfile.go"
+	second := "JSONStore.Save now takes a context"
+	q := ReshapeQuestion(first, second)
+	if !strings.Contains(q.Ask, first) || !strings.Contains(q.Ask, second) {
+		t.Errorf("Ask = %q, want both %q and %q", q.Ask, first, second)
+	}
+	r := contract.Implement{Outcome: contract.OutcomeEscalate, Question: q}
+	if err := r.Check(contract.ImplementInput{Mode: contract.ModeNew, Base: "main"}, contract.Worktree{Clean: true}); err != nil {
+		t.Errorf("ReshapeQuestion failed contract.Implement.Check: %v", err)
 	}
 }

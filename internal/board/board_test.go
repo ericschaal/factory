@@ -16,6 +16,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -30,6 +32,8 @@ type fakeRepo struct {
 	moves    []string
 	reads    int
 	stamp    string
+	brief    contract.Brief
+	briefs   int
 }
 
 func (f *fakeRepo) Name() string {
@@ -53,6 +57,13 @@ func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
 		return f.beads, nil
 	}
 	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, MeetsBar: true, Seen: "h1"}}, nil
+}
+
+func (f *fakeRepo) Brief(context.Context) (contract.Brief, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.briefs++
+	return f.brief, nil
 }
 
 func (f *fakeRepo) Queue(_ context.Context, id, seen string) (string, error) {
@@ -523,5 +534,116 @@ func TestBoardReadsReposConcurrently(t *testing.T) {
 	}
 	if v.Repos[2].Name != "gamma" || v.Repos[2].Error != "" || len(v.Repos[2].Beads) != 1 || v.Repos[2].Beads[0].ID != "g-1" {
 		t.Errorf("repo[2] = %+v, want gamma with g-1 and no error", v.Repos[2])
+	}
+}
+
+// getBoard reads /api/board from s as the page does, and returns its raw JSON.
+func getBoard(t *testing.T, s *Server) []byte {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/board", nil)
+	req.Host = s.host
+	req.Header.Set(KeyHeader, s.key)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d %q, want 200", w.Code, w.Body.String())
+	}
+	return w.Body.Bytes()
+}
+
+// newServer is the board for repos, listening.
+func newServer(t *testing.T, repos ...Repo) *Server {
+	t.Helper()
+	s, err := New(repos, fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _, err := s.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	return s
+}
+
+// Each repo carries its brief's goals, the focus first, read once per board
+// read; a repo with no brief carries an empty list.
+func TestBoardGoals(t *testing.T) {
+	briefed := &fakeRepo{name: "briefed", brief: contract.Brief{Purpose: "p", Goals: []contract.Goal{
+		{ID: "faster-builds", Goal: "Builds take under a minute.", Done: "CI says so."},
+		{ID: "fewer-flakes", Goal: "No flaky tests.", Done: "A week green."}}}}
+	bare := &fakeRepo{name: "bare"}
+	s := newServer(t, briefed, bare)
+	var v struct {
+		Repos []struct {
+			Name  string            `json:"name"`
+			Goals []json.RawMessage `json:"goals"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal(getBoard(t, s), &v); err != nil {
+		t.Fatal(err)
+	}
+	var goals []string
+	for _, g := range v.Repos[0].Goals {
+		goals = append(goals, string(g))
+	}
+	want := []string{`{"id":"faster-builds","goal":"Builds take under a minute."}`, `{"id":"fewer-flakes","goal":"No flaky tests."}`}
+	if v.Repos[0].Name != "briefed" || !slices.Equal(goals, want) {
+		t.Errorf("briefed goals = %q, want %q", goals, want)
+	}
+	if v.Repos[1].Name != "bare" || v.Repos[1].Goals == nil || len(v.Repos[1].Goals) != 0 {
+		t.Errorf("bare goals = %v, want an empty list", v.Repos[1].Goals)
+	}
+	if briefed.briefs != 1 || bare.briefs != 1 {
+		t.Errorf("brief reads = %d, %d; want 1 each", briefed.briefs, bare.briefs)
+	}
+}
+
+// A bead waiting on the lead carries what the page needs to act on it, its
+// seen stamp and its question; a Queued bead carries neither, but its place.
+func TestBoardNeedsYouFields(t *testing.T) {
+	q := contract.Question{ID: "2", Proposal: "I'll retry.", Ask: "Retry?", Pick: "A", Why: "It is safe.",
+		Options: []contract.Option{{Choice: "Retry", Consequence: "it runs again"}, {Choice: "Drop it", Consequence: "it closes"}}}
+	raw, err := json.Marshal(pipeline.State{V: pipeline.StateVersion, Question: &q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := []beadtype.Bead{
+		{ID: "w-1", Title: "Waits", Status: "blocked", Labels: []string{beadtype.StageCI, beadtype.NeedsHuman},
+			Metadata: map[string]json.RawMessage{beadtype.MetaKey: raw}},
+		{ID: "q-1", Title: "Queued", Status: "open", Labels: []string{beadtype.StageImplement}},
+	}
+	var bs []pipeline.BoardBead
+	for i := range all {
+		bs = append(bs, pipeline.Board(&all[i], pipeline.Column(&all[i], pipeline.State{}, false, time.Time{}), time.Time{}))
+	}
+	s := newServer(t, &fakeRepo{beads: pipeline.BoardPlaces(bs, all)})
+	var v struct {
+		Repos []struct {
+			Beads []map[string]json.RawMessage `json:"beads"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal(getBoard(t, s), &v); err != nil {
+		t.Fatal(err)
+	}
+	waiting, queued := v.Repos[0].Beads[0], v.Repos[0].Beads[1]
+	if got, want := string(waiting["column"]), `"needs-you"`; got != want {
+		t.Fatalf("waiting column = %s, want %s", got, want)
+	}
+	if got, want := string(waiting["seen"]), `"`+pipeline.Hash(&all[0])+`"`; got != want {
+		t.Errorf("waiting seen = %s, want %s", got, want)
+	}
+	wantQ := `{"id":"2","ask":"Retry?","proposal":"I'll retry.","why":"It is safe.","pick":"A","options":[` +
+		`{"letter":"A","choice":"Retry","consequence":"it runs again"},{"letter":"B","choice":"Drop it","consequence":"it closes"}]}`
+	if got := string(waiting["question"]); got != wantQ {
+		t.Errorf("waiting question = %s, want %s", got, wantQ)
+	}
+	for _, k := range []string{"seen", "question", "stage"} {
+		if _, ok := queued[k]; ok {
+			t.Errorf("queued bead carries %s: %s", k, queued[k])
+		}
+	}
+	if got := string(queued["place"]); got != "1" {
+		t.Errorf("queued place = %s, want 1", got)
 	}
 }

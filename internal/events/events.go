@@ -41,7 +41,8 @@ const (
 	BeadClosed     = "bead.closed"
 	Escalated      = "escalated"
 	Answered       = "answered"
-	HandedUp       = "handed.up" // an implementer handed its bead up to the advanced models
+	HandedUp       = "handed.up"     // an implementer handed its bead up to the advanced models
+	BeadReshaped   = "bead.reshaped" // an implementer sent a stale spec back to Shaping; Detail is its reason
 	RunRetried     = "run.retried"
 	RunCrashed     = "run.crashed"
 	RunProblem     = "run.problem" // a run reported something broken about the run itself; Detail is its words
