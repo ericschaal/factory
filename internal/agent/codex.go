@@ -119,6 +119,8 @@ func (c *Codex) Start(ctx context.Context, s Spec) (Run, error) {
 	}
 	if !s.Resume {
 		s.SessionID = ""
+	} else if err := markThreadTotal(s.LogPath, s.SessionID); err != nil {
+		return nil, err
 	}
 	if in {
 		return c.startIn(ctx, s)
@@ -374,9 +376,9 @@ func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 // codexEvent is a line of codex exec --json.
 type codexEvent struct {
 	Type     string      `json:"type"`
-	ThreadID string      `json:"thread_id"` // thread.started
-	Message  string      `json:"message"`   // error
-	Usage    *codexUsage `json:"usage"`     // turn.completed
+	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent
+	Message  string      `json:"message,omitempty"`   // error
+	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent
 	Error    *struct {
 		Message string `json:"message"`
 	} `json:"error"` // turn.failed
@@ -396,6 +398,80 @@ type codexUsage struct {
 	Output     int64 `json:"output_tokens"`
 }
 
+// threadTotalEvent is the line the factory writes in a run's log, before
+// the run resumes a thread begun in other logs, with the thread's total
+// from them: the parser counts only the run's own turns.
+const threadTotalEvent = "factory.thread_total"
+
+// markThreadTotal writes thread's last total in the other logs in the
+// directory of logPath, when they have one, to logPath.
+func markThreadTotal(logPath, thread string) error {
+	total, ok, err := threadTotal(logPath, thread)
+	if err != nil || !ok {
+		return err
+	}
+	line, err := json.Marshal(codexEvent{Type: threadTotalEvent, ThreadID: thread, Usage: &total})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// threadTotal is thread's last total in the logs next to logPath, but not
+// in logPath: a running total only grows, so the largest.
+func threadTotal(logPath, thread string) (codexUsage, bool, error) {
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(logPath), "*.log"))
+	if err != nil {
+		return codexUsage{}, false, err
+	}
+	var (
+		total codexUsage
+		found bool
+	)
+	for _, l := range logs {
+		if l == logPath {
+			continue
+		}
+		b, err := os.ReadFile(l)
+		if err != nil || !bytes.Contains(b, []byte(thread)) {
+			continue
+		}
+		if t, ok := codexTotals(bytes.NewReader(b))[thread]; ok && (!found || t.Input+t.Output > total.Input+total.Output) {
+			total, found = t, true
+		}
+	}
+	return total, found, nil
+}
+
+// codexTotals is each thread's last running total in a codex log.
+func codexTotals(in io.Reader) map[string]codexUsage {
+	totals := map[string]codexUsage{}
+	thread := ""
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		var e codexEvent
+		if ln := sc.Bytes(); len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
+			continue
+		}
+		switch {
+		case e.Type == "thread.started":
+			thread = e.ThreadID
+		case e.Type == "turn.completed" && e.Usage != nil:
+			totals[thread] = *e.Usage
+		}
+	}
+	return totals
+}
+
 // noRollout is what codex exec resume says of a thread it cannot find.
 const noRollout = "no rollout found for thread id"
 
@@ -403,7 +479,8 @@ const noRollout = "no rollout found for thread id"
 // factory's own notes, which are not Codex's and skipped) and fills in the
 // result fields. A resumed turn appends to the log, so only the
 // last turn's message counts, and the run is judged on what came after the
-// last turn that completed. Usage is each thread's last count in the log.
+// last turn that completed. Usage is each thread's last count in the log,
+// less its total before the log, which markThreadTotal wrote.
 // Codex reports no cost, so usage is marked NoPrice.
 func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 	var (
@@ -414,6 +491,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		since  []string
 		thread string
 		usage  = map[string]codexUsage{}
+		before = map[string]codexUsage{} // a thread's total before this log
 	)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -442,6 +520,10 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 			if e.Usage != nil {
 				usage[thread] = *e.Usage
 			}
+		case threadTotalEvent:
+			if _, ok := before[e.ThreadID]; !ok && e.Usage != nil {
+				before[e.ThreadID] = *e.Usage
+			}
 		case "turn.failed":
 			turned, failed = true, "the turn failed"
 			if e.Error != nil && e.Error.Message != "" {
@@ -455,11 +537,12 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		}
 	}
 	var u agentrun.Usage
-	for _, t := range usage {
-		u.Input += t.Input - t.Cached
-		u.CacheRead += t.Cached
-		u.CacheWrite += t.CacheWrite
-		u.Output += t.Output
+	for id, t := range usage {
+		b := before[id]
+		u.Input += t.Input - t.Cached - (b.Input - b.Cached)
+		u.CacheRead += t.Cached - b.Cached
+		u.CacheWrite += t.CacheWrite - b.CacheWrite
+		u.Output += t.Output - b.Output
 	}
 	u.NoPrice = u != (agentrun.Usage{})
 	r.Usage = u
