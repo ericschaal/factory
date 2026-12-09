@@ -231,6 +231,14 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	var ready []string // the beads made ready, for the lead
 	skipped := 0
 	for _, m := range out.Moves {
+		if m.Action == "rate" {
+			if d.rate(ctx, r, id, m) {
+				done[m.Action]++
+			} else {
+				skipped++
+			}
+			continue
+		}
 		cur, s, err := r.read(ctx, m.ID)
 		if err != nil || pipeline.Hash(cur) != brief[m.ID].Hash {
 			skipped++
@@ -258,7 +266,8 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	}
 	for _, idea := range out.Ideas {
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
-			Priority: idea.Priority, Status: beads.StatusDeferred})
+			Priority: pipeline.Level(idea.Severity, idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
+			Labels: ideaLabels(idea.Rating)})
 		if err != nil {
 			d.logf("%s: refinement idea %q: %v", r.Name, idea.Title, err)
 			skipped++
@@ -276,12 +285,42 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	return refineMessage(done, ready)
 }
 
+// ideaLabels are a new idea's rating labels.
+func ideaLabels(rt contract.Rating) []string {
+	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Severity, rt.Goal)
+	return add
+}
+
+// rate applies a rate move: the bead's rating labels alone, on a bead in the
+// backlog or in flight, guarded on its status; the next tick relevels it.
+func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.Move) bool {
+	cur, err := r.BD.Show(ctx, m.ID)
+	if err != nil || cur.Status == beads.StatusClosed {
+		return false
+	}
+	add, remove := pipeline.RatingLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	if len(add)+len(remove) == 0 {
+		return true
+	}
+	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, Add: add, Remove: remove}); err != nil {
+		if !errors.Is(err, beads.ErrGuard) {
+			d.logf("%s %s: refinement rate: %v", r.Name, m.ID, err)
+		}
+		return false
+	}
+	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + oneLine(m.Reason, 200)})
+	return true
+}
+
 // refineUpdate is a move as one guarded bd update: only while the bead has
 // the status it had when read, and nobody holds it.
 func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: cur.Status}
 	if s := m.Spec; s != nil {
-		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: s.Priority}
+		// The priority stays until the next tick computes it from the rating.
+		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: cur.Priority}
+		add, remove := pipeline.RatingLabels(cur, s.Severity, s.Goal)
+		u.Add, u.Remove = append(u.Add, add...), append(u.Remove, remove...)
 		size := "size:" + s.Size
 		for _, l := range []string{"size:s", "size:m"} {
 			if l != size && cur.Has(l) {
@@ -336,7 +375,7 @@ const refineReady = 3
 // the event log. A round that changed nothing sends nothing.
 func refineMessage(done map[string]int, ready []string) *notify.Notice {
 	var parts []string
-	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"plan", "sent to the planner"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
+	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"rate", "rated"}, {"plan", "sent to the planner"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
 		if n := done[k.key]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, k.word))
 		}

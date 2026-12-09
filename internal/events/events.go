@@ -25,6 +25,7 @@ const (
 	BeadSelected   = "bead.selected"  // the lead selected a Backlog bead; Detail is the stage it took
 	BeadQueued     = "bead.queued"    // a shaped bead with no risk joined the queue by itself
 	QueueRefused   = "queue.refused"  // a shaped bead could not join the queue; Detail says why
+	BeadLeveled    = "bead.leveled"   // code computed a new priority for a rated bead; Detail is the move
 	BriefUpdated   = "brief.updated"  // the product owner changed the product brief; Detail is the new one
 	BriefMigrated  = "brief.migrated" // .factory/charter.md became the product brief's purpose
 	RunStarted     = "run.started"

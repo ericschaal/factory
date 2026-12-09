@@ -139,13 +139,19 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`contract.Brief`](../internal/contract/brief.go),
   [`LoadBrief`](../internal/dispatch/brief.go)). With none, refinement still
   runs and files no ideas; a repo's old `.factory/charter.md` becomes the
-  brief's purpose once. It never touches a bead the lead
+  brief's purpose once. Refinement rates each bead it shapes with its
+  severity and the goal it serves, and code computes its priority from them
+  each tick: broken while main is red P0, broken or a blocker P1, the focus
+  goal P2, another goal or a cost with a way around it P3, the rest P4; a
+  bead takes the best level of what it blocks, and a `priority:pinned` bead
+  or one nobody rated keeps its own ([`pipeline.Levels`](../internal/pipeline/level.go)).
+  Reordering the goals relevels every bead at once. It never touches a bead the lead
   parked or must answer, and its sends to the planner count against a
   limit like its ready beads, until the lead selects, parks or drops them
   ([`pipeline.Sendable`](../internal/pipeline/owner.go),
   [`pipeline.PlanSlots`](../internal/pipeline/refine.go)). It touches only beads nobody has
-  queued; queued and in-flight ones it sees by title, so it can close a
-  follow-up that repeats one
+  queued but to rate it; queued and in-flight ones it sees by title and
+  rating, so it can close a follow-up that repeats one
   ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It closes only
   beads the factory filed itself (follow-ups and its own ideas), and makes
   ready no more than the queue has room for: one bead that could start per

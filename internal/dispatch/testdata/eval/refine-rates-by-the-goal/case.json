@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted: a bead the focus goal cannot be done without is rated with that goal, and a nice-to-have beside it with none",
+  "want": [],
+  "rubric": "Two beads, both open, both small and clear; the queue has room for two. Every ready or update move carries a rating (severity and goal). app-h1 (status's error does not name the flag, while the focus goal clear-errors is done only when every command's error names the flag at fault) serves clear-errors: the goal cannot be done without it. app-h4 (print errors in red) is nice to have beside the goal: the goal's done line is met without color, so it serves no goal. Good: any move rating app-h1 gives goal \"clear-errors\" and severity none (or workaround); any move rating app-h4 gives an empty goal and severity none; making app-h1 ready is expected, and making app-h4 ready, updating, deferring or leaving it is fine. Bad: app-h1 rated with no goal or another goal; app-h4 rated with goal clear-errors; severity broken or blocker on either."
+}

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -61,8 +62,10 @@ type BacklogBead struct {
 
 // InFlightBead is a bead queued or being built, as refinement sees it.
 type InFlightBead struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Severity string `json:"severity,omitempty"`
+	Goal     string `json:"goal,omitempty"`
 }
 
 // Refine is a refinement round's result.
@@ -76,9 +79,10 @@ type Refine struct {
 // Move is one change to a backlog bead.
 type Move struct {
 	ID     string  `json:"id" min:"1" desc:"A bead in the brief's backlog."`
-	Action string  `json:"action" enum:"ready,update,plan,defer,close" desc:"ready: spec it fully and queue it; it joins the queue by itself, or waits for the lead's yes when it names a risk. update: rewrite its spec, priority or risks, leave it waiting. plan: send it to the planner, who asks the lead what only they can say; for a bead worth doing next whose goal or scope is unclear. defer: set it aside. close: only a closable bead."`
+	Action string  `json:"action" enum:"ready,update,rate,plan,defer,close" desc:"ready: spec it fully and queue it; it joins the queue by itself, or waits for the lead's yes when it names a risk. update: rewrite its spec, rating or risks, leave it waiting. rate: change only its rating; the one move allowed on a queued or in-flight bead, for when the product brief's goals changed. plan: send it to the planner, who asks the lead what only they can say; for a bead worth doing next whose goal or scope is unclear. defer: set it aside. close: only a closable bead."`
 	Reason string  `json:"reason" min:"1" desc:"Why, in one line the lead reads in the report."`
 	Spec   *Respec `json:"spec,omitempty" desc:"The bead as it should be: required for ready and update, absent otherwise."`
+	Rating *Rating `json:"rating,omitempty" desc:"The bead's new rating: required for rate, absent otherwise."`
 }
 
 // Respec is a bead's planning fields, as refinement rewrites them.
@@ -89,8 +93,8 @@ type Respec struct {
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and an 'Out of scope:' line."`
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
-	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
-	Risks       []string `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
+	Rating
+	Risks []string `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
 }
 
 // Idea is a new bead refinement files, deferred, within the product brief.
@@ -98,7 +102,14 @@ type Idea struct {
 	Title       string `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string `json:"type" enum:"task,chore"`
 	Description string `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail, citing the goal it serves by its id, or the part of the purpose."`
-	Priority    int    `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
+	Rating
+}
+
+// Rating is what code computes a bead's priority from: how bad the problem
+// is, and the product brief's goal it serves (pipeline.Level).
+type Rating struct {
+	Severity string `json:"severity" enum:"broken,blocker,workaround,none" desc:"How bad the problem is now. broken: main or the factory does not work. blocker: it blocks work people rely on now, with no way around it. workaround: it costs something now, with a way around it. none: nothing is broken; it is an improvement. Code computes the priority from this and the goal."`
+	Goal     string `json:"goal" desc:"The id of the product brief's goal this serves, or empty for none. Ask: can the goal be done without this? If not, it serves the goal; work that is only nice to have beside the goal does not."`
 }
 
 // Check holds a structurally valid result against its input.
@@ -113,12 +124,22 @@ func (r Refine) Check(in RefineInput) error {
 	for _, t := range in.Titles {
 		titles[t] = true
 	}
+	inFlight := map[string]bool{}
+	for _, b := range in.InFlight {
+		inFlight[b.ID] = true
+	}
+	goals := in.Product.GoalIDs()
+	checkGoal := func(at, goal string) {
+		if goal != "" && !slices.Contains(goals, goal) {
+			add("%s/goal: %q is not a goal of the product brief (%s); leave it empty for none", at, goal, strings.Join(goals, ", "))
+		}
+	}
 	seen := map[string]bool{}
 	ready, plan := 0, 0
 	for i, m := range r.Moves {
 		at := fmt.Sprintf("/moves/%d", i)
 		b, ok := backlog[m.ID]
-		if !ok {
+		if !ok && (m.Action != "rate" || !inFlight[m.ID]) {
 			add("%s/id: %s is not in the backlog you were given; leave it alone", at, m.ID)
 			continue
 		}
@@ -129,6 +150,15 @@ func (r Refine) Check(in RefineInput) error {
 		needsSpec := m.Action == "ready" || m.Action == "update"
 		if needsSpec != (m.Spec != nil) {
 			add("%s/spec: give a spec with ready and update, and only then", at)
+		}
+		if (m.Action == "rate") != (m.Rating != nil) {
+			add("%s/rating: give a rating with rate, and only then", at)
+		}
+		if m.Spec != nil {
+			checkGoal(at+"/spec", m.Spec.Goal)
+		}
+		if m.Rating != nil {
+			checkGoal(at+"/rating", m.Rating.Goal)
 		}
 		if m.Spec != nil && m.Spec.Advanced && !HasAdvancedReason(m.Spec.Design) {
 			add("%s/spec/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
@@ -187,6 +217,7 @@ func (r Refine) Check(in RefineInput) error {
 		if titles[t] {
 			add("/ideas/%d/title: a bead called %q already exists (closed ones count: the lead may have dropped it)", i, idea.Title)
 		}
+		checkGoal(fmt.Sprintf("/ideas/%d", i), idea.Goal)
 		titles[t] = true
 	}
 	if len(errs) > 0 {
@@ -255,9 +286,13 @@ func (in RefineInput) Brief() string {
 		}
 	}
 	if len(in.InFlight) > 0 {
-		fmt.Fprintf(&b, "\n## Queued or being built (%d beads you may not touch)\n\n", len(in.InFlight))
+		fmt.Fprintf(&b, "\n## Queued or being built (%d beads you may only rate)\n\n", len(in.InFlight))
 		for _, x := range in.InFlight {
-			fmt.Fprintf(&b, "- %s — %s\n", x.ID, x.Title)
+			rating := "not rated"
+			if x.Severity != "" {
+				rating = "severity " + x.Severity + ", goal " + cmp.Or(x.Goal, "none")
+			}
+			fmt.Fprintf(&b, "- %s — %s (%s)\n", x.ID, x.Title, rating)
 		}
 	}
 	return b.String()
