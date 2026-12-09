@@ -428,44 +428,6 @@ func TestE2ELeftoverBranchOfClosedBeadIsCleaned(t *testing.T) {
 	}
 }
 
-// A drop whose cleanup fails is retried on the next tick, not again in the
-// tick that dropped the bead.
-func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
-	h := newHarness(t, 1, false)
-	id, err := h.bd.Create(h.ctx, "eric", "Drop me", "task", "2", "test bead", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wt := h.handedOver(id)
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
-		t.Fatal(err)
-	}
-	free := stuck(t, wt)
-	h.tick()
-	if h.show(id).Status != "closed" {
-		t.Fatalf("the bead was not dropped:\n%s", h.out.String())
-	}
-	if !strings.Contains(h.out.String(), id+": cleanup: ") {
-		t.Errorf("the drop's failed cleanup was not logged:\n%s", h.out.String())
-	}
-	if strings.Contains(h.out.String(), id+": cleanup of a closed bead") {
-		t.Errorf("the cleanup was retried in the tick that dropped the bead:\n%s", h.out.String())
-	}
-
-	h.tick()
-	if n := strings.Count(h.out.String(), id+": cleanup of a closed bead"); n != 1 {
-		t.Errorf("the next tick retried the cleanup %d times, want 1:\n%s", n, h.out.String())
-	}
-	free()
-	h.tick()
-	if exists(wt) {
-		t.Error("the dropped bead's clone is still there")
-	}
-	if out := run(t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
-		t.Errorf("the dropped bead's branch is still there: %s", out)
-	}
-}
-
 // noticeNewBeads logs bead.filed once per bead created after the log began,
 // never again when its labels change, and skips beads already carrying
 // drop-requested.

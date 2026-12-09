@@ -231,58 +231,6 @@ func (d *Dispatcher) removeLeftover(ctx context.Context, r *Repo, id, branch str
 	d.logf("%s %s: removed the closed bead's workspace and branch %s", r.Name, id, branch)
 }
 
-// dropRequested carries out the drop requests on beads in any status but
-// closed, before anything else is observed, so nothing merges, moves or
-// starts on a bead the lead dropped. Any live run on the bead is stopped,
-// once; its end frees any claim it holds (finish) and a later tick drops the
-// bead. Another claim is waited for. The lead hears once when a drop is done
-// (a dropped bead is closed and no longer listed), and once per distinct error
-// while it fails. bs are the beads the tick listed with drop-requested, after
-// recovery; it returns them as listed.
-func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead) []beads.Bead {
-	for i := range bs {
-		b := &bs[i]
-		live := d.runsOn(r, b.ID)
-		switch pipeline.DropRequest(b, len(live) > 0) {
-		case pipeline.DropNow:
-		case pipeline.DropStopRun:
-			for _, lr := range live {
-				if !lr.dropped {
-					lr.dropped = true
-					d.logf("%s %s: drop requested, stopping run %s", r.Name, b.ID, lr.id)
-					go lr.run.Kill()
-				}
-			}
-			continue
-		default:
-			continue
-		}
-		s, stateErr := r.state(ctx, b)
-		if stateErr != nil {
-			// Still dropped: the PR is found by its branch instead.
-			d.logf("%s %s: drop: %v", r.Name, b.ID, stateErr)
-		}
-		pr, err := r.findPR(ctx, b, s.PR)
-		if err != nil {
-			d.dropFailed(ctx, r, b, err)
-			continue
-		}
-		dropped, dependents, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, stateErr, pipeline.LeadDrop)
-		if err != nil {
-			d.dropFailed(ctx, r, b, err)
-			continue
-		}
-		if dropped {
-			n := notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Line: "Dropped, as you asked.", Body: dependents}
-			if pr != nil {
-				n.Link = pr.URL
-			}
-			d.send(ctx, n.Message())
-		}
-	}
-	return bs
-}
-
 // unreadable tells the lead, once, that a bead's stored state cannot be
 // read: the dispatcher leaves the bead alone until it is fixed.
 func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
@@ -309,18 +257,6 @@ func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err 
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
 			Body: []string{fix}})
-}
-
-// dropFailed logs a drop that failed and tells the lead once per distinct
-// error: the drop is tried again each tick and the bead waits meanwhile.
-func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
-	detail := oneLine(err.Error(), 160)
-	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail},
-		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-			Line: "Your drop failed: " + detail,
-			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}})
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
