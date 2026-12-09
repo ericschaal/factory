@@ -113,6 +113,9 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .bead.done { background: none; color: var(--muted); }
 .bead.blocked { opacity: 0.58; }
 .bead.dim { opacity: 0.25; }
+.bead.moving { opacity: 0.6; }
+.bead .foot .signal.mark { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--soft); }
+.bead .foot .signal.mark.bad { color: var(--alarm); }
 .bead.related-waits { border-color: var(--ask); background: color-mix(in srgb, var(--ask) 9%, var(--panel)); }
 .bead.related-unlocks { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
 .bead.focus, .bead.related, .bead.open, .bead:hover { opacity: 1; }
