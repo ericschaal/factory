@@ -178,8 +178,15 @@ func (d *Dispatcher) Now() time.Time {
 	return time.Now()
 }
 
-// SetNow replaces the clock, safely while goroutines read it.
-func (d *Dispatcher) SetNow(now func() time.Time) { d.clock.Store(&now) }
+// SetNow replaces the clock, safely while goroutines read it; nil restores
+// time.Now.
+func (d *Dispatcher) SetNow(now func() time.Time) {
+	if now == nil {
+		d.clock.Store(nil)
+		return
+	}
+	d.clock.Store(&now)
+}
 
 func (d *Dispatcher) logf(format string, a ...any) {
 	fmt.Fprintf(d.Out, "%s %s\n", d.Now().Format("15:04:05"), fmt.Sprintf(format, a...))

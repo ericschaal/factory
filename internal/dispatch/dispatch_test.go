@@ -38,6 +38,12 @@ func TestNow(t *testing.T) {
 	}{
 		{"struct literal falls back to time.Now", func() *Dispatcher { return &Dispatcher{} }, false},
 		{"New uses time.Now", func() *Dispatcher { return New(nil, nil, nil, nil, nil) }, false},
+		{"SetNow(nil) falls back to time.Now", func() *Dispatcher {
+			d := &Dispatcher{}
+			d.SetNow(func() time.Time { return fixed })
+			d.SetNow(nil)
+			return d
+		}, false},
 		{"SetNow replaces it", func() *Dispatcher {
 			d := &Dispatcher{}
 			d.SetNow(func() time.Time { return fixed })
