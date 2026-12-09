@@ -93,11 +93,27 @@ export type ShapingGroups<T> = {
 
 // Shaping beads: unblocked beads and sole waiters stay as cards (unblocked first);
 // two or more beads waiting on the same open bead in the same repo fold into one group.
+// A bead waiting on several goes under the one most of the items wait on, ties to the earliest listed.
 export function groupShaping<T extends { repo: string; bead: Bead }>(items: readonly T[]): ShapingGroups<T> {
+  const waiters = new Map<string, number>();
+  for (const it of items) {
+    for (const ref of it.bead.waitsOn ?? []) {
+      const key = `${it.repo}/${ref.id}`;
+      waiters.set(key, (waiters.get(key) ?? 0) + 1);
+    }
+  }
   const unblocked: T[] = [];
   const byBlocker = new Map<string, WaitGroup<T>>();
   for (const it of items) {
-    const blocker = it.bead.waitsOn?.[0];
+    let blocker: Ref | undefined;
+    let most = 0;
+    for (const ref of it.bead.waitsOn ?? []) {
+      const n = waiters.get(`${it.repo}/${ref.id}`) ?? 0;
+      if (n > most) {
+        blocker = ref;
+        most = n;
+      }
+    }
     if (!blocker) {
       unblocked.push(it);
       continue;
