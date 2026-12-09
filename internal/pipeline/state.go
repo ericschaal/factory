@@ -69,6 +69,10 @@ type State struct {
 	// HandedUp is why the latest implement run handed the bead up to the
 	// advanced models, for the next run's brief; "" when it did not.
 	HandedUp string `json:"handed_up,omitempty"`
+	// Reshaped is the reason an implement run sent the bead back to
+	// refinement, so a second reshape asks the lead naming both reasons
+	// instead of looping. The lead's answer starts it over.
+	Reshaped string `json:"reshaped,omitempty"`
 	// Answer is what the lead wrote since the last skill run, for its brief.
 	Answer string `json:"answer,omitempty"`
 	// Question is the latest question asked of the lead.
@@ -192,26 +196,56 @@ func LoadState(b *beadtype.Bead) (s State, ok bool, err error) {
 // Step is the state after e. It is pure: the time comes from the event.
 func Step(s State, e Event) State {
 	s.V = StateVersion
-	if e.Record == nil {
-		if a := strings.TrimSpace(e.Answer); a != "" {
-			s.Answer = joinAnswer(s.Answer, a)
-		}
-		if e.Replan {
-			if strings.TrimSpace(e.Answer) != "" {
-				s.PlanRounds++
-			}
-			s.ReplanFailed = ""
-		}
-		s.Failures, s.NoPR, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, 0, 0, 0
-		s.Review.Answered = s.Review.Changes
-		s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
-		return s
-	}
 	d := e.Record
-	if d.Skill == runrec.SkillDispatch && d.Mode == runrec.ModeQueued {
+	if d == nil {
+		return stepAnswer(s, e)
+	}
+	dispatcher := d.Skill == runrec.SkillDispatch
+	if dispatcher && d.Mode == runrec.ModeQueued {
 		return s // bookkeeping an earlier queue wrote, not activity
 	}
-	s.Updated = e.At
+	s = stepRecord(s, d, e.At)
+	if dispatcher && (d.Mode == runrec.ModeFound || d.Mode == runrec.ModeFiled) {
+		// Bookkeeping on what to file: nothing happened to the bead itself.
+		return stepFound(s, d)
+	}
+	s = stepAttempt(s, d)
+	switch d.Skill {
+	case runrec.SkillImplement:
+		return stepImplement(s, d)
+	case runrec.SkillReview:
+		s.Changes = ChangesReview
+		s.Review = stepReview(s.Review, d, e.At)
+		if d.Review != nil && d.Review.Verdict == contract.VerdictMerge {
+			s.Followups = d.Review.Followups
+		}
+	case runrec.SkillDispatch:
+		return stepDispatch(s, d)
+	}
+	return s
+}
+
+// stepAnswer takes the lead's answer: it joins the answers the next run
+// owes, and what was counted towards asking the lead starts over.
+func stepAnswer(s State, e Event) State {
+	if a := strings.TrimSpace(e.Answer); a != "" {
+		s.Answer = joinAnswer(s.Answer, a)
+	}
+	if e.Replan {
+		if strings.TrimSpace(e.Answer) != "" {
+			s.PlanRounds++
+		}
+		s.ReplanFailed = ""
+	}
+	s.Failures, s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, "", 0, 0, 0
+	s.Review.Answered = s.Review.Changes
+	s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
+	return s
+}
+
+// stepRecord keeps what any record may carry, whoever wrote it.
+func stepRecord(s State, d *runrec.Doc, at time.Time) State {
+	s.Updated = at
 	if d.PR != "" {
 		s.PR = d.PR
 	}
@@ -231,85 +265,95 @@ func Step(s State, e Event) State {
 		}
 		s.Discovered = m
 	}
-	dispatcher := d.Skill == runrec.SkillDispatch
-	if dispatcher && d.Mode == runrec.ModeReplan {
+	if d.Skill == runrec.SkillDispatch && d.Mode == runrec.ModeReplan {
 		s.ReplanFailed = d.Handoff
 	}
-	if dispatcher && (d.Mode == runrec.ModeFound || d.Mode == runrec.ModeFiled) {
-		// Bookkeeping on what to file: nothing happened to the bead itself.
-		return stepFound(s, d)
-	}
+	return s
+}
+
+// stepAttempt counts how the run the record is about ended: the failures
+// and infra interruptions in a row, the session an interruption left to
+// resume, and whether the lead's answer was handed on.
+func stepAttempt(s State, d *runrec.Doc) State {
+	dispatcher := d.Skill == runrec.SkillDispatch
+	interrupted := dispatcher && d.Mode == runrec.ModeInterrupted
 	infra := s.Infra
 	s.Infra = 0
-	if dispatcher && d.Mode == runrec.ModeInterrupted && d.Infra {
+	if interrupted && d.Infra {
 		s.Infra = infra + 1
 	}
 	s.Stopped = nil
-	if dispatcher && d.Mode == runrec.ModeInterrupted && d.Session != "" && d.Model != "" {
+	if interrupted && d.Session != "" && d.Model != "" {
 		s.Stopped = &Stopped{Model: d.Model, Session: d.Session}
 	}
 	switch {
 	case dispatcher && (d.Mode == runrec.ModeCrash || d.Mode == runrec.ModeTimeout):
 		s.Failures++
-	case dispatcher && d.Mode == runrec.ModeInterrupted:
+	case interrupted:
 	default:
 		s.Failures = 0
 	}
 	// A hand-up hands nothing on either: the next run still owes the
 	// lead's answer.
-	handedUp := d.Implement != nil && d.Implement.Outcome == contract.OutcomeAdvanced
-	if !dispatcher && !handedUp {
+	if !dispatcher && !handedUp(d) {
 		s.Answer = ""
 	}
-	switch d.Skill {
-	case runrec.SkillImplement:
-		// An escalation or a hand-up hands nothing on: the next run still
-		// owes the review items, CI failures or update.
-		if d.Outcome != beadtype.NeedsHuman && !handedUp {
-			s.Changes = ""
+	return s
+}
+
+// handedUp reports whether the record is an implement run's hand-up.
+func handedUp(d *runrec.Doc) bool {
+	return d.Implement != nil && d.Implement.Outcome == contract.OutcomeAdvanced
+}
+
+func stepImplement(s State, d *runrec.Doc) State {
+	up := handedUp(d)
+	// An escalation or a hand-up hands nothing on: the next run still
+	// owes the review items, CI failures or update.
+	if d.Outcome != beadtype.NeedsHuman && !up {
+		s.Changes = ""
+	}
+	s.HandedUp = ""
+	if up {
+		s.HandedUp = d.Implement.Advanced
+	}
+	if d.Implement != nil && d.Implement.Outcome == contract.OutcomeReshape && d.Outcome != beadtype.NeedsHuman {
+		s.Reshaped = strings.TrimSpace(d.Implement.Reshape)
+	}
+	a := &Author{Model: d.Model, Head: d.Head}
+	if d.Implement != nil {
+		a.Flaky = d.Implement.Flaky
+		if d.Session != "none" {
+			a.Session = d.Session
 		}
-		s.HandedUp = ""
-		if handedUp {
-			s.HandedUp = d.Implement.Advanced
-		}
-		a := &Author{Model: d.Model, Head: d.Head}
-		if d.Implement != nil {
-			a.Flaky = d.Implement.Flaky
-			if d.Session != "none" {
-				a.Session = d.Session
-			}
-		}
-		s.Author = a
-		if d.Model != "" && d.Model != "none" && !slices.Contains(s.Authors, d.Model) {
-			s.Authors = append(s.Authors, d.Model)
-		}
-	case runrec.SkillReview:
-		s.Changes = ChangesReview
-		s.Review = stepReview(s.Review, d, e.At)
-		if d.Review != nil && d.Review.Verdict == contract.VerdictMerge {
-			s.Followups = d.Review.Followups
-		}
-	case runrec.SkillDispatch:
-		switch d.Mode {
-		case runrec.ModeCrash, runrec.ModeTimeout, runrec.ModeInterrupted:
-		case runrec.ModeModel:
-			// Asked before any run: the run after the answer still owes them.
-		case runrec.ModeRerun:
-			s.Reruns = stepRerun(s.Reruns, d)
-		case runrec.ModeMergeTry:
-			s.Merges = stepMerge(s.Merges, d)
-		case runrec.ModeStalled:
-			s.Merges = stepStalled(s.Merges, d)
-		case runrec.ModeCI:
-			s.Changes = ChangesCI
-		case runrec.ModeUpdate:
-			s.Changes = ChangesUpdate
-		default:
-			s.Changes = ""
-		}
-		if d.Mode == runrec.ModeNoPR && d.Outcome == beadtype.StageImplement {
-			s.NoPR = true
-		}
+	}
+	s.Author = a
+	if d.Model != "" && d.Model != "none" && !slices.Contains(s.Authors, d.Model) {
+		s.Authors = append(s.Authors, d.Model)
+	}
+	return s
+}
+
+func stepDispatch(s State, d *runrec.Doc) State {
+	switch d.Mode {
+	case runrec.ModeCrash, runrec.ModeTimeout, runrec.ModeInterrupted:
+	case runrec.ModeModel:
+		// Asked before any run: the run after the answer still owes them.
+	case runrec.ModeRerun:
+		s.Reruns = stepRerun(s.Reruns, d)
+	case runrec.ModeMergeTry:
+		s.Merges = stepMerge(s.Merges, d)
+	case runrec.ModeStalled:
+		s.Merges = stepStalled(s.Merges, d)
+	case runrec.ModeCI:
+		s.Changes = ChangesCI
+	case runrec.ModeUpdate:
+		s.Changes = ChangesUpdate
+	default:
+		s.Changes = ""
+	}
+	if d.Mode == runrec.ModeNoPR && d.Outcome == beadtype.StageImplement {
+		s.NoPR = true
 	}
 	return s
 }

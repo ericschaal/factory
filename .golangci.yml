@@ -19,23 +19,6 @@ linters:
       # Long table and end-to-end tests read fine.
       - path: _test\.go
         linters: [gocognit]
-      # Functions already over the limit when gocognit was turned on. Each
-      # has a bead that simplifies it and removes its rule here; add none.
-      - path: internal/dispatch/lead\.go
-        text: 'func `Status` '
-        linters: [gocognit]
-      - path: internal/dispatch/plan\.go
-        text: 'func `ApplyPlan` '
-        linters: [gocognit]
-      - path: internal/github/github\.go
-        text: 'func `\(\*Client\)\.BranchRules` '
-        linters: [gocognit]
-      - path: internal/pipeline/mergeline\.go
-        text: 'func `MergeLine` '
-        linters: [gocognit]
-      - path: internal/pipeline/state\.go
-        text: 'func `Step` '
-        linters: [gocognit]
   settings:
     errcheck:
       # Best-effort cleanup and output whose error has nowhere to go: a

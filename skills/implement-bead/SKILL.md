@@ -1,6 +1,6 @@
 ---
 name: implement-bead
-description: Implement one factory bead, or rework it after a review, a CI failure or a conflict with the base branch, and return a typed result (done, flaky or escalate). Started by the dispatcher with the path of an implement brief; it runs headless in the bead's worktree, commits there and runs the tests. The dispatcher pushes and opens or updates the PR.
+description: Implement one factory bead, or rework it after a review, a CI failure or a conflict with the base branch, and return a typed result (done, flaky, reshape, already-done, escalate or advanced). Started by the dispatcher with the path of an implement brief; it runs headless in the bead's worktree, commits there and runs the tests. The dispatcher pushes and opens or updates the PR.
 argument-hint: "<brief path>"
 ---
 
@@ -19,6 +19,11 @@ the dispatcher does those from your result, after checking it.
 
 ## Before you change anything
 
+- **Check the base branch first.** When no PR is open yet, check whether the
+  base branch already implements everything the bead asks (return
+  `already-done`), or whether the spec has gone stale against it — files,
+  types, functions or structures the spec names were moved, removed or
+  redesigned so the spec no longer fits the code (return `reshape`).
 - **Criteria.** Without any, derive them only when one reading is
   reasonable; if two readings would ship different behaviour, escalate.
 - **Size.** If the work is clearly bigger than one PR, escalate and propose a
@@ -102,11 +107,28 @@ only with a weakened test, or when it fails for a reason outside the bead
   when there is no PR yet, a two or three line `summary`, evidence for every
   numbered criterion (or the `derived` ones), and your reversible `choices`.
 - **flaky**: as above; nothing committed.
-- **escalate**: only for a goal, scope or risk decision; how to build it is
-  yours, recorded in `choices`. If the change is already on the base branch
-  and there is nothing to commit, offer an option with `then: close`. Read
-  `../../shared/team-lead.md` (relative to this skill's base directory) for
-  when and how to ask. Your commits stay in the worktree.
+- **reshape**: only before a PR is open, when the spec has gone stale against
+  the base branch — files, types, functions or structures the spec names have
+  moved, been removed or been redesigned since it was shaped, so refinement
+  must rewrite the spec against current main. Give `reshape`: one concrete
+  line saying what in the spec no longer fits the base branch. Do not use
+  `reshape` when the bead's approach failed or was invalidated and the lead
+  must choose what comes next (use `escalate`), or when the work is already
+  implemented on the base branch (use `already-done`).
+- **already-done**: only before a PR is open, when the base branch already
+  implements everything the bead asks for (every criterion is already met on
+  the base branch, with nothing left to build). Give `already_done`: the
+  commit SHA, or the file and line, on the base branch that proves it. Do
+  not use `already-done` when the base branch only solved a related problem
+  a different way, or when only part of the work is done.
+- **escalate**: only for a goal, scope or risk decision, including when the
+  bead's approach turns out not to work or the bead tells you to stop and
+  ask the lead; how to build it is yours, recorded in `choices`. If nothing
+  is left to commit and closing the bead is one of the lead's paths, offer
+  an option with `then: close` (when the base branch already does what the
+  bead asks, use `already-done` instead). Read `../../shared/team-lead.md`
+  (relative to this skill's base directory) for when and how to ask. Your
+  commits stay in the worktree.
 - **advanced**: only when the brief has a Hand-up section. Return it once
   you have read the code and found a difficulty that needs more reasoning
   than you can give (subtle concurrency, a change whose correctness you

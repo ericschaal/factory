@@ -302,7 +302,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		}
 		held = pipeline.GuardWorkflows(touched, lr.bead.Labels)
 	}
-	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), out, held)
+	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), s, out, held)
 	question := out.Question
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question
@@ -315,11 +315,42 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: question, Implement: &out, Discovered: discovered}
-	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
+	if a, ok := act.(pipeline.AlreadyDone); ok {
+		// Guard on the run still holding the claim, keeping the claim until
+		// Close succeeds so a failed close retries on the next tick or after
+		// a restart.
+		u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
+		switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
+		case errors.Is(err, beads.ErrGuard):
+			d.ended(ctx, lr, w, "")
+			return nil
+		case err != nil:
+			return err
+		}
+		if err := r.BD.Close(ctx, lr.bead.ID, lr.id, pipeline.AlreadyDoneReason(a.Evidence)); err != nil {
+			return err
+		}
+		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
+			d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
+		}
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: "already done"})
+		d.ended(ctx, lr, w, "")
+		return nil
+	}
+	released, err := d.releaseTo(ctx, lr, s, act, &w)
+	if err != nil {
 		return err
 	}
-	if out.Outcome == contract.OutcomeAdvanced {
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Advanced, 300)})
+	if released {
+		if out.Outcome == contract.OutcomeAdvanced {
+			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Advanced, 300)})
+		}
+		if a, ok := act.(pipeline.Reshape); ok {
+			if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
+				d.logf("%s %s: removing reshaped bead's workspace: %v", r.Name, lr.bead.ID, err)
+			}
+			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: oneLine(a.Reason, 300)})
+		}
 	}
 	d.ended(ctx, lr, w, "")
 	return nil

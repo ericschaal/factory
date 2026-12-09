@@ -8,3 +8,12 @@ export function rereads(shown: Detail | null, onBoard: Bead | undefined): boolea
   if (!onBoard) return false;
   return onBoard.updated !== shown.updated || (!!onBoard.seen && onBoard.seen !== shown.hash);
 }
+
+// The heading and lede of the panel's Queue it section: a bead that adopts a
+// branch, one the lead set aside, or a shaped one that joins the queue on its
+// turn.
+export function queueCopy(d: Bead): { heading: string; lede: string } {
+  if (d.needs) return { heading: "It adopts a branch", lede: "Queueing it finds or opens the branch's PR." };
+  if (d.setAside) return { heading: "Set aside until you queue it", lede: "You said not now, so it waits for you. Queue it puts it in now." };
+  return { heading: "Shaped, waiting for room", lede: "It joins the queue on its turn. Queue it puts it in now." };
+}
