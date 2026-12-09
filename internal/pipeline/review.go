@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -68,7 +69,7 @@ func MergeFollowups(s State, beadID, prURL string) []beadtype.Spec {
 // instead.
 func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRecord, Action) {
 	rr := contract.ReviewRecord{Verdict: r.Verdict, Round: in.Round, Criteria: r.Criteria, Earlier: r.Earlier,
-		Followups: r.Followups, Question: r.Question, Notes: r.Notes}
+		Followups: r.Followups, Question: r.Question, Notes: r.Notes, Risks: r.Risks}
 	earlier := map[int]contract.Item{}
 	for _, it := range in.Earlier {
 		earlier[it.N] = it
@@ -85,7 +86,17 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 	}
 	switch r.Verdict {
 	case contract.VerdictMerge:
-		return rr, Move{From: beadtype.StageReview, To: beadtype.StageMerge}
+		for _, risk := range r.Risks {
+			if !slices.Contains(in.Allowed, risk) && !slices.Contains(rr.NewRisks, risk) {
+				rr.NewRisks = append(rr.NewRisks, risk)
+			}
+		}
+		if len(rr.NewRisks) == 0 {
+			return rr, Move{From: beadtype.StageReview, To: beadtype.StageMerge}
+		}
+		// The verdict stays merge, approving this head: Approve sends the
+		// bead to the merge line with no second review.
+		rr.Question = RiskQuestion(rr.NewRisks)
 	case contract.VerdictChanges:
 		// After the lead answered (often this very escalation), the items go
 		// to the author instead of back to the lead.
@@ -104,4 +115,27 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 		}
 	}
 	return rr, Escalate{Mode: contract.ModeReview, Question: rr.Question, Handoff: rr.Handoff()}
+}
+
+// RiskQuestion asks the lead to allow risks, names from beadtype.Risks, that
+// the reviewer found in a change the bead was not allowed: Approve allows
+// them all and sends the approved head to the merge line, Deny drops the
+// bead and closes its PR.
+func RiskQuestion(risks []string) *contract.Question {
+	var words, labels []string
+	for _, r := range beadtype.Risks {
+		if slices.Contains(risks, r.Name) {
+			words, labels = append(words, r.Words), append(labels, beadtype.RiskLabel(r.Name))
+		}
+	}
+	return &contract.Question{
+		Proposal: "I'll merge it as it is: the review found it ready.",
+		Ask:      "The change " + strings.Join(words, "; ") + ", and the bead was not queued to.",
+		Options: []contract.Option{
+			{Choice: "Approve", Consequence: "the bead is allowed these risks, and the PR goes to the merge line as reviewed.", Grants: labels, To: beadtype.StageMerge},
+			{Choice: "Deny", Consequence: "the PR is closed and the bead dropped.", Then: contract.ThenClose},
+		},
+		Pick: "A",
+		Why:  "the review found nothing else to change.",
+	}
 }

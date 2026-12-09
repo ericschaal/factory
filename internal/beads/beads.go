@@ -171,6 +171,12 @@ func (c *Client) Deps(ctx context.Context, id string) ([]Dep, error) {
 	return out, nil
 }
 
+// Unblock removes id's dependency on dependsOn.
+func (c *Client) Unblock(ctx context.Context, actor, id, dependsOn string) error {
+	_, err := c.bd(ctx, "--actor", actor, "dep", "remove", id, dependsOn)
+	return err
+}
+
 // Claim atomically claims the bead for actor.
 func (c *Client) Claim(ctx context.Context, id, actor string) error {
 	_, err := c.bd(ctx, "--actor", actor, "update", id, "--claim")
@@ -228,6 +234,8 @@ type Update struct {
 	// State, when set, replaces the dispatcher's state (metadata MetaKey) in
 	// the same write.
 	State any
+	// Priority, when set, is the bead's new priority, over Text's.
+	Priority *int
 }
 
 // Text is a bead's planning fields.
@@ -259,8 +267,13 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 		args = append(args, "--assignee", *u.Assignee)
 	}
 	if t := u.Text; t != nil {
-		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance,
-			"--design", t.Design, "--priority", strconv.Itoa(t.Priority))
+		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance, "--design", t.Design)
+		if u.Priority == nil {
+			args = append(args, "--priority", strconv.Itoa(t.Priority))
+		}
+	}
+	if u.Priority != nil {
+		args = append(args, "--priority", strconv.Itoa(*u.Priority))
 	}
 	for _, l := range u.Remove {
 		args = append(args, "--remove-label", l)
@@ -313,8 +326,13 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 
 // Edit changes a bead's planning fields; labels in Remove go, Labels come,
 // and Deps are added as blocks dependencies (replacing any existing link of
-// another type to the same bead, leaving an existing blocks link as is).
+// another type to the same bead, leaving an existing blocks link as is). The
+// deps go first: they are safe to write again, so when one fails the bead's
+// fields are still as they were and a retry writes both.
 func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []string) error {
+	if err := c.blockOn(ctx, actor, id, s.Deps); err != nil {
+		return err
+	}
 	args := []string{"--actor", actor, "update", id, "--title", s.Title, "--description", s.Description,
 		"--acceptance", s.Acceptance, "--design", s.Design, "--priority", strconv.Itoa(s.Priority)}
 	for _, kv := range [][2]string{{"--type", s.Type}, {"--parent", s.Parent}} {
@@ -328,10 +346,14 @@ func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []st
 	for _, l := range s.Labels {
 		args = append(args, "--add-label", l)
 	}
-	if _, err := c.bd(ctx, args...); err != nil {
-		return err
-	}
-	if len(s.Deps) == 0 {
+	_, err := c.bd(ctx, args...)
+	return err
+}
+
+// blockOn makes id blocked by each of deps, replacing a link of another type
+// to the same bead and leaving an existing blocks link as is.
+func (c *Client) blockOn(ctx context.Context, actor, id string, deps []string) error {
+	if len(deps) == 0 {
 		return nil
 	}
 	cur, err := c.Deps(ctx, id)
@@ -342,7 +364,7 @@ func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []st
 	for _, d := range cur {
 		have[d.DependsOn] = d.Type
 	}
-	for _, d := range s.Deps {
+	for _, d := range deps {
 		if have[d] == "blocks" {
 			continue
 		}
@@ -388,4 +410,27 @@ func (c *Client) Create(ctx context.Context, actor, title, typ, priority, descri
 	}
 	out, err := c.bd(ctx, args...)
 	return strings.TrimSpace(string(out)), err
+}
+
+// KVGet returns the value bd keeps under key, and whether one is set; bd
+// reads a value set to "" as never set.
+func (c *Client) KVGet(ctx context.Context, key string) (value string, found bool, err error) {
+	out, err := c.bd(ctx, "kv", "get", key, "--json")
+	var kv struct {
+		Found bool   `json:"found"`
+		Value string `json:"value"`
+	}
+	if jerr := json.Unmarshal(out, &kv); jerr != nil {
+		if err == nil {
+			err = fmt.Errorf("bd json: %w: %.200s", jerr, out)
+		}
+		return "", false, err
+	}
+	return kv.Value, kv.Found, nil // bd exits 1 for a key not set
+}
+
+// KVSet keeps value under key.
+func (c *Client) KVSet(ctx context.Context, key, value string) error {
+	_, err := c.bd(ctx, "kv", "set", "--", key, value)
+	return err
 }

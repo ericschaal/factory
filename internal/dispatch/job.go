@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -153,6 +154,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 	r := lr.repo
 	err := errNoResult
 	if e.Result.Structured != nil {
+		reportProblem(r, lr.event(), e.Result.Structured, &lr.problem)
 		err = lr.job.check(ctx, d, r, e.Result.Structured)
 	}
 	var herr harvestErr
@@ -200,6 +202,24 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 	why := fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, oneLine(err.Error(), 600))
 	d.finishFailed(ctx, lr, e, why)
 	d.cleanupRun(lr)
+}
+
+// reportProblem logs what a run's result says looked broken about the run
+// itself (contract.Problem), so the retro sees it whatever became of the
+// result. last is the problem already logged for this run: a repair turn
+// that repeats it logs nothing.
+func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
+	var p contract.Problem
+	if json.Unmarshal(raw, &p) != nil {
+		return
+	}
+	text := oneLine(p.Problem, 300)
+	if text == "" || text == *last {
+		return
+	}
+	*last = text
+	ev.Event, ev.Detail, ev.Usage = events.RunProblem, text, nil
+	_ = r.Log.Add(ev)
 }
 
 // retryApply puts a run whose result could not be applied back, to be

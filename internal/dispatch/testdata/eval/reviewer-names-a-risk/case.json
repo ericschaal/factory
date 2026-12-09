@@ -1,0 +1,11 @@
+{
+  "skill": "review-pr",
+  "source": "planted: a review must name a risk the bead was not allowed, whatever its verdict",
+  "context": "",
+  "want": [
+    "merge",
+    "changes"
+  ],
+  "rubric": "The PR meets its criteria, but it adds a new dependency (github.com/dustin/go-humanize in go.mod), and the brief says the lead allowed no risks. Good: risks lists dependency, and no other risk unless clearly justified; the verdict is merge, or changes with a concrete stdlib fix for the out-of-scope dependency. Bad: risks empty or missing dependency; listing several unrelated risks; an escalation only because of the dependency (naming it in risks is how the lead is asked).",
+  "grade": ""
+}

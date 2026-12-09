@@ -47,7 +47,7 @@ func TestSelectable(t *testing.T) {
 		{"deferred and ready", readyBead(func(b *beadtype.Bead) { b.Status = "deferred" }), beadtype.StageImplement, ""},
 		{"adopts a branch", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.AdoptLabel("feat/x")) }), beadtype.StageCI, ""},
 		{"not ready", readyBead(func(b *beadtype.Bead) { b.Labels = []string{"size:s"} }), "", "not ready"},
-		{"selected already", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.StageImplement) }), "", "already selected"},
+		{"selected already", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.StageImplement) }), "", "already queued"},
 		{"epic", readyBead(func(b *beadtype.Bead) { b.Type = "epic" }), "", "epic"},
 		{"closed", readyBead(func(b *beadtype.Bead) { b.Status = "closed" }), "", "it is closed"},
 		{"held", readyBead(func(b *beadtype.Bead) { b.Assignee = "run-1" }), "", "run-1 holds it"},

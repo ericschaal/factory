@@ -119,6 +119,8 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 			return h.review
 		}
 		return h.implement
+	}, refine: func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		return refineResult(contract.Refine{})
 	}}
 	h.r = &Repo{Name: "t", Path: repo, Cfg: cfg, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t"),
 		Mirror: filepath.Join(root, "mirrors", "t")}
@@ -170,8 +172,14 @@ func (h *harness) show(id string) *beads.Bead {
 	return b
 }
 
-// records are the records committed to the bead, oldest first.
+// records are the records committed to bead id, oldest first, but for the queue's
+// bookkeeping (mode queued), which the tests below do not follow.
 func (h *harness) records(id string) []runrec.Doc {
+	return slices.DeleteFunc(h.allRecords(id), func(d runrec.Doc) bool { return d.Mode == runrec.ModeQueued })
+}
+
+// allRecords are all the records committed to bead id.
+func (h *harness) allRecords(id string) []runrec.Doc {
 	h.recMu.Lock()
 	defer h.recMu.Unlock()
 	return append([]runrec.Doc(nil), h.recs[id]...)
@@ -187,7 +195,7 @@ func (h *harness) stateIsRecords(id string) {
 		h.t.Fatalf("%s: state %v %v", id, ok, err)
 	}
 	var replayed pipeline.State
-	for _, d := range h.records(id) {
+	for _, d := range h.allRecords(id) {
 		replayed = pipeline.Step(replayed, pipeline.Event{Record: &d})
 	}
 	for _, s := range []*pipeline.State{&stored, &replayed} {
@@ -353,7 +361,7 @@ func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) age
 
 // approve is a merge verdict that answers everything in the input.
 func approve(in contract.ReviewInput) contract.Review {
-	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Followups: []contract.Followup{}}
+	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Followups: []contract.Followup{}, Risks: []string{}}
 	for _, c := range in.Criteria {
 		rev.Criteria = append(rev.Criteria, contract.CriterionCheck{N: c.N, Met: true, Evidence: "checked"})
 	}
@@ -2629,7 +2637,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "comments") {
 		t.Errorf("a tick read comments:\n%s", b)
 	}
-	if s, ok, _ := pipeline.LoadState(h.show(id)); ok || s.Failures != 0 {
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.PR != "" {
 		t.Errorf("comments became state: %+v", s)
 	}
 }
@@ -3118,5 +3126,50 @@ func TestE2EContainerFailureAtLaunchIsInterrupted(t *testing.T) {
 	}
 	if n := count(recs, failed); n != 0 {
 		t.Errorf("%d failure records, want 0", n)
+	}
+}
+
+// A bead a run discovered is filed once, even when a later round reports it
+// again after it was renamed (factory-ygue).
+func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Discovers", "d.txt", "d\n")
+	found := contract.BeadSpec{Title: "Rename the helper", Type: "chore", Priority: 3, Description: "it says the wrong thing",
+		Criteria: []string{"the helper is renamed"}}
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		out.Discovered = []contract.BeadSpec{found}
+		if in.Mode != "changes" {
+			return
+		}
+		all, _ := h.bd.List(h.ctx, "open", "")
+		for _, b := range all {
+			if b.Title == found.Title {
+				spec := beads.Spec{Title: "Rename the helper to what it does", Description: b.Description, Acceptance: b.AcceptanceCriteria,
+					Design: b.Design, Priority: b.Priority}
+				if err := h.bd.Edit(h.ctx, "eric", b.ID, spec, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		if in.Round == 1 {
+			rev := approve(in)
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "d.txt", Problem: "untested", Fix: "test it"}}
+			return rev
+		}
+		return approve(in)
+	}
+	h.until("merged", 30, h.closed(id))
+	all, _ := h.bd.List(h.ctx, "open", "")
+	var titles []string
+	for _, b := range all {
+		if strings.HasPrefix(b.Title, "Rename the helper") {
+			titles = append(titles, b.Title)
+		}
+	}
+	if !slices.Equal(titles, []string{"Rename the helper to what it does"}) {
+		t.Errorf("discovered beads %q, want only the renamed one", titles)
 	}
 }

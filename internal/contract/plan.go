@@ -16,6 +16,7 @@ type Plan struct {
 	Beads []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
 	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when the lead selects its bead."`
 	Notes string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
+	Problem
 }
 
 // PlannedBead is one bead in a plan.
@@ -29,8 +30,8 @@ type PlannedBead struct {
 	Design      string     `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
 	Size        string     `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
 	Advanced    bool       `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
-	Priority    int        `json:"priority" min:"0" max:"4" desc:"0 urgent to 4 someday."`
-	Risks       []string   `json:"risks,omitempty" enum:"ci-workflows,stored-data,dependency,security,deletes-data" desc:"What the change needs the lead to allow: ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds one), security, deletes-data. Selecting the bead allows exactly these; empty for none."`
+	Priority    int        `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 main or the factory is broken; 1 blocks work people rely on now, with no way around it; 2 serves the product brief's focus goal; 3 serves another goal, or costs something now with a way around it; 4 the rest."`
+	Risks       []string   `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
 	Area        string     `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
 	Deps        []string   `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
 	Parent      string     `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`

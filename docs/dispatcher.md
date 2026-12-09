@@ -7,7 +7,7 @@ for behaviour, so follow the links.
 ## Shape
 
 ```
-plan-beads ─▶ Backlog ─select─▶ stage:implement ─implement-bead─▶ stage:ci ─green─▶ stage:review ─review-pr─▶ stage:merge ─▶ merged
+plan-beads ─▶ Backlog ─queue──▶ stage:implement ─implement-bead─▶ stage:ci ─green─▶ stage:review ─review-pr─▶ stage:merge ─▶ merged
                                                                     ▲   │ red, conflict          │ changes
                                                                     │   ▼                        │
                                                                     └── stage:changes ◀──────────┘
@@ -76,6 +76,15 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   stuck on main stops holding PRs, and the lead hears of it
   ([`waitChecks`](../internal/pipeline/nochecks.go),
   [`waitForMain`](../internal/pipeline/ci.go)).
+- **The reviewer checks the risks on the real change.** It names every
+  risk the change at the PR's head carries, from the one list the planner
+  uses; one the bead was not allowed stops the merge and asks the lead,
+  whose Approve sends the reviewed head to the merge line and whose Deny
+  drops the bead ([`pipeline.RiskQuestion`](../internal/pipeline/review.go)).
+  The review reads its rules from the base branch, so a PR cannot rewrite
+  its own review's: the brief quotes `AGENTS.md` from there, and every
+  `CLAUDE.md`, `AGENTS.md` and `.claude/` file in its clone is put back as
+  the base has it ([`container.PinRulesScript`](../internal/container/args.go)).
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
   review by another model than the author's is a second opinion. That is a
@@ -99,14 +108,27 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Classify`](../internal/pipeline/outcome.go)).
 - **The product owner plans and refines.** It turns requests into beads
   (plan-beads, in `factory plan`) and files them into the Backlog, where
-  they wait with no stage. Selecting a ready bead (`factory select`, or a
-  drag on the board `factory board` serves on this machine) is the
-  lead's one yes: it gives the bead its stage and allows the risks the bead
-  names, and the planner cannot do it
-  ([`pipeline.Selectable`](../internal/pipeline/select.go)).
-  Every Backlog bead is one owner's turn: parked (nothing works on it),
-  the lead's (the planner's questions, a failed replan, or not planned
-  yet), the planner's, or ready for the lead's select
+  they wait with no stage. Every bead joins the queue through refinement:
+  once refinement has made it ready (shaped), a bead that names no risk
+  joins the queue by itself while the queue holds fewer beads that could
+  start than the repo has run slots. Each priority level gets a fair share
+  of the turns to join, twice the level below's, and within a level the
+  bead filed first goes first; a P4 is passed by at most 30 beads
+  ([`pipeline.AutoQueue`](../internal/pipeline/queue.go)). One that names
+  a risk waits for the lead to approve it (`factory approve`, or Approve on
+  the board `factory board` serves on this machine), and then joins on its
+  turn like the rest, allowed those risks; the planner cannot approve
+  ([`pipeline.Queueable`](../internal/pipeline/autoqueue.go)). The lead's
+  Queue it (`factory queue`, or on the board) puts a ready bead in the queue
+  at once, past its turn, and Not now (`factory later`) sets one aside in
+  Later until they queue it
+  ([`pipeline.Selectable`](../internal/pipeline/select.go)). The board shows
+  each bead in one of six states: Needs you, Shaping, Later, Queued,
+  Building, Done; anything else is a detail on its card
+  ([`pipeline.Column`](../internal/pipeline/board.go)).
+  Every bead with no stage is one owner's turn: set aside (nothing works
+  on it), the lead's (the planner's questions, a failed replan, or not
+  planned yet), the planner's, or ready
   ([`pipeline.Owner`](../internal/pipeline/owner.go)). A bead filed not
   ready carries the planner's questions; the lead answers them on the
   board, and the dispatcher's planner replans that bead alone, with nobody
@@ -117,25 +139,38 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   questions are capped ([`pipeline.PlanSend`](../internal/pipeline/board.go)).
   It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
-  closes stale review follow-ups, makes the next small item ready, sends
-  the next bead it may not make ready to the planner, and adds ideas
-  within the repo's `.factory/charter.md`. It never touches a bead the lead
+  closes stale review follow-ups, shapes what should come next, whoever
+  filed it (the planner's ready beads too), sends what only the lead can
+  settle to the planner, and adds ideas within the repo's product brief.
+  The brief says what the repo is for and its goals, the focus first; it is
+  kept in the repo's beads (`bd kv`), not its tree, so no PR can change it,
+  and the lead changes it by telling the product owner, through the door
+  ([`contract.Brief`](../internal/contract/brief.go),
+  [`LoadBrief`](../internal/dispatch/brief.go)). With none, refinement still
+  runs and files no ideas; a repo's old `.factory/charter.md` becomes the
+  brief's purpose once. Refinement rates each bead it shapes with its
+  severity and the goal it serves, and code computes its priority from them
+  each tick: broken while main is red P0, broken or a blocker P1, the focus
+  goal P2, another goal or a cost with a way around it P3, the rest P4; a
+  bead takes the best level of what it blocks, and a `priority:pinned` bead
+  or one nobody rated keeps its own ([`pipeline.Levels`](../internal/pipeline/level.go)).
+  Reordering the goals relevels every bead at once. It never touches a bead the lead
   parked or must answer, and its sends to the planner count against a
-  limit like its ready beads, until the lead selects, parks or drops them
+  limit like its ready beads, until the lead queues, sets aside or drops them
   ([`pipeline.Sendable`](../internal/pipeline/owner.go),
   [`pipeline.PlanSlots`](../internal/pipeline/refine.go)). It touches only beads nobody has
-  queued; queued and in-flight ones it sees by title, so it can close a
-  follow-up that repeats one
-  ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It makes ready, rewrites and closes only beads the factory filed itself
-  (follow-ups and its own ideas); it makes ready only small, risk-free ones
-  ([`contract.Refine.Check`](../internal/contract/refine.go)). When nothing else is
-  going, its beads may fill every run slot; while your work is queued or in
-  flight, it keeps one going and starts no more
-  ([`pipeline.ReadySlots`](../internal/pipeline/refine.go),
-  [`pipeline.Schedule`](../internal/pipeline/schedule.go)). A round runs in a free
-  run slot when the backlog changed: right away when it may make work ready,
-  else at most hourly. `factory refine` starts one now. Without a charter, no
-  round runs ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
+  queued but to rate it; queued and in-flight ones it sees by title and
+  rating, so it can close a follow-up that repeats one
+  ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It closes only
+  beads the factory filed itself (follow-ups and its own ideas), and makes
+  ready no more than the queue has room for: one bead that could start per
+  run slot, less those queued or shaped, so a spec is written against main
+  as it is when the bead is built
+  ([`pipeline.QueueRoom`](../internal/pipeline/autoqueue.go),
+  [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs in a free
+  run slot when the backlog or the brief changed: right away when the queue
+  has room, else at most hourly. `factory refine` starts one now
+  ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.

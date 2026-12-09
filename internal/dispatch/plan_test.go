@@ -72,7 +72,8 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	if b := h.show(ids["New A"]); b.Assignee != "" || b.Status != "open" {
 		t.Errorf("a run took a Backlog bead: %+v", b)
 	}
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "2 bead(s) ready in the Backlog") ||
+	// Refinement shapes the ready beads first: none waits on the lead yet.
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); strings.Contains(st, "ready in the Backlog") ||
 		!strings.Contains(st, "1 bead(s) with no stage, waiting for planning") {
 		t.Errorf("status:\n%s", st)
 	}
@@ -106,7 +107,7 @@ func TestE2ESelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := Select(h.ctx, h.r, id, "")
-	if err != nil || !strings.Contains(out, "Allowed: it adds a dependency") {
+	if err != nil || !strings.Contains(out, "Allowed: it adds or upgrades a dependency") {
 		t.Fatalf("select: %q, %v", out, err)
 	}
 	b := h.show(id)
@@ -119,7 +120,7 @@ func TestE2ESelect(t *testing.T) {
 	if evs := h.refineEvents(events.BeadSelected); len(evs) != 1 {
 		t.Errorf("%d bead.selected events, want 1", len(evs))
 	}
-	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already selected") {
+	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already queued") {
 		t.Errorf("second select: %v", err)
 	}
 	if _, err := Select(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "not ready") {
@@ -410,6 +411,41 @@ func TestCheckPlanParentDep(t *testing.T) {
 				t.Errorf("checkPlan() = %v, want nil", err)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 				t.Errorf("checkPlan() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A groom that makes a parked bead ready takes it out of Parked; one that
+// leaves it not ready keeps it parked (factory-bcuq).
+func TestE2EApplyReadiesAParkedBead(t *testing.T) {
+	h := newHarness(t, 0, true)
+	for _, c := range []struct {
+		name   string
+		ready  bool
+		status string
+	}{
+		{"made ready opens it", true, beads.StatusOpen},
+		{"left not ready keeps it parked", false, beads.StatusDeferred},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, err := h.bd.Create(h.ctx, "eric", "Parked "+c.name, "task", "3", "rough", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusDeferred}); err != nil {
+				t.Fatal(err)
+			}
+			g := readyBead("p", "Parked "+c.name)
+			g.ID = id
+			if !c.ready {
+				g.Ready, g.Questions = false, []contract.Question{csvOrJSON}
+			}
+			if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
+				t.Fatal(err)
+			}
+			if b := h.show(id); b.Status != c.status || b.Has(beads.Ready) != c.ready {
+				t.Errorf("status %s, labels %v; want %s, ready %v", b.Status, b.Labels, c.status, c.ready)
 			}
 		})
 	}

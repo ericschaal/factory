@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -28,42 +29,6 @@ func TestSchedule(t *testing.T) {
 	}
 	if len(Schedule([]Candidate{rev}, nil, Slots{Global: 0, Repo: 3})) != 0 {
 		t.Fatal("global cap")
-	}
-}
-
-// Refinement's beads fill free slots when nothing else waits, and keep one
-// run going while the lead's work waits.
-func TestScheduleRefined(t *testing.T) {
-	cand := func(id string, prio int, labels ...string) Candidate {
-		b := bead(id, beadtype.StageImplement, labels...)
-		b.Priority = prio
-		return Candidate{Bead: b, Start: Start{Mode: "new"}}
-	}
-	ids := func(cs []Candidate) string {
-		var out []string
-		for _, c := range cs {
-			out = append(out, c.Bead.ID)
-		}
-		return strings.Join(out, ",")
-	}
-	r1, r2, r3 := cand("r1", 1, Refined), cand("r2", 1, Refined), cand("r3", 1, Refined)
-	lead := cand("lead", 2)
-	cases := []struct {
-		name  string
-		cands []Candidate
-		slots Slots
-		want  string
-	}{
-		{"idle: every slot", []Candidate{r1, r2, r3}, Slots{Global: 3, Repo: 3}, "r1,r2,r3"},
-		{"the lead waits: one refined", []Candidate{r1, r2, lead}, Slots{Global: 3, Repo: 3}, "r1,lead"},
-		{"the lead waits, one refined running: none", []Candidate{r1, lead}, Slots{Global: 3, Repo: 3, Refined: 1}, "lead"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ids(Schedule(c.cands, nil, c.slots)); got != c.want {
-				t.Errorf("got %s, want %s", got, c.want)
-			}
-		})
 	}
 }
 
@@ -131,5 +96,23 @@ func TestAreaWait(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// New work starts in the order it was filed, whatever its priority: fair
+// share is decided when it joins the queue.
+func TestScheduleQueueOrder(t *testing.T) {
+	cand := func(id string, prio, filed int) Candidate {
+		b := bead(id, beadtype.StageImplement)
+		b.Priority, b.CreatedAt = prio, time.Date(2026, 12, 1, filed, 0, 0, 0, time.UTC)
+		return Candidate{Bead: b, Start: Start{Mode: "new"}}
+	}
+	got := Schedule([]Candidate{cand("p0", 0, 3), cand("p4", 4, 1), cand("p2", 2, 2)}, nil, Slots{Global: 4, Repo: 4})
+	var ids []string
+	for _, c := range got {
+		ids = append(ids, c.Bead.ID)
+	}
+	if strings.Join(ids, ",") != "p4,p2,p0" {
+		t.Errorf("got %v, want p4,p2,p0", ids)
 	}
 }

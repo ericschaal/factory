@@ -45,8 +45,11 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	dropping := d.dropRequested(ctx, r, pipeline.DropRequests(notClosed))
 	d.noticeNewBeads(r, notClosed)
 
-	// Recovery and drops may have moved beads since: list the ones the steps
-	// below work on again.
+	d.relevel(ctx, r, notClosed)
+	d.autoQueue(ctx, r, ctrl, notClosed)
+
+	// Recovery, drops and places may have moved beads since: list the ones
+	// the steps below work on again.
 	pending, err := r.BD.List(ctx, "open,blocked", "")
 	if err != nil {
 		d.logf("%s: bd list: %v", r.Name, err)
@@ -338,6 +341,9 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}})
 		return ci, 0
 	}
+	d.mu.Lock()
+	d.mainRed[r.Name] = len(pipeline.MainRedNotice(ci)) > 0
+	d.mu.Unlock()
 	sha := head.Oid
 	at := sha[:min(12, len(sha))]
 	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
@@ -811,4 +817,92 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.NoChecksLine(v.CI),
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
+}
+
+// relevel writes the priority code computes (pipeline.Relevel) on each bead
+// of notClosed whose stored one differs, guarded on its status, and logs the
+// move. The brief is read only when a bead is rated; a failed read changes
+// nothing this tick. The write changes no bead's refinement hash.
+func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bead) {
+	if !slices.ContainsFunc(notClosed, func(b beads.Bead) bool { return pipeline.Computed(&b) }) {
+		return
+	}
+	brief, err := LoadBrief(ctx, r)
+	if err != nil {
+		d.logf("%s: relevel: %v", r.Name, err)
+		return
+	}
+	d.mu.Lock()
+	red := d.mainRed[r.Name]
+	d.mu.Unlock()
+	moves := pipeline.Relevel(notClosed, brief.GoalIDs(), red)
+	for i := range notClosed {
+		b := &notClosed[i]
+		p, ok := moves[b.ID]
+		if !ok {
+			continue
+		}
+		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfStatus: b.Status, Priority: &p}); err != nil {
+			if !errors.Is(err, beads.ErrGuard) {
+				d.logf("%s %s: relevel: %v", r.Name, b.ID, err)
+			}
+			continue
+		}
+		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadLeveled, Detail: fmt.Sprintf("P%d → P%d", b.Priority, p)})
+		b.Priority = p
+	}
+}
+
+// autoQueue puts the shaped beads that may join the queue by themselves
+// (pipeline.AutoQueue) in it, while it has room, and keeps the queue's
+// turns for the next tick. A bead that falls short of the bar is logged once
+// a day and left for refinement or the lead, and takes no turn (each
+// candidate is read in full to check it). A failed
+// join ends this tick's turns, so its level is not charged for it. Without
+// the turns, nothing joins this tick; starts do not need them.
+func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Control, notClosed []beads.Bead) {
+	var cands []beads.Bead
+	for i := range notClosed {
+		b := &notClosed[i]
+		if !pipeline.Queueable(b) {
+			cands = append(cands, *b)
+			continue
+		}
+		full, err := r.BD.Show(ctx, b.ID) // the list leaves out the spec
+		if err == nil {
+			_, err = pipeline.Selectable(full)
+		}
+		if err != nil {
+			day := d.Now().Format("2006-01-02")
+			if first, _ := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
+				d.logf("%s %s: %v", r.Name, b.ID, err)
+			}
+			continue
+		}
+		cands = append(cands, *b)
+	}
+	if !slices.ContainsFunc(cands, func(b beads.Bead) bool { return pipeline.Queueable(&b) }) {
+		return
+	}
+	turns, err := loadTurns(ctx, r)
+	if err != nil {
+		d.logf("%s: the queue's turns: %v", r.Name, err)
+		return
+	}
+	taken := turns
+	for _, t := range pipeline.AutoQueue(cands, min(ctrl.Cap, d.Global.RepoCap), turns) {
+		out, err := queueBead(ctx, r, t.ID, d.Now())
+		if err != nil {
+			d.logf("%s %s: %v", r.Name, t.ID, err)
+		}
+		if err != nil || out == "" {
+			break
+		}
+		taken = t.Turns
+	}
+	if taken != turns {
+		if err := storeTurns(ctx, r, taken); err != nil {
+			d.logf("%s: the queue's turns: %v", r.Name, err)
+		}
+	}
 }

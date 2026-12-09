@@ -14,6 +14,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -781,7 +782,8 @@ func TestE2EDropUnreadiesDependents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement}}); err != nil {
+		if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement, pipeline.Refined,
+			beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security")}}); err != nil {
 			t.Fatal(err)
 		}
 		return dep
@@ -793,8 +795,8 @@ func TestE2EDropUnreadiesDependents(t *testing.T) {
 	h.request(id)
 	h.tick()
 	h.assertDroppedUnpushed(id)
-	if b := h.show(queued); b.Status != "open" || b.Stage() != "" {
-		t.Errorf("unstarted dependent: status %s, stage %q; want open with no stage", b.Status, b.Stage())
+	if b := h.show(queued); b.Status != "open" || b.Stage() != "" || b.Has(pipeline.Refined) || b.Has(beadtype.ApprovedLabel("security")) {
+		t.Errorf("unstarted dependent: status %s, labels %v; want open with no stage, to be shaped and approved again", b.Status, b.Labels)
 	}
 	if b := h.show(started); b.Status != "in_progress" || b.Assignee != "eric" || b.Stage() != beads.StageImplement {
 		t.Errorf("started dependent: status %s, assignee %q, stage %q; want it left as it was", b.Status, b.Assignee, b.Stage())
@@ -1235,5 +1237,40 @@ func TestE2EStatusQueuedOnArea(t *testing.T) {
 		if !strings.Contains(st, want) {
 			t.Errorf("status lacks %q:\n%s", want, st)
 		}
+	}
+}
+
+// A bead that waits on an open bead is dropped: its own links to open beads
+// go, its link to a closed bead stays (factory-e5fo).
+func TestE2EDropBlockedBead(t *testing.T) {
+	h := newHarness(t, 0, true)
+	open, err := h.bd.Create(h.ctx, "eric", "Still open", "task", "2", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := h.bd.Create(h.ctx, "eric", "Already done", "task", "2", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, done, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := h.bd.Create(h.ctx, "eric", "Waits on both", "task", "2", "x", []string{open, done})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the bead closed", 5, h.closed(id))
+	deps, err := h.bd.Deps(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []beads.Dep{{DependsOn: done, Type: "blocks"}}; !slices.Equal(deps, want) {
+		t.Errorf("deps %+v, want %+v", deps, want)
+	}
+	if b := h.show(open); b.Status != beads.StatusOpen {
+		t.Errorf("the bead it waited on is %s, want open", b.Status)
 	}
 }

@@ -14,6 +14,8 @@
 //	pattern:"^x"   string must match the regular expression
 //	desc:"..."     description shown to the agent
 //	schema:"-"     field is kept in JSON, omitted from the agent schema
+//
+// An embedded struct adds its fields to the object, as in encoding/json.
 package schema
 
 import (
@@ -76,14 +78,14 @@ func fields(t reflect.Type) []field {
 	var out []field
 	for i := 0; i < t.NumField(); i++ {
 		sf := t.Field(i)
-		if !sf.IsExported() {
-			continue
-		}
-		if sf.Tag.Get("schema") == "-" {
-			continue
-		}
 		name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
-		if name == "-" {
+		// An embedded struct with no json name adds its fields, as
+		// encoding/json does, exported or not.
+		if sf.Anonymous && name == "" && sf.Type.Kind() == reflect.Struct {
+			out = append(out, fields(sf.Type)...)
+			continue
+		}
+		if !sf.IsExported() || sf.Tag.Get("schema") == "-" || name == "-" {
 			continue
 		}
 		if name == "" {

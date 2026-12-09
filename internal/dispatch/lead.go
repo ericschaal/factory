@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
@@ -41,7 +42,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
 		if len(p) == 3 && p[0] == "plan" {
-			reply("Planning moved to the terminal: what a plan filed waits in the Backlog; select a bead with factory select <id>.")
+			reply("Planning moved to the terminal: what a plan files goes to the Backlog, and refinement queues it; one that names a risk waits for your factory approve <id>.")
 			return
 		}
 		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
@@ -93,7 +94,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	}
 	// A new message (not a reply) is not planned here.
 	if text != "" && rep.ReplyTo == "" && !strings.HasPrefix(text, "/") {
-		reply("I plan only in the terminal now: run factory plan in the repo, then select the beads it files with factory select <id>.")
+		reply("I plan only in the terminal now: run factory plan in the repo, and refinement queues the beads it files; one that names a risk waits for your factory approve <id>.")
 	}
 }
 
@@ -164,7 +165,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		msg, err := Drop(ctx, r, id, "")
 		return c.Step, msg, err
 	}
-	msg, err := answer(ctx, r, id, c.Text, c.Grant)
+	msg, err := answer(ctx, r, id, c.Text, c.Grants, c.To)
 	return c.Step, msg, err
 }
 
@@ -253,12 +254,13 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 // press of the same answer finds it open and writes nothing. The answer is
 // then left as a comment, for people.
 func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
-	return answer(ctx, r, id, text, "")
+	return answer(ctx, r, id, text, nil, "")
 }
 
-// answer is Answer, adding label grant (if any) to the bead in the same
-// write: an option the factory carries out for the lead.
-func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error) {
+// answer is Answer, adding the labels grants to the bead and moving it to
+// stage to (if any) in the same write: an option the factory carries out
+// for the lead.
+func answer(ctx context.Context, r *Repo, id, text string, grants []string, to string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -272,8 +274,9 @@ func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error
 	}
 	u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen, Remove: []string{beads.NeedsHuman},
 		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})}
-	if grant != "" {
-		u.Add = []string{grant}
+	u.Add = grants
+	if to != "" && b.Stage() != "" && b.Stage() != to {
+		u.Remove, u.Add = append(u.Remove, b.Stage()), append(slices.Clone(grants), to)
 	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {
@@ -414,6 +417,9 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	if err != nil {
 		return false, nil, err
 	}
+	if err := d.unblock(ctx, r, b); err != nil {
+		return false, nil, err
+	}
 	before, after := pipeline.DropLabelsSplit(b)
 	if len(before) > 0 {
 		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: before}); err != nil {
@@ -432,8 +438,36 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	return true, dependents, nil
 }
 
-// unreadyDependents takes stage:implement off each bead that b blocks and
-// nothing has started (pipeline.DropDependent), in a write guarded on it
+// unblock removes b's own blocks links to beads that are still open: bd
+// refuses to close a bead an open bead blocks, and a dropped bead waits on
+// nothing. Its links to closed beads stay, as history; the beads b blocks
+// are unreadyDependents' business.
+func (d *Dispatcher) unblock(ctx context.Context, r *Repo, b *beads.Bead) error {
+	deps, err := r.BD.Deps(ctx, b.ID)
+	if err != nil {
+		return err
+	}
+	for _, dep := range deps {
+		if dep.Type != "blocks" {
+			continue
+		}
+		on, err := r.BD.Show(ctx, dep.DependsOn)
+		if err != nil {
+			return err
+		}
+		if on.Status == beads.StatusClosed {
+			continue
+		}
+		if err := r.BD.Unblock(ctx, actorDispatcher, b.ID, dep.DependsOn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unreadyDependents sends each bead that b blocks back to Shaping (its
+// stage:implement off, and refinement's mark, so its spec is shaped again)
+// when nothing has started (pipeline.DropDependent), in a write guarded on it
 // still being open and unassigned, while b is still open and so still blocks
 // them. A dependent claimed in between is left as it is. Each put-back is
 // logged (events.BeadUnreadied), so a retry of a drop that failed later still
@@ -457,7 +491,7 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			lines = append(lines, putBack)
 		case pipeline.DependentUnready:
 			// bd's guards need a field to write: the status, unchanged.
-			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: []string{beads.StageImplement}}
+			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: append([]string{beads.StageImplement, pipeline.Refined}, approvals()...)}
 			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
 			case errors.Is(err, beads.ErrGuard):
 				step = pipeline.DependentLeave // claimed since it was read
@@ -562,6 +596,9 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 	for i := range all {
 		b := &all[i]
 		switch {
+		case b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed):
+			items = append(items, leadItem{Bead: b.ID, Title: b.Title, Action: "drop failed",
+				Detail: "the factory tries again each tick; look at why (factory logs)"})
 		case b.Has(beads.DropRequested):
 			// listed as dropping: nothing to answer or merge any more
 		case b.Has(beads.NeedsHuman):
@@ -672,7 +709,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
 		}
 		if st.Selectable > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog, waiting for you to select them (factory select <id>)\n", st.Selectable)
+			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.Selectable)
 		}
 		if st.Unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
@@ -680,4 +717,14 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 	}
 	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()
 	return strings.TrimSpace(out)
+}
+
+// approvals are the labels of the lead's approval of every risk: a bead
+// shaped again is approved again.
+func approvals() []string {
+	var out []string
+	for _, r := range beadtype.Risks {
+		out = append(out, beadtype.ApprovedLabel(r.Name))
+	}
+	return out
 }

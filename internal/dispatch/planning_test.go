@@ -47,7 +47,7 @@ func TestFreeSlotsAndHasFreeSlot(t *testing.T) {
 			runs: map[string]*liveRun{
 				"r1": {repo: rA, bead: refinedBead},
 			},
-			want:     pipeline.Slots{Global: 2, Repo: 0, Refined: 1},
+			want:     pipeline.Slots{Global: 2, Repo: 0},
 			wantFree: false,
 		},
 		{
@@ -56,7 +56,7 @@ func TestFreeSlotsAndHasFreeSlot(t *testing.T) {
 			runs: map[string]*liveRun{
 				"r1": {repo: rB, bead: refinedBead},
 			},
-			want:     pipeline.Slots{Global: 0, Repo: 2, Refined: 0},
+			want:     pipeline.Slots{Global: 0, Repo: 2},
 			wantFree: false,
 		},
 		{
@@ -81,7 +81,7 @@ func TestFreeSlotsAndHasFreeSlot(t *testing.T) {
 				"r2": {repo: rA, bead: plainBead},
 			},
 			planning: map[string]*planningRun{rB.Name: {}},
-			want:     pipeline.Slots{Global: 1, Repo: 1, Refined: 1},
+			want:     pipeline.Slots{Global: 1, Repo: 1},
 			wantFree: true,
 		},
 	}

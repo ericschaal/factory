@@ -37,6 +37,7 @@ type liveRun struct {
 	done     chan agentrun.Result
 	job      job            // the run's input, and how its result is checked and applied
 	repairs  int            // repair turns so far
+	problem  string         // the problem its result reported, once logged
 	usage    agentrun.Usage // what its log shows so far, for the event that ends it
 }
 
@@ -138,18 +139,14 @@ func (d *Dispatcher) liveIn(r *Repo) []*liveRun {
 }
 
 // freeSlots returns the free run slots globally and in r, counting both live
-// bead runs and planning rounds, along with how many refined beads are live
-// in r.
+// bead runs and planning rounds.
 func (d *Dispatcher) freeSlots(r *Repo, ctrl *config.Control) pipeline.Slots {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	inRepo, refined := 0, 0
+	inRepo := 0
 	for _, lr := range d.runs {
 		if lr.repo == r {
 			inRepo++
-			if lr.bead != nil && lr.bead.Has(pipeline.Refined) {
-				refined++
-			}
 		}
 	}
 	planInRepo := 0
@@ -157,9 +154,8 @@ func (d *Dispatcher) freeSlots(r *Repo, ctrl *config.Control) pipeline.Slots {
 		planInRepo = 1
 	}
 	return pipeline.Slots{
-		Global:  ctrl.Cap - len(d.runs) - len(d.planning),
-		Repo:    d.Global.RepoCap - inRepo - planInRepo,
-		Refined: refined,
+		Global: ctrl.Cap - len(d.runs) - len(d.planning),
+		Repo:   d.Global.RepoCap - inRepo - planInRepo,
 	}
 }
 

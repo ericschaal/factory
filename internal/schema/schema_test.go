@@ -88,3 +88,27 @@ func TestDecode(t *testing.T) {
 		})
 	}
 }
+
+type extra struct {
+	Extra string `json:"extra,omitempty" desc:"x"`
+}
+
+type withExtra struct {
+	Kind string `json:"kind"`
+	extra
+}
+
+func TestEmbeddedStructAddsItsFields(t *testing.T) {
+	var s map[string]any
+	if err := json.Unmarshal([]byte(For[withExtra]()), &s); err != nil {
+		t.Fatal(err)
+	}
+	props := s["properties"].(map[string]any)
+	if _, ok := props["extra"]; !ok || len(props) != 2 {
+		t.Errorf("properties %v, want kind and the embedded extra", props)
+	}
+	v, err := Decode[withExtra]([]byte(`{"kind":"a","extra":"e"}`))
+	if err != nil || v.Extra != "e" {
+		t.Errorf("Decode = %+v, %v; want the embedded field filled", v, err)
+	}
+}

@@ -43,7 +43,7 @@ func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
 	if f.beads != nil {
 		return f.beads, nil
 	}
-	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColBacklog, Selectable: true, Seen: "h1"}}, nil
+	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, Selectable: true, Seen: "h1"}}, nil
 }
 
 func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
@@ -54,6 +54,16 @@ func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
 		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
 	}
 	return id + " selected", nil
+}
+
+func (f *fakeRepo) Approve(_ context.Context, id, seen string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "approve "+id+" "+seen)
+	if seen != "h1" {
+		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
+	return id + " approved", nil
 }
 
 func (f *fakeRepo) Bead(_ context.Context, id string) (pipeline.BeadDetail, error) {
@@ -164,6 +174,11 @@ func TestRefusals(t *testing.T) {
 		{"select with no origin", "POST", "/api/select", host, s.key, "", "application/json", body, 403},
 		{"select as a form", "POST", "/api/select", host, s.key, origin, "text/plain", body, 415},
 		{"select by GET", "GET", "/api/select", host, s.key, origin, "", "", 404},
+		{"approve", "POST", "/api/approve", host, s.key, origin, "application/json", body, 200},
+		{"approve without the key", "POST", "/api/approve", host, "", origin, "application/json", body, 401},
+		{"approve from another site", "POST", "/api/approve", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"approve a stale view", "POST", "/api/approve", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"approve with no view", "POST", "/api/approve", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
 		{"select a stale view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
 		{"select with no view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
 		{"select in no such repo", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
@@ -216,7 +231,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "select a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
+	want := []string{"select a-1 h1", "approve a-1 h1", "approve a-1 old", "select a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}
@@ -241,7 +256,7 @@ func TestBoardIsReadOnceASecond(t *testing.T) {
 	for range 5 {
 		get()
 	}
-	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 4 {
+	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != len(pipeline.Columns) {
 		t.Errorf("%d reads, view %+v", f.reads, v)
 	}
 	s.stale()
@@ -281,45 +296,6 @@ func TestEvents(t *testing.T) {
 		}
 	}
 	t.Errorf("no change event: %v", sc.Err())
-}
-
-// A board with several repos ranks selectable Backlog beads across all of them
-// and marks only one Next.
-func TestBoardRanksAcrossRepos(t *testing.T) {
-	t0 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
-	r1 := &fakeRepo{name: "alpha", beads: []pipeline.BoardBead{
-		{ID: "a-1", Title: "P2", Column: pipeline.ColBacklog, Selectable: true, Priority: 2, Created: t0, Rank: 1, Next: true},
-	}}
-	r2 := &fakeRepo{name: "beta", beads: []pipeline.BoardBead{
-		{ID: "b-1", Title: "P1", Column: pipeline.ColBacklog, Selectable: true, Priority: 1, Created: t0.Add(time.Hour), Rank: 1, Next: true},
-		{ID: "b-2", Title: "P3", Column: pipeline.ColBacklog, Selectable: true, Priority: 3, Created: t0, Rank: 2},
-	}}
-	s, err := New([]Repo{r1, r2}, fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _, err := s.Listen()
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.Close()
-	r := httptest.NewRequest("GET", "/api/board", nil)
-	r.Host = s.host
-	r.Header.Set(KeyHeader, s.key)
-	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatalf("GET /api/board: %d %s", w.Code, w.Body.String())
-	}
-	var v View
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
-	}
-	a1 := v.Repos[0].Beads[0]
-	b1, b2 := v.Repos[1].Beads[0], v.Repos[1].Beads[1]
-	if !b1.Next || b1.Rank != 1 || a1.Next || a1.Rank != 2 || b2.Next || b2.Rank != 3 {
-		t.Errorf("ranks: b1=%+v a1=%+v b2=%+v", b1, a1, b2)
-	}
 }
 
 func TestDropMany(t *testing.T) {
