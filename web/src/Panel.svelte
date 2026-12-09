@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answer, approve, bead, drop, park, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, drop, park, queue, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
 
   let {
@@ -8,7 +8,6 @@
     version,
     onopen,
     onclose,
-    onselect,
     onsaid,
   }: {
     repo: string;
@@ -17,8 +16,6 @@
     version: number;
     onopen: (id: string) => void;
     onclose: () => void;
-    // Selects the bead, showing it in Selected while the select is out.
-    onselect: (d: Detail) => Promise<Result>;
     // Says what a move did, and resolves once the board is read again.
     onsaid: (text: string, bad: boolean) => Promise<void>;
   } = $props();
@@ -93,7 +90,7 @@
     const thens = qs.map((q, i) => q.options.find((o) => o.letter === pickOf(i, q))?.then);
     return thens.includes("close") ? "close" : thens.includes("park") ? "park" : "";
   }
-  const sendLabel = { close: "Close it", park: "Park it", "": "Send to planner" };
+  const sendLabel = { close: "Close it", park: "Not now", "": "Send to planner" };
   // On the last round only an answer that parks or closes goes through.
   const spent = $derived(!!d?.lastRound && outcome(d.planning ?? []) === "");
   const changed = $derived(Object.keys(picks).length > 0);
@@ -181,7 +178,6 @@
     {@render sendButton(qs.length ? sendLabel[outcome(qs)] : "Plan it", ownMissing || spent, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
     {#if !noting && !d?.lastRound}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
     {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
-    {#if d?.owner !== "parked"}<button class="quiet" disabled={busy} onclick={() => d && act(() => park(repo, d!))}>Not now</button>{/if}
   </div>
 {/snippet}
 
@@ -257,7 +253,7 @@
           </button>
         </div>
       </section>
-    {:else if d.column === "backlog" && !d.ready && !d.notReplannable}
+    {:else if (d.column === "needs-you" || d.column === "shaping" || d.column === "later") && !d.ready && !d.notReplannable}
       {@const qs = d.planning ?? []}
       {#if d.replanFailed}
         <section class="act tone-alarm">
@@ -279,42 +275,51 @@
           {#if qs.length}
             <h3>The planner needs {plural(qs.length, "answer", "answers")}</h3>
           {:else}
-            <h3>{d.owner === "parked" ? "Parked" : "Not planned yet"}</h3>
-            <p class="lede">Nothing works on it until it goes to the planner, which makes it ready or asks you what blocks it.</p>
+            <h3>{d.column === "later" ? "Later" : "Being shaped"}</h3>
+            <p class="lede">{d.column === "later" ? "Nothing works on it until it goes to the planner." : "Refinement sends it to the planner, or you can now."}</p>
           {/if}
           {@render plannerForm(qs, true)}
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>
       {/if}
-    {:else if d.selectable && d.toApprove?.length}
+    {:else if d.column === "needs-you" && d.selectable && d.toApprove?.length}
       <section class="act tone-act">
         <h3>Approve its risks</h3>
         <p class="lede">Approving lets it:</p>
         <ul class="risks">
           {#each d.toApprove as r (r)}<li>{r}</li>{/each}
         </ul>
-        <p class="lede">It then joins the queue on its turn.</p>
+        <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
           {@render sendButton("Approve", false, () => d && act(() => approve(repo, d!)))}
+          <button class="quiet" disabled={busy} onclick={() => (dropping = true)}>Deny</button>
         </div>
       </section>
-    {:else if d.selectable}
-      <section class="act tone-act">
-        <h3>Ready to build</h3>
+    {:else if d.canQueue}
+      <section class="act" class:tone-act={d.needs}>
+        <h3>{d.needs ? "It adopts a branch" : "Shaped, waiting for room"}</h3>
+        <p class="lede">{d.needs ? "Queueing it finds or opens the branch's PR." : "It joins the queue on its turn. Queue it puts it in now."}</p>
         {#if d.risks?.length}
-          <p class="lede">Selecting it allows it to:</p>
+          <p class="lede">Queueing it allows it to:</p>
           <ul class="risks">
             {#each d.risks as r (r)}<li>{r}</li>{/each}
           </ul>
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton(d.risks?.length ? "Allow and select" : "Select", false, () => d && act(() => onselect(d!)))}
+          {@render sendButton("Queue it", false, () => d && act(() => queue(repo, d!)), !d.needs)}
         </div>
       </section>
+    {:else if d.ready && d.notWhy && d.column === "needs-you"}
+      <section class="act tone-alarm">
+        <h3>The spec falls short</h3>
+        <p class="lede">{d.notWhy.replace(/^it no longer meets the bar: /, "")}.</p>
+        {@render plannerForm([], true)}
+        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+      </section>
     {:else if d.ready && d.notWhy}
-      <p class="status">Ready, but it can't be selected: {d.notWhy}</p>
+      <p class="status">Ready, but it can't be queued: {d.notWhy}</p>
     {:else if d.signal}
       <p class="status">{d.signal}</p>
     {/if}
@@ -352,6 +357,9 @@
 
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
+        {#if d.canLater && !dropping}
+          <button class="quiet" disabled={busy} onclick={() => d && act(() => park(repo, d!))}>Not now</button>
+        {/if}
         {#if dropping}
           <p>Drop “{d.title}”? It stops all work on it.</p>
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}

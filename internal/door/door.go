@@ -2,7 +2,7 @@
 // in Claude Code's sandbox, where its shell can read the repo and nothing
 // else; this MCP server runs outside it, for one repo fixed when it starts,
 // and offers reads of beads and GitHub, the filing of a checked plan, and the
-// repo's product brief. Nothing here selects, drops, answers or writes to
+// repo's product brief. Nothing here queues, approves, drops, answers or writes to
 // GitHub.
 package door
 
@@ -88,7 +88,7 @@ type pr struct {
 // set_brief takes.
 func Server(b Backlog, gh GitHub, planSchema, briefSchema string) (*mcp.Server, error) {
 	s := mcp.NewServer(&mcp.Implementation{Name: "factory", Version: "1"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "list_beads", Description: "List the repo's beads: id, title, status, priority, labels. A bead with no stage: label is in the Backlog; 'ready' marks one the lead may select."},
+	mcp.AddTool(s, &mcp.Tool{Name: "list_beads", Description: "List the repo's beads: id, title, status, priority, labels. A bead with no stage: label is in the Backlog; 'ready' marks one ready to join the queue once refinement checks it."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listBeadsIn) (*mcp.CallToolResult, any, error) {
 			status := ""
 			switch in.Status {
@@ -120,7 +120,7 @@ func Server(b Backlog, gh GitHub, planSchema, briefSchema string) (*mcp.Server, 
 		return nil, fmt.Errorf("the plan's schema: %w", err)
 	}
 	s.AddTool(&mcp.Tool{Name: "file_beads", InputSchema: schema,
-		Description: "File and groom beads into the Backlog: the plan is checked whole against the bar and the beads that exist, and a rejected plan writes nothing; its errors say what to fix. Filing never selects a bead: the lead does."},
+		Description: "File and groom beads into the Backlog: the plan is checked whole against the bar and the beads that exist, and a rejected plan writes nothing; its errors say what to fix. Filing never queues a bead: refinement does, and the lead approves its risks."},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			out, err := b.File(ctx, req.Params.Arguments)
 			if err != nil {

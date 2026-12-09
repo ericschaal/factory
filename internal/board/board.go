@@ -186,8 +186,7 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if s.cached == nil || time.Since(s.at) > fresh {
 		v := View{Columns: pipeline.Columns}
-		byRepo := make([][]pipeline.BoardBead, len(s.names))
-		for i, n := range s.names {
+		for _, n := range s.names {
 			bs, err := s.repos[n].Beads(r.Context())
 			rb := RepoBeads{Name: n, Beads: bs}
 			if err != nil {
@@ -197,10 +196,6 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 				rb.Beads = []pipeline.BoardBead{}
 			}
 			v.Repos = append(v.Repos, rb)
-			byRepo[i] = rb.Beads
-		}
-		for i, ranked := range pipeline.RankBoard(byRepo) {
-			v.Repos[i].Beads = ranked
 		}
 		b, err := json.Marshal(v)
 		if err != nil {

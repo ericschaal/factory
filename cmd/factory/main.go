@@ -8,11 +8,12 @@
 //	factory pause | resume    stop or restart new runs
 //	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
-//	factory drop <id>         ask the dispatcher to drop a bead
+//	factory drop <id>         ask the dispatcher to drop a bead (Deny, on a risk)
 //	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
 //	factory approve <id>...   approve the risks shaped beads name; each joins the queue on its turn
-//	factory select <id>...    put ready Backlog beads in the queue now, allowing the risks they name
-//	factory board             serve the board on this machine: every bead by column; drag a ready one to select it
+//	factory queue <id>...     Queue it: put ready beads in the queue now, allowing the risks they name
+//	factory later <id>        Not now: a bead waits in Later until you queue it
+//	factory board             serve the board on this machine: every bead by state; act on one from it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN
@@ -44,8 +45,9 @@ type cli struct {
 	Drop    dropCmd    `cmd:"" help:"Ask the dispatcher to drop a bead."`
 	Plan    planCmd    `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
 	Approve approveCmd `cmd:"" help:"Approve the risks shaped beads name; each then joins the queue on its turn."`
-	Select  selectCmd  `cmd:"" help:"Put ready Backlog beads in the queue now, allowing the risks they name."`
-	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by column, live; select or drop from it."`
+	Queue   queueCmd   `cmd:"" help:"Queue it: put ready beads in the queue now, past their turn, allowing the risks they name."`
+	Later   laterCmd   `cmd:"" help:"Not now: a bead waits in Later until you queue it or send it to the planner."`
+	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by state, live; act on one from it."`
 	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads   beadsCmd   `cmd:"" help:"The product owner's door to bd."`
 	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here."`

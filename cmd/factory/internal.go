@@ -61,7 +61,7 @@ type applyCmd struct {
 // Run checks the whole plan against the repo's beads first, so a rejected
 // plan writes nothing; the errors say what to fix. It files into the
 // Backlog only: refinement queues ready beads, and one that names a risk
-// waits for the lead's factory select.
+// waits for the lead's factory approve.
 func (c applyCmd) Run(ctx context.Context) error {
 	if c.Schema {
 		fmt.Println(dispatch.PlanSchema)

@@ -95,7 +95,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 			// Read again just before the edit, which has no guard: the lead
 			// may have selected it since the plan was checked.
 			if cur.Stage() != "" {
-				return b.String(), fmt.Errorf("groom %s: it was selected (%s); only the lead can drop it now", id, cur.Stage())
+				return b.String(), fmt.Errorf("groom %s: it was queued (%s); only the lead can drop it now", id, cur.Stage())
 			}
 		}
 		gate := pb.Gate(branch)
@@ -177,7 +177,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 // branch's PR found or opened first. It says what it did. seen is the
 // bead's content (pipeline.Hash) as the lead saw it on the board: a bead
 // that changed since is refused, so the lead never allows what they did
-// not see. "" skips that check, for factory select.
+// not see. "" skips that check, for factory queue.
 func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -188,14 +188,14 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	}
 	stage, err := pipeline.Selectable(b)
 	if err != nil {
-		return "", fmt.Errorf("%s cannot be selected: %w", id, err)
+		return "", fmt.Errorf("%s cannot be queued: %w", id, err)
 	}
 	s, err := r.state(ctx, b)
 	if err != nil {
 		return "", err
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
-		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead selected it"}
+		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead queued it"}
 	return selectBead(ctx, r, b, s, stage, w, events.BeadSelected)
 }
 
@@ -266,25 +266,25 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time) (string, 
 func selectBead(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, stage string, w runrec.Write, ev string) (string, error) {
 	id := b.ID
 	// Open, as bd ready skips a deferred bead.
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready}}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready, beads.SetAside}}
 	if branch := b.Adopts(); branch != "" {
 		pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
 		if errors.Is(err, errPRNotOpen) {
-			return "", fmt.Errorf("%s cannot be selected: %w; drop it, or groom it without the branch", id, err)
+			return "", fmt.Errorf("%s cannot be queued: %w; drop it, or groom it without the branch", id, err)
 		} else if err != nil {
 			return "", err
 		}
 		u.Remove = append(u.Remove, beads.AdoptLabel(branch))
 		w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
-		w.Handoff = "the lead selected it; adopted branch " + branch
+		w.Handoff = "the lead queued it; adopted branch " + branch
 	}
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed while it was being selected; nothing was written, try again", id)
+		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", id)
 	} else if err != nil {
 		return "", err
 	}
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: ev, Detail: stage})
-	out := fmt.Sprintf("%s selected: %s, at %s.", id, b.Title, stage)
+	out := fmt.Sprintf("%s queued: %s, at %s.", id, b.Title, stage)
 	if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
 		out += "\nAllowed: it " + strings.Join(risks, "; it ") + "."
 	}
@@ -341,5 +341,5 @@ func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	if n == 0 {
 		return "", nil
 	}
-	return "\nReady in the Backlog: refinement checks each against the code, then it joins the queue; one that names a risk waits for your yes (factory select <id>…), which allows the risks listed:\n" + b.String(), nil
+	return "\nReady in the Backlog: refinement checks each against the code, then it joins the queue; one that names a risk waits for you to approve the risks listed (factory approve <id>…), then joins on its turn:\n" + b.String(), nil
 }

@@ -196,7 +196,8 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
 - **plan**: from a goal, notes or a problem list.
 - **groom**: bring existing beads up to the bar, in place, by giving each
   bead's `id` in the plan. Arguments are bead ids, or `all` for the Backlog.
-  A bead the lead has selected is theirs now; the tool refuses it.
+  A bead that is queued or being built is past grooming; the tool refuses
+  it.
 - **adopt**: bring work done outside the factory, on its own branch, into
   the pipeline. Find its PR with `list_prs` (state `all`, matching the
   branch); if it is merged or closed, stop and say so. Read it with `show_pr`
@@ -206,7 +207,7 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
   as it should be in one ready bead, with criteria checkable against this
   branch and the tests it needs. If the branch does more than one thing, or
   you cannot tell what it is for, ask. Put `adopt` in the plan; when the lead
-  selects the bead its PR is kept or one is opened, and the branch itself is
+  queues the bead its PR is kept or one is opened, and the branch itself is
   never pushed to.
 
 - **replan**: a bead was sent to you to plan, and nobody is there to talk

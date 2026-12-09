@@ -120,7 +120,7 @@ func TestE2ESelect(t *testing.T) {
 	if evs := h.refineEvents(events.BeadSelected); len(evs) != 1 {
 		t.Errorf("%d bead.selected events, want 1", len(evs))
 	}
-	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already selected") {
+	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already queued") {
 		t.Errorf("second select: %v", err)
 	}
 	if _, err := Select(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "not ready") {

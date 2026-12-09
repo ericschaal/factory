@@ -7,7 +7,7 @@ for behaviour, so follow the links.
 ## Shape
 
 ```
-plan-beads ─▶ Backlog ─select─▶ stage:implement ─implement-bead─▶ stage:ci ─green─▶ stage:review ─review-pr─▶ stage:merge ─▶ merged
+plan-beads ─▶ Backlog ─queue──▶ stage:implement ─implement-bead─▶ stage:ci ─green─▶ stage:review ─review-pr─▶ stage:merge ─▶ merged
                                                                     ▲   │ red, conflict          │ changes
                                                                     │   ▼                        │
                                                                     └── stage:changes ◀──────────┘
@@ -119,12 +119,16 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   the board `factory board` serves on this machine), and then joins on its
   turn like the rest, allowed those risks; the planner cannot approve
   ([`pipeline.Queueable`](../internal/pipeline/autoqueue.go)). The lead's
-  select (`factory select`, or a drag on the board) still puts a bead in
-  the queue at once, past its turn
-  ([`pipeline.Selectable`](../internal/pipeline/select.go)).
-  Every Backlog bead is one owner's turn: parked (nothing works on it),
-  the lead's (the planner's questions, a failed replan, or not planned
-  yet), the planner's, or ready for the lead's select
+  Queue it (`factory queue`, or on the board) puts a ready bead in the queue
+  at once, past its turn, and Not now (`factory later`) sets one aside in
+  Later until they queue it
+  ([`pipeline.Selectable`](../internal/pipeline/select.go)). The board shows
+  each bead in one of six states: Needs you, Shaping, Later, Queued,
+  Building, Done; anything else is a detail on its card
+  ([`pipeline.Column`](../internal/pipeline/board.go)).
+  Every bead with no stage is one owner's turn: set aside (nothing works
+  on it), the lead's (the planner's questions, a failed replan, or not
+  planned yet), the planner's, or ready
   ([`pipeline.Owner`](../internal/pipeline/owner.go)). A bead filed not
   ready carries the planner's questions; the lead answers them on the
   board, and the dispatcher's planner replans that bead alone, with nobody
@@ -152,7 +156,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   or one nobody rated keeps its own ([`pipeline.Levels`](../internal/pipeline/level.go)).
   Reordering the goals relevels every bead at once. It never touches a bead the lead
   parked or must answer, and its sends to the planner count against a
-  limit like its ready beads, until the lead selects, parks or drops them
+  limit like its ready beads, until the lead queues, sets aside or drops them
   ([`pipeline.Sendable`](../internal/pipeline/owner.go),
   [`pipeline.PlanSlots`](../internal/pipeline/refine.go)). It touches only beads nobody has
   queued but to rate it; queued and in-flight ones it sees by title and
