@@ -203,7 +203,9 @@
   {:else}
     <h2 class="name">{d.title}</h2>
 
-    {#if d.waiting}
+    {#if d.dropping}
+      <p class="status">{d.dropFailed ? "The drop failed; the factory tries it again each tick" : "Being dropped"}</p>
+    {:else if d.waiting}
       <section class="act tone-alarm">
         {#if d.question}
           {@const q = d.question}
@@ -298,8 +300,6 @@
           {@render sendButton(d.risks?.length ? "Allow and select" : "Select", false, () => d && act(() => onselect(d!)))}
         </div>
       </section>
-    {:else if d.dropping}
-      <p class="status">Being dropped</p>
     {:else if d.ready && d.notWhy}
       <p class="status">Ready, but it can't be selected: {d.notWhy}</p>
     {:else if d.signal}

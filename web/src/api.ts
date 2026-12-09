@@ -13,6 +13,7 @@ export type Bead = {
   risks?: string[];
   waiting?: boolean;
   dropping?: boolean;
+  dropFailed?: boolean;
   holder?: string;
   ready?: boolean;
   selectable?: boolean;

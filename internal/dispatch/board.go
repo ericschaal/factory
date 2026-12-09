@@ -50,6 +50,10 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 			x = full
 		}
 		v := pipeline.Board(x, col, now)
+		if v.Dropping && b.Log.SeenEvent(x.ID, events.DropFailed) {
+			v.DropFailed = true
+			v.Signal, v.Tone, v.Needs = pipeline.Signal(x, v)
+		}
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
@@ -87,6 +91,10 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	d := pipeline.Detail(x, col, s, now, func(id string) string { return titles[id] })
 	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, all)
 	d.Children = children
+	if d.Dropping && b.Log.SeenEvent(id, events.DropFailed) {
+		d.DropFailed = true
+		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
+	}
 	evs, err := events.Read(events.Path(b.Path))
 	if err != nil {
 		return d, err

@@ -155,6 +155,10 @@ func PlanSlots(all []beadtype.Bead, slots int) int {
 	return max(0, limit-sent)
 }
 
+// NotApplied is the fingerprint a round that applied nothing (a failure, a
+// limit, a stop) ends with: it matches no backlog.
+const NotApplied = "not applied"
+
 // LastRefine is the last refinement round, as the event log shows it.
 type LastRefine struct {
 	Run         string
@@ -168,6 +172,9 @@ type LastRefine struct {
 func (l LastRefine) Live(now time.Time, timeout time.Duration) bool {
 	return l.Started.After(l.Ended) && now.Sub(l.Started) < timeout
 }
+
+// Failed reports whether the last round ended having applied nothing.
+func (l LastRefine) Failed() bool { return !l.Ended.IsZero() && l.Fingerprint == NotApplied }
 
 // Lost reports whether the last round started and never ended in time.
 func (l LastRefine) Lost(now time.Time, timeout time.Duration) bool {
@@ -199,13 +206,17 @@ func (r RefineNow) Possible() bool {
 // never; with one already going, never. Asked for by the
 // lead, yes. Otherwise only when the backlog changed since the last round
 // ended: right away when the round may make work ready, so free slots are
-// filled, else at most once every RefineEvery.
+// filled, else at most once every RefineEvery. After a round that applied
+// nothing, the next waits RefineEvery whatever changed, so a usage limit or
+// a bad answer cannot start a round every tick.
 func RefineDue(r RefineNow) bool {
 	switch {
 	case !r.Possible():
 		return false
 	case r.Forced:
 		return true
+	case r.Last.Failed():
+		return r.Now.Sub(r.Last.Started) >= RefineEvery
 	}
 	return r.Fingerprint != r.Last.Fingerprint && (r.ReadySlots > 0 || r.Now.Sub(r.Last.Started) >= RefineEvery)
 }

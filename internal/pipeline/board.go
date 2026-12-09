@@ -72,10 +72,12 @@ type BoardBead struct {
 	Risks    []string `json:"risks,omitempty"`    // the lead's words for the risks it names
 	Waiting  bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
 	Dropping bool     `json:"dropping,omitempty"` // the lead asked to drop it
-	Holder   string   `json:"holder,omitempty"`   // the run or person holding it
-	Ready    bool     `json:"ready,omitempty"`    // the planner judged it ready
-	Parent   string   `json:"parent,omitempty"`   // its epic
-	Epic     string   `json:"epic,omitempty"`     // its epic's title
+	// DropFailed: a drop of it failed, and it is still being dropped.
+	DropFailed bool   `json:"dropFailed,omitempty"`
+	Holder     string `json:"holder,omitempty"` // the run or person holding it
+	Ready      bool   `json:"ready,omitempty"`  // the planner judged it ready
+	Parent     string `json:"parent,omitempty"` // its epic
+	Epic       string `json:"epic,omitempty"`   // its epic's title
 	// Questions counts the planner's questions waiting for the lead.
 	// Replanning: the planner is replanning it with the lead's answers;
 	// ReplanFailed is why the latest replan failed.
@@ -126,6 +128,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	switch {
 	case v.Column == ColDone:
 		return "", "", false
+	case v.Dropping && v.DropFailed:
+		return "Drop failed", ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
 	case v.Waiting:
@@ -211,14 +215,18 @@ func boardLinks(all []beadtype.Bead) (open map[string]beadtype.Bead, waitsOn, un
 	}
 	waitsOn = map[string][]Ref{}
 	unlocks = map[string][]Ref{}
+	// A bead being dropped neither waits on nor unlocks anything.
 	for _, b := range open {
+		if b.Has(beadtype.DropRequested) {
+			continue
+		}
 		seen := map[string]bool{}
 		for _, dep := range b.Dependencies {
 			if dep.Type != "blocks" || dep.DependsOn == b.Parent || dep.DependsOn == b.ID || seen[dep.DependsOn] {
 				continue
 			}
 			target, ok := open[dep.DependsOn]
-			if !ok {
+			if !ok || target.Has(beadtype.DropRequested) {
 				continue
 			}
 			seen[dep.DependsOn] = true

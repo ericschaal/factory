@@ -1237,3 +1237,38 @@ func TestE2EStatusQueuedOnArea(t *testing.T) {
 		}
 	}
 }
+
+// A bead that waits on an open bead is dropped: its own links to open beads
+// go, its link to a closed bead stays (factory-e5fo).
+func TestE2EDropBlockedBead(t *testing.T) {
+	h := newHarness(t, 0, true)
+	open, err := h.bd.Create(h.ctx, "eric", "Still open", "task", "2", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := h.bd.Create(h.ctx, "eric", "Already done", "task", "2", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, done, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := h.bd.Create(h.ctx, "eric", "Waits on both", "task", "2", "x", []string{open, done})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the bead closed", 5, h.closed(id))
+	deps, err := h.bd.Deps(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []beads.Dep{{DependsOn: done, Type: "blocks"}}; !slices.Equal(deps, want) {
+		t.Errorf("deps %+v, want %+v", deps, want)
+	}
+	if b := h.show(open); b.Status != beads.StatusOpen {
+		t.Errorf("the bead it waited on is %s, want open", b.Status)
+	}
+}

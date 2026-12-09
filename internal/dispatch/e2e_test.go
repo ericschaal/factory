@@ -3120,3 +3120,48 @@ func TestE2EContainerFailureAtLaunchIsInterrupted(t *testing.T) {
 		t.Errorf("%d failure records, want 0", n)
 	}
 }
+
+// A bead a run discovered is filed once, even when a later round reports it
+// again after it was renamed (factory-ygue).
+func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Discovers", "d.txt", "d\n")
+	found := contract.BeadSpec{Title: "Rename the helper", Type: "chore", Priority: 3, Description: "it says the wrong thing",
+		Criteria: []string{"the helper is renamed"}}
+	h.tweak = func(in contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		out.Discovered = []contract.BeadSpec{found}
+		if in.Mode != "changes" {
+			return
+		}
+		all, _ := h.bd.List(h.ctx, "open", "")
+		for _, b := range all {
+			if b.Title == found.Title {
+				spec := beads.Spec{Title: "Rename the helper to what it does", Description: b.Description, Acceptance: b.AcceptanceCriteria,
+					Design: b.Design, Priority: b.Priority}
+				if err := h.bd.Edit(h.ctx, "eric", b.ID, spec, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		if in.Round == 1 {
+			rev := approve(in)
+			rev.Verdict = "changes"
+			rev.Changes = []contract.Change{{Kind: "tests", File: "d.txt", Problem: "untested", Fix: "test it"}}
+			return rev
+		}
+		return approve(in)
+	}
+	h.until("merged", 30, h.closed(id))
+	all, _ := h.bd.List(h.ctx, "open", "")
+	var titles []string
+	for _, b := range all {
+		if strings.HasPrefix(b.Title, "Rename the helper") {
+			titles = append(titles, b.Title)
+		}
+	}
+	if !slices.Equal(titles, []string{"Rename the helper to what it does"}) {
+		t.Errorf("discovered beads %q, want only the renamed one", titles)
+	}
+}

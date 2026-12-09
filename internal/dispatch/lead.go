@@ -414,6 +414,9 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	if err != nil {
 		return false, nil, err
 	}
+	if err := d.unblock(ctx, r, b); err != nil {
+		return false, nil, err
+	}
 	before, after := pipeline.DropLabelsSplit(b)
 	if len(before) > 0 {
 		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: before}); err != nil {
@@ -430,6 +433,33 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	}
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadClosed, Detail: "dropped", Link: link})
 	return true, dependents, nil
+}
+
+// unblock removes b's own blocks links to beads that are still open: bd
+// refuses to close a bead an open bead blocks, and a dropped bead waits on
+// nothing. Its links to closed beads stay, as history; the beads b blocks
+// are unreadyDependents' business.
+func (d *Dispatcher) unblock(ctx context.Context, r *Repo, b *beads.Bead) error {
+	deps, err := r.BD.Deps(ctx, b.ID)
+	if err != nil {
+		return err
+	}
+	for _, dep := range deps {
+		if dep.Type != "blocks" {
+			continue
+		}
+		on, err := r.BD.Show(ctx, dep.DependsOn)
+		if err != nil {
+			return err
+		}
+		if on.Status == beads.StatusClosed {
+			continue
+		}
+		if err := r.BD.Unblock(ctx, actorDispatcher, b.ID, dep.DependsOn); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // unreadyDependents takes stage:implement off each bead that b blocks and
@@ -562,6 +592,9 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 	for i := range all {
 		b := &all[i]
 		switch {
+		case b.Has(beads.DropRequested) && r.Log.SeenEvent(b.ID, events.DropFailed):
+			items = append(items, leadItem{Bead: b.ID, Title: b.Title, Action: "drop failed",
+				Detail: "the factory tries again each tick; look at why (factory logs)"})
 		case b.Has(beads.DropRequested):
 			// listed as dropping: nothing to answer or merge any more
 		case b.Has(beads.NeedsHuman):

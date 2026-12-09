@@ -131,6 +131,10 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
 			}
 			u.IfStatus = cur.Status
+			// A parked bead the plan makes ready leaves Parked.
+			if pb.Ready && cur.Status == beads.StatusDeferred {
+				u.Status = beads.StatusOpen
+			}
 			// A groom ends a replan: checkPlan let only the replan's own
 			// plan groom the bead.
 			if cur.Has(beads.Replan) {

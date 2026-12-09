@@ -283,6 +283,16 @@ func TestSignal(t *testing.T) {
 	}
 }
 
+// A drop that failed is the lead's to look at, not a quiet Dropping.
+func TestSignalDropFailed(t *testing.T) {
+	b := beadtype.Bead{Status: "open", Labels: []string{beadtype.DropRequested}}
+	v := Board(&b, ColBacklog, time.Now())
+	v.DropFailed = true
+	if s, tone, needs := Signal(&b, v); s != "Drop failed" || tone != ToneAlarm || !needs {
+		t.Errorf("signal %q %q %v, want Drop failed, alarm, needs", s, tone, needs)
+	}
+}
+
 func TestPlanSend(t *testing.T) {
 	format := contract.Question{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}}
 	done := contract.Question{Ask: "Done by #143?", Pick: "A", Options: []contract.Option{
@@ -344,6 +354,10 @@ func TestBoardDepsLinks(t *testing.T) {
 		{ID: "closed-dep", Title: "Dropped follow-up", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: t0,
 			Dependencies: []beadtype.Dep{dep("a"), dep("b")}},
 		{ID: "d", Title: "Standalone", Type: "task", Status: beadtype.StatusOpen, Priority: 3, CreatedAt: t0.Add(3 * time.Hour)},
+		{ID: "dropping", Title: "Being dropped", Type: "task", Status: beadtype.StatusOpen, Priority: 2, CreatedAt: t0,
+			Labels: []string{beadtype.DropRequested}, Dependencies: []beadtype.Dep{dep("d")}},
+		{ID: "e", Title: "Waits on a dropping bead", Type: "task", Status: beadtype.StatusOpen, Priority: 2, CreatedAt: t0,
+			Dependencies: []beadtype.Dep{dep("dropping")}},
 	}
 	var board []BoardBead
 	for i := range all {
@@ -367,7 +381,9 @@ func TestBoardDepsLinks(t *testing.T) {
 		{"building bead ignores closed blocker and closed dependent", "a", nil, []Ref{{ID: "c", Title: "UI"}, {ID: "b", Title: "API"}}},
 		{"middle bead deduplicates and ignores closed, parent, and non-blocks", "b", []Ref{{ID: "a", Title: "Schema"}}, []Ref{{ID: "c", Title: "UI"}}},
 		{"leaf waits on two open beads", "c", []Ref{{ID: "a", Title: "Schema"}, {ID: "b", Title: "API"}}, nil},
-		{"standalone has no links", "d", nil, nil},
+		{"standalone unlocks no bead being dropped", "d", nil, nil},
+		{"bead being dropped waits on nothing", "dropping", nil, nil},
+		{"nothing waits on a bead being dropped", "e", nil, nil},
 		{"closed bead has no links", "closed-blocker", nil, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

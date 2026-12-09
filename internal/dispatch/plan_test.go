@@ -414,3 +414,38 @@ func TestCheckPlanParentDep(t *testing.T) {
 		})
 	}
 }
+
+// A groom that makes a parked bead ready takes it out of Parked; one that
+// leaves it not ready keeps it parked (factory-bcuq).
+func TestE2EApplyReadiesAParkedBead(t *testing.T) {
+	h := newHarness(t, 0, true)
+	for _, c := range []struct {
+		name   string
+		ready  bool
+		status string
+	}{
+		{"made ready opens it", true, beads.StatusOpen},
+		{"left not ready keeps it parked", false, beads.StatusDeferred},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, err := h.bd.Create(h.ctx, "eric", "Parked "+c.name, "task", "3", "rough", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusDeferred}); err != nil {
+				t.Fatal(err)
+			}
+			g := readyBead("p", "Parked "+c.name)
+			g.ID = id
+			if !c.ready {
+				g.Ready, g.Questions = false, []contract.Question{csvOrJSON}
+			}
+			if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
+				t.Fatal(err)
+			}
+			if b := h.show(id); b.Status != c.status || b.Has(beads.Ready) != c.ready {
+				t.Errorf("status %s, labels %v; want %s, ready %v", b.Status, b.Labels, c.status, c.ready)
+			}
+		})
+	}
+}

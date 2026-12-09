@@ -145,7 +145,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
-	fp := "not applied"
+	fp := pipeline.NotApplied
 	if applied {
 		fp = "unread"
 		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
