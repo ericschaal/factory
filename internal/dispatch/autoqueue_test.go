@@ -210,3 +210,63 @@ func TestE2EQueueBeforeShaped(t *testing.T) {
 		t.Errorf("queued bead keeps the request: %v", x.Labels)
 	}
 }
+
+// Queue it on a Later bead that fell below the bar while still carrying ready,
+// refined, and an earlier risk approval clears them so it lands in Shaping
+// and refinement can shape it again.
+func TestE2EQueueBelowBarLaterBead(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Title: "Short spec", Type: "task", Description: "why", Priority: 2,
+		Acceptance: "- [ ] ok", Design: "x.go.", // missing Out of scope and size:*
+		Labels: []string{beads.Ready, pipeline.Refined, beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Park(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Select(h.ctx, h.r, id, ""); err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	b := h.show(id)
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if col := pipeline.Column(b, s, false, time.Now()); col != pipeline.ColShaping {
+		t.Errorf("column = %q, want %q", col, pipeline.ColShaping)
+	}
+	if b.Status != beads.StatusOpen || !b.Has(pipeline.QueueRequest) ||
+		b.Has(beads.SetAside) || b.Has(beads.Ready) || b.Has(pipeline.Refined) ||
+		b.Has(beadtype.ApprovedLabel("security")) {
+		t.Errorf("after Queue it: %s %v; want open with queue-request and ready/refined/approved/set-aside removed", b.Status, b.Labels)
+	}
+	all, err := h.bd.List(h.ctx, "open,deferred", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlog := pipeline.Backlog(all)
+	if len(backlog) != 1 || backlog[0].ID != id {
+		t.Errorf("backlog = %+v; want %s touchable by refinement", backlog, id)
+	}
+	h.tick()
+	if n := len(h.beadEvents(id, events.QueueRefused)); n != 0 {
+		t.Errorf("%d queue.refused events, want 0", n)
+	}
+	// Once refinement shapes it again, the cleared approval means its risk waits
+	// for the lead's Approve rather than queueing unapproved.
+	run(t, h.repo, "bd", "update", id, "--design", "x.go. Out of scope: y.")
+	if err := h.bd.Update(h.ctx, id, "factory-refine", beads.Update{Add: []string{beads.Ready, pipeline.Refined, "size:s"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	b = h.show(id)
+	if b.Stage() != "" {
+		t.Fatalf("queued with unapproved risk: %v", b.Labels)
+	}
+	if col := pipeline.Column(b, s, false, time.Now()); col != pipeline.ColNeedsYou {
+		t.Errorf("after shaping with risk: column = %q, want %q", col, pipeline.ColNeedsYou)
+	}
+}

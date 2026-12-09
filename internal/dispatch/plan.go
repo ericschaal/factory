@@ -205,8 +205,12 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // queued yet: it leaves Later for Shaping with the lead's request on it, so
 // refinement shapes it and the dispatcher then queues it (pipeline.Requested).
 func requestQueue(ctx context.Context, r *Repo, b *beads.Bead) (string, error) {
+	// A Later bead that fell below the bar may still carry ready, refined, or
+	// earlier approvals: clear them so it enters Shaping and refinement shapes
+	// it again.
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen,
-		Add: []string{pipeline.QueueRequest}, Remove: []string{beads.SetAside}}
+		Add:    []string{pipeline.QueueRequest},
+		Remove: append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, approvals()...)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", b.ID)
 	} else if err != nil {
