@@ -96,89 +96,128 @@ func (it RetroItem) weight() int {
 func RetroItems(repos []RetroRepo, since, last time.Time) []RetroItem {
 	var out []RetroItem
 	for _, r := range repos {
-		name := r.Name
-		if !r.Public {
-			name = "private-" + pseudonym(r.Name)
-		}
-		byID := map[string]*RetroItem{}
-		var order []string
-		item := func(e events.Event) *RetroItem {
-			id := e.Bead
-			if id == "" {
-				id = name + ":" + e.Event
-			} else if !r.Public {
-				id = name + "/" + pseudonym(r.Name+"\x00"+id)
-			}
-			it := byID[id]
-			if it == nil {
-				it = &RetroItem{ID: id, Repo: name, Counts: map[string]int{}, Repowide: e.Bead == ""}
-				byID[id] = it
-				order = append(order, id)
-			}
-			if r.Public && e.Title != "" {
-				it.Title = e.Title
-			}
-			return it
-		}
-		for _, e := range r.Events {
-			if e.Time.Before(since) {
-				continue
-			}
-			changes := e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
-			if e.Usage != nil && e.Bead != "" {
-				it := item(e)
-				it.USD += e.Usage.CostUSD
-				it.spentNew = it.spentNew || e.Time.After(last)
-				if e.Time.After(it.Last) {
-					it.Last = e.Time
-				}
-			}
-			if !friction[e.Event] && !changes {
-				continue
-			}
-			it := item(e)
-			if changes {
-				it.Rounds++
-			} else {
-				it.Counts[e.Event]++
-			}
-			if e.Time.After(it.Last) {
-				it.Last = e.Time
-			}
-			if e.Time.After(last) {
-				it.New = true
-			}
-			if v := cmp.Or(e.Version, "unknown"); !slices.Contains(it.Versions, v) {
-				it.Versions = append(it.Versions, v)
-				slices.Sort(it.Versions)
-			}
-			if r.Public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
-				it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
-			}
-		}
-		for _, id := range order {
-			it := byID[id]
-			costly := it.USD >= RetroCostly
-			if it.weight() == 0 && !costly {
-				continue
-			}
-			it.New = it.New || (costly && it.spentNew)
-			out = append(out, *it)
-		}
+		out = append(out, repoRetroItems(r, since, last)...)
 	}
-	slices.SortStableFunc(out, func(a, b RetroItem) int {
-		if a.New != b.New {
-			if a.New {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(cmp.Compare(b.weight(), a.weight()), cmp.Compare(b.USD, a.USD))
-	})
+	slices.SortStableFunc(out, compareRetroItems)
 	if len(out) > retroItems {
 		out = out[:retroItems]
 	}
 	return out
+}
+
+func repoRetroItems(r RetroRepo, since, last time.Time) []RetroItem {
+	set := repoItemSet{repo: r, name: retroRepoName(r), byID: map[string]*RetroItem{}}
+	for _, e := range r.Events {
+		if e.Time.Before(since) {
+			continue
+		}
+		if e.Usage != nil && e.Bead != "" {
+			set.get(e).recordUsage(e, last)
+		}
+		if friction[e.Event] || isChangesVerdict(e) {
+			set.get(e).recordFriction(e, last, r.Public)
+		}
+	}
+	var out []RetroItem
+	for _, id := range set.order {
+		if it := set.byID[id]; it.qualify() {
+			out = append(out, *it)
+		}
+	}
+	return out
+}
+
+type repoItemSet struct {
+	repo  RetroRepo
+	name  string
+	byID  map[string]*RetroItem
+	order []string
+}
+
+func (s *repoItemSet) get(e events.Event) *RetroItem {
+	id := retroItemID(s.repo, s.name, e)
+	it := s.byID[id]
+	if it == nil {
+		it = &RetroItem{ID: id, Repo: s.name, Counts: map[string]int{}, Repowide: e.Bead == ""}
+		s.byID[id] = it
+		s.order = append(s.order, id)
+	}
+	if s.repo.Public && e.Title != "" {
+		it.Title = e.Title
+	}
+	return it
+}
+
+func retroRepoName(r RetroRepo) string {
+	if !r.Public {
+		return "private-" + pseudonym(r.Name)
+	}
+	return r.Name
+}
+
+func retroItemID(r RetroRepo, repoName string, e events.Event) string {
+	if e.Bead == "" {
+		return repoName + ":" + e.Event
+	}
+	if !r.Public {
+		return repoName + "/" + pseudonym(r.Name+"\x00"+e.Bead)
+	}
+	return e.Bead
+}
+
+func isChangesVerdict(e events.Event) bool {
+	return e.Event == events.ReviewVerdict && strings.HasPrefix(e.Detail, "changes")
+}
+
+func (it *RetroItem) recordUsage(e events.Event, last time.Time) {
+	it.USD += e.Usage.CostUSD
+	it.spentNew = it.spentNew || e.Time.After(last)
+	if e.Time.After(it.Last) {
+		it.Last = e.Time
+	}
+}
+
+func (it *RetroItem) recordFriction(e events.Event, last time.Time, public bool) {
+	if isChangesVerdict(e) {
+		it.Rounds++
+	} else {
+		if it.Counts == nil {
+			it.Counts = map[string]int{}
+		}
+		it.Counts[e.Event]++
+	}
+	if e.Time.After(it.Last) {
+		it.Last = e.Time
+	}
+	if e.Time.After(last) {
+		it.New = true
+	}
+	if v := cmp.Or(e.Version, "unknown"); !slices.Contains(it.Versions, v) {
+		it.Versions = append(it.Versions, v)
+		slices.Sort(it.Versions)
+	}
+	if public && noted[e.Event] && e.Detail != "" && len(it.Notes) < 3 {
+		it.Notes = append(it.Notes, e.Event+": "+clip(e.Detail, 200))
+	}
+}
+
+func (it *RetroItem) qualify() bool {
+	costly := it.USD >= RetroCostly
+	if it.weight() == 0 && !costly {
+		return false
+	}
+	it.New = it.New || (costly && it.spentNew)
+	return true
+}
+
+func compareRetroItems(a, b RetroItem) int {
+	if a.New != b.New {
+		if a.New {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(cmp.Compare(b.weight(), a.weight()), cmp.Compare(b.USD, a.USD))
 }
 
 // pseudonym is a short stable name for s, so a private repo's bead keeps its
@@ -262,33 +301,8 @@ func marker(key string, at time.Time) string {
 // Only markers in the issue's body or its author's comments count.
 func RetroIssues(list []ghtype.Issue) (out []RetroIssue, last time.Time) {
 	for _, is := range list {
-		ri := RetroIssue{Number: is.Number, Title: is.Title, Body: is.Body, Open: is.State == "OPEN", ClosedAt: is.ClosedAt, URL: is.URL, Cited: map[string]bool{}}
-		read := func(s string) {
-			for _, m := range retroCited.FindAllStringSubmatch(s, -1) {
-				for _, id := range strings.Split(m[1], ", ") {
-					ri.Cited[strings.TrimSpace(id)] = true
-				}
-			}
-			for _, m := range retroMarker.FindAllStringSubmatch(s, -1) {
-				at, err := time.Parse(time.RFC3339, m[2])
-				if err != nil {
-					continue
-				}
-				if ri.Key == "" {
-					ri.Key = m[1]
-				}
-				if at.After(ri.Last) {
-					ri.Last = at
-				}
-			}
-		}
-		read(is.Body)
-		for _, c := range is.Comments {
-			if c.Author.Login == is.Author.Login {
-				read(c.Body)
-			}
-		}
-		if ri.Key == "" {
+		ri, ok := parseRetroIssue(is)
+		if !ok {
 			continue // labelled by hand, not the retro's
 		}
 		if ri.Last.After(last) {
@@ -297,6 +311,48 @@ func RetroIssues(list []ghtype.Issue) (out []RetroIssue, last time.Time) {
 		out = append(out, ri)
 	}
 	return out, last
+}
+
+func parseRetroIssue(is ghtype.Issue) (RetroIssue, bool) {
+	ri := RetroIssue{
+		Number:   is.Number,
+		Title:    is.Title,
+		Body:     is.Body,
+		Open:     is.State == "OPEN",
+		ClosedAt: is.ClosedAt,
+		URL:      is.URL,
+		Cited:    map[string]bool{},
+	}
+	ri.scanText(is.Body)
+	for _, c := range is.Comments {
+		if c.Author.Login == is.Author.Login {
+			ri.scanText(c.Body)
+		}
+	}
+	return ri, ri.Key != ""
+}
+
+func (ri *RetroIssue) scanText(s string) {
+	if ri.Cited == nil {
+		ri.Cited = map[string]bool{}
+	}
+	for _, m := range retroCited.FindAllStringSubmatch(s, -1) {
+		for _, id := range strings.Split(m[1], ", ") {
+			ri.Cited[strings.TrimSpace(id)] = true
+		}
+	}
+	for _, m := range retroMarker.FindAllStringSubmatch(s, -1) {
+		at, err := time.Parse(time.RFC3339, m[2])
+		if err != nil {
+			continue
+		}
+		if ri.Key == "" {
+			ri.Key = m[1]
+		}
+		if at.After(ri.Last) {
+			ri.Last = at
+		}
+	}
 }
 
 // RetroSince is the issues the retro wrote to after since, newest first.
@@ -379,89 +435,149 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo strin
 	if err != nil {
 		return nil, nil, fmt.Errorf("retro answer: %w", err)
 	}
-	byItem := map[string]RetroItem{}
-	for _, it := range items {
-		byItem[it.ID] = it
-	}
-	byNumber, byKey := map[int]RetroIssue{}, map[string]RetroIssue{}
-	for _, is := range issues {
-		byNumber[is.Number] = is
-		if prev, ok := byKey[is.Key]; !ok || (is.Open && !prev.Open) {
-			byKey[is.Key] = is
-		}
-	}
+	idx := newRetroPlanIndex(items, issues)
 	done := map[string]bool{}
 	for _, f := range got.Findings {
-		drop := func(why string) { dropped = append(dropped, fmt.Sprintf("%q: %s", f.Key, why)) }
-		var cited []RetroItem
-		fresh := false
-		for _, id := range f.Items {
-			if it, ok := byItem[id]; ok && !slices.ContainsFunc(cited, func(c RetroItem) bool { return c.ID == id }) {
-				cited = append(cited, it)
-				fresh = fresh || it.New
-			}
-		}
-		if !fresh {
-			drop("cites no friction since the last retro")
+		a, why := planRetroFinding(f, idx, done, repo, now)
+		if why != "" {
+			dropped = append(dropped, fmt.Sprintf("%q: %s", f.Key, why))
 			continue
 		}
-		a := RetroAction{Key: f.Key}
-		if f.Issue == 0 {
-			if is, ok := byKey[f.Key]; ok && is.Open {
-				f.Issue = is.Number
-			} else if ok && now.Sub(is.ClosedAt) < RetroKeepClosed {
-				drop(fmt.Sprintf("#%d tracked it and was closed lately", is.Number))
-				continue
-			}
-		}
-		if f.Issue != 0 {
-			is, ok := byNumber[f.Issue]
-			if !ok || !is.Open {
-				drop(fmt.Sprintf("#%d is not an open retro issue", f.Issue))
-				continue
-			}
-			a.Issue, a.Key, a.IssueTitle, a.IssueURL = is.Number, is.Key, is.Title, is.URL
-			// A bead the issue names is old news; a repo-wide item recurs
-			// under the same id, so it is news whenever it is new.
-			cited = slices.DeleteFunc(cited, func(it RetroItem) bool { return !it.New || (is.Cited[it.ID] && !it.Repowide) })
-			if len(cited) == 0 {
-				drop(fmt.Sprintf("nothing #%d does not already name", is.Number))
-				continue
-			}
-		} else {
-			a.Title = clip(Defang(f.Title), 100)
-			if why := incomplete(f); why != "" {
-				drop(why)
-				continue
-			}
-		}
-		if done[a.Key] {
-			drop("a second finding on the same pattern")
-			continue
-		}
-		done[a.Key] = true
-		var versions []string
-		for _, it := range cited {
-			a.Items = append(a.Items, it.ID)
-			for _, v := range it.Versions {
-				if !slices.Contains(versions, v) {
-					versions = append(versions, v)
-				}
-			}
-		}
-		slices.Sort(versions)
-		if a.Issue != 0 {
-			a.Body = "Seen again since the last retro:\n\n" + Defang(RetroSummary(cited))
-		} else {
-			a.Body = a3(f, cited)
-		}
-		if len(versions) > 0 {
-			a.Body += "\n\nFactory commits: " + commits(repo, versions)
-		}
-		a.Body += "\nItems: " + strings.Join(a.Items, ", ") + "\n\n" + marker(a.Key, now)
 		acts = append(acts, a)
 	}
 	return acts, dropped, nil
+}
+
+type retroPlanIndex struct {
+	byItem   map[string]RetroItem
+	byNumber map[int]RetroIssue
+	byKey    map[string]RetroIssue
+}
+
+func newRetroPlanIndex(items []RetroItem, issues []RetroIssue) retroPlanIndex {
+	idx := retroPlanIndex{
+		byItem:   make(map[string]RetroItem, len(items)),
+		byNumber: make(map[int]RetroIssue, len(issues)),
+		byKey:    make(map[string]RetroIssue, len(issues)),
+	}
+	for _, it := range items {
+		idx.byItem[it.ID] = it
+	}
+	for _, is := range issues {
+		idx.byNumber[is.Number] = is
+		if prev, ok := idx.byKey[is.Key]; !ok || (is.Open && !prev.Open) {
+			idx.byKey[is.Key] = is
+		}
+	}
+	return idx
+}
+
+func planRetroFinding(f RetroFinding, idx retroPlanIndex, done map[string]bool, repo string, now time.Time) (RetroAction, string) {
+	cited, fresh := citedRetroItems(f.Items, idx.byItem)
+	if !fresh {
+		return RetroAction{}, "cites no friction since the last retro"
+	}
+	issueNum, why := matchRetroIssue(f, idx.byKey, now)
+	if why != "" {
+		return RetroAction{}, why
+	}
+	var a RetroAction
+	if issueNum != 0 {
+		a, cited, why = planCommentAction(issueNum, idx.byNumber, cited)
+	} else {
+		a, why = planNewIssueAction(f)
+	}
+	if why != "" {
+		return RetroAction{}, why
+	}
+	if done[a.Key] {
+		return RetroAction{}, "a second finding on the same pattern"
+	}
+	done[a.Key] = true
+	formatRetroAction(&a, f, cited, repo, now)
+	return a, ""
+}
+
+func citedRetroItems(ids []string, byItem map[string]RetroItem) (cited []RetroItem, fresh bool) {
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		it, ok := byItem[id]
+		if !ok {
+			continue
+		}
+		seen[id] = true
+		cited = append(cited, it)
+		fresh = fresh || it.New
+	}
+	return cited, fresh
+}
+
+func matchRetroIssue(f RetroFinding, byKey map[string]RetroIssue, now time.Time) (int, string) {
+	if f.Issue != 0 {
+		return f.Issue, ""
+	}
+	is, ok := byKey[f.Key]
+	if !ok {
+		return 0, ""
+	}
+	if is.Open {
+		return is.Number, ""
+	}
+	if now.Sub(is.ClosedAt) < RetroKeepClosed {
+		return 0, fmt.Sprintf("#%d tracked it and was closed lately", is.Number)
+	}
+	return 0, ""
+}
+
+func planCommentAction(issueNum int, byNumber map[int]RetroIssue, cited []RetroItem) (RetroAction, []RetroItem, string) {
+	is, ok := byNumber[issueNum]
+	if !ok || !is.Open {
+		return RetroAction{}, nil, fmt.Sprintf("#%d is not an open retro issue", issueNum)
+	}
+	// A bead the issue names is old news; a repo-wide item recurs
+	// under the same id, so it is news whenever it is new.
+	var kept []RetroItem
+	for _, it := range cited {
+		if it.New && (!is.Cited[it.ID] || it.Repowide) {
+			kept = append(kept, it)
+		}
+	}
+	if len(kept) == 0 {
+		return RetroAction{}, nil, fmt.Sprintf("nothing #%d does not already name", is.Number)
+	}
+	return RetroAction{Issue: is.Number, Key: is.Key, IssueTitle: is.Title, IssueURL: is.URL}, kept, ""
+}
+
+func planNewIssueAction(f RetroFinding) (RetroAction, string) {
+	if why := incomplete(f); why != "" {
+		return RetroAction{}, why
+	}
+	return RetroAction{Key: f.Key, Title: clip(Defang(f.Title), 100)}, ""
+}
+
+func formatRetroAction(a *RetroAction, f RetroFinding, cited []RetroItem, repo string, now time.Time) {
+	var versions []string
+	for _, it := range cited {
+		a.Items = append(a.Items, it.ID)
+		for _, v := range it.Versions {
+			if !slices.Contains(versions, v) {
+				versions = append(versions, v)
+			}
+		}
+	}
+	slices.Sort(versions)
+	if a.Issue != 0 {
+		a.Body = "Seen again since the last retro:\n\n" + Defang(RetroSummary(cited))
+	} else {
+		a.Body = a3(f, cited)
+	}
+	if len(versions) > 0 {
+		a.Body += "\n\nFactory commits: " + commits(repo, versions)
+	}
+	a.Body += "\nItems: " + strings.Join(a.Items, ", ") + "\n\n" + marker(a.Key, now)
 }
 
 // incomplete says why a new finding cannot be filed, or "" if it can.
