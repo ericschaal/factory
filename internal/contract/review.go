@@ -74,6 +74,7 @@ type Review struct {
 	Followups []Followup       `json:"followups" desc:"Only in a merge verdict: bugs this PR leaves in place, and at most 2 improvements worth a bead. Nits go in notes."`
 	Question  *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
 	Notes     string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
+	Problem
 }
 
 // CriterionCheck answers one acceptance criterion.

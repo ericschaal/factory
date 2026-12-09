@@ -37,6 +37,7 @@ type liveRun struct {
 	done     chan agentrun.Result
 	job      job            // the run's input, and how its result is checked and applied
 	repairs  int            // repair turns so far
+	problem  string         // the problem its result reported, once logged
 	usage    agentrun.Usage // what its log shows so far, for the event that ends it
 }
 

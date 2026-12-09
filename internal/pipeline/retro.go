@@ -43,14 +43,14 @@ var friction = map[string]bool{
 	events.CIFailed: true, events.CIRerun: true, events.CIRestart: true, events.CINone: true,
 	events.PRConflict: true, events.ReviewStale: true, events.DropRequested: true, events.DropFailed: true,
 	events.MergeRefused: true, events.MergeStuck: true, events.MergeHeld: true, events.StateUnreadable: true,
-	events.MainRed: true, events.MainUnreadable: true, events.MainStalled: true,
+	events.MainRed: true, events.MainUnreadable: true, events.MainStalled: true, events.RunProblem: true,
 }
 
 // noted are the friction events whose detail says why, in an agent's or the
 // dispatcher's words: worth showing the model, from a public repo only.
 var noted = map[string]bool{
 	events.Escalated: true, events.HandedUp: true, events.RunRetried: true, events.RunCrashed: true,
-	events.MergeRefused: true, events.DropFailed: true,
+	events.MergeRefused: true, events.DropFailed: true, events.RunProblem: true,
 }
 
 // RetroRepo is one repo's event log for the retro. Public says whether its

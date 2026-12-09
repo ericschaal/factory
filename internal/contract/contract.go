@@ -197,6 +197,13 @@ func limitLine(d time.Duration, past string) string {
 	return fmt.Sprintf("Time limit: %s of run time. %s\n", limit, past)
 }
 
+// Problem is what every result may carry about the run itself, apart from
+// its work: something in the run's environment or brief that looked broken.
+// The dispatcher logs it for the retro.
+type Problem struct {
+	Problem string `json:"problem,omitempty" desc:"Only when something about the run itself looked broken: a tool or command that failed or returned nothing when it should not have, a missing file, a credential that did not work, a brief that contradicts the repo. Name what was broken and how you saw it, in a line or two, never a secret or file contents. Nobody answers it during the run; it goes to the factory's own process review. Leave it out otherwise."`
+}
+
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func short(sha string) string {

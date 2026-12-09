@@ -193,7 +193,9 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter s
 		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
 	}
 	var notice *notify.Notice
+	var problem string
 	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		out, err := schema.Decode[contract.Refine](raw)
 		if err != nil {
 			return false, err

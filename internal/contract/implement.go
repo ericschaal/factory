@@ -73,6 +73,7 @@ type Implement struct {
 	Advanced   string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
 	Discovered []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
 	Notes      string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
+	Problem
 }
 
 // Evidence is how one numbered criterion is met.

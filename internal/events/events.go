@@ -37,6 +37,7 @@ const (
 	HandedUp       = "handed.up" // an implementer handed its bead up to the advanced models
 	RunRetried     = "run.retried"
 	RunCrashed     = "run.crashed"
+	RunProblem     = "run.problem" // a run reported something broken about the run itself; Detail is its words
 	FactoryPaused  = "factory.paused"
 	FactoryResumed = "factory.resumed"
 	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for the lead

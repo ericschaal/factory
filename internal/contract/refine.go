@@ -73,6 +73,7 @@ type Refine struct {
 	Moves []Move `json:"moves" desc:"What to do with backlog beads, at most one move per bead."`
 	Ideas []Idea `json:"ideas" desc:"New ideas within the charter, filed deferred. At most 2."`
 	Notes string `json:"notes" desc:"For the lead: what you checked, and beads you suggest closing that are not closable. May be empty."`
+	Problem
 }
 
 // Move is one change to a backlog bead.
