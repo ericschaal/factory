@@ -2,8 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -45,8 +47,10 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	dropping := d.dropRequested(ctx, r, pipeline.DropRequests(notClosed))
 	d.noticeNewBeads(r, notClosed)
 
-	// Recovery and drops may have moved beads since: list the ones the steps
-	// below work on again.
+	d.placeQueue(ctx, r, notClosed)
+
+	// Recovery, drops and places may have moved beads since: list the ones
+	// the steps below work on again.
 	pending, err := r.BD.List(ctx, "open,blocked", "")
 	if err != nil {
 		d.logf("%s: bd list: %v", r.Name, err)
@@ -811,4 +815,52 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.NoChecksLine(v.CI),
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
+}
+
+// placeQueue gives each bead of notClosed waiting in the queue that needs
+// one its place (pipeline.NeedsPlace). It reads each such bead again, so a
+// write since the tick's list is kept, and writes guarded on it still being
+// unassigned with that status. It lists closed beads too only when one needs
+// a place: the queue's clock counts them.
+func (d *Dispatcher) placeQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
+	var all []beads.Bead
+	var clock int64
+	for i := range notClosed {
+		if s, _, err := pipeline.LoadState(&notClosed[i]); err != nil || !pipeline.NeedsPlace(&notClosed[i], s) {
+			continue
+		}
+		b, s, err := r.read(ctx, notClosed[i].ID)
+		if err != nil || !pipeline.NeedsPlace(b, s) {
+			continue
+		}
+		if all == nil {
+			if all, err = r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err != nil {
+				d.logf("%s: bd list: %v", r.Name, err)
+				return
+			}
+			clock = pipeline.QueueClock(all)
+		}
+		p := pipeline.NewPlace(all, clock, b)
+		w := d.ownRecord(runrec.ModeQueued, "queued")
+		w.Place = &p
+		next, err := d.step(ctx, r, b.ID, actorDispatcher, s, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
+		if errors.Is(err, beads.ErrGuard) {
+			continue
+		}
+		if err != nil {
+			d.logf("%s %s: place in the queue: %v", r.Name, b.ID, err)
+			continue
+		}
+		// The next bead's place counts this one.
+		raw, _ := json.Marshal(next)
+		for j := range all {
+			if all[j].ID == b.ID {
+				all[j].Metadata = maps.Clone(all[j].Metadata)
+				if all[j].Metadata == nil {
+					all[j].Metadata = map[string]json.RawMessage{}
+				}
+				all[j].Metadata[beads.MetaKey] = raw
+			}
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -131,5 +132,27 @@ func TestAreaWait(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// New work starts in queue order: lowest place first, whatever its
+// priority; a bead with no place yet goes after the placed ones.
+func TestScheduleQueueOrder(t *testing.T) {
+	cand := func(id string, prio int, tag int64) Candidate {
+		b := bead(id, beadtype.StageImplement)
+		b.Priority = prio
+		if tag > 0 {
+			raw, _ := json.Marshal(State{V: StateVersion, Place: &runrec.Place{Tag: tag, Priority: prio}})
+			b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
+		}
+		return Candidate{Bead: b, Start: Start{Mode: "new"}}
+	}
+	got := Schedule([]Candidate{cand("p0", 0, 9), cand("none", 0, 0), cand("p4", 4, 4), cand("p2", 2, 9)}, nil, Slots{Global: 4, Repo: 4})
+	var ids []string
+	for _, c := range got {
+		ids = append(ids, c.Bead.ID)
+	}
+	if strings.Join(ids, ",") != "p4,p0,p2,none" {
+		t.Errorf("got %v, want p4,p0,p2,none", ids)
 	}
 }
