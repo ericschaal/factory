@@ -33,6 +33,7 @@ test("cardAct", async (t) => {
     ["one planner question, not on the board", bead({ questions: 1 }), { kind: "open", label: "Answer it" }],
     ["waits for words, no question", bead({ waiting: true }), { kind: "open", label: "Answer" }],
     ["question wins over risks", bead({ waiting: true, question, meetsBar: true, toApprove: ["x"] }), { kind: "answer", question }],
+    ["answered, with the planner", bead({ replanning: true, questions: 2 }), { kind: "none" }],
     ["replan failed", bead({ replanFailed: "boom" }), { kind: "open", label: "See why" }],
     ["adopts a branch", bead({ ready: true, meetsBar: true, canQueue: true, canLater: true }), { kind: "queue", later: true }],
     ["adopts a branch, no Not now", bead({ ready: true, meetsBar: true, canQueue: true }), { kind: "queue", later: false }],

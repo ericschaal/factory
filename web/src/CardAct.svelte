@@ -22,8 +22,9 @@
 
   const act = $derived(cardAct(bead));
   const seen = $derived(bead.seen ?? "");
-  // The option picked, the recommended one until the lead picks another.
-  let picked = $state("");
+  // The option picked for a question, the recommended one until the lead
+  // picks another for that same question.
+  let picked = $state<{ id: string; letter: string } | null>(null);
   let denying = $state(false);
 </script>
 
@@ -31,13 +32,13 @@
   <div class="card-act" role="group" aria-label="Act on {bead.title}">
     {#if act.kind === "answer"}
       {@const q = act.question}
-      {@const pick = picked || q.pick}
+      {@const pick = picked?.id === q.id ? picked.letter : q.pick}
       <p class="ask">{@html markdown(q.ask, true)}</p>
       <fieldset>
         <legend class="sr">Your answer</legend>
         {#each q.options as o (o.letter)}
           <label class="option" class:on={pick === o.letter}>
-            <input type="radio" name="card-{repo}-{bead.id}" checked={pick === o.letter} onchange={() => (picked = o.letter)} />
+            <input type="radio" name="card-{repo}-{bead.id}" checked={pick === o.letter} onchange={() => (picked = { id: q.id, letter: o.letter })} />
             <span class="choice">{@html markdown(o.choice, true)}</span>
             {#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}
           </label>

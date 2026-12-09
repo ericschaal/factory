@@ -15,6 +15,7 @@ export type CardAct =
 export function cardAct(b: Bead): CardAct {
   if (b.column !== "needs-you" || b.dropping) return { kind: "none" };
   if (b.waiting) return b.question ? { kind: "answer", question: b.question } : { kind: "open", label: "Answer" };
+  if (b.replanning) return { kind: "none" };
   if (b.replanFailed) return { kind: "open", label: "See why" };
   if (b.questions) return { kind: "open", label: b.questions === 1 ? "Answer it" : `Answer ${b.questions}` };
   if (!b.seen) return { kind: "open", label: "Open" };
