@@ -506,6 +506,30 @@ func TestEvalRetry(t *testing.T) {
 	}
 }
 
+// Every committed eval case under testdata/eval parses and has a brief.
+func TestEvalCasesValid(t *testing.T) {
+	dirs, err := filepath.Glob(filepath.Join("testdata", "eval", "*", "case.json"))
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("no cases: %v", err)
+	}
+	models, err := evalModels("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := evalRig{models: models, backends: agent.Backends()}
+	for _, p := range dirs {
+		src := filepath.Dir(p)
+		t.Run(filepath.Base(src), func(t *testing.T) {
+			if _, err := prepareEval(src, t.TempDir(), rig); err != nil {
+				t.Errorf("prepareEval: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(src, "brief.md")); err != nil {
+				t.Errorf("brief.md: %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareEvalErrors(t *testing.T) {
 	validCase := filepath.Join("testdata", "eval", "reviewer-decides-how")
 	badJSON := t.TempDir()
