@@ -389,3 +389,50 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 		t.Errorf("queued bead: %s %v; want open, its risk allowed, nothing set aside", x.Status, x.Labels)
 	}
 }
+
+// Bead reads the bead, the bead list and its comments at once, and fails
+// when any one of them does.
+func TestBoardBeadReadsConcurrently(t *testing.T) {
+	const pause = 400 * time.Millisecond
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	// Fake bd: every call sleeps; the call named in $FAIL exits 1.
+	script := `#!/bin/sh
+sleep 0.4
+[ "$1" = "$FAIL" ] && exit 1
+case "$1" in
+  list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"},{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  comments) echo '[{"id":1,"issue_id":"b-1","author":"eric","text":"hello","created_at":"2026-12-08T08:00:00Z"}]' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+
+	t.Run("together", func(t *testing.T) {
+		t.Setenv("FAIL", "")
+		start := time.Now()
+		d, err := board.Bead(t.Context(), "b-1")
+		took := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took >= 2*pause {
+			t.Errorf("Bead took %v, more than one bd call (%v)", took, pause)
+		}
+		if !slices.Equal(d.Children, []pipeline.Ref{{ID: "b-2", Title: "Child"}}) || len(d.History) != 1 {
+			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
+		}
+	})
+	for _, call := range []string{"show", "list", "comments"} {
+		t.Run(call+" fails", func(t *testing.T) {
+			t.Setenv("FAIL", call)
+			if _, err := board.Bead(t.Context(), "b-1"); err == nil {
+				t.Errorf("no error when bd %s fails", call)
+			}
+		})
+	}
+}

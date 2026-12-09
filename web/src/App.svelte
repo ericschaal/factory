@@ -29,7 +29,6 @@
   let note = $state<{ text: string; bad: boolean } | null>(null);
   let opened = $state<{ repo: string; id: string } | null>(null);
   let hovered = $state<{ repo: string; id: string } | null>(null);
-  let version = $state(0);
 
   // A read that returns after a later one is dropped: it would put the
   // board back as it was.
@@ -43,7 +42,6 @@
       shownRead = n;
       view = v;
       failed = "";
-      version++;
     } catch (e) {
       if (n >= shownRead) failed = String(e);
     }
@@ -257,7 +255,7 @@
       <Panel
         repo={o.repo}
         id={o.id}
-        {version}
+        onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
         onopen={(id) => (opened = { repo: o.repo, id })}
         onclose={() => (opened = null)}
         onsaid={async (text, bad) => {
