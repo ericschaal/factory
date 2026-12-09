@@ -57,6 +57,7 @@ func TestRespecRiskLabels(t *testing.T) {
 
 func TestRefineCheck(t *testing.T) {
 	in := RefineInput{
+		Product: Brief{Purpose: "A CLI."},
 		Backlog: []BacklogBead{
 			{ID: "f-1", Title: "Follow-up", Type: "task", Status: "deferred", Own: true, Closable: true},
 			{ID: "b-1", Title: "A bug", Type: "bug", Status: "open", Own: true, Closable: true},
@@ -119,6 +120,8 @@ func TestRefineCheck(t *testing.T) {
 		{"bug loses its steps", in, Refine{Moves: []Move{{ID: "b-1", Action: "update", Reason: "x", Spec: spec()}}}, "Steps to Reproduce"},
 		{"renamed onto a taken title", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Taken" })}}}, "already called"},
 		{"idea already dropped", in, Refine{Ideas: []Idea{{Title: "Dropped earlier", Type: "task", Description: "d", Priority: 3}}}, "already exists"},
+		{"an idea with no brief", func() RefineInput { i := in; i.Product = Brief{}; return i }(),
+			Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Priority: 3}}}, "no product brief"},
 		{"too many ideas", in, Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Priority: 3},
 			{Title: "B", Type: "task", Description: "d", Priority: 3}, {Title: "C", Type: "task", Description: "d", Priority: 3}}}, "at most 2 ideas"},
 	}
@@ -136,7 +139,7 @@ func TestRefineCheck(t *testing.T) {
 }
 
 func TestRefineBriefInFlight(t *testing.T) {
-	in := RefineInput{Charter: "c", Ready: 1,
+	in := RefineInput{Product: Brief{Purpose: "c"}, Ready: 1,
 		Backlog:  []BacklogBead{{ID: "f-1", Title: "Fix the flaky kill test", Type: "bug", Status: "open", Own: true, Closable: true}},
 		InFlight: []InFlightBead{{ID: "q-1", Title: "Make the kill test stable"}},
 	}

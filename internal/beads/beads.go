@@ -404,3 +404,26 @@ func (c *Client) Create(ctx context.Context, actor, title, typ, priority, descri
 	out, err := c.bd(ctx, args...)
 	return strings.TrimSpace(string(out)), err
 }
+
+// KVGet returns the value bd keeps under key, and whether one is set; bd
+// reads a value set to "" as never set.
+func (c *Client) KVGet(ctx context.Context, key string) (value string, found bool, err error) {
+	out, err := c.bd(ctx, "kv", "get", key, "--json")
+	var kv struct {
+		Found bool   `json:"found"`
+		Value string `json:"value"`
+	}
+	if jerr := json.Unmarshal(out, &kv); jerr != nil {
+		if err == nil {
+			err = fmt.Errorf("bd json: %w: %.200s", jerr, out)
+		}
+		return "", false, err
+	}
+	return kv.Value, kv.Found, nil // bd exits 1 for a key not set
+}
+
+// KVSet keeps value under key.
+func (c *Client) KVSet(ctx context.Context, key, value string) error {
+	_, err := c.bd(ctx, "kv", "set", "--", key, value)
+	return err
+}

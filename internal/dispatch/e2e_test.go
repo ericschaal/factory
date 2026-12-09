@@ -119,6 +119,8 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 			return h.review
 		}
 		return h.implement
+	}, refine: func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		return refineResult(contract.Refine{})
 	}}
 	h.r = &Repo{Name: "t", Path: repo, Cfg: cfg, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t"),
 		Mirror: filepath.Join(root, "mirrors", "t")}

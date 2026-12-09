@@ -91,19 +91,20 @@ func Hash(b *beadtype.Bead) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// Fingerprint is what refinement acts on, as a whole: the backlog's content
-// and how many beads it may make ready. A round starts only when it differs
+// Fingerprint is what refinement acts on, as a whole: the backlog's content,
+// how many beads it may make ready, and the product brief (brief, as
+// stored). A round starts only when it differs
 // from the one the last round ended with, so the factory's own writes to
 // queued and in-flight beads never start one, but a queued bead starting
 // does: the queue has room again.
-func Fingerprint(all []beadtype.Bead, slots int) string {
+func Fingerprint(all []beadtype.Bead, slots int, brief string) string {
 	backlog := Backlog(all)
 	keys := make([]string, 0, len(backlog)+1)
 	for _, b := range backlog {
 		keys = append(keys, b.ID+"="+b.Hash)
 	}
 	slices.Sort(keys)
-	keys = append(keys, fmt.Sprintf("queue-room=%d", QueueRoom(all, slots)), fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)))
+	keys = append(keys, fmt.Sprintf("queue-room=%d", QueueRoom(all, slots)), fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)), "brief="+brief)
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:])[:16]
 }
@@ -164,7 +165,6 @@ func (l LastRefine) Lost(now time.Time, timeout time.Duration) bool {
 
 // RefineNow is what decides whether a refinement round starts.
 type RefineNow struct {
-	Charter     bool // .factory/charter.md exists
 	Fetched     bool // this tick's git fetch worked
 	Paused      bool // paused or at a usage limit
 	FreeSlot    bool // a run slot is free after this tick's starts
@@ -179,11 +179,10 @@ type RefineNow struct {
 // Possible is RefineDue before the backlog is read: false means no round
 // starts whatever the backlog holds, so the dispatcher need not read it.
 func (r RefineNow) Possible() bool {
-	return r.Charter && r.Fetched && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
+	return r.Fetched && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
 }
 
-// RefineDue says whether a round starts now. Without a charter, on a tick
-// whose fetch failed (origin would be stale), paused or with no free slot,
+// RefineDue says whether a round starts now. On a tick whose fetch failed (origin would be stale), paused or with no free slot,
 // never; with one already going, never. Asked for by the
 // lead, yes. Otherwise only when the backlog changed since the last round
 // ended: right away when the round may make work ready, so free slots are

@@ -105,22 +105,22 @@ func TestHashAndFingerprint(t *testing.T) {
 	if Hash(&b) == Hash(&c) {
 		t.Error("an edit kept the hash")
 	}
-	one := Fingerprint([]beadtype.Bead{b}, 1)
-	if one == Fingerprint([]beadtype.Bead{c}, 1) {
+	one := Fingerprint([]beadtype.Bead{b}, 1, "")
+	if one == Fingerprint([]beadtype.Bead{c}, 1, "") {
 		t.Error("an edit kept the fingerprint")
 	}
 	moved := b
 	moved.ID, moved.Labels, moved.Assignee = "q", []string{beadtype.StageImplement}, "run"
-	inFlight := Fingerprint([]beadtype.Bead{b, moved}, 1)
+	inFlight := Fingerprint([]beadtype.Bead{b, moved}, 1, "")
 	if inFlight != one {
 		t.Error("a bead in flight changed the fingerprint")
 	}
 	moved.Labels, moved.Assignee = []string{beadtype.StageReview}, ""
-	if Fingerprint([]beadtype.Bead{b, moved}, 1) != inFlight {
+	if Fingerprint([]beadtype.Bead{b, moved}, 1, "") != inFlight {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
 	}
 	moved.Title, moved.Description = "Retitled", "rewritten"
-	if Fingerprint([]beadtype.Bead{b, moved}, 1) != inFlight {
+	if Fingerprint([]beadtype.Bead{b, moved}, 1, "") != inFlight {
 		t.Error("an in-flight bead's edit changed the fingerprint")
 	}
 }
@@ -164,14 +164,17 @@ func TestFingerprintFollowsQueueRoom(t *testing.T) {
 	queued := beadtype.Bead{ID: "s", Status: "open", Labels: []string{beadtype.StageImplement, Refined}}
 	started := queued
 	started.Assignee = "run"
-	if Fingerprint([]beadtype.Bead{shaped}, 3) != Fingerprint([]beadtype.Bead{queued}, 3) {
+	if Fingerprint([]beadtype.Bead{shaped}, 3, "") != Fingerprint([]beadtype.Bead{queued}, 3, "") {
 		t.Error("joining the queue changed the fingerprint")
 	}
-	if Fingerprint([]beadtype.Bead{queued}, 3) == Fingerprint([]beadtype.Bead{started}, 3) {
+	if Fingerprint([]beadtype.Bead{queued}, 3, "") == Fingerprint([]beadtype.Bead{started}, 3, "") {
 		t.Error("a start kept the fingerprint")
 	}
-	if Fingerprint(nil, 3) == Fingerprint(nil, 1) {
+	if Fingerprint(nil, 3, "") == Fingerprint(nil, 1, "") {
 		t.Error("a new cap kept the fingerprint")
+	}
+	if Fingerprint([]beadtype.Bead{shaped}, 3, "") == Fingerprint([]beadtype.Bead{shaped}, 3, `{"purpose":"x"}`) {
+		t.Error("a new product brief kept the fingerprint")
 	}
 }
 
@@ -181,7 +184,7 @@ func TestRefineDue(t *testing.T) {
 	recent := LastRefine{Started: now.Add(-30 * time.Minute), Ended: now.Add(-29 * time.Minute), Fingerprint: "old"}
 	live := LastRefine{Started: now.Add(-10 * time.Minute), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	lost := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
-	base := RefineNow{Charter: true, Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
+	base := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
 	failed := func(l LastRefine) LastRefine { l.Fingerprint = NotApplied; return l }
 	cases := []struct {
 		name string
@@ -196,7 +199,6 @@ func TestRefineDue(t *testing.T) {
 		{"slot to fill, unchanged", func(r *RefineNow) { r.Room, r.Fingerprint = 1, "old" }, false},
 		{"forced within the hour", func(r *RefineNow) { r.Last, r.Forced = recent, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
-		{"no charter", func(r *RefineNow) { r.Charter, r.Forced = false, true }, false},
 		{"fetch failed", func(r *RefineNow) { r.Fetched, r.Room = false, 1 }, false},
 		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
 		{"paused", func(r *RefineNow) { r.Paused, r.Forced = true, true }, false},

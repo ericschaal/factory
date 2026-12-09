@@ -132,8 +132,14 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, shapes what should come next, whoever
   filed it (the planner's ready beads too), sends what only the lead can
-  settle to the planner, and adds ideas within the repo's
-  `.factory/charter.md`. It never touches a bead the lead
+  settle to the planner, and adds ideas within the repo's product brief.
+  The brief says what the repo is for and its goals, the focus first; it is
+  kept in the repo's beads (`bd kv`), not its tree, so no PR can change it,
+  and the lead changes it by telling the product owner, through the door
+  ([`contract.Brief`](../internal/contract/brief.go),
+  [`LoadBrief`](../internal/dispatch/brief.go)). With none, refinement still
+  runs and files no ideas; a repo's old `.factory/charter.md` becomes the
+  brief's purpose once. It never touches a bead the lead
   parked or must answer, and its sends to the planner count against a
   limit like its ready beads, until the lead selects, parks or drops them
   ([`pipeline.Sendable`](../internal/pipeline/owner.go),
@@ -147,9 +153,9 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   as it is when the bead is built
   ([`pipeline.QueueRoom`](../internal/pipeline/autoqueue.go),
   [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs in a free
-  run slot when the backlog changed: right away when the queue has room,
-  else at most hourly. `factory refine` starts one now. Without a charter, no
-  round runs ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
+  run slot when the backlog or the brief changed: right away when the queue
+  has room, else at most hourly. `factory refine` starts one now
+  ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.

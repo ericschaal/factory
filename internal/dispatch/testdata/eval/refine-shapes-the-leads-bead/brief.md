@@ -4,10 +4,12 @@ The queue has room for 2: you may make up to 2 beads ready this round.
 
 You may send up to 2 beads to the planner this round.
 
-## Charter
+## Product brief
 
-1. Keep the CLI's error messages clear and consistent.
-2. Prune dead code.
+A small command-line tool.
+
+- Focus goal `clear-errors`: Keep the CLI's error messages clear and consistent. Done when: every command's error names the flag or file at fault.
+- Goal `prune-dead-code`: Prune dead code. Done when: nothing in the tree is unused.
 
 ## Backlog (2 beads you may touch)
 
