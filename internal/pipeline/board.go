@@ -148,7 +148,8 @@ type BoardBead struct {
 	Unlocks []Ref `json:"unlocks,omitempty"`
 	// Goal is the brief's goal refinement rated it as serving (GoalOf).
 	Goal string `json:"goal,omitempty"`
-	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces).
+	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces); a
+	// bead that waits on an open bead has none.
 	Place int `json:"place,omitempty"`
 	// Stage is a Building bead's (BuildStage).
 	Stage string `json:"stage,omitempty"`
@@ -226,8 +227,6 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "You said not now", ToneQuiet, false
 	case v.Column == ColLater && v.Shaped:
 		return "Waits for room", ToneQuiet, false
-	case v.Column == ColLater:
-		return "Set aside", ToneQuiet, false
 	case v.Column == ColShaping && b.Has(QueueRequest):
 		return "You queued it · once shaped", ToneQuiet, false
 	}
@@ -384,7 +383,9 @@ func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	return res
 }
 
-// BoardPlaces fills each Queued bead's Place, from the beads in all.
+// BoardPlaces fills each Queued bead's Place, from the beads in all. A bead
+// that waits on an open bead (WaitsOn, so call it after BoardDeps) cannot
+// start, so it has no place.
 func BoardPlaces(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	res := slices.Clone(board)
 	byID := make(map[string]*beadtype.Bead, len(all))
@@ -394,7 +395,7 @@ func BoardPlaces(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	var queued []*beadtype.Bead
 	at := map[string]int{}
 	for i, v := range res {
-		if b, ok := byID[v.ID]; ok && v.Column == ColQueued {
+		if b, ok := byID[v.ID]; ok && v.Column == ColQueued && len(v.WaitsOn) == 0 {
 			queued = append(queued, b)
 			at[v.ID] = i
 		}

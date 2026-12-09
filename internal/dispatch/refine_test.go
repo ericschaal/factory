@@ -354,7 +354,7 @@ func TestApplyRefineRisks(t *testing.T) {
 	if err := out.Check(in); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	h.d.applyRefine(h.ctx, h.r, "r-risks", in, out, "claude:sonnet", "s-1")
+	h.d.applyRefine(h.ctx, h.r, h.d.Now, "r-risks", in, out, "claude:sonnet", "s-1")
 
 	if b := h.show(ciBead); !b.Has(beadtype.AllowWorkflows) || b.Stage() != "" {
 		t.Errorf("ci bead: labels %v stage %q, want %s and no stage", b.Labels, b.Stage(), beadtype.AllowWorkflows)
@@ -388,5 +388,59 @@ func TestRefineUpdateRating(t *testing.T) {
 				t.Errorf("add %v remove %v, want add %v remove %v", add, u.Remove, c.add, c.remove)
 			}
 		})
+	}
+}
+
+// At cap 1, a due refinement round and queued new builds take turns for the
+// slot, and the turn survives a restart: the dispatcher reads it back from
+// the event log.
+func TestE2ERefineTakesTurnsWithBuilds(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		// Another round is due as soon as this one ends.
+		if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+			t.Error(err)
+		}
+		return refineResult(contract.Refine{})
+	}
+	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"a", "b", "c"} {
+		h.bead("Build "+n, n+".txt", n+"\n")
+	}
+	// order is the builds (b) and rounds (r) started so far, oldest first.
+	order := func() string {
+		evs, _ := events.Read(events.Path(h.repo))
+		var s string
+		for _, e := range evs {
+			switch {
+			case e.Event == events.RunStarted && e.Detail == "implement-bead new":
+				s += "b"
+			case e.Event == events.RefineStarted:
+				s += "r"
+			}
+		}
+		return s
+	}
+	restart := func() {
+		h.d.mu.Lock()
+		delete(h.d.refineLast, h.r.Name)
+		h.d.mu.Unlock()
+	}
+
+	h.tick()
+	h.waitRefine()
+	if got := order(); got != "b" {
+		t.Fatalf("first tick started %q, want the build first", got)
+	}
+	restart()
+	h.until("a round and a second build", 30, func() bool {
+		h.waitRefine()
+		restart()
+		return len(order()) >= 4
+	})
+	if got := order(); !strings.HasPrefix(got, "brbr") {
+		t.Errorf("started %q, want builds and rounds to take turns (brbr…)", got)
 	}
 }

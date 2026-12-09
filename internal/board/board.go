@@ -16,8 +16,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericschaal/factory/internal/contract"
@@ -60,11 +62,16 @@ type Repo interface {
 // KeyHeader carries the key on every API call but the event stream.
 const KeyHeader = "X-Factory-Key"
 
-// Every is how often the event stream looks for a change.
+// Every is how often the refresher looks for a change in the event logs.
 var Every = time.Second
 
-// fresh is how long one read of every repo's beads serves the board.
-const fresh = time.Second
+// unprompted is how long the refresher waits for a trigger before it reads
+// anyway: a hand edit in bd writes no event.
+const unprompted = 30 * time.Second
+
+// readDeadline is how long one repo's read may take before the board keeps
+// what it last read of that repo, so a hung bd cannot wedge the refresher.
+const readDeadline = time.Minute
 
 // Server is the board for repos, serving the page in page.
 type Server struct {
@@ -74,9 +81,25 @@ type Server struct {
 	key   string
 	host  string // 127.0.0.1:port, set by Listen
 
-	mu     sync.Mutex
-	cached []byte
-	at     time.Time
+	deadline time.Duration // of one repo's read
+	running  atomic.Bool
+	// trigger wakes the refresher. It holds one token at most, so a burst
+	// of triggers costs one more read, never a queue of them.
+	trigger chan struct{}
+
+	mu   sync.Mutex
+	want uint64    // counts the triggers
+	snap *snapshot // nil until the first read is done
+	// stored is closed when the next snapshot is stored, and then replaced.
+	stored chan struct{}
+}
+
+// snapshot is the board as one refresh read it, never changed once stored.
+// It reflects every write that finished before trigger number version fired.
+type snapshot struct {
+	version uint64
+	body    []byte      // the View, marshalled
+	repos   []RepoBeads // what the next refresh keeps of a repo it cannot read
 }
 
 // New is the board for repos, with a fresh key. page holds index.html and
@@ -86,7 +109,10 @@ func New(repos []Repo, page fs.FS) (*Server, error) {
 	if _, err := rand.Read(k); err != nil {
 		return nil, err
 	}
-	s := &Server{repos: map[string]Repo{}, page: page, key: hex.EncodeToString(k)}
+	s := &Server{
+		repos: map[string]Repo{}, page: page, key: hex.EncodeToString(k),
+		deadline: readDeadline, trigger: make(chan struct{}, 1), stored: make(chan struct{}),
+	}
 	for _, r := range repos {
 		s.repos[r.Name()] = r
 		s.names = append(s.names, r.Name())
@@ -183,10 +209,11 @@ type Goal struct {
 	Goal string `json:"goal"`
 }
 
-// read reads repo r's beads and brief, concurrently.
-func read(ctx context.Context, name string, r Repo) RepoBeads {
+// read reads repo r's beads and brief, concurrently. What it cannot read it
+// takes from last, the repo as it was last read, and says why.
+func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
 	var (
-		rb                 = RepoBeads{Name: name, Goals: []Goal{}}
+		rb                 = RepoBeads{Name: r.Name(), Goals: []Goal{}}
 		brief              contract.Brief
 		beadsErr, briefErr error
 		wg                 sync.WaitGroup
@@ -197,55 +224,152 @@ func read(ctx context.Context, name string, r Repo) RepoBeads {
 	if err := errors.Join(beadsErr, briefErr); err != nil {
 		rb.Error = err.Error()
 	}
+	if beadsErr != nil {
+		rb.Beads = last.Beads
+	}
 	if rb.Beads == nil {
 		rb.Beads = []pipeline.BoardBead{}
 	}
 	for _, g := range brief.Goals {
 		rb.Goals = append(rb.Goals, Goal{ID: g.ID, Goal: g.Goal})
 	}
+	if briefErr != nil && last.Goals != nil {
+		rb.Goals = last.Goals
+	}
 	return rb
 }
 
-// View is the whole board.
+// View is the whole board. Version orders the boards and ties them to the
+// moves: a move's answer carries the version from which the board shows it.
 type View struct {
+	Version uint64      `json:"version"`
 	Columns []string    `json:"columns"`
 	Repos   []RepoBeads `json:"repos"`
 }
 
-// board answers with every repo's beads and goals, read at most once a second
-// however many pages ask, reading repos concurrently in configured order.
-func (s *Server) board(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cached == nil || time.Since(s.at) > fresh {
-		v := View{Columns: pipeline.Columns, Repos: make([]RepoBeads, len(s.names))}
-		ctx := r.Context()
-		var wg sync.WaitGroup
-		for i, n := range s.names {
-			wg.Go(func() { v.Repos[i] = read(ctx, n, s.repos[n]) })
-		}
-		wg.Wait()
-		b, err := json.Marshal(v)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		s.cached, s.at = b, time.Now()
+// Run keeps the board's snapshot fresh until ctx ends: it reads every repo at
+// the start, after each move, when an event log changes, and when nothing
+// has prompted a read for a while. It is the only writer of the snapshot, so
+// a second Run on the same Server is refused.
+func (s *Server) Run(ctx context.Context) error {
+	if !s.running.CompareAndSwap(false, true) {
+		return errors.New("the board is already running")
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(s.cached)
+	defer s.running.Store(false)
+	s.changed()
+	last := s.stamps()
+	tick, idle := time.NewTicker(Every), time.NewTimer(unprompted)
+	defer tick.Stop()
+	defer idle.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.trigger:
+			s.refresh(ctx)
+			idle.Reset(unprompted)
+		case <-tick.C:
+			if now := s.stamps(); now != last {
+				last = now
+				s.changed()
+			}
+		case <-idle.C:
+			s.changed()
+		}
+	}
 }
 
-// stale drops the cached board after a move, so the next read shows it.
-func (s *Server) stale() {
+// changed asks for a fresh read of the beads, without waiting for it, and
+// returns the version from which the board reflects everything written
+// before this call.
+func (s *Server) changed() uint64 {
 	s.mu.Lock()
-	s.cached = nil
+	s.want++
+	n := s.want
+	s.mu.Unlock()
+	select {
+	case s.trigger <- struct{}{}:
+	default: // a read is already due, and it will see this version
+	}
+	return n
+}
+
+// refresh reads every repo, concurrently and each within the deadline, and
+// stores the result as the next snapshot. It stores nothing when the
+// snapshot already covers every trigger, or when ctx ended meanwhile.
+func (s *Server) refresh(ctx context.Context) {
+	s.mu.Lock()
+	version, prev := s.want, s.snap
+	s.mu.Unlock()
+	if prev != nil && prev.version >= version {
+		return
+	}
+	last := make([]RepoBeads, len(s.names))
+	if prev != nil {
+		copy(last, prev.repos)
+	}
+	v := View{Version: version, Columns: pipeline.Columns, Repos: make([]RepoBeads, len(s.names))}
+	var wg sync.WaitGroup
+	for i, n := range s.names {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, s.deadline)
+			defer cancel()
+			v.Repos[i] = read(ctx, s.repos[n], last[i])
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+	next := &snapshot{version: version, repos: v.Repos}
+	var err error
+	if next.body, err = json.Marshal(v); err != nil {
+		// Say why on every repo rather than show the old board as current,
+		// and keep what was read before for the next refresh.
+		next.repos = last
+		for i, n := range s.names {
+			v.Repos[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+		}
+		if next.body, err = json.Marshal(v); err != nil {
+			return
+		}
+	}
+	s.mu.Lock()
+	s.snap = next
+	close(s.stored)
+	s.stored = make(chan struct{})
 	s.mu.Unlock()
 }
 
-// events streams a bare "changed" whenever an event log changes. It
-// carries nothing about the beads, so it needs no key: EventSource cannot
+// current is the snapshot, nil before the first, and a channel closed when
+// the next one is stored.
+func (s *Server) current() (*snapshot, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snap, s.stored
+}
+
+// board answers with the snapshot, from memory. Only before the first one
+// does it wait, for as long as the request lives.
+func (s *Server) board(w http.ResponseWriter, r *http.Request) {
+	snap, next := s.current()
+	for snap == nil {
+		select {
+		case <-r.Context().Done():
+			http.Error(w, "the board is not read yet", http.StatusServiceUnavailable)
+			return
+		case <-next:
+			snap, next = s.current()
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(snap.body)
+}
+
+// events streams a "changed" for each new snapshot once it is stored, its
+// version as the event's id, starting with the one a new connection finds.
+// It carries nothing about the beads, so it needs no key: EventSource cannot
 // send one in a header, and a key in its URL would sit in logs.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	fl, ok := w.(http.Flusher)
@@ -255,23 +379,22 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	last := s.stamps()
 	fmt.Fprint(w, "retry: 3000\n\n")
 	fl.Flush()
-	tick, beat := time.NewTicker(Every), time.NewTicker(15*time.Second)
-	defer tick.Stop()
+	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
+	var sent uint64
 	for {
+		snap, next := s.current()
+		if snap != nil && snap.version > sent {
+			sent = snap.version
+			fmt.Fprintf(w, "id: %s\ndata: changed\n\n", strconv.FormatUint(sent, 10))
+			fl.Flush()
+		}
 		select {
 		case <-r.Context().Done():
 			return
-		case <-tick.C:
-			if now := s.stamps(); now != last {
-				last = now
-				s.stale()
-				fmt.Fprint(w, "data: changed\n\n")
-				fl.Flush()
-			}
+		case <-next:
 		case <-beat.C:
 			fmt.Fprint(w, ": beat\n\n")
 			fl.Flush()
@@ -313,8 +436,10 @@ type dropBatch struct {
 	Beads []dropTarget `json:"beads"`
 }
 
-// result is a move's answer: what was done, or why not.
+// result is a move's answer: what was done, or why not. Version is the
+// board's version from which it shows the move, when the move reached a repo.
 type result struct {
+	Version uint64   `json:"version,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	Stale   bool     `json:"stale,omitempty"`
@@ -356,14 +481,14 @@ func (s *Server) seenMove(w http.ResponseWriter, r *http.Request, name string, m
 		return
 	}
 	msg, err := move(repo, r.Context(), m.ID, m.Seen)
-	s.stale()
+	ver := s.changed()
 	switch {
 	case errors.Is(err, pipeline.ErrStale):
-		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+		reply(w, http.StatusConflict, result{Version: ver, Error: err.Error(), Stale: true})
 	case err != nil:
-		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: err.Error()})
 	default:
-		reply(w, http.StatusOK, result{Message: msg})
+		reply(w, http.StatusOK, result{Version: ver, Message: msg})
 	}
 }
 
@@ -373,14 +498,14 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := repo.Drop(r.Context(), m.ID, m.Seen)
-	s.stale()
+	ver := s.changed()
 	switch {
 	case errors.Is(err, pipeline.ErrStale):
-		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+		reply(w, http.StatusConflict, result{Version: ver, Error: err.Error(), Stale: true})
 	case err != nil:
-		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: err.Error()})
 	default:
-		reply(w, http.StatusOK, result{Message: msg})
+		reply(w, http.StatusOK, result{Version: ver, Message: msg})
 	}
 }
 
@@ -431,15 +556,15 @@ func (s *Server) dropMany(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, fmt.Sprintf("%s (%s)", label(it), err.Error()))
 		}
 	}
-	s.stale()
+	ver := s.changed()
 	msg := dropManyMessage(dropped, skipped, failed)
 	switch {
 	case len(dropped) > 0:
-		reply(w, http.StatusOK, result{Message: msg, Stale: len(skipped) > 0, Dropped: dropped, Skipped: skipped, Failed: failed})
+		reply(w, http.StatusOK, result{Version: ver, Message: msg, Stale: len(skipped) > 0, Dropped: dropped, Skipped: skipped, Failed: failed})
 	case len(skipped) > 0 && len(failed) == 0:
-		reply(w, http.StatusConflict, result{Error: msg, Stale: true, Skipped: skipped})
+		reply(w, http.StatusConflict, result{Version: ver, Error: msg, Stale: true, Skipped: skipped})
 	default:
-		reply(w, http.StatusUnprocessableEntity, result{Error: msg, Stale: len(skipped) > 0, Skipped: skipped, Failed: failed})
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: msg, Stale: len(skipped) > 0, Skipped: skipped, Failed: failed})
 	}
 }
 
@@ -486,12 +611,12 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := repo.Answer(r.Context(), m.ID, m.Question, m.Choice, m.Text)
-	s.stale()
+	ver := s.changed()
 	if err != nil {
-		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: err.Error()})
 		return
 	}
-	reply(w, http.StatusOK, result{Message: msg})
+	reply(w, http.StatusOK, result{Version: ver, Message: msg})
 }
 
 func (s *Server) replan(w http.ResponseWriter, r *http.Request) {
@@ -504,14 +629,14 @@ func (s *Server) replan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := repo.Replan(r.Context(), m.ID, m.Seen, m.Answers, m.Note)
-	s.stale()
+	ver := s.changed()
 	switch {
 	case errors.Is(err, pipeline.ErrStale):
-		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
+		reply(w, http.StatusConflict, result{Version: ver, Error: err.Error(), Stale: true})
 	case err != nil:
-		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: err.Error()})
 	default:
-		reply(w, http.StatusOK, result{Message: msg})
+		reply(w, http.StatusOK, result{Version: ver, Message: msg})
 	}
 }
 
@@ -521,12 +646,12 @@ func (s *Server) takeBack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := repo.TakeBack(r.Context(), m.ID)
-	s.stale()
+	ver := s.changed()
 	if err != nil {
-		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: err.Error()})
 		return
 	}
-	reply(w, http.StatusOK, result{Message: msg})
+	reply(w, http.StatusOK, result{Version: ver, Message: msg})
 }
 
 func (s *Server) later(w http.ResponseWriter, r *http.Request) {
