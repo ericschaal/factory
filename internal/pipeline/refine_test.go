@@ -212,6 +212,7 @@ func TestRefineDue(t *testing.T) {
 	live := LastRefine{Started: now.Add(-10 * time.Minute), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	lost := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	base := RefineNow{Charter: true, Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
+	failed := func(l LastRefine) LastRefine { l.Fingerprint = NotApplied; return l }
 	cases := []struct {
 		name string
 		edit func(*RefineNow)
@@ -232,6 +233,11 @@ func TestRefineDue(t *testing.T) {
 		{"no free slot", func(r *RefineNow) { r.FreeSlot, r.Forced = false, true }, false},
 		{"one is going", func(r *RefineNow) { r.Last, r.Forced = live, true }, false},
 		{"the last was lost", func(r *RefineNow) { r.Last = lost }, true},
+		{"the last applied nothing, within the hour, with a slot to fill", func(r *RefineNow) {
+			r.Last, r.ReadySlots = failed(recent), 1
+		}, false},
+		{"the last applied nothing, an hour ago", func(r *RefineNow) { r.Last = failed(ended) }, true},
+		{"the last applied nothing, forced", func(r *RefineNow) { r.Last, r.Forced = failed(recent), true }, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
