@@ -36,7 +36,7 @@ a few likely areas and stop at the number of beads asked for.
 
 ## Find what is unclear
 
-Go through the request with this list and note each gap:
+A gap is anything the request leaves open on one of these:
 
 - **Outcome.** What will a user, or the lead, see or be able to do when it is
   done? Two readings that would ship different behaviour are a gap.
@@ -55,8 +55,7 @@ them and say so on the bead.
 
 ## Ask in rounds
 
-Ask only what to build or whether (goal, scope and risk), never how to build
-it, and only what reading could not settle. Read `../../shared/team-lead.md`
+Ask only what reading could not settle. Read `../../shared/team-lead.md`
 (relative to this skill's base directory) for when and how to ask.
 Before you ask, file what you have: each bead that needs no answer as
 ready, and each bead that waits on one as not ready, with its questions in
