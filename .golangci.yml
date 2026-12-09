@@ -69,15 +69,6 @@ linters:
       - path: internal/pipeline/mergeline\.go
         text: 'func `MergeLine` '
         linters: [gocognit]
-      - path: internal/pipeline/retro\.go
-        text: 'func `RetroItems` '
-        linters: [gocognit]
-      - path: internal/pipeline/retro\.go
-        text: 'func `RetroIssues` '
-        linters: [gocognit]
-      - path: internal/pipeline/retro\.go
-        text: 'func `PlanRetro` '
-        linters: [gocognit]
       - path: internal/pipeline/state\.go
         text: 'func `Step` '
         linters: [gocognit]
