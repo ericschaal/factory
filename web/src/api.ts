@@ -16,14 +16,14 @@ export type Bead = {
   dropFailed?: boolean;
   holder?: string;
   ready?: boolean;
-  selectable?: boolean;
+  meetsBar?: boolean;
   toApprove?: string[];
   // The lead may Queue it now, or say Not now.
   canQueue?: boolean;
   canLater?: boolean;
   seen?: string;
   notWhy?: string;
-  staleParked?: boolean;
+  staleLater?: boolean;
   parent?: string;
   epic?: string;
   questions?: number;
@@ -34,7 +34,7 @@ export type Bead = {
   tone?: "act" | "ask" | "alarm" | "quiet";
   needs?: boolean;
   // Whose turn a Backlog bead is.
-  owner?: "parked" | "planner" | "lead" | "ready";
+  owner?: "later" | "planner" | "lead" | "ready";
   waitsOn?: Ref[];
   unlocks?: Ref[];
   updated: string;
@@ -55,8 +55,8 @@ export type Detail = Bead & {
   answers?: string;
   notReplannable?: string;
   plannerSince?: string;
-  // The planner has asked all its rounds: only an answer that parks or
-  // closes the bead goes through.
+  // The planner has asked all its rounds: only an answer that sets the bead for
+  // later or closes it goes through.
   lastRound?: boolean;
   hash?: string;
   history?: Entry[];
@@ -103,7 +103,7 @@ async function move(path: string, body: object): Promise<Result> {
   }
 }
 
-export const queue = (repo: string, d: Detail) => move("/api/select", { repo, id: d.id, seen: d.hash });
+export const queue = (repo: string, d: Detail) => move("/api/queue", { repo, id: d.id, seen: d.hash });
 export const approve = (repo: string, d: Detail) => move("/api/approve", { repo, id: d.id, seen: d.hash });
 export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
 export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });
@@ -112,4 +112,4 @@ export const answer = (repo: string, id: string, question: string, choice: strin
 export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: string) =>
   move("/api/replan", { repo, id: d.id, seen: d.hash, answers, note });
 export const takeBack = (repo: string, id: string) => move("/api/takeback", { repo, id });
-export const park = (repo: string, d: Detail) => move("/api/park", { repo, id: d.id, seen: d.hash });
+export const later = (repo: string, d: Detail) => move("/api/later", { repo, id: d.id, seen: d.hash });

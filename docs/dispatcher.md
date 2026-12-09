@@ -122,7 +122,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   Queue it (`factory queue`, or on the board) puts a ready bead in the queue
   at once, past its turn, and Not now (`factory later`) sets one aside in
   Later until they queue it
-  ([`pipeline.Selectable`](../internal/pipeline/select.go)). Queue it on a
+  ([`pipeline.QueueStage`](../internal/pipeline/queuestage.go)). Queue it on a
   Later bead that is not ready sends it back to Shaping with the lead's
   request on it; once refinement shapes it, it joins the queue on the next
   tick, past its turn, unless it names a risk still to approve
@@ -139,7 +139,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   to talk to; Send to planner sends a bead with nothing to answer
   ([`dispatch.RequestReplan`](../internal/dispatch/replan.go),
   [`contract.Plan.ReplanScope`](../internal/contract/plan.go)). An answer
-  that parks or closes the bead does so on the board, and the rounds of
+  that sets the bead for later or closes it does so on the board, and the rounds of
   questions are capped ([`pipeline.PlanSend`](../internal/pipeline/board.go)).
   It keeps the backlog in shape
   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
@@ -159,7 +159,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   bead takes the best level of what it blocks, and a `priority:pinned` bead
   or one nobody rated keeps its own ([`pipeline.Levels`](../internal/pipeline/level.go)).
   Reordering the goals relevels every bead at once. It never touches a bead the lead
-  parked or must answer, and its sends to the planner count against a
+  set for later or must answer, and its sends to the planner count against a
   limit like its ready beads, until the lead queues, sets aside or drops them
   ([`pipeline.Sendable`](../internal/pipeline/owner.go),
   [`pipeline.PlanSlots`](../internal/pipeline/refine.go)). It touches only beads nobody has

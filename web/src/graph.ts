@@ -29,7 +29,7 @@ export function relationOf(target: { repo: string; id: string }, active: { repo:
 
 // Beads in Later show stale ones first (oldest updated first), then the rest.
 export function orderLater<T extends { bead: Bead }>(items: T[]): { stale: T[]; ordered: T[] } {
-  const stale = items.filter((it) => it.bead.staleParked).sort((a, b) => a.bead.updated.localeCompare(b.bead.updated));
-  const fresh = items.filter((it) => !it.bead.staleParked);
+  const stale = items.filter((it) => it.bead.staleLater).sort((a, b) => a.bead.updated.localeCompare(b.bead.updated));
+  const fresh = items.filter((it) => !it.bead.staleLater);
   return { stale, ordered: [...stale, ...fresh] };
 }

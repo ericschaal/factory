@@ -22,7 +22,7 @@ import (
 // Event names, as listed in the design.
 const (
 	BeadFiled      = "bead.filed"
-	BeadSelected   = "bead.selected"  // the lead selected a Backlog bead; Detail is the stage it took
+	BeadSelected   = "bead.selected"  // the lead queued a Backlog bead (Queue it); Detail is the stage it took
 	BeadQueued     = "bead.queued"    // a shaped bead with no risk joined the queue by itself
 	QueueAsked     = "queue.asked"    // the lead queued a Later bead not shaped yet: it joins once shaped
 	BeadApproved   = "bead.approved"  // the lead approved the risks a shaped bead names; Detail lists them
@@ -77,7 +77,7 @@ const (
 	ReplanAsked     = "replan.asked"   // the lead sent the planner answers for a bead
 	ReplanStarted   = "replan.started" // the planner started on them
 	ReplanEnded     = "replan.ended"   // it ended; Detail says how
-	BeadParked      = "bead.parked"    // the lead set a Backlog bead aside
+	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
 )
 
 // Event is one line of the log.

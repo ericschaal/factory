@@ -26,7 +26,7 @@ import (
 // started as doorCmd for this repo, outside the sandbox. It also searches
 // and reads the web, and asks the lead questions. It may hand reading to
 // investigators, subagents that report back to it: they have its tools but
-// the door and AskUserQuestion, so only it files. Nothing it has selects,
+// the door and AskUserQuestion, so only it files. Nothing it has queues,
 // drops or answers a bead, or writes to git or GitHub.
 func OwnerSession(dir, model, pluginDir, prompt string, doorCmd []string) agent.Spec {
 	var allowed []string

@@ -132,7 +132,7 @@ func TestE2EQueueBeforeShaped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Park(h.ctx, h.r, id, ""); err != nil {
+		if _, err := Later(h.ctx, h.r, id, ""); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -174,7 +174,7 @@ func TestE2EQueueBeforeShaped(t *testing.T) {
 		if b.Column != pipeline.ColLater || !b.CanQueue {
 			t.Fatalf("%s not shaped, in Later: %+v; want Queue it", id, b)
 		}
-		if _, err := board.Select(h.ctx, id, b.Seen); err != nil {
+		if _, err := board.Queue(h.ctx, id, b.Seen); err != nil {
 			t.Fatal(err)
 		}
 		if col := column(id); col != pipeline.ColShaping {
@@ -224,11 +224,11 @@ func TestE2EQueueBelowBarLaterBead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Park(h.ctx, h.r, id, ""); err != nil {
+	if _, err := Later(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Select(h.ctx, h.r, id, ""); err != nil {
-		t.Fatalf("Select: %v", err)
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatalf("Queue: %v", err)
 	}
 	b := h.show(id)
 	s, _, err := pipeline.LoadState(b)
