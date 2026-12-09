@@ -114,116 +114,155 @@ type Rating struct {
 
 // Check holds a structurally valid result against its input.
 func (r Refine) Check(in RefineInput) error {
-	var errs []string
-	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
-	backlog := map[string]BacklogBead{}
-	for _, b := range in.Backlog {
-		backlog[b.ID] = b
-	}
-	titles := map[string]bool{}
-	for _, t := range in.Titles {
-		titles[t] = true
-	}
-	inFlight := map[string]bool{}
-	for _, b := range in.InFlight {
-		inFlight[b.ID] = true
-	}
-	goals := in.Product.GoalIDs()
-	checkGoal := func(at, goal string) {
-		if goal != "" && !slices.Contains(goals, goal) {
-			add("%s/goal: %q is not a goal of the product brief (%s); leave it empty for none", at, goal, strings.Join(goals, ", "))
-		}
-	}
+	c := newRefineCheck(in)
 	seen := map[string]bool{}
-	ready, plan := 0, 0
 	for i, m := range r.Moves {
 		at := fmt.Sprintf("/moves/%d", i)
-		b, ok := backlog[m.ID]
-		if !ok && (m.Action != "rate" || !inFlight[m.ID]) {
-			add("%s/id: %s is not in the backlog you were given; leave it alone", at, m.ID)
+		b, ok := c.backlog[m.ID]
+		if !ok && (m.Action != "rate" || !c.inFlight[m.ID]) {
+			addf(&c.errs, "%s/id: %s is not in the backlog you were given; leave it alone", at, m.ID)
 			continue
 		}
 		if seen[m.ID] {
-			add("%s/id: %s has more than one move", at, m.ID)
+			addf(&c.errs, "%s/id: %s has more than one move", at, m.ID)
 		}
 		seen[m.ID] = true
-		needsSpec := m.Action == "ready" || m.Action == "update"
-		if needsSpec != (m.Spec != nil) {
-			add("%s/spec: give a spec with ready and update, and only then", at)
+		c.checkFields(at, m)
+		c.checkAction(at, m, b)
+		if m.Spec != nil {
+			c.checkSpec(at, *m.Spec, b)
 		}
-		if (m.Action == "rate") != (m.Rating != nil) {
-			add("%s/rating: give a rating with rate, and only then", at)
+	}
+	c.checkIdeas(r.Ideas)
+	return joinErrs(c.errs)
+}
+
+// refineCheck is a refinement result's check in progress: the input, indexed,
+// the moves counted so far, and the errors.
+type refineCheck struct {
+	in          RefineInput
+	backlog     map[string]BacklogBead
+	titles      map[string]bool
+	inFlight    map[string]bool
+	goals       []string
+	ready, plan int
+	errs        []string
+}
+
+func newRefineCheck(in RefineInput) *refineCheck {
+	c := &refineCheck{
+		in:       in,
+		backlog:  map[string]BacklogBead{},
+		titles:   map[string]bool{},
+		inFlight: map[string]bool{},
+		goals:    in.Product.GoalIDs(),
+	}
+	for _, b := range in.Backlog {
+		c.backlog[b.ID] = b
+	}
+	for _, t := range in.Titles {
+		c.titles[t] = true
+	}
+	for _, b := range in.InFlight {
+		c.inFlight[b.ID] = true
+	}
+	return c
+}
+
+func (c *refineCheck) checkGoal(at, goal string) {
+	if goal != "" && !slices.Contains(c.goals, goal) {
+		addf(&c.errs, "%s/goal: %q is not a goal of the product brief (%s); leave it empty for none", at, goal, strings.Join(c.goals, ", "))
+	}
+}
+
+// checkFields holds the move's spec and rating to its action.
+func (c *refineCheck) checkFields(at string, m Move) {
+	needsSpec := m.Action == "ready" || m.Action == "update"
+	if needsSpec != (m.Spec != nil) {
+		addf(&c.errs, "%s/spec: give a spec with ready and update, and only then", at)
+	}
+	if (m.Action == "rate") != (m.Rating != nil) {
+		addf(&c.errs, "%s/rating: give a rating with rate, and only then", at)
+	}
+	if m.Spec != nil {
+		c.checkGoal(at+"/spec", m.Spec.Goal)
+	}
+	if m.Rating != nil {
+		c.checkGoal(at+"/rating", m.Rating.Goal)
+	}
+	if m.Spec != nil && m.Spec.Advanced && !HasAdvancedReason(m.Spec.Design) {
+		addf(&c.errs, "%s/spec/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
+	}
+}
+
+// checkAction holds the move to what its action allows on b.
+func (c *refineCheck) checkAction(at string, m Move, b BacklogBead) {
+	switch m.Action {
+	case "ready":
+		c.ready++
+		if c.ready == c.in.Ready+1 {
+			addf(&c.errs, "%s: this round may make at most %d bead(s) ready", at, c.in.Ready)
 		}
 		if m.Spec != nil {
-			checkGoal(at+"/spec", m.Spec.Goal)
+			c.checkReady(at, *m.Spec)
 		}
-		if m.Rating != nil {
-			checkGoal(at+"/rating", m.Rating.Goal)
+	case "plan":
+		c.plan++
+		if c.plan == c.in.Plan+1 {
+			addf(&c.errs, "%s: this round may send at most %d bead(s) to the planner", at, c.in.Plan)
 		}
-		if m.Spec != nil && m.Spec.Advanced && !HasAdvancedReason(m.Spec.Design) {
-			add("%s/spec/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
+	case "defer":
+		if b.Status == beadtype.StatusDeferred {
+			addf(&c.errs, "%s: %s is already deferred", at, m.ID)
 		}
-		switch m.Action {
-		case "ready":
-			ready++
-			if ready == in.Ready+1 {
-				add("%s: this round may make at most %d bead(s) ready", at, in.Ready)
-			}
-			if m.Spec != nil {
-				if len(m.Spec.Criteria) == 0 {
-					add("%s/spec/criteria: a ready bead needs acceptance criteria", at)
-				}
-				if !strings.Contains(strings.ToLower(m.Spec.Design), "out of scope") {
-					add("%s/spec/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
-				}
-			}
-		case "plan":
-			plan++
-			if plan == in.Plan+1 {
-				add("%s: this round may send at most %d bead(s) to the planner", at, in.Plan)
-			}
-		case "defer":
-			if b.Status == beadtype.StatusDeferred {
-				add("%s: %s is already deferred", at, m.ID)
-			}
-		case "close":
-			if !b.Closable {
-				add("%s: %s is not closable (not a follow-up or idea, or other beads depend on it); suggest it in the notes instead", at, m.ID)
-			}
-		}
-		if s := m.Spec; s != nil {
-			for j, c := range s.Criteria {
-				if strings.TrimSpace(c) == "" {
-					add("%s/spec/criteria/%d: empty", at, j)
-				}
-			}
-			if b.Type == "bug" && !strings.Contains(strings.ToLower(s.Description), "## steps to reproduce") {
-				add("%s/spec/description: a bug keeps its '## Steps to Reproduce' section", at)
-			}
-			t := strings.ToLower(strings.TrimSpace(s.Title))
-			if t != strings.ToLower(strings.TrimSpace(b.Title)) && titles[t] {
-				add("%s/spec/title: another bead is already called %q", at, s.Title)
-			}
+	case "close":
+		if !b.Closable {
+			addf(&c.errs, "%s: %s is not closable (not a follow-up or idea, or other beads depend on it); suggest it in the notes instead", at, m.ID)
 		}
 	}
-	if len(r.Ideas) > 0 && in.Product.Empty() {
-		add("/ideas: there is no product brief to keep ideas in bounds, so file none")
+}
+
+// checkReady holds the spec of a bead made ready to the bar.
+func (c *refineCheck) checkReady(at string, s Respec) {
+	if len(s.Criteria) == 0 {
+		addf(&c.errs, "%s/spec/criteria: a ready bead needs acceptance criteria", at)
 	}
-	if len(r.Ideas) > MaxIdeas {
-		add("/ideas: at most %d ideas per round", MaxIdeas)
+	if !strings.Contains(strings.ToLower(s.Design), "out of scope") {
+		addf(&c.errs, "%s/spec/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
 	}
-	for i, idea := range r.Ideas {
+}
+
+// checkSpec holds the spec rewriting b to b's type and the other beads.
+func (c *refineCheck) checkSpec(at string, s Respec, b BacklogBead) {
+	for j, cr := range s.Criteria {
+		if strings.TrimSpace(cr) == "" {
+			addf(&c.errs, "%s/spec/criteria/%d: empty", at, j)
+		}
+	}
+	if b.Type == "bug" && !strings.Contains(strings.ToLower(s.Description), "## steps to reproduce") {
+		addf(&c.errs, "%s/spec/description: a bug keeps its '## Steps to Reproduce' section", at)
+	}
+	t := strings.ToLower(strings.TrimSpace(s.Title))
+	if t != strings.ToLower(strings.TrimSpace(b.Title)) && c.titles[t] {
+		addf(&c.errs, "%s/spec/title: another bead is already called %q", at, s.Title)
+	}
+}
+
+func (c *refineCheck) checkIdeas(ideas []Idea) {
+	if len(ideas) > 0 && c.in.Product.Empty() {
+		addf(&c.errs, "/ideas: there is no product brief to keep ideas in bounds, so file none")
+	}
+	if len(ideas) > MaxIdeas {
+		addf(&c.errs, "/ideas: at most %d ideas per round", MaxIdeas)
+	}
+	for i, idea := range ideas {
 		t := strings.ToLower(strings.TrimSpace(idea.Title))
-		if titles[t] {
-			add("/ideas/%d/title: a bead called %q already exists (closed ones count: the lead may have dropped it)", i, idea.Title)
+		if c.titles[t] {
+			addf(&c.errs, "/ideas/%d/title: a bead called %q already exists (closed ones count: the lead may have dropped it)", i, idea.Title)
 		}
-		checkGoal(fmt.Sprintf("/ideas/%d", i), idea.Goal)
-		titles[t] = true
+		c.checkGoal(fmt.Sprintf("/ideas/%d", i), idea.Goal)
+		c.titles[t] = true
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
-	}
-	return nil
 }
 
 // Acceptance renders the criteria as the bead's checklist.
