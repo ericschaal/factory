@@ -39,7 +39,7 @@ const (
 // friction are the events that count as friction on a bead or a repo. A
 // review verdict counts only when it asks for changes.
 var friction = map[string]bool{
-	events.Escalated: true, events.RunRetried: true, events.RunCrashed: true, events.HandedUp: true,
+	events.Escalated: true, events.RunRetried: true, events.RunCrashed: true, events.HandedUp: true, events.BeadReshaped: true,
 	events.CIFailed: true, events.CIRerun: true, events.CIRestart: true, events.CINone: true,
 	events.PRConflict: true, events.ReviewStale: true, events.DropRequested: true, events.DropFailed: true,
 	events.MergeRefused: true, events.MergeStuck: true, events.MergeHeld: true, events.StateUnreadable: true,
@@ -49,7 +49,7 @@ var friction = map[string]bool{
 // noted are the friction events whose detail says why, in an agent's or the
 // dispatcher's words: worth showing the model, from a public repo only.
 var noted = map[string]bool{
-	events.Escalated: true, events.HandedUp: true, events.RunRetried: true, events.RunCrashed: true,
+	events.Escalated: true, events.HandedUp: true, events.BeadReshaped: true, events.RunRetried: true, events.RunCrashed: true,
 	events.MergeRefused: true, events.DropFailed: true, events.RunProblem: true,
 }
 

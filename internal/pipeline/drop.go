@@ -133,14 +133,21 @@ func DropDependent(b *beadtype.Bead, putBack bool) DependentStep {
 
 // The close reasons the dispatcher writes, and how a closed bead was closed.
 const (
-	ClosedMerged  = "merged"
-	ClosedDropped = "dropped"
-	droppedPrefix = "Dropped: "
-	mergedPrefix  = "Merged in "
+	ClosedMerged      = "merged"
+	ClosedDropped     = "dropped"
+	droppedPrefix     = "Dropped: "
+	mergedPrefix      = "Merged in "
+	alreadyDonePrefix = "Already done: "
 )
 
 // DroppedReason is the close reason of a bead dropped for why.
 func DroppedReason(why string) string { return droppedPrefix + why }
+
+// AlreadyDoneReason is the close reason of a bead whose work is already on
+// the base branch, citing evidence.
+func AlreadyDoneReason(evidence string) string {
+	return alreadyDonePrefix + strings.TrimSpace(evidence)
+}
 
 // MergedReason is the close reason of a bead whose PR url merged as sha
 // ("" when unknown).

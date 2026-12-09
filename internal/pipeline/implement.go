@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -9,11 +10,13 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 )
 
-// DecideImplement turns a checked implement result at stage into the action
-// to take on the bead and the handoff line for its run record. held is what
-// GuardWorkflows held back of the run's change: a done result with any goes
-// to the lead, with nothing pushed.
-func DecideImplement(stage string, out contract.Implement, held []string) (Action, string) {
+// DecideImplement turns a checked implement result at stage, with the bead's
+// state s, into the action to take on the bead and the handoff line for its
+// run record. held is what GuardWorkflows held back of the run's change: a
+// done result with any goes to the lead, with nothing pushed. A second
+// reshape of the same bead escalates to the lead naming both reasons instead
+// of looping back to refinement.
+func DecideImplement(stage string, s State, out contract.Implement, held []string) (Action, string) {
 	switch out.Outcome {
 	case contract.OutcomeDone:
 		if len(held) > 0 {
@@ -34,8 +37,32 @@ func DecideImplement(stage string, out contract.Implement, held []string) (Actio
 		return Escalate{Question: out.Question}, handoff
 	case contract.OutcomeAdvanced:
 		return HandUp{Stage: stage}, "handed up to the advanced models: " + out.Advanced
+	case contract.OutcomeReshape:
+		reason := strings.TrimSpace(out.Reshape)
+		if prev := strings.TrimSpace(s.Reshaped); prev != "" {
+			return Escalate{Question: ReshapeQuestion(prev, reason)}, "sent back to refinement a second time: " + reason
+		}
+		return Reshape{Stage: stage, Reason: reason}, "sent back to refinement: " + reason
+	case contract.OutcomeAlreadyDone:
+		ev := strings.TrimSpace(out.AlreadyDone)
+		return AlreadyDone{Evidence: ev}, "already on the base branch: " + ev
 	default:
 		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
+	}
+}
+
+// ReshapeQuestion asks the lead when an implement run sends a bead back to
+// refinement a second time, naming both reasons so the bead cannot loop.
+func ReshapeQuestion(first, second string) *contract.Question {
+	return &contract.Question{
+		Proposal: "The implementer sent this back to refinement twice because the spec didn't fit. Reply with what it should build, or drop it.",
+		Ask:      fmt.Sprintf("The implementer sent this bead back to refinement twice:\n1. %s\n2. %s", first, second),
+		Options: []contract.Option{
+			{Choice: "Reply with what to build or update the spec, then answer", Consequence: "the implementer tries again following your words.", Lead: contract.LeadActs},
+			{Choice: "Drop this bead", Consequence: "the bead closes so you can re-plan it when ready.", Then: contract.ThenClose},
+		},
+		Pick: "A",
+		Why:  "two rounds of refinement did not produce a spec that fits the code, so your input is needed before trying again.",
 	}
 }
 

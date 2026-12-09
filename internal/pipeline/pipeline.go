@@ -123,6 +123,19 @@ type Escalate struct {
 // implement run starts on the advanced models.
 type HandUp struct{ Stage string }
 
+// Reshape: send the bead back to Shaping for refinement, taking off Stage,
+// refined and approved:<risk> labels and commenting Reason.
+type Reshape struct {
+	Stage  string
+	Reason string
+}
+
+// AlreadyDone: the base branch already does what the bead asks; close the
+// bead with Evidence in its close reason, without opening a PR.
+type AlreadyDone struct {
+	Evidence string
+}
+
 // PostMerge: the PR merged; close the bead and clean up.
 type PostMerge struct{}
 
@@ -156,6 +169,8 @@ func (Start) action()        {}
 func (Move) action()         {}
 func (Escalate) action()     {}
 func (HandUp) action()       {}
+func (Reshape) action()      {}
+func (AlreadyDone) action()  {}
 func (PostMerge) action()    {}
 func (Drop) action()         {}
 func (UpdateBranch) action() {}
