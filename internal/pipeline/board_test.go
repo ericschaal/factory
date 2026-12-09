@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -485,5 +486,101 @@ func TestBoardDepsLinks(t *testing.T) {
 				t.Errorf("BeadLinks(%s) = (%+v, %+v), want (%+v, %+v)", tt.id, w, u, tt.waitsOn, tt.unlocks)
 			}
 		})
+	}
+}
+
+func TestBoardGoal(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		labels []string
+		want   string
+	}{
+		{"rated with a goal", []string{"severity:cost", GoalPrefix + "faster-builds"}, "faster-builds"},
+		{"rated with no goal", []string{"severity:cost"}, ""},
+		{"not rated", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := beadtype.Bead{ID: "b-1", Status: "open", Labels: tt.labels}
+			if got := Board(&b, ColShaping, time.Time{}).Goal; got != tt.want {
+				t.Errorf("Goal = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildStage(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		b    beadtype.Bead
+		want string
+	}{
+		{"a run implements it", beadtype.Bead{Status: "in_progress", Assignee: "run-1", Labels: []string{beadtype.StageImplement}}, BuildBuild},
+		{"a run makes changes", beadtype.Bead{Status: "in_progress", Assignee: "run-1", Labels: []string{beadtype.StageChanges}}, BuildBuild},
+		{"waits for changes", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageChanges}}, BuildBuild},
+		{"in CI", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI}}, BuildCI},
+		{"waits for review", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageReview}}, BuildReview},
+		{"a run reviews it", beadtype.Bead{Status: "in_progress", Assignee: "run-2", Labels: []string{beadtype.StageReview}}, BuildReview},
+		{"merging", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageMerge}}, BuildMerge},
+		{"queued", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, ""},
+		{"in the backlog", beadtype.Bead{Status: "open"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := BuildStage(&tt.b); got != tt.want {
+				t.Errorf("BuildStage = %q, want %q", got, tt.want)
+			}
+			col := Column(&tt.b, State{}, false, time.Time{})
+			if v := Board(&tt.b, col, time.Time{}); (col == ColBuilding) != (v.Stage != "") || v.Stage != "" && v.Stage != tt.want {
+				t.Errorf("in %s, Stage = %q, want %q only when building", col, v.Stage, tt.want)
+			}
+		})
+	}
+}
+
+// A bead waiting on the lead carries what an act on it sends: its seen stamp
+// and its question; a queued one carries neither.
+func TestBoardNeedsYou(t *testing.T) {
+	q := contract.Question{ID: "3", Proposal: "I'll retry.", Ask: "Retry?", Pick: "A", Why: "It is safe.",
+		Options: []contract.Option{{Choice: "Retry", Consequence: "it runs again"}, {Choice: "Drop it", Consequence: "it closes", Then: contract.ThenClose}}}
+	raw, err := json.Marshal(State{V: StateVersion, Question: &q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := map[string]json.RawMessage{beadtype.MetaKey: raw}
+	waiting := beadtype.Bead{ID: "b-1", Status: "blocked", Labels: []string{beadtype.StageCI, beadtype.NeedsHuman}, Metadata: meta}
+	v := Board(&waiting, Column(&waiting, State{}, false, time.Time{}), time.Time{})
+	if v.Column != ColNeedsYou || v.Seen != Hash(&waiting) {
+		t.Errorf("waiting bead: column %q, seen %q; want %q, %q", v.Column, v.Seen, ColNeedsYou, Hash(&waiting))
+	}
+	want := BoardQuestion{ID: "3", Ask: "Retry?", Proposal: "I'll retry.", Why: "It is safe.", Pick: "A", Options: []BoardOption{
+		{Letter: "A", Choice: "Retry", Consequence: "it runs again"}, {Letter: "B", Choice: "Drop it", Consequence: "it closes", Then: contract.ThenClose}}}
+	if v.Question == nil || v.Question.ID != want.ID || v.Question.Ask != want.Ask || v.Question.Pick != want.Pick || !slices.Equal(v.Question.Options, want.Options) {
+		t.Errorf("question = %+v, want %+v", v.Question, want)
+	}
+	queued := beadtype.Bead{ID: "b-2", Status: "open", Labels: []string{beadtype.StageImplement}, Metadata: meta}
+	if v := Board(&queued, ColQueued, time.Time{}); v.Seen != "" || v.Question != nil {
+		t.Errorf("queued bead: seen %q, question %+v; want neither", v.Seen, v.Question)
+	}
+}
+
+func TestBoardPlaces(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 1, h, 0, 0, 0, time.UTC) }
+	all := []beadtype.Bead{
+		{ID: "q-late-p0", Status: "open", Priority: 0, CreatedAt: at(3), Labels: []string{beadtype.StageImplement}},
+		{ID: "q-early-p4", Status: "open", Priority: 4, CreatedAt: at(1), Labels: []string{beadtype.StageImplement}},
+		{ID: "q-tie-b", Status: "open", Priority: 2, CreatedAt: at(2), Labels: []string{beadtype.StageImplement}},
+		{ID: "q-tie-a", Status: "open", Priority: 2, CreatedAt: at(2), Labels: []string{beadtype.StageImplement}},
+		{ID: "building", Status: "in_progress", Assignee: "run-1", CreatedAt: at(0), Labels: []string{beadtype.StageImplement}},
+	}
+	var board []BoardBead
+	for i := range all {
+		board = append(board, Board(&all[i], Column(&all[i], State{}, false, time.Time{}), time.Time{}))
+	}
+	got := map[string]int{}
+	for _, v := range BoardPlaces(board, all) {
+		got[v.ID] = v.Place
+	}
+	want := map[string]int{"q-early-p4": 1, "q-tie-a": 2, "q-tie-b": 3, "q-late-p0": 4, "building": 0}
+	if !maps.Equal(got, want) {
+		t.Errorf("places = %v, want %v", got, want)
 	}
 }

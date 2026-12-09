@@ -143,6 +143,41 @@ type BoardBead struct {
 	// are the open beads waiting on it.
 	WaitsOn []Ref `json:"waitsOn,omitempty"`
 	Unlocks []Ref `json:"unlocks,omitempty"`
+	// Goal is the brief's goal refinement rated it as serving (GoalOf).
+	Goal string `json:"goal,omitempty"`
+	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces).
+	Place int `json:"place,omitempty"`
+	// Stage is a Building bead's (BuildStage).
+	Stage string `json:"stage,omitempty"`
+	// Question is what it asks while it waits for the lead's answer.
+	Question *BoardQuestion `json:"question,omitempty"`
+}
+
+// The stages of a Building bead.
+const (
+	BuildBuild  = "build"
+	BuildCI     = "ci"
+	BuildReview = "review"
+	BuildMerge  = "merge"
+)
+
+// BuildStage is the stage of building bead b: "" when b is not being built.
+func BuildStage(b *beadtype.Bead) string {
+	switch b.Stage() {
+	case beadtype.StageImplement:
+		if b.Assignee != "" {
+			return BuildBuild
+		}
+	case beadtype.StageChanges:
+		return BuildBuild
+	case beadtype.StageCI:
+		return BuildCI
+	case beadtype.StageReview:
+		return BuildReview
+	case beadtype.StageMerge:
+		return BuildMerge
+	}
+	return ""
 }
 
 // Signal tones.
@@ -211,29 +246,47 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 }
 
 // Board is b as the board shows it in column col at now. b must carry its
-// full text (ListFull or Show) when it is ready, deferred or set aside, so that
-// QueueStage checks the whole bar and Seen is the hash Queue and guarded
-// Drop compare.
+// full text (ListFull or Show) when it is ready, deferred, set aside or
+// waits on the lead, so that QueueStage checks the whole bar and Seen is the
+// hash Queue, Approve and guarded Drop compare. The question is there only
+// while the bead waits for the lead, so an answer to it is never late.
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
+	s, _, err := LoadState(b) // an unreadable state shows no questions
+	return boardWith(b, col, s, err == nil, now)
+}
+
+// boardWith is Board with b's state s; readable says s could be read.
+func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
+		Goal: GoalOf(b)}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
 		}
 	}
+	switch col {
+	case ColNeedsYou:
+		v.Seen = Hash(b)
+	case ColBuilding:
+		v.Stage = BuildStage(b)
+	}
+	if q := s.Question; v.Waiting && q != nil && q.Proposal != "" {
+		bq := boardQuestion(*q)
+		bq.ID = s.QuestionID()
+		v.Question = &bq
+	}
 	if unstaged(b, col) {
-		s, _, err := LoadState(b) // an unreadable state shows no questions
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
-		if err == nil && StaleLater(b, s, now) {
+		if readable && StaleLater(b, s, now) {
 			v.StaleLater, v.Seen = true, Hash(b)
 		}
 		v.CanLater = b.Status != beadtype.StatusDeferred && !b.Has(beadtype.SetAside) && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
 		// Queue it on a Later bead that is not shaped asks for it once it is
 		// (Requestable).
-		if err == nil && col == ColLater && Requestable(b, s) {
+		if readable && col == ColLater && Requestable(b, s) {
 			v.CanQueue, v.Seen = true, Hash(b)
 		}
 	}
@@ -328,6 +381,28 @@ func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	return res
 }
 
+// BoardPlaces fills each Queued bead's Place, from the beads in all.
+func BoardPlaces(board []BoardBead, all []beadtype.Bead) []BoardBead {
+	res := slices.Clone(board)
+	byID := make(map[string]*beadtype.Bead, len(all))
+	for i := range all {
+		byID[all[i].ID] = &all[i]
+	}
+	var queued []*beadtype.Bead
+	at := map[string]int{}
+	for i, v := range res {
+		if b, ok := byID[v.ID]; ok && v.Column == ColQueued {
+			queued = append(queued, b)
+			at[v.ID] = i
+		}
+	}
+	slices.SortStableFunc(queued, StartOrder)
+	for n, b := range queued {
+		res[at[b.ID]].Place = n + 1
+	}
+	return res
+}
+
 // Ref names another bead.
 type Ref struct {
 	ID    string `json:"id"`
@@ -369,13 +444,12 @@ type Entry struct {
 // BeadDetail is one bead in full, as the board's panel shows it.
 type BeadDetail struct {
 	BoardBead
-	Description string         `json:"description,omitempty"`
-	Acceptance  string         `json:"acceptance,omitempty"`
-	Design      string         `json:"design,omitempty"`
-	Parent      *Ref           `json:"parent,omitempty"`
-	Children    []Ref          `json:"children,omitempty"`
-	PR          string         `json:"pr,omitempty"`
-	Question    *BoardQuestion `json:"question,omitempty"`
+	Description string `json:"description,omitempty"`
+	Acceptance  string `json:"acceptance,omitempty"`
+	Design      string `json:"design,omitempty"`
+	Parent      *Ref   `json:"parent,omitempty"`
+	Children    []Ref  `json:"children,omitempty"`
+	PR          string `json:"pr,omitempty"`
 	// Planning are the planner's questions, and Answers what the lead last
 	// sent it, kept while the planner has not replanned with it.
 	Planning []BoardQuestion `json:"planning,omitempty"`
@@ -396,18 +470,15 @@ type BeadDetail struct {
 }
 
 // Detail is b in full in column col at now, with its state s; title names the
-// other beads it refers to. The question is there only while the bead waits
-// for the lead, so an answer to it is never late.
+// other beads it refers to.
 func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id string) string) BeadDetail {
-	d := BeadDetail{BoardBead: Board(b, col, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
+	d := BeadDetail{BoardBead: boardWith(b, col, s, true, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
 		Design: b.Design, PR: s.PR}
 	if b.Parent != "" {
 		d.Parent = &Ref{ID: b.Parent, Title: title(b.Parent)}
 	}
-	if q := s.Question; d.Waiting && q != nil && q.Proposal != "" {
-		bq := boardQuestion(*q)
-		bq.ID = s.QuestionID()
-		d.Question = &bq
+	if col == ColNeedsYou {
+		d.Hash = d.Seen
 	}
 	if unstaged(b, col) {
 		for _, q := range s.Planning {

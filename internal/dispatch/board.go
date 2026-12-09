@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/board"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -74,7 +75,11 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
-	return pipeline.BoardDeps(out, all), nil
+	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all), all), nil
+}
+
+func (b boardRepo) Brief(ctx context.Context) (contract.Brief, error) {
+	return LoadBrief(ctx, b.Repo)
 }
 
 func (b boardRepo) Queue(ctx context.Context, id, seen string) (string, error) {
