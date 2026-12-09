@@ -344,6 +344,10 @@ func TestBoardDepsLinks(t *testing.T) {
 		{ID: "closed-dep", Title: "Dropped follow-up", Type: "task", Status: beadtype.StatusClosed, UpdatedAt: t0,
 			Dependencies: []beadtype.Dep{dep("a"), dep("b")}},
 		{ID: "d", Title: "Standalone", Type: "task", Status: beadtype.StatusOpen, Priority: 3, CreatedAt: t0.Add(3 * time.Hour)},
+		{ID: "dropping", Title: "Being dropped", Type: "task", Status: beadtype.StatusOpen, Priority: 2, CreatedAt: t0,
+			Labels: []string{beadtype.DropRequested}, Dependencies: []beadtype.Dep{dep("d")}},
+		{ID: "e", Title: "Waits on a dropping bead", Type: "task", Status: beadtype.StatusOpen, Priority: 2, CreatedAt: t0,
+			Dependencies: []beadtype.Dep{dep("dropping")}},
 	}
 	var board []BoardBead
 	for i := range all {
@@ -367,7 +371,9 @@ func TestBoardDepsLinks(t *testing.T) {
 		{"building bead ignores closed blocker and closed dependent", "a", nil, []Ref{{ID: "c", Title: "UI"}, {ID: "b", Title: "API"}}},
 		{"middle bead deduplicates and ignores closed, parent, and non-blocks", "b", []Ref{{ID: "a", Title: "Schema"}}, []Ref{{ID: "c", Title: "UI"}}},
 		{"leaf waits on two open beads", "c", []Ref{{ID: "a", Title: "Schema"}, {ID: "b", Title: "API"}}, nil},
-		{"standalone has no links", "d", nil, nil},
+		{"standalone unlocks no bead being dropped", "d", nil, nil},
+		{"bead being dropped waits on nothing", "dropping", nil, nil},
+		{"nothing waits on a bead being dropped", "e", nil, nil},
 		{"closed bead has no links", "closed-blocker", nil, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -211,14 +211,18 @@ func boardLinks(all []beadtype.Bead) (open map[string]beadtype.Bead, waitsOn, un
 	}
 	waitsOn = map[string][]Ref{}
 	unlocks = map[string][]Ref{}
+	// A bead being dropped neither waits on nor unlocks anything.
 	for _, b := range open {
+		if b.Has(beadtype.DropRequested) {
+			continue
+		}
 		seen := map[string]bool{}
 		for _, dep := range b.Dependencies {
 			if dep.Type != "blocks" || dep.DependsOn == b.Parent || dep.DependsOn == b.ID || seen[dep.DependsOn] {
 				continue
 			}
 			target, ok := open[dep.DependsOn]
-			if !ok {
+			if !ok || target.Has(beadtype.DropRequested) {
 				continue
 			}
 			seen[dep.DependsOn] = true
