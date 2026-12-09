@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -168,7 +167,7 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 	if cur.Stage() != "" {
 		return pipeline.State{}, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
 	}
-	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, staleLabels(spec.Labels)); err != nil {
+	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, pipeline.StaleLabels(spec.Labels)); err != nil {
 		return pipeline.State{}, err
 	}
 	s, err := r.state(ctx, cur)
@@ -176,38 +175,8 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 		return pipeline.State{}, err
 	}
 	u.IfStatus = cur.Status
-	// A bead set for later that the plan makes ready leaves Later.
-	if pb.Ready && cur.Status == beads.StatusDeferred {
-		u.Status = beads.StatusOpen
-	}
-	// A groom ends a replan: checkPlan let only the replan's own plan
-	// groom the bead.
-	if cur.Has(beads.Replan) {
-		u.Remove = append(u.Remove, beads.Replan)
-	}
-	// The plan's gate replaces the one the bead had.
-	for _, l := range cur.Labels {
-		if (l == beads.Ready || cur.Adopts() != "" && l == beads.AdoptLabel(cur.Adopts())) && !slices.Contains(u.Add, l) {
-			u.Remove = append(u.Remove, l)
-		}
-	}
+	u.Status, u.Remove = pipeline.Groom(cur, pb.Ready, u.Add)
 	return s, nil
-}
-
-// staleLabels are the labels a groom takes off: the ones a plan sets that
-// this plan's labels do not have.
-func staleLabels(labels []string) []string {
-	replaced := []string{"size:s", "size:m", beads.TierAdvanced}
-	for _, rk := range beadtype.Risks {
-		replaced = append(replaced, beadtype.RiskLabel(rk.Name))
-	}
-	var stale []string
-	for _, l := range replaced {
-		if !slices.Contains(labels, l) {
-			stale = append(stale, l)
-		}
-	}
-	return stale
 }
 
 // Queue is the lead's Queue it on a Backlog bead: if it may be queued
