@@ -150,7 +150,8 @@ type LastRefine struct {
 	Run         string
 	Started     time.Time
 	Ended       time.Time
-	Fingerprint string // the backlog when it ended
+	Fingerprint string   // the backlog when it ended
+	Turn        SlotTurn // who took the last slot a due round and a new build both wanted
 }
 
 // Live reports whether the round is still going: started, not ended, and
@@ -171,7 +172,7 @@ func (l LastRefine) Lost(now time.Time, timeout time.Duration) bool {
 type RefineNow struct {
 	Fetched     bool // this tick's git fetch worked
 	Paused      bool // paused or at a usage limit
-	FreeSlot    bool // a run slot is free after this tick's starts
+	FreeSlot    bool // a run slot is free before this tick's starts (TakeTurns shares it)
 	Room        int  // how many beads the round may make ready (QueueRoom)
 	Forced      bool // `factory refine` asked for a round
 	Fingerprint string
