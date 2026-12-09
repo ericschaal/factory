@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -28,6 +29,8 @@ type Repo interface {
 	Name() string
 	// Beads are the repo's beads on the board.
 	Beads(ctx context.Context) ([]pipeline.BoardBead, error)
+	// Brief is the repo's product brief.
+	Brief(ctx context.Context) (contract.Brief, error)
 	// Queue is the lead's Queue it on a Backlog bead as they saw it (seen);
 	// a bead that changed since is refused with pipeline.ErrStale.
 	Queue(ctx context.Context, id, seen string) (string, error)
@@ -165,11 +168,42 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// RepoBeads are one repo's beads, or why they could not be read.
+// RepoBeads are one repo's beads and its brief's goals, the focus first, or
+// why they could not be read.
 type RepoBeads struct {
 	Name  string               `json:"name"`
+	Goals []Goal               `json:"goals"`
 	Beads []pipeline.BoardBead `json:"beads"`
 	Error string               `json:"error,omitempty"`
+}
+
+// Goal is one goal of a repo's brief, as the board names it.
+type Goal struct {
+	ID   string `json:"id"`
+	Goal string `json:"goal"`
+}
+
+// read reads repo r's beads and brief, concurrently.
+func read(ctx context.Context, name string, r Repo) RepoBeads {
+	var (
+		rb                 = RepoBeads{Name: name, Goals: []Goal{}}
+		brief              contract.Brief
+		beadsErr, briefErr error
+		wg                 sync.WaitGroup
+	)
+	wg.Go(func() { rb.Beads, beadsErr = r.Beads(ctx) })
+	wg.Go(func() { brief, briefErr = r.Brief(ctx) })
+	wg.Wait()
+	if err := errors.Join(beadsErr, briefErr); err != nil {
+		rb.Error = err.Error()
+	}
+	if rb.Beads == nil {
+		rb.Beads = []pipeline.BoardBead{}
+	}
+	for _, g := range brief.Goals {
+		rb.Goals = append(rb.Goals, Goal{ID: g.ID, Goal: g.Goal})
+	}
+	return rb
 }
 
 // View is the whole board.
@@ -178,7 +212,7 @@ type View struct {
 	Repos   []RepoBeads `json:"repos"`
 }
 
-// board answers with every repo's beads, read at most once a second
+// board answers with every repo's beads and goals, read at most once a second
 // however many pages ask, reading repos concurrently in configured order.
 func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -188,20 +222,7 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var wg sync.WaitGroup
 		for i, n := range s.names {
-			repo := s.repos[n]
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				bs, err := repo.Beads(ctx)
-				rb := RepoBeads{Name: n, Beads: bs}
-				if err != nil {
-					rb.Error = err.Error()
-				}
-				if rb.Beads == nil {
-					rb.Beads = []pipeline.BoardBead{}
-				}
-				v.Repos[i] = rb
-			}()
+			wg.Go(func() { v.Repos[i] = read(ctx, n, s.repos[n]) })
 		}
 		wg.Wait()
 		b, err := json.Marshal(v)

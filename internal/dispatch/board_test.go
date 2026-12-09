@@ -1,17 +1,21 @@
 package dispatch
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/board"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -412,7 +416,8 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 	oldAt := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
 	staleAt := now.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
 
-	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead) {
+	// The board read: every bead and the brief, each repo once.
+	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead, []board.Goal) {
 		t.Helper()
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "bd")
@@ -427,6 +432,11 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 				i, i, i, recentAt, recentAt,
 			))
 		}
+		openItems = append(openItems,
+			fmt.Sprintf(`{"id":"b-queued","title":"Queued","issue_type":"task","status":"open","priority":2,"labels":["stage:implement","goal:faster-builds"],"created_at":"%s","updated_at":"%s"}`, recentAt, recentAt),
+			fmt.Sprintf(`{"id":"b-ci","title":"In CI","issue_type":"task","status":"open","priority":2,"labels":["stage:ci"],"created_at":"%s","updated_at":"%s"}`, recentAt, recentAt),
+			fmt.Sprintf(`{"id":"b-waits","title":"Waits","issue_type":"task","status":"blocked","priority":2,"labels":["stage:review","needs-human"],"metadata":{"factory":{"v":%d,"question":{"id":"1","proposal":"I'll retry.","ask":"Retry?","options":[{"choice":"Retry","consequence":"it runs"},{"choice":"Stop","consequence":"it waits"}],"pick":"A","why":"safe"}}},"created_at":"%s","updated_at":"%s"}`, pipeline.StateVersion, recentAt, recentAt),
+		)
 		openItems = append(openItems, fmt.Sprintf(
 			`{"id":"b-stale","title":"Stale parked","issue_type":"task","status":"deferred","priority":3,"description":"stale body","created_at":"%s","updated_at":"%s"}`,
 			staleAt, staleAt,
@@ -460,6 +470,9 @@ case "$1" in
         ;;
     esac
     ;;
+  kv)
+    echo '{"found":true,"value":"{\\"purpose\\":\\"p\\",\\"goals\\":[{\\"id\\":\\"faster-builds\\",\\"goal\\":\\"Fast.\\",\\"done\\":\\"d\\"}]}"}'
+    ;;
   *)
     echo "unexpected bd call: $*" >&2
     exit 1
@@ -470,30 +483,48 @@ esac
 			t.Fatal(err)
 		}
 		repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
-		got, err := BoardRepo(repo).Beads(t.Context())
+		srv, err := board.New([]board.Repo{BoardRepo(repo)}, fstest.MapFS{})
 		if err != nil {
-			t.Fatalf("Beads(%d ready): %v", readyCount, err)
+			t.Fatal(err)
+		}
+		l, url, err := srv.Listen()
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+		host, key, _ := strings.Cut(strings.TrimPrefix(url, "http://"), "/#key=")
+		req := httptest.NewRequest("GET", "/api/board", nil)
+		req.Host = host
+		req.Header.Set(board.KeyHeader, key)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		var v board.View
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Repos) != 1 || v.Repos[0].Error != "" {
+			t.Fatalf("board(%d ready): %v %s", readyCount, err, w.Body.String())
 		}
 		raw, err := os.ReadFile(callsLog)
 		if err != nil {
 			t.Fatal(err)
 		}
 		calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		byID := make(map[string]pipeline.BoardBead, len(got))
-		for _, b := range got {
+		slices.Sort(calls) // the beads and the brief are read concurrently
+		byID := make(map[string]pipeline.BoardBead, len(v.Repos[0].Beads))
+		for _, b := range v.Repos[0].Beads {
 			byID[b.ID] = b
 		}
-		return calls, byID
+		return calls, byID, v.Repos[0].Goals
 	}
 
 	wantCalls := []string{
-		"list --json -n 0 --status open,in_progress,blocked,deferred",
+		"kv get factory.brief --json",
 		"list --json --brief -n 0 --status closed",
+		"list --json -n 0 --status open,in_progress,blocked,deferred",
 	}
 	var callsOne, callsFive []string
 	t.Run("1 ready bead", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
-		callsOne, byID = runRead(t, 1)
+		var goals []board.Goal
+		callsOne, byID, goals = runRead(t, 1)
 		if !slices.Equal(callsOne, wantCalls) {
 			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
 		}
@@ -509,10 +540,22 @@ esac
 		if _, ok := byID["b-ancient"]; ok {
 			t.Errorf("b-ancient should not be on the board")
 		}
+		if b := byID["b-queued"]; b.Place != 1 || b.Goal != "faster-builds" {
+			t.Errorf("b-queued = %+v, want first in the queue, serving faster-builds", b)
+		}
+		if b := byID["b-ci"]; b.Stage != pipeline.BuildCI {
+			t.Errorf("b-ci = %+v, want stage ci", b)
+		}
+		if b := byID["b-waits"]; b.Seen == "" || b.Question == nil || b.Question.ID != "1" || len(b.Question.Options) != 2 {
+			t.Errorf("b-waits = %+v, want its seen stamp and question", b)
+		}
+		if want := []board.Goal{{ID: "faster-builds", Goal: "Fast."}}; !slices.Equal(goals, want) {
+			t.Errorf("goals = %+v, want %+v", goals, want)
+		}
 	})
 	t.Run("5 ready beads", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
-		callsFive, byID = runRead(t, 5)
+		callsFive, byID, _ = runRead(t, 5)
 		if !slices.Equal(callsFive, wantCalls) {
 			t.Errorf("5-ready calls = %q, want %q", callsFive, wantCalls)
 		}

@@ -40,6 +40,14 @@ export type Bead = {
   waitsOn?: Ref[];
   unlocks?: Ref[];
   updated: string;
+  // The brief's goal it serves, by id.
+  goal?: string;
+  // A Queued bead's place in the order it starts, from 1.
+  place?: number;
+  // A Building bead's stage.
+  stage?: "build" | "ci" | "review" | "merge";
+  // What it asks while it waits for the lead's answer.
+  question?: Question;
 };
 
 export type Option = { letter: string; choice: string; consequence: string; waits?: boolean; then?: "park" | "close" };
@@ -52,7 +60,6 @@ export type Detail = Bead & {
   parent?: Ref;
   children?: Ref[];
   pr?: string;
-  question?: Question;
   planning?: Question[];
   answers?: string;
   notReplannable?: string;
@@ -66,7 +73,9 @@ export type Detail = Bead & {
 
 export type LeadAnswer = { choice: string; text: string };
 
-export type RepoBeads = { name: string; beads: Bead[]; error?: string };
+export type Goal = { id: string; goal: string };
+// goals are the repo's brief's, the focus first.
+export type RepoBeads = { name: string; goals: Goal[]; beads: Bead[]; error?: string };
 export type View = { columns: string[]; repos: RepoBeads[] };
 export type DropTarget = { repo: string; id: string; seen: string };
 export type Result = { message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };

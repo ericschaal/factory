@@ -116,3 +116,30 @@ func TestScheduleQueueOrder(t *testing.T) {
 		t.Errorf("got %v, want p4,p2,p0", ids)
 	}
 }
+
+func TestStartOrder(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 1, h, 0, 0, 0, time.UTC) }
+	b := func(id, stage string, prio, filed int) *beadtype.Bead {
+		x := bead(id, stage)
+		x.Priority, x.CreatedAt = prio, at(filed)
+		return x
+	}
+	for _, tt := range []struct {
+		name string
+		a, b *beadtype.Bead
+		want int
+	}{
+		{"a review before changes", b("r", beadtype.StageReview, 4, 5), b("c", beadtype.StageChanges, 0, 1), -1},
+		{"changes before new work", b("c", beadtype.StageChanges, 4, 5), b("n", beadtype.StageImplement, 0, 1), -1},
+		{"new work in the order it was filed, whatever its priority", b("n1", beadtype.StageImplement, 4, 1), b("n2", beadtype.StageImplement, 0, 2), -1},
+		{"filed later starts later", b("n2", beadtype.StageImplement, 0, 2), b("n1", beadtype.StageImplement, 4, 1), 1},
+		{"filed together: by id", b("n-a", beadtype.StageImplement, 2, 1), b("n-b", beadtype.StageImplement, 2, 1), -1},
+		{"the same bead", b("n", beadtype.StageImplement, 2, 1), b("n", beadtype.StageImplement, 2, 1), 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := StartOrder(tt.a, tt.b); got != tt.want {
+				t.Errorf("StartOrder = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
