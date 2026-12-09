@@ -75,6 +75,7 @@ const (
 	RefineMove      = "refine.move"
 	RefineEnded     = "refine.ended"
 	RefineNotes     = "refine.notes"
+	RefineWaited    = "refine.waited"  // a new build took the free slot a due round also wanted: the round goes next
 	ReplanAsked     = "replan.asked"   // the lead sent the planner answers for a bead
 	ReplanStarted   = "replan.started" // the planner started on them
 	ReplanEnded     = "replan.ended"   // it ended; Detail says how
