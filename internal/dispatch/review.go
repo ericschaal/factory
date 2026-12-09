@@ -96,6 +96,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		NextItem:  rh.NextItem,
 		Answer:    s.Answer,
 		Rules:     rules,
+		Limit:     d.Timeout,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {

@@ -104,7 +104,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.Workspace.RepoDir(beadWS(r, b.ID)),
 		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
-		StoppedModel: stoppedModel, Start: start,
+		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
 	}
 	if pr != nil && pr.State == github.PROpen {
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}

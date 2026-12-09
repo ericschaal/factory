@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ImplementInput is what the dispatcher gathers before an implement run, new
@@ -38,6 +39,8 @@ type ImplementInput struct {
 	// StoppedModel is the model of a stopped run whose commits and uncommitted
 	// edits remain in the worktree, set when this run does not resume its session.
 	StoppedModel string `json:"stopped_model,omitempty"`
+	// Limit is the run's time limit; 0 for none.
+	Limit time.Duration `json:"limit,omitempty"`
 }
 
 // Implement outcomes. OutcomeAdvanced hands a bead up to the advanced models.
@@ -310,6 +313,9 @@ func (in ImplementInput) Brief() string {
 		fmt.Fprintf(&b, "- Test command: `%s`. It must pass at the head you hand over.\n", in.Test)
 	} else {
 		b.WriteString("- No test command is configured: run the checks the repo's docs give. They must pass at the head you hand over.\n")
+	}
+	if l := limitLine(in.Limit, "A run that reaches it is stopped, and the next run continues from what you left in the worktree."); l != "" {
+		b.WriteString("- " + l)
 	}
 	switch {
 	case in.Setup != "" && in.NewClone:

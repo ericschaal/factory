@@ -153,6 +153,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err != nil {
 		return "the planner could not be briefed: " + err.Error(), agentrun.Result{}
 	}
+	in.Limit = d.Timeout
 	if err := writeRunFiles(r, run, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return err.Error(), agentrun.Result{}
 	}

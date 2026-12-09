@@ -175,7 +175,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
 func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
-	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots), Plan: pipeline.PlanSlots(all, slots)}
+	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
