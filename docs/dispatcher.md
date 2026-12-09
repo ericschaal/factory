@@ -35,7 +35,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   finished by the next.
 - **A drop is a request on the bead.** `/drop`, Stop and `factory drop` only
   label it; the tick carries the drop out before it decides anything
-  ([`dropRequested`](../internal/dispatch/tick.go),
+  ([`dropRequested`](../internal/dispatch/drop.go),
   [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
   that claims and merges, so a drop never races either. `factory drop`
   writes from another process, mid-tick too, so a merge or a merge-queue
