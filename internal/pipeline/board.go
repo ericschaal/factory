@@ -226,8 +226,6 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "You said not now", ToneQuiet, false
 	case v.Column == ColLater && v.Shaped:
 		return "Waits for room", ToneQuiet, false
-	case v.Column == ColLater:
-		return "Set aside", ToneQuiet, false
 	case v.Column == ColShaping && b.Has(QueueRequest):
 		return "You queued it · once shaped", ToneQuiet, false
 	}
