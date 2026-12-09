@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ReviewInput is what the dispatcher gathers before a review run: the facts
@@ -28,6 +29,8 @@ type ReviewInput struct {
 	NextItem     int      `json:"next_item"`        // number of the first new item
 	Answer       string   `json:"answer,omitempty"` // the lead's answer since the last review
 	Rules        string   `json:"rules,omitempty"`  // AGENTS.md at the head; CLAUDE.md loads by itself
+	// Limit is the run's time limit; 0 for none.
+	Limit time.Duration `json:"limit,omitempty"`
 }
 
 // Bead is the part of a bead a run reads.
@@ -71,6 +74,7 @@ type Review struct {
 	Followups []Followup       `json:"followups" desc:"Only in a merge verdict: bugs this PR leaves in place, and at most 2 improvements worth a bead. Nits go in notes."`
 	Question  *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
 	Notes     string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
+	Problem
 }
 
 // CriterionCheck answers one acceptance criterion.
@@ -338,6 +342,9 @@ func (in ReviewInput) Brief() string {
 			in.LastReviewed, in.PR.Base, list(in.ChangedSince))
 	case in.anchored():
 		b.WriteString("- Last reviewed head: unavailable, so you have only `pr.diff`, and every file the PR changes counts as changed since the last review.\n")
+	}
+	if l := limitLine(in.Limit, "A review that reaches it is stopped and starts over in a fresh run."); l != "" {
+		b.WriteString("- " + l)
 	}
 	fmt.Fprintf(&b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
 	if d := strings.TrimSpace(in.Bead.Design); d != "" {

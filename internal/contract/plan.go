@@ -16,6 +16,7 @@ type Plan struct {
 	Beads []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
 	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when the lead selects its bead."`
 	Notes string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
+	Problem
 }
 
 // PlannedBead is one bead in a plan.

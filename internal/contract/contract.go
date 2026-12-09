@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Agent run modes: an implement run is new or changes, a review run review.
@@ -180,6 +181,27 @@ func checkFollowups(fs []Followup, errs *[]string) {
 	if improvements > MaxImprovements {
 		*errs = append(*errs, fmt.Sprintf("/followups: %d improvements; name at most %d, the ones that matter most, and put the rest in notes", improvements, MaxImprovements))
 	}
+}
+
+// limitLine is a brief's line on the run's time limit d and what happens
+// to a run that reaches it, so the run can plan its work around it; "" for
+// no limit.
+func limitLine(d time.Duration, past string) string {
+	if d <= 0 {
+		return ""
+	}
+	limit := d.String()
+	if d >= time.Minute {
+		limit = fmt.Sprintf("%d minutes", int(d.Round(time.Minute).Minutes()))
+	}
+	return fmt.Sprintf("Time limit: %s of run time. %s\n", limit, past)
+}
+
+// Problem is what every result may carry about the run itself, apart from
+// its work: something in the run's environment or brief that looked broken.
+// The dispatcher logs it for the retro.
+type Problem struct {
+	Problem string `json:"problem,omitempty" desc:"Only when something about the run itself looked broken: a tool or command that failed or returned nothing when it should not have, a missing file, a credential that did not work, a brief that contradicts the repo. Name what was broken and how you saw it, in a line or two, never a secret or file contents. Nobody answers it during the run; it goes to the factory's own process review. Leave it out otherwise."`
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

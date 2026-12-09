@@ -153,6 +153,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err != nil {
 		return "the planner could not be briefed: " + err.Error(), agentrun.Result{}
 	}
+	in.Limit = d.Timeout
 	if err := writeRunFiles(r, run, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return err.Error(), agentrun.Result{}
 	}
@@ -162,7 +163,9 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err := d.prepareSpec(ctx, r, run, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
 	}
+	var problem string
 	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+		reportProblem(r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
 		p, err := schema.Decode[contract.Plan](raw)
 		if err != nil {
 			return false, err

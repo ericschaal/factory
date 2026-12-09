@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
@@ -34,6 +35,8 @@ type RefineInput struct {
 	Plan int `json:"plan"`
 	// Titles are every other bead's title, closed ones too, lower-cased.
 	Titles []string `json:"titles"`
+	// Limit is the round's time limit; 0 for none.
+	Limit time.Duration `json:"limit,omitempty"`
 }
 
 // BacklogBead is a bead nobody is working on and nothing has queued: open
@@ -70,6 +73,7 @@ type Refine struct {
 	Moves []Move `json:"moves" desc:"What to do with backlog beads, at most one move per bead."`
 	Ideas []Idea `json:"ideas" desc:"New ideas within the charter, filed deferred. At most 2."`
 	Notes string `json:"notes" desc:"For the lead: what you checked, and beads you suggest closing that are not closable. May be empty."`
+	Problem
 }
 
 // Move is one change to a backlog bead.
@@ -243,6 +247,9 @@ func (in RefineInput) Brief() string {
 		b.WriteString("You may send one bead to the planner this round.\n\n")
 	default:
 		fmt.Fprintf(&b, "You may send up to %d beads to the planner this round.\n\n", in.Plan)
+	}
+	if l := limitLine(in.Limit, "A round that reaches it is stopped, and none of its moves are applied."); l != "" {
+		b.WriteString(l + "\n")
 	}
 	fmt.Fprintf(&b, "## Charter\n\n%s\n\n## Backlog (%d beads you may touch)\n", strings.TrimSpace(in.Charter), len(in.Backlog))
 	for _, x := range in.Backlog {

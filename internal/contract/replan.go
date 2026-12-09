@@ -3,6 +3,7 @@ package contract
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ReplanInput is what the dispatcher's planner reads to replan one Backlog
@@ -27,6 +28,8 @@ type ReplanInput struct {
 	Siblings []string
 	// Children are the bead's own children, written as Siblings are.
 	Children []string
+	// Limit is the run's time limit; 0 for none.
+	Limit time.Duration
 }
 
 // MaxPlanRounds is how many times the planner asks the lead about one bead
@@ -46,6 +49,9 @@ func (in ReplanInput) Brief() string {
 	default:
 		fmt.Fprintf(&b, "# Replan %s\n\nThe lead answered your questions on the board, round %d of %d. ", in.ID, in.Round, MaxPlanRounds)
 		b.WriteString("Make it ready if the answers settle it, else ask what is still open.\n")
+	}
+	if l := limitLine(in.Limit, "A run that reaches it is stopped, and nothing is filed."); l != "" {
+		b.WriteString("\n" + l)
 	}
 	fmt.Fprintf(&b, "\n## %s — %s\n\n%s, P%d", in.ID, in.Title, in.Type, in.Priority)
 	if len(in.Labels) > 0 {

@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/door"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/filelock"
 )
 
@@ -109,6 +110,8 @@ func (b doorBacklog) Comments(ctx context.Context, id string) ([]beads.Note, err
 
 // File checks the plan and files it, as the planning session.
 func (b doorBacklog) File(ctx context.Context, plan []byte) (string, error) {
+	var logged string
+	reportProblem(b.Repo, events.Event{}, plan, &logged)
 	p, err := CheckPlan(ctx, b.Repo, plan)
 	if err != nil {
 		return "", fmt.Errorf("the plan was rejected; nothing was written. Fix every error and file it again:\n%w", err)
