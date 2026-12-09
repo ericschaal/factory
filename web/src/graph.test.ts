@@ -174,6 +174,25 @@ test("groupShaping folds beads waiting on the same open bead and keeps unblocked
   );
 });
 
+test("groupShaping folds a bead under the blocker most beads wait on, not the first listed", () => {
+  const a = { id: "b-a", title: "A" };
+  const b = { id: "b-b", title: "B" };
+  const got = groupShaping([
+    { repo: "app", bead: bead("ab", { column: "shaping", priority: 1, waitsOn: [a, b] }) },
+    { repo: "app", bead: bead("b", { column: "shaping", priority: 2, waitsOn: [b] }) },
+    // A bead in another repo waiting on B does not count towards app/b-b.
+    { repo: "other", bead: bead("other-b", { column: "shaping", priority: 1, waitsOn: [b] }) },
+  ]);
+  assert.deepEqual(
+    got.groups.map((g) => ({ key: g.key, ids: g.items.map((it) => it.bead.id) })),
+    [{ key: "app/b-b", ids: ["ab", "b"] }],
+  );
+  assert.deepEqual(
+    got.beads.map((it) => it.bead.id),
+    ["other-b"],
+  );
+});
+
 test("waitGroupRelation highlights a folded group when hovering its blocker", () => {
   const blocker = { id: "b-lint", title: "Turn on gocognit" };
   const { groups } = groupShaping([
