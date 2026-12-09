@@ -9,10 +9,14 @@ export function rereads(shown: Detail | null, onBoard: Bead | undefined): boolea
   return onBoard.updated !== shown.updated || (!!onBoard.seen && onBoard.seen !== shown.hash);
 }
 
+export type Shown =
+  | { bead: Detail; acts: true }
+  | { bead: Bead | null; acts: false };
+
 // What the panel shows of its bead: the full read once it has answered, the
 // board's entry until then, or nothing. Acts render from the full read only,
 // since a move names the bead as it is now.
-export function shown(d: Detail | null, onBoard: Bead | undefined): { bead: Bead | null; acts: boolean } {
+export function shown(d: Detail | null, onBoard: Bead | undefined): Shown {
   if (d) return { bead: d, acts: true };
   return { bead: onBoard ?? null, acts: false };
 }
@@ -20,7 +24,7 @@ export function shown(d: Detail | null, onBoard: Bead | undefined): { bead: Bead
 // The heading and lede of the panel's Queue it section: a bead that adopts a
 // branch, one the lead set aside, a shaped one that joins the queue on its
 // turn, or one that meets the bar but waits for the lead.
-export function queueCopy(d: Bead): { heading: string; lede: string } {
+export function queueCopy(d: Bead | Detail): { heading: string; lede: string } {
   if (d.needs) return { heading: "It adopts a branch", lede: "Queueing it finds or opens the branch's PR." };
   if (d.setAside) return { heading: "Set aside until you queue it", lede: "You said not now, so it waits for you. Queue it puts it in now." };
   if (d.shaped) return { heading: "Shaped, waiting for room", lede: "It joins the queue on its turn. Queue it puts it in now." };
