@@ -246,16 +246,16 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 }
 
 // releaseTo frees the run's claim with its outcome and its record w: to the
-// next stage, or to the lead. It is guarded by the run id, so it writes
-// nothing once released.
-func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) error {
+// next stage, back to Shaping, or to the lead. It is guarded by the run id,
+// so it writes nothing once released, and reports whether the write happened.
+func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) (bool, error) {
 	u := actionUpdate(act)
 	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
 	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
-	if err == nil || errors.Is(err, beads.ErrGuard) {
-		return nil
+	if errors.Is(err, beads.ErrGuard) {
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 // actionUpdate is the status and label update for act. The caller adds its
@@ -269,6 +269,8 @@ func actionUpdate(act pipeline.Action) beads.Update {
 		u.Status, u.Add = beads.StatusBlocked, []string{beads.NeedsHuman}
 	case pipeline.HandUp:
 		u.Add = []string{beads.TierAdvanced}
+	case pipeline.Reshape:
+		u.Remove = append([]string{a.Stage, pipeline.Refined}, approvals()...)
 	}
 	return u
 }
@@ -280,6 +282,10 @@ func outcome(act pipeline.Action) string {
 		return a.To
 	case pipeline.HandUp:
 		return a.Stage
+	case pipeline.Reshape:
+		return pipeline.ColShaping
+	case pipeline.AlreadyDone:
+		return beads.StatusClosed
 	}
 	return beads.NeedsHuman
 }

@@ -185,6 +185,7 @@ func TestClosedAs(t *testing.T) {
 		{"dropped before close reasons", "Dropped by the lead", ClosedDropped},
 		{"PR closed before close reasons", "PR https://github.com/o/r/pull/7 was closed without merging", ClosedDropped},
 		{"epic", EpicReason, ""},
+		{"already done", AlreadyDoneReason("cli/flags.go:12"), ""},
 		{"by hand", "done", ""},
 	}
 	for _, c := range cases {
@@ -193,6 +194,9 @@ func TestClosedAs(t *testing.T) {
 				t.Errorf("ClosedAs(%q) = %q, want %q", c.reason, got, c.want)
 			}
 		})
+	}
+	if got := AlreadyDoneReason("  cli/flags.go:12  "); got != "Already done: cli/flags.go:12" {
+		t.Errorf("AlreadyDoneReason = %q", got)
 	}
 }
 
