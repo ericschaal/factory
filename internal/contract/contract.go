@@ -55,7 +55,7 @@ type Option struct {
 	// an agent: ThenPark sets a Backlog bead aside (planner only), ThenClose
 	// closes the bead (planner, or an implementer when nothing is left to
 	// build). "" sends the answer on as usual.
-	Then string `json:"then,omitempty" enum:"park,close" desc:"On a planner's question: park sets the bead aside, close closes it. On an implement escalation: close only, when the change is already on the base branch (nothing to build). Leave it out otherwise."`
+	Then string `json:"then,omitempty" enum:"park,close" desc:"On a planner's question: park sets the bead aside, close closes it. On an implement escalation: close only, when nothing is left to build and closing the bead is one of the lead's options (use outcome already-done instead when the base branch already does what the bead asks). Leave it out otherwise."`
 }
 
 // What picking an option with Option.Then does.
