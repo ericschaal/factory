@@ -40,6 +40,17 @@ func (f *fakeBacklog) File(_ context.Context, plan []byte) (string, error) {
 	return "id  title\nc-2 New bead\n", nil
 }
 
+func (f *fakeBacklog) Brief(context.Context) ([]byte, error) {
+	return []byte(`{"purpose":"A CLI.","goals":[]}`), nil
+}
+
+func (f *fakeBacklog) SetBrief(_ context.Context, brief []byte) (string, error) {
+	if strings.Contains(string(brief), "bad") {
+		return "", errors.New("the brief was rejected; nothing was written")
+	}
+	return "Stored.", nil
+}
+
 type fakeGitHub struct{}
 
 func (fakeGitHub) PRList(context.Context, string, int) ([]github.PRSummary, error) {
@@ -68,7 +79,8 @@ func (fakeGitHub) IssueView(context.Context, int) (*github.Issue, error) {
 // session to it.
 func connect(t *testing.T, b Backlog) *mcp.ClientSession {
 	t.Helper()
-	s, err := Server(b, fakeGitHub{}, `{"type":"object","properties":{"beads":{"type":"array"}}}`)
+	s, err := Server(b, fakeGitHub{}, `{"type":"object","properties":{"beads":{"type":"array"}}}`,
+		`{"type":"object","properties":{"purpose":{"type":"string"}}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +114,8 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args any) (string, b
 	return text.String(), res.IsError
 }
 
-// The door offers exactly its tools: reads, and filing into the Backlog.
+// The door offers exactly its tools: reads, filing into the Backlog, and the
+// product brief.
 // Nothing selects, drops, answers or writes to GitHub.
 func TestTools(t *testing.T) {
 	cs := connect(t, &fakeBacklog{})
@@ -143,6 +156,9 @@ func TestCalls(t *testing.T) {
 		{"show a flag", "show_bead", map[string]any{"id": "--json"}, "not a bead id", true},
 		{"file", "file_beads", map[string]any{"beads": []any{}}, "c-2 New bead", false},
 		{"file rejected", "file_beads", map[string]any{"beads": []any{"bad"}}, "rejected", true},
+		{"show the brief", "show_brief", map[string]any{}, "A CLI.", false},
+		{"set the brief", "set_brief", map[string]any{"purpose": "A tool."}, "Stored.", false},
+		{"set a bad brief", "set_brief", map[string]any{"purpose": "bad"}, "rejected", true},
 		{"list PRs", "list_prs", map[string]any{"state": "merged"}, "A PR", false},
 		{"list PRs, too many", "list_prs", map[string]any{"limit": 500}, "limit is 1 to 100", true},
 		{"show a PR", "show_pr", map[string]any{"number": 3}, "a review", false},

@@ -29,12 +29,13 @@ func (h *harness) refineEvents(name string) []events.Event {
 	return slices.DeleteFunc(evs, func(e events.Event) bool { return e.Event != name })
 }
 
-// A refinement round runs when the backlog has a charter and a free slot. A
+// A refinement round runs when the backlog changed and a slot is free. A
 // rejected result is repaired; a valid one is applied move by move, skipping
 // a bead the lead edited meanwhile, and reported in one message. The round's
 // own writes do not start another one; `factory refine` does.
 func TestE2ERefine(t *testing.T) {
 	h := newHarness(t, 2, false)
+	h.be.refine = nil
 	mk := func(title, typ, desc string, followUp bool) string {
 		h.t.Helper()
 		var deps []string
@@ -127,14 +128,7 @@ func TestE2ERefine(t *testing.T) {
 		}
 	}
 
-	h.tick() // no charter: nothing happens
-	if h.d.planningCount(nil) != 0 || len(h.refineEvents(events.RefineStarted)) != 0 {
-		t.Fatal("refined without a charter")
-	}
-	if _, err := RequestRefine(h.d.Control, h.r); err == nil {
-		t.Error("factory refine accepted a repo with no charter")
-	}
-	writeFile(t, CharterPath(h.repo), "1. Prune dead code.\n")
+	writeFile(t, charterPath(h.repo), "1. Prune dead code.\n") // becomes the brief's purpose
 	h.tick()
 	h.waitRefine()
 

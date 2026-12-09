@@ -1,8 +1,9 @@
 // Package door is the planner's one way to bd and GitHub. The planner runs
 // in Claude Code's sandbox, where its shell can read the repo and nothing
 // else; this MCP server runs outside it, for one repo fixed when it starts,
-// and offers reads of beads and GitHub and the filing of a checked plan.
-// Nothing here selects, drops, answers or writes to GitHub.
+// and offers reads of beads and GitHub, the filing of a checked plan, and the
+// repo's product brief. Nothing here selects, drops, answers or writes to
+// GitHub.
 package door
 
 import (
@@ -25,6 +26,11 @@ type Backlog interface {
 	// File checks a plan whole and files it into the Backlog, returning
 	// what it did; a rejected plan writes nothing and its error says why.
 	File(ctx context.Context, plan []byte) (string, error)
+	// Brief is the repo's product brief, as JSON.
+	Brief(ctx context.Context) ([]byte, error)
+	// SetBrief checks a whole brief and stores it, returning what it stored;
+	// a rejected brief writes nothing and its error says why.
+	SetBrief(ctx context.Context, brief []byte) (string, error)
 }
 
 // GitHub is the repo's GitHub, read only.
@@ -39,7 +45,7 @@ type GitHub interface {
 }
 
 // Tools are the door's tool names, all of them.
-var Tools = []string{"list_beads", "show_bead", "file_beads", "list_prs", "show_pr", "pr_diff", "list_issues", "show_issue"}
+var Tools = []string{"list_beads", "show_bead", "file_beads", "show_brief", "set_brief", "list_prs", "show_pr", "pr_diff", "list_issues", "show_issue"}
 
 // maxText is the most text a tool returns, so one diff cannot fill the
 // planner's context.
@@ -78,8 +84,9 @@ type pr struct {
 }
 
 // Server is the door for one repo's beads and GitHub. planSchema is the
-// JSON Schema of the plan file_beads takes.
-func Server(b Backlog, gh GitHub, planSchema string) (*mcp.Server, error) {
+// JSON Schema of the plan file_beads takes, briefSchema of the brief
+// set_brief takes.
+func Server(b Backlog, gh GitHub, planSchema, briefSchema string) (*mcp.Server, error) {
 	s := mcp.NewServer(&mcp.Implementation{Name: "factory", Version: "1"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_beads", Description: "List the repo's beads: id, title, status, priority, labels. A bead with no stage: label is in the Backlog; 'ready' marks one the lead may select."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listBeadsIn) (*mcp.CallToolResult, any, error) {
@@ -118,6 +125,27 @@ func Server(b Backlog, gh GitHub, planSchema string) (*mcp.Server, error) {
 			out, err := b.File(ctx, req.Params.Arguments)
 			if err != nil {
 				return errorResult(out + err.Error()), nil
+			}
+			return textResult(out), nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "show_brief", Description: "Show the repo's product brief: what the repo is for, and its goals, the focus first. Refinement rates beads and bounds its ideas by it."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			raw, err := b.Brief(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			return textResult(string(raw)), nil, nil
+		})
+	var briefIn map[string]any
+	if err := json.Unmarshal([]byte(briefSchema), &briefIn); err != nil {
+		return nil, fmt.Errorf("the brief's schema: %w", err)
+	}
+	s.AddTool(&mcp.Tool{Name: "set_brief", InputSchema: briefIn,
+		Description: "Replace the repo's product brief with this one, whole: show_brief first and change only what the lead asked. It is checked first, and a rejected brief writes nothing; its errors say what to fix."},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			out, err := b.SetBrief(ctx, req.Params.Arguments)
+			if err != nil {
+				return errorResult(err.Error()), nil
 			}
 			return textResult(out), nil
 		})

@@ -11,7 +11,7 @@ import (
 
 // Backlog refinement is the product owner's second job, next to planning: it
 // triages the backlog, closes stale follow-ups, makes the next item ready,
-// and adds ideas within the repo's charter. The dispatcher hands it only the
+// and adds ideas within the repo's product brief. The dispatcher hands it only the
 // beads it may touch, checks the result here, and applies each move with a
 // guard, skipping any bead that changed since the brief.
 
@@ -20,7 +20,7 @@ const MaxIdeas = 2
 
 // RefineInput is what a refinement round reads.
 type RefineInput struct {
-	Charter string        `json:"charter"` // .factory/charter.md: what ideas may be about
+	Product Brief         `json:"product"` // the repo's product brief: how to rate beads, what ideas may be about
 	Backlog []BacklogBead `json:"backlog"` // the beads this round may touch
 	// InFlight are the beads queued or being built, shown so a backlog bead
 	// repeating one can be closed; no move may name them.
@@ -68,7 +68,7 @@ type InFlightBead struct {
 // Refine is a refinement round's result.
 type Refine struct {
 	Moves []Move `json:"moves" desc:"What to do with backlog beads, at most one move per bead."`
-	Ideas []Idea `json:"ideas" desc:"New ideas within the charter, filed deferred. At most 2."`
+	Ideas []Idea `json:"ideas" desc:"New ideas within the product brief, filed deferred. At most 2, and none when there is no brief."`
 	Notes string `json:"notes" desc:"For the lead: what you checked, and beads you suggest closing that are not closable. May be empty."`
 	Problem
 }
@@ -93,11 +93,11 @@ type Respec struct {
 	Risks       []string `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
 }
 
-// Idea is a new bead refinement files, deferred, within the charter.
+// Idea is a new bead refinement files, deferred, within the product brief.
 type Idea struct {
 	Title       string `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string `json:"type" enum:"task,chore"`
-	Description string `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail, citing the charter clause it serves."`
+	Description string `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail, citing the goal it serves by its id, or the part of the purpose."`
 	Priority    int    `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
 }
 
@@ -176,6 +176,9 @@ func (r Refine) Check(in RefineInput) error {
 			}
 		}
 	}
+	if len(r.Ideas) > 0 && in.Product.Empty() {
+		add("/ideas: there is no product brief to keep ideas in bounds, so file none")
+	}
 	if len(r.Ideas) > MaxIdeas {
 		add("/ideas: at most %d ideas per round", MaxIdeas)
 	}
@@ -231,7 +234,7 @@ func (in RefineInput) Brief() string {
 	if l := limitLine(in.Limit, "A round that reaches it is stopped, and none of its moves are applied."); l != "" {
 		b.WriteString(l + "\n")
 	}
-	fmt.Fprintf(&b, "## Charter\n\n%s\n\n## Backlog (%d beads you may touch)\n", strings.TrimSpace(in.Charter), len(in.Backlog))
+	fmt.Fprintf(&b, "## Product brief\n\n%s\n## Backlog (%d beads you may touch)\n", in.Product.Render(), len(in.Backlog))
 	for _, x := range in.Backlog {
 		closable := ""
 		switch {
