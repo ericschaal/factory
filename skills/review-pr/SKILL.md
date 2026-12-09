@@ -33,7 +33,9 @@ You can only judge a change you understand, so read before you judge.
   the functions that call the changed code, the functions it calls, and its
   tests. A change can break code it does not touch, so when a signature, a
   return value or a behaviour changes, search for every caller.
-- **The repo's rules**: `CLAUDE.md`, and `AGENTS.md` when the brief quotes it.
+- **The repo's rules**: `CLAUDE.md`, and `AGENTS.md` as the brief quotes it
+  from the base branch. When the PR changes either, the version in the
+  brief is the one that holds for this review.
 
 ## 2. What to look for
 
@@ -176,6 +178,13 @@ after the merge. With any other verdict, leave them empty.
   two, the ones that matter most.
 
 File one follow-up per fault, not one per symptom.
+
+**Risks** name every risk the change at the head carries, from the list in
+the schema, whatever the verdict and whether or not the bead allows it: the
+brief lists the risks the lead allowed, and the dispatcher asks the lead
+about any other before merge. Judge by what the diff does, not by what the
+bead or the PR description says it does. A risk is not a finding: name it
+and still give the verdict the code deserves.
 
 **Notes** hold anything else the author or the lead should know, briefly.
 

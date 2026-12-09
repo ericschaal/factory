@@ -1,8 +1,10 @@
 package pipeline
 
 import (
+	"reflect"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 )
 
@@ -39,7 +41,10 @@ func TestChoose(t *testing.T) {
 			Choice{Text: "OK: I'll do it.", Step: ChoiceAnswer}, true},
 		{"an option the factory carries out", State{Question: &contract.Question{Proposal: "I'll do it.", Pick: "A",
 			Options: []contract.Option{{Choice: "a"}, {Choice: "b", Grant: "allow:github"}}}}, "B",
-			Choice{Text: "Go with B: b.", Step: ChoiceAnswer, Grant: "allow:github"}, true},
+			Choice{Text: "Go with B: b.", Step: ChoiceAnswer, Grants: []string{"allow:github"}}, true},
+		{"an option that grants several and moves on", State{Question: RiskQuestion([]string{"design", "security"})}, "ok",
+			Choice{Text: "OK: I'll merge it as it is: the review found it ready.", Step: ChoiceAnswer,
+				Grants: []string{"risk:security", "risk:design"}, To: beadtype.StageMerge}, true},
 		{"ok on a pick that closes", State{Question: &contract.Question{Proposal: "I'll close it.", Pick: "A",
 			Options: []contract.Option{{Choice: "Close it", Then: contract.ThenClose}, {Choice: "Keep it"}}}}, "ok",
 			Choice{Text: "OK: I'll close it.", Step: ChoiceClose, Why: "Close it"}, true},
@@ -51,7 +56,7 @@ func TestChoose(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, ok := Choose(c.s, c.choice)
-			if got != c.want || ok != c.ok {
+			if !reflect.DeepEqual(got, c.want) || ok != c.ok {
 				t.Errorf("Choose(%q) = %+v, %v; want %+v, %v", c.choice, got, ok, c.want, c.ok)
 			}
 		})
