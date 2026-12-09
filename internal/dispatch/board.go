@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -75,12 +76,21 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 // Bead is one bead in full, with its history: its events and comments,
 // newest first.
 func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
-	x, s, err := b.read(ctx, id)
-	if err != nil {
-		return pipeline.BeadDetail{}, err
-	}
-	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
-	if err != nil {
+	var (
+		x                                *beads.Bead
+		s                                pipeline.State
+		all                              []beads.Bead
+		notes                            []beads.Note
+		evs                              []events.Event
+		readErr, listErr, noteErr, evErr error
+		wg                               sync.WaitGroup
+	)
+	wg.Go(func() { x, s, readErr = b.read(ctx, id) })
+	wg.Go(func() { all, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "") })
+	wg.Go(func() { notes, noteErr = b.BD.Comments(ctx, id) })
+	wg.Go(func() { evs, evErr = events.Read(events.Path(b.Path)) })
+	wg.Wait()
+	if err := errors.Join(readErr, listErr, noteErr, evErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
 	titles := map[string]string{}
@@ -103,14 +113,6 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	if dropFailed {
 		d.DropFailed = true
 		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
-	}
-	evs, err := events.Read(events.Path(b.Path))
-	if err != nil {
-		return d, err
-	}
-	notes, err := b.BD.Comments(ctx, id)
-	if err != nil {
-		return d, err
 	}
 	var es []pipeline.Entry
 	for _, e := range evs {
