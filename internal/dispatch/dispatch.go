@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -119,7 +120,6 @@ type Dispatcher struct {
 
 	Interval time.Duration
 	Timeout  time.Duration
-	Now      func() time.Time
 	Control  config.ControlFile // pause, cap and usage limits
 	// Tracker reads and files the retro's issues; nil is the gh CLI.
 	Tracker Tracker
@@ -146,6 +146,9 @@ type Dispatcher struct {
 	probes   map[string]context.CancelFunc
 	probeWG  sync.WaitGroup
 	retro    retroState
+	// clock is read by background goroutines while tests replace it, so it
+	// has no lock shared with mu; nil is time.Now.
+	clock atomic.Pointer[func() time.Time]
 }
 
 // New fills in defaults.
@@ -156,13 +159,33 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	if out == nil {
 		out = io.Discard
 	}
-	return &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
-		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
+	d := &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
+		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
 		mainRed:        map[string]bool{},
 		planning:       map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
+	d.SetNow(time.Now)
+	return d
+}
+
+// Now is the dispatcher's clock: time.Now unless SetNow replaced it.
+func (d *Dispatcher) Now() time.Time {
+	if now := d.clock.Load(); now != nil {
+		return (*now)()
+	}
+	return time.Now()
+}
+
+// SetNow replaces the clock, safely while goroutines read it; nil restores
+// time.Now.
+func (d *Dispatcher) SetNow(now func() time.Time) {
+	if now == nil {
+		d.clock.Store(nil)
+		return
+	}
+	d.clock.Store(&now)
 }
 
 func (d *Dispatcher) logf(format string, a ...any) {
