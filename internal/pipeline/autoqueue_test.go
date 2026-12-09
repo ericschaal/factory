@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 )
 
 func TestAutoQueue(t *testing.T) {
@@ -74,6 +75,66 @@ func TestQueueRoom(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := QueueRoom(c.all, c.slots); got != c.want {
 				t.Errorf("got %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestRequested(t *testing.T) {
+	bead := func(id string, labels ...string) beadtype.Bead {
+		return beadtype.Bead{ID: id, Type: "task", Status: "open", Labels: labels}
+	}
+	for _, c := range []struct {
+		name string
+		all  []beadtype.Bead
+		want string
+	}{
+		{"shaped with the request joins", []beadtype.Bead{bead("a", beadtype.Ready, Refined, QueueRequest)}, "a"},
+		{"shaped without it waits its turn", []beadtype.Bead{bead("a", beadtype.Ready, Refined)}, ""},
+		{"not shaped yet", []beadtype.Bead{bead("a", QueueRequest), bead("b", beadtype.Ready, QueueRequest)}, ""},
+		{"a risk to approve waits for the lead", []beadtype.Bead{bead("a", beadtype.Ready, Refined, QueueRequest, "risk:security")}, ""},
+		{"an approved risk joins", []beadtype.Bead{bead("a", beadtype.Ready, Refined, QueueRequest, "risk:security", "approved:security")}, "a"},
+		{"waiting on an answer", []beadtype.Bead{bead("a", beadtype.Ready, Refined, QueueRequest, beadtype.NeedsHuman)}, ""},
+		{"queued already", []beadtype.Bead{bead("a", Refined, QueueRequest, beadtype.StageImplement)}, ""},
+		{"adopts a branch", []beadtype.Bead{bead("a", beadtype.Ready, Refined, QueueRequest, "adopt:feature")}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := strings.Join(Requested(c.all), ","); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestRequestable(t *testing.T) {
+	later := func(f func(*beadtype.Bead, *State)) (*beadtype.Bead, State) {
+		b := &beadtype.Bead{ID: "a", Type: "task", Status: beadtype.StatusDeferred, Labels: []string{beadtype.SetAside}}
+		var s State
+		if f != nil {
+			f(b, &s)
+		}
+		return b, s
+	}
+	for _, c := range []struct {
+		name string
+		f    func(*beadtype.Bead, *State)
+		want bool
+	}{
+		{"not now", nil, true},
+		{"set aside, open", func(b *beadtype.Bead, _ *State) { b.Status = beadtype.StatusOpen }, true},
+		{"deferred only", func(b *beadtype.Bead, _ *State) { b.Labels = nil }, true},
+		{"not in Later", func(b *beadtype.Bead, _ *State) { b.Status, b.Labels = beadtype.StatusOpen, nil }, false},
+		{"an epic", func(b *beadtype.Bead, _ *State) { b.Type = "epic" }, false},
+		{"held", func(b *beadtype.Bead, _ *State) { b.Assignee = "run" }, false},
+		{"with the planner", func(b *beadtype.Bead, _ *State) { b.Labels = append(b.Labels, beadtype.Replan) }, false},
+		{"waits for an answer", func(b *beadtype.Bead, _ *State) { b.Labels = append(b.Labels, beadtype.NeedsHuman) }, false},
+		{"being dropped", func(b *beadtype.Bead, _ *State) { b.Labels = append(b.Labels, beadtype.DropRequested) }, false},
+		{"the planner's questions", func(_ *beadtype.Bead, s *State) { s.Planning = make([]contract.Question, 1) }, false},
+		{"a failed replan", func(_ *beadtype.Bead, s *State) { s.ReplanFailed = "no" }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Requestable(later(c.f)); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
 	}

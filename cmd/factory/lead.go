@@ -115,7 +115,7 @@ func (c dropCmd) Run(ctx context.Context) error {
 }
 
 type queueCmd struct {
-	IDs []string `arg:"" name:"id" help:"Ready bead ids."`
+	IDs []string `arg:"" name:"id" help:"Bead ids."`
 }
 
 // Run is the lead's Queue it on each bead in turn, and says what it did; a

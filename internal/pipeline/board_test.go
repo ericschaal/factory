@@ -111,13 +111,50 @@ func TestBoard(t *testing.T) {
 	}
 	fresh := stale
 	fresh.UpdatedAt = now.Add(-StaleLaterFor + time.Second)
-	if v := Board(&fresh, ColLater, now); v.StaleLater || v.Seen != "" {
-		t.Errorf("fresh bead in Later: %+v", v)
+	if v := Board(&fresh, ColLater, now); v.StaleLater || v.Seen != Hash(&fresh) || !v.CanQueue {
+		t.Errorf("fresh bead in Later: %+v; want Queue it, not stale", v)
 	}
 	unreadable := stale
 	unreadable.Metadata = map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}
 	if v := Board(&unreadable, ColLater, now); v.StaleLater || v.Seen != "" {
 		t.Errorf("stale bead in Later with unreadable state: %+v", v)
+	}
+}
+
+// Every bead in Later may be queued: a shaped one joins the queue now, and
+// one that is not shaped asks for it (Requestable).
+func TestBoardCanQueue(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	shaped := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
+		Labels: []string{beadtype.Ready, "size:s", Refined}}
+	with := func(b beadtype.Bead, status string, labels ...string) beadtype.Bead {
+		b.Status, b.Labels = status, append(slices.Clone(b.Labels), labels...)
+		return b
+	}
+	raw := beadtype.Bead{ID: "b-2", Title: "Raw", Status: "open"}
+	for _, c := range []struct {
+		name string
+		b    beadtype.Bead
+		col  string
+		want bool
+	}{
+		{"shaped, waiting for room", shaped, ColLater, true},
+		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true},
+		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true},
+		{"not shaped, deferred", with(raw, "deferred"), ColLater, true},
+		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true},
+		{"being shaped", raw, ColShaping, false},
+		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := Board(&c.b, c.col, now)
+			if v.CanQueue != c.want {
+				t.Errorf("CanQueue = %v, want %v", v.CanQueue, c.want)
+			}
+			if v.CanQueue && v.Seen != Hash(&c.b) {
+				t.Errorf("Seen = %q, want its hash", v.Seen)
+			}
+		})
 	}
 }
 
