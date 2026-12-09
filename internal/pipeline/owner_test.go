@@ -19,8 +19,8 @@ func TestOwner(t *testing.T) {
 		sendable bool
 	}{
 		{"unplanned", beadtype.Bead{Status: "open"}, State{}, OwnerLead, true},
-		{"parked", beadtype.Bead{Status: "deferred"}, State{}, OwnerParked, true},
-		{"parked by the lead", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.SetAside}}, State{}, OwnerParked, false},
+		{"later", beadtype.Bead{Status: "deferred"}, State{}, OwnerLater, true},
+		{"set for later by the lead", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.SetAside}}, State{}, OwnerLater, false},
 		{"taken back from the planner", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside}}, State{}, OwnerLead, false},
 		{"asks the lead", beadtype.Bead{Status: "open"}, asking, OwnerLead, false},
 		{"asks the lead, deferred", beadtype.Bead{Status: "deferred"}, asking, OwnerLead, false},
@@ -30,7 +30,7 @@ func TestOwner(t *testing.T) {
 		{"ready", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, State{}, OwnerReady, false},
 		{"ready, deferred", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.Ready}}, State{}, OwnerReady, false},
 		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, State{}, OwnerNone, false},
-		{"selected", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, beadtype.Ready}}, State{}, OwnerNone, false},
+		{"queued", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, beadtype.Ready}}, State{}, OwnerNone, false},
 		{"held", beadtype.Bead{Status: "open", Assignee: "eric"}, State{}, OwnerNone, false},
 		{"closed", beadtype.Bead{Status: "closed"}, State{}, OwnerNone, false},
 	} {
@@ -76,12 +76,12 @@ func TestParked(t *testing.T) {
 		"failed":       {V: StateVersion, ReplanFailed: "no plan"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := Parked(s)
+			got := Later(s)
 			if got.V != StateVersion || len(got.Planning) != 0 || got.Answer != "" || got.ReplanFailed != "" || got.PlanRounds != 0 {
-				t.Errorf("parked state %+v", got)
+				t.Errorf("later state %+v", got)
 			}
-			if Owner(&b, got) != OwnerParked {
-				t.Errorf("owner %q, want parked", Owner(&b, got))
+			if Owner(&b, got) != OwnerLater {
+				t.Errorf("owner %q, want later", Owner(&b, got))
 			}
 		})
 	}
@@ -89,7 +89,7 @@ func TestParked(t *testing.T) {
 
 func TestStaleParked(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	at14d := now.Add(-StaleParkedFor)
+	at14d := now.Add(-StaleLaterFor)
 	asking := State{Planning: []contract.Question{{Ask: "?"}}}
 	failed := State{ReplanFailed: "no plan"}
 	for _, tt := range []struct {
@@ -111,15 +111,15 @@ func TestStaleParked(t *testing.T) {
 		{"deferred, planner asking questions", beadtype.Bead{Status: "deferred", UpdatedAt: at14d}, asking, false},
 		{"deferred, replan failed", beadtype.Bead{Status: "deferred", UpdatedAt: at14d}, failed, false},
 		{"deferred, held by assignee", beadtype.Bead{Status: "deferred", Assignee: "eric", UpdatedAt: at14d}, State{}, false},
-		{"deferred, selected", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.StageImplement}, UpdatedAt: at14d}, State{}, false},
+		{"deferred, queued", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.StageImplement}, UpdatedAt: at14d}, State{}, false},
 		{"deferred, epic", beadtype.Bead{Status: "deferred", Type: "epic", UpdatedAt: at14d}, State{}, false},
 		{"open, untouched 20 days", beadtype.Bead{Status: "open", UpdatedAt: now.Add(-20 * 24 * time.Hour)}, State{}, false},
 		{"blocked, untouched 20 days", beadtype.Bead{Status: "blocked", UpdatedAt: now.Add(-20 * 24 * time.Hour)}, State{}, false},
 		{"closed, untouched 20 days", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-20 * 24 * time.Hour)}, State{}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := StaleParked(&tt.b, tt.s, now); got != tt.want {
-				t.Errorf("StaleParked = %v, want %v", got, tt.want)
+			if got := StaleLater(&tt.b, tt.s, now); got != tt.want {
+				t.Errorf("StaleLater = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -62,10 +62,10 @@ test("relationOf highlights waitsOn and unlocks and dims others", () => {
 
 test("orderLater puts stale beads first, oldest updated first", () => {
   const items = [
-    { repo: "app", bead: bead("fresh-1", { owner: "parked", updated: "2026-12-07T10:00:00Z" }) },
-    { repo: "app", bead: bead("stale-newer", { owner: "parked", staleParked: true, updated: "2026-11-20T10:00:00Z" }) },
-    { repo: "app", bead: bead("fresh-2", { owner: "parked", updated: "2026-12-01T10:00:00Z" }) },
-    { repo: "app", bead: bead("stale-older", { owner: "parked", staleParked: true, updated: "2026-11-10T10:00:00Z" }) },
+    { repo: "app", bead: bead("fresh-1", { owner: "later", updated: "2026-12-07T10:00:00Z" }) },
+    { repo: "app", bead: bead("stale-newer", { owner: "later", staleLater: true, updated: "2026-11-20T10:00:00Z" }) },
+    { repo: "app", bead: bead("fresh-2", { owner: "later", updated: "2026-12-01T10:00:00Z" }) },
+    { repo: "app", bead: bead("stale-older", { owner: "later", staleLater: true, updated: "2026-11-10T10:00:00Z" }) },
   ];
   const { stale, ordered } = orderLater(items);
   assert.deepEqual(

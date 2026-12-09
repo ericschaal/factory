@@ -43,17 +43,17 @@ func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
 	if f.beads != nil {
 		return f.beads, nil
 	}
-	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, Selectable: true, Seen: "h1"}}, nil
+	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, MeetsBar: true, Seen: "h1"}}, nil
 }
 
-func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
+func (f *fakeRepo) Queue(_ context.Context, id, seen string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.moves = append(f.moves, "select "+id+" "+seen)
+	f.moves = append(f.moves, "queue "+id+" "+seen)
 	if seen != "h1" {
 		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
 	}
-	return id + " selected", nil
+	return id + " queued", nil
 }
 
 func (f *fakeRepo) Approve(_ context.Context, id, seen string) (string, error) {
@@ -97,14 +97,14 @@ func (f *fakeRepo) TakeBack(_ context.Context, id string) (string, error) {
 	return id + " is back with you", nil
 }
 
-func (f *fakeRepo) Park(_ context.Context, id, seen string) (string, error) {
+func (f *fakeRepo) Later(_ context.Context, id, seen string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.moves = append(f.moves, fmt.Sprintf("park %s %s", id, seen))
+	f.moves = append(f.moves, fmt.Sprintf("later %s %s", id, seen))
 	if seen != "h1" {
 		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
 	}
-	return id + " is parked", nil
+	return id + " is set for later", nil
 }
 
 func (f *fakeRepo) Drop(_ context.Context, id, seen string) (string, error) {
@@ -168,20 +168,20 @@ func TestRefusals(t *testing.T) {
 		{"board without the key", "GET", "/api/board", host, "", "", "", "", 401},
 		{"board with a wrong key", "GET", "/api/board", host, strings.Repeat("0", 64), "", "", "", 401},
 		{"board for another host", "GET", "/api/board", "localhost:" + strings.Split(host, ":")[1], s.key, "", "", "", 421},
-		{"select", "POST", "/api/select", host, s.key, origin, "application/json", body, 200},
-		{"select without the key", "POST", "/api/select", host, "", origin, "application/json", body, 401},
-		{"select from another site", "POST", "/api/select", host, s.key, "http://evil.example", "application/json", body, 403},
-		{"select with no origin", "POST", "/api/select", host, s.key, "", "application/json", body, 403},
-		{"select as a form", "POST", "/api/select", host, s.key, origin, "text/plain", body, 415},
-		{"select by GET", "GET", "/api/select", host, s.key, origin, "", "", 404},
+		{"queue", "POST", "/api/queue", host, s.key, origin, "application/json", body, 200},
+		{"queue without the key", "POST", "/api/queue", host, "", origin, "application/json", body, 401},
+		{"queue from another site", "POST", "/api/queue", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"queue with no origin", "POST", "/api/queue", host, s.key, "", "application/json", body, 403},
+		{"queue as a form", "POST", "/api/queue", host, s.key, origin, "text/plain", body, 415},
+		{"queue by GET", "GET", "/api/queue", host, s.key, origin, "", "", 404},
 		{"approve", "POST", "/api/approve", host, s.key, origin, "application/json", body, 200},
 		{"approve without the key", "POST", "/api/approve", host, "", origin, "application/json", body, 401},
 		{"approve from another site", "POST", "/api/approve", host, s.key, "http://evil.example", "application/json", body, 403},
 		{"approve a stale view", "POST", "/api/approve", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
 		{"approve with no view", "POST", "/api/approve", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
-		{"select a stale view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
-		{"select with no view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
-		{"select in no such repo", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
+		{"queue a stale view", "POST", "/api/queue", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"queue with no view", "POST", "/api/queue", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
+		{"queue in no such repo", "POST", "/api/queue", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
 		{"drop", "POST", "/api/drop", host, s.key, origin, "application/json", body, 200},
 		{"drop without seen", "POST", "/api/drop", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 200},
 		{"drop a stale view", "POST", "/api/drop", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
@@ -203,10 +203,10 @@ func TestRefusals(t *testing.T) {
 		{"replan from another site", "POST", "/api/replan", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"a-1","seen":"h1"}`, 403},
 		{"take back", "POST", "/api/takeback", host, s.key, origin, "application/json", body, 200},
 		{"take back from another site", "POST", "/api/takeback", host, s.key, "http://evil.example", "application/json", body, 403},
-		{"park", "POST", "/api/park", host, s.key, origin, "application/json", body, 200},
-		{"park a stale view", "POST", "/api/park", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
-		{"park with no view", "POST", "/api/park", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
-		{"park from another site", "POST", "/api/park", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"later", "POST", "/api/later", host, s.key, origin, "application/json", body, 200},
+		{"later a stale view", "POST", "/api/later", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"later with no view", "POST", "/api/later", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
+		{"later from another site", "POST", "/api/later", host, s.key, "http://evil.example", "application/json", body, 403},
 		{"answer without the key", "POST", "/api/answer", host, "", origin, "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 401},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -231,7 +231,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "approve a-1 h1", "approve a-1 old", "select a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
+	want := []string{"queue a-1 h1", "approve a-1 h1", "approve a-1 old", "queue a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "later a-1 h1", "later a-1 old"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}

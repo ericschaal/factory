@@ -50,7 +50,7 @@ func stages(b *beads.Bead) []string {
 	return slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return !strings.HasPrefix(l, "stage:") })
 }
 
-// Filing never selects: what apply files or grooms waits in the Backlog
+// Filing never queues: what apply files or grooms waits in the Backlog
 // with no stage, marked ready when it meets the bar, and no run takes it.
 func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	h := newHarness(t, 1, true)
@@ -90,7 +90,7 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	}
 }
 
-// Selecting is the lead's yes: a ready bead takes its stage once, opens if
+// Queueing is the lead's yes: a ready bead takes its stage once, opens if
 // deferred, and says the risks it allows; after that the planner cannot
 // groom it.
 func TestE2ESelect(t *testing.T) {
@@ -106,13 +106,13 @@ func TestE2ESelect(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "deferred"}); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Select(h.ctx, h.r, id, "")
+	out, err := Queue(h.ctx, h.r, id, "")
 	if err != nil || !strings.Contains(out, "Allowed: it adds or upgrades a dependency") {
-		t.Fatalf("select: %q, %v", out, err)
+		t.Fatalf("queue: %q, %v", out, err)
 	}
 	b := h.show(id)
 	if !slices.Equal(stages(b), []string{beads.StageImplement}) || b.Has(beads.Ready) || b.Status != "open" || !b.Has("risk:dependency") {
-		t.Errorf("selected: %s %v", b.Status, b.Labels)
+		t.Errorf("queued: %s %v", b.Status, b.Labels)
 	}
 	if c := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == "select" }); c != 1 {
 		t.Errorf("%d select records, want 1", c)
@@ -120,21 +120,21 @@ func TestE2ESelect(t *testing.T) {
 	if evs := h.refineEvents(events.BeadSelected); len(evs) != 1 {
 		t.Errorf("%d bead.selected events, want 1", len(evs))
 	}
-	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already queued") {
-		t.Errorf("second select: %v", err)
+	if _, err := Queue(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already queued") {
+		t.Errorf("second queue: %v", err)
 	}
-	if _, err := Select(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "not ready") {
-		t.Errorf("select of a bead not ready: %v", err)
+	if _, err := Queue(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Errorf("queue of a bead not ready: %v", err)
 	}
 	a.ID = id
-	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err == nil || !strings.Contains(err.Error(), "was selected") {
-		t.Errorf("groom after select: %v", err)
+	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err == nil || !strings.Contains(err.Error(), "was queued") {
+		t.Errorf("groom after queue: %v", err)
 	}
 }
 
 // A bead that changed after the lead saw it on the board is refused, so a
 // risk added since is never allowed unseen; the view of the bead as it is
-// now selects it.
+// now queues it.
 func TestE2ESelectRefusesAStaleView(t *testing.T) {
 	h := newHarness(t, 0, true)
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
@@ -146,19 +146,19 @@ func TestE2ESelectRefusesAStaleView(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beadtype.RiskLabel("security")}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Select(h.ctx, h.r, id, seen); !errors.Is(err, pipeline.ErrStale) {
-		t.Fatalf("select of a stale view: %v", err)
+	if _, err := Queue(h.ctx, h.r, id, seen); !errors.Is(err, pipeline.ErrStale) {
+		t.Fatalf("queue of a stale view: %v", err)
 	}
 	if b := h.show(id); b.Stage() != "" {
-		t.Errorf("a stale select wrote a stage: %v", b.Labels)
+		t.Errorf("a stale queue wrote a stage: %v", b.Labels)
 	}
-	if out, err := Select(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil || !strings.Contains(out, "touches security") {
-		t.Errorf("select of the current view: %q, %v", out, err)
+	if out, err := Queue(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil || !strings.Contains(out, "touches security") {
+		t.Errorf("queue of the current view: %q, %v", out, err)
 	}
 }
 
 // A bead edited by hand in the Backlog until it no longer meets the bar
-// cannot be selected.
+// cannot be queued.
 func TestE2ESelectRechecksTheBar(t *testing.T) {
 	h := newHarness(t, 0, true)
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
@@ -169,15 +169,15 @@ func TestE2ESelectRechecksTheBar(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{"size:s"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "no size") {
-		t.Errorf("select: %v", err)
+	if _, err := Queue(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "no size") {
+		t.Errorf("queue: %v", err)
 	}
 	if b := h.show(id); b.Stage() != "" {
-		t.Errorf("a refused select wrote a stage: %v", b.Labels)
+		t.Errorf("a refused queue wrote a stage: %v", b.Labels)
 	}
 }
 
-// A bead that adopts a branch opens no PR when filed; selecting it adopts
+// A bead that adopts a branch opens no PR when filed; queueing it adopts
 // the branch and puts it at CI.
 func TestE2ESelectAdopts(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -197,21 +197,21 @@ func TestE2ESelectAdopts(t *testing.T) {
 	if pr, _ := h.gh.FindPR(h.ctx, "outside"); pr != nil || h.show(id).Adopts() != "outside" {
 		t.Fatalf("filed: PR %+v, labels %v", pr, h.show(id).Labels)
 	}
-	if _, err := Select(h.ctx, h.r, id, ""); err != nil {
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	o := h.show(id)
 	pr, _ := h.gh.FindPR(h.ctx, "outside")
 	if o.Stage() != beads.StageCI || o.Adopts() != "" || pr == nil || !strings.Contains(pr.Body, "Bead: "+id) {
-		t.Fatalf("selected: %v, PR %+v", o.Labels, pr)
+		t.Fatalf("queued: %v, PR %+v", o.Labels, pr)
 	}
 	if c := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == "adopt" && r.PR == pr.URL && r.Head == pr.HeadRefOid }); c != 1 {
 		t.Errorf("%d adopt records with the PR, want 1", c)
 	}
 }
 
-// Selecting a bead whose branch's PR was closed meanwhile is refused and
-// writes nothing; a transient error does too, and a later select retries.
+// Queueing a bead whose branch's PR was closed meanwhile is refused and
+// writes nothing; a transient error does too, and a later queue retries.
 func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	h := newHarness(t, 0, true)
 	run(t, h.repo, "git", "checkout", "-q", "-b", "gone")
@@ -234,8 +234,8 @@ func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	h.gh.mu.Lock()
 	h.gh.findErr = "network down"
 	h.gh.mu.Unlock()
-	if _, err := Select(h.ctx, h.r, id, ""); err == nil {
-		t.Fatal("select went on without the PR")
+	if _, err := Queue(h.ctx, h.r, id, ""); err == nil {
+		t.Fatal("queue went on without the PR")
 	}
 	if b := h.show(id); b.Stage() != "" || !b.Has(beads.Ready) {
 		t.Fatalf("a transient error wrote: %v", b.Labels)
@@ -245,15 +245,15 @@ func TestE2ESelectAdoptPRClosed(t *testing.T) {
 	h.gh.findErr = ""
 	h.gh.find(strconv.Itoa(pr.Number)).state = "CLOSED"
 	h.gh.mu.Unlock()
-	if _, err := Select(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "is closed") {
-		t.Errorf("select: %v", err)
+	if _, err := Queue(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "is closed") {
+		t.Errorf("queue: %v", err)
 	}
 	if b := h.show(id); b.Stage() != "" {
-		t.Errorf("selected with a closed PR: %v", b.Labels)
+		t.Errorf("queued with a closed PR: %v", b.Labels)
 	}
 }
 
-// The lead drops a bead that was never selected: it closes, and is no
+// The lead drops a bead that was never queued: it closes, and is no
 // longer ready.
 func TestE2EDropBacklogBead(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -416,8 +416,8 @@ func TestCheckPlanParentDep(t *testing.T) {
 	}
 }
 
-// A groom that makes a parked bead ready takes it out of Parked; one that
-// leaves it not ready keeps it parked (factory-bcuq).
+// A groom that makes a bead in Later ready takes it out of Later; one that
+// leaves it not ready keeps it in Later (factory-bcuq).
 func TestE2EApplyReadiesAParkedBead(t *testing.T) {
 	h := newHarness(t, 0, true)
 	for _, c := range []struct {
@@ -426,17 +426,17 @@ func TestE2EApplyReadiesAParkedBead(t *testing.T) {
 		status string
 	}{
 		{"made ready opens it", true, beads.StatusOpen},
-		{"left not ready keeps it parked", false, beads.StatusDeferred},
+		{"left not ready keeps it in Later", false, beads.StatusDeferred},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			id, err := h.bd.Create(h.ctx, "eric", "Parked "+c.name, "task", "3", "rough", nil)
+			id, err := h.bd.Create(h.ctx, "eric", "Later "+c.name, "task", "3", "rough", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusDeferred}); err != nil {
 				t.Fatal(err)
 			}
-			g := readyBead("p", "Parked "+c.name)
+			g := readyBead("p", "Later "+c.name)
 			g.ID = id
 			if !c.ready {
 				g.Ready, g.Questions = false, []contract.Question{csvOrJSON}

@@ -77,11 +77,11 @@ func joins(b *beadtype.Bead) bool {
 	if !Queueable(b) {
 		return false
 	}
-	_, err := Selectable(b)
+	_, err := QueueStage(b)
 	return err == nil
 }
 
-// ErrStale refuses the lead's select of a bead that changed since they saw
+// ErrStale refuses the lead's move on a bead that changed since they saw
 // it (Seen).
 var ErrStale = errors.New("it changed since you saw it")
 
@@ -125,19 +125,19 @@ type BoardBead struct {
 	Created time.Time `json:"-"`
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
-	// Selectable: the lead may put it in the queue now (Queue it, or Approve
-	// when it has risks to approve). Seen is its content as the board showed
-	// it; a move or guarded drop with another Seen is refused. NotWhy says
-	// why a ready bead cannot be queued.
-	Selectable bool   `json:"selectable,omitempty"`
-	Seen       string `json:"seen,omitempty"`
-	NotWhy     string `json:"notWhy,omitempty"`
-	// CanQueue: the lead may Queue it (Selectable, in Later or waiting on
+	// MeetsBar: it meets the bar, so the lead may put it in the queue now
+	// (Queue it, or Approve when it has risks to approve). Seen is its
+	// content as the board showed it; a move or guarded drop with another
+	// Seen is refused. NotWhy says why a ready bead cannot be queued.
+	MeetsBar bool   `json:"meetsBar,omitempty"`
+	Seen     string `json:"seen,omitempty"`
+	NotWhy   string `json:"notWhy,omitempty"`
+	// CanQueue: the lead may Queue it (MeetsBar, in Later or waiting on
 	// them only to adopt its branch). CanLater: the lead may say Not now.
 	CanQueue bool `json:"canQueue,omitempty"`
 	CanLater bool `json:"canLater,omitempty"`
-	// StaleParked: a parked Backlog bead untouched for StaleParkedFor.
-	StaleParked bool `json:"staleParked,omitempty"`
+	// StaleLater: a Backlog bead in Later untouched for StaleLaterFor.
+	StaleLater bool `json:"staleLater,omitempty"`
 	// WaitsOn are the open beads this bead waits on (blocks links), and Unlocks
 	// are the open beads waiting on it.
 	WaitsOn []Ref `json:"waitsOn,omitempty"`
@@ -181,7 +181,7 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "Spec falls short", ToneAlarm, true
 	case v.Replanning:
 		return "With the planner", ToneQuiet, false
-	case v.StaleParked:
+	case v.StaleLater:
 		return "Not now · 2+ weeks", ToneQuiet, false
 	case v.Column == ColLater && b.Has(beadtype.SetAside):
 		return "You said not now", ToneQuiet, false
@@ -208,8 +208,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 }
 
 // Board is b as the board shows it in column col at now. b must be the bead as
-// bd show returns it when it is ready or stale-parked, so that Selectable
-// checks the whole bar and Seen is the hash Select and guarded Drop compare.
+// bd show returns it when it is ready or stale in Later, so that MeetsBar
+// checks the whole bar and Seen is the hash Queue and guarded Drop compare.
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
@@ -223,16 +223,16 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	if unstaged(b, col) {
 		s, _, err := LoadState(b) // an unreadable state shows no questions
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
-		if err == nil && StaleParked(b, s, now) {
-			v.StaleParked, v.Seen = true, Hash(b)
+		if err == nil && StaleLater(b, s, now) {
+			v.StaleLater, v.Seen = true, Hash(b)
 		}
 		v.CanLater = b.Status != beadtype.StatusDeferred && !b.Has(beadtype.SetAside) && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
 	}
 	if unstaged(b, col) && v.Ready {
-		if _, err := Selectable(b); err != nil {
+		if _, err := QueueStage(b); err != nil {
 			v.NotWhy = err.Error()
 		} else {
-			v.Selectable, v.Seen = true, Hash(b)
+			v.MeetsBar, v.Seen = true, Hash(b)
 			// Queue it allows the risks it names, so in Later it needs no
 			// Approve first; in Needs you a risk is approved instead.
 			v.CanQueue = col == ColLater || col == ColNeedsYou && len(v.ToApprove) == 0 && b.Adopts() != ""
@@ -343,8 +343,8 @@ type BoardOption struct {
 	Consequence string `json:"consequence"`
 	// Waits: the lead acts first, so the bead keeps waiting for them.
 	Waits bool `json:"waits,omitempty"`
-	// Then: picking it parks or closes the bead (contract.ThenPark,
-	// contract.ThenClose) rather than sending it back to an agent.
+	// Then: picking it sets the bead for later or closes it
+	// (contract.ThenPark, contract.ThenClose) rather than sending it back to an agent.
 	Then string `json:"then,omitempty"`
 }
 
@@ -375,7 +375,8 @@ type BeadDetail struct {
 	// "" when they can.
 	NotReplannable string `json:"notReplannable,omitempty"`
 	// LastRound: the planner has asked as many rounds as it may, so only an
-	// answer that parks or closes the bead goes through (PlanSend).
+	// answer that sets the bead for later or closes it goes through
+	// (PlanSend).
 	LastRound bool `json:"lastRound,omitempty"`
 	// PlannerSince is when the planner started on the lead's answers, zero
 	// while they wait for a run slot (PlannerSince).
@@ -498,14 +499,15 @@ type Send struct {
 	// at once, with no planner round.
 	Then   string
 	Answer string
-	// Why is the option that parks or closes it, in the lead's words.
+	// Why is the option that sets it for later or closes it, in the lead's
+	// words.
 	Why string
 }
 
 // PlanSend decides what the lead's answers as to the planner's questions qs
 // and their note do, after rounds sends with answers. An option that closes
-// the bead wins over one that parks it, and either over the rest; the
-// planner asks at most contract.MaxPlanRounds times.
+// the bead wins over one that sets it for later, and either over the
+// rest; the planner asks at most contract.MaxPlanRounds times.
 func PlanSend(qs []contract.Question, as []LeadAnswer, note string, rounds int) (Send, error) {
 	var send Send
 	for i, a := range as {
@@ -530,7 +532,7 @@ func PlanSend(qs []contract.Question, as []LeadAnswer, note string, rounds int) 
 		return Send{}, err
 	}
 	if text != "" && rounds >= contract.MaxPlanRounds {
-		return Send{}, fmt.Errorf("the planner has asked %d times already; park it, drop it, or plan it with the planner in your terminal", rounds)
+		return Send{}, fmt.Errorf("the planner has asked %d times already; say not now, drop it, or plan it with the planner in your terminal", rounds)
 	}
 	return Send{Answer: text}, nil
 }
@@ -565,7 +567,7 @@ var said = map[string]string{
 	events.MergeHeld: "Merges held", events.StateUnreadable: "Its state could not be read", events.DropRequested: "You asked to drop it",
 	events.DropFailed: "Dropping failed", events.BeadUnreadied: "No longer ready", events.RefineStarted: "Refinement started",
 	events.RefineMove: "Refined", events.RefineEnded: "Refinement ended", events.RefineNotes: "Refinement notes",
-	events.ReplanAsked: "Sent to the planner", events.ReplanStarted: "The planner started", events.BeadParked: "Parked",
+	events.ReplanAsked: "Sent to the planner", events.ReplanStarted: "The planner started", events.BeadParked: "Not now",
 	events.ReplanEnded: "The planner ended", events.RunProblem: "The run reported a problem",
 }
 

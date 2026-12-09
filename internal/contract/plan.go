@@ -10,11 +10,11 @@ import (
 
 // Plan is what the product owner files into the Backlog: new beads, beads
 // groomed in place, and an optional branch a bead adopts when the lead
-// selects it. The product owner hands it to `factory beads apply`, which
-// checks it whole before anything is written. Filing never selects.
+// queues it. The product owner hands it to `factory beads apply`, which
+// checks it whole before anything is written. Filing never queues.
 type Plan struct {
 	Beads []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
-	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when the lead selects its bead."`
+	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when its bead is queued."`
 	Notes string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
 	Problem
 }
@@ -31,11 +31,11 @@ type PlannedBead struct {
 	Size        string     `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
 	Advanced    bool       `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int        `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 main or the factory is broken; 1 blocks work people rely on now, with no way around it; 2 serves the product brief's focus goal; 3 serves another goal, or costs something now with a way around it; 4 the rest."`
-	Risks       []string   `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
+	Risks       []string   `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Queueing the bead allows exactly these; empty for none."`
 	Area        string     `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
 	Deps        []string   `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
 	Parent      string     `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
-	Ready       bool       `json:"ready" desc:"It meets the whole bar, so the lead may select it into the pipeline. False files it for more planning."`
+	Ready       bool       `json:"ready" desc:"It meets the whole bar, so the lead may queue it. False files it for more planning."`
 	Questions   []Question `json:"questions,omitempty" max:"5" desc:"Only on a bead that is not ready, and then at least one: what the lead must decide for it to be ready, each with your recommendation and two or three options. Ask them here, never in the description."`
 }
 
@@ -45,7 +45,7 @@ const MaxQuestions = 5
 // Adopt brings a branch made outside the factory into the pipeline under one
 // of the plan's beads.
 type Adopt struct {
-	Branch string `json:"branch" min:"1" desc:"The branch to adopt when the lead selects the bead; its open PR is kept, or one is opened."`
+	Branch string `json:"branch" min:"1" desc:"The branch to adopt when the bead is queued; its open PR is kept, or one is opened."`
 	Key    string `json:"key" min:"1" desc:"The plan bead that describes the change as it should be."`
 }
 
@@ -88,7 +88,7 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 			case e.Status == beadtype.StatusInProgress || e.Status == beadtype.StatusClosed:
 				add("%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
 			case e.Stage != "":
-				add("%s/id: %s was selected (%s); only the lead can drop it now", at, b.ID, e.Stage)
+				add("%s/id: %s was queued (%s); only the lead can drop it now", at, b.ID, e.Stage)
 			case e.Replanning:
 				add("%s/id: %s is being replanned with the lead's answers; leave it until that ends", at, b.ID)
 			}
@@ -358,8 +358,8 @@ func (b PlannedBead) Labels() []string {
 	return out
 }
 
-// Gate are the labels that mark a bead the lead may select: Ready, and the
-// branch it adopts when selected (adopt, "" for none). A bead not ready gets
+// Gate are the labels that mark a bead the lead may queue: Ready, and the
+// branch it adopts when queued (adopt, "" for none). A bead not ready gets
 // none.
 func (b PlannedBead) Gate(adopt string) []string {
 	if !b.Ready {

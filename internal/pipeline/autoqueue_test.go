@@ -38,7 +38,7 @@ func TestAutoQueue(t *testing.T) {
 		{"one risk approved, one not", []beadtype.Bead{shaped("a", 4, label("risk:security"), label("approved:security"), label("risk:dependency"))}, 1, ""},
 		{"not shaped by refinement", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Labels = []string{beadtype.Ready} })}, 1, ""},
 		{"set aside", []beadtype.Bead{shaped("a", 4, label(beadtype.SetAside))}, 1, ""},
-		{"parked", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Status = "deferred" })}, 1, ""},
+		{"later", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Status = "deferred" })}, 1, ""},
 		{"waits on an open bead", []beadtype.Bead{dep, shaped("a", 4, waits)}, 1, ""},
 		{"adopts a branch", []beadtype.Bead{shaped("a", 4, label("adopt:feature"))}, 1, ""},
 	} {

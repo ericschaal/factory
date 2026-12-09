@@ -192,7 +192,7 @@ func TestE2EBoardDeps(t *testing.T) {
 	}
 }
 
-func TestBoardStaleParkedWithFakeBD(t *testing.T) {
+func TestBoardStaleLaterWithFakeBD(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	updates := filepath.Join(dir, "updates.log")
@@ -207,7 +207,7 @@ case "$1" in
 [
   {"id":"b-stale","title":"Old follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
   {"id":"b-race","title":"Raced follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
-  {"id":"b-fresh","title":"Recent parked","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
+  {"id":"b-fresh","title":"Recent later","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
 ]
 JSON
     ;;
@@ -251,11 +251,11 @@ esac
 	for _, b := range got {
 		byID[b.ID] = b
 	}
-	if b := byID["b-stale"]; !b.StaleParked || b.Seen == "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-stale = %+v, want StaleParked with Seen", b)
+	if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" || b.Owner != pipeline.OwnerLater {
+		t.Fatalf("b-stale = %+v, want StaleLater with Seen", b)
 	}
-	if b := byID["b-fresh"]; b.StaleParked || b.Seen != "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-fresh = %+v, want non-stale parked", b)
+	if b := byID["b-fresh"]; b.StaleLater || b.Seen != "" || b.Owner != pipeline.OwnerLater {
+		t.Fatalf("b-fresh = %+v, want non-stale in Later", b)
 	}
 
 	// Matching Seen drops with status/assignee guards and logs drop.requested.
@@ -308,13 +308,13 @@ func TestE2EDropSeen(t *testing.T) {
 		}
 		return id
 	}
-	keep := fileDeferred("Changed parked bead")
-	drop := fileDeferred("Untouched parked bead")
+	keep := fileDeferred("Changed bead in Later")
+	drop := fileDeferred("Untouched bead in Later")
 	seenKeep := pipeline.Hash(h.show(keep))
 	seenDrop := pipeline.Hash(h.show(drop))
 
 	// Edit keep after the board loaded it.
-	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed parked bead (edited)", Description: "follow-up", Priority: 3}}); err != nil {
+	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed bead in Later (edited)", Description: "follow-up", Priority: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := board.Drop(h.ctx, keep, seenKeep); !errors.Is(err, pipeline.ErrStale) {
@@ -368,14 +368,14 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 	if b := find(); b.Column != pipeline.ColNeedsYou || len(b.ToApprove) != 1 || !b.CanLater {
 		t.Fatalf("shaped with a risk: %+v", b)
 	}
-	if _, err := board.Park(h.ctx, id, find().Seen); err != nil {
+	if _, err := board.Later(h.ctx, id, find().Seen); err != nil {
 		t.Fatal(err)
 	}
 	b := find()
 	if b.Column != pipeline.ColLater || !b.CanQueue || b.CanLater {
 		t.Fatalf("after not now: %+v", b)
 	}
-	if _, err := board.Select(h.ctx, id, b.Seen); err != nil {
+	if _, err := board.Queue(h.ctx, id, b.Seen); err != nil {
 		t.Fatal(err)
 	}
 	if b := find(); b.Column != pipeline.ColQueued {

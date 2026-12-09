@@ -23,12 +23,12 @@ type StatusRow struct {
 // RepoStatus is what one repo's status reports: the beads to list in display
 // order and the counts of beads waiting to start or waiting for planning.
 type RepoStatus struct {
-	Listed     []StatusRow
-	Slot       int            // queued beads waiting for an agent slot
-	Dep        int            // queued beads waiting on an open dependency
-	Area       map[string]int // area -> queued beads waiting on its holder
-	Selectable int            // shaped Backlog beads that name a risk, waiting for the lead's yes
-	Unplanned  int            // open beads with no stage, waiting for planning
+	Listed    []StatusRow
+	Slot      int            // queued beads waiting for an agent slot
+	Dep       int            // queued beads waiting on an open dependency
+	Area      map[string]int // area -> queued beads waiting on its holder
+	ToApprove int            // shaped Backlog beads that name a risk, waiting for the lead's yes
+	Unplanned int            // open beads with no stage, waiting for planning
 }
 
 // Status partitions a repo's listed beads into the rows to print (ordered by
@@ -52,7 +52,7 @@ func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, h
 			out.Unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 		}
 		if Shaped(x) && len(beadtype.Unapproved(x.Labels)) > 0 {
-			out.Selectable++
+			out.ToApprove++
 		}
 		if !x.Has(beadtype.DropRequested) && (!Dispatchable(x) || x.Has(beadtype.NeedsHuman)) {
 			continue // a bead waiting on the lead is in the section above

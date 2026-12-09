@@ -708,8 +708,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 		for _, a := range slices.Sorted(maps.Keys(st.Area)) {
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
 		}
-		if st.Selectable > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.Selectable)
+		if st.ToApprove > 0 {
+			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.ToApprove)
 		}
 		if st.Unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)

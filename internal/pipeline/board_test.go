@@ -69,7 +69,7 @@ func TestBoard(t *testing.T) {
 	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
 		Labels: []string{beadtype.Ready, "size:s", beadtype.AllowWorkflows}}
 	v := Board(&ready, ColShaping, now)
-	if !v.Selectable || v.Seen != Hash(&ready) || v.Size != "s" || len(v.Risks) != 1 || v.NotWhy != "" {
+	if !v.MeetsBar || v.Seen != Hash(&ready) || v.Size != "s" || len(v.Risks) != 1 || v.NotWhy != "" {
 		t.Errorf("ready bead: %+v", v)
 	}
 	if v.CanQueue || !v.CanLater {
@@ -93,31 +93,31 @@ func TestBoard(t *testing.T) {
 	}
 	edited := ready
 	edited.Design = "x.go"
-	if v := Board(&edited, ColShaping, now); v.Selectable || v.Seen != "" || !strings.Contains(v.NotWhy, "out of scope") {
+	if v := Board(&edited, ColShaping, now); v.MeetsBar || v.Seen != "" || !strings.Contains(v.NotWhy, "out of scope") {
 		t.Errorf("a ready bead edited below the bar: %+v", v)
 	}
 	filed := beadtype.Bead{ID: "b-2", Status: "open"}
-	if v := Board(&filed, ColShaping, now); v.Selectable || v.NotWhy != "" {
+	if v := Board(&filed, ColShaping, now); v.MeetsBar || v.NotWhy != "" {
 		t.Errorf("a bead filed for more planning: %+v", v)
 	}
 	staged := ready
 	staged.Labels = append(slices.Clone(ready.Labels), beadtype.StageImplement)
-	if v := Board(&staged, ColQueued, now); v.Selectable {
-		t.Errorf("a selected bead is selectable: %+v", v)
+	if v := Board(&staged, ColQueued, now); v.MeetsBar {
+		t.Errorf("a queued bead meets the bar: %+v", v)
 	}
-	stale := beadtype.Bead{ID: "b-3", Title: "Old follow-up", Status: "deferred", Description: "details", UpdatedAt: now.Add(-StaleParkedFor)}
-	if v := Board(&stale, ColLater, now); !v.StaleParked || v.Seen != Hash(&stale) || v.Owner != OwnerParked || v.Needs {
-		t.Errorf("stale parked bead: %+v", v)
+	stale := beadtype.Bead{ID: "b-3", Title: "Old follow-up", Status: "deferred", Description: "details", UpdatedAt: now.Add(-StaleLaterFor)}
+	if v := Board(&stale, ColLater, now); !v.StaleLater || v.Seen != Hash(&stale) || v.Owner != OwnerLater || v.Needs {
+		t.Errorf("stale bead in Later: %+v", v)
 	}
 	fresh := stale
-	fresh.UpdatedAt = now.Add(-StaleParkedFor + time.Second)
-	if v := Board(&fresh, ColLater, now); v.StaleParked || v.Seen != "" {
-		t.Errorf("fresh parked bead: %+v", v)
+	fresh.UpdatedAt = now.Add(-StaleLaterFor + time.Second)
+	if v := Board(&fresh, ColLater, now); v.StaleLater || v.Seen != "" {
+		t.Errorf("fresh bead in Later: %+v", v)
 	}
 	unreadable := stale
 	unreadable.Metadata = map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}
-	if v := Board(&unreadable, ColLater, now); v.StaleParked || v.Seen != "" {
-		t.Errorf("stale parked bead with unreadable state: %+v", v)
+	if v := Board(&unreadable, ColLater, now); v.StaleLater || v.Seen != "" {
+		t.Errorf("stale bead in Later with unreadable state: %+v", v)
 	}
 }
 
@@ -231,7 +231,7 @@ func TestReplannable(t *testing.T) {
 		{"ready", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, ""},
 		{"deferred", beadtype.Bead{Status: "deferred"}, ""},
 		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, "an epic"},
-		{"selected", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, "it is queued or being built"},
+		{"queued", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, "it is queued or being built"},
 		{"held", beadtype.Bead{Status: "open", Assignee: "eric"}, "eric holds it"},
 		{"closed", beadtype.Bead{Status: "closed"}, "closed"},
 		{"replanning", beadtype.Bead{Status: "open", Labels: []string{beadtype.Replan}}, "replanning it already"},
@@ -313,8 +313,8 @@ func TestSignal(t *testing.T) {
 		{"filed, nothing asked", beadtype.Bead{Status: "open"}, "", "", false},
 		{"you said not now", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.SetAside}}, "You said not now", ToneQuiet, false},
 		{"set aside by refinement", beadtype.Bead{Status: "deferred"}, "Set aside", ToneQuiet, false},
-		{"stale", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-StaleParkedFor)}, "Not now · 2+ weeks", ToneQuiet, false},
-		{"stale dropping", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: now.Add(-StaleParkedFor)}, "Dropping", ToneQuiet, false},
+		{"stale", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-StaleLaterFor)}, "Not now · 2+ weeks", ToneQuiet, false},
+		{"stale dropping", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: now.Add(-StaleLaterFor)}, "Dropping", ToneQuiet, false},
 		{"queued", with(ready, beadtype.StageImplement), "", "", false},
 		{"implementing", func() beadtype.Bead { b := with(ready, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), "Implementing", ToneQuiet, false},
 		{"in CI", with(ready, beadtype.StageCI), "In CI", ToneQuiet, false},
@@ -347,7 +347,7 @@ func TestPlanSend(t *testing.T) {
 	done := contract.Question{Ask: "Done by #143?", Pick: "A", Options: []contract.Option{
 		{Choice: "Close it", Then: contract.ThenClose}, {Choice: "Plan it again"}}}
 	later := contract.Question{Ask: "Codex plan yet?", Pick: "A", Options: []contract.Option{
-		{Choice: "Keep it parked", Then: contract.ThenPark}, {Choice: "Make it ready"}}}
+		{Choice: "Leave it for later", Then: contract.ThenPark}, {Choice: "Make it ready"}}}
 	for _, tt := range []struct {
 		name    string
 		qs      []contract.Question
@@ -362,9 +362,9 @@ func TestPlanSend(t *testing.T) {
 		{"an answer goes to the planner", []contract.Question{format}, []LeadAnswer{{Choice: "B"}}, "", 0, "", "", true, ""},
 		{"OK on a close closes", []contract.Question{done}, []LeadAnswer{{Choice: "ok"}}, "", 0, contract.ThenClose, "Close it", false, ""},
 		{"the other option plans", []contract.Question{done}, []LeadAnswer{{Choice: "B"}}, "", 0, "", "", true, ""},
-		{"park", []contract.Question{later, format}, []LeadAnswer{{Choice: "A"}, {Choice: "B"}}, "", 0, contract.ThenPark, "Keep it parked", false, ""},
+		{"park", []contract.Question{later, format}, []LeadAnswer{{Choice: "A"}, {Choice: "B"}}, "", 0, contract.ThenPark, "Leave it for later", false, ""},
 		{"close wins over park", []contract.Question{later, done}, []LeadAnswer{{Choice: "A"}, {Choice: "A"}}, "", 0, contract.ThenClose, "Close it", false, ""},
-		{"park past the round cap", []contract.Question{later}, []LeadAnswer{{Choice: "A"}}, "", 2, contract.ThenPark, "Keep it parked", false, ""},
+		{"park past the round cap", []contract.Question{later}, []LeadAnswer{{Choice: "A"}}, "", 2, contract.ThenPark, "Leave it for later", false, ""},
 		{"no questions, nothing to add", nil, nil, "", 0, "", "", false, ""},
 		{"no questions, nothing to add, past the cap", nil, nil, "", 2, "", "", false, ""},
 		{"a third round", []contract.Question{format}, []LeadAnswer{{Choice: "B"}}, "", 2, "", "", false, "asked 2 times"},

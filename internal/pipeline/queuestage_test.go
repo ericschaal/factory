@@ -13,7 +13,7 @@ func TestDispatchable(t *testing.T) {
 		b    beadtype.Bead
 		want bool
 	}{
-		{"selected", beadtype.Bead{Labels: []string{beadtype.StageImplement}}, true},
+		{"queued", beadtype.Bead{Labels: []string{beadtype.StageImplement}}, true},
 		{"in review", beadtype.Bead{Labels: []string{beadtype.StageReview}}, true},
 		{"backlog", beadtype.Bead{}, false},
 		{"ready backlog bead", beadtype.Bead{Labels: []string{beadtype.Ready}}, false},
@@ -36,7 +36,7 @@ func readyBead(edit func(*beadtype.Bead)) beadtype.Bead {
 	return b
 }
 
-func TestSelectable(t *testing.T) {
+func TestQueueStage(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		b     beadtype.Bead
@@ -47,7 +47,7 @@ func TestSelectable(t *testing.T) {
 		{"deferred and ready", readyBead(func(b *beadtype.Bead) { b.Status = "deferred" }), beadtype.StageImplement, ""},
 		{"adopts a branch", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.AdoptLabel("feat/x")) }), beadtype.StageCI, ""},
 		{"not ready", readyBead(func(b *beadtype.Bead) { b.Labels = []string{"size:s"} }), "", "not ready"},
-		{"selected already", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.StageImplement) }), "", "already queued"},
+		{"queued already", readyBead(func(b *beadtype.Bead) { b.Labels = append(b.Labels, beadtype.StageImplement) }), "", "already queued"},
 		{"epic", readyBead(func(b *beadtype.Bead) { b.Type = "epic" }), "", "epic"},
 		{"closed", readyBead(func(b *beadtype.Bead) { b.Status = "closed" }), "", "it is closed"},
 		{"held", readyBead(func(b *beadtype.Bead) { b.Assignee = "run-1" }), "", "run-1 holds it"},
@@ -60,7 +60,7 @@ func TestSelectable(t *testing.T) {
 		{"bug without steps", readyBead(func(b *beadtype.Bead) { b.Type = "bug" }), "", "Steps to Reproduce"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			stage, err := Selectable(&tt.b)
+			stage, err := QueueStage(&tt.b)
 			if stage != tt.stage {
 				t.Errorf("stage = %q, want %q", stage, tt.stage)
 			}
@@ -73,6 +73,6 @@ func TestSelectable(t *testing.T) {
 
 func TestReadyBeadIsNotUnplanned(t *testing.T) {
 	if b := readyBead(nil); Unplanned(&b) {
-		t.Error("a ready bead waits for the lead's select, not for planning")
+		t.Error("a ready bead waits for the lead's Queue it, not for planning")
 	}
 }

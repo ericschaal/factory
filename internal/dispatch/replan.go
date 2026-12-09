@@ -28,7 +28,7 @@ import (
 // RequestReplan sends the planner the lead's answers to bead id's questions,
 // in order, and their note, for the bead as they saw it (seen,
 // pipeline.Hash); with no questions and nothing to add, it sends the bead
-// to be planned. An answer that parks or closes the bead does that instead,
+// to be planned. An answer that sets the bead for later or closes it does that instead,
 // with no planner round (pipeline.PlanSend). It says what happens next.
 func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
@@ -58,7 +58,7 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		_ = r.BD.Comment(ctx, id, "", "The lead closed it: "+send.Why)
 		return Drop(ctx, r, id, "")
 	case contract.ThenPark:
-		return park(ctx, r, b, s, "The lead set it for later: "+send.Why)
+		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
 	}
 	text := send.Answer
 	// The planner's new spec is shaped again, and its risks approved again.
@@ -247,12 +247,12 @@ func listed(o beads.Bead) string {
 	return o.ID + " — " + o.Title
 }
 
-// park sets Backlog bead b, with state s, aside for the lead: deferred,
+// setAside sets Backlog bead b, with state s, aside for the lead: deferred,
 // with the planner's questions taken off, and left alone by refinement
 // until the lead sends it to the planner again. why goes on the bead.
-func park(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
+func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusDeferred, Add: []string{beads.SetAside},
-		Remove: []string{beads.Replan, pipeline.RefineSent}, State: pipeline.Parked(s)}
+		Remove: []string{beads.Replan, pipeline.RefineSent}, State: pipeline.Later(s)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
 	} else if err != nil {
@@ -263,10 +263,10 @@ func park(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why str
 	return b.ID + " is set for later: nothing works on it until you queue it or send it to the planner.", nil
 }
 
-// Park is the lead's Not now on bead id, for the bead as they saw it (seen;
+// Later is the lead's Not now on bead id, for the bead as they saw it (seen;
 // "" skips that check, for factory later): it waits in Later until they
 // queue it or send it to the planner.
-func Park(ctx context.Context, r *Repo, id, seen string) (string, error) {
+func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -281,7 +281,7 @@ func Park(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return park(ctx, r, b, s, "The lead said not now.")
+	return setAside(ctx, r, b, s, "The lead said not now.")
 }
 
 // CancelReplan takes bead id back from the planner, and refinement leaves
