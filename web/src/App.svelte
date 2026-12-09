@@ -13,8 +13,9 @@
     stripCounts,
     waitGroupRelation,
   } from "./graph";
-  import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Marks, type Step } from "./pending";
+  import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Act, type Marks, type Step } from "./pending";
   import BeadCard from "./BeadCard.svelte";
+  import CardAct from "./CardAct.svelte";
   import Panel from "./Panel.svelte";
 
   type StripCol = "shaping" | "queued" | "building" | "done" | "later";
@@ -48,6 +49,21 @@
 
   function moved(r: string, id: string, s: Step) {
     marks = step(marks, markKey(r, id), s, view?.version ?? 0);
+  }
+
+  // A move from a card: the card is marked at once, and shows the refusal
+  // if the factory refuses it.
+  async function act(r: string, id: string, what: Act, call: () => Promise<Result>) {
+    moved(r, id, { act: what });
+    let res: Result;
+    try {
+      res = await call();
+    } catch (e) {
+      moved(r, id, { failed: String(e) });
+      return;
+    }
+    moved(r, id, { answer: res });
+    if (!res.error) say(res.message ?? "");
   }
 
   // A refusal stays on its card until the lead turns from the bead.
@@ -160,6 +176,20 @@
     }}
     onopen={() => (opened = { repo: r, id: bead.id })}
   />
+{/snippet}
+
+{#snippet youCard(it: Item)}
+  {@const m = marks[markKey(it.repo, it.bead.id)]}
+  <div class="you-item">
+    {@render card(it)}
+    <CardAct
+      bead={it.bead}
+      repo={it.repo}
+      moving={!!m && !("refused" in m)}
+      onact={(what, call) => act(it.repo, it.bead.id, what, call)}
+      onopen={() => (opened = { repo: it.repo, id: it.bead.id })}
+    />
+  </div>
 {/snippet}
 
 {#snippet shapingList(items: Item[])}
@@ -295,7 +325,7 @@
       {#if !view}
         {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
       {:else if needsYou.length}
-        {#each needsYou as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+        {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
       {:else}
         <p class="calm">
           Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => (opened = { repo: next.item.repo, id: next.item.bead.id })}>{next.item.bead.title}</button>{:else}.{/if}

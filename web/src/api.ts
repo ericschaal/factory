@@ -118,8 +118,10 @@ async function move(path: string, body: object): Promise<Result> {
   }
 }
 
-export const queue = (repo: string, d: Detail) => move("/api/queue", { repo, id: d.id, seen: d.hash });
-export const approve = (repo: string, d: Detail) => move("/api/approve", { repo, id: d.id, seen: d.hash });
+// Queue it, Approve and Not now name the bead by its content as the lead saw
+// it: the board entry's seen, or the panel's read's hash.
+export const queue = (repo: string, id: string, seen: string) => move("/api/queue", { repo, id, seen });
+export const approve = (repo: string, id: string, seen: string) => move("/api/approve", { repo, id, seen });
 export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
 export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });
 export const answer = (repo: string, id: string, question: string, choice: string, text = "") =>
@@ -127,4 +129,4 @@ export const answer = (repo: string, id: string, question: string, choice: strin
 export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: string) =>
   move("/api/replan", { repo, id: d.id, seen: d.hash, answers, note });
 export const takeBack = (repo: string, id: string) => move("/api/takeback", { repo, id });
-export const later = (repo: string, d: Detail) => move("/api/later", { repo, id: d.id, seen: d.hash });
+export const later = (repo: string, id: string, seen: string) => move("/api/later", { repo, id, seen });
