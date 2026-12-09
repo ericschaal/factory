@@ -19,7 +19,7 @@
     onBoard: Bead | undefined;
     onopen: (id: string) => void;
     onclose: () => void;
-    // Says what a move did, and resolves once the board is read again.
+    // Says what a move did.
     onsaid: (text: string, bad: boolean) => void;
   } = $props();
 
