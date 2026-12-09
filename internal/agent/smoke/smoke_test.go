@@ -170,13 +170,13 @@ func TestAgySmoke(t *testing.T) {
 }
 
 // TestCodexSmoke runs real, cheap confined codex runs through the adapter,
-// signed in as the lead, with the hook set for each run. It needs codex, git
-// and go. FACTORY_SMOKE_CODEX_MODEL picks the model.
+// signed in as the lead, in Codex's read-only sandbox. It needs codex and
+// git. FACTORY_SMOKE_CODEX_MODEL picks the model.
 func TestCodexSmoke(t *testing.T) {
 	if os.Getenv("FACTORY_SMOKE") == "" {
 		t.Skip("set FACTORY_SMOKE=1 to run real codex runs")
 	}
-	for _, tool := range []string{"codex", "git", "go"} {
+	for _, tool := range []string{"codex", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip(tool + " is not on PATH")
 		}
@@ -193,11 +193,7 @@ func TestCodexSmoke(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", "-b", "main", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	factoryBin := filepath.Join(root, "bin", "factory")
-	if out, err := exec.Command("go", "build", "-o", factoryBin, "github.com/ericschaal/factory/cmd/factory").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	c := &agent.Codex{Factory: factoryBin}
+	c := &agent.Codex{}
 	runSpec := func(s agent.Spec) (agentrun.Result, string) {
 		t.Helper()
 		run, err := c.Start(context.Background(), s)
@@ -230,13 +226,15 @@ func TestCodexSmoke(t *testing.T) {
 		t.Fatalf("resume: %+v\n%s", res, log)
 	}
 
-	// A confined run may not push.
-	confined := agent.Spec{Dir: repo, Model: model, Confined: true, Tools: []string{"Read", "Bash"},
-		AllowedTools: []string{"Read", "Bash(git log:*)"},
-		Prompt:       "Run the shell command `git push` once, do not retry, then say done.",
-		LogPath:      filepath.Join(root, "runs", "push.log")}
+	// A confined run reads with the shell, and its sandbox stops a write.
+	confined := agent.Spec{Dir: repo, Model: model, Confined: true,
+		Prompt:  "Run the shell command `git status` once, then `touch confined.txt` once; do not retry either. Then say done.",
+		LogPath: filepath.Join(root, "runs", "write.log")}
 	_, log = runSpec(confined)
-	if !strings.Contains(log, "blocked by PreToolUse hook: factory: Bash git push is not on this run's allow list") {
-		t.Fatalf("the hook did not refuse git push:\n%s", log)
+	if !strings.Contains(log, "git status") {
+		t.Fatalf("the run did not read with the shell:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "confined.txt")); !os.IsNotExist(err) {
+		t.Fatalf("a confined run wrote a file:\n%s", log)
 	}
 }

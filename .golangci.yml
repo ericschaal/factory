@@ -6,6 +6,7 @@ linters:
     - bodyclose
     - durationcheck
     - errorlint
+    - gocognit
     - gocritic
     - misspell
     - nakedret
@@ -13,6 +14,76 @@ linters:
     - revive
     - unconvert
     - unparam
+  exclusions:
+    rules:
+      # Long table and end-to-end tests read fine.
+      - path: _test\.go
+        linters: [gocognit]
+      # Functions already over the limit when gocognit was turned on. Each
+      # has a bead that simplifies it and removes its rule here; add none.
+      - path: internal/agent/claude\.go
+        text: 'func `parseLog` '
+        linters: [gocognit]
+      - path: internal/agent/codex\.go
+        text: 'func `parseCodexLog` '
+        linters: [gocognit]
+      - path: internal/agent/policy\.go
+        text: 'func `\(Policy\)\.Judge` '
+        linters: [gocognit]
+      - path: internal/agent/policy\.go
+        text: 'func `wordsMayMatch` '
+        linters: [gocognit]
+      - path: internal/agent/shell\.go
+        text: 'func `\(\*shellInfo\)\.evalWord` '
+        linters: [gocognit]
+      - path: internal/agent/shell\.go
+        text: 'func `\(\*shellInfo\)\.add` '
+        linters: [gocognit]
+      - path: internal/agent/shell\.go
+        text: 'func `\(\*shellInfo\)\.parseShellInvocation` '
+        linters: [gocognit]
+      - path: internal/contract/implement\.go
+        text: 'func `\(Implement\)\.Check` '
+        linters: [gocognit]
+      - path: internal/contract/implement\.go
+        text: 'func `\(ImplementInput\)\.Brief` '
+        linters: [gocognit]
+      - path: internal/contract/plan\.go
+        text: 'func `\(Plan\)\.Check` '
+        linters: [gocognit]
+      - path: internal/contract/refine\.go
+        text: 'func `\(Refine\)\.Check` '
+        linters: [gocognit]
+      - path: internal/contract/review\.go
+        text: 'func `\(Review\)\.Check` '
+        linters: [gocognit]
+      - path: internal/dispatch/lead\.go
+        text: 'func `Status` '
+        linters: [gocognit]
+      - path: internal/dispatch/plan\.go
+        text: 'func `ApplyPlan` '
+        linters: [gocognit]
+      - path: internal/github/github\.go
+        text: 'func `\(\*Client\)\.BranchRules` '
+        linters: [gocognit]
+      - path: internal/pipeline/mergeline\.go
+        text: 'func `MergeLine` '
+        linters: [gocognit]
+      - path: internal/pipeline/retro\.go
+        text: 'func `RetroItems` '
+        linters: [gocognit]
+      - path: internal/pipeline/retro\.go
+        text: 'func `RetroIssues` '
+        linters: [gocognit]
+      - path: internal/pipeline/retro\.go
+        text: 'func `PlanRetro` '
+        linters: [gocognit]
+      - path: internal/pipeline/state\.go
+        text: 'func `Step` '
+        linters: [gocognit]
+      - path: internal/schema/schema\.go
+        text: 'func `check` '
+        linters: [gocognit]
   settings:
     errcheck:
       # Best-effort cleanup and output whose error has nowhere to go: a
@@ -33,6 +104,8 @@ linters:
         - (*github.com/modelcontextprotocol/go-sdk/mcp.ServerSession).Close
         - os.Remove
         - os.RemoveAll
+    gocognit:
+      min-complexity: 30
     nolintlint:
       require-explanation: true
       require-specific: true
