@@ -33,9 +33,9 @@ You can only judge a change you understand, so read before you judge.
   the functions that call the changed code, the functions it calls, and its
   tests. A change can break code it does not touch, so when a signature, a
   return value or a behaviour changes, search for every caller.
-- **The repo's rules**: `CLAUDE.md`, and `AGENTS.md` as the brief quotes it
-  from the base branch. When the PR changes either, the version in the
-  brief is the one that holds for this review.
+- **The repo's rules**: `CLAUDE.md`, and `AGENTS.md` as the brief quotes it.
+  Both are the base branch's: the working directory has the base's rule
+  files in place of the PR's, so read a change to them in `pr.diff`.
 
 ## 2. What to look for
 
