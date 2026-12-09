@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -493,6 +494,15 @@ esac
 		}
 		l.Close()
 		host, key, _ := strings.Cut(strings.TrimPrefix(url, "http://"), "/#key=")
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan error, 1)
+		go func() { stopped <- srv.Run(ctx) }()
+		defer func() {
+			cancel()
+			if err := <-stopped; err != nil {
+				t.Errorf("Run: %v", err)
+			}
+		}()
 		req := httptest.NewRequest("GET", "/api/board", nil)
 		req.Host = host
 		req.Header.Set(board.KeyHeader, key)
