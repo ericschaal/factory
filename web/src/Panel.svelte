@@ -2,6 +2,7 @@
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
   import { queueCopy, rereads } from "./panel";
+  import type { Act, Step } from "./pending";
   import { untrack } from "svelte";
 
   let {
@@ -11,6 +12,7 @@
     onopen,
     onclose,
     onsaid,
+    onmove,
   }: {
     repo: string;
     id: string;
@@ -21,12 +23,13 @@
     onclose: () => void;
     // Says what a move did.
     onsaid: (text: string, bad: boolean) => void;
+    // Tells the board how a move on this bead goes, for its card.
+    onmove: (s: Step) => void;
   } = $props();
 
   let d = $state<Detail | null>(null);
   let failed = $state("");
-  // While a move is out, and until the bead is read again after it, the
-  // controls wait.
+  // While a move is out the controls wait.
   let busy = $state(false);
   let refused = $state("");
 
@@ -61,25 +64,39 @@
   let noting = $state(false);
   let again = $state(false);
   let dropping = $state(false);
+  // The drop was asked for by Deny.
+  let denying = $state(false);
 
   function reset() {
     chosen = words = note = "";
     picks = {};
     owns = {};
-    noting = again = dropping = false;
+    noting = again = dropping = denying = false;
   }
 
-  async function act(move: () => Promise<Result>) {
+  // The controls wait for the move only: the bead is read again, and the
+  // board shows the move, in the background.
+  async function act(what: Act, move: () => Promise<Result>) {
     busy = true;
     refused = "";
-    const res = await move();
+    onmove({ act: what });
+    let res: Result;
+    try {
+      res = await move();
+    } catch (e) {
+      refused = String(e);
+      onmove({ failed: refused });
+      busy = false;
+      return;
+    }
+    onmove({ answer: res });
     if (res.error) {
       refused = res.error;
-      if (res.stale) await read();
+      if (res.stale) read();
     } else {
       onsaid(res.message ?? "", false);
-      await read();
       reset();
+      read();
     }
     busy = false;
   }
@@ -110,7 +127,7 @@
     const q = d.question;
     const c = chosen || q?.pick || "own";
     const [letter, text] = c === "own" ? ["", words.trim()] : [c, ""];
-    act(() => answer(repo, id, q?.id ?? "", letter, text));
+    act("send", () => answer(repo, id, q?.id ?? "", letter, text));
   }
 
   const canAnswer = $derived((chosen || d?.question?.pick || "own") !== "own" || !!words.trim());
@@ -177,7 +194,7 @@
     <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
   {/if}
   <div class="actions">
-    {@render sendButton(sendLabel[outcome(qs)], ownMissing || spent, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
+    {@render sendButton(sendLabel[outcome(qs)], ownMissing || spent, () => d && act(outcome(qs) === "later" ? "later" : "send", () => replan(repo, d!, leadAnswers(qs), note)), !primary)}
     {#if !noting && !d?.lastRound}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
     {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
   </div>
@@ -250,7 +267,7 @@
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          <button class="secondary" disabled={busy} onclick={() => act(() => takeBack(repo, id))}>
+          <button class="secondary" disabled={busy} onclick={() => act("takeBack", () => takeBack(repo, id))}>
             {busy ? "Sending…" : "Take it back"}
           </button>
         </div>
@@ -261,7 +278,7 @@
         <p class="lede">Queue it sends it to be shaped; it then joins the queue by itself. A risk it names still waits for your Approve.</p>
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton("Queue it", false, () => d && act(() => queue(repo, d!)), true)}
+          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, d!)), true)}
         </div>
       </section>
     {:else if (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable}
@@ -272,7 +289,7 @@
           <p class="lede">{d.replanFailed}</p>
           {#if refused && !again}<p class="bad" role="alert">{refused}</p>{/if}
           <div class="actions">
-            {@render sendButton("Try again", false, () => d && act(() => replan(repo, d!, [], "")))}
+            {@render sendButton("Try again", false, () => d && act("send", () => replan(repo, d!, [], "")))}
             {#if !again}<button class="quiet" disabled={busy} onclick={() => (again = true)}>Answer again</button>{/if}
           </div>
           {#if again}
@@ -303,8 +320,8 @@
         <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton("Approve", false, () => d && act(() => approve(repo, d!)))}
-          <button class="quiet" disabled={busy} onclick={() => (dropping = true)}>Deny</button>
+          {@render sendButton("Approve", false, () => d && act("approve", () => approve(repo, d!)))}
+          <button class="quiet" disabled={busy} onclick={() => (dropping = denying = true)}>Deny</button>
         </div>
       </section>
     {:else if d.canQueue}
@@ -320,7 +337,7 @@
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton("Queue it", false, () => d && act(() => queue(repo, d!)), !d.needs)}
+          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, d!)), !d.needs)}
         </div>
       </section>
     {:else if d.ready && d.notWhy && d.column === "needs-you"}
@@ -370,14 +387,14 @@
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
         {#if d.canLater && !dropping}
-          <button class="quiet" disabled={busy} onclick={() => d && act(() => later(repo, d!))}>Not now</button>
+          <button class="quiet" disabled={busy} onclick={() => d && act("later", () => later(repo, d!))}>Not now</button>
         {/if}
         {#if dropping}
           <p>Drop “{d.title}”? It stops all work on it.</p>
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
           <div class="actions">
-            <button class="warn" disabled={busy} onclick={() => d && act(() => drop(repo, d!))}>{busy ? "Sending…" : "Drop bead"}</button>
-            <button class="quiet" disabled={busy} onclick={() => (dropping = false)}>Keep it</button>
+            <button class="warn" disabled={busy} onclick={() => d && act(denying ? "deny" : "drop", () => drop(repo, d!))}>{busy ? "Sending…" : "Drop bead"}</button>
+            <button class="quiet" disabled={busy} onclick={() => (dropping = denying = false)}>Keep it</button>
           </div>
         {:else}
           <button class="quiet" onclick={() => (dropping = true)}>Drop this bead</button>

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { board, dropMany, key, type Bead, type View } from "./api";
+  import { onMount, untrack } from "svelte";
+  import { board, dropMany, key, type Bead, type Result, type View } from "./api";
   import {
     compareBeads,
     compareBuilding,
@@ -13,6 +13,7 @@
     stripCounts,
     waitGroupRelation,
   } from "./graph";
+  import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Marks, type Step } from "./pending";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
@@ -42,6 +43,23 @@
   let hovered = $state<{ repo: string; id: string } | null>(null);
   let picked = $state<StripCol | null>(null);
   let expanded = $state<string[]>([]);
+  // The lead's moves on the board, by markKey, until the board shows them.
+  let marks = $state<Marks>({});
+
+  function moved(r: string, id: string, s: Step) {
+    marks = step(marks, markKey(r, id), s, view?.version ?? 0);
+  }
+
+  // A refusal stays on its card until the lead turns from the bead.
+  let left: string | null = null;
+  $effect(() => {
+    const k = opened ? markKey(opened.repo, opened.id) : null;
+    if (left && left !== k) {
+      const gone = left;
+      untrack(() => (marks = dismiss(marks, gone)));
+    }
+    left = k;
+  });
 
   // A board older than the one shown is dropped: it would put the board
   // back as it was. Of the reads that fail, only the latest says so.
@@ -52,6 +70,7 @@
       const v = await board();
       if (view && v.version < view.version) return;
       view = v;
+      marks = shownMarks(marks, v.version);
       if (n === reads) failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
@@ -107,9 +126,18 @@
   // Dropping the stale beads in Later asks once more, naming how many it closes.
   let droppingStale = $state(false);
   let busyStale = $state(false);
+  // Each card is marked while they go; the banner says how it went.
   async function dropStale(stale: Item[]) {
     busyStale = true;
-    const res = await dropMany(stale.map((it) => ({ repo: it.repo, id: it.bead.id, seen: it.bead.seen ?? "" })));
+    for (const it of stale) moved(it.repo, it.bead.id, { act: "drop" });
+    let res: Result;
+    try {
+      res = await dropMany(stale.map((it) => ({ repo: it.repo, id: it.bead.id, seen: it.bead.seen ?? "" })));
+    } catch (e) {
+      res = { error: String(e) };
+    }
+    const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
+    marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
     busyStale = droppingStale = false;
     say(res.message ?? res.error ?? "", !!res.error);
   }
@@ -124,6 +152,7 @@
     {bead}
     repo={showRepo ? r : ""}
     open={opened?.repo === r && opened?.id === bead.id}
+    mark={marks[markKey(r, bead.id)]}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(on) => {
       if (on) hovered = { repo: r, id: bead.id };
@@ -355,6 +384,7 @@
         onopen={(id) => (opened = { repo: o.repo, id })}
         onclose={() => (opened = null)}
         onsaid={say}
+        onmove={(s) => moved(o.repo, o.id, s)}
       />
     {/key}
   {/if}

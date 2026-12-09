@@ -1,12 +1,14 @@
 <script lang="ts">
   import type { Bead } from "./api";
   import { buildStages, stageIndex, waitsOnText, type Relation } from "./graph";
+  import { label, type Mark } from "./pending";
 
   let {
     bead,
     repo,
     open,
     relation = "",
+    mark,
     onopen,
     onhover,
   }: {
@@ -14,11 +16,15 @@
     repo: string;
     open: boolean;
     relation?: Relation;
+    // The lead's move on it, until the board shows it.
+    mark?: Mark;
     onopen: () => void;
     onhover: (on: boolean) => void;
   } = $props();
 
   // Not queued yet: what it unlocks and waits on matters for what comes next.
+  const marked = $derived(mark ? label(mark) : null);
+  const signal = $derived(marked?.text ?? bead.signal);
   const waiting = $derived(["needs-you", "shaping", "later", "queued"].includes(bead.column));
   const done = $derived(bead.column === "done");
   const stage = $derived(bead.column === "building" ? stageIndex(bead.stage) : -1);
@@ -32,7 +38,7 @@
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
       meta,
-      bead.signal,
+      signal,
       stage >= 0 ? `Stage: ${buildStages[stage].label}` : "",
       waiting && unlocks.length ? `Unlocks ${unlocks.length}` : "",
       blocked ? `${waits.lead}${waits.more > 0 ? ` +${waits.more}` : ""}` : "",
@@ -54,6 +60,7 @@
   class:related-waits={relation === "waits"}
   class:related-unlocks={relation === "unlocks"}
   class:dim={relation === "dim"}
+  class:moving={marked && marked.state !== "refused"}
   role="button"
   tabindex="0"
   aria-label={ariaLabel}
@@ -67,10 +74,12 @@
     {#if bead.column === "queued" && bead.place}<span class="place">#{bead.place}</span>{/if}
     <span class="title">{bead.title}</span>
   </span>
-  {#if meta || bead.signal || (waiting && unlocks.length)}
+  {#if meta || signal || (waiting && unlocks.length)}
     <span class="foot">
       {#if meta}<span class="meta">{meta}</span>{/if}
-      {#if bead.signal}<span class="signal">{bead.signal}</span>{/if}
+      {#if marked}
+        <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
+      {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
       {#if waiting && unlocks.length}<span class="dep unlocks">Unlocks {unlocks.length}</span>{/if}
     </span>
   {/if}
