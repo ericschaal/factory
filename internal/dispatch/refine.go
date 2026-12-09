@@ -55,8 +55,13 @@ func readLastRefine(r *Repo) pipeline.LastRefine {
 	return l
 }
 
+// noteRefine logs e and keeps the last round up to date. e.Time is now, by
+// the dispatcher's clock unless set: a round's own goroutine sets it from
+// the clock it started with, as tests replace d.Now while it runs.
 func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
-	e.Time = d.Now()
+	if e.Time.IsZero() {
+		e.Time = d.Now()
+	}
 	_ = r.Log.Add(e)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -148,8 +153,9 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		ev.Detail = pipeline.RefineTurn
 	}
 	d.noteRefine(r, ev)
+	clock := d.Now
 	d.startPlanning(r, func(ctx context.Context) {
-		d.refine(ctx, r, id, ws, due.brief, due.all, due.slots)
+		d.refine(ctx, r, clock, id, ws, due.brief, due.all, due.slots)
 	})
 }
 
@@ -157,8 +163,8 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 // log with the backlog's fingerprint as it is now (so its own writes do not
 // start another) and the brief as the round read it (so a change made while
 // it ran starts the next), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
-	notice, failure, res, applied := d.refineRound(ctx, r, id, ws, brief, all, slots)
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
+	notice, failure, res, applied := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
@@ -172,7 +178,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief c
 			fp = pipeline.Fingerprint(now, slots, briefPrint(brief))
 		}
 	}
-	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp}
+	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp, Time: clock()}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
 	}
@@ -194,7 +200,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief c
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
 	in := contract.RefineInput{Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.QueueRoom(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
@@ -223,7 +229,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, br
 		if err := out.Check(in); err != nil {
 			return false, err
 		}
-		notice = d.applyRefine(ctx, r, id, in, out, model, session)
+		notice = d.applyRefine(ctx, r, clock, id, in, out, model, session)
 		return true, nil
 	})
 	switch end {
@@ -243,7 +249,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, br
 // applyRefine applies a checked result: each move in one guarded write that
 // holds only while the bead is as the brief showed it, then the ideas. It
 // returns the lead's message.
-func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in contract.RefineInput, out contract.Refine, model, session string) *notify.Notice {
+func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time.Time, id string, in contract.RefineInput, out contract.Refine, model, session string) *notify.Notice {
 	brief := map[string]contract.BacklogBead{}
 	for _, b := range in.Backlog {
 		brief[b.ID] = b
@@ -267,7 +273,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		}
 		u := refineUpdate(cur, m)
 		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
-			Started: d.Now(), Ended: d.Now(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
+			Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
 		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)

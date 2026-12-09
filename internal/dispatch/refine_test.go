@@ -354,7 +354,7 @@ func TestApplyRefineRisks(t *testing.T) {
 	if err := out.Check(in); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	h.d.applyRefine(h.ctx, h.r, "r-risks", in, out, "claude:sonnet", "s-1")
+	h.d.applyRefine(h.ctx, h.r, h.d.Now, "r-risks", in, out, "claude:sonnet", "s-1")
 
 	if b := h.show(ciBead); !b.Has(beadtype.AllowWorkflows) || b.Stage() != "" {
 		t.Errorf("ci bead: labels %v stage %q, want %s and no stage", b.Labels, b.Stage(), beadtype.AllowWorkflows)
