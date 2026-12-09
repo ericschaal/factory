@@ -84,6 +84,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run check
+      - run: npm test
       - run: npm run build
       - name: the committed build matches the source
         run: git diff --exit-code -- dist || { echo 'run npm run build in web/ and commit dist'; exit 1; }
