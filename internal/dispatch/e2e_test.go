@@ -170,8 +170,14 @@ func (h *harness) show(id string) *beads.Bead {
 	return b
 }
 
-// records are the records committed to the bead, oldest first.
+// records are the records committed to bead id, oldest first, but for the queue's
+// bookkeeping (mode queued), which the tests below do not follow.
 func (h *harness) records(id string) []runrec.Doc {
+	return slices.DeleteFunc(h.allRecords(id), func(d runrec.Doc) bool { return d.Mode == runrec.ModeQueued })
+}
+
+// allRecords are all the records committed to bead id.
+func (h *harness) allRecords(id string) []runrec.Doc {
 	h.recMu.Lock()
 	defer h.recMu.Unlock()
 	return append([]runrec.Doc(nil), h.recs[id]...)
@@ -187,7 +193,7 @@ func (h *harness) stateIsRecords(id string) {
 		h.t.Fatalf("%s: state %v %v", id, ok, err)
 	}
 	var replayed pipeline.State
-	for _, d := range h.records(id) {
+	for _, d := range h.allRecords(id) {
 		replayed = pipeline.Step(replayed, pipeline.Event{Record: &d})
 	}
 	for _, s := range []*pipeline.State{&stored, &replayed} {
@@ -2629,7 +2635,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "comments") {
 		t.Errorf("a tick read comments:\n%s", b)
 	}
-	if s, ok, _ := pipeline.LoadState(h.show(id)); ok || s.Failures != 0 {
+	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.PR != "" {
 		t.Errorf("comments became state: %+v", s)
 	}
 }

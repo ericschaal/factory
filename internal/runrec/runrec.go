@@ -38,6 +38,7 @@ const (
 	ModeFound       = "found"       // CI passed after a flaky rerun: beads found to file
 	ModeFiled       = "filed"       // beads found earlier were filed
 	ModeReplan      = "replan"      // the planner could not replan a bead with the lead's answers
+	ModeQueued      = "queued"      // the bead took its place in the queue
 )
 
 // Doc is a record.
@@ -69,6 +70,14 @@ type Doc struct {
 	// Discovered are the beads an implement run discovered that the
 	// dispatcher filed, by the title the run gave.
 	Discovered []Filed `json:"discovered,omitempty"`
+	// Place is the bead's place in the queue (mode queued).
+	Place *Place `json:"place,omitempty"`
+}
+
+// Place is a bead's place in the queue: its tag, given for its priority.
+type Place struct {
+	Tag      int64 `json:"tag"`
+	Priority int   `json:"priority"`
 }
 
 // Filed is a bead the dispatcher filed: the title it was filed under, and
@@ -117,6 +126,7 @@ type Write struct {
 	MergeTry                                                     *MergeTry
 	Found                                                        []Bead
 	Discovered                                                   []Filed
+	Place                                                        *Place
 	Infra                                                        bool
 }
 
@@ -125,7 +135,7 @@ func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Planning: w.Planning, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Discovered: w.Discovered, Infra: w.Infra}
+		Question: w.Question, Planning: w.Planning, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Discovered: w.Discovered, Place: w.Place, Infra: w.Infra}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}
@@ -205,6 +215,11 @@ func headline(d Doc) string {
 		return "GitHub accepted the merge; the PR is still open"
 	case ModeStalled:
 		return "Checks stopped reporting"
+	case ModeQueued:
+		if d.Place != nil {
+			return fmt.Sprintf("Took its place in the queue at P%d (tag %d)", d.Place.Priority, d.Place.Tag)
+		}
+		return "Took its place in the queue"
 	case ModeFound:
 		return "Found beads to file: " + titles(d.Found)
 	case ModeFiled:

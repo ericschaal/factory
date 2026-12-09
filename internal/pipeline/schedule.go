@@ -24,7 +24,9 @@ type Slots struct {
 }
 
 // Schedule picks the candidates to start, in order. Work already in flight
-// goes first (reviews, then changes), then new work by priority. A new bead
+// goes first (reviews, then changes), then new work in queue order: lowest
+// place first (see QueueStep), a bead with no place yet after those, by
+// priority, then the oldest. A new bead
 // does not start while another bead with the same area: label is in flight
 // (a run holds it, or it has a PR that has not merged): overlapping work
 // waits for the first PR to merge, then starts from the new base branch.
@@ -47,9 +49,22 @@ func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candida
 		}
 		return 2
 	}
+	place := func(c Candidate) (unplaced int, tag int64) {
+		if c.Start.Mode != contract.ModeNew {
+			return 0, 0
+		}
+		if s, _, err := LoadState(c.Bead); err == nil && s.Place != nil {
+			return 0, s.Place.Tag
+		}
+		return 1, 0
+	}
 	slices.SortStableFunc(cands, func(a, b Candidate) int {
+		ua, ta := place(a)
+		ub, tb := place(b)
 		return cmp.Or(
 			cmp.Compare(rank(a), rank(b)),
+			cmp.Compare(ua, ub),
+			cmp.Compare(ta, tb),
 			cmp.Compare(a.Bead.Priority, b.Bead.Priority),
 			a.Bead.CreatedAt.Compare(b.Bead.CreatedAt),
 			strings.Compare(a.Bead.ID, b.Bead.ID),
