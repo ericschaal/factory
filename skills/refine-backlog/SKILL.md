@@ -20,8 +20,8 @@ The dispatcher wrote everything you need into the brief named in your prompt:
 - the repo's product brief: what the repo is for, and its goals, the focus
   goal first,
 - the backlog beads you may touch, with their text,
-- the beads already queued or being built, by id and title, which you may
-  not touch,
+- the beads already queued or being built, by id, title and rating, which
+  you may only rate,
 - how many beads you may make ready, and how many you may send to the
   planner, this round.
 
@@ -71,6 +71,27 @@ What should come next is what is broken, then what serves the product
 brief's focus goal, then its other goals, then the rest: the lead set the
 goals so that their work goes first.
 
+## Rate
+
+Every spec you write rates its bead with two facts, and code computes the
+priority from them, so beads are ranked by one rule whoever filed them. You
+do not choose a priority.
+
+- `severity`: how bad the problem is now, from the schema's list. Most
+  feature and cleanup work is `none`; keep `broken` for main or the factory
+  not working, and `blocker` for work people rely on that is stopped with no
+  way around it.
+- `goal`: the id of the product brief's goal the bead serves, or empty. Ask
+  of each goal: can it be done without this bead? If not, the bead serves
+  it. Work that is only nice to have beside a goal serves none, even in the
+  same area: a goal that everything serves gives no order.
+
+Say in the move's reason, in a few words, why the bead serves its goal or
+none. When the product brief's goals changed since the beads were rated,
+check each rated bead against them, queued and in-flight ones too: a `rate`
+move changes only the rating, and is the one move allowed on a bead that is
+queued or being built.
+
 - **ready**: the beads that should be worked on next, with a full spec,
   whoever filed them: every bead joins the queue through you. A ready bead
   with no risk joins the queue by itself; one whose spec names a risk waits
@@ -87,7 +108,7 @@ goals so that their work goes first.
   - acceptance criteria, each checkable yes or no, including the test that
     proves it;
   - a design naming the files and an `Out of scope:` line;
-  - a size and a priority. Size `s` is one focused change, in one or two
+  - a rating (above), and a size. Size `s` is one focused change, in one or two
     files; `m` is a few files, still one PR. Anything bigger is more than
     one bead: narrow the spec to one part and put the rest out of scope;
   - `advanced` only for a bead a default model would likely get wrong
@@ -108,11 +129,12 @@ goals so that their work goes first.
   costs a planner run and the lead's attention, so send only what is clearly
   worth doing next, and no more than the brief allows. Give no spec: the
   planner writes it.
-- **update**: rewrite the spec, priority or `risks` of a bead and leave it
+- **update**: rewrite the spec, rating or `risks` of a bead and leave it
   waiting. Use it when a bead is worth keeping but not next, or when two
   beads describe related work: widen one bead's spec to cover both, and
   close the other (if closable) as folded into it. The `risks` you give
   replace the bead's: name every one the change needs.
+- **rate**: change only a bead's rating, when the goals changed (see Rate).
 - **defer**: set aside an open bead that can wait.
 - **close**: only beads marked `closable`: the factory's own beads with
   nothing depending on them. Close one when it is already fixed,

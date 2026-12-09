@@ -64,7 +64,7 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 		if b.Status == beadtype.StatusClosed || b.Type == "epic" || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
 			continue
 		}
-		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title})
+		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Severity: Severity(&b), Goal: GoalOf(&b)})
 	}
 	return out
 }
@@ -85,9 +85,13 @@ func touchable(b *beadtype.Bead) bool {
 func Hash(b *beadtype.Bead) string {
 	labels := slices.Clone(b.Labels)
 	slices.Sort(labels)
+	prio := b.Priority
+	if Computed(b) {
+		prio = -1 // code writes it from what the hash covers and the brief: not a change of the bead
+	}
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%s\x00%s", b.Title, b.Description, b.Design, b.AcceptanceCriteria,
-		b.Status, b.Priority, b.Assignee, strings.Join(labels, ","))
+		b.Status, prio, b.Assignee, strings.Join(labels, ","))
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

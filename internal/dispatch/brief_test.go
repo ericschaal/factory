@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // The charter becomes the brief's purpose once; after that the brief is the
@@ -56,5 +58,42 @@ func TestE2EBrief(t *testing.T) {
 	}
 	if b, err := LoadBrief(h.ctx, h.r); err != nil || !b.Empty() {
 		t.Errorf("cleared, the charter came back: %+v, %v", b, err)
+	}
+}
+
+// Code writes the priority a rated bead's severity and goal give it, and
+// rewrites it when the lead reorders the brief's goals.
+func TestE2ERelevel(t *testing.T) {
+	h := newHarness(t, 1, false)
+	if _, err := SaveBrief(h.ctx, h.r, []byte(`{"purpose":"","goals":[{"id":"export","goal":"g","done":"d"},{"id":"docs","goal":"g","done":"d"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	id, err := h.bd.Create(h.ctx, "eric", "Export to CSV", "task", "4", "d", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrated, err := h.bd.Create(h.ctx, "eric", "Unrated", "task", "1", "d", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.SeverityNone, pipeline.GoalPrefix + "export"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if p := h.show(id).Priority; p != 2 {
+		t.Errorf("the focus goal: P%d, want P2", p)
+	}
+	if p := h.show(unrated).Priority; p != 1 {
+		t.Errorf("an unrated bead moved: P%d", p)
+	}
+	if _, err := SaveBrief(h.ctx, h.r, []byte(`{"purpose":"","goals":[{"id":"docs","goal":"g","done":"d"},{"id":"export","goal":"g","done":"d"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if p := h.show(id).Priority; p != 3 {
+		t.Errorf("another goal: P%d, want P3", p)
+	}
+	if evs := h.beadEvents(id, events.BeadLeveled); len(evs) != 2 || evs[1].Detail != "P2 → P3" {
+		t.Errorf("leveled events: %+v", evs)
 	}
 }

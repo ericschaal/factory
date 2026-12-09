@@ -560,7 +560,7 @@ func PlannerSince(evs []Entry) time.Time {
 
 // said is an event in the lead's words.
 var said = map[string]string{
-	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.BeadQueued: "Joined the queue", events.RunStarted: "A run started",
+	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.BeadQueued: "Joined the queue", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",

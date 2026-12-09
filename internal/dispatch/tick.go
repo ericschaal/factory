@@ -47,6 +47,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	dropping := d.dropRequested(ctx, r, pipeline.DropRequests(notClosed))
 	d.noticeNewBeads(r, notClosed)
 
+	d.relevel(ctx, r, notClosed)
 	d.placeQueue(ctx, r, notClosed)
 	d.autoQueue(ctx, r, ctrl, notClosed)
 
@@ -343,6 +344,9 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}})
 		return ci, 0
 	}
+	d.mu.Lock()
+	d.mainRed[r.Name] = len(pipeline.MainRedNotice(ci)) > 0
+	d.mu.Unlock()
 	sha := head.Oid
 	at := sha[:min(12, len(sha))]
 	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
@@ -816,6 +820,40 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: v.PR.URL,
 			Line: pipeline.NoChecksLine(v.CI),
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
+}
+
+// relevel writes the priority code computes (pipeline.Relevel) on each bead
+// of notClosed whose stored one differs, guarded on its status, and logs the
+// move. The brief is read only when a bead is rated; a failed read changes
+// nothing this tick. The write changes no bead's refinement hash.
+func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bead) {
+	if !slices.ContainsFunc(notClosed, func(b beads.Bead) bool { return pipeline.Computed(&b) }) {
+		return
+	}
+	brief, err := LoadBrief(ctx, r)
+	if err != nil {
+		d.logf("%s: relevel: %v", r.Name, err)
+		return
+	}
+	d.mu.Lock()
+	red := d.mainRed[r.Name]
+	d.mu.Unlock()
+	moves := pipeline.Relevel(notClosed, brief.GoalIDs(), red)
+	for i := range notClosed {
+		b := &notClosed[i]
+		p, ok := moves[b.ID]
+		if !ok {
+			continue
+		}
+		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfStatus: b.Status, Priority: &p}); err != nil {
+			if !errors.Is(err, beads.ErrGuard) {
+				d.logf("%s %s: relevel: %v", r.Name, b.ID, err)
+			}
+			continue
+		}
+		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadLeveled, Detail: fmt.Sprintf("P%d → P%d", b.Priority, p)})
+		b.Priority = p
+	}
 }
 
 // placeQueue gives each bead of notClosed waiting in the queue that needs

@@ -234,6 +234,8 @@ type Update struct {
 	// State, when set, replaces the dispatcher's state (metadata MetaKey) in
 	// the same write.
 	State any
+	// Priority, when set, is the bead's new priority, over Text's.
+	Priority *int
 }
 
 // Text is a bead's planning fields.
@@ -265,8 +267,13 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 		args = append(args, "--assignee", *u.Assignee)
 	}
 	if t := u.Text; t != nil {
-		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance,
-			"--design", t.Design, "--priority", strconv.Itoa(t.Priority))
+		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance, "--design", t.Design)
+		if u.Priority == nil {
+			args = append(args, "--priority", strconv.Itoa(t.Priority))
+		}
+	}
+	if u.Priority != nil {
+		args = append(args, "--priority", strconv.Itoa(*u.Priority))
 	}
 	for _, l := range u.Remove {
 		args = append(args, "--remove-label", l)

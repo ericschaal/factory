@@ -33,6 +33,15 @@ const maxPurpose = 4000
 
 var goalID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// GoalIDs are the goals' ids, the focus first.
+func (b Brief) GoalIDs() []string {
+	ids := make([]string, len(b.Goals))
+	for i, g := range b.Goals {
+		ids[i] = g.ID
+	}
+	return ids
+}
+
 // Empty reports whether the brief says nothing.
 func (b Brief) Empty() bool { return strings.TrimSpace(b.Purpose) == "" && len(b.Goals) == 0 }
 
