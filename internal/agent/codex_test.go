@@ -170,6 +170,10 @@ func TestParseCodexLog(t *testing.T) {
 		// message; the thread's last count, which holds both turns.
 		{"resumed.jsonl", thread, `{"word":"again"}`, `{"word":"again"}`, false, false, time.Time{},
 			agentrun.Usage{Input: 120, CacheRead: 80, Output: 40, NoPrice: true}},
+		// A run that resumed a thread begun in another run's log: only its
+		// own turn, the thread's total less the one before the log.
+		{"resumed-elsewhere.jsonl", thread, `{"word":"later"}`, `{"word":"later"}`, false, false, time.Time{},
+			agentrun.Usage{Input: 40, CacheRead: 10, Output: 10, NoPrice: true}},
 		// A message that is not a JSON object is no typed result.
 		{"refused.jsonl", "01a255a3-9c8d-72c1-b868-bc25f38840f3", "done", "", false, false, time.Time{},
 			agentrun.Usage{Input: 180, CacheRead: 120, Output: 60, NoPrice: true}},
@@ -196,6 +200,59 @@ func TestParseCodexLog(t *testing.T) {
 				t.Fatalf("limit %+v, want reset %v", limit, c.reset)
 			}
 		})
+	}
+}
+
+// A run resuming a thread writes the thread's total from the other runs'
+// logs in its own log, before its turns; a thread they lack gets none.
+func TestMarkThreadTotal(t *testing.T) {
+	const thread = "01a255a3-7421-7d50-817c-28ace3939554"
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("testdata", "codex", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	dir := t.TempDir()
+	write := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("author.log", read("typed.jsonl"))
+	write("other.log", read("refused.jsonl"))
+	// An earlier changes run on the thread, whose total is the latest.
+	write("changes.log", read("resumed.jsonl"))
+	run := filepath.Join(dir, "next.log")
+	if err := markThreadTotal(run, thread); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(run, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := `{"type":"thread.started","thread_id":"` + thread + `"}
+{"type":"turn.started"}
+{"type":"turn.completed","usage":{"input_tokens":250,"cached_input_tokens":100,"cache_write_input_tokens":0,"output_tokens":50}}
+`
+	if _, err := f.WriteString(turn); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	r := (&Codex{}).Parse(run, time.Now())
+	if want := (agentrun.Usage{Input: 30, CacheRead: 20, Output: 10, NoPrice: true}); r.Usage != want {
+		t.Errorf("usage %+v, want %+v", r.Usage, want)
+	}
+
+	fresh := filepath.Join(dir, "fresh.log")
+	if err := markThreadTotal(fresh, "01a255a3-0000-7000-8000-000000000000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Errorf("a thread no other log has: stat %v, want no log", err)
 	}
 }
 
