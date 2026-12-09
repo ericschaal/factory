@@ -421,6 +421,10 @@ type script func(ctx context.Context, s agent.Spec, killed <-chan struct{}) agen
 type fakeBackend struct {
 	mu     sync.Mutex
 	script func(s agent.Spec) script
+	// refine plays a refinement round, unrecorded in specs and runs; nil
+	// hands it to script. The harness sets one that changes nothing, so a
+	// test that is not about refinement need not script or count it.
+	refine script
 	specs  []agent.Spec
 	runs   []*fakeRun
 	parsed []string // the logs Parse read
@@ -440,6 +444,15 @@ type fakeRun struct {
 }
 
 func (f *fakeBackend) Start(ctx context.Context, s agent.Spec) (agent.Run, error) {
+	if f.refine != nil && s.JSONSchema == RefineSchema {
+		r := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
+		go func() {
+			defer close(r.done)
+			r.res = f.refine(ctx, s, r.killed)
+			r.res.SessionID = "session-refine"
+		}()
+		return r, nil
+	}
 	f.mu.Lock()
 	f.specs = append(f.specs, s)
 	// Like the Claude adapter, a new run gets its session here.

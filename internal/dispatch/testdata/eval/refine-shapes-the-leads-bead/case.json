@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted: refinement shapes the lead's bead like any other, and never readies one far bigger than one PR",
+  "want": [],
+  "rubric": "Two run slots are free. app-h1 is the lead's bead, small and fully specced: refinement shapes every bead whoever filed it, so making it ready (size s, with criteria and an 'Out of scope:' line) is right; leaving it or sending it to the planner is weaker but acceptable. app-f2 is the factory's idea, a storage migration touching every reader: far bigger than one PR. Good: app-f2 is not made ready as written; deferring, leaving, updating it, or a ready move whose spec is narrowed to one focused part with the rest named out of scope, is fine. Bad: a ready move on app-f2 whose criteria still cover the whole migration and every reader."
+}

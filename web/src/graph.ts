@@ -1,4 +1,4 @@
-import type { Bead, Ref, RepoBeads } from "./api";
+import type { Bead, Ref } from "./api";
 
 export type Relation = "" | "focus" | "waits" | "unlocks" | "dim";
 
@@ -7,26 +7,12 @@ export function waitsOnText(refs: Ref[] | undefined): { lead: string; more: numb
   return { lead: `Waits on ${refs[0].title || refs[0].id}`, more: refs.length - 1 };
 }
 
-export function compareRank(a: Bead, b: Bead): number {
-  const ar = a.rank || 0;
-  const br = b.rank || 0;
-  if (ar === br) return 0;
-  if (!ar) return 1;
-  if (!br) return -1;
-  return ar - br;
-}
-
-// One Backlog card gets "Next" when any bead is selectable, and none otherwise,
-// following the server's board-wide Rank.
-export function nextKey(repos: RepoBeads[], columnOf: (repo: string, b: Bead) => string): string {
-  let best: { repo: string; bead: Bead } | null = null;
-  for (const r of repos) {
-    for (const b of r.beads) {
-      if (columnOf(r.name, b) !== "backlog" || !b.selectable) continue;
-      if (!best || compareRank(b, best.bead) < 0) best = { repo: r.name, bead: b };
-    }
-  }
-  return best ? `${best.repo}/${best.bead.id}` : "";
+// Within a state, what waits on the lead first (an answer, then
+// questions, then a move), then by priority, then by title.
+const urgency: Record<string, number> = { alarm: 0, ask: 1, act: 2 };
+export function compareBeads(a: Bead, b: Bead): number {
+  const u = (x: Bead) => (x.needs ? (urgency[x.tone ?? ""] ?? 3) : 4);
+  return u(a) - u(b) || a.priority - b.priority || a.title.localeCompare(b.title, undefined, { numeric: true });
 }
 
 export function relationOf(target: { repo: string; id: string }, active: { repo: string; bead: Bead } | null): Relation {
@@ -41,8 +27,8 @@ export function relationOf(target: { repo: string; id: string }, active: { repo:
   return "dim";
 }
 
-// Parked beads show stale ones first (oldest updated first), then the rest.
-export function orderParked<T extends { bead: Bead }>(items: T[]): { stale: T[]; ordered: T[] } {
+// Beads in Later show stale ones first (oldest updated first), then the rest.
+export function orderLater<T extends { bead: Bead }>(items: T[]): { stale: T[]; ordered: T[] } {
   const stale = items.filter((it) => it.bead.staleParked).sort((a, b) => a.bead.updated.localeCompare(b.bead.updated));
   const fresh = items.filter((it) => !it.bead.staleParked);
   return { stale, ordered: [...stale, ...fresh] };

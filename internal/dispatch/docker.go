@@ -149,6 +149,25 @@ func (w *DockerWorkspace) Merge(ctx context.Context, r *Repo, id, base, baseComm
 	return container.ParseMerge(out)
 }
 
+func (w *DockerWorkspace) PinRules(ctx context.Context, r *Repo, id, base string) error {
+	s, err := w.step(ctx, r, id, readDeadline)
+	if err != nil {
+		return err
+	}
+	args, err := container.PinRulesArgs(s, base)
+	if err != nil {
+		return err
+	}
+	out, err := w.Docker.Output(ctx, args...)
+	if err != nil {
+		return w.stepInfra(ctx, "pin-rules step", err)
+	}
+	if string(out) != "pinned\n" {
+		return fmt.Errorf("pin-rules step: unexpected output %q", out)
+	}
+	return nil
+}
+
 func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider string, spec *agent.Spec, inputs []string) error {
 	img, err := w.image(ctx, r)
 	if err != nil {

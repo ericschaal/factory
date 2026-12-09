@@ -141,9 +141,9 @@ func TestEditDeps(t *testing.T) {
 			existing: `[]`,
 			deps:     []string{"t-1"},
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep add t-2 t-1",
+				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -151,10 +151,10 @@ func TestEditDeps(t *testing.T) {
 			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
 			deps:     []string{"t-1"},
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",
+				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -162,10 +162,10 @@ func TestEditDeps(t *testing.T) {
 			existing: `[{"id":"t-1","dependency_type":"related"}]`,
 			deps:     []string{"t-1"},
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",
+				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -173,8 +173,8 @@ func TestEditDeps(t *testing.T) {
 			existing: `[{"id":"t-1","dependency_type":"blocks"}]`,
 			deps:     []string{"t-1"},
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
+				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -182,43 +182,40 @@ func TestEditDeps(t *testing.T) {
 			existing: `[{"id":"t-1","dependency_type":"discovered-from"},{"id":"t-3","dependency_type":"blocks"}]`,
 			deps:     []string{"t-1", "t-3", "t-4", "t-1"},
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",
 				"--actor dispatcher dep add t-2 t-4",
+				"--actor dispatcher update t-2",
 			},
 		},
 		{
-			name:    "dep list fails",
+			name:    "dep list fails, fields unchanged",
 			deps:    []string{"t-1"},
 			failCmd: "dep list",
 			wantErr: true,
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 			},
 		},
 		{
-			name:     "dep remove fails",
+			name:     "dep remove fails, fields unchanged",
 			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
 			deps:     []string{"t-1"},
 			failCmd:  "--actor dispatcher dep remove",
 			wantErr:  true,
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 			},
 		},
 		{
-			name:     "dep add fails",
+			name:     "dep add fails, fields unchanged",
 			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
 			deps:     []string{"t-1"},
 			failCmd:  "--actor dispatcher dep add",
 			wantErr:  true,
 			wantCalls: []string{
-				"--actor dispatcher update t-2",
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",

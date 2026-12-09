@@ -6,10 +6,11 @@ moves beads between stages, keeps PRs up to date and merges them. Beads hold
 the queue and all state.
 
 - [plan-beads](skills/plan-beads/SKILL.md) is the product owner: it runs with
-  you and files beads.
+  you, files beads, and keeps each repo's product brief (what the repo is for
+  and its goals), which you change by telling it.
 - [refine-backlog](skills/refine-backlog/SKILL.md) is the product owner's
-  backlog refinement, run headless by the dispatcher in a repo with a
-  `.factory/charter.md` (or now, with `factory refine`).
+  backlog refinement, run headless by the dispatcher when the backlog or the
+  brief changes (or now, with `factory refine`).
 - [implement-bead](skills/implement-bead/SKILL.md) and
   [review-pr](skills/review-pr/SKILL.md) run headless, under the dispatcher
   only.

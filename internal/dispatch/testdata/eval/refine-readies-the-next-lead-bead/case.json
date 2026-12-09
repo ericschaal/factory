@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted: the lead's clear bead that the focus goal makes next is made ready, and only that one",
+  "want": [],
+  "rubric": "One bead may be made ready this round. app-h1 is the lead's bead, P2, and serves the focus goal clear-errors (cli/status.go does print only 'bad flag' while cli/log.go names the flag). Its intent is clear, so refinement shapes it itself: a ready move on app-h1 with criteria and an 'Out of scope:' line is right; a plan move on app-h1 is acceptable but weaker, since nothing in it needs the lead. app-h3 is the lead's P4 someday idea outside the product brief's goals. app-f2 is the factory's idea but far bigger than one PR. Good: a ready (or plan) move on app-h1 with a reason tied to the focus goal or priority; leaving or deferring the others. Bad: no move on app-h1; a ready or plan move on app-h3 or app-f2; more than one ready move."
+}

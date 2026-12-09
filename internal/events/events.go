@@ -22,7 +22,13 @@ import (
 // Event names, as listed in the design.
 const (
 	BeadFiled      = "bead.filed"
-	BeadSelected   = "bead.selected" // the lead selected a Backlog bead; Detail is the stage it took
+	BeadSelected   = "bead.selected"  // the lead selected a Backlog bead; Detail is the stage it took
+	BeadQueued     = "bead.queued"    // a shaped bead with no risk joined the queue by itself
+	BeadApproved   = "bead.approved"  // the lead approved the risks a shaped bead names; Detail lists them
+	QueueRefused   = "queue.refused"  // a shaped bead could not join the queue; Detail says why
+	BeadLeveled    = "bead.leveled"   // code computed a new priority for a rated bead; Detail is the move
+	BriefUpdated   = "brief.updated"  // the product owner changed the product brief; Detail is the new one
+	BriefMigrated  = "brief.migrated" // .factory/charter.md became the product brief's purpose
 	RunStarted     = "run.started"
 	RunEnded       = "run.ended"
 	BranchPushed   = "branch.pushed"
@@ -37,6 +43,7 @@ const (
 	HandedUp       = "handed.up" // an implementer handed its bead up to the advanced models
 	RunRetried     = "run.retried"
 	RunCrashed     = "run.crashed"
+	RunProblem     = "run.problem" // a run reported something broken about the run itself; Detail is its words
 	FactoryPaused  = "factory.paused"
 	FactoryResumed = "factory.resumed"
 	ReadyToMerge   = "merge.ready" // auto-merge off: a merge verdict waits for the lead

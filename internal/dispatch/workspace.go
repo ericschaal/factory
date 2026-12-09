@@ -37,6 +37,9 @@ type Workspace interface {
 	// Prepare readies spec to run the agent of provider in workspace id, with
 	// the host files inputs delivered where InputPath says the run sees them.
 	Prepare(ctx context.Context, r *Repo, id, provider string, spec *agent.Spec, inputs []string) error
+	// PinRules puts the rules the agents load by themselves as they are on
+	// base in place of the clone's (container.PinRulesScript).
+	PinRules(ctx context.Context, r *Repo, id, base string) error
 	// RepoDir is where a run in workspace id sees its clone.
 	RepoDir(id string) string
 	// InputPath is where a run in workspace id sees the input file, a host path.

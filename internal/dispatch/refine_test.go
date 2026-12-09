@@ -29,12 +29,13 @@ func (h *harness) refineEvents(name string) []events.Event {
 	return slices.DeleteFunc(evs, func(e events.Event) bool { return e.Event != name })
 }
 
-// A refinement round runs when the backlog has a charter and a free slot. A
+// A refinement round runs when the backlog changed and a slot is free. A
 // rejected result is repaired; a valid one is applied move by move, skipping
 // a bead the lead edited meanwhile, and reported in one message. The round's
 // own writes do not start another one; `factory refine` does.
 func TestE2ERefine(t *testing.T) {
 	h := newHarness(t, 2, false)
+	h.be.refine = nil
 	mk := func(title, typ, desc string, followUp bool) string {
 		h.t.Helper()
 		var deps []string
@@ -104,7 +105,7 @@ func TestE2ERefine(t *testing.T) {
 			}
 			turns++
 			spec := &contract.Respec{Title: "Cache the lookup", Description: "it is slow", Criteria: []string{"a test shows one call"},
-				Design: "lookup.go. Out of scope: eviction.", Size: "s", Priority: 2}
+				Design: "lookup.go. Out of scope: eviction.", Size: "s", Rating: contract.Rating{Severity: "blocker"}}
 			switch turns {
 			case 1: // rejected: a bead outside the backlog
 				return refineResult(contract.Refine{Moves: []contract.Move{{ID: "t-nope", Action: "defer", Reason: "x"}}})
@@ -119,7 +120,7 @@ func TestE2ERefine(t *testing.T) {
 						{ID: edited, Action: "plan", Reason: "worth doing next"},
 						{ID: next, Action: "plan", Reason: "worth doing next"},
 					},
-					Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Priority: 3}},
+					Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Rating: contract.Rating{Severity: "none"}}},
 					Notes: "Consider closing " + mine + ".",
 				})
 			}
@@ -127,14 +128,7 @@ func TestE2ERefine(t *testing.T) {
 		}
 	}
 
-	h.tick() // no charter: nothing happens
-	if h.d.planningCount(nil) != 0 || len(h.refineEvents(events.RefineStarted)) != 0 {
-		t.Fatal("refined without a charter")
-	}
-	if _, err := RequestRefine(h.d.Control, h.r); err == nil {
-		t.Error("factory refine accepted a repo with no charter")
-	}
-	writeFile(t, CharterPath(h.repo), "1. Prune dead code.\n")
+	writeFile(t, charterPath(h.repo), "1. Prune dead code.\n") // becomes the brief's purpose
 	h.tick()
 	h.waitRefine()
 
@@ -153,7 +147,7 @@ func TestE2ERefine(t *testing.T) {
 	if _, err := os.Stat(h.ws.dir(planningWS(h.r))); err == nil {
 		t.Error("the round's worktree is left after it")
 	}
-	if c := h.show(cache); c.Status != "open" || c.Stage() != beads.StageImplement || !c.Has(pipeline.Refined) || c.Priority != 2 {
+	if c := h.show(cache); c.Status != "open" || !c.Has(beads.Ready) || !c.Has(pipeline.Refined) || c.Stage() != "" || !c.Has(pipeline.SeverityBlocker) {
 		t.Errorf("made ready: %+v", c)
 	}
 	if s := h.show(stale).Status; s != "closed" {
@@ -186,10 +180,14 @@ func TestE2ERefine(t *testing.T) {
 		t.Errorf("%d notes logged, want 1", n)
 	}
 
-	// Its own writes do not start another round; the planner takes the bead
-	// it sent, and makes it ready for the lead.
+	// Its own writes do not start another round, nor does the priority the
+	// next tick computes from the rating; the planner takes the bead it sent,
+	// and makes it ready for the lead.
 	h.tick()
 	h.waitRefine()
+	if c := h.show(cache); c.Priority != 1 {
+		t.Errorf("rated a blocker: P%d, want P1", c.Priority)
+	}
 	if !strings.HasPrefix(planBrief, "# Plan "+next) {
 		t.Errorf("the planner's brief:\n%s", planBrief)
 	}
@@ -209,20 +207,21 @@ func TestE2ERefine(t *testing.T) {
 	if c, _ := h.d.Control.Load(); len(c.Refine) != 0 {
 		t.Errorf("request not cleared: %v", c.Refine)
 	}
-	// Nothing else is going: the first round may fill both slots, the second
-	// one slot, as the first round's bead holds the other.
+	// The queue was empty: the first round may fill both slots. The
+	// planner's ready bead comes back to refinement to be shaped.
 	if !strings.Contains(briefs[0], "up to 2 beads ready") {
 		t.Errorf("the first brief does not offer both slots:\n%s", briefs[0])
 	}
-	if len(briefs) != 2 || !strings.Contains(briefs[1], "You may make one bead ready") {
-		t.Errorf("the second brief does not count %s in flight:\n%s", cache, briefs[len(briefs)-1])
+	if len(briefs) != 2 || !strings.Contains(briefs[1], next) {
+		t.Errorf("the second brief does not offer the planner's ready bead %s:\n%s", next, briefs[len(briefs)-1])
 	}
 	if n := len(h.refineEvents(events.RefineEnded)); n != 2 {
 		t.Errorf("%d rounds ended, want 2", n)
 	}
 
 	// The refined bead finishing is a change: the next round may make more
-	// ready, with nothing else in the backlog changed.
+	// ready, with nothing else in the backlog changed. (A start already
+	// frees room; finishing makes sure of it.)
 	h.until("no runs", 20, func() bool { return len(h.d.liveRuns()) == 0 })
 	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
 	// Within the hour: a slot to fill does not wait for it.
@@ -241,6 +240,13 @@ func refineResult(r contract.Refine) agentrun.Result {
 	if r.Ideas == nil {
 		r.Ideas = []contract.Idea{}
 	}
+	for i, m := range r.Moves {
+		if m.Spec != nil && m.Spec.Risks == nil {
+			s := *m.Spec
+			s.Risks = []string{}
+			r.Moves[i].Spec = &s
+		}
+	}
 	return result(r)
 }
 
@@ -258,9 +264,10 @@ func (h *harness) source() string {
 }
 
 // A refinement spec sets or clears tier:advanced along with the size.
+// (TestRefineUpdateRating covers the rating's labels.)
 func TestRefineUpdateTier(t *testing.T) {
 	spec := func(adv bool) *contract.Respec {
-		return &contract.Respec{Title: "t", Description: "d", Design: "Advanced: x", Size: "s", Advanced: adv}
+		return &contract.Respec{Title: "t", Description: "d", Design: "Advanced: x", Size: "s", Advanced: adv, Rating: contract.Rating{Severity: "none"}}
 	}
 	for _, c := range []struct {
 		name        string
@@ -273,7 +280,7 @@ func TestRefineUpdateTier(t *testing.T) {
 		{"leaves an unmarked bead", nil, false, []string{"size:s"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.SeverityNone}, c.labels...)} // rated already
 			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.advanced)})
 			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
@@ -282,11 +289,11 @@ func TestRefineUpdateTier(t *testing.T) {
 	}
 }
 
-// An update move adds the label for each named risk and never removes a risk
-// label the bead already carries.
+// An update move's risks replace the bead's: it adds the label for each one
+// named and removes any other risk label.
 func TestRefineUpdateRisks(t *testing.T) {
 	spec := func(risks ...string) *contract.Respec {
-		return &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: risks}
+		return &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: risks, Rating: contract.Rating{Severity: "none"}}
 	}
 	for _, c := range []struct {
 		name        string
@@ -297,10 +304,11 @@ func TestRefineUpdateRisks(t *testing.T) {
 		{"ci-workflows adds allow:github", nil, []string{"ci-workflows"}, []string{"size:s", beadtype.AllowWorkflows}, nil},
 		{"other risk adds risk: label", nil, []string{"security"}, []string{"size:s", "risk:security"}, nil},
 		{"multiple risks", nil, []string{"ci-workflows", "stored-data"}, []string{"size:s", beadtype.AllowWorkflows, "risk:stored-data"}, nil},
-		{"omitting risks keeps existing risk labels", []string{beadtype.AllowWorkflows, "risk:security"}, nil, []string{"size:s"}, nil},
+		{"a risk no longer named comes off", []string{beadtype.AllowWorkflows, "risk:security"}, []string{"security"}, []string{"size:s", "risk:security"}, []string{beadtype.AllowWorkflows}},
+		{"none named: all come off", []string{beadtype.AllowWorkflows, "risk:security"}, nil, []string{"size:s"}, []string{beadtype.AllowWorkflows, "risk:security"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.SeverityNone}, c.labels...)} // rated already
 			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.risks...)})
 			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
@@ -309,8 +317,8 @@ func TestRefineUpdateRisks(t *testing.T) {
 	}
 }
 
-// Applying an update move writes risk labels to bd and leaves existing risk
-// labels in place when the spec names none.
+// Applying an update move writes risk labels to bd, and removes the ones the
+// spec no longer names.
 func TestApplyRefineRisks(t *testing.T) {
 	h := newHarness(t, 1, false)
 	mk := func(title string) string {
@@ -336,11 +344,11 @@ func TestApplyRefineRisks(t *testing.T) {
 	out := contract.Refine{
 		Moves: []contract.Move{
 			{ID: ciBead, Action: "update", Reason: "edits .github/", Spec: &contract.Respec{
-				Title: "Show failing test logs in CI", Description: "desc", Size: "s", Priority: 3, Risks: []string{"ci-workflows"}}},
+				Title: "Show failing test logs in CI", Description: "desc", Size: "s", Rating: contract.Rating{Severity: "none"}, Risks: []string{"ci-workflows"}}},
 			{ID: secBead, Action: "update", Reason: "touches security", Spec: &contract.Respec{
-				Title: "Rotate signing keys", Description: "desc", Size: "s", Priority: 2, Risks: []string{"security"}}},
+				Title: "Rotate signing keys", Description: "desc", Size: "s", Rating: contract.Rating{Severity: "none"}, Risks: []string{"security"}}},
 			{ID: keepBead, Action: "update", Reason: "sharper spec", Spec: &contract.Respec{
-				Title: "Already risky, updated", Description: "desc", Size: "s", Priority: 2}},
+				Title: "Already risky, updated", Description: "desc", Size: "s", Rating: contract.Rating{Severity: "none"}, Risks: []string{"security"}}},
 		},
 	}
 	if err := out.Check(in); err != nil {
@@ -354,7 +362,31 @@ func TestApplyRefineRisks(t *testing.T) {
 	if b := h.show(secBead); !b.Has(beadtype.RiskLabel("security")) || b.Stage() != "" {
 		t.Errorf("security bead: labels %v stage %q, want risk:security and no stage", b.Labels, b.Stage())
 	}
-	if b := h.show(keepBead); b.Title != "Already risky, updated" || !b.Has(beadtype.AllowWorkflows) || !b.Has(beadtype.RiskLabel("security")) {
-		t.Errorf("keep bead: title %q labels %v, want updated title and existing risk labels kept", b.Title, b.Labels)
+	if b := h.show(keepBead); b.Title != "Already risky, updated" || b.Has(beadtype.AllowWorkflows) || !b.Has(beadtype.RiskLabel("security")) {
+		t.Errorf("keep bead: title %q labels %v, want updated title, risk:security kept and %s off", b.Title, b.Labels, beadtype.AllowWorkflows)
+	}
+}
+
+// A spec's rating replaces the bead's severity and goal labels.
+func TestRefineUpdateRating(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		labels      []string
+		rating      contract.Rating
+		add, remove []string
+	}{
+		{"rates an unrated bead", []string{"size:s"}, contract.Rating{Severity: "none", Goal: "export"}, []string{pipeline.SeverityNone, pipeline.GoalPrefix + "export"}, nil},
+		{"rerates", []string{"size:s", pipeline.SeverityNone, pipeline.GoalPrefix + "export"}, contract.Rating{Severity: "blocker"},
+			[]string{pipeline.SeverityBlocker}, []string{pipeline.SeverityNone, pipeline.GoalPrefix + "export"}},
+		{"keeps it", []string{"size:s", pipeline.SeverityNone}, contract.Rating{Severity: "none"}, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
+			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: &contract.Respec{Title: "t", Description: "d", Size: "s", Rating: c.rating}})
+			add := slices.DeleteFunc(slices.Clone(u.Add), func(l string) bool { return l == "size:s" })
+			if !slices.Equal(add, c.add) || !slices.Equal(u.Remove, c.remove) {
+				t.Errorf("add %v remove %v, want add %v remove %v", add, u.Remove, c.add, c.remove)
+			}
+		})
 	}
 }

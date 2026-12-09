@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -194,6 +195,35 @@ func TestMergeFollowups(t *testing.T) {
 			}
 			if strings.Join(got, ",") != strings.Join(c.want, ",") {
 				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A merge verdict whose change carries a risk the bead was not allowed asks
+// the lead, keeping the merge verdict so Approve needs no second review.
+func TestDecideReviewNewRisks(t *testing.T) {
+	in := contract.ReviewInput{Round: 1, MaxRounds: 3, Allowed: []string{"dependency"}}
+	for _, c := range []struct {
+		name  string
+		risks []string
+		want  string
+		new   []string
+	}{
+		{"none", nil, "Move:stage:merge", nil},
+		{"allowed", []string{"dependency"}, "Move:stage:merge", nil},
+		{"new", []string{"dependency", "design", "factory-rules", "design"}, "Escalate", []string{"design", "factory-rules"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rr, act := DecideReview(in, contract.Review{Verdict: "merge", Risks: c.risks})
+			if got := describe(act); !strings.HasPrefix(got, c.want) {
+				t.Fatalf("got %s, want %s", got, c.want)
+			}
+			if !slices.Equal(rr.NewRisks, c.new) || rr.Verdict != "merge" {
+				t.Errorf("record %+v, want new risks %v and the merge verdict kept", rr, c.new)
+			}
+			if c.new != nil && (rr.Question == nil || act.(Escalate).Question != rr.Question) {
+				t.Errorf("no risk question: %+v", rr.Question)
 			}
 		})
 	}

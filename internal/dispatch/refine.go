@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -33,10 +32,6 @@ import (
 
 // RefineSchema is the JSON Schema of a refinement result.
 var RefineSchema = schema.For[contract.Refine]()
-
-// CharterPath is the repo's charter: what refinement's ideas may be about.
-// Without one, refinement does not run.
-func CharterPath(repo string) string { return filepath.Join(repo, ".factory", "charter.md") }
 
 // lastRefine is the last round in the repo's event log, read once and then
 // kept as this dispatcher writes new rounds.
@@ -82,7 +77,6 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
 // maybeRefine starts a refinement round when pipeline.RefineDue says so. It
 // runs after the tick's starts, so a round only takes a slot no bead wanted.
 func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
-	charter, _ := os.ReadFile(CharterPath(r.Path))
 	now := d.Now()
 	last := d.lastRefine(r)
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
@@ -92,7 +86,6 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		last = d.lastRefine(r)
 	}
 	n := pipeline.RefineNow{
-		Charter:  strings.TrimSpace(string(charter)) != "",
 		Fetched:  fetched,
 		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
 		FreeSlot: d.hasFreeSlot(r, ctrl),
@@ -108,8 +101,13 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	all = pipeline.Undropped(all) // the tick's drop step has them
+	brief, err := LoadBrief(ctx, r)
+	if err != nil {
+		d.logf("%s: refinement: %v", r.Name, err)
+		return
+	}
 	slots := min(ctrl.Cap, d.Global.RepoCap)
-	n.Fingerprint, n.ReadySlots = pipeline.Fingerprint(all, slots), pipeline.ReadySlots(all, slots)
+	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots, briefPrint(brief)), pipeline.QueueRoom(all, slots)
 	if !pipeline.RefineDue(n) {
 		return
 	}
@@ -130,26 +128,27 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	id := newID(runrec.RunPrefix+"refine-", now)
 	d.noteRefine(r, events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)})
 	d.startPlanning(r, func(ctx context.Context) {
-		d.refine(ctx, r, id, ws, string(charter), all, slots)
+		d.refine(ctx, r, id, ws, brief, all, slots)
 	})
 }
 
 // refine runs one round in the workspace ws, applies it, ends it in the event
 // log with the backlog's fingerprint as it is now (so its own writes do not
-// start another), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) {
-	notice, failure, res, applied := d.refineRound(ctx, r, id, ws, charter, all, slots)
+// start another) and the brief as the round read it (so a change made while
+// it ran starts the next), and sends the lead one short message.
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
+	notice, failure, res, applied := d.refineRound(ctx, r, id, ws, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
 	// A round that applied nothing (a failure, a limit, a stop) ends without
 	// a fingerprint: the next one starts after the hour even if the backlog
 	// did not change.
-	fp := "not applied"
+	fp := pipeline.NotApplied
 	if applied {
 		fp = "unread"
 		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
-			fp = pipeline.Fingerprint(now, slots)
+			fp = pipeline.Fingerprint(now, slots, briefPrint(brief))
 		}
 	}
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp}
@@ -174,8 +173,8 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
-	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots), Plan: pipeline.PlanSlots(all, slots)}
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
+	in := contract.RefineInput{Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.QueueRoom(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
@@ -193,7 +192,9 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter s
 		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
 	}
 	var notice *notify.Notice
+	var problem string
 	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		out, err := schema.Decode[contract.Refine](raw)
 		if err != nil {
 			return false, err
@@ -230,6 +231,14 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	var ready []string // the beads made ready, for the lead
 	skipped := 0
 	for _, m := range out.Moves {
+		if m.Action == "rate" {
+			if d.rate(ctx, r, id, m) {
+				done[m.Action]++
+			} else {
+				skipped++
+			}
+			continue
+		}
 		cur, s, err := r.read(ctx, m.ID)
 		if err != nil || pipeline.Hash(cur) != brief[m.ID].Hash {
 			skipped++
@@ -257,7 +266,8 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	}
 	for _, idea := range out.Ideas {
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
-			Priority: idea.Priority, Status: beads.StatusDeferred})
+			Priority: pipeline.Level(idea.Severity, idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
+			Labels: ideaLabels(idea.Rating)})
 		if err != nil {
 			d.logf("%s: refinement idea %q: %v", r.Name, idea.Title, err)
 			skipped++
@@ -275,12 +285,42 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 	return refineMessage(done, ready)
 }
 
+// ideaLabels are a new idea's rating labels.
+func ideaLabels(rt contract.Rating) []string {
+	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Severity, rt.Goal)
+	return add
+}
+
+// rate applies a rate move: the bead's rating labels alone, on a bead in the
+// backlog or in flight, guarded on its status; the next tick relevels it.
+func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.Move) bool {
+	cur, err := r.BD.Show(ctx, m.ID)
+	if err != nil || cur.Status == beads.StatusClosed {
+		return false
+	}
+	add, remove := pipeline.RatingLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	if len(add)+len(remove) == 0 {
+		return true
+	}
+	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, Add: add, Remove: remove}); err != nil {
+		if !errors.Is(err, beads.ErrGuard) {
+			d.logf("%s %s: refinement rate: %v", r.Name, m.ID, err)
+		}
+		return false
+	}
+	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + oneLine(m.Reason, 200)})
+	return true
+}
+
 // refineUpdate is a move as one guarded bd update: only while the bead has
 // the status it had when read, and nobody holds it.
 func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: cur.Status}
 	if s := m.Spec; s != nil {
-		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: s.Priority}
+		// The priority stays until the next tick computes it from the rating.
+		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: cur.Priority}
+		add, remove := pipeline.RatingLabels(cur, s.Severity, s.Goal)
+		u.Add, u.Remove = append(u.Add, add...), append(u.Remove, remove...)
 		size := "size:" + s.Size
 		for _, l := range []string{"size:s", "size:m"} {
 			if l != size && cur.Has(l) {
@@ -294,12 +334,26 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		case cur.Has(beads.TierAdvanced):
 			u.Remove = append(u.Remove, beads.TierAdvanced)
 		}
-		u.Add = append(u.Add, s.RiskLabels()...)
+		// The spec names every risk the change needs: one it no longer names
+		// is off.
+		// So is the lead's approval of it.
+		risks := s.RiskLabels()
+		for _, r := range beadtype.Risks {
+			if l := beadtype.RiskLabel(r.Name); cur.Has(l) && !slices.Contains(risks, l) {
+				u.Remove = append(u.Remove, l)
+				if a := beadtype.ApprovedLabel(r.Name); cur.Has(a) {
+					u.Remove = append(u.Remove, a)
+				}
+			}
+		}
+		u.Add = append(u.Add, risks...)
 	}
 	switch m.Action {
 	case "ready":
+		// Shaped: it joins the queue by itself unless it names a risk, which
+		// waits for the lead's yes.
 		u.Status = beads.StatusOpen
-		u.Add = append(u.Add, beads.StageImplement, pipeline.Refined)
+		u.Add = append(u.Add, beads.Ready, pipeline.Refined)
 	case "plan":
 		u.Add = append(u.Add, beads.Replan, pipeline.RefineSent)
 	case "defer":
@@ -325,7 +379,7 @@ const refineReady = 3
 // the event log. A round that changed nothing sends nothing.
 func refineMessage(done map[string]int, ready []string) *notify.Notice {
 	var parts []string
-	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"plan", "sent to the planner"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
+	for _, k := range []struct{ key, word string }{{"ready", "made ready"}, {"update", "updated"}, {"rate", "rated"}, {"plan", "sent to the planner"}, {"defer", "deferred"}, {"close", "closed"}, {"idea", "new ideas"}} {
 		if n := done[k.key]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, k.word))
 		}
@@ -347,9 +401,6 @@ func refineMessage(done map[string]int, ready []string) *notify.Notice {
 // the backlog-changed and hourly checks. The round still waits for a free
 // slot, and for a pause or usage limit to end.
 func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
-	if b, err := os.ReadFile(CharterPath(r.Path)); err != nil || strings.TrimSpace(string(b)) == "" {
-		return "", fmt.Errorf("%s has no %s, so refinement is off there", r.Name, filepath.Join(".factory", "charter.md"))
-	}
 	if _, err := ctrl.Update(func(c *config.Control) {
 		if !slices.Contains(c.Refine, r.Name) {
 			c.Refine = append(c.Refine, r.Name)

@@ -27,7 +27,7 @@ type RepoStatus struct {
 	Slot       int            // queued beads waiting for an agent slot
 	Dep        int            // queued beads waiting on an open dependency
 	Area       map[string]int // area -> queued beads waiting on its holder
-	Selectable int            // Backlog beads labelled ready, waiting for select
+	Selectable int            // shaped Backlog beads that name a risk, waiting for the lead's yes
 	Unplanned  int            // open beads with no stage, waiting for planning
 }
 
@@ -51,7 +51,7 @@ func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, h
 		if Unplanned(x) && !x.Has(beadtype.DropRequested) {
 			out.Unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 		}
-		if x.Has(beadtype.Ready) && x.Stage() == "" && x.Status != beadtype.StatusClosed {
+		if Shaped(x) && len(beadtype.Unapproved(x.Labels)) > 0 {
 			out.Selectable++
 		}
 		if !x.Has(beadtype.DropRequested) && (!Dispatchable(x) || x.Has(beadtype.NeedsHuman)) {

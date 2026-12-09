@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
@@ -67,7 +68,9 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err := d.cloneReview(ctx, r, b.ID, ws, head); err != nil {
 		return nil, nil, err
 	}
-	rules, _, err := r.Git.Show(ctx, head, "AGENTS.md")
+	// The rules come from the base branch, so a PR cannot rewrite its own
+	// review's.
+	rules, _, err := r.Git.Show(ctx, base, "AGENTS.md")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -96,6 +99,8 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		NextItem:  rh.NextItem,
 		Answer:    s.Answer,
 		Rules:     rules,
+		Allowed:   beadtype.RiskNames(b.Labels),
+		Limit:     d.Timeout,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {
@@ -126,9 +131,10 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 
 // cloneReview makes ws a new workspace cloned at head: the mirror gets head
 // as a branch of its own for the clone, so the review sees exactly the head
-// it judges whatever the PR's branch does meanwhile. The rules a run reads
-// (the repo's AGENTS.md; Claude Code loads CLAUDE.md by itself) come from
-// the host repo at head, not from the workspace.
+// it judges whatever the PR's branch does meanwhile. The rules the agents
+// load by themselves (CLAUDE.md, .claude/) are then put back as they are on
+// the base branch, so a PR cannot rewrite its own review's; the brief quotes
+// AGENTS.md from the base too.
 func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head string) error {
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		return err
@@ -141,8 +147,10 @@ func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head st
 	if err := r.syncMirror(ctx); err != nil {
 		return err
 	}
-	_, err := d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Cfg.Repo.DefaultBranch)
-	return err
+	if _, err := d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Cfg.Repo.DefaultBranch); err != nil {
+		return err
+	}
+	return d.Workspace.PinRules(ctx, r, ws, r.Cfg.Repo.DefaultBranch)
 }
 
 // passed names the checks that gate the review: the required ones, or every

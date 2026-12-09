@@ -13,27 +13,31 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 )
 
-// The board's columns, in order: a bead waits in the Backlog until the lead
-// selects it, then the factory builds it, and it is Done. The stage it is
-// at while building is its signal (Signal).
+// The six states a bead is in, as the board shows them: refinement shapes
+// it, the lead decides what only they can (Needs you), it waits shaped
+// (Later) or in the queue (Queued), the factory builds it, and it is Done.
+// Every other fact about it, such as the step of a build or what it waits
+// on, is a detail (Signal).
 const (
-	ColBacklog  = "backlog"
-	ColSelected = "selected"
+	ColNeedsYou = "needs-you"
+	ColShaping  = "shaping"
+	ColLater    = "later"
+	ColQueued   = "queued"
 	ColBuilding = "building"
 	ColDone     = "done"
 )
 
 // Columns are the board's columns in order.
-var Columns = []string{ColBacklog, ColSelected, ColBuilding, ColDone}
+var Columns = []string{ColNeedsYou, ColShaping, ColLater, ColQueued, ColBuilding, ColDone}
 
 // DoneFor is how long a closed bead stays in Done.
 const DoneFor = 7 * 24 * time.Hour
 
-// Column is the board column bead b shows in, "" for none: epics are only
-// names on their beads, and a bead closed longer than DoneFor has left the
-// board. A selected bead nobody has taken yet waits in Selected; once a run
-// takes it, it is Building until it closes.
-func Column(b *beadtype.Bead, now time.Time) string {
+// Column is the state bead b, with state s, is in at now; dropFailed says a
+// drop of it failed. "" is none: epics are only names on their beads, and a
+// bead closed longer than DoneFor has left the board. A shaped bead must be
+// the bead as bd show returns it, so its bar is checked whole.
+func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	switch {
 	case b.Type == "epic":
 		return ""
@@ -42,19 +46,39 @@ func Column(b *beadtype.Bead, now time.Time) string {
 			return ""
 		}
 		return ColDone
+	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested):
+		return ColNeedsYou
 	}
 	switch b.Stage() {
 	case "":
-		return ColBacklog
 	case beadtype.StageImplement:
 		if b.Assignee == "" {
-			return ColSelected
+			return ColQueued
 		}
 		return ColBuilding
 	case beadtype.StageChanges, beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge:
 		return ColBuilding
+	default:
+		return ""
 	}
-	return ""
+	switch {
+	case s.ReplanFailed != "", len(s.Planning) > 0, Shaped(b) && !joins(b):
+		return ColNeedsYou
+	case b.Status == beadtype.StatusDeferred, b.Has(beadtype.SetAside), Shaped(b):
+		return ColLater
+	}
+	return ColShaping
+}
+
+// joins reports whether shaped bead b joins the queue on its turn without
+// the lead: no risk left to approve, no branch to adopt, and a spec that
+// still meets the bar.
+func joins(b *beadtype.Bead) bool {
+	if !Queueable(b) {
+		return false
+	}
+	_, err := Selectable(b)
+	return err == nil
 }
 
 // ErrStale refuses the lead's select of a bead that changed since they saw
@@ -69,46 +93,55 @@ type BoardBead struct {
 	Priority int      `json:"priority"`
 	Size     string   `json:"size,omitempty"`
 	Column   string   `json:"column"`
-	Risks    []string `json:"risks,omitempty"`    // the lead's words for the risks it names
-	Waiting  bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
-	Dropping bool     `json:"dropping,omitempty"` // the lead asked to drop it
-	Holder   string   `json:"holder,omitempty"`   // the run or person holding it
-	Ready    bool     `json:"ready,omitempty"`    // the planner judged it ready
-	Parent   string   `json:"parent,omitempty"`   // its epic
-	Epic     string   `json:"epic,omitempty"`     // its epic's title
+	Risks    []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	// ToApprove are the lead's words for the risks it names that they have
+	// not approved yet.
+	ToApprove []string `json:"toApprove,omitempty"`
+	Waiting   bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
+	Dropping  bool     `json:"dropping,omitempty"` // the lead asked to drop it
+	// DropFailed: a drop of it failed, and it is still being dropped.
+	DropFailed bool   `json:"dropFailed,omitempty"`
+	Holder     string `json:"holder,omitempty"` // the run or person holding it
+	Ready      bool   `json:"ready,omitempty"`  // the planner judged it ready
+	// Shaped: refinement made it ready too, so it joins the queue by itself
+	// unless it names a risk.
+	Shaped bool   `json:"shaped,omitempty"`
+	Parent string `json:"parent,omitempty"` // its epic
+	Epic   string `json:"epic,omitempty"`   // its epic's title
 	// Questions counts the planner's questions waiting for the lead.
 	// Replanning: the planner is replanning it with the lead's answers;
 	// ReplanFailed is why the latest replan failed.
 	Questions    int    `json:"questions,omitempty"`
 	Replanning   bool   `json:"replanning,omitempty"`
 	ReplanFailed string `json:"replanFailed,omitempty"`
-	// Owner is whose turn a Backlog bead is (Owner).
+	// Owner is whose turn a bead with no stage is (Owner).
 	Owner string `json:"owner,omitempty"`
 	// Signal is the one thing the board says about it, and Needs that it
 	// waits on the lead: those go first, and only those stand out.
 	Signal string `json:"signal,omitempty"`
 	Tone   string `json:"tone,omitempty"`
 	Needs  bool   `json:"needs,omitempty"`
-	// Created is when it was filed, to break ties when ranking selectable beads.
+	// Created is when it was filed.
 	Created time.Time `json:"-"`
 	// Updated is when it last changed, to show the latest Done first.
 	Updated time.Time `json:"updated"`
-	// Selectable: the lead may select it now. Seen is its content as the
-	// board showed it; a select or guarded drop with another Seen is refused.
-	// NotWhy says why a ready bead cannot be selected.
+	// Selectable: the lead may put it in the queue now (Queue it, or Approve
+	// when it has risks to approve). Seen is its content as the board showed
+	// it; a move or guarded drop with another Seen is refused. NotWhy says
+	// why a ready bead cannot be queued.
 	Selectable bool   `json:"selectable,omitempty"`
 	Seen       string `json:"seen,omitempty"`
 	NotWhy     string `json:"notWhy,omitempty"`
+	// CanQueue: the lead may Queue it (Selectable, in Later or waiting on
+	// them only to adopt its branch). CanLater: the lead may say Not now.
+	CanQueue bool `json:"canQueue,omitempty"`
+	CanLater bool `json:"canLater,omitempty"`
 	// StaleParked: a parked Backlog bead untouched for StaleParkedFor.
 	StaleParked bool `json:"staleParked,omitempty"`
 	// WaitsOn are the open beads this bead waits on (blocks links), and Unlocks
 	// are the open beads waiting on it.
 	WaitsOn []Ref `json:"waitsOn,omitempty"`
 	Unlocks []Ref `json:"unlocks,omitempty"`
-	// Rank is a selectable Backlog bead's order (1 is next to select); Next is
-	// true for the top-ranked one.
-	Rank int  `json:"rank,omitempty"`
-	Next bool `json:"next,omitempty"`
 }
 
 // Signal tones.
@@ -119,37 +152,43 @@ const (
 	ToneQuiet = "quiet" // the factory is on it
 )
 
-// Signal is the one thing the board says about bead b, shown as v: what
+// Signal is the one detail the board says about bead b, shown as v: what
 // waits on the lead first, then what the factory is doing with it. needs
 // is whether it waits on the lead.
 func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	switch {
 	case v.Column == ColDone:
 		return "", "", false
+	case v.Dropping && v.DropFailed:
+		return "Drop failed", ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
 	case v.Waiting:
 		return "Answer needed", ToneAlarm, true
 	case v.ReplanFailed != "":
 		return "Replan failed", ToneAlarm, true
-	case v.Replanning:
-		return "With the planner", ToneQuiet, false
 	case v.Questions == 1:
 		return "1 question", ToneAsk, true
 	case v.Questions > 1:
 		return fmt.Sprintf("%d questions", v.Questions), ToneAsk, true
-	case v.Selectable && len(v.Risks) == 1:
-		return "Ready · 1 risk", ToneAct, true
-	case v.Selectable && len(v.Risks) > 1:
-		return fmt.Sprintf("Ready · %d risks", len(v.Risks)), ToneAct, true
-	case v.Selectable:
-		return "Ready", ToneAct, true
+	case v.Column == ColNeedsYou && len(v.ToApprove) == 1:
+		return "Approve · 1 risk", ToneAct, true
+	case v.Column == ColNeedsYou && len(v.ToApprove) > 1:
+		return fmt.Sprintf("Approve · %d risks", len(v.ToApprove)), ToneAct, true
+	case v.Column == ColNeedsYou && v.CanQueue:
+		return "Queue it to adopt its branch", ToneAct, true
+	case v.Column == ColNeedsYou && v.NotWhy != "":
+		return "Spec falls short", ToneAlarm, true
+	case v.Replanning:
+		return "With the planner", ToneQuiet, false
 	case v.StaleParked:
-		return "Parked · 2+ weeks", ToneQuiet, false
-	case v.Owner == OwnerParked:
-		return "Parked", ToneQuiet, false
-	case v.Owner == OwnerLead && v.Column == ColBacklog:
-		return "Not planned", ToneQuiet, false
+		return "Not now · 2+ weeks", ToneQuiet, false
+	case v.Column == ColLater && b.Has(beadtype.SetAside):
+		return "You said not now", ToneQuiet, false
+	case v.Column == ColLater && v.Shaped:
+		return "Waits for room", ToneQuiet, false
+	case v.Column == ColLater:
+		return "Set aside", ToneQuiet, false
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
@@ -174,28 +213,39 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
 		}
 	}
-	if col == ColBacklog {
+	if unstaged(b, col) {
 		s, _, err := LoadState(b) // an unreadable state shows no questions
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
 		if err == nil && StaleParked(b, s, now) {
 			v.StaleParked, v.Seen = true, Hash(b)
 		}
+		v.CanLater = b.Status != beadtype.StatusDeferred && !b.Has(beadtype.SetAside) && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
 	}
-	if col == ColBacklog && v.Ready {
+	if unstaged(b, col) && v.Ready {
 		if _, err := Selectable(b); err != nil {
 			v.NotWhy = err.Error()
 		} else {
 			v.Selectable, v.Seen = true, Hash(b)
+			// Queue it allows the risks it names, so in Later it needs no
+			// Approve first; in Needs you a risk is approved instead.
+			v.CanQueue = col == ColLater || col == ColNeedsYou && len(v.ToApprove) == 0 && b.Adopts() != ""
 		}
 	}
 	v.Signal, v.Tone, v.Needs = Signal(b, v)
 	return v
+}
+
+// unstaged reports whether b, shown in column col, has no stage yet: it is
+// shaped, waits shaped, or waits on the lead before it is queued.
+func unstaged(b *beadtype.Bead, col string) bool {
+	return b.Stage() == "" && col != ColDone && col != ""
 }
 
 // boardLinks builds the open-bead blocks graph from all: for each open
@@ -211,14 +261,18 @@ func boardLinks(all []beadtype.Bead) (open map[string]beadtype.Bead, waitsOn, un
 	}
 	waitsOn = map[string][]Ref{}
 	unlocks = map[string][]Ref{}
+	// A bead being dropped neither waits on nor unlocks anything.
 	for _, b := range open {
+		if b.Has(beadtype.DropRequested) {
+			continue
+		}
 		seen := map[string]bool{}
 		for _, dep := range b.Dependencies {
 			if dep.Type != "blocks" || dep.DependsOn == b.Parent || dep.DependsOn == b.ID || seen[dep.DependsOn] {
 				continue
 			}
 			target, ok := open[dep.DependsOn]
-			if !ok {
+			if !ok || target.Has(beadtype.DropRequested) {
 				continue
 			}
 			seen[dep.DependsOn] = true
@@ -251,8 +305,7 @@ func BeadLinks(id string, all []beadtype.Bead) (waitsOn, unlocks []Ref) {
 }
 
 // BoardDeps fills each open bead's WaitsOn and Unlocks from the blocks links
-// among open beads in all, and ranks the selectable Backlog beads using
-// RankBoard.
+// among open beads in all.
 func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	res := slices.Clone(board)
 	open, waitsOn, unlocks := boardLinks(all)
@@ -263,54 +316,7 @@ func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
 			res[i].Created = open[res[i].ID].CreatedAt
 		}
 	}
-	return RankBoard([][]BoardBead{res})[0]
-}
-
-func compareSelectable(a, b BoardBead) int {
-	blocked := func(x BoardBead) int {
-		if len(x.WaitsOn) > 0 {
-			return 1
-		}
-		return 0
-	}
-	return cmp.Or(
-		cmp.Compare(blocked(a), blocked(b)),
-		cmp.Compare(a.Priority, b.Priority),
-		cmp.Compare(len(b.Unlocks), len(a.Unlocks)),
-		a.Created.Compare(b.Created),
-		cmp.Compare(a.ID, b.ID),
-	)
-}
-
-// RankBoard ranks selectable Backlog beads across every repo on the board:
-// unblocked first, then lower priority number, then more open beads waiting on
-// it, then oldest (Created). It sets a board-wide Rank (1 is next to select)
-// and marks the top-ranked bead Next.
-func RankBoard(repos [][]BoardBead) [][]BoardBead {
-	out := make([][]BoardBead, len(repos))
-	type loc struct{ r, i int }
-	var selectable []loc
-	for r, bs := range repos {
-		out[r] = slices.Clone(bs)
-		for i := range out[r] {
-			out[r][i].Rank = 0
-			out[r][i].Next = false
-			if out[r][i].Column == ColBacklog && out[r][i].Selectable {
-				selectable = append(selectable, loc{r, i})
-			}
-		}
-	}
-	slices.SortFunc(selectable, func(a, b loc) int {
-		return cmp.Or(
-			compareSelectable(out[a.r][a.i], out[b.r][b.i]),
-			cmp.Compare(a.r, b.r),
-		)
-	})
-	for pos, at := range selectable {
-		out[at.r][at.i].Rank = pos + 1
-		out[at.r][at.i].Next = pos == 0
-	}
-	return out
+	return res
 }
 
 // Ref names another bead.
@@ -393,7 +399,7 @@ func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id 
 		bq.ID = s.QuestionID()
 		d.Question = &bq
 	}
-	if col == ColBacklog {
+	if unstaged(b, col) {
 		for _, q := range s.Planning {
 			d.Planning = append(d.Planning, boardQuestion(q))
 		}
@@ -424,7 +430,7 @@ func Replannable(b *beadtype.Bead) error {
 	case b.Status == beadtype.StatusClosed:
 		return errors.New("it is closed")
 	case b.Stage() != "":
-		return errors.New("you selected it; only dropping it is left")
+		return errors.New("it is queued or being built; only dropping it is left")
 	case b.Assignee != "":
 		return fmt.Errorf("%s holds it", b.Assignee)
 	case b.Has(beadtype.Replan):
@@ -547,7 +553,7 @@ func PlannerSince(evs []Entry) time.Time {
 
 // said is an event in the lead's words.
 var said = map[string]string{
-	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.RunStarted: "A run started",
+	events.BeadFiled: "Filed", events.BeadSelected: "You queued it", events.BeadQueued: "Joined the queue", events.BeadApproved: "You approved its risks", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",
@@ -560,7 +566,7 @@ var said = map[string]string{
 	events.DropFailed: "Dropping failed", events.BeadUnreadied: "No longer ready", events.RefineStarted: "Refinement started",
 	events.RefineMove: "Refined", events.RefineEnded: "Refinement ended", events.RefineNotes: "Refinement notes",
 	events.ReplanAsked: "Sent to the planner", events.ReplanStarted: "The planner started", events.BeadParked: "Parked",
-	events.ReplanEnded: "The planner ended",
+	events.ReplanEnded: "The planner ended", events.RunProblem: "The run reported a problem",
 }
 
 // History is a bead's events, in the lead's words, and its comments, newest
@@ -580,5 +586,14 @@ func History(evs, comments []Entry) []Entry {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int { return b.Time.Compare(a.Time) })
+	return out
+}
+
+// riskLabels are the labels of the named risks.
+func riskLabels(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = beadtype.RiskLabel(n)
+	}
 	return out
 }

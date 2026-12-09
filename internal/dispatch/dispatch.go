@@ -132,6 +132,9 @@ type Dispatcher struct {
 	// unobservedLast is, by repo, the stage:merge beads that failed to
 	// observe on its last tick (pipeline.MergeHeldNotice).
 	unobservedLast map[string][]string
+	// mainRed is, by repo, whether its default branch was red when last
+	// read: what confirms a broken bead for P0 (pipeline.Level).
+	mainRed map[string]bool
 	// Planning rounds going (backlog refinement and replan), by repo, and
 	// each repo's last refinement round.
 	planning   map[string]*planningRun
@@ -157,6 +160,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Now: time.Now, Control: config.DefaultControl(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
+		mainRed:        map[string]bool{},
 		planning:       map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 }

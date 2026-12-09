@@ -1,0 +1,170 @@
+package pipeline
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+)
+
+// A bead's priority is computed, not chosen. Refinement rates each bead it
+// shapes with two facts, its severity and the product brief's goal it
+// serves, and code turns them into a level (Level), writes it as the bead's
+// priority, and recomputes it whenever the facts around it change: the
+// brief's goals are reordered or removed, main turns red or green, or a bead
+// it blocks moves. A bead nobody rated keeps the priority it was filed with.
+
+// Severity labels: how bad the problem is. A bead carrying one is rated.
+const (
+	SeverityPrefix = "severity:"
+	// SeverityBroken: main or the factory is broken.
+	SeverityBroken = SeverityPrefix + "broken"
+	// SeverityBlocker: it blocks work people rely on now, with no way around.
+	SeverityBlocker = SeverityPrefix + "blocker"
+	// SeverityWorkaround: it costs something now, with a way around it.
+	SeverityWorkaround = SeverityPrefix + "workaround"
+	// SeverityNone: nothing is broken; it is an improvement.
+	SeverityNone = SeverityPrefix + "none"
+)
+
+// Severities are the severity names, worst first.
+var Severities = []string{"broken", "blocker", "workaround", "none"}
+
+// GoalPrefix labels the product brief goal a rated bead serves, by the
+// goal's id; a rated bead with none serves no goal.
+const GoalPrefix = "goal:"
+
+// PriorityPinned keeps the priority a person set: code does not compute it.
+const PriorityPinned = "priority:pinned"
+
+// Rated reports whether refinement rated b: it carries a severity.
+func Rated(b *beadtype.Bead) bool { return Severity(b) != "" }
+
+// Severity is b's severity name, "" when it is not rated.
+func Severity(b *beadtype.Bead) string {
+	for _, l := range b.Labels {
+		if s, ok := strings.CutPrefix(l, SeverityPrefix); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// GoalOf is the id of the goal b serves, "" for none.
+func GoalOf(b *beadtype.Bead) string {
+	for _, l := range b.Labels {
+		if g, ok := strings.CutPrefix(l, GoalPrefix); ok {
+			return g
+		}
+	}
+	return ""
+}
+
+// RatingLabels is the label change that gives b, rated or not, the rating
+// severity and goal ("" for none).
+func RatingLabels(b *beadtype.Bead, severity, goal string) (add, remove []string) {
+	want := []string{SeverityPrefix + severity}
+	if goal != "" {
+		want = append(want, GoalPrefix+goal)
+	}
+	for _, l := range b.Labels {
+		if (strings.HasPrefix(l, SeverityPrefix) || strings.HasPrefix(l, GoalPrefix)) && !slices.Contains(want, l) {
+			remove = append(remove, l)
+		}
+	}
+	for _, l := range want {
+		if !b.Has(l) {
+			add = append(add, l)
+		}
+	}
+	return add, remove
+}
+
+// Computed reports whether code computes b's priority: it is rated and no
+// one pinned it.
+func Computed(b *beadtype.Bead) bool { return Rated(b) && !b.Has(PriorityPinned) }
+
+// Goals is the product brief's goals as Level reads them: their ids, the
+// focus first.
+type Goals []string
+
+// Level is the priority severity and goal give a bead, before what it
+// blocks: P0 broken while main is red, P1 broken or a blocker, P2 the focus
+// goal, P3 another goal or a cost with a way around it, P4 the rest. A goal
+// no longer in the brief counts as none. Broken needs a check to confirm it
+// for P0: today that is main's CI being red.
+func Level(severity, goal string, goals Goals, mainRed bool) int {
+	switch {
+	case severity == "broken" && mainRed:
+		return 0
+	case severity == "broken" || severity == "blocker":
+		return 1
+	case goal != "" && len(goals) > 0 && goals[0] == goal:
+		return 2
+	case goal != "" && slices.Contains(goals, goal) || severity == "workaround":
+		return 3
+	}
+	return 4
+}
+
+// Levels is the priority of every not-closed bead of all whose priority
+// code computes (Computed), by id. A bead takes the best level of any open
+// bead it blocks, so work that unblocks a P1 is P1; a child of an epic with
+// no goal of its own takes the epic's.
+func Levels(all []beadtype.Bead, goals Goals, mainRed bool) map[string]int {
+	byID := map[string]*beadtype.Bead{}
+	for i := range all {
+		if all[i].Status != beadtype.StatusClosed {
+			byID[all[i].ID] = &all[i]
+		}
+	}
+	level := map[string]int{}
+	for id, b := range byID {
+		if !Computed(b) {
+			level[id] = b.Priority // as filed, or as a person set it
+			continue
+		}
+		goal := GoalOf(b)
+		if p, ok := byID[b.Parent]; goal == "" && ok && p.Type == "epic" {
+			goal = GoalOf(p)
+		}
+		level[id] = Level(Severity(b), goal, goals, mainRed)
+	}
+	// Each open bead passes its level to the beads it waits on, until
+	// nothing improves: levels only go down, so a cycle ends too.
+	for changed := true; changed; {
+		changed = false
+		for _, b := range byID {
+			for _, d := range b.Dependencies {
+				if d.Type != "blocks" || d.DependsOn == b.ID || d.DependsOn == b.Parent {
+					continue
+				}
+				dep, ok := byID[d.DependsOn]
+				if !ok || !Computed(dep) || level[b.ID] >= level[dep.ID] {
+					continue
+				}
+				level[dep.ID], changed = level[b.ID], true
+			}
+		}
+	}
+	out := map[string]int{}
+	for id, b := range byID {
+		if Computed(b) {
+			out[id] = level[id]
+		}
+	}
+	return out
+}
+
+// Relevel is the beads of all whose stored priority differs from the one
+// Levels computes, with the priority to write.
+func Relevel(all []beadtype.Bead, goals Goals, mainRed bool) map[string]int {
+	levels := Levels(all, goals, mainRed)
+	out := map[string]int{}
+	for i := range all {
+		if p, ok := levels[all[i].ID]; ok && p != all[i].Priority {
+			out[all[i].ID] = p
+		}
+	}
+	return out
+}

@@ -1,0 +1,71 @@
+package pipeline
+
+import (
+	"slices"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+)
+
+// Every bead joins the queue through refinement: a bead is shaped once
+// refinement made it ready (Refined), and a shaped bead that names no risk
+// joins the queue by itself, in fair-share order (Turns), while the queue
+// has room. One that names a risk waits for the lead's yes (Select). The queue
+// holds at most one bead that could start per run slot, so a spec is never
+// written long before it is built.
+
+// Shaped reports whether refinement made b ready and nothing has queued it:
+// ready, with no stage, open, and neither set aside nor waiting on anyone.
+func Shaped(b *beadtype.Bead) bool {
+	return b.Status == beadtype.StatusOpen && b.Type != "epic" && b.Stage() == "" && b.Assignee == "" &&
+		b.Has(beadtype.Ready) && b.Has(Refined) &&
+		!b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !b.Has(beadtype.Replan)
+}
+
+// Queueable reports whether shaped bead b joins the queue on its turn: the
+// lead approved every risk it names (Approve), and it adopts no branch
+// (adopting one asks GitHub, which the lead's select does).
+func Queueable(b *beadtype.Bead) bool {
+	return Shaped(b) && len(beadtype.Unapproved(b.Labels)) == 0 && b.Adopts() == ""
+}
+
+// queued reports whether b is in the queue and could start: given
+// stage:implement, not taken, not waiting on anyone, and not waiting on an
+// open bead (open lists the beads not closed).
+func queued(b *beadtype.Bead, open map[string]bool) bool {
+	return b.Status == beadtype.StatusOpen && b.Stage() == beadtype.StageImplement && b.Assignee == "" &&
+		!b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !waitsOnOpen(b, open)
+}
+
+// waitsOnOpen reports whether b waits on a bead in open (a blocks link).
+func waitsOnOpen(b *beadtype.Bead, open map[string]bool) bool {
+	return slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool {
+		return d.Type == "blocks" && d.DependsOn != b.Parent && d.DependsOn != b.ID && open[d.DependsOn]
+	})
+}
+
+// notClosed are the ids of the beads of all that are not closed.
+func notClosed(all []beadtype.Bead) map[string]bool {
+	open := map[string]bool{}
+	for _, b := range all {
+		if b.Status != beadtype.StatusClosed {
+			open[b.ID] = true
+		}
+	}
+	return open
+}
+
+// QueueRoom is how many beads refinement may make ready now: the repo's run
+// slots, less the beads in the queue that could start and the shaped beads
+// waiting to join it or for the lead's yes. A bead that waits on another
+// does not count. A shaped bead joining the queue leaves it as it was; a
+// start frees one.
+func QueueRoom(all []beadtype.Bead, slots int) int {
+	open, n := notClosed(all), 0
+	for i := range all {
+		b := &all[i]
+		if (queued(b, open) || Shaped(b)) && !waitsOnOpen(b, open) {
+			n++
+		}
+	}
+	return max(0, slots-n)
+}

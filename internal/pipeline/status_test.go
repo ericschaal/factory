@@ -185,13 +185,14 @@ func TestStatus(t *testing.T) {
 		{
 			name: "selectable count",
 			all: []beadtype.Bead{
-				{ID: "b-1", Title: "Ready open", Status: "open", Labels: []string{beadtype.Ready}},
-				{ID: "b-2", Title: "Ready deferred", Status: "deferred", Labels: []string{beadtype.Ready}},
-				{ID: "b-3", Title: "Ready closed", Status: "closed", Labels: []string{beadtype.Ready}},
+				{ID: "b-1", Title: "Shaped, a risk", Status: "open", Labels: []string{beadtype.Ready, Refined, beadtype.RiskLabel("security")}},
+				{ID: "b-2", Title: "Shaped, no risk", Status: "open", Labels: []string{beadtype.Ready, Refined}},
+				{ID: "b-3", Title: "Not shaped, a risk", Status: "open", Labels: []string{beadtype.Ready, beadtype.RiskLabel("security")}},
 				{ID: "b-4", Title: "Ready in stage", Status: "open", Labels: []string{beadtype.Ready, beadtype.StageImplement}},
+				{ID: "b-5", Title: "Shaped, a risk, closed", Status: "closed", Labels: []string{beadtype.Ready, Refined, beadtype.RiskLabel("security")}},
 			},
 			ready: map[string]bool{"b-4": true},
-			want:  RepoStatus{Selectable: 2, Slot: 1},
+			want:  RepoStatus{Selectable: 1, Slot: 1},
 		},
 		{
 			name: "unplanned count",

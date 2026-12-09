@@ -1,13 +1,15 @@
 # Backlog refinement brief
 
-Nothing else is going: you may make up to 2 beads ready this round, to keep every run slot busy.
+The queue has room for 2: you may make up to 2 beads ready this round.
 
 The planner or the lead still has the beads you sent the planner: send none this round.
 
-## Charter
+## Product brief
 
-1. Keep the CLI's error messages clear and consistent.
-2. Keep CI fast and easy to read on failure.
+A small command-line tool.
+
+- Focus goal `clear-errors`: Keep the CLI's error messages clear and consistent. Done when: every command's error names the flag or file at fault.
+- Goal `fast-ci`: Keep CI fast and easy to read on failure. Done when: a failing CI run names the failing test in its log.
 
 ## Backlog (1 beads you may touch)
 

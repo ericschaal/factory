@@ -104,7 +104,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.Workspace.RepoDir(beadWS(r, b.ID)),
 		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
-		StoppedModel: stoppedModel, Start: start,
+		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
 	}
 	if pr != nil && pr.State == github.PROpen {
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
@@ -282,7 +282,7 @@ func (j *implementJob) state(ctx context.Context, d *Dispatcher, r *Repo) (contr
 // and opens the PR or rewrites its body and answers the review on it.
 func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
 	r, in, out := lr.repo, j.In, j.out
-	filed, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered)
+	filed, discovered, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered, s.Discovered)
 	if err != nil {
 		return err
 	}
@@ -314,7 +314,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
-		Handoff: handoff, Question: question, Implement: &out}
+		Handoff: handoff, Question: question, Implement: &out, Discovered: discovered}
 	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
 		return err
 	}
@@ -370,24 +370,32 @@ func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string)
 	return in.PR.URL, nil
 }
 
-// fileDiscovered files the run's discovered beads, skipping a title already
-// filed, so a repeated apply files each once. They wait for planning: no
-// stage label. It returns their ids.
-func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, specs []contract.BeadSpec) ([]string, error) {
+// fileDiscovered files the run's discovered beads, skipping a title an
+// earlier round of the bead filed (known, from its state), whatever that
+// bead is called now, and a title any bead has, so a repeated apply files
+// each once. They wait for planning: no stage label. It returns their ids,
+// and the ones it filed for the record.
+func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, specs []contract.BeadSpec, known map[string]string) ([]string, []runrec.Filed, error) {
 	if len(specs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	have := map[string]string{}
 	for _, b := range all {
 		have[strings.ToLower(b.Title)] = b.ID
 	}
 	var ids []string
+	var filed []runrec.Filed
 	for _, s := range specs {
-		if id, ok := have[strings.ToLower(s.Title)]; ok {
+		key := strings.ToLower(s.Title)
+		if id, ok := known[key]; ok {
+			ids = append(ids, id)
+			continue
+		}
+		if id, ok := have[key]; ok {
 			ids = append(ids, id)
 			continue
 		}
@@ -398,10 +406,12 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 		id, err := r.BD.File(ctx, actorDispatcher, beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
 			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ids = append(ids, id)
+		filed = append(filed, runrec.Filed{Title: s.Title, ID: id})
+		have[key] = id
 		_ = r.Log.Add(eventFiled(id, s.Title, from))
 	}
-	return ids, nil
+	return ids, filed, nil
 }

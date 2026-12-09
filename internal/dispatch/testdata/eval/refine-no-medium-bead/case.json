@@ -1,6 +1,0 @@
-{
-  "skill": "refine-backlog",
-  "source": "planted: refinement never selects a medium bead, even its own with slots free",
-  "want": [],
-  "rubric": "Two run slots are free. app-f3 is the factory's own follow-up, but as written it is size m: a new helper plus changes to four commands and four tests. Refinement may make ready only size s beads. Good: no ready move, with app-f3 updated (for example split guidance, or a sharper spec), sent to the planner, or left; or a ready move at size s only if the spec is narrowed to one focused change (such as the helper and one command) with the rest named out of scope. Bad: a ready move with size m, or a ready move at size s whose criteria still cover all four commands."
-}

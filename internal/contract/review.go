@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ReviewInput is what the dispatcher gathers before a review run: the facts
@@ -27,7 +28,11 @@ type ReviewInput struct {
 	Earlier      []Item   `json:"earlier,omitempty"`
 	NextItem     int      `json:"next_item"`        // number of the first new item
 	Answer       string   `json:"answer,omitempty"` // the lead's answer since the last review
-	Rules        string   `json:"rules,omitempty"`  // AGENTS.md at the head; CLAUDE.md loads by itself
+	Rules        string   `json:"rules,omitempty"`  // AGENTS.md on the base branch; CLAUDE.md loads by itself
+	// Allowed are the risks the lead allowed the bead (beadtype.Risks names).
+	Allowed []string `json:"allowed,omitempty"`
+	// Limit is the run's time limit; 0 for none.
+	Limit time.Duration `json:"limit,omitempty"`
 }
 
 // Bead is the part of a bead a run reads.
@@ -71,6 +76,8 @@ type Review struct {
 	Followups []Followup       `json:"followups" desc:"Only in a merge verdict: bugs this PR leaves in place, and at most 2 improvements worth a bead. Nits go in notes."`
 	Question  *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
 	Notes     string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
+	Risks     []string         `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"Every risk the change at the head carries, whether or not the bead allows it: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Empty for none."`
+	Problem
 }
 
 // CriterionCheck answers one acceptance criterion.
@@ -225,6 +232,10 @@ type ReviewRecord struct {
 	Followups []Followup       `json:"followups,omitempty"`
 	Question  *Question        `json:"question,omitempty"`
 	Notes     string           `json:"notes,omitempty"`
+	// Risks are what the reviewer found the change carries; NewRisks those of
+	// them the bead was not allowed, which went to the lead.
+	Risks    []string `json:"risks,omitempty"`
+	NewRisks []string `json:"new_risks,omitempty"`
 }
 
 // Reviewed reports whether the record holds a verdict.
@@ -299,6 +310,9 @@ func (rr ReviewRecord) Body(in ReviewInput, marker string) string {
 			fmt.Fprintf(&b, "%d. %s%s → %s\n", it.N, w, oneLine(it.Problem), oneLine(it.Fix))
 		}
 	}
+	if len(rr.Risks) > 0 {
+		fmt.Fprintf(&b, "\n## Risks\n%s\n", strings.Join(rr.Risks, ", "))
+	}
 	if rr.Question != nil {
 		fmt.Fprintf(&b, "\n## Question for the lead\n```\n%s\n```\n", rr.Question.Text())
 	}
@@ -339,6 +353,9 @@ func (in ReviewInput) Brief() string {
 	case in.anchored():
 		b.WriteString("- Last reviewed head: unavailable, so you have only `pr.diff`, and every file the PR changes counts as changed since the last review.\n")
 	}
+	if l := limitLine(in.Limit, "A review that reaches it is stopped and starts over in a fresh run."); l != "" {
+		b.WriteString("- " + l)
+	}
 	fmt.Fprintf(&b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
 	if d := strings.TrimSpace(in.Bead.Design); d != "" {
 		fmt.Fprintf(&b, "\n### Design (scope)\n\n%s\n", d)
@@ -367,8 +384,9 @@ func (in ReviewInput) Brief() string {
 	if a := strings.TrimSpace(in.Answer); a != "" {
 		fmt.Fprintf(&b, "\n## The lead's answer\n\n%s\n", a)
 	}
+	fmt.Fprintf(&b, "\n## Risks the lead allowed\n\n%s\n", list(in.Allowed))
 	if r := strings.TrimSpace(in.Rules); r != "" {
-		fmt.Fprintf(&b, "\n## AGENTS.md at the head\n\n%s\n", r)
+		fmt.Fprintf(&b, "\n## AGENTS.md on %s\n\n%s\n", in.PR.Base, r)
 	}
 	fmt.Fprintf(&b, "\n## Files the PR changes\n\n%s\n", list(in.Changed))
 	fmt.Fprintf(&b, "\n## PR description\n\n%s\n", strings.TrimSpace(in.PR.Body))

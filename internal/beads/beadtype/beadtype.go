@@ -36,16 +36,19 @@ const (
 	TierAdvanced = "tier:advanced"
 )
 
-// Risks are what a planned bead may need the lead to allow, each with the
-// words the lead reads: the planner names them, and queueing the bead allows
-// them. The factory writes the words, not the planner, so a risk cannot be
-// softened in the telling.
+// Risks are what a change may need the lead to allow, each with the words
+// the lead reads: the planner and refinement name them on a bead, queueing
+// the bead allows them, and the reviewer names those the change at the PR's
+// head carries. The factory writes the words, not the agents, so a risk
+// cannot be softened in the telling.
 var Risks = []struct{ Name, Words string }{
+	{"factory-rules", "changes the rules the agents follow"},
 	{"ci-workflows", "changes CI workflows, which run with the repository's secrets"},
 	{"stored-data", "changes or migrates stored data"},
-	{"dependency", "adds a dependency"},
-	{"security", "touches security"},
+	{"dependency", "adds or upgrades a dependency"},
+	{"security", "touches security: auth, secrets or permissions"},
 	{"deletes-data", "deletes data"},
+	{"design", "restructures code, or drifts from the goal"},
 }
 
 // AllowWorkflows is the bead label that lets a run's change touch .github/:
@@ -58,6 +61,35 @@ func RiskLabel(risk string) string {
 		return AllowWorkflows
 	}
 	return "risk:" + risk
+}
+
+// ApprovedLabel marks risk as approved by the lead, on a bead that names it.
+func ApprovedLabel(risk string) string { return "approved:" + risk }
+
+// Unapproved are the names of the risks a bead's labels carry that the lead
+// has not approved.
+func Unapproved(labels []string) []string {
+	return slices.DeleteFunc(RiskNames(labels), func(r string) bool { return slices.Contains(labels, ApprovedLabel(r)) })
+}
+
+// RiskLabels are the labels of every risk.
+func RiskLabels() []string {
+	var out []string
+	for _, r := range Risks {
+		out = append(out, RiskLabel(r.Name))
+	}
+	return out
+}
+
+// RiskNames are the names of the risks a bead's labels carry.
+func RiskNames(labels []string) []string {
+	var out []string
+	for _, r := range Risks {
+		if slices.Contains(labels, RiskLabel(r.Name)) {
+			out = append(out, r.Name)
+		}
+	}
+	return out
 }
 
 // RiskWords are the lead's words for the risks a bead's labels carry.

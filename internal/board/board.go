@@ -31,6 +31,9 @@ type Repo interface {
 	// Select is the lead's yes on a Backlog bead as they saw it (seen); a
 	// bead that changed since is refused with pipeline.ErrStale.
 	Select(ctx context.Context, id, seen string) (string, error)
+	// Approve is the lead's yes to the risks a shaped bead names, as they
+	// saw it (seen): it then joins the queue on its turn.
+	Approve(ctx context.Context, id, seen string) (string, error)
 	// Bead is one bead in full.
 	Bead(ctx context.Context, id string) (pipeline.BeadDetail, error)
 	// Answer answers question qid of a bead waiting on the lead: with an
@@ -106,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/board", s.keyed(s.board))
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/select", s.keyed(s.posted(s.selectBead)))
+	mux.HandleFunc("POST /api/approve", s.keyed(s.posted(s.approve)))
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
 	mux.HandleFunc("POST /api/drop-many", s.keyed(s.posted(s.dropMany)))
 	mux.HandleFunc("GET /api/bead", s.keyed(s.bead))
@@ -182,8 +186,7 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if s.cached == nil || time.Since(s.at) > fresh {
 		v := View{Columns: pipeline.Columns}
-		byRepo := make([][]pipeline.BoardBead, len(s.names))
-		for i, n := range s.names {
+		for _, n := range s.names {
 			bs, err := s.repos[n].Beads(r.Context())
 			rb := RepoBeads{Name: n, Beads: bs}
 			if err != nil {
@@ -193,10 +196,6 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 				rb.Beads = []pipeline.BoardBead{}
 			}
 			v.Repos = append(v.Repos, rb)
-			byRepo[i] = rb.Beads
-		}
-		for i, ranked := range pipeline.RankBoard(byRepo) {
-			v.Repos[i].Beads = ranked
 		}
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -311,15 +310,24 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) (Repo, move, bool)
 }
 
 func (s *Server) selectBead(w http.ResponseWriter, r *http.Request) {
+	s.seenMove(w, r, "select", Repo.Select)
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
+	s.seenMove(w, r, "approve", Repo.Approve)
+}
+
+// seenMove makes a move that needs the bead as the lead saw it.
+func (s *Server) seenMove(w http.ResponseWriter, r *http.Request, name string, move func(Repo, context.Context, string, string) (string, error)) {
 	repo, m, ok := s.read(w, r)
 	if !ok {
 		return
 	}
 	if m.Seen == "" {
-		reply(w, http.StatusBadRequest, result{Error: "select needs the bead as you saw it"})
+		reply(w, http.StatusBadRequest, result{Error: name + " needs the bead as you saw it"})
 		return
 	}
-	msg, err := repo.Select(r.Context(), m.ID, m.Seen)
+	msg, err := move(repo, r.Context(), m.ID, m.Seen)
 	s.stale()
 	switch {
 	case errors.Is(err, pipeline.ErrStale):

@@ -299,6 +299,8 @@ exit 1
 				"list --json --brief -n 0",
 				"list --json --brief -n 0 --status open,blocked",
 				"list --json --brief -n 0 --status open,blocked,deferred --label " + beads.Replan,
+				// A slot is free, so refinement reads the backlog in full.
+				"list --json -n 0 --status open,in_progress,blocked,deferred",
 			}
 			if !slices.Equal(lists, want) {
 				t.Errorf("lists %q, want %q", lists, want)
