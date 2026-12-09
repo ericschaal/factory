@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answer, approve, bead, drop, park, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
   import { rereads } from "./panel";
   import { untrack } from "svelte";
@@ -87,13 +87,13 @@
   const pickOf = (i: number, q: Question) => picks[i] ?? q.pick;
 
   // What sending the picks does: an option that closes wins over one that
-  // parks, and either over planning (pipeline.PlanSend).
-  function outcome(qs: Question[]): "close" | "park" | "" {
+  // sets it for later (then: park), and either over planning (pipeline.PlanSend).
+  function outcome(qs: Question[]): "close" | "later" | "" {
     const thens = qs.map((q, i) => q.options.find((o) => o.letter === pickOf(i, q))?.then);
-    return thens.includes("close") ? "close" : thens.includes("park") ? "park" : "";
+    return thens.includes("close") ? "close" : thens.includes("park") ? "later" : "";
   }
-  const sendLabel = { close: "Close it", park: "Not now", "": "Send to planner" };
-  // On the last round only an answer that parks or closes goes through.
+  const sendLabel = { close: "Close it", later: "Not now", "": "Send to planner" };
+  // On the last round only an answer that sets it for later or closes it goes through.
   const spent = $derived(!!d?.lastRound && outcome(d.planning ?? []) === "");
   const changed = $derived(Object.keys(picks).length > 0);
 
@@ -255,7 +255,7 @@
           </button>
         </div>
       </section>
-    {:else if d.column === "later" && d.canQueue && !d.selectable}
+    {:else if d.column === "later" && d.canQueue && !d.meetsBar}
       <section class="act">
         <h3>Later</h3>
         <p class="lede">Queue it sends it to be shaped; it then joins the queue by itself. A risk it names still waits for your Approve.</p>
@@ -293,7 +293,7 @@
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>
       {/if}
-    {:else if d.column === "needs-you" && d.selectable && d.toApprove?.length}
+    {:else if d.column === "needs-you" && d.meetsBar && d.toApprove?.length}
       <section class="act tone-act">
         <h3>Approve its risks</h3>
         <p class="lede">Approving lets it:</p>
@@ -369,7 +369,7 @@
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
         {#if d.canLater && !dropping}
-          <button class="quiet" disabled={busy} onclick={() => d && act(() => park(repo, d!))}>Not now</button>
+          <button class="quiet" disabled={busy} onclick={() => d && act(() => later(repo, d!))}>Not now</button>
         {/if}
         {#if dropping}
           <p>Drop “{d.title}”? It stops all work on it.</p>

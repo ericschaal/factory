@@ -113,8 +113,8 @@ func InPipeline(label string) bool {
 }
 
 // A Backlog bead (a bead with no stage) the planner judged to meet the bar
-// carries Ready: the lead may select it into the pipeline. One that adopts
-// a branch on select also carries AdoptLabel(the branch).
+// carries Ready: the lead may queue it. One that adopts
+// a branch when queued also carries AdoptLabel(the branch).
 const (
 	Ready = "ready"
 	adopt = "adopt:"
@@ -125,12 +125,12 @@ const (
 // until it has, nothing else plans it.
 const Replan = "replan"
 
-// SetAside marks a Backlog bead the lead set aside, by parking it or taking
+// SetAside marks a Backlog bead the lead set aside, by saying Not now or taking
 // it back from the planner: refinement leaves it until the lead sends it to
 // the planner again.
 const SetAside = "set-aside"
 
-// AdoptLabel is the label naming the branch a bead adopts when selected.
+// AdoptLabel is the label naming the branch a bead adopts when queued.
 func AdoptLabel(branch string) string { return adopt + branch }
 
 // Bead is the part of `bd show --json` the dispatcher reads.
@@ -188,7 +188,7 @@ func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "a
 // ModelOverride returns the model: label value, "" if none.
 func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
 
-// Adopts is the branch the bead adopts when selected, "" for none.
+// Adopts is the branch the bead adopts when queued, "" for none.
 func (b *Bead) Adopts() string { return strings.TrimPrefix(b.prefixed(adopt), adopt) }
 
 func (b *Bead) prefixed(p string) string {

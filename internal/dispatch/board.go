@@ -23,7 +23,7 @@ type boardRepo struct{ *Repo }
 func (b boardRepo) Name() string { return b.Repo.Name }
 
 // Beads are r's beads by state. Non-closed beads are read in full so the
-// board checks the whole bar and hashes the same content Select, Approve and
+// board checks the whole bar and hashes the same content Queue, Approve and
 // guarded Drop compare; closed beads are read in brief for recent Done, epic
 // titles and links.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
@@ -77,8 +77,8 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	return pipeline.BoardDeps(out, all), nil
 }
 
-func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) {
-	return Select(ctx, b.Repo, id, seen)
+func (b boardRepo) Queue(ctx context.Context, id, seen string) (string, error) {
+	return Queue(ctx, b.Repo, id, seen)
 }
 
 func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error) {
@@ -167,8 +167,8 @@ func (b boardRepo) TakeBack(ctx context.Context, id string) (string, error) {
 	return CancelReplan(ctx, b.Repo, id)
 }
 
-func (b boardRepo) Park(ctx context.Context, id, seen string) (string, error) {
-	return Park(ctx, b.Repo, id, seen)
+func (b boardRepo) Later(ctx context.Context, id, seen string) (string, error) {
+	return Later(ctx, b.Repo, id, seen)
 }
 
 func (b boardRepo) Drop(ctx context.Context, id, seen string) (string, error) {

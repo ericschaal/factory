@@ -192,7 +192,7 @@ func TestE2EBoardDeps(t *testing.T) {
 	}
 }
 
-func TestBoardStaleParkedWithFakeBD(t *testing.T) {
+func TestBoardStaleLaterWithFakeBD(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	updates := filepath.Join(dir, "updates.log")
@@ -212,7 +212,7 @@ case "$1" in
 [
   {"id":"b-stale","title":"Old follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
   {"id":"b-race","title":"Raced follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
-  {"id":"b-fresh","title":"Recent parked","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
+  {"id":"b-fresh","title":"Recent later","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
 ]
 JSON
         ;;
@@ -240,7 +240,7 @@ JSON
         echo '[{"id":"b-race","title":"Raced follow-up","description":"raced body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
         ;;
       b-fresh)
-        echo '[{"id":"b-fresh","title":"Recent parked","description":"fresh body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
+        echo '[{"id":"b-fresh","title":"Recent later","description":"fresh body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
         ;;
       *) exit 1 ;;
     esac
@@ -270,12 +270,12 @@ esac
 	for _, b := range got {
 		byID[b.ID] = b
 	}
-	if b := byID["b-stale"]; !b.StaleParked || b.Seen == "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-stale = %+v, want StaleParked with Seen", b)
+	if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" || b.Owner != pipeline.OwnerLater {
+		t.Fatalf("b-stale = %+v, want StaleLater with Seen", b)
 	}
 	// Every bead in Later may be queued, so it too is read in full for Seen.
-	if b := byID["b-fresh"]; b.StaleParked || !b.CanQueue || b.Seen == "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-fresh = %+v, want non-stale parked, with Queue it and Seen", b)
+	if b := byID["b-fresh"]; b.StaleLater || !b.CanQueue || b.Seen == "" || b.Owner != pipeline.OwnerLater {
+		t.Fatalf("b-fresh = %+v, want non-stale in Later, with Queue it and Seen", b)
 	}
 
 	// Matching Seen drops with status/assignee guards and logs drop.requested.
@@ -328,13 +328,13 @@ func TestE2EDropSeen(t *testing.T) {
 		}
 		return id
 	}
-	keep := fileDeferred("Changed parked bead")
-	drop := fileDeferred("Untouched parked bead")
+	keep := fileDeferred("Changed bead in Later")
+	drop := fileDeferred("Untouched bead in Later")
 	seenKeep := pipeline.Hash(h.show(keep))
 	seenDrop := pipeline.Hash(h.show(drop))
 
 	// Edit keep after the board loaded it.
-	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed parked bead (edited)", Description: "follow-up", Priority: 3}}); err != nil {
+	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed bead in Later (edited)", Description: "follow-up", Priority: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := board.Drop(h.ctx, keep, seenKeep); !errors.Is(err, pipeline.ErrStale) {
@@ -388,14 +388,14 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 	if b := find(); b.Column != pipeline.ColNeedsYou || len(b.ToApprove) != 1 || !b.CanLater {
 		t.Fatalf("shaped with a risk: %+v", b)
 	}
-	if _, err := board.Park(h.ctx, id, find().Seen); err != nil {
+	if _, err := board.Later(h.ctx, id, find().Seen); err != nil {
 		t.Fatal(err)
 	}
 	b := find()
 	if b.Column != pipeline.ColLater || !b.CanQueue || b.CanLater {
 		t.Fatalf("after not now: %+v", b)
 	}
-	if _, err := board.Select(h.ctx, id, b.Seen); err != nil {
+	if _, err := board.Queue(h.ctx, id, b.Seen); err != nil {
 		t.Fatal(err)
 	}
 	if b := find(); b.Column != pipeline.ColQueued {
@@ -497,11 +497,11 @@ esac
 		if !slices.Equal(callsOne, wantCalls) {
 			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
 		}
-		if b := byID["b-ready-1"]; !b.Selectable || b.Seen == "" || b.Epic != "Closed epic" {
-			t.Errorf("b-ready-1 = %+v, want Selectable with Seen and closed epic title", b)
+		if b := byID["b-ready-1"]; !b.MeetsBar || b.Seen == "" || b.Epic != "Closed epic" {
+			t.Errorf("b-ready-1 = %+v, want MeetsBar with Seen and closed epic title", b)
 		}
-		if b := byID["b-stale"]; !b.StaleParked || b.Seen == "" {
-			t.Errorf("b-stale = %+v, want StaleParked with Seen", b)
+		if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" {
+			t.Errorf("b-stale = %+v, want StaleLater with Seen", b)
 		}
 		if b, ok := byID["b-done"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" {
 			t.Errorf("b-done = %+v (present=%v), want recent Done with closed epic title", b, ok)
@@ -518,8 +518,8 @@ esac
 		}
 		for i := 1; i <= 5; i++ {
 			id := fmt.Sprintf("b-ready-%d", i)
-			if b := byID[id]; !b.Selectable || b.Seen == "" {
-				t.Errorf("%s = %+v, want Selectable with Seen", id, b)
+			if b := byID[id]; !b.MeetsBar || b.Seen == "" {
+				t.Errorf("%s = %+v, want MeetsBar with Seen", id, b)
 			}
 		}
 	})
@@ -611,26 +611,26 @@ esac
 			if !ok {
 				t.Fatalf("%s missing from board", id)
 			}
-			if b.Seen != want.Seen || b.Ready != want.Ready || b.Selectable != want.Selectable ||
-				b.NotWhy != want.NotWhy || b.StaleParked != want.StaleParked || b.Column != want.Column ||
+			if b.Seen != want.Seen || b.Ready != want.Ready || b.MeetsBar != want.MeetsBar ||
+				b.NotWhy != want.NotWhy || b.StaleLater != want.StaleLater || b.Column != want.Column ||
 				b.Questions != want.Questions || b.Owner != want.Owner || b.Signal != want.Signal {
 				t.Errorf("board = %+v\nwant from show = %+v", b, want)
 			}
 		})
 	}
-	if byID["b-ready"].Seen == "" || !byID["b-ready"].Ready || !byID["b-ready"].Selectable {
+	if byID["b-ready"].Seen == "" || !byID["b-ready"].Ready || !byID["b-ready"].MeetsBar {
 		t.Errorf("b-ready = %+v, want ready and selectable with hash", byID["b-ready"])
 	}
-	if byID["b-short"].NotWhy == "" || !byID["b-short"].Ready || byID["b-short"].Selectable {
+	if byID["b-short"].NotWhy == "" || !byID["b-short"].Ready || byID["b-short"].MeetsBar {
 		t.Errorf("b-short = %+v, want ready with NotWhy reasons", byID["b-short"])
 	}
-	if byID["b-stale"].Seen == "" || !byID["b-stale"].StaleParked {
-		t.Errorf("b-stale = %+v, want stale-parked with hash", byID["b-stale"])
+	if byID["b-stale"].Seen == "" || !byID["b-stale"].StaleLater {
+		t.Errorf("b-stale = %+v, want stale in Later with hash", byID["b-stale"])
 	}
 }
 
 // TestE2EBoardListFullMatchesShow checks against real bd that ListFull carries
-// every field pipeline.Hash, pipeline.Selectable and pipeline.LoadState read.
+// every field pipeline.Hash, pipeline.QueueStage and pipeline.LoadState read.
 func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	h := newHarness(t, 0, false)
 	readyID, err := h.bd.File(h.ctx, "eric", beads.Spec{
@@ -687,10 +687,10 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 			if pipeline.Hash(&fromList) != pipeline.Hash(fromShow) {
 				t.Errorf("Hash(ListFull) = %s, Hash(Show) = %s", pipeline.Hash(&fromList), pipeline.Hash(fromShow))
 			}
-			stageList, errList := pipeline.Selectable(&fromList)
-			stageShow, errShow := pipeline.Selectable(fromShow)
+			stageList, errList := pipeline.QueueStage(&fromList)
+			stageShow, errShow := pipeline.QueueStage(fromShow)
 			if stageList != stageShow || fmt.Sprint(errList) != fmt.Sprint(errShow) {
-				t.Errorf("Selectable(ListFull) = (%q, %v), Selectable(Show) = (%q, %v)", stageList, errList, stageShow, errShow)
+				t.Errorf("QueueStage(ListFull) = (%q, %v), QueueStage(Show) = (%q, %v)", stageList, errList, stageShow, errShow)
 			}
 			sList, okList, eList := pipeline.LoadState(&fromList)
 			sShow, okShow, eShow := pipeline.LoadState(fromShow)

@@ -1,5 +1,5 @@
 // Package board serves the lead's board: every repo's beads by column, live,
-// with the lead's two moves, select and drop. It listens on the loopback
+// with the lead's moves on them. It listens on the loopback
 // interface only, and every call that reads beads or moves one carries a
 // key that only the terminal that started it printed.
 package board
@@ -28,9 +28,9 @@ type Repo interface {
 	Name() string
 	// Beads are the repo's beads on the board.
 	Beads(ctx context.Context) ([]pipeline.BoardBead, error)
-	// Select is the lead's yes on a Backlog bead as they saw it (seen); a
-	// bead that changed since is refused with pipeline.ErrStale.
-	Select(ctx context.Context, id, seen string) (string, error)
+	// Queue is the lead's Queue it on a Backlog bead as they saw it (seen);
+	// a bead that changed since is refused with pipeline.ErrStale.
+	Queue(ctx context.Context, id, seen string) (string, error)
 	// Approve is the lead's yes to the risks a shaped bead names, as they
 	// saw it (seen): it then joins the queue on its turn.
 	Approve(ctx context.Context, id, seen string) (string, error)
@@ -44,9 +44,9 @@ type Repo interface {
 	Replan(ctx context.Context, id, seen string, answers []pipeline.LeadAnswer, note string) (string, error)
 	// TakeBack takes a bead back from the planner.
 	TakeBack(ctx context.Context, id string) (string, error)
-	// Park sets a Backlog bead aside, as the lead saw it (seen): nothing
-	// works on it until they send it to the planner.
-	Park(ctx context.Context, id, seen string) (string, error)
+	// Later is the lead's Not now on a Backlog bead, as they saw it (seen):
+	// nothing works on it until they send it to the planner.
+	Later(ctx context.Context, id, seen string) (string, error)
 	// Drop asks the dispatcher to drop a bead; when seen is non-empty, a bead
 	// that changed since is refused with pipeline.ErrStale.
 	Drop(ctx context.Context, id, seen string) (string, error)
@@ -108,7 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/board", s.keyed(s.board))
 	mux.HandleFunc("GET /api/events", s.events)
-	mux.HandleFunc("POST /api/select", s.keyed(s.posted(s.selectBead)))
+	mux.HandleFunc("POST /api/queue", s.keyed(s.posted(s.queue)))
 	mux.HandleFunc("POST /api/approve", s.keyed(s.posted(s.approve)))
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
 	mux.HandleFunc("POST /api/drop-many", s.keyed(s.posted(s.dropMany)))
@@ -116,7 +116,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
 	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
 	mux.HandleFunc("POST /api/takeback", s.keyed(s.posted(s.takeBack)))
-	mux.HandleFunc("POST /api/park", s.keyed(s.posted(s.park)))
+	mux.HandleFunc("POST /api/later", s.keyed(s.posted(s.later)))
 	mux.Handle("GET /", http.FileServerFS(s.page))
 	return s.hosted(mux)
 }
@@ -266,7 +266,7 @@ func (s *Server) stamps() string {
 	return b.String()
 }
 
-// move is a select, drop or answer from the page.
+// move is a Queue it, drop or answer from the page.
 type move struct {
 	Repo string `json:"repo"`
 	ID   string `json:"id"`
@@ -316,8 +316,8 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) (Repo, move, bool)
 	return repo, m, true
 }
 
-func (s *Server) selectBead(w http.ResponseWriter, r *http.Request) {
-	s.seenMove(w, r, "select", Repo.Select)
+func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
+	s.seenMove(w, r, "Queue it", Repo.Queue)
 }
 
 func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
@@ -508,25 +508,8 @@ func (s *Server) takeBack(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, result{Message: msg})
 }
 
-func (s *Server) park(w http.ResponseWriter, r *http.Request) {
-	repo, m, ok := s.read(w, r)
-	if !ok {
-		return
-	}
-	if m.Seen == "" {
-		reply(w, http.StatusBadRequest, result{Error: "parking needs the bead as you saw it"})
-		return
-	}
-	msg, err := repo.Park(r.Context(), m.ID, m.Seen)
-	s.stale()
-	switch {
-	case errors.Is(err, pipeline.ErrStale):
-		reply(w, http.StatusConflict, result{Error: err.Error(), Stale: true})
-	case err != nil:
-		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
-	default:
-		reply(w, http.StatusOK, result{Message: msg})
-	}
+func (s *Server) later(w http.ResponseWriter, r *http.Request) {
+	s.seenMove(w, r, "Not now", Repo.Later)
 }
 
 func reply(w http.ResponseWriter, code int, res result) {

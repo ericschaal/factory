@@ -872,7 +872,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Contro
 		}
 		full, err := r.BD.Show(ctx, b.ID) // the list leaves out the spec
 		if err == nil {
-			_, err = pipeline.Selectable(full)
+			_, err = pipeline.QueueStage(full)
 		}
 		if err != nil {
 			day := d.Now().Format("2006-01-02")

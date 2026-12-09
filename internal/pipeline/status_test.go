@@ -183,7 +183,7 @@ func TestStatus(t *testing.T) {
 			want:    RepoStatus{Area: map[string]int{"api": 2, "cli": 1}},
 		},
 		{
-			name: "selectable count",
+			name: "to approve count",
 			all: []beadtype.Bead{
 				{ID: "b-1", Title: "Shaped, a risk", Status: "open", Labels: []string{beadtype.Ready, Refined, beadtype.RiskLabel("security")}},
 				{ID: "b-2", Title: "Shaped, no risk", Status: "open", Labels: []string{beadtype.Ready, Refined}},
@@ -192,7 +192,7 @@ func TestStatus(t *testing.T) {
 				{ID: "b-5", Title: "Shaped, a risk, closed", Status: "closed", Labels: []string{beadtype.Ready, Refined, beadtype.RiskLabel("security")}},
 			},
 			ready: map[string]bool{"b-4": true},
-			want:  RepoStatus{Selectable: 1, Slot: 1},
+			want:  RepoStatus{ToApprove: 1, Slot: 1},
 		},
 		{
 			name: "unplanned count",
@@ -243,10 +243,10 @@ func TestStatus(t *testing.T) {
 			if !slices.Equal(got.Listed, c.want.Listed) {
 				t.Errorf("Listed = %+v, want %+v", got.Listed, c.want.Listed)
 			}
-			if got.Slot != c.want.Slot || got.Dep != c.want.Dep || got.Selectable != c.want.Selectable || got.Unplanned != c.want.Unplanned {
-				t.Errorf("counts = (slot:%d dep:%d selectable:%d unplanned:%d), want (slot:%d dep:%d selectable:%d unplanned:%d)",
-					got.Slot, got.Dep, got.Selectable, got.Unplanned,
-					c.want.Slot, c.want.Dep, c.want.Selectable, c.want.Unplanned)
+			if got.Slot != c.want.Slot || got.Dep != c.want.Dep || got.ToApprove != c.want.ToApprove || got.Unplanned != c.want.Unplanned {
+				t.Errorf("counts = (slot:%d dep:%d toApprove:%d unplanned:%d), want (slot:%d dep:%d toApprove:%d unplanned:%d)",
+					got.Slot, got.Dep, got.ToApprove, got.Unplanned,
+					c.want.Slot, c.want.Dep, c.want.ToApprove, c.want.Unplanned)
 			}
 			if !maps.Equal(got.Area, c.want.Area) {
 				t.Errorf("Area = %v, want %v", got.Area, c.want.Area)
