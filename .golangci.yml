@@ -21,18 +21,6 @@ linters:
         linters: [gocognit]
       # Functions already over the limit when gocognit was turned on. Each
       # has a bead that simplifies it and removes its rule here; add none.
-      - path: internal/agent/claude\.go
-        text: 'func `parseLog` '
-        linters: [gocognit]
-      - path: internal/agent/codex\.go
-        text: 'func `parseCodexLog` '
-        linters: [gocognit]
-      - path: internal/agent/policy\.go
-        text: 'func `\(Policy\)\.Judge` '
-        linters: [gocognit]
-      - path: internal/agent/policy\.go
-        text: 'func `wordsMayMatch` '
-        linters: [gocognit]
       - path: internal/dispatch/lead\.go
         text: 'func `Status` '
         linters: [gocognit]

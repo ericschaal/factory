@@ -134,23 +134,27 @@ func TestBoardCanQueue(t *testing.T) {
 	}
 	raw := beadtype.Bead{ID: "b-2", Title: "Raw", Status: "open"}
 	for _, c := range []struct {
-		name string
-		b    beadtype.Bead
-		col  string
-		want bool
+		name     string
+		b        beadtype.Bead
+		col      string
+		want     bool
+		setAside bool
 	}{
-		{"shaped, waiting for room", shaped, ColLater, true},
-		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true},
-		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true},
-		{"not shaped, deferred", with(raw, "deferred"), ColLater, true},
-		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true},
-		{"being shaped", raw, ColShaping, false},
-		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false},
+		{"shaped, waiting for room", shaped, ColLater, true, false},
+		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true, true},
+		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true, true},
+		{"not shaped, deferred", with(raw, "deferred"), ColLater, true, false},
+		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true, true},
+		{"being shaped", raw, ColShaping, false, false},
+		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := Board(&c.b, c.col, now)
 			if v.CanQueue != c.want {
 				t.Errorf("CanQueue = %v, want %v", v.CanQueue, c.want)
+			}
+			if v.SetAside != c.setAside {
+				t.Errorf("SetAside = %v, want %v", v.SetAside, c.setAside)
 			}
 			if v.CanQueue && v.Seen != Hash(&c.b) {
 				t.Errorf("Seen = %q, want its hash", v.Seen)
