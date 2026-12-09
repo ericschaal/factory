@@ -313,8 +313,13 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 
 // Edit changes a bead's planning fields; labels in Remove go, Labels come,
 // and Deps are added as blocks dependencies (replacing any existing link of
-// another type to the same bead, leaving an existing blocks link as is).
+// another type to the same bead, leaving an existing blocks link as is). The
+// deps go first: they are safe to write again, so when one fails the bead's
+// fields are still as they were and a retry writes both.
 func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []string) error {
+	if err := c.blockOn(ctx, actor, id, s.Deps); err != nil {
+		return err
+	}
 	args := []string{"--actor", actor, "update", id, "--title", s.Title, "--description", s.Description,
 		"--acceptance", s.Acceptance, "--design", s.Design, "--priority", strconv.Itoa(s.Priority)}
 	for _, kv := range [][2]string{{"--type", s.Type}, {"--parent", s.Parent}} {
@@ -328,10 +333,14 @@ func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []st
 	for _, l := range s.Labels {
 		args = append(args, "--add-label", l)
 	}
-	if _, err := c.bd(ctx, args...); err != nil {
-		return err
-	}
-	if len(s.Deps) == 0 {
+	_, err := c.bd(ctx, args...)
+	return err
+}
+
+// blockOn makes id blocked by each of deps, replacing a link of another type
+// to the same bead and leaving an existing blocks link as is.
+func (c *Client) blockOn(ctx context.Context, actor, id string, deps []string) error {
+	if len(deps) == 0 {
 		return nil
 	}
 	cur, err := c.Deps(ctx, id)
@@ -342,7 +351,7 @@ func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []st
 	for _, d := range cur {
 		have[d.DependsOn] = d.Type
 	}
-	for _, d := range s.Deps {
+	for _, d := range deps {
 		if have[d] == "blocks" {
 			continue
 		}
