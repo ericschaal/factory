@@ -1,19 +1,22 @@
 <script lang="ts">
-  import { answer, approve, bead, drop, park, queue, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, drop, park, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
+  import { rereads } from "./panel";
+  import { untrack } from "svelte";
 
   let {
     repo,
     id,
-    version,
+    onBoard,
     onopen,
     onclose,
     onsaid,
   }: {
     repo: string;
     id: string;
-    // Changes whenever the board does, so the panel reads the bead again.
-    version: number;
+    // The bead as the board last read it, absent when the board does not
+    // show it.
+    onBoard: Bead | undefined;
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did, and resolves once the board is read again.
@@ -45,8 +48,7 @@
   }
 
   $effect(() => {
-    void version;
-    read();
+    if (rereads(untrack(() => d), onBoard)) read();
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -170,12 +172,12 @@
     </fieldset>
   {/each}
   {#if spent}
-    <p class="lede">The planner has asked twice already. Pick an answer that parks or closes it, drop it, or plan it with the planner in your terminal.</p>
+    <p class="lede">The planner has asked twice already. Pick an answer that says not now or closes it, drop it, or work it out with the planner in your terminal.</p>
   {:else if noting}
     <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
   {/if}
   <div class="actions">
-    {@render sendButton(qs.length ? sendLabel[outcome(qs)] : "Plan it", ownMissing || spent, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
+    {@render sendButton(sendLabel[outcome(qs)], ownMissing || spent, () => d && act(() => replan(repo, d!, leadAnswers(qs), note)), !primary)}
     {#if !noting && !d?.lastRound}<button class="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</button>{/if}
     {#if changed}<button class="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</button>{/if}
   </div>
@@ -253,7 +255,16 @@
           </button>
         </div>
       </section>
-    {:else if (d.column === "needs-you" || d.column === "shaping" || d.column === "later") && !d.ready && !d.notReplannable}
+    {:else if d.column === "later" && d.canQueue && !d.selectable}
+      <section class="act">
+        <h3>Later</h3>
+        <p class="lede">Queue it sends it to be shaped; it then joins the queue by itself. A risk it names still waits for your Approve.</p>
+        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+        <div class="actions">
+          {@render sendButton("Queue it", false, () => d && act(() => queue(repo, d!)), true)}
+        </div>
+      </section>
+    {:else if (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable}
       {@const qs = d.planning ?? []}
       {#if d.replanFailed}
         <section class="act tone-alarm">
@@ -275,8 +286,8 @@
           {#if qs.length}
             <h3>The planner needs {plural(qs.length, "answer", "answers")}</h3>
           {:else}
-            <h3>{d.column === "later" ? "Later" : "Being shaped"}</h3>
-            <p class="lede">{d.column === "later" ? "Nothing works on it until it goes to the planner." : "Refinement sends it to the planner, or you can now."}</p>
+            <h3>Being shaped</h3>
+            <p class="lede">Refinement sends it to the planner, or you can now.</p>
           {/if}
           {@render plannerForm(qs, true)}
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}

@@ -108,13 +108,10 @@ var (
 	freeFamily  = family{free: true}
 )
 
-// hookTools maps the tool names agy's and Codex's PreToolUse hooks see
-// (agy's step types, and Codex's Bash) to the Claude Code tools whose rules
-// govern them. A search agy runs through run_command is a command, so it
-// needs Bash. Codex's other tools (apply_patch, MCP tools) have no entry, so
-// a confined run refuses them.
+// hookTools maps the tool names agy's PreToolUse hook sees (its step types)
+// to the Claude Code tools whose rules govern them. A search agy runs
+// through run_command is a command, so it needs Bash.
 var hookTools = map[string]family{
-	"Bash":      bashFamily,
 	"read_file": readFamily, "view_file": readFamily, "list_dir": readFamily,
 	"grep_search": readFamily, "find_by_name": readFamily,
 	"write_file": editFamily, "edit_file": editFamily, "write_to_file": editFamily,
@@ -168,7 +165,7 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 		}
 		subjects = []subject{{text: pth}}
 	case commandSubject:
-		line := stringArg(c.Args, "CommandLine", "Command", "command")
+		line := stringArg(c.Args, "CommandLine", "Command")
 		if strings.TrimSpace(line) == "" {
 			return false, c.Name + " has no command to check"
 		}

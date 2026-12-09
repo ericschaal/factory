@@ -169,81 +169,105 @@ type Errors []string
 func (e Errors) Error() string { return strings.Join(e, "\n") }
 
 func check(s map[string]any, v any, path string, errs *Errors) {
+	switch s["type"] {
+	case "object":
+		checkObject(s, v, path, errs)
+	case "array":
+		checkArray(s, v, path, errs)
+	case "string":
+		checkString(s, v, path, errs)
+	case "integer":
+		checkInteger(s, v, path, errs)
+	case "boolean":
+		if _, ok := v.(bool); !ok {
+			reporter(path, errs)("must be true or false")
+		}
+	}
+}
+
+// reporter adds violations at path to errs.
+func reporter(path string, errs *Errors) func(format string, a ...any) {
 	at := path
 	if at == "" {
 		at = "/"
 	}
-	bad := func(format string, a ...any) { *errs = append(*errs, at+": "+fmt.Sprintf(format, a...)) }
-	switch s["type"] {
-	case "object":
-		obj, ok := v.(map[string]any)
+	return func(format string, a ...any) { *errs = append(*errs, at+": "+fmt.Sprintf(format, a...)) }
+}
+
+func checkObject(s map[string]any, v any, path string, errs *Errors) {
+	bad := reporter(path, errs)
+	obj, ok := v.(map[string]any)
+	if !ok {
+		bad("must be an object")
+		return
+	}
+	props := s["properties"].(map[string]any)
+	for _, k := range s["required"].([]string) {
+		if _, ok := obj[k]; !ok {
+			bad("missing required field %q", k)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(obj)) {
+		ps, ok := props[k]
 		if !ok {
-			bad("must be an object")
-			return
+			bad("unknown field %q", k)
+			continue
 		}
-		props := s["properties"].(map[string]any)
-		for _, k := range s["required"].([]string) {
-			if _, ok := obj[k]; !ok {
-				bad("missing required field %q", k)
-			}
-		}
-		for _, k := range slices.Sorted(maps.Keys(obj)) {
-			ps, ok := props[k]
-			if !ok {
-				bad("unknown field %q", k)
-				continue
-			}
-			check(ps.(map[string]any), obj[k], path+"/"+k, errs)
-		}
-	case "array":
-		arr, ok := v.([]any)
-		if !ok {
-			bad("must be an array")
-			return
-		}
-		if n, ok := s["minItems"].(int); ok && len(arr) < n {
-			bad("needs at least %d items, has %d", n, len(arr))
-		}
-		if n, ok := s["maxItems"].(int); ok && len(arr) > n {
-			bad("allows at most %d items, has %d", n, len(arr))
-		}
-		for i, x := range arr {
-			check(s["items"].(map[string]any), x, path+"/"+strconv.Itoa(i), errs)
-		}
-	case "string":
-		str, ok := v.(string)
-		if !ok {
-			bad("must be a string")
-			return
-		}
-		if n, ok := s["minLength"].(int); ok && len([]rune(strings.TrimSpace(str))) < n {
-			bad("needs at least %d characters besides spaces", n)
-		}
-		if n, ok := s["maxLength"].(int); ok && len([]rune(str)) > n {
-			bad("must be at most %d characters", n)
-		}
-		if e, ok := s["enum"].([]string); ok && !contains(e, str) {
-			bad("must be one of %s, got %q", strings.Join(e, ", "), str)
-		}
-		if p, ok := s["pattern"].(string); ok && !regexp.MustCompile(p).MatchString(str) {
-			bad("must match %s, got %q", p, str)
-		}
-	case "integer":
-		f, ok := v.(float64)
-		if !ok || f != float64(int64(f)) {
-			bad("must be an integer")
-			return
-		}
-		if n, ok := s["minimum"].(int); ok && int(f) < n {
-			bad("must be at least %d, got %d", n, int(f))
-		}
-		if n, ok := s["maximum"].(int); ok && int(f) > n {
-			bad("must be at most %d, got %d", n, int(f))
-		}
-	case "boolean":
-		if _, ok := v.(bool); !ok {
-			bad("must be true or false")
-		}
+		check(ps.(map[string]any), obj[k], path+"/"+k, errs)
+	}
+}
+
+func checkArray(s map[string]any, v any, path string, errs *Errors) {
+	bad := reporter(path, errs)
+	arr, ok := v.([]any)
+	if !ok {
+		bad("must be an array")
+		return
+	}
+	if n, ok := s["minItems"].(int); ok && len(arr) < n {
+		bad("needs at least %d items, has %d", n, len(arr))
+	}
+	if n, ok := s["maxItems"].(int); ok && len(arr) > n {
+		bad("allows at most %d items, has %d", n, len(arr))
+	}
+	for i, x := range arr {
+		check(s["items"].(map[string]any), x, path+"/"+strconv.Itoa(i), errs)
+	}
+}
+
+func checkString(s map[string]any, v any, path string, errs *Errors) {
+	bad := reporter(path, errs)
+	str, ok := v.(string)
+	if !ok {
+		bad("must be a string")
+		return
+	}
+	if n, ok := s["minLength"].(int); ok && len([]rune(strings.TrimSpace(str))) < n {
+		bad("needs at least %d characters besides spaces", n)
+	}
+	if n, ok := s["maxLength"].(int); ok && len([]rune(str)) > n {
+		bad("must be at most %d characters", n)
+	}
+	if e, ok := s["enum"].([]string); ok && !contains(e, str) {
+		bad("must be one of %s, got %q", strings.Join(e, ", "), str)
+	}
+	if p, ok := s["pattern"].(string); ok && !regexp.MustCompile(p).MatchString(str) {
+		bad("must match %s, got %q", p, str)
+	}
+}
+
+func checkInteger(s map[string]any, v any, path string, errs *Errors) {
+	bad := reporter(path, errs)
+	f, ok := v.(float64)
+	if !ok || f != float64(int64(f)) {
+		bad("must be an integer")
+		return
+	}
+	if n, ok := s["minimum"].(int); ok && int(f) < n {
+		bad("must be at least %d, got %d", n, int(f))
+	}
+	if n, ok := s["maximum"].(int); ok && int(f) > n {
+		bad("must be at most %d, got %d", n, int(f))
 	}
 }
 

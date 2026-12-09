@@ -186,17 +186,38 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if seen != "" && pipeline.Hash(b) != seen {
 		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
 	}
-	stage, err := pipeline.Selectable(b)
-	if err != nil {
-		return "", fmt.Errorf("%s cannot be queued: %w", id, err)
-	}
 	s, err := r.state(ctx, b)
 	if err != nil {
 		return "", err
 	}
+	stage, err := pipeline.Selectable(b)
+	if err != nil && pipeline.Requestable(b, s) {
+		return requestQueue(ctx, r, b)
+	} else if err != nil {
+		return "", fmt.Errorf("%s cannot be queued: %w", id, err)
+	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
 		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead queued it"}
 	return selectBead(ctx, r, b, s, stage, w, events.BeadSelected)
+}
+
+// requestQueue is the lead's Queue it on Later bead b that cannot be
+// queued yet: it leaves Later for Shaping with the lead's request on it, so
+// refinement shapes it and the dispatcher then queues it (pipeline.Requested).
+func requestQueue(ctx context.Context, r *Repo, b *beads.Bead) (string, error) {
+	// A Later bead that fell below the bar may still carry ready, refined, or
+	// earlier approvals: clear them so it enters Shaping and refinement shapes
+	// it again.
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen,
+		Add:    []string{pipeline.QueueRequest},
+		Remove: append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, approvals()...)}
+	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
+		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", b.ID)
+	} else if err != nil {
+		return "", err
+	}
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.QueueAsked})
+	return fmt.Sprintf("%s goes to be shaped: %s.\nIt joins the queue once refinement has shaped it; a risk it names waits for your Approve.", b.ID, b.Title), nil
 }
 
 // Approve is the lead's yes to the risks shaped bead id names: they are
@@ -237,8 +258,9 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 
 // queueBead puts shaped bead id in the queue by itself, if it still may
 // (pipeline.Queueable, and the bar Selectable checks): it takes its stage in
-// the same guarded write Select makes, with no risk to allow.
-func queueBead(ctx context.Context, r *Repo, id string, now time.Time) (string, error) {
+// the same guarded write Select makes, with no risk to allow, recorded with
+// handoff.
+func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -255,7 +277,7 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time) (string, 
 		return "", fmt.Errorf("%s cannot join the queue: %w", id, err)
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"queue-", now), Skill: runrec.SkillDispatch, Mode: "queue", Model: "none",
-		Started: now, Ended: now, Outcome: stage, Handoff: "shaped, with no risk: it joined the queue"}
+		Started: now, Ended: now, Outcome: stage, Handoff: handoff}
 	return selectBead(ctx, r, b, s, stage, w, events.BeadQueued)
 }
 
@@ -266,7 +288,7 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time) (string, 
 func selectBead(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, stage string, w runrec.Write, ev string) (string, error) {
 	id := b.ID
 	// Open, as bd ready skips a deferred bead.
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready, beads.SetAside}}
+	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready, beads.SetAside, pipeline.QueueRequest}}
 	if branch := b.Adopts(); branch != "" {
 		pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
 		if errors.Is(err, errPRNotOpen) {

@@ -24,11 +24,11 @@ import (
 // Codex runs OpenAI's Codex CLI headless: codex exec --json, signed in as
 // the lead. A run that is not confined starts in its container, signed in
 // from the sign-in volume. A confined run runs on the host (codex login, in
-// ~/.codex) in Codex's read-only sandbox; the factory's PreToolUse hook, set
-// for the one run with -c, judges each tool call against the run's Policy.
+// ~/.codex) in Codex's read-only sandbox, which is its boundary: it may run
+// any command, and the OS stops every write and all network access. No hook
+// narrows it to the run's tools.
 type Codex struct {
-	Bin     string // default "codex"
-	Factory string // the factory binary the hook runs; default this executable
+	Bin string // default "codex"
 }
 
 func (c *Codex) bin() string {
@@ -43,25 +43,12 @@ func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
 	return nil, errors.ErrUnsupported
 }
 
-// codexHook is the hook command: the factory binary and policy file are in
-// the run's environment (BinEnv, PolicyEnv). Codex lets a call through when
-// its hook fails, so a failure refuses here.
-var codexHook = `"$` + BinEnv + `" hook pretool --codex || echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"factory hook pretool failed"}}'`
-
-// codexHooks is the -c value that sets the factory's PreToolUse hook on
-// every tool for one run. A JSON string is a TOML basic string.
-func codexHooks() string {
-	cmd, _ := json.Marshal(codexHook)
-	return `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command=` + string(cmd) + `}]}]`
-}
-
 // Args builds the command line of a confined run of s sent prompt, with the
 // result's strict schema in schemaFile ("" for none). Codex refuses -s, -C
 // and --add-dir after resume, so resume <id> comes last, before the prompt.
 func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
-		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`,
-		"--dangerously-bypass-hook-trust", "-c", codexHooks()}
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`}
 	for _, d := range s.AddDirs {
 		args = append(args, "--add-dir", d)
 	}
@@ -81,24 +68,16 @@ func schemaPath(logPath string) string {
 	return strings.TrimSuffix(logPath, filepath.Ext(logPath)) + ".schema.json"
 }
 
-// setup writes a confined run's policy to policyFile and, when s has a
-// result schema, its strict form to schemaFile. It returns the environment
-// that names the policy and the factory binary to the hook, and the schema
-// file to pass, "" for none.
-func (c *Codex) setup(s Spec, policyFile, schemaFile string) ([]string, string, error) {
-	bin, err := factoryBin(c.Factory)
-	if err != nil {
-		return nil, "", err
-	}
-	if err := savePolicy(policyFile, PolicyFor(s, policyFile)); err != nil {
-		return nil, "", err
-	}
+// schemaFile writes the strict form of s's result schema to file and
+// returns the file to pass, "" when s has none.
+func schemaFile(s Spec, file string) (string, error) {
 	if s.JSONSchema == "" {
-		schemaFile = ""
-	} else if err := writeStrict(schemaFile, s.JSONSchema); err != nil {
-		return nil, "", err
+		return "", nil
 	}
-	return []string{PolicyEnv + "=" + policyFile, BinEnv + "=" + bin}, schemaFile, nil
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return "", err
+	}
+	return file, writeStrict(file, s.JSONSchema)
 }
 
 // writeStrict writes the strict form of the result schema to file.
@@ -119,6 +98,8 @@ func (c *Codex) Start(ctx context.Context, s Spec) (Run, error) {
 	}
 	if !s.Resume {
 		s.SessionID = ""
+	} else if err := markThreadTotal(s.LogPath, s.SessionID); err != nil {
+		return nil, err
 	}
 	if in {
 		return c.startIn(ctx, s)
@@ -127,11 +108,11 @@ func (c *Codex) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	env, schema, err := c.setup(s, policyPath(s.LogPath), schemaPath(s.LogPath))
+	schema, err := schemaFile(s, schemaPath(s.LogPath))
 	if err != nil {
 		return nil, err
 	}
-	return start(c.bin(), c.Args(s, prompt, schema), s, slices.Concat(os.Environ(), s.Env, env), parseCodexFile, "")
+	return start(c.bin(), c.Args(s, prompt, schema), s, slices.Concat(os.Environ(), s.Env), parseCodexFile, "")
 }
 
 // codexVars are set in a container run's container.
@@ -299,13 +280,12 @@ func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.
 		return agentrun.Result{}, nil, err
 	}
 	defer os.RemoveAll(tmp)
-	env, schema, err := c.setup(s, filepath.Join(tmp, name+".policy.json"), filepath.Join(tmp, name+".schema.json"))
+	schema, err := schemaFile(s, filepath.Join(tmp, name+".schema.json"))
 	if err != nil {
 		return agentrun.Result{}, nil, err
 	}
 	cmd := sh.Command(ctx, c.bin(), c.Args(s, s.Prompt, schema)...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), env...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
@@ -317,14 +297,11 @@ func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.
 	return r, out.Bytes(), runErr
 }
 
-// askTools are the only tools of a helper run.
-var askTools = []string{"Read", "Grep", "Glob"}
-
-// Ask runs a one-shot confined prompt that may only read.
+// Ask runs a one-shot confined prompt, which may only read.
 func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, Tools: askTools, AllowedTools: askTools, JSONSchema: schema}
+	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
 	r, out, err := c.confinedRun(ctx, s, "ask")
 	if err != nil || r.IsError {
 		switch {
@@ -347,8 +324,8 @@ func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (str
 }
 
 // Probe sends s.Model a one-word prompt from an empty directory, in a
-// confined run with no tools. A request the usage limit rejects costs
-// nothing; one it accepts is a single short turn. It runs on the host,
+// confined run. A request the usage limit rejects costs nothing; one it
+// accepts is a single short turn. It runs on the host,
 // signed in as the confined runs are.
 func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -374,9 +351,9 @@ func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 // codexEvent is a line of codex exec --json.
 type codexEvent struct {
 	Type     string      `json:"type"`
-	ThreadID string      `json:"thread_id"` // thread.started
-	Message  string      `json:"message"`   // error
-	Usage    *codexUsage `json:"usage"`     // turn.completed
+	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent
+	Message  string      `json:"message,omitempty"`   // error
+	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent
 	Error    *struct {
 		Message string `json:"message"`
 	} `json:"error"` // turn.failed
@@ -396,6 +373,80 @@ type codexUsage struct {
 	Output     int64 `json:"output_tokens"`
 }
 
+// threadTotalEvent is the line the factory writes in a run's log, before
+// the run resumes a thread begun in other logs, with the thread's total
+// from them: the parser counts only the run's own turns.
+const threadTotalEvent = "factory.thread_total"
+
+// markThreadTotal writes thread's last total in the other logs in the
+// directory of logPath, when they have one, to logPath.
+func markThreadTotal(logPath, thread string) error {
+	total, ok, err := threadTotal(logPath, thread)
+	if err != nil || !ok {
+		return err
+	}
+	line, err := json.Marshal(codexEvent{Type: threadTotalEvent, ThreadID: thread, Usage: &total})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// threadTotal is thread's last total in the logs next to logPath, but not
+// in logPath: a running total only grows, so the largest.
+func threadTotal(logPath, thread string) (codexUsage, bool, error) {
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(logPath), "*.log"))
+	if err != nil {
+		return codexUsage{}, false, err
+	}
+	var (
+		total codexUsage
+		found bool
+	)
+	for _, l := range logs {
+		if l == logPath {
+			continue
+		}
+		b, err := os.ReadFile(l)
+		if err != nil || !bytes.Contains(b, []byte(thread)) {
+			continue
+		}
+		if t, ok := codexTotals(bytes.NewReader(b))[thread]; ok && (!found || t.Input+t.Output > total.Input+total.Output) {
+			total, found = t, true
+		}
+	}
+	return total, found, nil
+}
+
+// codexTotals is each thread's last running total in a codex log.
+func codexTotals(in io.Reader) map[string]codexUsage {
+	totals := map[string]codexUsage{}
+	thread := ""
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		var e codexEvent
+		if ln := sc.Bytes(); len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
+			continue
+		}
+		switch {
+		case e.Type == "thread.started":
+			thread = e.ThreadID
+		case e.Type == "turn.completed" && e.Usage != nil:
+			totals[thread] = *e.Usage
+		}
+	}
+	return totals
+}
+
 // noRollout is what codex exec resume says of a thread it cannot find.
 const noRollout = "no rollout found for thread id"
 
@@ -403,7 +454,8 @@ const noRollout = "no rollout found for thread id"
 // factory's own notes, which are not Codex's and skipped) and fills in the
 // result fields. A resumed turn appends to the log, so only the
 // last turn's message counts, and the run is judged on what came after the
-// last turn that completed. Usage is each thread's last count in the log.
+// last turn that completed. Usage is each thread's last count in the log,
+// less its total before the log, which markThreadTotal wrote.
 // Codex reports no cost, so usage is marked NoPrice.
 func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 	var (
@@ -414,6 +466,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		since  []string
 		thread string
 		usage  = map[string]codexUsage{}
+		before = map[string]codexUsage{} // a thread's total before this log
 	)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -442,6 +495,10 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 			if e.Usage != nil {
 				usage[thread] = *e.Usage
 			}
+		case threadTotalEvent:
+			if _, ok := before[e.ThreadID]; !ok && e.Usage != nil {
+				before[e.ThreadID] = *e.Usage
+			}
 		case "turn.failed":
 			turned, failed = true, "the turn failed"
 			if e.Error != nil && e.Error.Message != "" {
@@ -455,11 +512,12 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		}
 	}
 	var u agentrun.Usage
-	for _, t := range usage {
-		u.Input += t.Input - t.Cached
-		u.CacheRead += t.Cached
-		u.CacheWrite += t.CacheWrite
-		u.Output += t.Output
+	for id, t := range usage {
+		b := before[id]
+		u.Input += t.Input - t.Cached - (b.Input - b.Cached)
+		u.CacheRead += t.Cached - b.Cached
+		u.CacheWrite += t.CacheWrite - b.CacheWrite
+		u.Output += t.Output - b.Output
 	}
 	u.NoPrice = u != (agentrun.Usage{})
 	r.Usage = u

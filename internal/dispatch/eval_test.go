@@ -119,7 +119,7 @@ func TestEval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// agy's and codex's hooks run the factory binary, which os.Executable
+	// agy's hook runs the factory binary, which os.Executable
 	// would make this test binary.
 	factoryBin := filepath.Join(t.TempDir(), "factory")
 	if out, err := exec.Command("go", "build", "-o", factoryBin, "github.com/ericschaal/factory/cmd/factory").CombinedOutput(); err != nil {
@@ -127,18 +127,46 @@ func TestEval(t *testing.T) {
 	}
 	backends := agent.Backends()
 	backends["agy"] = &agent.Agy{Factory: factoryBin}
-	backends["codex"] = &agent.Codex{Factory: factoryBin}
-	dirs, err := filepath.Glob(filepath.Join("testdata", "eval", "*", "case.json"))
-	if err != nil || len(dirs) == 0 {
-		t.Fatalf("no cases: %v", err)
-	}
-	for _, p := range dirs {
-		name := filepath.Base(filepath.Dir(p))
-		t.Run(name, func(t *testing.T) {
+	for _, dir := range evalCaseDirs(t) {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			// The grader is the same Claude model whichever provider answered.
-			if fail := runEval(t, filepath.Dir(p), pluginDir, evalRig{models, backends, &agent.Claude{}}); fail != "" {
+			if fail := runEval(t, dir, pluginDir, evalRig{models, backends, &agent.Claude{}}); fail != "" {
 				t.Error(fail)
+			}
+		})
+	}
+}
+
+// evalCaseDirs returns the directory of each case under testdata/eval.
+func evalCaseDirs(t *testing.T) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("testdata", "eval", "*", "case.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no cases: %v", err)
+	}
+	dirs := make([]string, len(paths))
+	for i, p := range paths {
+		dirs[i] = filepath.Dir(p)
+	}
+	return dirs
+}
+
+// TestEvalCases checks every case the way TestEval sets it up, without
+// running it, so a malformed case fails a plain go test rather than a paid
+// eval run.
+func TestEvalCases(t *testing.T) {
+	models, err := evalModels("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range evalCaseDirs(t) {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			if _, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil}); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "brief.md")); err != nil {
+				t.Error(err)
 			}
 		})
 	}
