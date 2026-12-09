@@ -206,7 +206,7 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pip
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: contract.ModeReview, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
 		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
-	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
+	if _, err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
 		return err
 	}
 	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))

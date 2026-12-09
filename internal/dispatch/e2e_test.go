@@ -24,6 +24,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -3172,4 +3173,122 @@ func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
 	if !slices.Equal(titles, []string{"Rename the helper to what it does"}) {
 		t.Errorf("discovered beads %q, want only the renamed one", titles)
 	}
+}
+
+// On reshape the dispatcher strips stage, refined and approved:<risk> in one
+// guarded write, comments the reason and logs bead.reshaped, putting the bead
+// back in Shaping; a second reshape puts it in Needs you naming both reasons.
+func TestE2EReshapeBackToShapingAndSecondEscalates(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Stale spec", "s.txt", "s\n", beads.Ready, pipeline.Refined,
+		beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security"))
+	const (
+		firstReason  = "store/sqlite.go was replaced by store/jsonfile.go"
+		secondReason = "JSONStore.Save now takes a context"
+	)
+	runs := 0
+	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		runs++
+		out.Outcome, out.Tested = contract.OutcomeReshape, ""
+		if runs == 1 {
+			out.Reshape = firstReason
+		} else {
+			out.Reshape = secondReason
+		}
+	}
+	h.until("back in Shaping", 20, func() bool {
+		b := h.show(id)
+		return b.Stage() == "" && b.Assignee == "" && b.Status == beads.StatusOpen
+	})
+	b := h.show(id)
+	if b.Has(pipeline.Refined) || b.Has(beadtype.ApprovedLabel("security")) {
+		t.Errorf("labels after reshape = %v, want refined and approved:security removed", b.Labels)
+	}
+	if !b.Has(beadtype.RiskLabel("security")) {
+		t.Errorf("labels after reshape = %v, want risk:security kept", b.Labels)
+	}
+	s, ok, err := pipeline.LoadState(b)
+	if !ok || err != nil {
+		t.Fatalf("LoadState: %v %v", ok, err)
+	}
+	if col := pipeline.Column(b, s, false, h.d.Now()); col != pipeline.ColShaping {
+		t.Errorf("Column = %q, want %q", col, pipeline.ColShaping)
+	}
+	comments, err := h.bd.Comments(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(comments, func(c beads.Note) bool { return strings.Contains(c.Text, firstReason) }) {
+		t.Errorf("comments lack reshape reason %q: %+v", firstReason, comments)
+	}
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(evs, func(e events.Event) bool {
+		return e.Event == events.BeadReshaped && e.Bead == id && strings.Contains(e.Detail, firstReason)
+	}); n != 1 {
+		t.Errorf("%d bead.reshaped events with reason, want 1", n)
+	}
+	if len(h.gh.prs) != 0 {
+		t.Errorf("opened %d PRs on reshape, want 0", len(h.gh.prs))
+	}
+	if h.ws.exists(beadWS(h.r, id)) {
+		t.Errorf("workspace kept after reshape, want removed")
+	}
+	h.stateIsRecords(id)
+
+	// Re-queue as if refinement shaped it again: a second reshape must ask
+	// the lead naming both reasons instead of looping back to Shaping.
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.StageImplement, pipeline.Refined}}); err != nil {
+		t.Fatal(err)
+	}
+	h.until("second reshape escalates", 20, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	b = h.show(id)
+	s, _, err = pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if col := pipeline.Column(b, s, false, h.d.Now()); col != pipeline.ColNeedsYou {
+		t.Errorf("Column after second reshape = %q, want %q", col, pipeline.ColNeedsYou)
+	}
+	if s.Question == nil || !strings.Contains(s.Question.Ask, firstReason) || !strings.Contains(s.Question.Ask, secondReason) {
+		t.Errorf("second reshape question = %+v, want both %q and %q", s.Question, firstReason, secondReason)
+	}
+	if len(h.gh.prs) != 0 {
+		t.Errorf("opened %d PRs after second reshape, want 0", len(h.gh.prs))
+	}
+	h.stateIsRecords(id)
+}
+
+// On already-done the dispatcher closes the bead with the evidence in its
+// close reason and opens no PR.
+func TestE2EAlreadyDoneClosesWithoutPR(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Already on main", "a.txt", "a\n")
+	const evidence = "cli/flags.go:12 already parses --limit"
+	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		out.Outcome, out.AlreadyDone, out.Tested = contract.OutcomeAlreadyDone, evidence, ""
+	}
+	h.until("closed as already done", 20, h.closed(id))
+	b := h.show(id)
+	if !strings.Contains(b.CloseReason, evidence) {
+		t.Errorf("CloseReason = %q, want %q", b.CloseReason, evidence)
+	}
+	if len(h.gh.prs) != 0 {
+		t.Errorf("opened %d PRs on already-done, want 0", len(h.gh.prs))
+	}
+	if h.ws.exists(beadWS(h.r, id)) {
+		t.Errorf("workspace kept after already-done, want removed")
+	}
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(evs, func(e events.Event) bool {
+		return e.Event == events.BeadClosed && e.Bead == id && e.Detail == "already done"
+	}); n != 1 {
+		t.Errorf("%d bead.closed (already done) events, want 1", n)
+	}
+	h.stateIsRecords(id)
 }
