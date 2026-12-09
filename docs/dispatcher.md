@@ -122,7 +122,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   Queue it (`factory queue`, or on the board) puts a ready bead in the queue
   at once, past its turn, and Not now (`factory later`) sets one aside in
   Later until they queue it
-  ([`pipeline.Selectable`](../internal/pipeline/select.go)). The board shows
+  ([`pipeline.Selectable`](../internal/pipeline/select.go)). Queue it on a
+  Later bead that is not ready sends it back to Shaping with the lead's
+  request on it; once refinement shapes it, it joins the queue on the next
+  tick, past its turn, unless it names a risk still to approve
+  ([`pipeline.Requested`](../internal/pipeline/autoqueue.go)). The board shows
   each bead in one of six states: Needs you, Shaping, Later, Queued,
   Building, Done; anything else is a detail on its card
   ([`pipeline.Column`](../internal/pipeline/board.go)).
@@ -132,7 +136,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Owner`](../internal/pipeline/owner.go)). A bead filed not
   ready carries the planner's questions; the lead answers them on the
   board, and the dispatcher's planner replans that bead alone, with nobody
-  to talk to; "Plan it" sends a bead with nothing to answer
+  to talk to; Send to planner sends a bead with nothing to answer
   ([`dispatch.RequestReplan`](../internal/dispatch/replan.go),
   [`contract.Plan.ReplanScope`](../internal/contract/plan.go)). An answer
   that parks or closes the bead does so on the board, and the rounds of

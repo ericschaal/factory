@@ -853,13 +853,15 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 	}
 }
 
-// autoQueue puts the shaped beads that may join the queue by themselves
-// (pipeline.AutoQueue) in it, while it has room, and keeps the queue's
-// turns for the next tick. A bead that falls short of the bar is logged once
-// a day and left for refinement or the lead, and takes no turn (each
-// candidate is read in full to check it). A failed
-// join ends this tick's turns, so its level is not charged for it. Without
-// the turns, nothing joins this tick; starts do not need them.
+// autoQueue puts the shaped beads that may join the queue by themselves in
+// it: first those the lead asked to queue (pipeline.Requested), at once and
+// with no turn taken; then, on a tick that queued none of those, the rest
+// (pipeline.AutoQueue) while it has room, keeping the queue's turns for the
+// next tick. A bead that falls short of the bar is logged once a day and
+// left for refinement or the lead, and takes no turn (each candidate is
+// read in full to check it). A failed join ends this tick's turns, so its
+// level is not charged for it. Without the turns, nothing joins this tick;
+// starts do not need them.
 func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Control, notClosed []beads.Bead) {
 	var cands []beads.Bead
 	for i := range notClosed {
@@ -881,6 +883,17 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Contro
 		}
 		cands = append(cands, *b)
 	}
+	requested := false
+	for _, id := range pipeline.Requested(cands) {
+		out, err := queueBead(ctx, r, id, d.Now(), "shaped, and the lead had queued it: it joined the queue")
+		if err != nil {
+			d.logf("%s %s: %v", r.Name, id, err)
+		}
+		requested = requested || out != ""
+	}
+	if requested {
+		return // the list no longer shows what is in the queue
+	}
 	if !slices.ContainsFunc(cands, func(b beads.Bead) bool { return pipeline.Queueable(&b) }) {
 		return
 	}
@@ -891,7 +904,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	taken := turns
 	for _, t := range pipeline.AutoQueue(cands, min(ctrl.Cap, d.Global.RepoCap), turns) {
-		out, err := queueBead(ctx, r, t.ID, d.Now())
+		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, t.ID, err)
 		}

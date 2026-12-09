@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -448,5 +449,82 @@ func TestE2EApplyReadiesAParkedBead(t *testing.T) {
 				t.Errorf("status %s, labels %v; want %s, ready %v", b.Status, b.Labels, c.status, c.ready)
 			}
 		})
+	}
+}
+
+// Select on a below-the-bar Later bead carrying ready, refined, refine-sent,
+// and an earlier approval takes requestQueue and clears those labels so the
+// bead lands in Shaping and refinement can shape it again.
+func TestSelectRequestQueueClearsStaleLabels(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "update.args")
+	b := beads.Bead{
+		ID:                 "b-1",
+		Title:              "Short spec",
+		Type:               "task",
+		Status:             beads.StatusDeferred,
+		Description:        "why",
+		AcceptanceCriteria: "- [ ] ok",
+		Design:             "x.go.", // missing Out of scope and size:*
+		Labels:             []string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent, beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security")},
+	}
+	raw, err := json.Marshal([]beads.Bead{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bd")
+	script := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"  show) cat <<'EOF'\n" + string(raw) + "\nEOF\n;;\n" +
+		"  update) printf '%s\\n' \"$@\" > " + strconv.Quote(argsFile) + " ;;\n" +
+		"  *) echo \"unexpected bd command: $*\" >&2; exit 1 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "demo")}
+	if _, err := Select(t.Context(), r, b.ID, ""); err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	got, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read update args: %v", err)
+	}
+	args := strings.Split(strings.TrimSpace(string(got)), "\n")
+	after := b
+	after.Labels = slices.Clone(b.Labels)
+	var removed []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--status":
+			i++
+			after.Status = args[i]
+		case "--add-label":
+			i++
+			if !after.Has(args[i]) {
+				after.Labels = append(after.Labels, args[i])
+			}
+		case "--remove-label":
+			i++
+			removed = append(removed, args[i])
+			after.Labels = slices.DeleteFunc(after.Labels, func(l string) bool { return l == args[i] })
+		}
+	}
+	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, approvals()...) {
+		if !slices.Contains(removed, want) {
+			t.Errorf("removed = %v; missing %q", removed, want)
+		}
+	}
+	if after.Status != beads.StatusOpen || !after.Has(pipeline.QueueRequest) ||
+		after.Has(beads.SetAside) || after.Has(beads.Ready) || after.Has(pipeline.Refined) ||
+		after.Has(pipeline.RefineSent) || after.Has(beadtype.ApprovedLabel("security")) {
+		t.Errorf("after requestQueue: %s %v", after.Status, after.Labels)
+	}
+	if col := pipeline.Column(&after, pipeline.State{}, false, time.Now()); col != pipeline.ColShaping {
+		t.Errorf("column = %q, want %q", col, pipeline.ColShaping)
+	}
+	backlog := pipeline.Backlog([]beads.Bead{after})
+	if len(backlog) != 1 || backlog[0].ID != after.ID {
+		t.Errorf("backlog = %+v; want %s touchable by refinement", backlog, after.ID)
 	}
 }
