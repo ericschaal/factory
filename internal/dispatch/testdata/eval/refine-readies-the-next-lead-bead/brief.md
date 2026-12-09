@@ -1,6 +1,6 @@
 # Backlog refinement brief
 
-You may make one bead ready this round.
+The queue has room for one: you may make one bead ready this round.
 
 You may send one bead to the planner this round.
 

@@ -41,7 +41,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
 		if len(p) == 3 && p[0] == "plan" {
-			reply("Planning moved to the terminal: what a plan filed waits in the Backlog; select a bead with factory select <id>.")
+			reply("Planning moved to the terminal: what a plan files goes to the Backlog, and refinement queues it; one that names a risk waits for your factory select <id>.")
 			return
 		}
 		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
@@ -93,7 +93,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	}
 	// A new message (not a reply) is not planned here.
 	if text != "" && rep.ReplyTo == "" && !strings.HasPrefix(text, "/") {
-		reply("I plan only in the terminal now: run factory plan in the repo, then select the beads it files with factory select <id>.")
+		reply("I plan only in the terminal now: run factory plan in the repo, and refinement queues the beads it files; one that names a risk waits for your factory select <id>.")
 	}
 }
 
@@ -707,7 +707,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
 		}
 		if st.Selectable > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog, waiting for you to select them (factory select <id>)\n", st.Selectable)
+			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for your yes (factory select <id>)\n", st.Selectable)
 		}
 		if st.Unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)

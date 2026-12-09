@@ -1,0 +1,74 @@
+package pipeline
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/runrec"
+)
+
+func TestAutoQueue(t *testing.T) {
+	shaped := func(id string, tag int64, f ...func(*beadtype.Bead)) beadtype.Bead {
+		b := beadtype.Bead{ID: id, Type: "task", Status: "open", Priority: 2, Labels: []string{beadtype.Ready, Refined}}
+		b.Metadata = stateMeta(State{V: StateVersion, Place: &runrec.Place{Tag: tag, Priority: 2}})
+		for _, fn := range f {
+			fn(&b)
+		}
+		return b
+	}
+	in := beadtype.Bead{ID: "q", Status: "open", Labels: []string{beadtype.StageImplement}}
+	waits := func(b *beadtype.Bead) { b.Dependencies = []beadtype.Dep{{DependsOn: "open-dep", Type: "blocks"}} }
+	dep := beadtype.Bead{ID: "open-dep", Status: "open"}
+	label := func(l string) func(*beadtype.Bead) { return func(b *beadtype.Bead) { b.Labels = append(b.Labels, l) } }
+	for _, c := range []struct {
+		name  string
+		all   []beadtype.Bead
+		slots int
+		want  string
+	}{
+		{"lowest place first, as many as room", []beadtype.Bead{shaped("b", 8), shaped("a", 4), shaped("c", 12)}, 2, "a,b"},
+		{"queued beads take room", []beadtype.Bead{in, shaped("a", 4), shaped("b", 8)}, 2, "a"},
+		{"a queued bead waiting on another takes none", []beadtype.Bead{dep, func() beadtype.Bead { b := in; waits(&b); return b }(), shaped("a", 4)}, 1, "a"},
+		{"full", []beadtype.Bead{in, shaped("a", 4)}, 1, ""},
+		{"a risk waits for the lead", []beadtype.Bead{shaped("a", 4, label("risk:security")), shaped("b", 8)}, 2, "b"},
+		{"not shaped by refinement", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Labels = []string{beadtype.Ready} })}, 1, ""},
+		{"set aside", []beadtype.Bead{shaped("a", 4, label(beadtype.SetAside))}, 1, ""},
+		{"parked", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Status = "deferred" })}, 1, ""},
+		{"waits on an open bead", []beadtype.Bead{dep, shaped("a", 4, waits)}, 1, ""},
+		{"adopts a branch", []beadtype.Bead{shaped("a", 4, label("adopt:feature"))}, 1, ""},
+		{"no place yet", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Metadata = nil })}, 1, ""},
+		{"a place for another priority", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Priority = 0 })}, 1, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := strings.Join(AutoQueue(c.all, c.slots), ","); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestQueueRoom(t *testing.T) {
+	shaped := beadtype.Bead{ID: "s", Status: "open", Labels: []string{beadtype.Ready, Refined}}
+	risky := beadtype.Bead{ID: "r", Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security"}}
+	queued := beadtype.Bead{ID: "q", Status: "open", Labels: []string{beadtype.StageImplement}}
+	started := beadtype.Bead{ID: "x", Status: "in_progress", Assignee: "run", Labels: []string{beadtype.StageImplement}}
+	planner := beadtype.Bead{ID: "p", Status: "open", Labels: []string{beadtype.Ready}}
+	for _, c := range []struct {
+		name  string
+		all   []beadtype.Bead
+		slots int
+		want  int
+	}{
+		{"empty", nil, 3, 3},
+		{"queued and shaped count, a risk too", []beadtype.Bead{shaped, risky, queued}, 3, 0},
+		{"started and unshaped do not", []beadtype.Bead{started, planner}, 3, 3},
+		{"never below zero", []beadtype.Bead{shaped, risky, queued}, 1, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := QueueRoom(c.all, c.slots); got != c.want {
+				t.Errorf("got %d, want %d", got, c.want)
+			}
+		})
+	}
+}

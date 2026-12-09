@@ -153,7 +153,7 @@ func TestE2ERefine(t *testing.T) {
 	if _, err := os.Stat(h.ws.dir(planningWS(h.r))); err == nil {
 		t.Error("the round's worktree is left after it")
 	}
-	if c := h.show(cache); c.Status != "open" || c.Stage() != beads.StageImplement || !c.Has(pipeline.Refined) || c.Priority != 2 {
+	if c := h.show(cache); c.Status != "open" || !c.Has(beads.Ready) || !c.Has(pipeline.Refined) || c.Stage() != "" || c.Priority != 2 {
 		t.Errorf("made ready: %+v", c)
 	}
 	if s := h.show(stale).Status; s != "closed" {
@@ -209,20 +209,21 @@ func TestE2ERefine(t *testing.T) {
 	if c, _ := h.d.Control.Load(); len(c.Refine) != 0 {
 		t.Errorf("request not cleared: %v", c.Refine)
 	}
-	// Nothing else is going: the first round may fill both slots, the second
-	// one slot, as the first round's bead holds the other.
+	// The queue was empty: the first round may fill both slots. The
+	// planner's ready bead comes back to refinement to be shaped.
 	if !strings.Contains(briefs[0], "up to 2 beads ready") {
 		t.Errorf("the first brief does not offer both slots:\n%s", briefs[0])
 	}
-	if len(briefs) != 2 || !strings.Contains(briefs[1], "You may make one bead ready") {
-		t.Errorf("the second brief does not count %s in flight:\n%s", cache, briefs[len(briefs)-1])
+	if len(briefs) != 2 || !strings.Contains(briefs[1], next) {
+		t.Errorf("the second brief does not offer the planner's ready bead %s:\n%s", next, briefs[len(briefs)-1])
 	}
 	if n := len(h.refineEvents(events.RefineEnded)); n != 2 {
 		t.Errorf("%d rounds ended, want 2", n)
 	}
 
 	// The refined bead finishing is a change: the next round may make more
-	// ready, with nothing else in the backlog changed.
+	// ready, with nothing else in the backlog changed. (A start already
+	// frees room; finishing makes sure of it.)
 	h.until("no runs", 20, func() bool { return len(h.d.liveRuns()) == 0 })
 	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
 	// Within the hour: a slot to fill does not wait for it.
@@ -240,6 +241,13 @@ func refineResult(r contract.Refine) agentrun.Result {
 	}
 	if r.Ideas == nil {
 		r.Ideas = []contract.Idea{}
+	}
+	for i, m := range r.Moves {
+		if m.Spec != nil && m.Spec.Risks == nil {
+			s := *m.Spec
+			s.Risks = []string{}
+			r.Moves[i].Spec = &s
+		}
 	}
 	return result(r)
 }
@@ -282,8 +290,8 @@ func TestRefineUpdateTier(t *testing.T) {
 	}
 }
 
-// An update move adds the label for each named risk and never removes a risk
-// label the bead already carries.
+// An update move's risks replace the bead's: it adds the label for each one
+// named and removes any other risk label.
 func TestRefineUpdateRisks(t *testing.T) {
 	spec := func(risks ...string) *contract.Respec {
 		return &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: risks}
@@ -297,7 +305,8 @@ func TestRefineUpdateRisks(t *testing.T) {
 		{"ci-workflows adds allow:github", nil, []string{"ci-workflows"}, []string{"size:s", beadtype.AllowWorkflows}, nil},
 		{"other risk adds risk: label", nil, []string{"security"}, []string{"size:s", "risk:security"}, nil},
 		{"multiple risks", nil, []string{"ci-workflows", "stored-data"}, []string{"size:s", beadtype.AllowWorkflows, "risk:stored-data"}, nil},
-		{"omitting risks keeps existing risk labels", []string{beadtype.AllowWorkflows, "risk:security"}, nil, []string{"size:s"}, nil},
+		{"a risk no longer named comes off", []string{beadtype.AllowWorkflows, "risk:security"}, []string{"security"}, []string{"size:s", "risk:security"}, []string{beadtype.AllowWorkflows}},
+		{"none named: all come off", []string{beadtype.AllowWorkflows, "risk:security"}, nil, []string{"size:s"}, []string{beadtype.AllowWorkflows, "risk:security"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
@@ -309,8 +318,8 @@ func TestRefineUpdateRisks(t *testing.T) {
 	}
 }
 
-// Applying an update move writes risk labels to bd and leaves existing risk
-// labels in place when the spec names none.
+// Applying an update move writes risk labels to bd, and removes the ones the
+// spec no longer names.
 func TestApplyRefineRisks(t *testing.T) {
 	h := newHarness(t, 1, false)
 	mk := func(title string) string {
@@ -340,7 +349,7 @@ func TestApplyRefineRisks(t *testing.T) {
 			{ID: secBead, Action: "update", Reason: "touches security", Spec: &contract.Respec{
 				Title: "Rotate signing keys", Description: "desc", Size: "s", Priority: 2, Risks: []string{"security"}}},
 			{ID: keepBead, Action: "update", Reason: "sharper spec", Spec: &contract.Respec{
-				Title: "Already risky, updated", Description: "desc", Size: "s", Priority: 2}},
+				Title: "Already risky, updated", Description: "desc", Size: "s", Priority: 2, Risks: []string{"security"}}},
 		},
 	}
 	if err := out.Check(in); err != nil {
@@ -354,7 +363,7 @@ func TestApplyRefineRisks(t *testing.T) {
 	if b := h.show(secBead); !b.Has(beadtype.RiskLabel("security")) || b.Stage() != "" {
 		t.Errorf("security bead: labels %v stage %q, want risk:security and no stage", b.Labels, b.Stage())
 	}
-	if b := h.show(keepBead); b.Title != "Already risky, updated" || !b.Has(beadtype.AllowWorkflows) || !b.Has(beadtype.RiskLabel("security")) {
-		t.Errorf("keep bead: title %q labels %v, want updated title and existing risk labels kept", b.Title, b.Labels)
+	if b := h.show(keepBead); b.Title != "Already risky, updated" || b.Has(beadtype.AllowWorkflows) || !b.Has(beadtype.RiskLabel("security")) {
+		t.Errorf("keep bead: title %q labels %v, want updated title, risk:security kept and %s off", b.Title, b.Labels, beadtype.AllowWorkflows)
 	}
 }

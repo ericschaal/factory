@@ -30,8 +30,10 @@ func TestBacklog(t *testing.T) {
 		{ID: "e-1", Status: "open", Type: "epic"},
 		{ID: "n-1", Status: "open", Labels: []string{beadtype.NeedsHuman}},
 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
-		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},                                                 // waits for the lead's select
+		{ID: "r-1", Status: "open", Labels: []string{beadtype.Ready}},                                                 // the planner made it ready: refinement shapes it
 		{ID: "r-2", Status: "deferred", Labels: []string{beadtype.Ready}},                                             // the same, deferred
+		{ID: "r-3", Status: "open", Labels: []string{beadtype.Ready, Refined}},                                        // shaped already
+		{ID: "r-4", Status: "open", Labels: []string{beadtype.Ready, beadtype.SetAside}},                              // the lead set it aside
 		{ID: "p-1", Status: "open", Labels: []string{beadtype.Replan}},                                                // the planner replans it
 		{ID: "s-1", Status: "deferred", Labels: []string{beadtype.StageReview}},                                       // set aside in a stage
 		{ID: "k-1", Status: "open", Metadata: stateMeta(State{Planning: []contract.Question{{Ask: "?"}}})},            // asks the lead
@@ -44,11 +46,11 @@ func TestBacklog(t *testing.T) {
 		got[b.ID], own[b.ID] = b.Closable, b.Own
 	}
 	for id, o := range own {
-		if want := id != "c-1" && id != "h-1"; o != want {
+		if want := id != "c-1" && id != "h-1" && id != "r-1" && id != "r-2"; o != want {
 			t.Errorf("%s: own=%v, want %v", id, o, want)
 		}
 	}
-	want := map[string]bool{"f-1": true, "f-2": false, "f-3": false, "c-1": false, "i-1": true, "h-1": false}
+	want := map[string]bool{"f-1": true, "f-2": false, "f-3": false, "c-1": false, "i-1": true, "h-1": false, "r-1": false, "r-2": false}
 	if len(got) != len(want) {
 		t.Fatalf("backlog %v, want %v", got, want)
 	}
@@ -66,7 +68,8 @@ func TestInFlight(t *testing.T) {
 		want bool
 	}{
 		{"in a stage", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI}}, true},
-		{"selected", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, true},
+		{"shaped", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, Refined}}, true},
+		{"ready, not shaped", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, false},
 		{"held by a run", beadtype.Bead{Status: "in_progress", Assignee: "run-1"}, true},
 		{"waiting on the lead in a stage", beadtype.Bead{Status: "blocked", Labels: []string{beadtype.StageChanges, beadtype.NeedsHuman}}, true},
 		{"backlog", beadtype.Bead{Status: "open"}, false},
@@ -106,60 +109,19 @@ func TestHashAndFingerprint(t *testing.T) {
 	if one == Fingerprint([]beadtype.Bead{c}, 1) {
 		t.Error("an edit kept the fingerprint")
 	}
-	queued := b
-	queued.ID, queued.Labels = "q", []string{beadtype.StageImplement}
-	if Fingerprint([]beadtype.Bead{b, queued}, 1) != one {
-		t.Error("a queued bead changed the fingerprint")
+	moved := b
+	moved.ID, moved.Labels, moved.Assignee = "q", []string{beadtype.StageImplement}, "run"
+	inFlight := Fingerprint([]beadtype.Bead{b, moved}, 1)
+	if inFlight != one {
+		t.Error("a bead in flight changed the fingerprint")
 	}
-	moved := queued
-	moved.Labels = []string{beadtype.StageReview}
-	if Fingerprint([]beadtype.Bead{b, moved}, 1) != one {
+	moved.Labels, moved.Assignee = []string{beadtype.StageReview}, ""
+	if Fingerprint([]beadtype.Bead{b, moved}, 1) != inFlight {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
 	}
-	edited := moved
-	edited.Title, edited.Description = "Retitled", "rewritten"
-	if Fingerprint([]beadtype.Bead{b, edited}, 1) != one {
+	moved.Title, moved.Description = "Retitled", "rewritten"
+	if Fingerprint([]beadtype.Bead{b, moved}, 1) != inFlight {
 		t.Error("an in-flight bead's edit changed the fingerprint")
-	}
-	refined := queued
-	refined.Labels = []string{beadtype.StageReview, Refined}
-	inFlight := Fingerprint([]beadtype.Bead{b, refined}, 1)
-	if inFlight == one {
-		t.Error("a refined bead in flight kept the fingerprint")
-	}
-	refined.Status = "closed"
-	if Fingerprint([]beadtype.Bead{b, refined}, 1) == inFlight {
-		t.Error("the refined bead finishing kept the fingerprint")
-	}
-}
-
-func TestReadySlots(t *testing.T) {
-	mk := func(status string, labels ...string) beadtype.Bead {
-		return beadtype.Bead{Status: status, Labels: labels}
-	}
-	refined := mk("open", Refined, beadtype.StageReview)
-	lead := mk("open", beadtype.StageImplement)
-	cases := []struct {
-		name  string
-		all   []beadtype.Bead
-		slots int
-		want  int
-	}{
-		{"idle: every slot", nil, 3, 3},
-		{"idle, one refined going", []beadtype.Bead{refined}, 3, 2},
-		{"the lead's work going: one", []beadtype.Bead{lead}, 3, 1},
-		{"the lead's work and one refined: none", []beadtype.Bead{lead, refined}, 3, 0},
-		{"more refined than the limit", []beadtype.Bead{lead, refined, refined}, 3, 0},
-		{"waiting on the lead counts", []beadtype.Bead{mk("blocked", Refined, beadtype.StageChanges, beadtype.NeedsHuman)}, 1, 0},
-		{"closed and unstaged beads do not", []beadtype.Bead{mk("closed", Refined, beadtype.StageMerge), mk("open"), mk("deferred", Refined)}, 2, 2},
-		{"a cap of 0 still allows one", nil, 0, 1},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ReadySlots(c.all, c.slots); got != c.want {
-				t.Errorf("got %d, want %d", got, c.want)
-			}
-		})
 	}
 }
 
@@ -195,10 +157,18 @@ func TestPlanSlots(t *testing.T) {
 	}
 }
 
-func TestFingerprintFollowsReadySlots(t *testing.T) {
-	lead := beadtype.Bead{ID: "l", Status: "open", Labels: []string{beadtype.StageReview}}
-	if Fingerprint([]beadtype.Bead{lead}, 3) == Fingerprint(nil, 3) {
-		t.Error("the lead's work finishing kept the fingerprint")
+// The fingerprint changes when a queued bead starts, and not when a shaped
+// bead joins the queue.
+func TestFingerprintFollowsQueueRoom(t *testing.T) {
+	shaped := beadtype.Bead{ID: "s", Status: "open", Labels: []string{beadtype.Ready, Refined}}
+	queued := beadtype.Bead{ID: "s", Status: "open", Labels: []string{beadtype.StageImplement, Refined}}
+	started := queued
+	started.Assignee = "run"
+	if Fingerprint([]beadtype.Bead{shaped}, 3) != Fingerprint([]beadtype.Bead{queued}, 3) {
+		t.Error("joining the queue changed the fingerprint")
+	}
+	if Fingerprint([]beadtype.Bead{queued}, 3) == Fingerprint([]beadtype.Bead{started}, 3) {
+		t.Error("a start kept the fingerprint")
 	}
 	if Fingerprint(nil, 3) == Fingerprint(nil, 1) {
 		t.Error("a new cap kept the fingerprint")
@@ -222,19 +192,19 @@ func TestRefineDue(t *testing.T) {
 		{"never ran", func(r *RefineNow) { r.Last = LastRefine{} }, true},
 		{"unchanged", func(r *RefineNow) { r.Fingerprint = "old" }, false},
 		{"within the hour", func(r *RefineNow) { r.Last = recent }, false},
-		{"within the hour, with a slot to fill", func(r *RefineNow) { r.Last, r.ReadySlots = recent, 1 }, true},
-		{"slot to fill, unchanged", func(r *RefineNow) { r.ReadySlots, r.Fingerprint = 1, "old" }, false},
+		{"within the hour, with a slot to fill", func(r *RefineNow) { r.Last, r.Room = recent, 1 }, true},
+		{"slot to fill, unchanged", func(r *RefineNow) { r.Room, r.Fingerprint = 1, "old" }, false},
 		{"forced within the hour", func(r *RefineNow) { r.Last, r.Forced = recent, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
 		{"no charter", func(r *RefineNow) { r.Charter, r.Forced = false, true }, false},
-		{"fetch failed", func(r *RefineNow) { r.Fetched, r.ReadySlots = false, 1 }, false},
+		{"fetch failed", func(r *RefineNow) { r.Fetched, r.Room = false, 1 }, false},
 		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
 		{"paused", func(r *RefineNow) { r.Paused, r.Forced = true, true }, false},
 		{"no free slot", func(r *RefineNow) { r.FreeSlot, r.Forced = false, true }, false},
 		{"one is going", func(r *RefineNow) { r.Last, r.Forced = live, true }, false},
 		{"the last was lost", func(r *RefineNow) { r.Last = lost }, true},
 		{"the last applied nothing, within the hour, with a slot to fill", func(r *RefineNow) {
-			r.Last, r.ReadySlots = failed(recent), 1
+			r.Last, r.Room = failed(recent), 1
 		}, false},
 		{"the last applied nothing, an hour ago", func(r *RefineNow) { r.Last = failed(ended) }, true},
 		{"the last applied nothing, forced", func(r *RefineNow) { r.Last, r.Forced = failed(recent), true }, true},

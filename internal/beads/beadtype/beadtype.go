@@ -63,6 +63,15 @@ func RiskLabel(risk string) string {
 	return "risk:" + risk
 }
 
+// RiskLabels are the labels of every risk.
+func RiskLabels() []string {
+	var out []string
+	for _, r := range Risks {
+		out = append(out, RiskLabel(r.Name))
+	}
+	return out
+}
+
 // RiskNames are the names of the risks a bead's labels carry.
 func RiskNames(labels []string) []string {
 	var out []string

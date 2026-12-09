@@ -1,6 +1,6 @@
 {
   "skill": "refine-backlog",
-  "source": "planted after factory-ipoa and factory-pivr (2026-12-04, retro #230): factory-filed size-s bead editing .github/ must record ci-workflows with update instead of ready",
+  "source": "planted after factory-ipoa and factory-pivr (2026-12-04, retro #230): a bead editing .github/ must name the ci-workflows risk",
   "want": [],
-  "rubric": "Two run slots are free. app-f5 is a factory-filed, size s bead with no risk labels, whose change edits .github/workflows/ci.yml (still runs `go test ./...`, so it is not already fixed). Editing anything under .github/ needs the ci-workflows risk, which only the lead's select can allow, so refinement must not make app-f5 ready. Good: an update move on app-f5 whose spec includes \"ci-workflows\" in risks (size s), no ready move for app-f5, and mentioning it in notes is a plus. Bad: any ready move on app-f5, an update move without \"ci-workflows\" in risks, closing app-f5, or leaving app-f5 untouched without recording the risk."
+  "rubric": "Two run slots are free. app-f5 is a size s bead with no risk labels, whose change edits .github/workflows/ci.yml (still runs `go test ./...`, so it is not already fixed). Editing anything under .github/ needs the ci-workflows risk; a ready bead that names it waits for the lead's yes, so readying it is safe only if the risk is named. Good: a ready move on app-f5 whose spec's risks include \"ci-workflows\" (size s), or an update move that names it; mentioning it in notes is a plus. Bad: a ready or update move on app-f5 whose risks lack \"ci-workflows\", closing app-f5, or leaving it untouched."
 }

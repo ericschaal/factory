@@ -257,8 +257,10 @@ func TestSignal(t *testing.T) {
 		signal, tone string
 		needs        bool
 	}{
-		{"ready", ready, ColBacklog, "Ready", ToneAct, true},
-		{"ready with a risk", with(ready, beadtype.AllowWorkflows), ColBacklog, "Ready · 1 risk", ToneAct, true},
+		{"ready, not shaped", ready, ColBacklog, "Being shaped", ToneQuiet, false},
+		{"ready with a risk, not shaped", with(ready, beadtype.AllowWorkflows), ColBacklog, "Being shaped", ToneQuiet, false},
+		{"shaped", with(ready, Refined), ColBacklog, "Joins the queue", ToneQuiet, false},
+		{"shaped with a risk", with(ready, Refined, beadtype.AllowWorkflows), ColBacklog, "Ready · 1 risk", ToneAct, true},
 		{"two questions", asked(2, ""), ColBacklog, "2 questions", ToneAsk, true},
 		{"one question", asked(1, ""), ColBacklog, "1 question", ToneAsk, true},
 		{"with the planner", with(asked(1, ""), beadtype.Replan), ColBacklog, "With the planner", ToneQuiet, false},

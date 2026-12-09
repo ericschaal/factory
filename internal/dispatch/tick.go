@@ -48,6 +48,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	d.noticeNewBeads(r, notClosed)
 
 	d.placeQueue(ctx, r, notClosed)
+	d.autoQueue(ctx, r, ctrl, notClosed)
 
 	// Recovery, drops and places may have moved beads since: list the ones
 	// the steps below work on again.
@@ -860,6 +861,20 @@ func (d *Dispatcher) placeQueue(ctx context.Context, r *Repo, notClosed []beads.
 					all[j].Metadata = map[string]json.RawMessage{}
 				}
 				all[j].Metadata[beads.MetaKey] = raw
+			}
+		}
+	}
+}
+
+// autoQueue puts the shaped beads that may join the queue by themselves
+// (pipeline.AutoQueue) in it, while it has room. A bead that falls short of
+// the bar is logged once a day, and left for refinement or the lead.
+func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Control, notClosed []beads.Bead) {
+	for _, id := range pipeline.AutoQueue(notClosed, min(ctrl.Cap, d.Global.RepoCap)) {
+		if _, err := queueBead(ctx, r, id, d.Now()); err != nil {
+			day := d.Now().Format("2006-01-02")
+			if first, _ := r.Log.Once(events.Event{Bead: id, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
+				d.logf("%s %s: %v", r.Name, id, err)
 			}
 		}
 	}

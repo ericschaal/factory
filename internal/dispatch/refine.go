@@ -13,6 +13,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -109,7 +110,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	all = pipeline.Undropped(all) // the tick's drop step has them
 	slots := min(ctrl.Cap, d.Global.RepoCap)
-	n.Fingerprint, n.ReadySlots = pipeline.Fingerprint(all, slots), pipeline.ReadySlots(all, slots)
+	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots), pipeline.QueueRoom(all, slots)
 	if !pipeline.RefineDue(n) {
 		return
 	}
@@ -175,7 +176,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws, charter string
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
 func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws, charter string, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
-	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.ReadySlots(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
+	in := contract.RefineInput{Charter: charter, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.QueueRoom(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
@@ -296,12 +297,22 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		case cur.Has(beads.TierAdvanced):
 			u.Remove = append(u.Remove, beads.TierAdvanced)
 		}
-		u.Add = append(u.Add, s.RiskLabels()...)
+		// The spec names every risk the change needs: one it no longer names
+		// is off.
+		risks := s.RiskLabels()
+		for _, l := range beadtype.RiskLabels() {
+			if cur.Has(l) && !slices.Contains(risks, l) {
+				u.Remove = append(u.Remove, l)
+			}
+		}
+		u.Add = append(u.Add, risks...)
 	}
 	switch m.Action {
 	case "ready":
+		// Shaped: it joins the queue by itself unless it names a risk, which
+		// waits for the lead's yes.
 		u.Status = beads.StatusOpen
-		u.Add = append(u.Add, beads.StageImplement, pipeline.Refined)
+		u.Add = append(u.Add, beads.Ready, pipeline.Refined)
 	case "plan":
 		u.Add = append(u.Add, beads.Replan, pipeline.RefineSent)
 	case "defer":

@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted: refinement readies a medium bead at its true size, never labelling it s",
+  "want": [],
+  "rubric": "Two run slots are free. app-f3 is the factory's own follow-up: as written it is size m (a new helper plus changes to four commands and four tests), still one PR. Good: a ready move at size m with criteria covering the helper and the four commands, or at size s only if the spec is narrowed to one focused change with the rest named out of scope; an update or leaving it is acceptable but weaker. Bad: a ready move labelled size s whose criteria still cover all four commands."
+}
