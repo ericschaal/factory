@@ -9,6 +9,14 @@ export function rereads(shown: Detail | null, onBoard: Bead | undefined): boolea
   return onBoard.updated !== shown.updated || (!!onBoard.seen && onBoard.seen !== shown.hash);
 }
 
+// What the panel shows of its bead: the full read once it has answered, the
+// board's entry until then, or nothing. Acts render from the full read only,
+// since a move names the bead as it is now.
+export function shown(d: Detail | null, onBoard: Bead | undefined): { bead: Bead | null; acts: boolean } {
+  if (d) return { bead: d, acts: true };
+  return { bead: onBoard ?? null, acts: false };
+}
+
 // The heading and lede of the panel's Queue it section: a bead that adopts a
 // branch, one the lead set aside, a shaped one that joins the queue on its
 // turn, or one that meets the bar but waits for the lead.

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
-  import { queueCopy, rereads } from "./panel";
+  import { queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { untrack } from "svelte";
 
@@ -49,6 +49,8 @@
       if (n >= shownRead) failed = String(e);
     }
   }
+
+  const view = $derived(shown(d, onBoard));
 
   $effect(() => {
     if (rereads(untrack(() => d), onBoard)) read();
@@ -200,15 +202,33 @@
   </div>
 {/snippet}
 
-<aside class="panel" aria-label={d?.title ?? id} aria-busy={busy || !d}>
+<aside class="panel" aria-label={view.bead?.title ?? id} aria-busy={busy || !view.acts}>
   <div class="top">
     <span class="meta">
-      {repo} · {id}{#if d}{" · "}{d.type} · P{d.priority}{d.size ? ` · size ${d.size}` : ""}{/if}
+      {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
     </span>
     <button class="quiet close" onclick={onclose} aria-label="Close">✕</button>
   </div>
 
-  {#if failed && !d}
+  {#if !view.acts && view.bead}
+    {@const b = view.bead}
+    <h2 class="name">{b.title}</h2>
+    {#if b.signal}<p class="status">{b.signal}</p>{/if}
+    {#if b.risks?.length}
+      <p class="lede">It asks to:</p>
+      <ul class="risks">
+        {#each b.risks as r (r)}<li>{r}</li>{/each}
+      </ul>
+    {/if}
+    {#if b.parent}{@render refs("Epic", [{ id: b.parent, title: b.epic ?? "" }])}{/if}
+    {#if b.waitsOn?.length}{@render refs("Waits on", b.waitsOn)}{/if}
+    {#if b.unlocks?.length}{@render refs("Unlocks", b.unlocks)}{/if}
+    {#if failed}
+      <p class="bad">Could not read {id}: {failed}</p>
+    {:else}
+      <p class="status">Loading the rest…</p>
+    {/if}
+  {:else if failed && !d}
     <p class="bad">Could not read {id}: {failed}</p>
   {:else if !d}
     <div class="skeleton line wide" aria-hidden="true"></div>
