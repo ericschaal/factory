@@ -103,8 +103,8 @@ type BoardBead struct {
 	DropFailed bool   `json:"dropFailed,omitempty"`
 	Holder     string `json:"holder,omitempty"` // the run or person holding it
 	Ready      bool   `json:"ready,omitempty"`  // the planner judged it ready
-	// Shaped: refinement made it ready too, so it joins the queue by itself
-	// unless it names a risk.
+	// Shaped: it is shaped (Shaped), so it joins the queue by itself unless
+	// it names a risk or adopts a branch.
 	Shaped bool `json:"shaped,omitempty"`
 	// SetAside: the lead said Not now to it, so it waits for them to queue
 	// it even when shaped.
@@ -220,7 +220,7 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
