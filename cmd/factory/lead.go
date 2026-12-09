@@ -226,9 +226,13 @@ func (boardCmd) Run(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- s.Run(ctx) }()
 	fmt.Printf("The board is at\n\n  %s\n\nOpen it in your browser; the link carries its key, so share it with no one. Ctrl-C stops it.\n", url)
-	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
-		return err
+	err = srv.Serve(l)
+	stop()
+	if rerr := <-refreshed; !errors.Is(err, http.ErrServerClosed) {
+		return errors.Join(err, rerr)
 	}
 	return nil
 }
