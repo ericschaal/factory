@@ -134,10 +134,10 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		addf(&errs, "/advanced: give the reason with outcome advanced, and only then")
 	}
 	if (r.Outcome == OutcomeReshape) != (strings.TrimSpace(r.Reshape) != "") {
-		add("/reshape: give the reason with outcome reshape, and only then")
+		addf(&errs, "/reshape: give the reason with outcome reshape, and only then")
 	}
 	if (r.Outcome == OutcomeAlreadyDone) != (strings.TrimSpace(r.AlreadyDone) != "") {
-		add("/already_done: give the evidence (a commit, or a file and line) with outcome already-done, and only then")
+		addf(&errs, "/already_done: give the evidence (a commit, or a file and line) with outcome already-done, and only then")
 	}
 	switch r.Outcome {
 	case OutcomeDone:
@@ -151,11 +151,11 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		}
 	case OutcomeReshape:
 		if in.PR != nil {
-			add("/outcome: reshape is only before a PR is open; PR #%d is open, so update it or escalate", in.PR.Number)
+			addf(&errs, "/outcome: reshape is only before a PR is open; PR #%d is open, so update it or escalate", in.PR.Number)
 		}
 	case OutcomeAlreadyDone:
 		if in.PR != nil {
-			add("/outcome: already-done is only before a PR is open; PR #%d is open, so escalate with then: close if it should be closed", in.PR.Number)
+			addf(&errs, "/outcome: already-done is only before a PR is open; PR #%d is open, so escalate with then: close if it should be closed", in.PR.Number)
 		}
 	case OutcomeFlaky:
 		r.checkFlaky(in, wt, &errs)
