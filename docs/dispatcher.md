@@ -110,9 +110,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   (plan-beads, in `factory plan`) and files them into the Backlog, where
   they wait with no stage. Every bead joins the queue through refinement:
   once refinement has made it ready (shaped), a bead that names no risk
-  joins the queue by itself, lowest place first, while the queue holds
-  fewer beads that could start than the repo has run slots
-  ([`pipeline.AutoQueue`](../internal/pipeline/autoqueue.go)). One that names
+  joins the queue by itself while the queue holds fewer beads that could
+  start than the repo has run slots. Each priority level gets a fair share
+  of the turns to join, twice the level below's, and within a level the
+  bead filed first goes first; a P4 is passed by at most 30 beads
+  ([`pipeline.AutoQueue`](../internal/pipeline/queue.go)). One that names
   a risk waits for the lead's yes: selecting it (`factory select`, or a drag
   on the board `factory board` serves on this machine) gives it its stage
   and allows its risks, and the planner cannot do it

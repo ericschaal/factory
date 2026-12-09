@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -40,5 +41,56 @@ func TestE2EAutoQueue(t *testing.T) {
 		if b := h.show(id); b.Stage() != "" || len(h.beadEvents(id, events.BeadQueued)) != 0 {
 			t.Errorf("%s joined the queue: %v", id, b.Labels)
 		}
+	}
+}
+
+// The queue's turns go to the levels in fair share and are kept between
+// ticks: a P0 and a P4 both shaped, one slot, the P0 joins first, and the
+// P4 next, though it was filed first.
+func TestE2EQueueTurns(t *testing.T) {
+	h := newHarness(t, 1, false)
+	shaped := func(title, name string, prio int) string {
+		t.Helper()
+		id := h.bead(title, name, "new content\n")
+		run(t, h.repo, "bd", "update", id, "--design", "x.go. Out of scope: y.", "--priority", fmt.Sprint(prio))
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement},
+			Add: []string{beads.Ready, pipeline.Refined}}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	p4 := shaped("Someday", "p4.txt", 4)
+	p0 := shaped("Urgent", "p0.txt", 0)
+	h.until("the P0 joined", 3, func() bool { return len(h.beadEvents(p0, events.BeadQueued)) == 1 })
+	if len(h.beadEvents(p4, events.BeadQueued)) != 0 {
+		t.Error("the P4 joined with the P0, past the queue's room")
+	}
+	turns, err := loadTurns(h.ctx, h.r)
+	if err != nil || turns.Pass[0] != 1 {
+		t.Errorf("turns kept: %+v, %v; want P0's pass moved on", turns, err)
+	}
+	h.until("the P4 joined", 10, func() bool { return len(h.beadEvents(p4, events.BeadQueued)) == 1 })
+}
+
+// A shaped bead short of the bar takes no turn and holds up no other: one
+// filed first with nothing out of scope is refused, the next joins.
+func TestE2EQueueSkipsRefused(t *testing.T) {
+	h := newHarness(t, 1, false)
+	shaped := func(title, name, design string) string {
+		t.Helper()
+		id := h.bead(title, name, "new content\n")
+		run(t, h.repo, "bd", "update", id, "--design", design)
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement},
+			Add: []string{beads.Ready, pipeline.Refined}}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	bad := shaped("Short", "bad.txt", "x.go.")
+	good := shaped("Fine", "good.txt", "x.go. Out of scope: y.")
+	h.until("the good bead joined", 3, func() bool { return len(h.beadEvents(good, events.BeadQueued)) == 1 })
+	if len(h.beadEvents(bad, events.QueueRefused)) != 1 || len(h.beadEvents(bad, events.BeadQueued)) != 0 {
+		t.Errorf("the short bead: refused %d, queued %d; want refused once, not queued",
+			len(h.beadEvents(bad, events.QueueRefused)), len(h.beadEvents(bad, events.BeadQueued)))
 	}
 }

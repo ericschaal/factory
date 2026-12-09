@@ -1,17 +1,15 @@
 package pipeline
 
 import (
-	"cmp"
 	"slices"
-	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 // Every bead joins the queue through refinement: a bead is shaped once
 // refinement made it ready (Refined), and a shaped bead that names no risk
-// joins the queue by itself, in its place's order, while the queue has
-// room. One that names a risk waits for the lead's yes (Select). The queue
+// joins the queue by itself, in fair-share order (Turns), while the queue
+// has room. One that names a risk waits for the lead's yes (Select). The queue
 // holds at most one bead that could start per run slot, so a spec is never
 // written long before it is built.
 
@@ -23,12 +21,11 @@ func Shaped(b *beadtype.Bead) bool {
 		!b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !b.Has(beadtype.Replan)
 }
 
-// Queueable reports whether shaped bead b, with state s, joins the queue
-// without the lead: it names no risk, adopts no branch (adopting one asks
-// GitHub, which the lead's select does), and has its place for its priority.
-func Queueable(b *beadtype.Bead, s State) bool {
-	return Shaped(b) && len(beadtype.RiskNames(b.Labels)) == 0 && b.Adopts() == "" &&
-		s.Place != nil && s.Place.Priority == b.Priority
+// Queueable reports whether shaped bead b joins the queue without the
+// lead: it names no risk, and adopts no branch (adopting one asks GitHub,
+// which the lead's select does).
+func Queueable(b *beadtype.Bead) bool {
+	return Shaped(b) && len(beadtype.RiskNames(b.Labels)) == 0 && b.Adopts() == ""
 }
 
 // queued reports whether b is in the queue and could start: given
@@ -71,33 +68,4 @@ func QueueRoom(all []beadtype.Bead, slots int) int {
 		}
 	}
 	return max(0, slots-n)
-}
-
-// AutoQueue picks the beads of all that join the queue now (Queueable, and
-// not waiting on an open bead), lowest place first, as many as the queue
-// has room for: slots less the beads in it that could start.
-func AutoQueue(all []beadtype.Bead, slots int) []string {
-	open, in := notClosed(all), 0
-	type cand struct {
-		id  string
-		tag int64
-	}
-	var cands []cand
-	for i := range all {
-		b := &all[i]
-		if queued(b, open) {
-			in++
-			continue
-		}
-		s, _, err := LoadState(b)
-		if err == nil && Queueable(b, s) && !waitsOnOpen(b, open) {
-			cands = append(cands, cand{b.ID, s.Place.Tag})
-		}
-	}
-	slices.SortFunc(cands, func(a, b cand) int { return cmp.Or(cmp.Compare(a.tag, b.tag), strings.Compare(a.id, b.id)) })
-	var out []string
-	for _, c := range cands[:min(len(cands), max(0, slots-in))] {
-		out = append(out, c.id)
-	}
-	return out
 }
