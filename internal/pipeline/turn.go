@@ -1,0 +1,66 @@
+package pipeline
+
+import (
+	"slices"
+
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+)
+
+// SlotTurn is who took the last free run slot that a due refinement round and a
+// new build both waited for. A low cap would otherwise let one side starve
+// the other: builds drain the queue before refinement refills it, or a round
+// holds the slot while ready beads wait.
+type SlotTurn string
+
+const (
+	TurnBuild  SlotTurn = "build"
+	TurnRefine SlotTurn = "refine"
+)
+
+// RefineTurn is the detail of a refine.started event whose round took a
+// contested slot: its turn.
+const RefineTurn = "its turn"
+
+// TakeTurns shares a tick's free slots between the runs Schedule picked and a
+// due refinement round. Reviews and changes on open PRs keep their slots
+// whatever the round. When the round and a new build both want the last free
+// slot, the side that did not take the last contested slot takes it, builds
+// first when neither has. It returns the runs to start and who took a
+// contested slot, "" when none was: then a round starts if a slot is left.
+func TakeTurns(picks []Candidate, free int, refineDue bool, last SlotTurn) ([]Candidate, SlotTurn) {
+	if !refineDue || len(picks) < free {
+		return picks, ""
+	}
+	build := -1 // the last new build picked: the one a round's turn displaces
+	for i, c := range picks {
+		if c.Start.Mode == contract.ModeNew {
+			build = i
+		}
+	}
+	switch {
+	case build < 0:
+		return picks, ""
+	case last == TurnBuild:
+		return slices.Delete(slices.Clone(picks), build, build+1), TurnRefine
+	}
+	return picks, TurnBuild
+}
+
+// Next is l after the refinement event e, as the event log records it.
+func (l LastRefine) Next(e events.Event) LastRefine {
+	switch e.Event {
+	case events.RefineStarted:
+		l = LastRefine{Run: e.Run, Started: e.Time, Turn: l.Turn}
+		if e.Detail == RefineTurn {
+			l.Turn = TurnRefine
+		}
+	case events.RefineEnded:
+		if e.Run == l.Run {
+			l.Ended, l.Fingerprint = e.Time, e.Detail
+		}
+	case events.RefineWaited:
+		l.Turn = TurnBuild
+	}
+	return l
+}

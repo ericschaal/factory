@@ -84,14 +84,16 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		day := d.Now().Format("2006-01-02")
 		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
 	}
+	due := d.refineDue(ctx, r, ctrl, fetched)
+	var took pipeline.SlotTurn
 	if fetched {
 		d.closeOutWaiting(ctx, r, waiting)
-		d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy)
+		took = d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy, due != nil)
 	}
 	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
 	d.maybeReplan(ctx, r, ctrl)
-	d.maybeRefine(ctx, r, ctrl, fetched)
+	d.maybeRefine(ctx, r, ctrl, due, took)
 }
 
 // observeAndDecide observes the repo's default branch and queued beads, acts
@@ -440,18 +442,20 @@ func (d *Dispatcher) lastStarts() map[string]time.Time {
 	return out
 }
 
-// startRuns starts what Schedule picks, unless the factory is paused. A
-// candidate whose provider is at its usage limit waits. Each start is decided
-// again from its view with the starts made since, so the runs started in one
-// tick spread over a stage's models too.
-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string) {
+// startRuns starts what Schedule picks, unless the factory is paused, sharing
+// the free slots with a due refinement round (refineDue) by TakeTurns, and
+// returns who took a slot both wanted. A candidate whose provider is at its
+// usage limit waits. Each start is decided again from its view with the
+// starts made since, so the runs started in one tick spread over a stage's
+// models too.
+func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string, refineDue bool) pipeline.SlotTurn {
 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
 	if len(cands) == 0 {
-		return
+		return ""
 	}
 	ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})
 	if err != nil {
-		return
+		return ""
 	}
 	isReady := map[string]bool{}
 	for _, b := range ready {
@@ -465,7 +469,8 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	slots := d.freeSlots(r, ctrl)
 	p := d.policy(r)
-	for _, c := range pipeline.Schedule(ok, busy, slots) {
+	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), min(slots.Global, slots.Repo), refineDue, d.lastRefine(r).Turn)
+	for _, c := range picks {
 		// The view's state, not the listed bead's: this tick may have
 		// written it since (fileFound).
 		v := views[c.Bead.ID]
@@ -476,6 +481,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 		}
 		d.startRun(ctx, r, c.Bead, start, v.State)
 	}
+	return took
 }
 
 // act carries out one decision. Every action can be repeated safely: a tick

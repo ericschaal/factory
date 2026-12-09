@@ -298,9 +298,10 @@ exit 1
 			want := []string{
 				"list --json --brief -n 0",
 				"list --json --brief -n 0 --status open,blocked",
-				"list --json --brief -n 0 --status open,blocked,deferred --label " + beads.Replan,
-				// A slot is free, so refinement reads the backlog in full.
+				// A slot is free before the starts, so refinement reads the
+				// backlog in full, to take turns with new builds.
 				"list --json -n 0 --status open,in_progress,blocked,deferred",
+				"list --json --brief -n 0 --status open,blocked,deferred --label " + beads.Replan,
 			}
 			if !slices.Equal(lists, want) {
 				t.Errorf("lists %q, want %q", lists, want)

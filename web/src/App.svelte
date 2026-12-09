@@ -30,43 +30,30 @@
   let opened = $state<{ repo: string; id: string } | null>(null);
   let hovered = $state<{ repo: string; id: string } | null>(null);
 
-  // A read that returns after a later one is dropped: it would put the
-  // board back as it was.
+  // A board older than the one shown is dropped: it would put the board
+  // back as it was. Of the reads that fail, only the latest says so.
   let reads = 0;
-  let shownRead = 0;
   async function load() {
     const n = ++reads;
     try {
       const v = await board();
-      if (n < shownRead) return;
-      shownRead = n;
+      if (view && v.version < view.version) return;
       view = v;
-      failed = "";
+      if (n === reads) failed = "";
     } catch (e) {
-      if (n >= shownRead) failed = String(e);
+      if (n === reads) failed = String(e);
     }
-  }
-
-  // A burst of events reads the board once.
-  let pending: ReturnType<typeof setTimeout> | undefined;
-  function soon() {
-    clearTimeout(pending);
-    pending = setTimeout(load, 300);
   }
 
   onMount(() => {
     if (!key) return;
     load();
+    // The server says changed once a new board is ready to read.
     const es = new EventSource("/api/events");
     es.onopen = () => (live = true);
     es.onerror = () => (live = false);
-    es.onmessage = soon;
-    // Changes that write no event, such as a hand edit in bd.
-    const slow = setInterval(load, 30_000);
-    return () => {
-      es.close();
-      clearInterval(slow);
-    };
+    es.onmessage = load;
+    return () => es.close();
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
@@ -126,7 +113,6 @@
     const res = await dropMany(stale.map((it) => ({ repo: it.repo, id: it.bead.id, seen: it.bead.seen ?? "" })));
     busyStale = droppingStale = false;
     say(res.message ?? res.error ?? "", !!res.error);
-    await load();
   }
 
   const doneShown = 5;
@@ -258,10 +244,7 @@
         onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
         onopen={(id) => (opened = { repo: o.repo, id })}
         onclose={() => (opened = null)}
-        onsaid={async (text, bad) => {
-          say(text, bad);
-          await load();
-        }}
+        onsaid={say}
       />
     {/key}
   {/if}

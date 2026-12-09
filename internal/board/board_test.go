@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +29,10 @@ type fakeRepo struct {
 	beads    []pipeline.BoardBead
 	beadsErr error
 	onBeads  func()
+	// beadsFn, when set, answers the nth read of the beads, counted from 1
+	// as each begins.
+	beadsFn  func(ctx context.Context, n int) ([]pipeline.BoardBead, error)
+	begun    int
 	dropErrs map[string]error
 	mu       sync.Mutex
 	moves    []string
@@ -43,9 +49,20 @@ func (f *fakeRepo) Name() string {
 	return "app"
 }
 
-func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
+func (f *fakeRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	if f.onBeads != nil {
 		f.onBeads()
+	}
+	f.mu.Lock()
+	f.begun++
+	n := f.begun
+	f.mu.Unlock()
+	if f.beadsFn != nil {
+		b, err := f.beadsFn(ctx, n)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.reads++
+		return b, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -146,6 +163,13 @@ func (f *fakeRepo) Stamp() string {
 	return f.stamp
 }
 
+// read is how many reads of the beads have begun and how many are done.
+func (f *fakeRepo) read() (begun, done int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.begun, f.reads
+}
+
 func (f *fakeRepo) set(stamp string) {
 	f.mu.Lock()
 	f.stamp = stamp
@@ -169,7 +193,28 @@ func serve(t *testing.T) (*Server, *fakeRepo, http.Handler, string) {
 	if !strings.HasPrefix(url, "http://127.0.0.1:") || !strings.HasSuffix(url, "/#key="+s.key) {
 		t.Fatalf("url %q", url)
 	}
+	run(t, s)
 	return s, f, s.Handler(), "http://" + s.host
+}
+
+// run keeps s's snapshot fresh until the test ends, and then waits for the
+// refresher to stop.
+func run(t *testing.T, s *Server) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Run: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("Run did not return after its context was cancelled")
+		}
+	})
 }
 
 // Every call is refused unless it comes for the board's own host with the
@@ -255,67 +300,6 @@ func TestRefusals(t *testing.T) {
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}
-}
-
-// The board answers many pages with one read a second, and a move makes
-// the next read fresh.
-func TestBoardIsReadOnceASecond(t *testing.T) {
-	s, f, h, origin := serve(t)
-	get := func() View {
-		r := httptest.NewRequest("GET", "/api/board", nil)
-		r.Host, _ = strings.CutPrefix(origin, "http://")
-		r.Header.Set(KeyHeader, s.key)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		var v View
-		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	for range 5 {
-		get()
-	}
-	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != len(pipeline.Columns) {
-		t.Errorf("%d reads, view %+v", f.reads, v)
-	}
-	s.stale()
-	get()
-	if f.reads != 2 {
-		t.Errorf("%d reads after a move, want 2", f.reads)
-	}
-}
-
-// The event stream says only that something changed, when an event log
-// did.
-func TestEvents(t *testing.T) {
-	Every = 10 * time.Millisecond
-	_, f, h, origin := serve(t)
-	srv := httptest.NewServer(h)
-	defer srv.Close()
-	req, _ := http.NewRequest("GET", srv.URL+"/api/events", nil)
-	req.Host, _ = strings.CutPrefix(origin, "http://")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
-		t.Fatalf("content type %q", ct)
-	}
-	f.set("1")
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		if line := sc.Text(); strings.HasPrefix(line, "data:") {
-			if line != "data: changed" {
-				t.Errorf("event %q carries more than a change", line)
-			}
-			return
-		}
-	}
-	t.Errorf("no change event: %v", sc.Err())
 }
 
 func TestDropMany(t *testing.T) {
@@ -500,6 +484,7 @@ func TestBoardReadsReposConcurrently(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Close()
+	run(t, s)
 
 	req := httptest.NewRequest("GET", "/api/board", nil)
 	req.Host = s.host
@@ -563,6 +548,7 @@ func newServer(t *testing.T, repos ...Repo) *Server {
 		t.Fatal(err)
 	}
 	l.Close()
+	run(t, s)
 	return s
 }
 
@@ -594,6 +580,10 @@ func TestBoardGoals(t *testing.T) {
 	if v.Repos[1].Name != "bare" || v.Repos[1].Goals == nil || len(v.Repos[1].Goals) != 0 {
 		t.Errorf("bare goals = %v, want an empty list", v.Repos[1].Goals)
 	}
+	briefed.mu.Lock()
+	bare.mu.Lock()
+	defer briefed.mu.Unlock()
+	defer bare.mu.Unlock()
 	if briefed.briefs != 1 || bare.briefs != 1 {
 		t.Errorf("brief reads = %d, %d; want 1 each", briefed.briefs, bare.briefs)
 	}
@@ -645,5 +635,349 @@ func TestBoardNeedsYouFields(t *testing.T) {
 	}
 	if got := string(queued["place"]); got != "1" {
 		t.Errorf("queued place = %s, want 1", got)
+	}
+}
+
+// boardNow reads /api/board, failing the test if no answer comes at once.
+func boardNow(t *testing.T, s *Server) View {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequest("GET", "/api/board", nil).WithContext(ctx)
+	req.Host = s.host
+	req.Header.Set(KeyHeader, s.key)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d %q, want 200", w.Code, w.Body.String())
+	}
+	var v View
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// awaitVersion waits for a snapshot of version n or later and returns the
+// board then.
+func awaitVersion(t *testing.T, s *Server, n uint64) View {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		snap, next := s.current()
+		if snap != nil && snap.version >= n {
+			return boardNow(t, s)
+		}
+		select {
+		case <-next:
+		case <-timeout:
+			t.Fatalf("no snapshot of version %d", n)
+		}
+	}
+}
+
+// await waits for c, failing the test with what if nothing comes.
+func await[T any](t *testing.T, c <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// blockedSecondRead is a repo whose first read answers at once and whose
+// second waits for release; every read's bead is titled by its number.
+// entered receives when the second read begins.
+func blockedSecondRead() (f *fakeRepo, entered chan struct{}, release chan struct{}) {
+	entered, release = make(chan struct{}, 1), make(chan struct{})
+	f = &fakeRepo{beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 2 {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []pipeline.BoardBead{{ID: "a-1", Title: fmt.Sprintf("read %d", n), Seen: "h1"}}, nil
+	}}
+	return f, entered, release
+}
+
+// post makes a move as the page does.
+func post(t *testing.T, s *Server, path, body string) (int, result) {
+	t.Helper()
+	r := httptest.NewRequest("POST", path, strings.NewReader(body))
+	r.Host = s.host
+	r.Header.Set(KeyHeader, s.key)
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	var res result
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("%s: %v: %q", path, err, w.Body.String())
+	}
+	return w.Code, res
+}
+
+// While a refresh is blocked in a repo, the board still answers, from the
+// last snapshot and without another read.
+func TestBoardAnswersFromTheSnapshotWhileARefreshIsBlocked(t *testing.T) {
+	f, entered, release := blockedSecondRead()
+	s := newServer(t, f)
+	defer close(release)
+	if v := awaitVersion(t, s, 1); v.Version != 1 || v.Repos[0].Beads[0].Title != "read 1" {
+		t.Fatalf("first board %+v", v)
+	}
+	s.changed()
+	await(t, entered, "the second read")
+	for range 3 {
+		if v := boardNow(t, s); v.Version != 1 || v.Repos[0].Beads[0].Title != "read 1" {
+			t.Errorf("board during a blocked refresh %+v, want the first snapshot", v)
+		}
+	}
+	if begun, done := f.read(); begun != 2 || done != 1 {
+		t.Errorf("%d reads begun, %d done; want 2 and 1: /api/board read the repo", begun, done)
+	}
+}
+
+// Before the first snapshot the board waits, and no longer than its request.
+func TestBoardWaitsForTheFirstSnapshotOnly(t *testing.T) {
+	s, err := New([]Repo{&fakeRepo{}}, fstest.MapFS{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	l, _, err := s.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	req := httptest.NewRequest("GET", "/api/board", nil).WithContext(ctx)
+	req.Host = s.host
+	req.Header.Set(KeyHeader, s.key)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status %d %q with no snapshot, want 503", w.Code, w.Body.String())
+	}
+}
+
+// A move answers while a refresh is blocked, every move's answer carries
+// the version its trigger asked for, and the snapshot of that version was
+// read after the move.
+func TestMoveAnswersWithTheVersionThatShowsIt(t *testing.T) {
+	f, entered, release := blockedSecondRead()
+	s := newServer(t, f)
+	awaitVersion(t, s, 1)
+	s.changed()
+	await(t, entered, "the second read")
+
+	want := uint64(2)
+	for _, tt := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/api/queue", `{"repo":"app","id":"a-1","seen":"h1"}`, 200},
+		{"/api/queue", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"/api/approve", `{"repo":"app","id":"a-1","seen":"h1"}`, 200},
+		{"/api/drop", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"/api/drop-many", `{"beads":[{"repo":"app","id":"a-1","seen":"h1"}]}`, 200},
+		{"/api/drop-many", `{"beads":[{"repo":"app","id":"a-1","seen":"old"}]}`, 409},
+		{"/api/answer", `{"repo":"app","id":"a-1","question":"1","choice":"A"}`, 200},
+		{"/api/replan", `{"repo":"app","id":"a-1","seen":"h1"}`, 200},
+		{"/api/takeback", `{"repo":"app","id":"a-1"}`, 200},
+		{"/api/later", `{"repo":"app","id":"a-1","seen":"h1"}`, 200},
+	} {
+		t.Run(tt.path+" "+strconv.Itoa(tt.code), func(t *testing.T) {
+			want++
+			code, res := post(t, s, tt.path, tt.body)
+			if code != tt.code || res.Version != want {
+				t.Errorf("%d version %d, want %d version %d", code, res.Version, tt.code, want)
+			}
+		})
+	}
+	if begun, done := f.read(); begun != 2 || done != 1 {
+		t.Fatalf("%d reads begun, %d done; want 2 and 1: a move waited for the refresh", begun, done)
+	}
+	if v := boardNow(t, s); v.Version != 1 {
+		t.Errorf("board version %d during the blocked refresh, want 1", v.Version)
+	}
+	close(release)
+	v := awaitVersion(t, s, want)
+	if v.Version != want || v.Repos[0].Beads[0].Title != "read 3" {
+		t.Errorf("board %+v, want version %d from the read that began after the moves", v, want)
+	}
+}
+
+// Ten triggers during one read cause one more read, not ten.
+func TestTriggersCoalesce(t *testing.T) {
+	f, entered, release := blockedSecondRead()
+	s := newServer(t, f)
+	awaitVersion(t, s, 1)
+	s.changed()
+	await(t, entered, "the second read")
+	var last uint64
+	for range 10 {
+		last = s.changed()
+	}
+	close(release)
+	if v := awaitVersion(t, s, last); v.Version != last || v.Repos[0].Beads[0].Title != "read 3" {
+		t.Errorf("board %+v, want version %d from the third read", v, last)
+	}
+	time.Sleep(50 * time.Millisecond) // a read too many would have begun by now
+	if begun, done := f.read(); begun != 3 || done != 3 {
+		t.Errorf("%d reads begun, %d done; want 3 each", begun, done)
+	}
+}
+
+// A repo whose read passes the deadline or fails keeps its last good beads,
+// with the error, and the refresher goes on.
+func TestFailedReadKeepsTheLastGoodBeads(t *testing.T) {
+	f := &fakeRepo{beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+		switch n {
+		case 2:
+			<-ctx.Done()
+			return nil, ctx.Err()
+		case 3:
+			return nil, errors.New("bd locked")
+		}
+		return []pipeline.BoardBead{{ID: "a-1", Title: fmt.Sprintf("read %d", n)}}, nil
+	}}
+	never := &fakeRepo{name: "never", beadsErr: errors.New("no database")}
+	s, err := New([]Repo{f, never}, fstest.MapFS{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deadline = 30 * time.Millisecond
+	l, _, err := s.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	run(t, s)
+	awaitVersion(t, s, 1)
+	for _, tt := range []struct{ name, title, err string }{
+		{"past the deadline", "read 1", context.DeadlineExceeded.Error()},
+		{"failed", "read 1", "bd locked"},
+		{"read again", "read 4", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := awaitVersion(t, s, s.changed())
+			if r := v.Repos[0]; len(r.Beads) != 1 || r.Beads[0].Title != tt.title || r.Error != tt.err {
+				t.Errorf("repo %+v, want the beads of %q and error %q", r, tt.title, tt.err)
+			}
+			if r := v.Repos[1]; r.Beads == nil || len(r.Beads) != 0 || r.Error != "no database" {
+				t.Errorf("repo never read %+v, want no beads and its error", r)
+			}
+		})
+	}
+}
+
+// eventIDs sends the id of each event read from an event stream, until the
+// stream or ctx ends.
+func eventIDs(ctx context.Context, t *testing.T, stream io.Reader) <-chan uint64 {
+	t.Helper()
+	ids := make(chan uint64)
+	go func() {
+		defer close(ids)
+		var id uint64
+		sc := bufio.NewScanner(stream)
+		for sc.Scan() {
+			line := sc.Text()
+			if v, ok := strings.CutPrefix(line, "id: "); ok {
+				id, _ = strconv.ParseUint(v, 10, 64)
+			}
+			if strings.HasPrefix(line, "data:") {
+				if line != "data: changed" {
+					t.Errorf("event %q carries more than a change", line)
+				}
+				select {
+				case ids <- id:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return ids
+}
+
+// The event stream says changed, with the version, once a snapshot is
+// stored and not before: the board read on the event has that version.
+func TestEvents(t *testing.T) {
+	was := Every
+	Every = 10 * time.Millisecond
+	t.Cleanup(func() { Every = was })
+	f, entered, release := blockedSecondRead()
+	s := newServer(t, f)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/api/events", nil)
+	req.Host = s.host
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	ids := eventIDs(ctx, t, resp.Body)
+	if id := await(t, ids, "the first snapshot's event"); id != 1 || boardNow(t, s).Version != 1 {
+		t.Fatalf("first event has version %d, the board %d; want 1", id, boardNow(t, s).Version)
+	}
+	f.set("1")
+	await(t, entered, "the read after the event log changed")
+	select {
+	case id := <-ids:
+		t.Fatalf("event with version %d while its read is still running", id)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if id := await(t, ids, "the second snapshot's event"); id != 2 || boardNow(t, s).Version != 2 {
+		t.Errorf("second event has version %d, the board %d; want 2", id, boardNow(t, s).Version)
+	}
+}
+
+// Run returns when its context is cancelled, even with a read in flight,
+// and leaves no read running; a second Run beside it is refused.
+func TestRunStopsWithItsContext(t *testing.T) {
+	var running atomic.Int32
+	entered := make(chan struct{}, 1)
+	f := &fakeRepo{beadsFn: func(ctx context.Context, _ int) ([]pipeline.BoardBead, error) {
+		running.Add(1)
+		defer running.Add(-1)
+		entered <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	s, err := New([]Repo{f}, fstest.MapFS{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	await(t, entered, "the first read")
+	if err := s.Run(ctx); err == nil {
+		t.Error("a second Run beside the first was not refused")
+	}
+	cancel()
+	if err := await(t, done, "Run to return"); err != nil {
+		t.Errorf("Run: %v", err)
+	}
+	if n := running.Load(); n != 0 {
+		t.Errorf("%d reads still running after Run returned", n)
+	}
+	if snap, _ := s.current(); snap != nil {
+		t.Errorf("a cancelled read was stored as version %d", snap.version)
 	}
 }

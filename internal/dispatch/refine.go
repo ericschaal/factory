@@ -50,33 +50,37 @@ func readLastRefine(r *Repo) pipeline.LastRefine {
 	evs, _ := events.Read(events.Path(r.Path))
 	var l pipeline.LastRefine
 	for _, e := range evs {
-		switch {
-		case e.Event == events.RefineStarted:
-			l = pipeline.LastRefine{Run: e.Run, Started: e.Time}
-		case e.Event == events.RefineEnded && e.Run == l.Run:
-			l.Ended, l.Fingerprint = e.Time, e.Detail
-		}
+		l = l.Next(e)
 	}
 	return l
 }
 
+// noteRefine logs e and keeps the last round up to date. e.Time is now, by
+// the dispatcher's clock unless set: a round's own goroutine sets it from
+// the clock it started with, as tests replace d.Now while it runs.
 func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
+	if e.Time.IsZero() {
+		e.Time = d.Now()
+	}
 	_ = r.Log.Add(e)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	l := d.refineLast[r.Name]
-	switch e.Event {
-	case events.RefineStarted:
-		l = pipeline.LastRefine{Run: e.Run, Started: d.Now()}
-	case events.RefineEnded:
-		l.Ended, l.Fingerprint = d.Now(), e.Detail
-	}
-	d.refineLast[r.Name] = l
+	d.refineLast[r.Name] = d.refineLast[r.Name].Next(e)
 }
 
-// maybeRefine starts a refinement round when pipeline.RefineDue says so. It
-// runs after the tick's starts, so a round only takes a slot no bead wanted.
-func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
+// dueRound is a refinement round pipeline.RefineDue says may start, with
+// what it read to decide.
+type dueRound struct {
+	forced bool
+	all    []beads.Bead
+	brief  contract.Brief
+	slots  int
+}
+
+// refineDue reads whether a refinement round is due. It runs before the
+// tick's starts, so the round and new builds can take turns for a free slot
+// (pipeline.TakeTurns). It returns nil when no round is due.
+func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) *dueRound {
 	now := d.Now()
 	last := d.lastRefine(r)
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
@@ -93,22 +97,40 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
 	if d.planningCount(r) > 0 || !n.Possible() {
-		return
+		return nil
 	}
 	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
 	if err != nil {
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
-		return
+		return nil
 	}
 	all = pipeline.Undropped(all) // the tick's drop step has them
 	brief, err := LoadBrief(ctx, r)
 	if err != nil {
 		d.logf("%s: refinement: %v", r.Name, err)
-		return
+		return nil
 	}
 	slots := min(ctrl.Cap, d.Global.RepoCap)
 	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots, briefPrint(brief)), pipeline.QueueRoom(all, slots)
 	if !pipeline.RefineDue(n) {
+		return nil
+	}
+	return &dueRound{forced: n.Forced, all: all, brief: brief, slots: slots}
+}
+
+// maybeRefine starts the due round when a slot is still free after the
+// tick's starts. took is who took a slot the round and a new build both
+// wanted: a build's turn is recorded, so the round goes next, even across a
+// restart.
+func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, due *dueRound, took pipeline.SlotTurn) {
+	if due == nil {
+		return
+	}
+	if took == pipeline.TurnBuild {
+		d.noteRefine(r, events.Event{Event: events.RefineWaited})
+		return
+	}
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r, ctrl) {
 		return
 	}
 	// Refinement judges beads against the code, so it reads origin's default
@@ -120,15 +142,20 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: refinement: %v", r.Name, err)
 		return
 	}
-	if n.Forced {
+	if due.forced {
 		_, _ = d.Control.Update(func(c *config.Control) {
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
 		})
 	}
-	id := newID(runrec.RunPrefix+"refine-", now)
-	d.noteRefine(r, events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)})
+	id := newID(runrec.RunPrefix+"refine-", d.Now())
+	ev := events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)}
+	if took == pipeline.TurnRefine {
+		ev.Detail = pipeline.RefineTurn
+	}
+	d.noteRefine(r, ev)
+	clock := d.Now
 	d.startPlanning(r, func(ctx context.Context) {
-		d.refine(ctx, r, id, ws, brief, all, slots)
+		d.refine(ctx, r, clock, id, ws, due.brief, due.all, due.slots)
 	})
 }
 
@@ -136,8 +163,8 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 // log with the backlog's fingerprint as it is now (so its own writes do not
 // start another) and the brief as the round read it (so a change made while
 // it ran starts the next), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
-	notice, failure, res, applied := d.refineRound(ctx, r, id, ws, brief, all, slots)
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
+	notice, failure, res, applied := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
@@ -151,7 +178,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief c
 			fp = pipeline.Fingerprint(now, slots, briefPrint(brief))
 		}
 	}
-	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp}
+	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp, Time: clock()}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
 	}
@@ -173,7 +200,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, id, ws string, brief c
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
 	in := contract.RefineInput{Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.QueueRoom(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
@@ -202,7 +229,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, br
 		if err := out.Check(in); err != nil {
 			return false, err
 		}
-		notice = d.applyRefine(ctx, r, id, in, out, model, session)
+		notice = d.applyRefine(ctx, r, clock, id, in, out, model, session)
 		return true, nil
 	})
 	switch end {
@@ -222,7 +249,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, id, ws string, br
 // applyRefine applies a checked result: each move in one guarded write that
 // holds only while the bead is as the brief showed it, then the ideas. It
 // returns the lead's message.
-func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in contract.RefineInput, out contract.Refine, model, session string) *notify.Notice {
+func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time.Time, id string, in contract.RefineInput, out contract.Refine, model, session string) *notify.Notice {
 	brief := map[string]contract.BacklogBead{}
 	for _, b := range in.Backlog {
 		brief[b.ID] = b
@@ -246,7 +273,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
 		}
 		u := refineUpdate(cur, m)
 		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
-			Started: d.Now(), Ended: d.Now(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
+			Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
 		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
