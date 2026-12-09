@@ -1,5 +1,6 @@
 <script lang="ts">
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { intro } from "./card";
   import { markdown } from "./markdown";
   import { queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
@@ -140,6 +141,7 @@
   // The description without the planner's questions, which the panel asks
   // itself.
   const summary = $derived((d?.description ?? "").split(/\n*## Open questions\b/)[0].trim());
+  const opening = $derived(intro(summary));
 
   let now = $state(Date.now());
   $effect(() => {
@@ -237,6 +239,14 @@
     <p class="sr">Loading {id}…</p>
   {:else}
     <h2 class="name">{d.title}</h2>
+    {#if opening.get || opening.watch}
+      <dl class="intro">
+        {#if opening.get}<dt>You get</dt><dd>{@html markdown(opening.get, true)}</dd>{/if}
+        {#if opening.watch}<dt>Watch out</dt><dd>{@html markdown(opening.watch, true)}</dd>{/if}
+      </dl>
+    {:else if opening.lead}
+      <p class="summary">{@html markdown(opening.lead, true)}</p>
+    {/if}
 
     {#if d.dropping}
       <p class="status">{d.dropFailed ? "The drop failed; the factory tries it again each tick" : "Being dropped"}</p>
@@ -298,7 +308,7 @@
         <p class="lede">Queue it sends it to be shaped; it then joins the queue by itself. A risk it names still waits for your Approve.</p>
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, d!)), true)}
+          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, id, d!.hash ?? "")), true)}
         </div>
       </section>
     {:else if (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable}
@@ -340,7 +350,7 @@
         <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton("Approve", false, () => d && act("approve", () => approve(repo, d!)))}
+          {@render sendButton("Approve", false, () => d && act("approve", () => approve(repo, id, d!.hash ?? "")))}
           <button class="quiet" disabled={busy} onclick={() => (dropping = denying = true)}>Deny</button>
         </div>
       </section>
@@ -357,7 +367,7 @@
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, d!)), !d.needs)}
+          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, id, d!.hash ?? "")), !d.needs)}
         </div>
       </section>
     {:else if d.ready && d.notWhy && d.column === "needs-you"}
@@ -374,7 +384,6 @@
     {/if}
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
-    {#if summary}<p class="summary">{@html markdown(summary, true)}</p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
     {#if d.waitsOn?.length}{@render refs("Waits on", d.waitsOn)}{/if}
     {#if d.unlocks?.length}{@render refs("Unlocks", d.unlocks)}{/if}
@@ -407,7 +416,7 @@
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
         {#if d.canLater && !dropping}
-          <button class="quiet" disabled={busy} onclick={() => d && act("later", () => later(repo, d!))}>Not now</button>
+          <button class="quiet" disabled={busy} onclick={() => d && act("later", () => later(repo, id, d!.hash ?? ""))}>Not now</button>
         {/if}
         {#if dropping}
           <p>Drop “{d.title}”? It stops all work on it.</p>

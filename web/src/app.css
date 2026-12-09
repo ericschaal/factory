@@ -181,6 +181,9 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel hr { border: none; border-top: 1px solid var(--line); margin: 2px 0; width: 100%; }
 .panel .status { margin: 0; color: var(--soft); }
 .panel .summary { margin: 0; color: var(--soft); display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+.panel .intro { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+.panel .intro dt { color: var(--muted); font-size: 13px; white-space: nowrap; padding-top: 1px; }
+.panel .intro dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .panel .pr { margin: 0; }
 .panel a { color: var(--accent); overflow-wrap: anywhere; }
 .panel .refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -219,3 +222,15 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead, .wait-fold { transition: none; } }
 @media (max-width: 900px) { main.board.narrow, .strip.narrow { margin-inline-end: 0; } .panel { width: 100%; } }
+
+/* A Needs you card's act, joined under its tile. */
+.you-item { display: flex; flex-direction: column; }
+.you-item > .bead:has(+ .card-act) { border-end-start-radius: 0; border-end-end-radius: 0; }
+.card-act { border: 1px solid var(--line); border-top: none; border-radius: 0 0 6px 6px; padding: 8px 10px; background: var(--raise); display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink); }
+.card-act p { margin: 0; }
+.card-act .risks { margin: 0; padding-inline-start: 18px; }
+.card-act fieldset { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.card-act .option { gap: 6px; color: var(--ink); cursor: pointer; }
+.card-act .option input { margin: 0; accent-color: var(--accent); }
+.card-act .rec { color: var(--accent); font-size: 12px; font-weight: 500; }
+.card-act .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

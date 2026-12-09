@@ -1,0 +1,60 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Bead, Question } from "./api.ts";
+import { cardAct, intro, type CardAct } from "./card.ts";
+
+const bead = (over: Partial<Bead> = {}): Bead => ({
+  id: "b-1",
+  title: "One",
+  type: "task",
+  priority: 2,
+  column: "needs-you",
+  seen: "h1",
+  updated: "2026-12-08T10:00:00Z",
+  ...over,
+});
+const question: Question = {
+  id: "q1",
+  ask: "Which?",
+  proposal: "Take A",
+  why: "it is smaller",
+  pick: "A",
+  options: [
+    { letter: "A", choice: "A", consequence: "small" },
+    { letter: "B", choice: "B", consequence: "big" },
+  ],
+};
+
+test("cardAct", async (t) => {
+  const cases: [string, Bead, CardAct][] = [
+    ["risks to approve", bead({ ready: true, meetsBar: true, toApprove: ["push to main"] }), { kind: "approve", risks: ["push to main"] }],
+    ["one question", bead({ waiting: true, question }), { kind: "answer", question }],
+    ["several planner questions", bead({ questions: 3 }), { kind: "open", label: "Answer 3" }],
+    ["one planner question, not on the board", bead({ questions: 1 }), { kind: "open", label: "Answer it" }],
+    ["waits for words, no question", bead({ waiting: true }), { kind: "open", label: "Answer" }],
+    ["question wins over risks", bead({ waiting: true, question, meetsBar: true, toApprove: ["x"] }), { kind: "answer", question }],
+    ["answered, with the planner", bead({ replanning: true, questions: 2 }), { kind: "none" }],
+    ["replan failed", bead({ replanFailed: "boom" }), { kind: "open", label: "See why" }],
+    ["adopts a branch", bead({ ready: true, meetsBar: true, canQueue: true, canLater: true }), { kind: "queue", later: true }],
+    ["adopts a branch, no Not now", bead({ ready: true, meetsBar: true, canQueue: true }), { kind: "queue", later: false }],
+    ["spec falls short", bead({ ready: true, notWhy: "no criteria" }), { kind: "open", label: "Open" }],
+    ["risks but not seen", bead({ seen: undefined, meetsBar: true, toApprove: ["x"] }), { kind: "open", label: "Open" }],
+    ["being dropped", bead({ dropping: true, waiting: true, question }), { kind: "none" }],
+    ["not in Needs you", bead({ column: "later", canQueue: true }), { kind: "none" }],
+  ];
+  for (const [name, b, want] of cases) {
+    await t.test(name, () => assert.deepEqual(cardAct(b), want));
+  }
+});
+
+test("intro", async (t) => {
+  const cases: [string, string, ReturnType<typeof intro>][] = [
+    ["both lines", "You get: a card.\nWatch out: nothing notable.\n\nDetail.", { get: "a card.", watch: "nothing notable." }],
+    ["only You get", "You get: a card.\n\nDetail.", { get: "a card.", watch: undefined }],
+    ["neither: first paragraph", "First part\nstill first.\n\nSecond.", { lead: "First part\nstill first." }],
+    ["empty", "  ", {}],
+  ];
+  for (const [name, d, want] of cases) {
+    await t.test(name, () => assert.deepEqual(intro(d), want));
+  }
+});
