@@ -1944,7 +1944,7 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 	const holder = "manual-20261201T000000Z"
 	for _, c := range []struct {
 		name string
-		park func(h *harness, id string)
+		hold func(h *harness, id string)
 	}{
 		{"blocked", func(h *harness, id string) {
 			h.t.Helper()
@@ -1965,7 +1965,7 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 2, false)
 			first := h.bead("UI one", "u1.txt", "1\n", "area:ui")
-			c.park(h, first)
+			c.hold(h, first)
 			second := h.bead("UI two", "u2.txt", "2\n", "area:ui")
 			h.tick()
 			h.tick()
@@ -2700,7 +2700,7 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 
 // The product owner's door: a plan is checked whole (a rejected one writes
 // nothing), then filed parents and deps first, a bead groomed in place, and a
-// branch adopted once the lead selects its bead, which the pipeline then
+// branch adopted once the lead queues its bead, which the pipeline then
 // reviews and merges.
 func TestE2EPlanApply(t *testing.T) {
 	h := newHarness(t, 1, true)
@@ -2756,7 +2756,7 @@ func TestE2EPlanApply(t *testing.T) {
 	filed, _ := h.bd.List(h.ctx, "open,deferred", "")
 	for _, f := range filed {
 		if f.Has(beads.Ready) {
-			if _, err := Select(h.ctx, h.r, f.ID, ""); err != nil {
+			if _, err := Queue(h.ctx, h.r, f.ID, ""); err != nil {
 				t.Fatal(err)
 			}
 		}

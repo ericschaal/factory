@@ -192,7 +192,7 @@ func TestE2EBoardDeps(t *testing.T) {
 	}
 }
 
-func TestBoardStaleParkedWithFakeBD(t *testing.T) {
+func TestBoardStaleLaterWithFakeBD(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	updates := filepath.Join(dir, "updates.log")
@@ -207,7 +207,7 @@ case "$1" in
 [
   {"id":"b-stale","title":"Old follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
   {"id":"b-race","title":"Raced follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
-  {"id":"b-fresh","title":"Recent parked","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
+  {"id":"b-fresh","title":"Recent later","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
 ]
 JSON
     ;;
@@ -224,7 +224,7 @@ JSON
         echo '[{"id":"b-race","title":"Raced follow-up","description":"raced body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
         ;;
       b-fresh)
-        echo '[{"id":"b-fresh","title":"Recent parked","description":"fresh body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
+        echo '[{"id":"b-fresh","title":"Recent later","description":"fresh body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}]'
         ;;
       *) exit 1 ;;
     esac
@@ -254,12 +254,12 @@ esac
 	for _, b := range got {
 		byID[b.ID] = b
 	}
-	if b := byID["b-stale"]; !b.StaleParked || b.Seen == "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-stale = %+v, want StaleParked with Seen", b)
+	if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" || b.Owner != pipeline.OwnerLater {
+		t.Fatalf("b-stale = %+v, want StaleLater with Seen", b)
 	}
 	// Every bead in Later may be queued, so it too is read in full for Seen.
-	if b := byID["b-fresh"]; b.StaleParked || !b.CanQueue || b.Seen == "" || b.Owner != pipeline.OwnerParked {
-		t.Fatalf("b-fresh = %+v, want non-stale parked, with Queue it and Seen", b)
+	if b := byID["b-fresh"]; b.StaleLater || !b.CanQueue || b.Seen == "" || b.Owner != pipeline.OwnerLater {
+		t.Fatalf("b-fresh = %+v, want non-stale in Later, with Queue it and Seen", b)
 	}
 
 	// Matching Seen drops with status/assignee guards and logs drop.requested.
@@ -312,13 +312,13 @@ func TestE2EDropSeen(t *testing.T) {
 		}
 		return id
 	}
-	keep := fileDeferred("Changed parked bead")
-	drop := fileDeferred("Untouched parked bead")
+	keep := fileDeferred("Changed bead in Later")
+	drop := fileDeferred("Untouched bead in Later")
 	seenKeep := pipeline.Hash(h.show(keep))
 	seenDrop := pipeline.Hash(h.show(drop))
 
 	// Edit keep after the board loaded it.
-	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed parked bead (edited)", Description: "follow-up", Priority: 3}}); err != nil {
+	if err := h.bd.Update(h.ctx, keep, "eric", beads.Update{Text: &beads.Text{Title: "Changed bead in Later (edited)", Description: "follow-up", Priority: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := board.Drop(h.ctx, keep, seenKeep); !errors.Is(err, pipeline.ErrStale) {
@@ -372,14 +372,14 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 	if b := find(); b.Column != pipeline.ColNeedsYou || len(b.ToApprove) != 1 || !b.CanLater {
 		t.Fatalf("shaped with a risk: %+v", b)
 	}
-	if _, err := board.Park(h.ctx, id, find().Seen); err != nil {
+	if _, err := board.Later(h.ctx, id, find().Seen); err != nil {
 		t.Fatal(err)
 	}
 	b := find()
 	if b.Column != pipeline.ColLater || !b.CanQueue || b.CanLater {
 		t.Fatalf("after not now: %+v", b)
 	}
-	if _, err := board.Select(h.ctx, id, b.Seen); err != nil {
+	if _, err := board.Queue(h.ctx, id, b.Seen); err != nil {
 		t.Fatal(err)
 	}
 	if b := find(); b.Column != pipeline.ColQueued {
@@ -387,5 +387,52 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 	}
 	if x := h.show(id); x.Has(beads.SetAside) || !x.Has(beadtype.RiskLabel("security")) || x.Status != beads.StatusOpen {
 		t.Errorf("queued bead: %s %v; want open, its risk allowed, nothing set aside", x.Status, x.Labels)
+	}
+}
+
+// Bead reads the bead, the bead list and its comments at once, and fails
+// when any one of them does.
+func TestBoardBeadReadsConcurrently(t *testing.T) {
+	const pause = 400 * time.Millisecond
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	// Fake bd: every call sleeps; the call named in $FAIL exits 1.
+	script := `#!/bin/sh
+sleep 0.4
+[ "$1" = "$FAIL" ] && exit 1
+case "$1" in
+  list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"},{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  comments) echo '[{"id":1,"issue_id":"b-1","author":"eric","text":"hello","created_at":"2026-12-08T08:00:00Z"}]' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+
+	t.Run("together", func(t *testing.T) {
+		t.Setenv("FAIL", "")
+		start := time.Now()
+		d, err := board.Bead(t.Context(), "b-1")
+		took := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took >= 2*pause {
+			t.Errorf("Bead took %v, more than one bd call (%v)", took, pause)
+		}
+		if !slices.Equal(d.Children, []pipeline.Ref{{ID: "b-2", Title: "Child"}}) || len(d.History) != 1 {
+			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
+		}
+	})
+	for _, call := range []string{"show", "list", "comments"} {
+		t.Run(call+" fails", func(t *testing.T) {
+			t.Setenv("FAIL", call)
+			if _, err := board.Bead(t.Context(), "b-1"); err == nil {
+				t.Errorf("no error when bd %s fails", call)
+			}
+		})
 	}
 }

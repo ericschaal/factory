@@ -124,8 +124,6 @@ func (c Change) Where() string {
 // whether a repo-relative path exists at the reviewed head.
 func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 	var errs []string
-	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
-
 	criteria := make([]int, len(in.Criteria))
 	for i, c := range in.Criteria {
 		criteria[i] = c.N
@@ -137,34 +135,49 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 	}
 	coverage("/earlier", "earlier item", earlier, r.Earlier, func(c EarlierCheck) int { return c.N }, &errs)
 
+	r.checkVerdict(in, &errs)
+	if (r.Verdict == VerdictEscalate) != (r.Question != nil) {
+		addf(&errs, "/question: give a question with verdict escalate, and only then")
+	}
+	if r.Question != nil {
+		r.Question.check("/question", nil, &errs)
+	}
+	r.checkChanges(in, exists, &errs)
+	if r.Verdict != VerdictMerge && len(r.Followups) > 0 {
+		addf(&errs, "/followups: only a merge verdict names follow-ups; leave them empty and put anything worth saying in notes")
+	}
+	checkFollowups(r.Followups, &errs)
+	return joinErrs(errs)
+}
+
+// checkVerdict holds the verdict to the criteria and items answered.
+func (r Review) checkVerdict(in ReviewInput, errs *[]string) {
 	unmet := slices.ContainsFunc(r.Criteria, func(c CriterionCheck) bool { return !c.Met })
 	open := slices.ContainsFunc(r.Earlier, func(c EarlierCheck) bool { return !c.Fixed })
 	switch r.Verdict {
 	case VerdictMerge:
 		if len(in.Criteria) == 0 && strings.TrimSpace(in.Answer) == "" {
-			add("/verdict: merge needs acceptance criteria to check, and the brief has none: escalate")
+			addf(errs, "/verdict: merge needs acceptance criteria to check, and the brief has none: escalate")
 		}
 		if unmet {
-			add("/verdict: merge with an unmet criterion; use changes")
+			addf(errs, "/verdict: merge with an unmet criterion; use changes")
 		}
 		if open {
-			add("/verdict: merge with an earlier item still open; use changes")
+			addf(errs, "/verdict: merge with an earlier item still open; use changes")
 		}
 		if len(r.Changes) > 0 {
-			add("/verdict: merge with changes listed; use changes")
+			addf(errs, "/verdict: merge with changes listed; use changes")
 		}
 	case VerdictChanges:
 		if !open && len(r.Changes) == 0 {
-			add("/verdict: changes with no open earlier item and no new change; use merge")
+			addf(errs, "/verdict: changes with no open earlier item and no new change; use merge")
 		}
 	}
-	if (r.Verdict == VerdictEscalate) != (r.Question != nil) {
-		add("/question: give a question with verdict escalate, and only then")
-	}
-	if r.Question != nil {
-		r.Question.check("/question", nil, &errs)
-	}
+}
 
+// checkChanges holds each new item to a file at the head that it may be
+// raised on.
+func (r Review) checkChanges(in ReviewInput, exists func(string) bool, errs *[]string) {
 	changedSince := map[string]bool{}
 	for _, f := range in.ChangedSince {
 		changedSince[f] = true
@@ -173,12 +186,12 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		p := fmt.Sprintf("/changes/%d", i)
 		if c.File == "" {
 			if c.Line > 0 {
-				add("%s/line: a line needs a file", p)
+				addf(errs, "%s/line: a line needs a file", p)
 			}
 			continue
 		}
 		if !exists(c.File) {
-			add("%s/file: %q does not exist at the reviewed head %s (use a repo-relative path)", p, c.File, short(in.PR.Head))
+			addf(errs, "%s/file: %q does not exist at the reviewed head %s (use a repo-relative path)", p, c.File, short(in.PR.Head))
 			continue
 		}
 		// Once a review is anchored, new scope, structure, test and rule items
@@ -186,17 +199,9 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		// earlier review saw and passed stays passed, whatever its verdict.
 		// Bugs and unmet criteria are always fair.
 		if in.anchored() && !changedSince[c.File] && c.Kind != "bug" && c.Kind != "criterion" {
-			add("%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier review passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
+			addf(errs, "%s: a %s item on %s, which the PR has not changed since the last reviewed head %s; the earlier review passed it (only bugs and unmet criteria may be raised there)", p, c.Kind, c.File, short(in.LastReviewed))
 		}
 	}
-	if r.Verdict != VerdictMerge && len(r.Followups) > 0 {
-		add("/followups: only a merge verdict names follow-ups; leave them empty and put anything worth saying in notes")
-	}
-	checkFollowups(r.Followups, &errs)
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
-	}
-	return nil
 }
 
 // coverage checks that every wanted number is answered exactly once, and

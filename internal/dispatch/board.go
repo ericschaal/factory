@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -23,7 +24,7 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 
 // Beads are r's beads by state. Ready beads and those in Later with no
 // stage are read again in full, so the board checks the whole bar and shows the
-// content Select, Approve and guarded Drop compare.
+// content Queue, Approve and guarded Drop compare.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
 	if err != nil {
@@ -64,8 +65,8 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	return pipeline.BoardDeps(out, all), nil
 }
 
-func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) {
-	return Select(ctx, b.Repo, id, seen)
+func (b boardRepo) Queue(ctx context.Context, id, seen string) (string, error) {
+	return Queue(ctx, b.Repo, id, seen)
 }
 
 func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error) {
@@ -75,12 +76,21 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 // Bead is one bead in full, with its history: its events and comments,
 // newest first.
 func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
-	x, s, err := b.read(ctx, id)
-	if err != nil {
-		return pipeline.BeadDetail{}, err
-	}
-	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
-	if err != nil {
+	var (
+		x                                *beads.Bead
+		s                                pipeline.State
+		all                              []beads.Bead
+		notes                            []beads.Note
+		evs                              []events.Event
+		readErr, listErr, noteErr, evErr error
+		wg                               sync.WaitGroup
+	)
+	wg.Go(func() { x, s, readErr = b.read(ctx, id) })
+	wg.Go(func() { all, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "") })
+	wg.Go(func() { notes, noteErr = b.BD.Comments(ctx, id) })
+	wg.Go(func() { evs, evErr = events.Read(events.Path(b.Path)) })
+	wg.Wait()
+	if err := errors.Join(readErr, listErr, noteErr, evErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
 	titles := map[string]string{}
@@ -103,14 +113,6 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	if dropFailed {
 		d.DropFailed = true
 		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
-	}
-	evs, err := events.Read(events.Path(b.Path))
-	if err != nil {
-		return d, err
-	}
-	notes, err := b.BD.Comments(ctx, id)
-	if err != nil {
-		return d, err
 	}
 	var es []pipeline.Entry
 	for _, e := range evs {
@@ -153,8 +155,8 @@ func (b boardRepo) TakeBack(ctx context.Context, id string) (string, error) {
 	return CancelReplan(ctx, b.Repo, id)
 }
 
-func (b boardRepo) Park(ctx context.Context, id, seen string) (string, error) {
-	return Park(ctx, b.Repo, id, seen)
+func (b boardRepo) Later(ctx context.Context, id, seen string) (string, error) {
+	return Later(ctx, b.Repo, id, seen)
 }
 
 func (b boardRepo) Drop(ctx context.Context, id, seen string) (string, error) {

@@ -33,30 +33,6 @@ linters:
       - path: internal/agent/policy\.go
         text: 'func `wordsMayMatch` '
         linters: [gocognit]
-      - path: internal/agent/shell\.go
-        text: 'func `\(\*shellInfo\)\.evalWord` '
-        linters: [gocognit]
-      - path: internal/agent/shell\.go
-        text: 'func `\(\*shellInfo\)\.add` '
-        linters: [gocognit]
-      - path: internal/agent/shell\.go
-        text: 'func `\(\*shellInfo\)\.parseShellInvocation` '
-        linters: [gocognit]
-      - path: internal/contract/implement\.go
-        text: 'func `\(Implement\)\.Check` '
-        linters: [gocognit]
-      - path: internal/contract/implement\.go
-        text: 'func `\(ImplementInput\)\.Brief` '
-        linters: [gocognit]
-      - path: internal/contract/plan\.go
-        text: 'func `\(Plan\)\.Check` '
-        linters: [gocognit]
-      - path: internal/contract/refine\.go
-        text: 'func `\(Refine\)\.Check` '
-        linters: [gocognit]
-      - path: internal/contract/review\.go
-        text: 'func `\(Review\)\.Check` '
-        linters: [gocognit]
       - path: internal/dispatch/lead\.go
         text: 'func `Status` '
         linters: [gocognit]
@@ -71,9 +47,6 @@ linters:
         linters: [gocognit]
       - path: internal/pipeline/state\.go
         text: 'func `Step` '
-        linters: [gocognit]
-      - path: internal/schema/schema\.go
-        text: 'func `check` '
         linters: [gocognit]
   settings:
     errcheck:

@@ -9,7 +9,7 @@ import (
 // Every bead joins the queue through refinement: a bead is shaped once
 // refinement made it ready (Refined), and a shaped bead that names no risk
 // joins the queue by itself, in fair-share order (Turns), while the queue
-// has room. One that names a risk waits for the lead's yes (Select). The queue
+// has room. One that names a risk waits for the lead's yes (Approve). The queue
 // holds at most one bead that could start per run slot, so a spec is never
 // written long before it is built.
 
@@ -19,7 +19,7 @@ import (
 const QueueRequest = "queue-request"
 
 // Requestable reports whether the lead's Queue it on bead b, with state s,
-// which cannot be queued now (Selectable), is kept as a request: b waits in
+// which cannot be queued now (QueueStage), is kept as a request: b waits in
 // Later, not shaped, and nothing but refinement needs to move it.
 func Requestable(b *beadtype.Bead, s State) bool {
 	return (b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)) && Replannable(b) == nil &&
@@ -49,7 +49,7 @@ func Shaped(b *beadtype.Bead) bool {
 
 // Queueable reports whether shaped bead b joins the queue on its turn: the
 // lead approved every risk it names (Approve), and it adopts no branch
-// (adopting one asks GitHub, which the lead's select does).
+// (adopting one asks GitHub, which the lead's Queue it does).
 func Queueable(b *beadtype.Bead) bool {
 	return Shaped(b) && len(beadtype.Unapproved(b.Labels)) == 0 && b.Adopts() == ""
 }

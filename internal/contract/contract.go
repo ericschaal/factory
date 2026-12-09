@@ -209,6 +209,19 @@ type Problem struct {
 	Problem string `json:"problem,omitempty" desc:"Only when something about the run itself looked broken: a tool or command that failed or returned nothing when it should not have, a missing file, a credential that did not work, a brief that contradicts the repo. Name what was broken and how you saw it, in a line or two, never a secret or file contents. Nobody answers it during the run; it goes to the factory's own process review. Leave it out otherwise."`
 }
 
+// addf adds one error to a check's errors.
+func addf(errs *[]string, format string, a ...any) {
+	*errs = append(*errs, fmt.Sprintf(format, a...))
+}
+
+// joinErrs is a check's errors as one error, one per line; nil if none.
+func joinErrs(errs []string) error {
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return nil
+}
+
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func short(sha string) string {

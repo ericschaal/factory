@@ -10,11 +10,11 @@ import (
 
 // Plan is what the product owner files into the Backlog: new beads, beads
 // groomed in place, and an optional branch a bead adopts when the lead
-// selects it. The product owner hands it to `factory beads apply`, which
-// checks it whole before anything is written. Filing never selects.
+// queues it. The product owner hands it to `factory beads apply`, which
+// checks it whole before anything is written. Filing never queues.
 type Plan struct {
 	Beads []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
-	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when the lead selects its bead."`
+	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when its bead is queued."`
 	Notes string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
 	Problem
 }
@@ -31,11 +31,11 @@ type PlannedBead struct {
 	Size        string     `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
 	Advanced    bool       `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int        `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 main or the factory is broken; 1 blocks work people rely on now, with no way around it; 2 serves the product brief's focus goal; 3 serves another goal, or costs something now with a way around it; 4 the rest."`
-	Risks       []string   `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
+	Risks       []string   `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Queueing the bead allows exactly these; empty for none."`
 	Area        string     `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
 	Deps        []string   `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
 	Parent      string     `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
-	Ready       bool       `json:"ready" desc:"It meets the whole bar, so the lead may select it into the pipeline. False files it for more planning."`
+	Ready       bool       `json:"ready" desc:"It meets the whole bar, so the lead may queue it. False files it for more planning."`
 	Questions   []Question `json:"questions,omitempty" max:"5" desc:"Only on a bead that is not ready, and then at least one: what the lead must decide for it to be ready, each with your recommendation and two or three options. Ask them here, never in the description."`
 }
 
@@ -45,7 +45,7 @@ const MaxQuestions = 5
 // Adopt brings a branch made outside the factory into the pipeline under one
 // of the plan's beads.
 type Adopt struct {
-	Branch string `json:"branch" min:"1" desc:"The branch to adopt when the lead selects the bead; its open PR is kept, or one is opened."`
+	Branch string `json:"branch" min:"1" desc:"The branch to adopt when the bead is queued; its open PR is kept, or one is opened."`
 	Key    string `json:"key" min:"1" desc:"The plan bead that describes the change as it should be."`
 }
 
@@ -63,142 +63,189 @@ type Existing struct {
 // beads.
 func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error {
 	var errs []string
-	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
 	keys := map[string]PlannedBead{}
 	titles := map[string]bool{}
 	for i, b := range p.Beads {
 		at := fmt.Sprintf("/beads/%d", i)
 		if _, dup := keys[b.Key]; dup {
-			add("%s/key: %q is used twice", at, b.Key)
+			addf(&errs, "%s/key: %q is used twice", at, b.Key)
 		}
 		keys[b.Key] = b
 		t := strings.ToLower(strings.TrimSpace(b.Title))
 		if titles[t] {
-			add("%s/title: %q is in the plan twice", at, b.Title)
+			addf(&errs, "%s/title: %q is in the plan twice", at, b.Title)
 		}
 		titles[t] = true
-		if b.ID == "" {
-			if e, ok := byTitle[t]; ok {
-				add("%s: %q is already filed as %s; groom it (set id) instead of filing it again", at, b.Title, e.ID)
-			}
-		} else {
-			switch e, ok := byID[b.ID]; {
-			case !ok:
-				add("%s/id: no bead %s", at, b.ID)
-			case e.Status == beadtype.StatusInProgress || e.Status == beadtype.StatusClosed:
-				add("%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
-			case e.Stage != "":
-				add("%s/id: %s was selected (%s); only the lead can drop it now", at, b.ID, e.Stage)
-			case e.Replanning:
-				add("%s/id: %s is being replanned with the lead's answers; leave it until that ends", at, b.ID)
-			}
-		}
-		if b.Type == "epic" {
-			if b.Size != "none" {
-				add("%s/size: an epic has size none", at)
-			}
-			if b.Ready {
-				add("%s/ready: an epic never takes a stage; its children do", at)
-			}
-			if len(b.Criteria) == 0 {
-				add("%s/criteria: an epic states its success criteria", at)
-			}
-			if b.Advanced {
-				add("%s/advanced: an epic never runs; mark its children", at)
-			}
-		} else if b.Size == "none" {
-			add("%s/size: only an epic has size none; split anything bigger than m under an epic", at)
-		}
-		if b.Ready && b.Type != "epic" {
-			if len(b.Criteria) == 0 {
-				add("%s/criteria: a ready bead needs acceptance criteria", at)
-			}
-			if !strings.Contains(strings.ToLower(b.Design), "out of scope") {
-				add("%s/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
-			}
-		}
-		switch {
-		case b.Ready && len(b.Questions) > 0:
-			add("%s/questions: a ready bead asks nothing; drop the questions or set ready false", at)
-		case !b.Ready && b.Type != "epic" && len(b.Questions) == 0:
-			add("%s/questions: a bead that is not ready asks the lead what would make it ready", at)
-		case len(b.Questions) > MaxQuestions:
-			add("%s/questions: at most %d at a time; ask the ones that decide the most", at, MaxQuestions)
-		}
-		for j, q := range b.Questions {
-			q.check(fmt.Sprintf("%s/questions/%d", at, j), []string{ThenPark, ThenClose}, &errs)
-		}
-		if b.Type == "bug" && !strings.Contains(strings.ToLower(b.Description), "## steps to reproduce") {
-			add("%s/description: a bug has a '## Steps to Reproduce' section", at)
-		}
-		if b.Advanced && !HasAdvancedReason(b.Design) {
-			add("%s/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
-		}
-		for j, c := range b.Criteria {
-			if strings.TrimSpace(c) == "" {
-				add("%s/criteria/%d: empty", at, j)
-			}
-		}
+		b.checkExisting(at, t, byID, byTitle, &errs)
+		b.checkShape(at, &errs)
+		b.checkBar(at, &errs)
+		b.checkQuestions(at, &errs)
+		b.checkText(at, &errs)
 	}
-	resolve := func(at, ref string) {
-		if _, ok := keys[ref]; ok {
-			return
-		}
-		if _, ok := byID[ref]; !ok {
-			add("%s: %q is neither a key in this plan nor an existing bead", at, ref)
-		}
-	}
-	beadID := func(ref string) string {
-		if pb, ok := keys[ref]; ok && pb.ID != "" {
-			return pb.ID
-		}
-		return ref
-	}
+	refs := planRefs{keys: keys, byID: byID}
 	for i, b := range p.Beads {
-		at := fmt.Sprintf("/beads/%d", i)
-		existingParent := ""
-		if b.ID != "" {
-			existingParent = byID[b.ID].Parent
-		}
-		for j, d := range b.Deps {
-			if d == b.Key || d == b.ID && d != "" {
-				add("%s/deps/%d: a bead cannot depend on itself", at, j)
-				continue
-			}
-			if d != "" && (b.Parent != "" && beadID(d) == beadID(b.Parent) || existingParent != "" && beadID(d) == existingParent) {
-				add("%s/deps/%d: %q is the bead's parent epic, not a dep", at, j, d)
-				continue
-			}
-			resolve(fmt.Sprintf("%s/deps/%d", at, j), d)
-		}
-		if b.Parent != "" {
-			resolve(at+"/parent", b.Parent)
-			if pb, ok := keys[b.Parent]; ok && pb.Type != "epic" {
-				add("%s/parent: %q is not an epic", at, b.Parent)
-			}
-			if e, ok := byID[b.Parent]; ok && e.Type != "" && e.Type != "epic" {
-				add("%s/parent: %s is not an epic", at, b.Parent)
-			}
-		}
+		refs.check(fmt.Sprintf("/beads/%d", i), b, &errs)
 	}
 	if c := cycle(p.Beads); c != nil {
-		add("/beads: the deps form a cycle: %s", strings.Join(c, " → "))
+		addf(&errs, "/beads: the deps form a cycle: %s", strings.Join(c, " → "))
 	}
 	if p.Adopt != nil {
-		b, ok := keys[p.Adopt.Key]
-		switch {
-		case !ok:
-			add("/adopt/key: %q is not a key in this plan", p.Adopt.Key)
-		case b.Type == "epic":
-			add("/adopt/key: adopt the change into a bead, not an epic")
-		case !b.Ready:
-			add("/adopt/key: the adopted bead must meet the bar (ready), so the review can check its criteria")
+		p.Adopt.check(keys, &errs)
+	}
+	return joinErrs(errs)
+}
+
+// checkExisting holds b against the bead it grooms, or, when it files a new
+// one, against the beads with its title (t, lower-cased).
+func (b PlannedBead) checkExisting(at, t string, byID, byTitle map[string]Existing, errs *[]string) {
+	if b.ID == "" {
+		if e, ok := byTitle[t]; ok {
+			addf(errs, "%s: %q is already filed as %s; groom it (set id) instead of filing it again", at, b.Title, e.ID)
+		}
+		return
+	}
+	switch e, ok := byID[b.ID]; {
+	case !ok:
+		addf(errs, "%s/id: no bead %s", at, b.ID)
+	case e.Status == beadtype.StatusInProgress || e.Status == beadtype.StatusClosed:
+		addf(errs, "%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
+	case e.Stage != "":
+		addf(errs, "%s/id: %s was queued (%s); only the lead can drop it now", at, b.ID, e.Stage)
+	case e.Replanning:
+		addf(errs, "%s/id: %s is being replanned with the lead's answers; leave it until that ends", at, b.ID)
+	}
+}
+
+// checkShape holds an epic to what an epic is, and anything else to not
+// being one.
+func (b PlannedBead) checkShape(at string, errs *[]string) {
+	if b.Type != "epic" {
+		if b.Size == "none" {
+			addf(errs, "%s/size: only an epic has size none; split anything bigger than m under an epic", at)
+		}
+		return
+	}
+	if b.Size != "none" {
+		addf(errs, "%s/size: an epic has size none", at)
+	}
+	if b.Ready {
+		addf(errs, "%s/ready: an epic never takes a stage; its children do", at)
+	}
+	if len(b.Criteria) == 0 {
+		addf(errs, "%s/criteria: an epic states its success criteria", at)
+	}
+	if b.Advanced {
+		addf(errs, "%s/advanced: an epic never runs; mark its children", at)
+	}
+}
+
+// checkBar holds a ready bead to the bar it claims.
+func (b PlannedBead) checkBar(at string, errs *[]string) {
+	if !b.Ready || b.Type == "epic" {
+		return
+	}
+	if len(b.Criteria) == 0 {
+		addf(errs, "%s/criteria: a ready bead needs acceptance criteria", at)
+	}
+	if !strings.Contains(strings.ToLower(b.Design), "out of scope") {
+		addf(errs, "%s/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
+	}
+}
+
+func (b PlannedBead) checkQuestions(at string, errs *[]string) {
+	switch {
+	case b.Ready && len(b.Questions) > 0:
+		addf(errs, "%s/questions: a ready bead asks nothing; drop the questions or set ready false", at)
+	case !b.Ready && b.Type != "epic" && len(b.Questions) == 0:
+		addf(errs, "%s/questions: a bead that is not ready asks the lead what would make it ready", at)
+	case len(b.Questions) > MaxQuestions:
+		addf(errs, "%s/questions: at most %d at a time; ask the ones that decide the most", at, MaxQuestions)
+	}
+	for j, q := range b.Questions {
+		q.check(fmt.Sprintf("%s/questions/%d", at, j), []string{ThenPark, ThenClose}, errs)
+	}
+}
+
+// checkText holds the description, design and criteria to what the bead's
+// type and tier need in them.
+func (b PlannedBead) checkText(at string, errs *[]string) {
+	if b.Type == "bug" && !strings.Contains(strings.ToLower(b.Description), "## steps to reproduce") {
+		addf(errs, "%s/description: a bug has a '## Steps to Reproduce' section", at)
+	}
+	if b.Advanced && !HasAdvancedReason(b.Design) {
+		addf(errs, "%s/design: an advanced bead's design says why, on a line starting 'Advanced:'", at)
+	}
+	for j, c := range b.Criteria {
+		if strings.TrimSpace(c) == "" {
+			addf(errs, "%s/criteria/%d: empty", at, j)
 		}
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+}
+
+// planRefs resolves a plan's references: keys are the plan's beads by key,
+// byID the existing beads.
+type planRefs struct {
+	keys map[string]PlannedBead
+	byID map[string]Existing
+}
+
+// check holds b's deps and parent to beads that exist and fit.
+func (r planRefs) check(at string, b PlannedBead, errs *[]string) {
+	existingParent := ""
+	if b.ID != "" {
+		existingParent = r.byID[b.ID].Parent
 	}
-	return nil
+	for j, d := range b.Deps {
+		dat := fmt.Sprintf("%s/deps/%d", at, j)
+		switch {
+		case d == b.Key || d == b.ID && d != "":
+			addf(errs, "%s: a bead cannot depend on itself", dat)
+		case d != "" && (b.Parent != "" && r.beadID(d) == r.beadID(b.Parent) || existingParent != "" && r.beadID(d) == existingParent):
+			addf(errs, "%s: %q is the bead's parent epic, not a dep", dat, d)
+		default:
+			r.resolve(dat, d, errs)
+		}
+	}
+	if b.Parent == "" {
+		return
+	}
+	r.resolve(at+"/parent", b.Parent, errs)
+	if pb, ok := r.keys[b.Parent]; ok && pb.Type != "epic" {
+		addf(errs, "%s/parent: %q is not an epic", at, b.Parent)
+	}
+	if e, ok := r.byID[b.Parent]; ok && e.Type != "" && e.Type != "epic" {
+		addf(errs, "%s/parent: %s is not an epic", at, b.Parent)
+	}
+}
+
+func (r planRefs) resolve(at, ref string, errs *[]string) {
+	if _, ok := r.keys[ref]; ok {
+		return
+	}
+	if _, ok := r.byID[ref]; !ok {
+		addf(errs, "%s: %q is neither a key in this plan nor an existing bead", at, ref)
+	}
+}
+
+// beadID is the existing bead ref names: the id a plan key grooms, or ref.
+func (r planRefs) beadID(ref string) string {
+	if pb, ok := r.keys[ref]; ok && pb.ID != "" {
+		return pb.ID
+	}
+	return ref
+}
+
+// check holds a to a ready, non-epic bead of the plan (keys).
+func (a Adopt) check(keys map[string]PlannedBead, errs *[]string) {
+	b, ok := keys[a.Key]
+	switch {
+	case !ok:
+		addf(errs, "/adopt/key: %q is not a key in this plan", a.Key)
+	case b.Type == "epic":
+		addf(errs, "/adopt/key: adopt the change into a bead, not an epic")
+	case !b.Ready:
+		addf(errs, "/adopt/key: the adopted bead must meet the bar (ready), so the review can check its criteria")
+	}
 }
 
 // Lint returns warnings for beads in the plan that meet Check's bar but miss
@@ -358,8 +405,8 @@ func (b PlannedBead) Labels() []string {
 	return out
 }
 
-// Gate are the labels that mark a bead the lead may select: Ready, and the
-// branch it adopts when selected (adopt, "" for none). A bead not ready gets
+// Gate are the labels that mark a bead the lead may queue: Ready, and the
+// branch it adopts when queued (adopt, "" for none). A bead not ready gets
 // none.
 func (b PlannedBead) Gate(adopt string) []string {
 	if !b.Ready {
