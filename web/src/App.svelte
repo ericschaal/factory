@@ -1,26 +1,37 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { board, dropMany, key, type Bead, type View } from "./api";
-  import { compareBeads, orderLater, relationOf } from "./graph";
+  import {
+    compareBeads,
+    compareBuilding,
+    compareQueued,
+    groupShaping,
+    nextToLand,
+    orderLater,
+    relationOf,
+    selectedGoals,
+    stripCounts,
+    waitGroupRelation,
+  } from "./graph";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
-  const titles: Record<string, string> = {
-    "needs-you": "Needs you",
+  type StripCol = "shaping" | "queued" | "building" | "done" | "later";
+  type Item = { repo: string; bead: Bead };
+
+  const titles: Record<StripCol, string> = {
     shaping: "Shaping",
-    later: "Later",
     queued: "Queued",
     building: "Building",
     done: "Done",
+    later: "Later",
   };
-  // What an empty column says.
-  const empty: Record<string, string> = {
-    "needs-you": "Nothing waits on you",
-    shaping: "Nothing filed. Plan work with factory plan.",
-    later: "Nothing set aside",
-    queued: "Nothing queued",
-    building: "Nothing being built",
-  };
+  const flowCols: { col: Exclude<StripCol, "later">; label: string; sub?: string }[] = [
+    { col: "shaping", label: "Shaping" },
+    { col: "queued", label: "Queued" },
+    { col: "building", label: "Building" },
+    { col: "done", label: "Done", sub: "last 7 days" },
+  ];
 
   let view = $state<View | null>(null);
   let failed = $state("");
@@ -29,6 +40,8 @@
   let note = $state<{ text: string; bad: boolean } | null>(null);
   let opened = $state<{ repo: string; id: string } | null>(null);
   let hovered = $state<{ repo: string; id: string } | null>(null);
+  let picked = $state<StripCol | null>(null);
+  let expanded = $state<string[]>([]);
 
   // A board older than the one shown is dropped: it would put the board
   // back as it was. Of the reads that fail, only the latest says so.
@@ -58,9 +71,21 @@
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
   const many = $derived((view?.repos.length ?? 0) > 1);
+  const showRepo = $derived(shown.length > 1);
+  const goals = $derived(view ? selectedGoals(view.repos, repo) : []);
+  const counts = $derived(stripCounts(shown.flatMap((r) => r.beads)));
 
-  type Item = { repo: string; bead: Bead };
-  type Group = { key: string; repo?: string; epic?: string; title: string; items: Item[] };
+  function itemsOf(col: string): Item[] {
+    return shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
+  }
+
+  const needsYou = $derived(itemsOf("needs-you").sort((a, b) => compareBeads(a.bead, b.bead)));
+  const building = $derived(itemsOf("building").sort((a, b) => compareBuilding(a.bead, b.bead)));
+  const queued = $derived(itemsOf("queued").sort((a, b) => compareQueued(a.bead, b.bead)));
+  const shaping = $derived(itemsOf("shaping"));
+  const later = $derived(itemsOf("later").sort((a, b) => compareBeads(a.bead, b.bead)));
+  const done = $derived(itemsOf("done").sort((a, b) => b.bead.updated.localeCompare(a.bead.updated)));
+  const next = $derived(nextToLand(building, queued));
 
   const active = $derived.by(() => {
     const ref = hovered ?? opened;
@@ -70,39 +95,13 @@
     return b ? { repo: ref.repo, bead: b } : null;
   });
 
-  function inColumn(col: string): Item[] {
-    const items = shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
-    return items.sort((a, b) => compareBeads(a.bead, b.bead));
+  function pick(col: StripCol) {
+    picked = picked === col ? null : col;
+    droppingStale = false;
   }
 
-  // Beads being shaped by epic: each epic with its beads, then the
-  // beads in none.
-  function byEpic(items: Item[]): Group[] {
-    const groups = new Map<string, Group>();
-    const loose: Item[] = [];
-    for (const it of items) {
-      const parent = it.bead.parent;
-      if (!parent) {
-        loose.push(it);
-        continue;
-      }
-      const key = `${it.repo}/${parent}`;
-      const g = groups.get(key) ?? { key, repo: it.repo, epic: parent, title: it.bead.epic || parent, items: [] };
-      g.items.push(it);
-      groups.set(key, g);
-    }
-    for (const g of groups.values())
-      g.items.sort((a, b) => a.bead.priority - b.bead.priority || a.bead.title.localeCompare(b.bead.title, undefined, { numeric: true }));
-    const out = [...groups.values()].sort((a, b) => a.title.localeCompare(b.title));
-    if (loose.length) out.push({ key: "", title: "No epic", items: loose });
-    return out;
-  }
-
-  // Collapsed epic groups, kept across visits.
-  let folded = $state<string[]>(JSON.parse(localStorage.getItem("folded") ?? "[]"));
-  function fold(key: string) {
-    folded = folded.includes(key) ? folded.filter((k) => k !== key) : [...folded, key];
-    localStorage.setItem("folded", JSON.stringify(folded));
+  function toggleWait(key: string) {
+    expanded = expanded.includes(key) ? expanded.filter((k) => k !== key) : [...expanded, key];
   }
 
   // Dropping the stale beads in Later asks once more, naming how many it closes.
@@ -115,23 +114,15 @@
     say(res.message ?? res.error ?? "", !!res.error);
   }
 
-  const doneShown = 5;
-  let allDone = $state(false);
-  function latest(items: Item[]) {
-    const sorted = [...items].sort((a, b) => b.bead.updated.localeCompare(a.bead.updated));
-    return allDone ? sorted : sorted.slice(0, doneShown);
-  }
-
   function say(text: string, bad = false) {
     note = text ? { text, bad } : null;
   }
-
 </script>
 
 {#snippet card({ repo: r, bead }: Item)}
   <BeadCard
     {bead}
-    repo={many ? r : ""}
+    repo={showRepo ? r : ""}
     open={opened?.repo === r && opened?.id === bead.id}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(on) => {
@@ -142,18 +133,79 @@
   />
 {/snippet}
 
+{#snippet shapingList(items: Item[])}
+  {@const grouped = groupShaping(items)}
+  {#each grouped.beads as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+  {#each grouped.groups as g (g.key)}
+    {@const isOpen = expanded.includes(g.key)}
+    {@const rel = waitGroupRelation(g, active)}
+    <div class="wait-group">
+      <div
+        class="fold wait-fold"
+        class:focus={rel === "focus"}
+        class:related={rel === "waits" || rel === "unlocks"}
+        class:related-waits={rel === "waits"}
+        class:related-unlocks={rel === "unlocks"}
+        class:dim={rel === "dim"}
+      >
+        <button
+          class="quiet name"
+          aria-expanded={isOpen}
+          title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
+          onclick={() => toggleWait(g.key)}
+          onmouseenter={() => (hovered = { repo: g.repo, id: g.blocker.id })}
+          onmouseleave={() => {
+            if (hovered?.repo === g.repo && hovered?.id === g.blocker.id) hovered = null;
+          }}
+        >
+          <span class="chev" class:shut={!isOpen}>▾</span>
+          {#if showRepo}<span class="repo">{g.repo}</span>{/if}
+          <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
+        </button>
+        <button
+          class="quiet"
+          aria-label="Open {g.blocker.title || g.blocker.id}"
+          onclick={() => (opened = { repo: g.repo, id: g.blocker.id })}
+        >Open</button>
+      </div>
+      {#if isOpen}
+        <div class="wait-items">
+          {#each g.items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+        </div>
+      {/if}
+    </div>
+  {/each}
+  {#if !items.length}<p class="hint">Nothing filed. Plan work with factory plan.</p>{/if}
+{/snippet}
+
 <header>
   <h1>Factory board</h1>
-  {#if view && many}
-    <label>
-      Repo
-      <select bind:value={repo}>
-        <option value="all">All</option>
-        {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
-      </select>
-    </label>
+  {#if !view && key && !failed}
+    <div class="goals" aria-hidden="true">
+      <span class="skeleton goal-skel"></span>
+      <span class="skeleton goal-skel short"></span>
+    </div>
+  {:else if goals.length}
+    <ul class="goals" aria-label="Goals">
+      {#each goals as g, i (g.id)}
+        <li class="goal" class:focus={i === 0} title={g.goal}>
+          {#if i === 0}<span class="focus-dot" aria-hidden="true"></span><span class="sr">Focus: </span>{/if}{g.id}
+        </li>
+      {/each}
+    </ul>
   {/if}
-  <span class="live" class:on={live}><span class="dot"></span>{live ? "Live" : "Reconnecting…"}</span>
+  <div class="header-right">
+    {#if view && many}
+      <label>
+        Repo
+        <select bind:value={repo} onchange={() => (droppingStale = false)}>
+          <option value="all">All</option>
+          {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <span class="live" class:on={live}><span class="dot"></span>{live ? "Live" : "Reconnecting…"}</span>
+  </div>
 </header>
 
 {#if !key}
@@ -171,47 +223,114 @@
       <button class="quiet" onclick={() => (note = null)} aria-label="Dismiss">✕</button>
     </p>
   {/if}
-  <main class:narrow={opened} aria-busy={!view}>
-    {#each view?.columns ?? Object.keys(titles) as col (col)}
-      {@const items = view ? inColumn(col) : []}
-      <section class="col" class:you={col === "needs-you"} aria-label={titles[col]}>
-        <h2>{titles[col] ?? col} {#if view}<span class="count">{items.length}</span>{/if}</h2>
-        {#if !view}
-          {#each { length: col === "shaping" ? 4 : 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-        {:else if col === "shaping"}
-          {@const groups = byEpic(items)}
-          {#if groups.length === 1 && !groups[0].epic}
-            {#each items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+
+  <nav class="strip" class:narrow={opened} aria-label="Pipeline">
+    <div class="flow">
+      {#each flowCols as s, i (s.col)}
+        {#if i > 0}<span class="arrow" aria-hidden="true">→</span>{/if}
+        <button
+          class="stage-btn"
+          class:active={picked === s.col}
+          aria-pressed={picked === s.col}
+          disabled={!view}
+          onclick={() => pick(s.col)}
+        >
+          <span class="stage-name">{s.label}{#if s.sub} <span class="stage-sub">{s.sub}</span>{/if}</span>
+          {#if view}
+            <span class="stage-count">{counts[s.col]}</span>
           {:else}
-          {#each groups as g (g.key)}
-            {@const shut = folded.includes(g.key)}
-            <div class="group">
-              <div class="fold">
-                <button class="quiet name" aria-expanded={!shut} title={g.title} onclick={() => fold(g.key)}>
-                  <span class="chev" class:shut>▾</span><span class="trunc">{g.title}</span>
-                  <span class="count">{g.items.length}</span>
-                </button>
-                {#if g.epic}
-                  {@const e = { repo: g.repo ?? "", id: g.epic }}
-                  <button class="quiet" aria-label="Open the epic {g.title}" onclick={() => (opened = e)}>Open</button>
-                {/if}
-              </div>
-              {#if !shut}
-                {#each g.items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-              {/if}
-            </div>
-          {/each}
+            <span class="skeleton num-skel" aria-hidden="true"></span>
           {/if}
-          {#if !items.length}<p class="hint">{empty[col]}</p>{/if}
-        {:else if col === "later"}
-          {@const later = orderLater(items)}
-          {@const n = later.stale.length}
+        </button>
+      {/each}
+    </div>
+    <button
+      class="stage-btn later-btn"
+      class:active={picked === "later"}
+      aria-pressed={picked === "later"}
+      disabled={!view}
+      onclick={() => pick("later")}
+    >
+      <span class="stage-name">Later</span>
+      {#if view}
+        <span class="stage-count">{counts.later}</span>
+      {:else}
+        <span class="skeleton num-skel" aria-hidden="true"></span>
+      {/if}
+    </button>
+  </nav>
+
+  <main class="board" class:narrow={opened} aria-busy={!view}>
+    <section class="col you" aria-label="Needs you">
+      <h2>Needs you {#if view}<span class="count">{needsYou.length}</span>{/if}</h2>
+      {#if !view}
+        {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+      {:else if needsYou.length}
+        {#each needsYou as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+      {:else}
+        <p class="calm">
+          Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => (opened = { repo: next.item.repo, id: next.item.bead.id })}>{next.item.bead.title}</button>{:else}.{/if}
+        </p>
+      {/if}
+    </section>
+
+    <section class="col rail" aria-label={picked ? titles[picked] : "Pipeline"}>
+      {#if !view}
+        <div class="band">
+          <h2>Building</h2>
+          {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+        </div>
+        <div class="band">
+          <h2>Up next</h2>
+          {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+        </div>
+        <div class="band">
+          <h2>Shaping</h2>
+          {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+        </div>
+      {:else if !picked}
+        <div class="band">
+          <h2>Building <span class="count">{building.length}</span></h2>
+          {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !building.length}<p class="hint">Nothing being built</p>{/if}
+        </div>
+        <div class="band">
+          <h2>Up next <span class="count">{queued.length}</span></h2>
+          {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !queued.length}<p class="hint">Nothing queued</p>{/if}
+        </div>
+        <div class="band">
+          <h2>Shaping <span class="count">{shaping.length}</span></h2>
+          {@render shapingList(shaping)}
+        </div>
+      {:else}
+        <div class="rail-head">
+          <h2>
+            {titles[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
+            <span class="count">{counts[picked]}</span>
+          </h2>
+          <button class="quiet back" onclick={() => (picked = null)}>Overview</button>
+        </div>
+        {#if picked === "building"}
+          {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !building.length}<p class="hint">Nothing being built</p>{/if}
+        {:else if picked === "queued"}
+          {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !queued.length}<p class="hint">Nothing queued</p>{/if}
+        {:else if picked === "shaping"}
+          {@render shapingList(shaping)}
+        {:else if picked === "done"}
+          {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !done.length}<p class="hint">Nothing finished in the last 7 days</p>{/if}
+        {:else if picked === "later"}
+          {@const ordered = orderLater(later)}
+          {@const n = ordered.stale.length}
           {#if n}
             <div class="stale">
               {#if droppingStale}
                 <p>Close {n} {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
                 <div class="actions">
-                  <button class="warn" disabled={busyStale} onclick={() => dropStale(later.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
+                  <button class="warn" disabled={busyStale} onclick={() => dropStale(ordered.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
                   <button class="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</button>
                 </div>
               {:else}
@@ -219,22 +338,13 @@
               {/if}
             </div>
           {/if}
-          {#each later.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !items.length}<p class="hint">{empty[col]}</p>{/if}
-        {:else if col === "done"}
-          {#each latest(items) as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if items.length > doneShown}
-            <button class="quiet more" onclick={() => (allDone = !allDone)}>
-              {allDone ? `Show the latest ${doneShown}` : `Show all ${items.length}`}
-            </button>
-          {/if}
-        {:else}
-          {#each items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !items.length}<p class="hint">{empty[col]}</p>{/if}
+          {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !later.length}<p class="hint">Nothing set aside</p>{/if}
         {/if}
-      </section>
-    {/each}
+      {/if}
+    </section>
   </main>
+
   {#if opened}
     {@const o = opened}
     {#key o.repo + "/" + o.id}
