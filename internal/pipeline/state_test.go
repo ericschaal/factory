@@ -379,3 +379,32 @@ func TestStepPlanning(t *testing.T) {
 		})
 	}
 }
+
+func TestStepDiscovered(t *testing.T) {
+	impl := func(m int, fs ...runrec.Filed) Event {
+		return ev(m, runrec.Doc{Skill: runrec.SkillImplement, Discovered: fs})
+	}
+	a, b := runrec.Filed{Title: "Rename The Helper", ID: "x-1"}, runrec.Filed{Title: "Drop the flag", ID: "x-2"}
+	cases := []struct {
+		name string
+		s    State
+		want map[string]string
+	}{
+		{"none filed", fold(impl(1)), nil},
+		{"by lowercased title", fold(impl(1, a)), map[string]string{"rename the helper": "x-1"}},
+		{"rounds add up, others keep them", fold(impl(1, a), ev(2, runrec.Doc{Mode: runrec.ModeCI}), impl(3, b), answer("ok")),
+			map[string]string{"rename the helper": "x-1", "drop the flag": "x-2"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if len(c.s.Discovered) != len(c.want) {
+				t.Fatalf("%v, want %v", c.s.Discovered, c.want)
+			}
+			for k, v := range c.want {
+				if c.s.Discovered[k] != v {
+					t.Errorf("%v, want %v", c.s.Discovered, c.want)
+				}
+			}
+		})
+	}
+}

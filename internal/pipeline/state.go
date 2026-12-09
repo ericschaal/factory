@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,6 +56,10 @@ type State struct {
 	// Merges are the merges asked at one head that left the PR open, and
 	// the CI restarts there.
 	Merges Merges `json:"merges"`
+	// Discovered maps each title an implement run reported a discovered bead
+	// under, lowercased, to the bead filed for it: a later round reporting
+	// it again is not filed twice, whatever the bead is called now.
+	Discovered map[string]string `json:"discovered,omitempty"`
 	// Found are the beads the dispatcher found to file and has not filed
 	// yet, whatever the bead did since.
 	Found []runrec.Bead `json:"found,omitempty"`
@@ -212,6 +217,16 @@ func Step(s State, e Event) State {
 	}
 	if d.Skill == runrec.SkillPlan {
 		s.Planning, s.ReplanFailed = d.Planning, ""
+	}
+	if len(d.Discovered) > 0 {
+		m := maps.Clone(s.Discovered)
+		if m == nil {
+			m = map[string]string{}
+		}
+		for _, f := range d.Discovered {
+			m[strings.ToLower(f.Title)] = f.ID
+		}
+		s.Discovered = m
 	}
 	dispatcher := d.Skill == runrec.SkillDispatch
 	if dispatcher && d.Mode == runrec.ModeReplan {
