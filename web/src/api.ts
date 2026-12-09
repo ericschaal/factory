@@ -55,7 +55,7 @@ export type Bead = {
 export type Option = { letter: string; choice: string; consequence: string; waits?: boolean; then?: "park" | "close" };
 export type Question = { id: string; ask: string; proposal: string; why: string; pick: string; options: Option[] };
 export type Entry = { time: string; who?: string; what: string; detail?: string; link?: string };
-export type Detail = Bead & {
+export type Detail = Omit<Bead, "parent"> & {
   description?: string;
   acceptance?: string;
   design?: string;
@@ -120,7 +120,7 @@ async function move(path: string, body: object): Promise<Result> {
 
 export const queue = (repo: string, d: Detail) => move("/api/queue", { repo, id: d.id, seen: d.hash });
 export const approve = (repo: string, d: Detail) => move("/api/approve", { repo, id: d.id, seen: d.hash });
-export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
+export const drop = (repo: string, b: Bead | Detail) => move("/api/drop", { repo, id: b.id });
 export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });
 export const answer = (repo: string, id: string, question: string, choice: string, text = "") =>
   move("/api/answer", { repo, id, question, choice, text });

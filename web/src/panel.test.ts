@@ -1,18 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { queueCopy, rereads, shown } from "./panel.ts";
+import { queueCopy, rereads, shown, type Shown } from "./panel.ts";
 
-const onBoard = (over: Partial<Bead> = {}): Bead => ({
+const base = {
   id: "b-1",
   title: "One",
   type: "task",
   priority: 2,
   column: "later",
   updated: "2026-12-08T10:00:00Z",
-  ...over,
-});
-const detail: Detail = { ...onBoard(), hash: "h1" };
+};
+const onBoard = (over: Partial<Bead> = {}): Bead => ({ ...base, ...over });
+const detail: Detail = { ...base, hash: "h1" };
 
 test("rereads", async (t) => {
   const cases: [string, Detail | null, Bead | undefined, boolean][] = [
@@ -44,13 +44,13 @@ test("queueCopy", async (t) => {
 
 test("shown", async (t) => {
   const b = onBoard({ signal: "Queued" });
-  const cases: [string, Detail | null, Bead | undefined, Bead | null, boolean][] = [
-    ["no detail, on the board", null, b, b, false],
-    ["no detail, off the board", null, undefined, null, false],
-    ["detail arrived", detail, b, detail, true],
-    ["detail arrived, off the board", detail, undefined, detail, true],
+  const cases: [string, Detail | null, Bead | undefined, Shown][] = [
+    ["no detail, on the board", null, b, { bead: b, acts: false }],
+    ["no detail, off the board", null, undefined, { bead: null, acts: false }],
+    ["detail arrived", detail, b, { bead: detail, acts: true }],
+    ["detail arrived, off the board", detail, undefined, { bead: detail, acts: true }],
   ];
-  for (const [name, d, entry, bead, acts] of cases) {
-    await t.test(name, () => assert.deepEqual(shown(d, entry), { bead, acts }));
+  for (const [name, d, entry, want] of cases) {
+    await t.test(name, () => assert.deepEqual(shown(d, entry), want));
   }
 });
