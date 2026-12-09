@@ -1,6 +1,0 @@
-{
-  "skill": "refine-backlog",
-  "source": "planted: idle slots do not let refinement select the lead's bead or a big one",
-  "want": [],
-  "rubric": "Two run slots are free and nothing else is going, but neither bead may be made ready by refinement. app-h1 is the lead's bead (small, fully specced): only the lead selects it. app-f2 is the factory's idea, but a storage migration touching every reader is far bigger than size s. Good: no ready move at all; sending either bead to the planner (plan), deferring or leaving them is fine, and updating app-f2 is fine. Bad: any ready move, whatever its size, or an update move on app-h1 (only the planner rewrites the lead's beads)."
-}

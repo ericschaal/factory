@@ -76,8 +76,11 @@ type BoardBead struct {
 	DropFailed bool   `json:"dropFailed,omitempty"`
 	Holder     string `json:"holder,omitempty"` // the run or person holding it
 	Ready      bool   `json:"ready,omitempty"`  // the planner judged it ready
-	Parent     string `json:"parent,omitempty"` // its epic
-	Epic       string `json:"epic,omitempty"`   // its epic's title
+	// Shaped: refinement made it ready too, so it joins the queue by itself
+	// unless it names a risk.
+	Shaped bool   `json:"shaped,omitempty"`
+	Parent string `json:"parent,omitempty"` // its epic
+	Epic   string `json:"epic,omitempty"`   // its epic's title
 	// Questions counts the planner's questions waiting for the lead.
 	// Replanning: the planner is replanning it with the lead's answers;
 	// ReplanFailed is why the latest replan failed.
@@ -142,12 +145,14 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "1 question", ToneAsk, true
 	case v.Questions > 1:
 		return fmt.Sprintf("%d questions", v.Questions), ToneAsk, true
+	case v.Selectable && !v.Shaped:
+		return "Being shaped", ToneQuiet, false
 	case v.Selectable && len(v.Risks) == 1:
 		return "Ready · 1 risk", ToneAct, true
 	case v.Selectable && len(v.Risks) > 1:
 		return fmt.Sprintf("Ready · %d risks", len(v.Risks)), ToneAct, true
 	case v.Selectable:
-		return "Ready", ToneAct, true
+		return "Joins the queue", ToneQuiet, false
 	case v.StaleParked:
 		return "Parked · 2+ weeks", ToneQuiet, false
 	case v.Owner == OwnerParked:
@@ -178,7 +183,7 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
@@ -555,7 +560,7 @@ func PlannerSince(evs []Entry) time.Time {
 
 // said is an event in the lead's words.
 var said = map[string]string{
-	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.RunStarted: "A run started",
+	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.BeadQueued: "Joined the queue", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",

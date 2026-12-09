@@ -32,42 +32,6 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
-// Refinement's beads fill free slots when nothing else waits, and keep one
-// run going while the lead's work waits.
-func TestScheduleRefined(t *testing.T) {
-	cand := func(id string, prio int, labels ...string) Candidate {
-		b := bead(id, beadtype.StageImplement, labels...)
-		b.Priority = prio
-		return Candidate{Bead: b, Start: Start{Mode: "new"}}
-	}
-	ids := func(cs []Candidate) string {
-		var out []string
-		for _, c := range cs {
-			out = append(out, c.Bead.ID)
-		}
-		return strings.Join(out, ",")
-	}
-	r1, r2, r3 := cand("r1", 1, Refined), cand("r2", 1, Refined), cand("r3", 1, Refined)
-	lead := cand("lead", 2)
-	cases := []struct {
-		name  string
-		cands []Candidate
-		slots Slots
-		want  string
-	}{
-		{"idle: every slot", []Candidate{r1, r2, r3}, Slots{Global: 3, Repo: 3}, "r1,r2,r3"},
-		{"the lead waits: one refined", []Candidate{r1, r2, lead}, Slots{Global: 3, Repo: 3}, "r1,lead"},
-		{"the lead waits, one refined running: none", []Candidate{r1, lead}, Slots{Global: 3, Repo: 3, Refined: 1}, "lead"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ids(Schedule(c.cands, nil, c.slots)); got != c.want {
-				t.Errorf("got %s, want %s", got, c.want)
-			}
-		})
-	}
-}
-
 func TestBusyAreas(t *testing.T) {
 	mk := func(id, stage, status, area string) beadtype.Bead {
 		b := bead(id, stage, "area:"+area)

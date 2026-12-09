@@ -196,6 +196,39 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
 		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead selected it"}
+	return selectBead(ctx, r, b, s, stage, w, events.BeadSelected)
+}
+
+// queueBead puts shaped bead id in the queue by itself, if it still may
+// (pipeline.Queueable, and the bar Selectable checks): it takes its stage in
+// the same guarded write Select makes, with no risk to allow.
+func queueBead(ctx context.Context, r *Repo, id string, now time.Time) (string, error) {
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	s, err := r.state(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	if !pipeline.Queueable(b, s) {
+		return "", nil
+	}
+	stage, err := pipeline.Selectable(b)
+	if err != nil {
+		return "", fmt.Errorf("%s cannot join the queue: %w", id, err)
+	}
+	w := runrec.Write{Run: newID(runrec.RunPrefix+"queue-", now), Skill: runrec.SkillDispatch, Mode: "queue", Model: "none",
+		Started: now, Ended: now, Outcome: stage, Handoff: "shaped, with no risk: it joined the queue"}
+	return selectBead(ctx, r, b, s, stage, w, events.BeadQueued)
+}
+
+// selectBead gives Backlog bead b, with state s, its stage in one write
+// guarded on its status and on nobody holding it, recorded as w and logged
+// as ev; a bead that adopts a branch has the branch's PR found or opened
+// first.
+func selectBead(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, stage string, w runrec.Write, ev string) (string, error) {
+	id := b.ID
 	// Open, as bd ready skips a deferred bead.
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready}}
 	if branch := b.Adopts(); branch != "" {
@@ -214,7 +247,7 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.BeadSelected, Detail: stage})
+	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: ev, Detail: stage})
 	out := fmt.Sprintf("%s selected: %s, at %s.", id, b.Title, stage)
 	if risks := beadtype.RiskWords(b.Labels); len(risks) > 0 {
 		out += "\nAllowed: it " + strings.Join(risks, "; it ") + "."
@@ -252,8 +285,8 @@ func adopt(ctx context.Context, r *Repo, branch, id, title, description, accepta
 	return r.GH.CreatePR(ctx, branch, r.Cfg.Repo.DefaultBranch, title, body)
 }
 
-// ReadyBeads lists the Backlog beads waiting for the lead's select, with the
-// risks selecting each allows; "" when there are none.
+// ReadyBeads lists the ready Backlog beads not yet queued, with the risks
+// each names; "" when there are none.
 func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	bs, err := r.BD.List(ctx, "open,deferred", "")
 	if err != nil {
@@ -272,5 +305,5 @@ func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	if n == 0 {
 		return "", nil
 	}
-	return "\nReady in the Backlog (select with factory select <id>…; selecting allows the risks listed):\n" + b.String(), nil
+	return "\nReady in the Backlog: refinement checks each against the code, then it joins the queue; one that names a risk waits for your yes (factory select <id>…), which allows the risks listed:\n" + b.String(), nil
 }

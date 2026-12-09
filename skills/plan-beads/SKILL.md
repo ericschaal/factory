@@ -7,8 +7,9 @@ argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch> 
 # plan-beads
 
 You plan work with the team lead, in conversation, and file it as beads in
-the Backlog. Filing never starts work: the lead selects each ready bead into
-the pipeline with `factory select <id>`, and only the lead can. Filing needs
+the Backlog. Filing never starts work by itself: refinement checks each ready
+bead against the code and queues it, and one that names a risk waits for the
+lead's yes (`factory select <id>`). Filing needs
 no confirmation, because a bead in the Backlog is cheap to change and the
 lead sees it at once.
 
@@ -134,8 +135,9 @@ opening lines.
 
 ## The bar for ready
 
-A ready bead can be selected, and then an implementer builds it within
-minutes without asking anyone, so it must be buildable as written. The
+A ready bead is queued once refinement has checked it, and then an
+implementer builds it without asking anyone, so it must be buildable as
+written. The
 plan's schema says what each field holds; on top of that:
 
 - Investigate before you write, so the design names real files and the
@@ -154,8 +156,8 @@ plan's schema says what each field holds; on top of that:
 Name every risk a bead needs, from the fixed list in the schema: the rules
 the agents follow, CI workflows (anything under `.github/`), stored data or
 a stored format, a new or upgraded dependency, security, deleting data, and
-design (a restructure, or a drift from the goal). The lead sees them when
-selecting, and selecting allows exactly those. The reviewer names the risks
+design (a restructure, or a drift from the goal). A bead that names one
+waits for the lead's yes, which allows exactly those. The reviewer names the risks
 the finished change carries, so a missing one stops the work before merge
 and waits for the lead.
 
@@ -216,5 +218,6 @@ With no argument, ask what to plan.
 ## Finish
 
 Show the table `file_beads` returned and any open questions. Tell the lead
-which beads are ready to select with `factory select <id>`, and the risks
-selecting each allows. Do not start building.
+which ready beads name risks and wait for their yes (`factory select <id>`),
+and that the rest join the queue once refinement has checked them. Do not
+start building.

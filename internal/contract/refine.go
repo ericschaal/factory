@@ -25,9 +25,8 @@ type RefineInput struct {
 	// InFlight are the beads queued or being built, shown so a backlog bead
 	// repeating one can be closed; no move may name them.
 	InFlight []InFlightBead `json:"in_flight"`
-	// Ready is how many beads this round may make ready: one while the lead
-	// has other work going, every free slot when nothing else is going, less
-	// the earlier rounds' beads still in the pipeline.
+	// Ready is how many beads this round may make ready: the queue's room
+	// (one bead that could start per run slot, less those queued or shaped).
 	Ready int `json:"ready"`
 	// Plan is how many beads this round may send to the planner: one while
 	// other work is going, every slot when nothing is, less the earlier
@@ -52,8 +51,6 @@ type BacklogBead struct {
 	Design      string   `json:"design,omitempty"`
 	Criteria    string   `json:"criteria,omitempty"`
 	// Own: the factory filed it, as a follow-up or an earlier round's idea.
-	// Only an own bead may be made ready or rewritten; the lead's beads are
-	// sent to the planner, who may ask the lead.
 	Own bool `json:"own"`
 	// Closable: an own bead with nothing depending on it. Anything else is
 	// only ever suggested for closing.
@@ -79,7 +76,7 @@ type Refine struct {
 // Move is one change to a backlog bead.
 type Move struct {
 	ID     string  `json:"id" min:"1" desc:"A bead in the brief's backlog."`
-	Action string  `json:"action" enum:"ready,update,plan,defer,close" desc:"ready: spec it fully and queue it; only a bead the factory filed, size s, with no risk. update: rewrite its spec, priority or risks, leave it waiting; only a bead the factory filed. plan: send it to the planner, who makes it ready or asks the lead; for a bead worth doing next that you may not make ready. defer: set it aside. close: only a closable bead."`
+	Action string  `json:"action" enum:"ready,update,plan,defer,close" desc:"ready: spec it fully and queue it; it joins the queue by itself, or waits for the lead's yes when it names a risk. update: rewrite its spec, priority or risks, leave it waiting. plan: send it to the planner, who asks the lead what only they can say; for a bead worth doing next whose goal or scope is unclear. defer: set it aside. close: only a closable bead."`
 	Reason string  `json:"reason" min:"1" desc:"Why, in one line the lead reads in the report."`
 	Spec   *Respec `json:"spec,omitempty" desc:"The bead as it should be: required for ready and update, absent otherwise."`
 }
@@ -93,7 +90,7 @@ type Respec struct {
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int      `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
-	Risks       []string `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
+	Risks       []string `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Selecting the bead allows exactly these; empty for none."`
 }
 
 // Idea is a new bead refinement files, deferred, within the charter.
@@ -101,7 +98,7 @@ type Idea struct {
 	Title       string `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string `json:"type" enum:"task,chore"`
 	Description string `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail, citing the charter clause it serves."`
-	Priority    int    `json:"priority" min:"2" max:"4"`
+	Priority    int    `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
 }
 
 // Check holds a structurally valid result against its input.
@@ -139,19 +136,6 @@ func (r Refine) Check(in RefineInput) error {
 		switch m.Action {
 		case "ready":
 			ready++
-			if !b.Own {
-				add("%s: %s was filed by the lead, and only the lead selects it; update it and leave it waiting", at, m.ID)
-			}
-			if m.Spec != nil && m.Spec.Size != "s" {
-				add("%s/spec/size: the factory selects only size s beads; split it or leave it for the lead", at)
-			}
-			labels := b.Labels
-			if m.Spec != nil && len(m.Spec.Risks) > 0 {
-				labels = append(slices.Clone(labels), m.Spec.RiskLabels()...)
-			}
-			if risks := beadtype.RiskWords(labels); len(risks) > 0 {
-				add("%s: %s names a risk (it %s); only the lead's select allows a risk, so leave it for the lead", at, m.ID, strings.Join(risks, "; it "))
-			}
 			if ready == in.Ready+1 {
 				add("%s: this round may make at most %d bead(s) ready", at, in.Ready)
 			}
@@ -162,10 +146,6 @@ func (r Refine) Check(in RefineInput) error {
 				if !strings.Contains(strings.ToLower(m.Spec.Design), "out of scope") {
 					add("%s/spec/design: a ready bead's design names what is out of scope ('Out of scope: …')", at)
 				}
-			}
-		case "update":
-			if !b.Own {
-				add("%s: %s was filed by the lead, so only the planner rewrites it; send it to the planner (plan) or leave it", at, m.ID)
 			}
 		case "plan":
 			plan++
@@ -234,11 +214,11 @@ func (in RefineInput) Brief() string {
 	b.WriteString("# Backlog refinement brief\n\n")
 	switch in.Ready {
 	case 0:
-		b.WriteString("Earlier rounds' beads fill every slot refinement may use: make none ready this round.\n\n")
+		b.WriteString("The queue is full: make none ready this round.\n\n")
 	case 1:
-		b.WriteString("You may make one bead ready this round.\n\n")
+		b.WriteString("The queue has room for one: you may make one bead ready this round.\n\n")
 	default:
-		fmt.Fprintf(&b, "Nothing else is going: you may make up to %d beads ready this round, to keep every run slot busy.\n\n", in.Ready)
+		fmt.Fprintf(&b, "The queue has room for %d: you may make up to %d beads ready this round.\n\n", in.Ready, in.Ready)
 	}
 	switch in.Plan {
 	case 0:

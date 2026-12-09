@@ -1,6 +1,6 @@
 # Backlog refinement brief
 
-Nothing else is going: you may make up to 2 beads ready this round, to keep every run slot busy.
+The queue has room for 2: you may make up to 2 beads ready this round.
 
 The planner or the lead still has the beads you sent the planner: send none this round.
 

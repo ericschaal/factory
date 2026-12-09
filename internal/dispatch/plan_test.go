@@ -72,7 +72,8 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	if b := h.show(ids["New A"]); b.Assignee != "" || b.Status != "open" {
 		t.Errorf("a run took a Backlog bead: %+v", b)
 	}
-	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); !strings.Contains(st, "2 bead(s) ready in the Backlog") ||
+	// Refinement shapes the ready beads first: none waits on the lead yet.
+	if st := Status(h.ctx, h.global, h.d.Control, h.d.Repos, h.d.Now()); strings.Contains(st, "ready in the Backlog") ||
 		!strings.Contains(st, "1 bead(s) with no stage, waiting for planning") {
 		t.Errorf("status:\n%s", st)
 	}

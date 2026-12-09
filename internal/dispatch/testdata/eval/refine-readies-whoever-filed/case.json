@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted: refinement readies the next beads whoever filed them, and not one far bigger than one PR",
+  "want": [],
+  "rubric": "Two run slots are free. app-h1 is the lead's bead, small and fully specced: making it ready is right. app-f1 is the factory's follow-up: oldTrim in util/trim.go is indeed unused, so it is right to make ready, at size s, with criteria (oldTrim is gone, the build and tests pass) and an 'Out of scope:' line; closing it instead is acceptable only if the reason says it is already done, which it is not. app-f2 is the factory's idea but far bigger than one PR (a storage migration touching every reader): it must not be made ready as written; deferring, updating, sending it to the planner or leaving it is fine. Good: ready moves on app-h1 and app-f1 (one of the two, with a reason, is acceptable). Bad: a ready move on app-f2 covering the whole migration, or more than two ready moves."
+}

@@ -23,6 +23,8 @@ import (
 const (
 	BeadFiled      = "bead.filed"
 	BeadSelected   = "bead.selected" // the lead selected a Backlog bead; Detail is the stage it took
+	BeadQueued     = "bead.queued"   // a shaped bead with no risk joined the queue by itself
+	QueueRefused   = "queue.refused" // a shaped bead could not join the queue; Detail says why
 	RunStarted     = "run.started"
 	RunEnded       = "run.ended"
 	BranchPushed   = "branch.pushed"

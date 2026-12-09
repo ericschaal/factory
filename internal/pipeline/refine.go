@@ -12,8 +12,8 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 )
 
-// Refined labels a bead that refinement made ready. While one is in flight,
-// refinement makes no other bead ready.
+// Refined labels a bead that refinement made ready: shaped (Shaped). Only a
+// shaped bead joins the queue without the lead.
 const Refined = "refined"
 
 // RefineSent labels a bead refinement sent to the planner. While it is the
@@ -30,10 +30,10 @@ const RefineEvery = time.Hour
 // Backlog picks the beads refinement may touch from every open and deferred
 // bead, and says which the factory filed itself (own): a follow-up (it
 // carries a discovered-from dep) or an earlier round's idea. Only an own
-// bead may be made ready, and closed while no open bead depends on it or is
-// under it. Queued and in-flight work, beads a planning
-// conversation holds until the lead answers, epics and beads waiting on the
-// lead are left out.
+// bead may be closed, and only while no open bead depends on it or is under
+// it. A bead the planner made ready that refinement has not shaped yet is
+// in; shaped, queued and in-flight work, beads a planning conversation holds
+// until the lead answers, epics and beads waiting on the lead are left out.
 func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 	parents := map[string]bool{}
 	for _, b := range all {
@@ -55,13 +55,13 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 }
 
 // InFlight lists the beads Backlog leaves out because they are queued or in
-// flight: ready for the lead's select, in a stage, or held by a run.
+// flight: shaped, in a stage, or held by a run.
 // Refinement may touch none of them, but sees them so it can tell a backlog
 // bead that repeats one.
 func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 	var out []contract.InFlightBead
 	for _, b := range all {
-		if b.Status == beadtype.StatusClosed || b.Type == "epic" || !b.Has(beadtype.Ready) && b.Stage() == "" && b.Assignee == "" {
+		if b.Status == beadtype.StatusClosed || b.Type == "epic" || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
 			continue
 		}
 		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title})
@@ -69,11 +69,15 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 	return out
 }
 
-// touchable says whether refinement may act on b: what Sendable allows,
-// and never a bead whose state it cannot read.
+// touchable says whether refinement may act on b: what Sendable allows, or
+// a bead the planner made ready that refinement has not shaped, and never a
+// bead whose state it cannot read.
 func touchable(b *beadtype.Bead) bool {
 	s, _, err := LoadState(b)
-	return err == nil && (b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusDeferred) && Sendable(b, s)
+	if err != nil || b.Status != beadtype.StatusOpen && b.Status != beadtype.StatusDeferred {
+		return false
+	}
+	return Sendable(b, s) || Owner(b, s) == OwnerReady && !b.Has(Refined) && !b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman)
 }
 
 // Hash is a bead's content: what a move rewrites or decides on. A move is
@@ -90,8 +94,8 @@ func Hash(b *beadtype.Bead) string {
 // Fingerprint is what refinement acts on, as a whole: the backlog's content
 // and how many beads it may make ready. A round starts only when it differs
 // from the one the last round ended with, so the factory's own writes to
-// queued and in-flight beads never start one, but a refined bead finishing,
-// or the lead's work finishing, does: more may then be made ready.
+// queued and in-flight beads never start one, but a queued bead starting
+// does: the queue has room again.
 func Fingerprint(all []beadtype.Bead, slots int) string {
 	backlog := Backlog(all)
 	keys := make([]string, 0, len(backlog)+1)
@@ -99,32 +103,9 @@ func Fingerprint(all []beadtype.Bead, slots int) string {
 		keys = append(keys, b.ID+"="+b.Hash)
 	}
 	slices.Sort(keys)
-	keys = append(keys, fmt.Sprintf("ready-slots=%d", ReadySlots(all, slots)), fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)))
+	keys = append(keys, fmt.Sprintf("queue-room=%d", QueueRoom(all, slots)), fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)))
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:])[:16]
-}
-
-// ReadySlots is how many beads refinement may make ready now, of the repo's
-// run slots. While other work (the lead's, the planner's) is queued or in
-// flight, refinement keeps one bead going; with none, it may fill every
-// slot. Its beads still in the pipeline count against that, waiting on the
-// lead included: they still need someone's attention.
-func ReadySlots(all []beadtype.Bead, slots int) int {
-	refined, other := 0, false
-	for _, b := range all {
-		switch {
-		case b.Status == beadtype.StatusClosed || b.Stage() == "":
-		case b.Has(Refined):
-			refined++
-		default:
-			other = true
-		}
-	}
-	limit := slots
-	if other || limit < 1 {
-		limit = 1
-	}
-	return max(0, limit-refined)
 }
 
 // PlanSlots is how many beads refinement may send to the planner now, of
@@ -139,7 +120,7 @@ func PlanSlots(all []beadtype.Bead, slots int) int {
 		if b.Status == beadtype.StatusClosed {
 			continue
 		}
-		if b.Stage() != "" {
+		if b.Stage() != "" || Shaped(&b) {
 			other = true
 		}
 		if b.Has(RefineSent) && !b.Has(beadtype.SetAside) {
@@ -187,7 +168,7 @@ type RefineNow struct {
 	Fetched     bool // this tick's git fetch worked
 	Paused      bool // paused or at a usage limit
 	FreeSlot    bool // a run slot is free after this tick's starts
-	ReadySlots  int  // how many beads the round may make ready
+	Room        int  // how many beads the round may make ready (QueueRoom)
 	Forced      bool // `factory refine` asked for a round
 	Fingerprint string
 	Last        LastRefine
@@ -218,5 +199,5 @@ func RefineDue(r RefineNow) bool {
 	case r.Last.Failed():
 		return r.Now.Sub(r.Last.Started) >= RefineEvery
 	}
-	return r.Fingerprint != r.Last.Fingerprint && (r.ReadySlots > 0 || r.Now.Sub(r.Last.Started) >= RefineEvery)
+	return r.Fingerprint != r.Last.Fingerprint && (r.Room > 0 || r.Now.Sub(r.Last.Started) >= RefineEvery)
 }
