@@ -20,7 +20,7 @@
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did, and resolves once the board is read again.
-    onsaid: (text: string, bad: boolean) => Promise<void>;
+    onsaid: (text: string, bad: boolean) => void;
   } = $props();
 
   let d = $state<Detail | null>(null);
@@ -77,7 +77,7 @@
       refused = res.error;
       if (res.stale) await read();
     } else {
-      await onsaid(res.message ?? "", false);
+      onsaid(res.message ?? "", false);
       await read();
       reset();
     }

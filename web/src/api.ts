@@ -76,9 +76,11 @@ export type LeadAnswer = { choice: string; text: string };
 export type Goal = { id: string; goal: string };
 // goals are the repo's brief's, the focus first.
 export type RepoBeads = { name: string; goals: Goal[]; beads: Bead[]; error?: string };
-export type View = { columns: string[]; repos: RepoBeads[] };
+// version orders the boards: a later read never has a lower one.
+export type View = { version: number; columns: string[]; repos: RepoBeads[] };
 export type DropTarget = { repo: string; id: string; seen: string };
-export type Result = { message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };
+// version is the board's version from which it shows the move.
+export type Result = { version?: number; message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };
 
 export const key = new URLSearchParams(location.hash.slice(1)).get("key") ?? "";
 
