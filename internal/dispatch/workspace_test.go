@@ -148,6 +148,17 @@ func (w *fakeWorkspace) Merge(_ context.Context, r *Repo, id, base, baseCommit, 
 	return "", fmt.Errorf("merge in %s failed", dir)
 }
 
+// PinRules runs the pin-rules step's script in the clone, on the host.
+func (w *fakeWorkspace) PinRules(_ context.Context, _ *Repo, id, base string) error {
+	cmd := exec.Command("sh", "-c", container.PinRulesScript, "sh", base)
+	cmd.Dir = w.repo(id)
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "pinned\n" {
+		return fmt.Errorf("pin-rules: %w\n%s", err, out)
+	}
+	return nil
+}
+
 // Prepare delivers the inputs into the volume, as the input step does.
 func (w *fakeWorkspace) Prepare(_ context.Context, _ *Repo, id, _ string, spec *agent.Spec, inputs []string) error {
 	if w.failPrepare != nil {

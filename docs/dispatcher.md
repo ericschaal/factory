@@ -81,8 +81,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   uses; one the bead was not allowed stops the merge and asks the lead,
   whose Approve sends the reviewed head to the merge line and whose Deny
   drops the bead ([`pipeline.RiskQuestion`](../internal/pipeline/review.go)).
-  The review reads `AGENTS.md` from the base branch, so a PR cannot rewrite
-  its own review's rules.
+  The review reads its rules from the base branch, so a PR cannot rewrite
+  its own review's: the brief quotes `AGENTS.md` from there, and every
+  `CLAUDE.md`, `AGENTS.md` and `.claude/` file in its clone is put back as
+  the base has it ([`container.PinRulesScript`](../internal/container/args.go)).
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
   review by another model than the author's is a second opinion. That is a
