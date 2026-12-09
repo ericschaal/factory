@@ -56,6 +56,16 @@ func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
 	return id + " selected", nil
 }
 
+func (f *fakeRepo) Approve(_ context.Context, id, seen string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, "approve "+id+" "+seen)
+	if seen != "h1" {
+		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
+	return id + " approved", nil
+}
+
 func (f *fakeRepo) Bead(_ context.Context, id string) (pipeline.BeadDetail, error) {
 	if id != "a-1" {
 		return pipeline.BeadDetail{}, fmt.Errorf("%s: no such bead", id)
@@ -164,6 +174,11 @@ func TestRefusals(t *testing.T) {
 		{"select with no origin", "POST", "/api/select", host, s.key, "", "application/json", body, 403},
 		{"select as a form", "POST", "/api/select", host, s.key, origin, "text/plain", body, 415},
 		{"select by GET", "GET", "/api/select", host, s.key, origin, "", "", 404},
+		{"approve", "POST", "/api/approve", host, s.key, origin, "application/json", body, 200},
+		{"approve without the key", "POST", "/api/approve", host, "", origin, "application/json", body, 401},
+		{"approve from another site", "POST", "/api/approve", host, s.key, "http://evil.example", "application/json", body, 403},
+		{"approve a stale view", "POST", "/api/approve", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
+		{"approve with no view", "POST", "/api/approve", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
 		{"select a stale view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1","seen":"old"}`, 409},
 		{"select with no view", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
 		{"select in no such repo", "POST", "/api/select", host, s.key, origin, "application/json", `{"repo":"x","id":"a-1","seen":"h1"}`, 400},
@@ -216,7 +231,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"select a-1 h1", "select a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
+	want := []string{"select a-1 h1", "approve a-1 h1", "approve a-1 old", "select a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "park a-1 h1", "park a-1 old"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}

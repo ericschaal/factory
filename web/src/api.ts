@@ -17,6 +17,7 @@ export type Bead = {
   holder?: string;
   ready?: boolean;
   selectable?: boolean;
+  toApprove?: string[];
   seen?: string;
   notWhy?: string;
   staleParked?: boolean;
@@ -102,6 +103,7 @@ async function move(path: string, body: object): Promise<Result> {
 }
 
 export const select = (repo: string, b: Bead) => move("/api/select", { repo, id: b.id, seen: b.seen });
+export const approve = (repo: string, d: Detail) => move("/api/approve", { repo, id: d.id, seen: d.hash });
 export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
 export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });
 export const answer = (repo: string, id: string, question: string, choice: string, text = "") =>

@@ -34,6 +34,8 @@ func TestAutoQueue(t *testing.T) {
 		{"a queued bead waiting on another takes none", []beadtype.Bead{dep, func() beadtype.Bead { b := in; waits(&b); return b }(), shaped("a", 4)}, 1, "a"},
 		{"full", []beadtype.Bead{in, shaped("a", 4)}, 1, ""},
 		{"a risk waits for the lead", []beadtype.Bead{shaped("a", 4, label("risk:security")), shaped("b", 8)}, 2, "b"},
+		{"an approved risk takes its turn", []beadtype.Bead{shaped("a", 4, label("risk:security"), label("approved:security")), shaped("b", 8)}, 2, "a,b"},
+		{"one risk approved, one not", []beadtype.Bead{shaped("a", 4, label("risk:security"), label("approved:security"), label("risk:dependency"))}, 1, ""},
 		{"not shaped by refinement", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Labels = []string{beadtype.Ready} })}, 1, ""},
 		{"set aside", []beadtype.Bead{shaped("a", 4, label(beadtype.SetAside))}, 1, ""},
 		{"parked", []beadtype.Bead{shaped("a", 4, func(b *beadtype.Bead) { b.Status = "deferred" })}, 1, ""},

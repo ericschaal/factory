@@ -199,6 +199,42 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	return selectBead(ctx, r, b, s, stage, w, events.BeadSelected)
 }
 
+// Approve is the lead's yes to the risks shaped bead id names: they are
+// marked approved, and the bead then joins the queue on its fair-share
+// turn, like a bead that names none (pipeline.Queueable). seen is the bead's
+// content as the lead saw it, as for Select; "" skips that check.
+func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if seen != "" && pipeline.Hash(b) != seen {
+		return "", fmt.Errorf("%s: %w; nothing was written, look again", id, pipeline.ErrStale)
+	}
+	risks := beadtype.Unapproved(b.Labels)
+	switch {
+	case !pipeline.Shaped(b):
+		return "", fmt.Errorf("%s has nothing to approve: refinement has not shaped it, or it is queued already", id)
+	case len(risks) == 0:
+		return "", fmt.Errorf("%s has no risk left to approve", id)
+	}
+	if _, err := pipeline.Selectable(b); err != nil {
+		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
+	}
+	var add []string
+	for _, risk := range risks {
+		add = append(add, beadtype.ApprovedLabel(risk))
+	}
+	if err := r.BD.Update(ctx, id, "", beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: b.Status /* bd guards only a field update */, Add: add}); errors.Is(err, beads.ErrGuard) {
+		return "", fmt.Errorf("%s changed while it was being approved; nothing was written, try again", id)
+	} else if err != nil {
+		return "", err
+	}
+	words := beadtype.RiskWords(b.Labels)
+	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.BeadApproved, Detail: strings.Join(risks, ", ")})
+	return fmt.Sprintf("%s approved: %s.\nAllowed: it %s.\nIt joins the queue on its turn.", id, b.Title, strings.Join(words, "; it ")), nil
+}
+
 // queueBead puts shaped bead id in the queue by itself, if it still may
 // (pipeline.Queueable, and the bar Selectable checks): it takes its stage in
 // the same guarded write Select makes, with no risk to allow.

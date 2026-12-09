@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -41,6 +42,29 @@ func TestE2EAutoQueue(t *testing.T) {
 		if b := h.show(id); b.Stage() != "" || len(h.beadEvents(id, events.BeadQueued)) != 0 {
 			t.Errorf("%s joined the queue: %v", id, b.Labels)
 		}
+	}
+
+	// The lead's Approve only approves the risk: the bead then joins the
+	// queue on its turn, through the same door, and is allowed the risk.
+	if _, err := Approve(h.ctx, h.r, raw, ""); err == nil {
+		t.Error("approved a bead refinement has not shaped")
+	}
+	msg, err := Approve(h.ctx, h.r, risky, "stale")
+	if !errors.Is(err, pipeline.ErrStale) {
+		t.Errorf("approve of a stale view: %q, %v", msg, err)
+	}
+	if msg, err = Approve(h.ctx, h.r, risky, pipeline.Hash(h.show(risky))); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(risky); b.Stage() != "" || !b.Has(beadtype.ApprovedLabel("security")) {
+		t.Errorf("after approve: %v; want approved, not queued yet (%s)", b.Labels, msg)
+	}
+	h.until("the approved bead queued", 5, func() bool { return len(h.beadEvents(risky, events.BeadQueued)) == 1 })
+	if b := h.show(risky); !b.Has(beadtype.RiskLabel("security")) {
+		t.Errorf("queued without its allowed risk: %v", b.Labels)
+	}
+	if len(h.beadEvents(risky, events.BeadApproved)) != 1 {
+		t.Error("no approved event")
 	}
 }
 

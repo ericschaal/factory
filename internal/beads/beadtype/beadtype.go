@@ -63,6 +63,15 @@ func RiskLabel(risk string) string {
 	return "risk:" + risk
 }
 
+// ApprovedLabel marks risk as approved by the lead, on a bead that names it.
+func ApprovedLabel(risk string) string { return "approved:" + risk }
+
+// Unapproved are the names of the risks a bead's labels carry that the lead
+// has not approved.
+func Unapproved(labels []string) []string {
+	return slices.DeleteFunc(RiskNames(labels), func(r string) bool { return slices.Contains(labels, ApprovedLabel(r)) })
+}
+
 // RiskLabels are the labels of every risk.
 func RiskLabels() []string {
 	var out []string

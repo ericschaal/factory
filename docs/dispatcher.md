@@ -115,9 +115,12 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   of the turns to join, twice the level below's, and within a level the
   bead filed first goes first; a P4 is passed by at most 30 beads
   ([`pipeline.AutoQueue`](../internal/pipeline/queue.go)). One that names
-  a risk waits for the lead's yes: selecting it (`factory select`, or a drag
-  on the board `factory board` serves on this machine) gives it its stage
-  and allows its risks, and the planner cannot do it
+  a risk waits for the lead to approve it (`factory approve`, or Approve on
+  the board `factory board` serves on this machine), and then joins on its
+  turn like the rest, allowed those risks; the planner cannot approve
+  ([`pipeline.Queueable`](../internal/pipeline/autoqueue.go)). The lead's
+  select (`factory select`, or a drag on the board) still puts a bead in
+  the queue at once, past its turn
   ([`pipeline.Selectable`](../internal/pipeline/select.go)).
   Every Backlog bead is one owner's turn: parked (nothing works on it),
   the lead's (the planner's questions, a failed replan, or not planned

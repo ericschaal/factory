@@ -144,6 +144,36 @@ func (c selectCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+type approveCmd struct {
+	IDs []string `arg:"" name:"id" help:"Shaped bead ids."`
+}
+
+// Run approves the risks each bead names; a bead that cannot be approved is
+// reported and the rest still go.
+func (c approveCmd) Run(ctx context.Context) error {
+	_, repos, err := load(false)
+	if err != nil {
+		return err
+	}
+	var failed []string
+	for _, id := range c.IDs {
+		r, err := repoFor(ctx, repos, id)
+		if err == nil {
+			var msg string
+			if msg, err = dispatch.Approve(ctx, r, id, ""); err == nil {
+				fmt.Println(msg)
+				continue
+			}
+		}
+		fmt.Fprintln(os.Stderr, err)
+		failed = append(failed, id)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("not approved: %s", strings.Join(failed, " "))
+	}
+	return nil
+}
+
 type boardCmd struct{}
 
 // Run serves the board on a random loopback port and prints its link, with
