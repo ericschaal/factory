@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -22,6 +23,8 @@ import (
 type fakeRepo struct {
 	name     string
 	beads    []pipeline.BoardBead
+	beadsErr error
+	onBeads  func()
 	dropErrs map[string]error
 	mu       sync.Mutex
 	moves    []string
@@ -37,9 +40,15 @@ func (f *fakeRepo) Name() string {
 }
 
 func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
+	if f.onBeads != nil {
+		f.onBeads()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads++
+	if f.beadsErr != nil {
+		return nil, f.beadsErr
+	}
 	if f.beads != nil {
 		return f.beads, nil
 	}
@@ -445,5 +454,74 @@ func TestDropMany(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Server.board reads repos concurrently, preserves their configured order, and
+// attaches a repo's error only to that repo.
+func TestBoardReadsReposConcurrently(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	track := func(delay time.Duration) func() {
+		return func() {
+			n := inFlight.Add(1)
+			for {
+				cur := maxInFlight.Load()
+				if n <= cur || maxInFlight.CompareAndSwap(cur, n) {
+					break
+				}
+			}
+			time.Sleep(delay)
+			inFlight.Add(-1)
+		}
+	}
+	const slow = 150 * time.Millisecond
+	repos := []Repo{
+		&fakeRepo{name: "alpha", beads: []pipeline.BoardBead{{ID: "a-1", Title: "Alpha"}}, onBeads: track(slow)},
+		&fakeRepo{name: "beta", beadsErr: errors.New("bd locked"), onBeads: track(slow)},
+		&fakeRepo{name: "gamma", beads: []pipeline.BoardBead{{ID: "g-1", Title: "Gamma"}}, onBeads: track(50 * time.Millisecond)},
+	}
+	s, err := New(repos, fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _, err := s.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	req := httptest.NewRequest("GET", "/api/board", nil)
+	req.Host = s.host
+	req.Header.Set(KeyHeader, s.key)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	s.Handler().ServeHTTP(w, req)
+	elapsed := time.Since(start)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d %q, want 200", w.Code, w.Body.String())
+	}
+	if maxInFlight.Load() < 2 {
+		t.Errorf("max concurrent repo reads = %d, want >= 2", maxInFlight.Load())
+	}
+	if elapsed >= 2*slow {
+		t.Errorf("board read took %v, want < %v (about one repo's time, not sequential %v)", elapsed, 2*slow, 2*slow+50*time.Millisecond)
+	}
+
+	var v View
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Repos) != 3 {
+		t.Fatalf("got %d repos, want 3: %+v", len(v.Repos), v.Repos)
+	}
+	if v.Repos[0].Name != "alpha" || v.Repos[0].Error != "" || len(v.Repos[0].Beads) != 1 || v.Repos[0].Beads[0].ID != "a-1" {
+		t.Errorf("repo[0] = %+v, want alpha with a-1 and no error", v.Repos[0])
+	}
+	if v.Repos[1].Name != "beta" || v.Repos[1].Error != "bd locked" || v.Repos[1].Beads == nil || len(v.Repos[1].Beads) != 0 {
+		t.Errorf("repo[1] = %+v, want beta with error and empty beads slice", v.Repos[1])
+	}
+	if v.Repos[2].Name != "gamma" || v.Repos[2].Error != "" || len(v.Repos[2].Beads) != 1 || v.Repos[2].Beads[0].ID != "g-1" {
+		t.Errorf("repo[2] = %+v, want gamma with g-1 and no error", v.Repos[2])
 	}
 }
