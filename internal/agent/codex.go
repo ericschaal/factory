@@ -24,11 +24,11 @@ import (
 // Codex runs OpenAI's Codex CLI headless: codex exec --json, signed in as
 // the lead. A run that is not confined starts in its container, signed in
 // from the sign-in volume. A confined run runs on the host (codex login, in
-// ~/.codex) in Codex's read-only sandbox; the factory's PreToolUse hook, set
-// for the one run with -c, judges each tool call against the run's Policy.
+// ~/.codex) in Codex's read-only sandbox, which is its boundary: it may run
+// any command, and the OS stops every write and all network access. No hook
+// narrows it to the run's tools.
 type Codex struct {
-	Bin     string // default "codex"
-	Factory string // the factory binary the hook runs; default this executable
+	Bin string // default "codex"
 }
 
 func (c *Codex) bin() string {
@@ -43,25 +43,12 @@ func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
 	return nil, errors.ErrUnsupported
 }
 
-// codexHook is the hook command: the factory binary and policy file are in
-// the run's environment (BinEnv, PolicyEnv). Codex lets a call through when
-// its hook fails, so a failure refuses here.
-var codexHook = `"$` + BinEnv + `" hook pretool --codex || echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"factory hook pretool failed"}}'`
-
-// codexHooks is the -c value that sets the factory's PreToolUse hook on
-// every tool for one run. A JSON string is a TOML basic string.
-func codexHooks() string {
-	cmd, _ := json.Marshal(codexHook)
-	return `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command=` + string(cmd) + `}]}]`
-}
-
 // Args builds the command line of a confined run of s sent prompt, with the
 // result's strict schema in schemaFile ("" for none). Codex refuses -s, -C
 // and --add-dir after resume, so resume <id> comes last, before the prompt.
 func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
-		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`,
-		"--dangerously-bypass-hook-trust", "-c", codexHooks()}
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`}
 	for _, d := range s.AddDirs {
 		args = append(args, "--add-dir", d)
 	}
@@ -81,24 +68,16 @@ func schemaPath(logPath string) string {
 	return strings.TrimSuffix(logPath, filepath.Ext(logPath)) + ".schema.json"
 }
 
-// setup writes a confined run's policy to policyFile and, when s has a
-// result schema, its strict form to schemaFile. It returns the environment
-// that names the policy and the factory binary to the hook, and the schema
-// file to pass, "" for none.
-func (c *Codex) setup(s Spec, policyFile, schemaFile string) ([]string, string, error) {
-	bin, err := factoryBin(c.Factory)
-	if err != nil {
-		return nil, "", err
-	}
-	if err := savePolicy(policyFile, PolicyFor(s, policyFile)); err != nil {
-		return nil, "", err
-	}
+// schemaFile writes the strict form of s's result schema to file and
+// returns the file to pass, "" when s has none.
+func schemaFile(s Spec, file string) (string, error) {
 	if s.JSONSchema == "" {
-		schemaFile = ""
-	} else if err := writeStrict(schemaFile, s.JSONSchema); err != nil {
-		return nil, "", err
+		return "", nil
 	}
-	return []string{PolicyEnv + "=" + policyFile, BinEnv + "=" + bin}, schemaFile, nil
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return "", err
+	}
+	return file, writeStrict(file, s.JSONSchema)
 }
 
 // writeStrict writes the strict form of the result schema to file.
@@ -129,11 +108,11 @@ func (c *Codex) Start(ctx context.Context, s Spec) (Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	env, schema, err := c.setup(s, policyPath(s.LogPath), schemaPath(s.LogPath))
+	schema, err := schemaFile(s, schemaPath(s.LogPath))
 	if err != nil {
 		return nil, err
 	}
-	return start(c.bin(), c.Args(s, prompt, schema), s, slices.Concat(os.Environ(), s.Env, env), parseCodexFile, "")
+	return start(c.bin(), c.Args(s, prompt, schema), s, slices.Concat(os.Environ(), s.Env), parseCodexFile, "")
 }
 
 // codexVars are set in a container run's container.
@@ -301,13 +280,12 @@ func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.
 		return agentrun.Result{}, nil, err
 	}
 	defer os.RemoveAll(tmp)
-	env, schema, err := c.setup(s, filepath.Join(tmp, name+".policy.json"), filepath.Join(tmp, name+".schema.json"))
+	schema, err := schemaFile(s, filepath.Join(tmp, name+".schema.json"))
 	if err != nil {
 		return agentrun.Result{}, nil, err
 	}
 	cmd := sh.Command(ctx, c.bin(), c.Args(s, s.Prompt, schema)...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), env...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
@@ -319,14 +297,11 @@ func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.
 	return r, out.Bytes(), runErr
 }
 
-// askTools are the only tools of a helper run.
-var askTools = []string{"Read", "Grep", "Glob"}
-
-// Ask runs a one-shot confined prompt that may only read.
+// Ask runs a one-shot confined prompt, which may only read.
 func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, Tools: askTools, AllowedTools: askTools, JSONSchema: schema}
+	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
 	r, out, err := c.confinedRun(ctx, s, "ask")
 	if err != nil || r.IsError {
 		switch {
@@ -349,8 +324,8 @@ func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (str
 }
 
 // Probe sends s.Model a one-word prompt from an empty directory, in a
-// confined run with no tools. A request the usage limit rejects costs
-// nothing; one it accepts is a single short turn. It runs on the host,
+// confined run. A request the usage limit rejects costs nothing; one it
+// accepts is a single short turn. It runs on the host,
 // signed in as the confined runs are.
 func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)

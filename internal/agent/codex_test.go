@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/schema"
@@ -22,8 +21,7 @@ func TestCodexArgs(t *testing.T) {
 	c := &Codex{}
 	s := Spec{Dir: "/w/wt", Model: "gpt-5.5-codex", AddDirs: []string{"/w/repo", "/w/wts"}, Confined: true, SessionID: "t1"}
 	head := []string{"exec", "--json", "-m", "gpt-5.5-codex", "--ignore-user-config", "--skip-git-repo-check",
-		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`,
-		"--dangerously-bypass-hook-trust", "-c", codexHooks(), "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
 	cases := []struct {
 		name   string
 		resume bool
@@ -45,39 +43,8 @@ func TestCodexArgs(t *testing.T) {
 	}
 }
 
-// The -c value is TOML that sets one PreToolUse hook on every tool, which
-// runs factory hook pretool --codex from the run's environment.
-func TestCodexHooks(t *testing.T) {
-	var cfg struct {
-		Hooks struct {
-			PreToolUse []struct {
-				Matcher string
-				Hooks   []struct{ Type, Command string }
-			}
-		}
-	}
-	if _, err := toml.Decode(codexHooks(), &cfg); err != nil {
-		t.Fatalf("%s: %v", codexHooks(), err)
-	}
-	pre := cfg.Hooks.PreToolUse
-	if len(pre) != 1 || pre[0].Matcher != "*" || len(pre[0].Hooks) != 1 || pre[0].Hooks[0].Type != "command" || pre[0].Hooks[0].Command != codexHook {
-		t.Fatalf("hooks = %+v", cfg.Hooks)
-	}
-	if !strings.Contains(codexHook, `"$`+BinEnv+`" hook pretool --codex`) {
-		t.Fatalf("the hook does not run factory hook pretool --codex: %s", codexHook)
-	}
-	// A failing factory binary refuses: Codex would let the call through.
-	cmd := exec.Command("sh", "-c", codexHook)
-	cmd.Env = append(os.Environ(), BinEnv+"=/bin/false")
-	out, err := cmd.Output()
-	var reply CodexHookReply
-	if err != nil || json.Unmarshal(out, &reply) != nil || reply.Output.Decision != "deny" {
-		t.Fatalf("hook with a failing binary = %s, %v", out, err)
-	}
-}
-
-// fakeCodex writes a codex that prints its environment's policy and binary
-// on stderr, checks that its stdin is at its end at once, and replays the
+// fakeCodex writes a codex that prints its environment's policy on stderr,
+// checks that its stdin is at its end at once, and replays the
 // fixture named by FAKE_CODEX (typed.jsonl by default), exiting 1 for a
 // failed one.
 func fakeCodex(t *testing.T) string {
@@ -88,7 +55,7 @@ func fakeCodex(t *testing.T) string {
 	}
 	bin := filepath.Join(t.TempDir(), "codex")
 	script := `#!/bin/sh
-echo "env $FACTORY_POLICY $FACTORY_BIN" >&2
+echo "env [$FACTORY_POLICY]" >&2
 if [ -t 0 ] || [ -n "$(cat)" ]; then echo "stdin is open" >&2; fi
 echo "args $*" >&2
 f=${FAKE_CODEX:-typed.jsonl}
@@ -101,11 +68,11 @@ case $f in limit*|not-found*) exit 1;; esac
 	return bin
 }
 
-// Start writes a confined run's policy and strict schema next to its log,
-// names the policy and binary to the hook, and closes the run's stdin.
+// Start writes a confined run's strict schema next to its log, sets no hook
+// and writes no policy, and closes the run's stdin.
 func TestCodexStart(t *testing.T) {
 	dir := t.TempDir()
-	c := &Codex{Bin: fakeCodex(t), Factory: "/bin/factory"}
+	c := &Codex{Bin: fakeCodex(t)}
 	s := Spec{Dir: dir, Model: "gpt-5.5-codex", Prompt: "go", SessionID: "ignored", Confined: true, Tools: []string{"Read", "Bash"},
 		AllowedTools: []string{"Read", "Bash(git log:*)"}, DisallowedTools: []string{"Bash(git push:*)"},
 		JSONSchema: `{"type":"object","properties":{"word":{"type":"string"},"note":{"type":"string"}},"required":["word"]}`,
@@ -130,27 +97,19 @@ func TestCodexStart(t *testing.T) {
 	if res.SessionID != "01a255a3-7421-7d50-817c-28ace3939554" || string(res.Structured) != `{"word":"smoke"}` || res.IsError || res.Err != nil {
 		t.Fatalf("result %+v (structured %s)", res, res.Structured)
 	}
-	policy := filepath.Join(dir, "runs", "r1.policy.json")
 	schemaFile := filepath.Join(dir, "runs", "r1.schema.json")
 	log, _ := os.ReadFile(s.LogPath)
-	if !strings.Contains(string(log), "env "+policy+" /bin/factory") {
-		t.Fatalf("the run's environment does not name the policy and binary:\n%s", log)
+	if !strings.Contains(string(log), "env []") {
+		t.Fatalf("the run's environment names a policy:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs", "r1.policy.json")); !os.IsNotExist(err) {
+		t.Fatalf("the run has a policy file: %v", err)
 	}
 	if strings.Contains(string(log), "stdin is open") {
 		t.Fatalf("the run's stdin is open:\n%s", log)
 	}
 	if !strings.Contains(string(log), "--output-schema "+schemaFile+" -- go") || strings.Contains(string(log), " resume ") {
 		t.Fatalf("args:\n%s", log)
-	}
-	p, err := LoadPolicy(policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Policy{Dir: dir, Tools: s.Tools, Allow: s.AllowedTools, Deny: s.DisallowedTools, Protect: []string{policy}}
-	pj, _ := json.Marshal(p)
-	wj, _ := json.Marshal(want)
-	if string(pj) != string(wj) {
-		t.Fatalf("policy %s, want %s", pj, wj)
 	}
 	b, err := os.ReadFile(schemaFile)
 	if want := `{"additionalProperties":false,"properties":{"note":{"type":["string","null"]},"word":{"type":"string"}},"required":["note","word"],"type":"object"}`; err != nil || string(b) != want {
@@ -475,7 +434,7 @@ func TestCodexTypedResultPassesTheDispatcherCheck(t *testing.T) {
 
 func TestCodexAsk(t *testing.T) {
 	dir := t.TempDir()
-	c := &Codex{Bin: fakeCodex(t), Factory: "/bin/factory"}
+	c := &Codex{Bin: fakeCodex(t)}
 	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", `{"type":"object"}`); err != nil || got != `{"word":"smoke"}` {
 		t.Fatalf("Ask with a schema = %q, %v", got, err)
 	}
@@ -490,32 +449,35 @@ func TestCodexAsk(t *testing.T) {
 	}
 }
 
-// Ask's run may only read: its policy has the read tools and no shell.
-func TestCodexAskMayOnlyRead(t *testing.T) {
+// Ask's run reads freely in Codex's read-only sandbox, with no hook.
+func TestCodexAskReadsInTheSandbox(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "codex")
-	copied := filepath.Join(dir, "policy.json")
-	script := "#!/bin/sh\ncp \"$FACTORY_POLICY\" '" + copied + "'\necho '{\"type\":\"turn.started\"}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'\necho '{\"type\":\"turn.completed\"}'\n"
+	args := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + args + "'\necho '{\"type\":\"turn.started\"}'\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'\necho '{\"type\":\"turn.completed\"}'\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := (&Codex{Bin: bin, Factory: "/bin/factory"}).Ask(t.Context(), dir, "m", "hi", ""); err != nil || got != "ok" {
+	if got, err := (&Codex{Bin: bin}).Ask(t.Context(), dir, "m", "hi", ""); err != nil || got != "ok" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
-	p, err := LoadPolicy(copied)
+	b, err := os.ReadFile(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := p.Judge(ToolCall{Name: "Bash", Args: map[string]any{"command": "cat a"}}); ok {
-		t.Fatal("Ask's run may use the shell")
+	got := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if !slices.Equal(got, (&Codex{}).Args(Spec{Dir: dir, Model: "m"}, "hi", "")) {
+		t.Fatalf("Ask's args %q", got)
 	}
-	if !slices.Equal(p.Tools, []string{"Read", "Grep", "Glob"}) || !slices.Equal(p.Allow, p.Tools) {
-		t.Fatalf("policy %+v", p)
+	for _, a := range got {
+		if strings.Contains(a, "hook") {
+			t.Fatalf("Ask's run has a hook: %q", got)
+		}
 	}
 }
 
 func TestCodexProbe(t *testing.T) {
-	c := &Codex{Bin: fakeCodex(t), Factory: "/bin/factory"}
+	c := &Codex{Bin: fakeCodex(t)}
 	r, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
 	if err != nil || limitOf(r) != nil {
 		t.Fatalf("Probe = %+v, %v", r, err)
