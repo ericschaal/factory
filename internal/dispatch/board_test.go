@@ -198,18 +198,34 @@ func TestBoardStaleLaterWithFakeBD(t *testing.T) {
 	updates := filepath.Join(dir, "updates.log")
 	staleAt := time.Now().UTC().Add(-15 * 24 * time.Hour).Format(time.RFC3339)
 	freshAt := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	// Fake bd: list omits description (--brief); show returns full description
-	// for stale beads so the test proves BoardRepo reads them in full for Seen.
+	// Fake bd: list --brief omits description; full list (no --brief) and show
+	// return full description so BoardRepo hashes the full content for Seen.
 	script := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   list)
-    cat <<'JSON'
+    case " $* " in
+      *" --status closed "*)
+        echo '[]'
+        ;;
+      *" --brief "*)
+        cat <<'JSON'
 [
   {"id":"b-stale","title":"Old follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
   {"id":"b-race","title":"Raced follow-up","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
   {"id":"b-fresh","title":"Recent later","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
 ]
 JSON
+        ;;
+      *)
+        cat <<'JSON'
+[
+  {"id":"b-stale","title":"Old follow-up","description":"full body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
+  {"id":"b-race","title":"Raced follow-up","description":"raced body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"},
+  {"id":"b-fresh","title":"Recent parked","description":"fresh body","issue_type":"task","status":"deferred","priority":3,"updated_at":"%s"}
+]
+JSON
+        ;;
+    esac
     ;;
   show)
     case "$2" in
@@ -239,7 +255,7 @@ JSON
     exit 1
     ;;
 esac
-`, staleAt, staleAt, freshAt, filepath.Join(dir, "edited"), staleAt, staleAt, staleAt, freshAt, updates)
+`, staleAt, staleAt, freshAt, staleAt, staleAt, freshAt, filepath.Join(dir, "edited"), staleAt, staleAt, staleAt, freshAt, updates)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +403,302 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 	}
 	if x := h.show(id); x.Has(beads.SetAside) || !x.Has(beadtype.RiskLabel("security")) || x.Status != beads.StatusOpen {
 		t.Errorf("queued bead: %s %v; want open, its risk allowed, nothing set aside", x.Status, x.Labels)
+	}
+}
+
+func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
+	now := time.Now().UTC()
+	recentAt := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	oldAt := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
+	staleAt := now.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+
+	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead) {
+		t.Helper()
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bd")
+		callsLog := filepath.Join(dir, "calls.log")
+		openJSON := filepath.Join(dir, "open.json")
+		closedJSON := filepath.Join(dir, "closed.json")
+
+		var openItems []string
+		for i := 1; i <= readyCount; i++ {
+			openItems = append(openItems, fmt.Sprintf(
+				`{"id":"b-ready-%d","title":"Ready %d","issue_type":"task","status":"open","priority":2,"parent":"b-epic","labels":["ready","refined","size:s"],"description":"desc %d","design":"x.go. Out of scope: y.","acceptance_criteria":"- [ ] ok","created_at":"%s","updated_at":"%s"}`,
+				i, i, i, recentAt, recentAt,
+			))
+		}
+		openItems = append(openItems, fmt.Sprintf(
+			`{"id":"b-stale","title":"Stale parked","issue_type":"task","status":"deferred","priority":3,"description":"stale body","created_at":"%s","updated_at":"%s"}`,
+			staleAt, staleAt,
+		))
+		if err := os.WriteFile(openJSON, []byte("[\n"+strings.Join(openItems, ",\n")+"\n]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		closed := fmt.Sprintf(`[
+  {"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"},
+  {"id":"b-done","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","updated_at":"%s"},
+  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"updated_at":"%s"}
+]`, oldAt, recentAt, oldAt)
+		if err := os.WriteFile(closedJSON, []byte(closed), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case "$1" in
+  list)
+    case " $* " in
+      *" --status closed "*)
+        cat %q
+        ;;
+      *" --brief "*)
+        echo "unexpected --brief for non-closed list: $*" >&2
+        exit 1
+        ;;
+      *)
+        cat %q
+        ;;
+    esac
+    ;;
+  *)
+    echo "unexpected bd call: $*" >&2
+    exit 1
+    ;;
+esac
+`, callsLog, closedJSON, openJSON)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
+		got, err := BoardRepo(repo).Beads(t.Context())
+		if err != nil {
+			t.Fatalf("Beads(%d ready): %v", readyCount, err)
+		}
+		raw, err := os.ReadFile(callsLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		byID := make(map[string]pipeline.BoardBead, len(got))
+		for _, b := range got {
+			byID[b.ID] = b
+		}
+		return calls, byID
+	}
+
+	wantCalls := []string{
+		"list --json -n 0 --status open,in_progress,blocked,deferred",
+		"list --json --brief -n 0 --status closed",
+	}
+	var callsOne, callsFive []string
+	t.Run("1 ready bead", func(t *testing.T) {
+		var byID map[string]pipeline.BoardBead
+		callsOne, byID = runRead(t, 1)
+		if !slices.Equal(callsOne, wantCalls) {
+			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
+		}
+		if b := byID["b-ready-1"]; !b.MeetsBar || b.Seen == "" || b.Epic != "Closed epic" {
+			t.Errorf("b-ready-1 = %+v, want MeetsBar with Seen and closed epic title", b)
+		}
+		if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" {
+			t.Errorf("b-stale = %+v, want StaleLater with Seen", b)
+		}
+		if b, ok := byID["b-done"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" {
+			t.Errorf("b-done = %+v (present=%v), want recent Done with closed epic title", b, ok)
+		}
+		if _, ok := byID["b-ancient"]; ok {
+			t.Errorf("b-ancient should not be on the board")
+		}
+	})
+	t.Run("5 ready beads", func(t *testing.T) {
+		var byID map[string]pipeline.BoardBead
+		callsFive, byID = runRead(t, 5)
+		if !slices.Equal(callsFive, wantCalls) {
+			t.Errorf("5-ready calls = %q, want %q", callsFive, wantCalls)
+		}
+		for i := 1; i <= 5; i++ {
+			id := fmt.Sprintf("b-ready-%d", i)
+			if b := byID[id]; !b.MeetsBar || b.Seen == "" {
+				t.Errorf("%s = %+v, want MeetsBar with Seen", id, b)
+			}
+		}
+	})
+	if len(callsOne) > 0 && len(callsFive) > 0 && !slices.Equal(callsFive, callsOne) {
+		t.Errorf("5-ready calls = %q, want same as 1-ready (%q)", callsFive, callsOne)
+	}
+}
+
+func TestBoardParityWithShowFakeBD(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	now := time.Now().UTC()
+	recentAt := now.Add(-time.Hour).Format(time.RFC3339)
+	staleAt := now.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+
+	beadsByID := map[string]string{
+		"b-ready": fmt.Sprintf(
+			`{"id":"b-ready","title":"Ready shaped","issue_type":"task","status":"open","priority":2,"labels":["ready","refined","size:s","sev:important"],"description":"why it matters","design":"board.go. Out of scope: caching.","acceptance_criteria":"- [ ] works","created_at":"%s","updated_at":"%s"}`,
+			recentAt, recentAt,
+		),
+		"b-short": fmt.Sprintf(
+			`{"id":"b-short","title":"Broken bug spec","issue_type":"bug","status":"open","priority":1,"labels":["ready","refined"],"description":"fails sometimes","design":"board.go","acceptance_criteria":"","created_at":"%s","updated_at":"%s"}`,
+			recentAt, recentAt,
+		),
+		"b-plan": fmt.Sprintf(
+			`{"id":"b-plan","title":"Ready with state","issue_type":"task","status":"open","priority":2,"labels":["ready","size:m"],"description":"body","design":"x.go. Out of scope: y.","acceptance_criteria":"- [ ] ok","metadata":{"factory":{"v":1,"planning":[{"ask":"Which?","proposal":"Use A.","why":"simpler","pick":"A","options":[{"choice":"A","consequence":"fast"},{"choice":"B","consequence":"slow"}]}]}},"created_at":"%s","updated_at":"%s"}`,
+			recentAt, recentAt,
+		),
+		"b-stale": fmt.Sprintf(
+			`{"id":"b-stale","title":"Stale follow-up","issue_type":"task","status":"deferred","priority":3,"labels":["area:board"],"description":"long description","design":"none","acceptance_criteria":"","created_at":"%s","updated_at":"%s"}`,
+			staleAt, staleAt,
+		),
+	}
+	for id, raw := range beadsByID {
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openJSON := filepath.Join(dir, "open.json")
+	if err := os.WriteFile(openJSON, []byte("[\n"+strings.Join([]string{
+		beadsByID["b-ready"], beadsByID["b-short"], beadsByID["b-plan"], beadsByID["b-stale"],
+	}, ",\n")+"\n]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --status closed "*) echo '[]' ;;
+      *) cat %q ;;
+    esac
+    ;;
+  show)
+    f=%q/"$2.json"
+    if [ ! -f "$f" ]; then exit 1; fi
+    printf '['; cat "$f"; printf ']\n'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`, openJSON, dir)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
+	got, err := BoardRepo(repo).Beads(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]pipeline.BoardBead, len(got))
+	for _, b := range got {
+		byID[b.ID] = b
+	}
+
+	checkNow := time.Now()
+	for _, id := range []string{"b-ready", "b-short", "b-plan", "b-stale"} {
+		t.Run(id, func(t *testing.T) {
+			shown, err := repo.BD.Show(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, _, _ := pipeline.LoadState(shown)
+			col := pipeline.Column(shown, s, false, checkNow)
+			want := pipeline.Board(shown, col, checkNow)
+			b, ok := byID[id]
+			if !ok {
+				t.Fatalf("%s missing from board", id)
+			}
+			if b.Seen != want.Seen || b.Ready != want.Ready || b.MeetsBar != want.MeetsBar ||
+				b.NotWhy != want.NotWhy || b.StaleLater != want.StaleLater || b.Column != want.Column ||
+				b.Questions != want.Questions || b.Owner != want.Owner || b.Signal != want.Signal {
+				t.Errorf("board = %+v\nwant from show = %+v", b, want)
+			}
+		})
+	}
+	if byID["b-ready"].Seen == "" || !byID["b-ready"].Ready || !byID["b-ready"].MeetsBar {
+		t.Errorf("b-ready = %+v, want ready and selectable with hash", byID["b-ready"])
+	}
+	if byID["b-short"].NotWhy == "" || !byID["b-short"].Ready || byID["b-short"].MeetsBar {
+		t.Errorf("b-short = %+v, want ready with NotWhy reasons", byID["b-short"])
+	}
+	if byID["b-stale"].Seen == "" || !byID["b-stale"].StaleLater {
+		t.Errorf("b-stale = %+v, want stale in Later with hash", byID["b-stale"])
+	}
+}
+
+// TestE2EBoardListFullMatchesShow checks against real bd that ListFull carries
+// every field pipeline.Hash, pipeline.QueueStage and pipeline.LoadState read.
+func TestE2EBoardListFullMatchesShow(t *testing.T) {
+	h := newHarness(t, 0, false)
+	readyID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Title: "Ready task", Type: "task", Description: "full description",
+		Acceptance: "- [ ] works", Design: "board.go. Out of scope: caching.",
+		Priority: 2, Labels: []string{beads.Ready, pipeline.Refined, "size:s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Title: "Short bug", Type: "bug", Description: "no repro steps",
+		Design: "board.go", Priority: 1, Labels: []string{beads.Ready, pipeline.Refined},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Title: "Bead with state", Type: "task", Description: "has metadata",
+		Acceptance: "- [ ] ok", Design: "x.go. Out of scope: y.",
+		Priority: 2, Labels: []string{beads.Ready, "size:m"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, stateID, "eric", beads.Update{
+		State: pipeline.State{V: pipeline.StateVersion, PR: "https://example.com/pr/1", PlanRounds: 1, ReplanFailed: "timed out"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parkedID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Title: "Parked bead", Type: "task", Description: "parked description",
+		Design: "design text", Status: beads.StatusDeferred, Priority: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]beads.Bead, len(listed))
+	for _, b := range listed {
+		byID[b.ID] = b
+	}
+	for _, id := range []string{readyID, shortID, stateID, parkedID} {
+		t.Run(id, func(t *testing.T) {
+			fromList, ok := byID[id]
+			if !ok {
+				t.Fatalf("%s missing from ListFull", id)
+			}
+			fromShow := h.show(id)
+			if pipeline.Hash(&fromList) != pipeline.Hash(fromShow) {
+				t.Errorf("Hash(ListFull) = %s, Hash(Show) = %s", pipeline.Hash(&fromList), pipeline.Hash(fromShow))
+			}
+			stageList, errList := pipeline.QueueStage(&fromList)
+			stageShow, errShow := pipeline.QueueStage(fromShow)
+			if stageList != stageShow || fmt.Sprint(errList) != fmt.Sprint(errShow) {
+				t.Errorf("QueueStage(ListFull) = (%q, %v), QueueStage(Show) = (%q, %v)", stageList, errList, stageShow, errShow)
+			}
+			sList, okList, eList := pipeline.LoadState(&fromList)
+			sShow, okShow, eShow := pipeline.LoadState(fromShow)
+			if okList != okShow || eList != nil || eShow != nil ||
+				sList.V != sShow.V || sList.PR != sShow.PR || sList.PlanRounds != sShow.PlanRounds || sList.ReplanFailed != sShow.ReplanFailed {
+				t.Errorf("LoadState(ListFull) = (%+v, %v, %v), LoadState(Show) = (%+v, %v, %v)", sList, okList, eList, sShow, okShow, eShow)
+			}
+		})
 	}
 }
 

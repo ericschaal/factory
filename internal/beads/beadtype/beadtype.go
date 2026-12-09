@@ -137,7 +137,7 @@ func AdoptLabel(branch string) string { return adopt + branch }
 type Bead struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	// Description, Design and AcceptanceCriteria come with Show only.
+	// Description, Design and AcceptanceCriteria come with Show and ListFull.
 	Description        string    `json:"description"`
 	Design             string    `json:"design"`
 	AcceptanceCriteria string    `json:"acceptance_criteria"`
