@@ -115,100 +115,105 @@ type Worktree struct {
 // worktree after the run.
 func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	var errs []string
-	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
 	if (r.Outcome == OutcomeFlaky) != (r.Flaky != nil) {
-		add("/flaky: give flaky with outcome flaky, and only then")
+		addf(&errs, "/flaky: give flaky with outcome flaky, and only then")
 	}
 	if (r.Outcome == OutcomeEscalate) != (r.Question != nil) {
-		add("/question: give a question with outcome escalate, and only then")
+		addf(&errs, "/question: give a question with outcome escalate, and only then")
 	}
 	if r.Question != nil {
 		r.Question.check("/question", []string{ThenClose}, &errs)
 	}
 	if (r.Outcome == OutcomeAdvanced) != (strings.TrimSpace(r.Advanced) != "") {
-		add("/advanced: give the reason with outcome advanced, and only then")
+		addf(&errs, "/advanced: give the reason with outcome advanced, and only then")
 	}
 	switch r.Outcome {
 	case OutcomeDone:
-		if !wt.Clean {
-			add("/outcome: done, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
-		}
-		if wt.Ahead == 0 {
-			add("/outcome: done, but the branch has no commits beyond %s", in.Base)
-		}
-		// A review item may already be met at the start head (the reviewer
-		// misread it, or only the PR body was off, which the result rewrites),
-		// so review items need no commit; a CI failure or a conflict does. A
-		// commit the PR lacks counts, though an earlier round made it: done
-		// pushes it.
-		if since := in.handedOver(); in.Mode == ModeChanges && wt.Head == since && len(in.Items) == 0 {
-			add("/outcome: done in changes mode, but nothing was committed since %s; fix it, or escalate", short(since))
-		}
-		if r.Tested != wt.Head {
-			add("/tested: %q is not the head %s; run the tests at the head you hand over and give that sha", r.Tested, wt.Head)
-		}
-		if in.PR == nil && strings.TrimSpace(r.Title) == "" {
-			add("/title: there is no PR yet, so give its title")
-		}
-		if strings.TrimSpace(r.Summary) == "" {
-			add("/summary: say what changed and why")
-		}
-		nums := make([]int, len(in.Criteria))
-		for i, c := range in.Criteria {
-			nums[i] = c.N
-		}
-		coverage("/criteria", "criterion", nums, r.Criteria, func(e Evidence) int { return e.N }, &errs)
-		switch {
-		case len(in.Criteria) == 0 && len(r.Derived) == 0:
-			add("/derived: the bead has no criteria; derive them (only when one reading is reasonable), or escalate")
-		case len(in.Criteria) > 0 && len(r.Derived) > 0:
-			add("/derived: the bead has criteria; leave derived empty")
-		}
-		items := make([]int, len(in.Items))
-		for i, it := range in.Items {
-			items[i] = it.N
-		}
-		coverage("/answers", "review item", items, r.Answers, func(c EarlierCheck) int { return c.N }, &errs)
+		r.checkDone(in, wt, &errs)
 	case OutcomeAdvanced:
 		if !in.HandUp {
-			add("/outcome: the brief does not allow a hand-up; finish the bead, or escalate")
+			addf(&errs, "/outcome: the brief does not allow a hand-up; finish the bead, or escalate")
 		}
 		if !wt.Clean {
-			add("/outcome: advanced, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
+			addf(&errs, "/outcome: advanced, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
 		}
 	case OutcomeFlaky:
-		if len(in.Failed) == 0 {
-			add("/outcome: flaky, but no check failed; only a CI failure can be flaky")
-		}
-		if in.Merge != "" {
-			add("/outcome: flaky, but the dispatcher merged %s into the branch, so the failed checks ran on an older base; return done to push the merge and run CI on it", in.Base)
-		} else if wt.Head != in.Start || !wt.Clean {
-			add("/outcome: flaky changes nothing, but the worktree moved from %s; reset it, or fix the failure and return done", short(in.Start))
-		}
-		if r.Flaky != nil {
-			failed := make([]string, len(in.Failed))
-			for i, f := range in.Failed {
-				failed[i] = f.Check
-			}
-			for i, c := range r.Flaky.Checks {
-				if !slices.Contains(failed, c) {
-					add("/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
-				}
-			}
-		}
+		r.checkFlaky(in, wt, &errs)
 	}
 	seen := map[string]bool{}
 	for i, b := range r.Discovered {
 		k := strings.ToLower(strings.TrimSpace(b.Title))
 		if seen[k] {
-			add("/discovered/%d/title: %q is listed twice", i, b.Title)
+			addf(&errs, "/discovered/%d/title: %q is listed twice", i, b.Title)
 		}
 		seen[k] = true
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	return joinErrs(errs)
+}
+
+func (r Implement) checkDone(in ImplementInput, wt Worktree, errs *[]string) {
+	if !wt.Clean {
+		addf(errs, "/outcome: done, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
 	}
-	return nil
+	if wt.Ahead == 0 {
+		addf(errs, "/outcome: done, but the branch has no commits beyond %s", in.Base)
+	}
+	// A review item may already be met at the start head (the reviewer
+	// misread it, or only the PR body was off, which the result rewrites),
+	// so review items need no commit; a CI failure or a conflict does. A
+	// commit the PR lacks counts, though an earlier round made it: done
+	// pushes it.
+	if since := in.handedOver(); in.Mode == ModeChanges && wt.Head == since && len(in.Items) == 0 {
+		addf(errs, "/outcome: done in changes mode, but nothing was committed since %s; fix it, or escalate", short(since))
+	}
+	if r.Tested != wt.Head {
+		addf(errs, "/tested: %q is not the head %s; run the tests at the head you hand over and give that sha", r.Tested, wt.Head)
+	}
+	if in.PR == nil && strings.TrimSpace(r.Title) == "" {
+		addf(errs, "/title: there is no PR yet, so give its title")
+	}
+	if strings.TrimSpace(r.Summary) == "" {
+		addf(errs, "/summary: say what changed and why")
+	}
+	nums := make([]int, len(in.Criteria))
+	for i, c := range in.Criteria {
+		nums[i] = c.N
+	}
+	coverage("/criteria", "criterion", nums, r.Criteria, func(e Evidence) int { return e.N }, errs)
+	switch {
+	case len(in.Criteria) == 0 && len(r.Derived) == 0:
+		addf(errs, "/derived: the bead has no criteria; derive them (only when one reading is reasonable), or escalate")
+	case len(in.Criteria) > 0 && len(r.Derived) > 0:
+		addf(errs, "/derived: the bead has criteria; leave derived empty")
+	}
+	items := make([]int, len(in.Items))
+	for i, it := range in.Items {
+		items[i] = it.N
+	}
+	coverage("/answers", "review item", items, r.Answers, func(c EarlierCheck) int { return c.N }, errs)
+}
+
+func (r Implement) checkFlaky(in ImplementInput, wt Worktree, errs *[]string) {
+	if len(in.Failed) == 0 {
+		addf(errs, "/outcome: flaky, but no check failed; only a CI failure can be flaky")
+	}
+	if in.Merge != "" {
+		addf(errs, "/outcome: flaky, but the dispatcher merged %s into the branch, so the failed checks ran on an older base; return done to push the merge and run CI on it", in.Base)
+	} else if wt.Head != in.Start || !wt.Clean {
+		addf(errs, "/outcome: flaky changes nothing, but the worktree moved from %s; reset it, or fix the failure and return done", short(in.Start))
+	}
+	if r.Flaky == nil {
+		return
+	}
+	failed := make([]string, len(in.Failed))
+	for i, f := range in.Failed {
+		failed[i] = f.Check
+	}
+	for i, c := range r.Flaky.Checks {
+		if !slices.Contains(failed, c) {
+			addf(errs, "/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
+		}
+	}
 }
 
 // PRBody renders the PR body from a done result: a new run opens the PR with
@@ -297,21 +302,31 @@ func (in ImplementInput) handedOver() string {
 func (in ImplementInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Implement brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
-	fmt.Fprintf(&b, "- Mode: %s.\n", in.Mode)
-	fmt.Fprintf(&b, "- Worktree: %s, your own clone of the repository, on branch %s (base %s), at %s. Work only there, and commit there: the dispatcher takes the branch from it.\n", in.Worktree, in.Branch, in.Base, in.Start)
+	in.briefSetting(&b)
+	in.briefBead(&b)
+	in.briefChanges(&b)
+	in.briefMerge(&b)
+	in.briefNotes(&b)
+	return b.String()
+}
+
+// briefSetting is the brief's list of where and how the run works.
+func (in ImplementInput) briefSetting(b *strings.Builder) {
+	fmt.Fprintf(b, "- Mode: %s.\n", in.Mode)
+	fmt.Fprintf(b, "- Worktree: %s, your own clone of the repository, on branch %s (base %s), at %s. Work only there, and commit there: the dispatcher takes the branch from it.\n", in.Worktree, in.Branch, in.Base, in.Start)
 	if m := oneLine(in.StoppedModel); m != "" {
-		fmt.Fprintf(&b, "- A run on %s was stopped before it finished; its commits and uncommitted edits are in the worktree. Check them (`git status`, `git log`) rather than starting over.\n", m)
+		fmt.Fprintf(b, "- A run on %s was stopped before it finished; its commits and uncommitted edits are in the worktree. Check them (`git status`, `git log`) rather than starting over.\n", m)
 	}
 	if in.PR != nil {
-		fmt.Fprintf(&b, "- PR #%d: %s. A done result replaces its body: describe the whole PR as it stands at the head you hand over.\n", in.PR.Number, in.PR.URL)
+		fmt.Fprintf(b, "- PR #%d: %s. A done result replaces its body: describe the whole PR as it stands at the head you hand over.\n", in.PR.Number, in.PR.URL)
 		if in.Start != in.PR.Head {
-			fmt.Fprintf(&b, "- The worktree has commits the PR (at %s) lacks, from an earlier round that stopped before handing them over. A done result pushes them: check them rather than redo them.\n", short(in.PR.Head))
+			fmt.Fprintf(b, "- The worktree has commits the PR (at %s) lacks, from an earlier round that stopped before handing them over. A done result pushes them: check them rather than redo them.\n", short(in.PR.Head))
 		}
 	} else {
 		b.WriteString("- No PR yet: the dispatcher opens it from your result.\n")
 	}
 	if in.Test != "" {
-		fmt.Fprintf(&b, "- Test command: `%s`. It must pass at the head you hand over.\n", in.Test)
+		fmt.Fprintf(b, "- Test command: `%s`. It must pass at the head you hand over.\n", in.Test)
 	} else {
 		b.WriteString("- No test command is configured: run the checks the repo's docs give. They must pass at the head you hand over.\n")
 	}
@@ -320,22 +335,30 @@ func (in ImplementInput) Brief() string {
 	}
 	switch {
 	case in.Setup != "" && in.NewClone:
-		fmt.Fprintf(&b, "- Setup: this clone is new and not set up. Run `%s` in it first, before anything else. Like every command of yours it runs in your container; if it fails there, say so in your result rather than work around it.\n", in.Setup)
+		fmt.Fprintf(b, "- Setup: this clone is new and not set up. Run `%s` in it first, before anything else. Like every command of yours it runs in your container; if it fails there, say so in your result rather than work around it.\n", in.Setup)
 	case in.Setup != "":
-		fmt.Fprintf(&b, "- Setup: an earlier run ran `%s` in this clone. Run it again only if the build or the tests miss something it installs.\n", in.Setup)
+		fmt.Fprintf(b, "- Setup: an earlier run ran `%s` in this clone. Run it again only if the build or the tests miss something it installs.\n", in.Setup)
 	}
-	fmt.Fprintf(&b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
+}
+
+// briefBead is the bead and its criteria.
+func (in ImplementInput) briefBead(b *strings.Builder) {
+	fmt.Fprintf(b, "\n## Bead\n\n%s\n", strings.TrimSpace(in.Bead.Description))
 	if d := strings.TrimSpace(in.Bead.Design); d != "" {
-		fmt.Fprintf(&b, "\n### Design (scope)\n\n%s\n", d)
+		fmt.Fprintf(b, "\n### Design (scope)\n\n%s\n", d)
 	}
 	if len(in.Criteria) == 0 {
 		b.WriteString("\n## Acceptance criteria\n\nNone. Derive them, only when one reading is reasonable; otherwise escalate.\n")
 	} else {
 		b.WriteString("\n## Acceptance criteria\n\n")
 		for _, c := range in.Criteria {
-			fmt.Fprintf(&b, "%d. %s\n", c.N, oneLine(c.Text))
+			fmt.Fprintf(b, "%d. %s\n", c.N, oneLine(c.Text))
 		}
 	}
+}
+
+// briefChanges is why a changes run runs: the review's items and failed CI.
+func (in ImplementInput) briefChanges(b *strings.Builder) {
 	if len(in.Items) > 0 {
 		b.WriteString("\n## Review items to answer\n\nAn item already met at the start head needs no commit: answer it fixed and say where.\n\n")
 		for _, it := range in.Items {
@@ -343,37 +366,44 @@ func (in ImplementInput) Brief() string {
 			if it.Where() != "" {
 				w = it.Where() + " — "
 			}
-			fmt.Fprintf(&b, "%d. [%s] %s%s → %s\n", it.N, it.Kind, w, oneLine(it.Problem), oneLine(it.Fix))
+			fmt.Fprintf(b, "%d. [%s] %s%s → %s\n", it.N, it.Kind, w, oneLine(it.Problem), oneLine(it.Fix))
 		}
 	}
 	if len(in.Failed) > 0 {
 		b.WriteString("\n## CI failed at the PR head\n")
 		for _, f := range in.Failed {
-			fmt.Fprintf(&b, "\n### %s\n%s\n", f.Check, f.Link)
+			fmt.Fprintf(b, "\n### %s\n%s\n", f.Check, f.Link)
 			if l := strings.TrimSpace(f.Log); l != "" {
-				fmt.Fprintf(&b, "\n```\n%s\n```\n", l)
+				fmt.Fprintf(b, "\n```\n%s\n```\n", l)
 			}
 		}
 	}
+}
+
+// briefMerge is how the dispatcher's update from the base branch went.
+func (in ImplementInput) briefMerge(b *strings.Builder) {
 	switch {
 	case in.Merge == "clean" && len(in.Failed) > 0:
-		fmt.Fprintf(&b, "\n## Update from %s\n\n%s had moved on since the checks above ran. The dispatcher merged origin/%s into the branch here without conflicts and committed it, so a failure that came from %s may be gone: run the tests first, fix what still fails, and return done, which pushes the merge and runs CI again.\n", in.Base, in.Base, in.Base, in.Base)
+		fmt.Fprintf(b, "\n## Update from %s\n\n%s had moved on since the checks above ran. The dispatcher merged origin/%s into the branch here without conflicts and committed it, so a failure that came from %s may be gone: run the tests first, fix what still fails, and return done, which pushes the merge and runs CI again.\n", in.Base, in.Base, in.Base, in.Base)
 	case in.Merge == "clean":
-		fmt.Fprintf(&b, "\n## Update from %s\n\nThe branch conflicted with %s on GitHub. The dispatcher merged origin/%s into it here without conflicts: run the tests, fix what the merge broke, and commit.\n", in.Base, in.Base, in.Base)
+		fmt.Fprintf(b, "\n## Update from %s\n\nThe branch conflicted with %s on GitHub. The dispatcher merged origin/%s into it here without conflicts: run the tests, fix what the merge broke, and commit.\n", in.Base, in.Base, in.Base)
 	case in.Merge == "conflicts":
-		fmt.Fprintf(&b, "\n## Update from %s\n\nThe dispatcher started merging origin/%s into the branch; it stopped on conflicts (`git status`). Resolve them inside the bead's scope, commit the merge, and run the tests. No rebase, no force.\n", in.Base, in.Base)
+		fmt.Fprintf(b, "\n## Update from %s\n\nThe dispatcher started merging origin/%s into the branch; it stopped on conflicts (`git status`). Resolve them inside the bead's scope, commit the merge, and run the tests. No rebase, no force.\n", in.Base, in.Base)
 	}
+}
+
+// briefNotes are the hand-up, the lead's answer and the repo's rules.
+func (in ImplementInput) briefNotes(b *strings.Builder) {
 	if h := strings.TrimSpace(in.HandedUp); h != "" {
-		fmt.Fprintf(&b, "\n## Handed up\n\nThe run before you, on a default model, handed this bead up to the advanced models: %s\n", h)
+		fmt.Fprintf(b, "\n## Handed up\n\nThe run before you, on a default model, handed this bead up to the advanced models: %s\n", h)
 	}
 	if in.HandUp {
 		b.WriteString("\n## Hand-up\n\nYou run on a default model. If the bead needs more reasoning than you can give it, return `advanced` once with the difficulty you found, as soon as it is clear; the next run starts on an advanced model in this worktree, with your commits.\n")
 	}
 	if a := strings.TrimSpace(in.Answer); a != "" {
-		fmt.Fprintf(&b, "\n## The lead's answer\n\nIt overrides your own reading of the bead.\n\n%s\n", a)
+		fmt.Fprintf(b, "\n## The lead's answer\n\nIt overrides your own reading of the bead.\n\n%s\n", a)
 	}
 	if r := strings.TrimSpace(in.Rules); r != "" {
-		fmt.Fprintf(&b, "\n## AGENTS.md\n\n%s\n", r)
+		fmt.Fprintf(b, "\n## AGENTS.md\n\n%s\n", r)
 	}
-	return b.String()
 }
