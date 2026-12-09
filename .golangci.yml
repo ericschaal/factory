@@ -33,15 +33,6 @@ linters:
       - path: internal/agent/policy\.go
         text: 'func `wordsMayMatch` '
         linters: [gocognit]
-      - path: internal/agent/shell\.go
-        text: 'func `\(\*shellInfo\)\.evalWord` '
-        linters: [gocognit]
-      - path: internal/agent/shell\.go
-        text: 'func `\(\*shellInfo\)\.add` '
-        linters: [gocognit]
-      - path: internal/agent/shell\.go
-        text: 'func `\(\*shellInfo\)\.parseShellInvocation` '
-        linters: [gocognit]
       - path: internal/dispatch/lead\.go
         text: 'func `Status` '
         linters: [gocognit]
