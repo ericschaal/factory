@@ -509,88 +509,112 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
 	if err := get("", &settings); err != nil {
 		return nil, err
 	}
-	allowed := map[string]bool{"squash": settings.Squash, "merge": settings.Merge, "rebase": settings.Rebase}
-
-	var rules []struct {
-		Type       string          `json:"type"`
-		Parameters json.RawMessage `json:"parameters"`
+	acc := ruleSet{
+		allowed: map[string]bool{"squash": settings.Squash, "merge": settings.Merge, "rebase": settings.Rebase},
+		checks:  map[string]bool{},
 	}
+
+	var rules []rulesetRule
 	if err := get("/rules/branches/"+url.PathEscape(branch), &rules); err != nil {
 		return nil, err
 	}
-	r := &Rules{}
-	checks := map[string]bool{}
 	for _, rule := range rules {
-		switch rule.Type {
-		case "pull_request":
-			var p struct {
-				Allowed []string `json:"allowed_merge_methods"`
-			}
-			_ = json.Unmarshal(rule.Parameters, &p)
-			if len(p.Allowed) > 0 {
-				ok := map[string]bool{}
-				for _, m := range p.Allowed {
-					ok[m] = true
-				}
-				for m := range allowed {
-					allowed[m] = allowed[m] && ok[m]
-				}
-			}
-		case "required_linear_history":
-			allowed["merge"] = false
-		case "required_status_checks":
-			var p struct {
-				Strict bool `json:"strict_required_status_checks_policy"`
-				Checks []struct {
-					Context string `json:"context"`
-				} `json:"required_status_checks"`
-			}
-			_ = json.Unmarshal(rule.Parameters, &p)
-			r.Strict = r.Strict || p.Strict
-			for _, ch := range p.Checks {
-				checks[ch.Context] = true
-			}
-		case "merge_queue":
-			r.MergeQueue = true
-		}
+		acc.applyRule(rule)
 	}
 
-	// Classic branch protection. 404 means the branch has none.
-	var p struct {
-		Linear *struct {
-			Enabled bool `json:"enabled"`
-		} `json:"required_linear_history"`
-		Status *struct {
-			Strict   bool     `json:"strict"`
-			Contexts []string `json:"contexts"`
-			Checks   []struct {
-				Context string `json:"context"`
-			} `json:"checks"`
-		} `json:"required_status_checks"`
-	}
+	// 404 means the branch has no classic protection.
+	var p protection
 	if err := get("/branches/"+url.PathEscape(branch)+"/protection", &p); err != nil && !isNotFound(err) {
 		return nil, err
 	}
-	if p.Linear != nil && p.Linear.Enabled {
-		allowed["merge"] = false
-	}
-	if p.Status != nil {
-		r.Strict = r.Strict || p.Status.Strict
-		for _, ctx := range p.Status.Contexts {
-			checks[ctx] = true
-		}
-		for _, ch := range p.Status.Checks {
-			checks[ch.Context] = true
-		}
-	}
+	acc.applyProtection(p)
+	return acc.rules(), nil
+}
 
+// rulesetRule is one rule of the rulesets that apply to a branch.
+type rulesetRule struct {
+	Type       string          `json:"type"`
+	Parameters json.RawMessage `json:"parameters"`
+}
+
+// protection is a branch's classic protection.
+type protection struct {
+	Linear *struct {
+		Enabled bool `json:"enabled"`
+	} `json:"required_linear_history"`
+	Status *struct {
+		Strict   bool     `json:"strict"`
+		Contexts []string `json:"contexts"`
+		Checks   []struct {
+			Context string `json:"context"`
+		} `json:"checks"`
+	} `json:"required_status_checks"`
+}
+
+// ruleSet gathers what a branch accepts from each place GitHub keeps it.
+type ruleSet struct {
+	allowed    map[string]bool // merge method → still allowed
+	checks     map[string]bool // the required checks
+	strict     bool
+	mergeQueue bool
+}
+
+func (a *ruleSet) applyRule(rule rulesetRule) {
+	switch rule.Type {
+	case "pull_request":
+		var p struct {
+			Allowed []string `json:"allowed_merge_methods"`
+		}
+		_ = json.Unmarshal(rule.Parameters, &p)
+		if len(p.Allowed) == 0 {
+			return
+		}
+		for m := range a.allowed {
+			a.allowed[m] = a.allowed[m] && slices.Contains(p.Allowed, m)
+		}
+	case "required_linear_history":
+		a.allowed["merge"] = false
+	case "required_status_checks":
+		var p struct {
+			Strict bool `json:"strict_required_status_checks_policy"`
+			Checks []struct {
+				Context string `json:"context"`
+			} `json:"required_status_checks"`
+		}
+		_ = json.Unmarshal(rule.Parameters, &p)
+		a.strict = a.strict || p.Strict
+		for _, ch := range p.Checks {
+			a.checks[ch.Context] = true
+		}
+	case "merge_queue":
+		a.mergeQueue = true
+	}
+}
+
+func (a *ruleSet) applyProtection(p protection) {
+	if p.Linear != nil && p.Linear.Enabled {
+		a.allowed["merge"] = false
+	}
+	if p.Status == nil {
+		return
+	}
+	a.strict = a.strict || p.Status.Strict
+	for _, ctx := range p.Status.Contexts {
+		a.checks[ctx] = true
+	}
+	for _, ch := range p.Status.Checks {
+		a.checks[ch.Context] = true
+	}
+}
+
+func (a *ruleSet) rules() *Rules {
+	r := &Rules{Strict: a.strict, MergeQueue: a.mergeQueue, RequiredChecks: slices.Sorted(maps.Keys(a.checks))}
 	for _, m := range AllMethods {
-		if allowed[m] {
+		if a.allowed[m] {
 			r.MergeMethods = append(r.MergeMethods, m)
 		}
 	}
-	r.RequiredChecks = slices.Sorted(maps.Keys(checks))
-	return r, nil
+	return r
 }
 
 // RecentCheckNames returns the check names seen on recent merged PRs, for repos

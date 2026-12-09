@@ -38,25 +38,9 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 	out := map[string]Action{}
 	var line []View
 	for _, v := range views {
-		id := v.Bead.ID
-		if v.PR != nil && v.PR.State == ghtype.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
-			// New code since the approval: CI first, then a new review,
-			// even when the PR also conflicts.
-			out[id] = Move{From: beadtype.StageMerge, To: beadtype.StageCI, Mode: runrec.ModeMerge,
-				Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
-				Event:   events.ReviewStale, Detail: "head changed since review → ci"}
-			continue
-		}
-		if a := prPrelude(v, beadtype.StageMerge, p); a != nil {
-			out[id] = a
-			continue
-		}
-		switch {
-		case v.CI.State == ghtype.CIFail && waitsForMain(v, p):
-			// Red because main is: it waits outside the line, so the line
-			// keeps moving and a fix for main can merge.
-			out[id] = TriageCI(v, beadtype.StageMerge, p)
-		default:
+		if a, ok := beforeLine(v, p); ok {
+			out[v.Bead.ID] = a
+		} else {
 			line = append(line, v)
 		}
 	}
@@ -69,46 +53,70 @@ func MergeLine(views []View, unobserved []string, p Policy, now time.Time) map[s
 	}
 	SortLine(line)
 	for i, v := range line {
-		id := v.Bead.ID
-		if v.CI.State == ghtype.CIFail {
-			if i == 0 || p.MergeQueue {
-				out[id] = ciFailed(v, beadtype.StageMerge, p)
-			} else {
-				out[id] = Wait{Reason: fmt.Sprintf("merge line position %d; CI is triaged at the head", i+1)}
-			}
-			continue
-		}
-		if p.MergeQueue {
-			switch {
-			case v.CI.State != ghtype.CIPass:
-				out[id] = waitChecks(v, Wait{Reason: "CI running"}, now)
-			case !p.AutoMerge:
-				out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
-			default:
-				out[id] = NextMerge(v, Enqueue{Head: v.PR.HeadRefOid}, now)
-			}
-			continue
-		}
-		if i > 0 {
-			out[id] = Wait{Reason: fmt.Sprintf("merge line position %d", i+1)}
-			continue
-		}
-		switch {
-		case v.BaseAhead:
-			out[id] = UpdateBranch{Head: v.PR.HeadRefOid}
-		case v.CI.State != ghtype.CIPass:
-			out[id] = waitChecks(v, Wait{Reason: "CI running at the head of the merge line"}, now)
-		case p.AutoMerge && len(p.MergeMethods) > 0:
-			out[id] = NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
-		default:
-			out[id] = ReadyToMerge{Head: v.PR.HeadRefOid}
-		}
-	}
-	// CI passed after a flaky rerun at the head: the flake is confirmed.
-	for _, v := range line {
-		out[v.Bead.ID] = withFlakyFollowups(v, out[v.Bead.ID])
+		// CI passed after a flaky rerun at the head: the flake is confirmed.
+		out[v.Bead.ID] = withFlakyFollowups(v, lineAction(v, i, p, now))
 	}
 	return out
+}
+
+// beforeLine is what v's own facts ask for before it can take a place in the
+// line; ok is false when they hold and it joins the line.
+func beforeLine(v View, p Policy) (a Action, ok bool) {
+	if v.PR != nil && v.PR.State == ghtype.PROpen && (v.Approval.Reviewed == "" || !v.Approval.Valid) {
+		// New code since the approval: CI first, then a new review,
+		// even when the PR also conflicts.
+		return Move{From: beadtype.StageMerge, To: beadtype.StageCI, Mode: runrec.ModeMerge,
+			Handoff: "re-review: the PR head " + v.PR.HeadRefOid + " is not the approved head, nor a clean update of it",
+			Event:   events.ReviewStale, Detail: "head changed since review → ci"}, true
+	}
+	if a := prPrelude(v, beadtype.StageMerge, p); a != nil {
+		return a, true
+	}
+	if v.CI.State == ghtype.CIFail && waitsForMain(v, p) {
+		// Red because main is: it waits outside the line, so the line
+		// keeps moving and a fix for main can merge.
+		return TriageCI(v, beadtype.StageMerge, p), true
+	}
+	return nil, false
+}
+
+// lineAction decides v at index i of the sorted line.
+func lineAction(v View, i int, p Policy, now time.Time) Action {
+	switch {
+	case v.CI.State == ghtype.CIFail && (i == 0 || p.MergeQueue):
+		return ciFailed(v, beadtype.StageMerge, p)
+	case v.CI.State == ghtype.CIFail:
+		return Wait{Reason: fmt.Sprintf("merge line position %d; CI is triaged at the head", i+1)}
+	case p.MergeQueue:
+		return queueAction(v, p, now)
+	case i > 0:
+		return Wait{Reason: fmt.Sprintf("merge line position %d", i+1)}
+	}
+	return headAction(v, p, now)
+}
+
+// queueAction decides v, whose CI has not failed, under GitHub's merge queue.
+func queueAction(v View, p Policy, now time.Time) Action {
+	switch {
+	case v.CI.State != ghtype.CIPass:
+		return waitChecks(v, Wait{Reason: "CI running"}, now)
+	case !p.AutoMerge:
+		return ReadyToMerge{Head: v.PR.HeadRefOid}
+	}
+	return NextMerge(v, Enqueue{Head: v.PR.HeadRefOid}, now)
+}
+
+// headAction decides v, whose CI has not failed, at the head of the line.
+func headAction(v View, p Policy, now time.Time) Action {
+	switch {
+	case v.BaseAhead:
+		return UpdateBranch{Head: v.PR.HeadRefOid}
+	case v.CI.State != ghtype.CIPass:
+		return waitChecks(v, Wait{Reason: "CI running at the head of the merge line"}, now)
+	case p.AutoMerge && len(p.MergeMethods) > 0:
+		return NextMerge(v, Merge{Method: p.MergeMethods[0], Head: v.PR.HeadRefOid}, now)
+	}
+	return ReadyToMerge{Head: v.PR.HeadRefOid}
 }
 
 // SortLine orders the line: a PR with a clean update in flight first, then by

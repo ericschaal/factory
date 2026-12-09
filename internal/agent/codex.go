@@ -401,29 +401,43 @@ func markThreadTotal(logPath, thread string) error {
 }
 
 // threadTotal is thread's last total in the logs next to logPath, but not
-// in logPath: a running total only grows, so the largest.
+// in logPath. A running total only grows and one run at a time uses a
+// thread, so the newest log with a completed turn on it has the largest:
+// the logs are read newest first, up to that one.
 func threadTotal(logPath, thread string) (codexUsage, bool, error) {
 	logs, err := filepath.Glob(filepath.Join(filepath.Dir(logPath), "*.log"))
 	if err != nil {
 		return codexUsage{}, false, err
 	}
-	var (
-		total codexUsage
-		found bool
-	)
+	type log struct {
+		path string
+		mod  time.Time
+	}
+	var byAge []log
 	for _, l := range logs {
 		if l == logPath {
 			continue
 		}
-		b, err := os.ReadFile(l)
+		if fi, err := os.Stat(l); err == nil {
+			byAge = append(byAge, log{l, fi.ModTime()})
+		}
+	}
+	slices.SortFunc(byAge, func(a, b log) int {
+		if c := b.mod.Compare(a.mod); c != 0 {
+			return c
+		}
+		return strings.Compare(b.path, a.path)
+	})
+	for _, l := range byAge {
+		b, err := os.ReadFile(l.path)
 		if err != nil || !bytes.Contains(b, []byte(thread)) {
 			continue
 		}
-		if t, ok := codexTotals(bytes.NewReader(b))[thread]; ok && (!found || t.Input+t.Output > total.Input+total.Output) {
-			total, found = t, true
+		if t, ok := codexTotals(bytes.NewReader(b))[thread]; ok {
+			return t, true, nil
 		}
 	}
-	return total, found, nil
+	return codexUsage{}, false, nil
 }
 
 // codexTotals is each thread's last running total in a codex log.

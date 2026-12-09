@@ -62,104 +62,21 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 // of what it did with any lint warnings. model and session say who planned
 // ("interactive" when a person drove the session).
 func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session string) (string, error) {
-	run := newID(runrec.RunPrefix+"plan-", time.Now())
-	ids := map[string]string{} // plan key → bead id
-	ref := func(s string) string {
-		if id, ok := ids[s]; ok {
-			return id
-		}
-		return s
-	}
+	a := planApply{r: r, plan: p, run: newID(runrec.RunPrefix+"plan-", time.Now()), model: model, session: session, ids: map[string]string{}}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tready\trisks")
 	var warnings []string
 	for _, pb := range p.Order() {
-		branch := "" // the branch this bead adopts when queued
-		if p.Adopt != nil && p.Adopt.Key == pb.Key {
-			branch = p.Adopt.Branch
+		spec := a.spec(pb)
+		id, warns, err := a.apply(ctx, pb, spec)
+		if err != nil {
+			return b.String(), err
 		}
-		spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Body(),
-			Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(), Parent: ref(pb.Parent)}
-		for _, d := range pb.Deps {
-			spec.Deps = append(spec.Deps, ref(d))
-		}
-		mode := "plan"
-		id := pb.ID
-		var cur *beads.Bead
-		if id != "" {
-			var err error
-			if cur, err = r.BD.Show(ctx, id); err != nil {
-				return b.String(), fmt.Errorf("groom %s: %w", id, err)
-			}
-			// Read again just before the edit, which has no guard: the lead
-			// may have queued it since the plan was checked.
-			if cur.Stage() != "" {
-				return b.String(), fmt.Errorf("groom %s: it was queued (%s); only the lead can drop it now", id, cur.Stage())
-			}
-		}
-		gate := pb.Gate(branch)
-		if id == "" {
-			var err error
-			if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
-				return b.String(), fmt.Errorf("file %q: %w", pb.Title, err)
-			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
-		} else {
-			mode = "groom"
-			var stale []string // labels the plan replaces
-			replaced := []string{"size:s", "size:m", beads.TierAdvanced}
-			for _, rk := range beadtype.Risks {
-				replaced = append(replaced, beadtype.RiskLabel(rk.Name))
-			}
-			for _, l := range replaced {
-				if !slices.Contains(spec.Labels, l) {
-					stale = append(stale, l)
-				}
-			}
-			if err := r.BD.Edit(ctx, actorDispatcher, id, spec, stale); err != nil {
-				return b.String(), fmt.Errorf("groom %s: %w", id, err)
-			}
-		}
-		ids[pb.Key] = id
-		var s pipeline.State
-		// Not while a run holds it, and only while it has no stage.
-		u := beads.Update{IfAssignee: beads.Ptr(""), Add: gate}
-		if cur != nil {
-			var err error
-			if s, err = r.state(ctx, cur); err != nil {
-				return b.String(), fmt.Errorf("groom %s: %w", id, err)
-			}
-			u.IfStatus = cur.Status
-			// A bead set for later that the plan makes ready leaves Later.
-			if pb.Ready && cur.Status == beads.StatusDeferred {
-				u.Status = beads.StatusOpen
-			}
-			// A groom ends a replan: checkPlan let only the replan's own
-			// plan groom the bead.
-			if cur.Has(beads.Replan) {
-				u.Remove = append(u.Remove, beads.Replan)
-			}
-			// The plan's gate replaces the one the bead had.
-			for _, l := range cur.Labels {
-				if (l == beads.Ready || cur.Adopts() != "" && l == beads.AdoptLabel(cur.Adopts())) && !slices.Contains(gate, l) {
-					u.Remove = append(u.Remove, l)
-				}
-			}
-		}
+		warnings = append(warnings, warns...)
 		ready := "no"
 		if pb.Ready {
 			ready = "yes"
-		}
-		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Mode: mode, Model: model, Session: session,
-			Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(p.Notes), Planning: pb.Questions}
-		if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
-			warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
-		} else if err != nil {
-			return b.String(), err
-		}
-		if lint := r.BD.Lint(ctx, id); lint != "" {
-			warnings = append(warnings, lint)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", id, pb.Title, pb.Size, pb.Priority, ready, riskList(spec.Labels))
 	}
@@ -169,6 +86,128 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 		b.WriteString("\nlint:\n" + strings.Join(warnings, "\n") + "\n")
 	}
 	return b.String(), nil
+}
+
+// planApply is one ApplyPlan: the plan, who planned it, and the ids its
+// beads have taken so far.
+type planApply struct {
+	r              *Repo
+	plan           contract.Plan
+	run            string
+	model, session string
+	ids            map[string]string // plan key → bead id
+}
+
+// ref is the bead id of plan key s, or s itself when it is no key applied
+// yet: an existing bead's id.
+func (a *planApply) ref(s string) string {
+	if id, ok := a.ids[s]; ok {
+		return id
+	}
+	return s
+}
+
+// spec is what bd stores for pb, its parent and deps by bead id.
+func (a *planApply) spec(pb contract.PlannedBead) beads.Spec {
+	spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Body(),
+		Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(), Parent: a.ref(pb.Parent)}
+	for _, d := range pb.Deps {
+		spec.Deps = append(spec.Deps, a.ref(d))
+	}
+	return spec
+}
+
+// apply files or grooms one bead, then writes its gate and the plan's run
+// record in one guarded commit. It returns the bead's id and the warnings
+// to show the planner.
+func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec beads.Spec) (id string, warnings []string, err error) {
+	r := a.r
+	branch := "" // the branch this bead adopts when queued
+	if a.plan.Adopt != nil && a.plan.Adopt.Key == pb.Key {
+		branch = a.plan.Adopt.Branch
+	}
+	// Not while a run holds it, and only while it has no stage.
+	u := beads.Update{IfAssignee: beads.Ptr(""), Add: pb.Gate(branch)}
+	var s pipeline.State
+	mode := "plan"
+	if id = pb.ID; id == "" {
+		if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
+			return "", nil, fmt.Errorf("file %q: %w", pb.Title, err)
+		}
+		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
+	} else {
+		mode = "groom"
+		if s, err = a.groom(ctx, pb, spec, &u); err != nil {
+			return "", nil, fmt.Errorf("groom %s: %w", id, err)
+		}
+	}
+	a.ids[pb.Key] = id
+	w := runrec.Write{Run: a.run, Skill: runrec.SkillPlan, Mode: mode, Model: a.model, Session: a.session,
+		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions}
+	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+		warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
+	} else if err != nil {
+		return "", nil, err
+	}
+	if lint := r.BD.Lint(ctx, id); lint != "" {
+		warnings = append(warnings, lint)
+	}
+	return id, warnings, nil
+}
+
+// groom edits existing bead pb.ID to spec, and adds to u what the commit
+// that follows changes on a bead that exists. It returns the bead's state.
+func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (pipeline.State, error) {
+	r := a.r
+	cur, err := r.BD.Show(ctx, pb.ID)
+	if err != nil {
+		return pipeline.State{}, err
+	}
+	// Read just before the edit, which has no guard: the lead may have
+	// queued it since the plan was checked.
+	if cur.Stage() != "" {
+		return pipeline.State{}, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
+	}
+	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, staleLabels(spec.Labels)); err != nil {
+		return pipeline.State{}, err
+	}
+	s, err := r.state(ctx, cur)
+	if err != nil {
+		return pipeline.State{}, err
+	}
+	u.IfStatus = cur.Status
+	// A bead set for later that the plan makes ready leaves Later.
+	if pb.Ready && cur.Status == beads.StatusDeferred {
+		u.Status = beads.StatusOpen
+	}
+	// A groom ends a replan: checkPlan let only the replan's own plan
+	// groom the bead.
+	if cur.Has(beads.Replan) {
+		u.Remove = append(u.Remove, beads.Replan)
+	}
+	// The plan's gate replaces the one the bead had.
+	for _, l := range cur.Labels {
+		if (l == beads.Ready || cur.Adopts() != "" && l == beads.AdoptLabel(cur.Adopts())) && !slices.Contains(u.Add, l) {
+			u.Remove = append(u.Remove, l)
+		}
+	}
+	return s, nil
+}
+
+// staleLabels are the labels a groom takes off: the ones a plan sets that
+// this plan's labels do not have.
+func staleLabels(labels []string) []string {
+	replaced := []string{"size:s", "size:m", beads.TierAdvanced}
+	for _, rk := range beadtype.Risks {
+		replaced = append(replaced, beadtype.RiskLabel(rk.Name))
+	}
+	var stale []string
+	for _, l := range replaced {
+		if !slices.Contains(labels, l) {
+			stale = append(stale, l)
+		}
+	}
+	return stale
 }
 
 // Queue is the lead's Queue it on a Backlog bead: if it may be queued
