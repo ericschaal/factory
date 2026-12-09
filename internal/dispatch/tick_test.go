@@ -168,15 +168,8 @@ func TestE2EFlakyFollowupFiledLater(t *testing.T) {
 // beads waiting for a replan), and treats in_progress, blocked and open beads
 // past implement as holding their area busy.
 func TestTickRepoListsTwiceAndHoldsBusyAreas(t *testing.T) {
-	// The candidates have their places in the queue: the tick lists no more
-	// to place them.
-	placed, err := json.Marshal(pipeline.State{V: pipeline.StateVersion, Place: &runrec.Place{Tag: 4}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta := map[string]json.RawMessage{beads.MetaKey: placed}
-	candUI := beads.Bead{ID: "t-ui", Title: "UI cand", Status: "open", Labels: []string{beads.StageImplement, "area:ui"}, Metadata: meta}
-	candAPI := beads.Bead{ID: "t-api", Title: "API cand", Status: "open", Labels: []string{beads.StageImplement, "area:api"}, Metadata: meta}
+	candUI := beads.Bead{ID: "t-ui", Title: "UI cand", Status: "open", Labels: []string{beads.StageImplement, "area:ui"}}
+	candAPI := beads.Bead{ID: "t-api", Title: "API cand", Status: "open", Labels: []string{beads.StageImplement, "area:api"}}
 
 	for _, tc := range []struct {
 		name       string

@@ -60,9 +60,6 @@ type State struct {
 	// under, lowercased, to the bead filed for it: a later round reporting
 	// it again is not filed twice, whatever the bead is called now.
 	Discovered map[string]string `json:"discovered,omitempty"`
-	// Place is the bead's place in the queue (Queue), given once it is
-	// ready and kept while it waits, nil before.
-	Place *runrec.Place `json:"place,omitempty"`
 	// Found are the beads the dispatcher found to file and has not filed
 	// yet, whatever the bead did since.
 	Found []runrec.Bead `json:"found,omitempty"`
@@ -212,12 +209,7 @@ func Step(s State, e Event) State {
 	}
 	d := e.Record
 	if d.Skill == runrec.SkillDispatch && d.Mode == runrec.ModeQueued {
-		// Bookkeeping, not activity: the bead's place in the queue.
-		if d.Place != nil {
-			p := *d.Place
-			s.Place = &p
-		}
-		return s
+		return s // bookkeeping an earlier queue wrote, not activity
 	}
 	s.Updated = e.At
 	if d.PR != "" {

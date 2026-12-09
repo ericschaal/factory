@@ -1,11 +1,11 @@
 package pipeline
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -99,24 +99,20 @@ func TestAreaWait(t *testing.T) {
 	}
 }
 
-// New work starts in queue order: lowest place first, whatever its
-// priority; a bead with no place yet goes after the placed ones.
+// New work starts in the order it was filed, whatever its priority: fair
+// share is decided when it joins the queue.
 func TestScheduleQueueOrder(t *testing.T) {
-	cand := func(id string, prio int, tag int64) Candidate {
+	cand := func(id string, prio, filed int) Candidate {
 		b := bead(id, beadtype.StageImplement)
-		b.Priority = prio
-		if tag > 0 {
-			raw, _ := json.Marshal(State{V: StateVersion, Place: &runrec.Place{Tag: tag, Priority: prio}})
-			b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
-		}
+		b.Priority, b.CreatedAt = prio, time.Date(2026, 12, 1, filed, 0, 0, 0, time.UTC)
 		return Candidate{Bead: b, Start: Start{Mode: "new"}}
 	}
-	got := Schedule([]Candidate{cand("p0", 0, 9), cand("none", 0, 0), cand("p4", 4, 4), cand("p2", 2, 9)}, nil, Slots{Global: 4, Repo: 4})
+	got := Schedule([]Candidate{cand("p0", 0, 3), cand("p4", 4, 1), cand("p2", 2, 2)}, nil, Slots{Global: 4, Repo: 4})
 	var ids []string
 	for _, c := range got {
 		ids = append(ids, c.Bead.ID)
 	}
-	if strings.Join(ids, ",") != "p4,p0,p2,none" {
-		t.Errorf("got %v, want p4,p0,p2,none", ids)
+	if strings.Join(ids, ",") != "p4,p2,p0" {
+		t.Errorf("got %v, want p4,p2,p0", ids)
 	}
 }

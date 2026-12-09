@@ -211,7 +211,7 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time) (string, 
 	if err != nil {
 		return "", err
 	}
-	if !pipeline.Queueable(b, s) {
+	if !pipeline.Queueable(b) {
 		return "", nil
 	}
 	stage, err := pipeline.Selectable(b)

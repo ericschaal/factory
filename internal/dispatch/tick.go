@@ -2,10 +2,8 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +46,6 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	d.noticeNewBeads(r, notClosed)
 
 	d.relevel(ctx, r, notClosed)
-	d.placeQueue(ctx, r, notClosed)
 	d.autoQueue(ctx, r, ctrl, notClosed)
 
 	// Recovery, drops and places may have moved beads since: list the ones
@@ -856,64 +853,56 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 	}
 }
 
-// placeQueue gives each bead of notClosed waiting in the queue that needs
-// one its place (pipeline.NeedsPlace). It reads each such bead again, so a
-// write since the tick's list is kept, and writes guarded on it still being
-// unassigned with that status. It lists closed beads too only when one needs
-// a place: the queue's clock counts them.
-func (d *Dispatcher) placeQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
-	var all []beads.Bead
-	var clock int64
+// autoQueue puts the shaped beads that may join the queue by themselves
+// (pipeline.AutoQueue) in it, while it has room, and keeps the queue's
+// turns for the next tick. A bead that falls short of the bar is logged once
+// a day and left for refinement or the lead, and takes no turn (each
+// candidate is read in full to check it). A failed
+// join ends this tick's turns, so its level is not charged for it. Without
+// the turns, nothing joins this tick; starts do not need them.
+func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Control, notClosed []beads.Bead) {
+	var cands []beads.Bead
 	for i := range notClosed {
-		if s, _, err := pipeline.LoadState(&notClosed[i]); err != nil || !pipeline.NeedsPlace(&notClosed[i], s) {
+		b := &notClosed[i]
+		if !pipeline.Queueable(b) {
+			cands = append(cands, *b)
 			continue
 		}
-		b, s, err := r.read(ctx, notClosed[i].ID)
-		if err != nil || !pipeline.NeedsPlace(b, s) {
-			continue
-		}
-		if all == nil {
-			if all, err = r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err != nil {
-				d.logf("%s: bd list: %v", r.Name, err)
-				return
-			}
-			clock = pipeline.QueueClock(all)
-		}
-		p := pipeline.NewPlace(all, clock, b)
-		w := d.ownRecord(runrec.ModeQueued, "queued")
-		w.Place = &p
-		next, err := d.step(ctx, r, b.ID, actorDispatcher, s, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
-		if errors.Is(err, beads.ErrGuard) {
-			continue
+		full, err := r.BD.Show(ctx, b.ID) // the list leaves out the spec
+		if err == nil {
+			_, err = pipeline.Selectable(full)
 		}
 		if err != nil {
-			d.logf("%s %s: place in the queue: %v", r.Name, b.ID, err)
+			day := d.Now().Format("2006-01-02")
+			if first, _ := r.Log.Once(events.Event{Bead: b.ID, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
+				d.logf("%s %s: %v", r.Name, b.ID, err)
+			}
 			continue
 		}
-		// The next bead's place counts this one.
-		raw, _ := json.Marshal(next)
-		for j := range all {
-			if all[j].ID == b.ID {
-				all[j].Metadata = maps.Clone(all[j].Metadata)
-				if all[j].Metadata == nil {
-					all[j].Metadata = map[string]json.RawMessage{}
-				}
-				all[j].Metadata[beads.MetaKey] = raw
-			}
-		}
+		cands = append(cands, *b)
 	}
-}
-
-// autoQueue puts the shaped beads that may join the queue by themselves
-// (pipeline.AutoQueue) in it, while it has room. A bead that falls short of
-// the bar is logged once a day, and left for refinement or the lead.
-func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Control, notClosed []beads.Bead) {
-	for _, id := range pipeline.AutoQueue(notClosed, min(ctrl.Cap, d.Global.RepoCap)) {
-		if _, err := queueBead(ctx, r, id, d.Now()); err != nil {
-			day := d.Now().Format("2006-01-02")
-			if first, _ := r.Log.Once(events.Event{Bead: id, Event: events.QueueRefused, Detail: err.Error() + " (" + day + ")"}); first {
-				d.logf("%s %s: %v", r.Name, id, err)
-			}
+	if !slices.ContainsFunc(cands, func(b beads.Bead) bool { return pipeline.Queueable(&b) }) {
+		return
+	}
+	turns, err := loadTurns(ctx, r)
+	if err != nil {
+		d.logf("%s: the queue's turns: %v", r.Name, err)
+		return
+	}
+	taken := turns
+	for _, t := range pipeline.AutoQueue(cands, min(ctrl.Cap, d.Global.RepoCap), turns) {
+		out, err := queueBead(ctx, r, t.ID, d.Now())
+		if err != nil {
+			d.logf("%s %s: %v", r.Name, t.ID, err)
+		}
+		if err != nil || out == "" {
+			break
+		}
+		taken = t.Turns
+	}
+	if taken != turns {
+		if err := storeTurns(ctx, r, taken); err != nil {
+			d.logf("%s: the queue's turns: %v", r.Name, err)
 		}
 	}
 }
