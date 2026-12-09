@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Bead } from "./api";
-  import { waitsOnText, type Relation } from "./graph";
+  import { buildStages, stageIndex, waitsOnText, type Relation } from "./graph";
 
   let {
     bead,
@@ -20,14 +20,20 @@
 
   // Not queued yet: what it unlocks and waits on matters for what comes next.
   const waiting = $derived(["needs-you", "shaping", "later", "queued"].includes(bead.column));
+  const done = $derived(bead.column === "done");
+  const stage = $derived(bead.column === "building" ? stageIndex(bead.stage) : -1);
   const waitsOn = $derived(bead.waitsOn ?? []);
   const unlocks = $derived(bead.unlocks ?? []);
   const waits = $derived(waitsOnText(waitsOn));
   const blocked = $derived(waiting && waitsOn.length > 0);
+  const meta = $derived(done ? "" : bead.goal ? `P${bead.priority} · ${bead.goal}` : `P${bead.priority}`);
   const ariaLabel = $derived(
     [
+      bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
+      meta,
       bead.signal,
+      stage >= 0 ? `Stage: ${buildStages[stage].label}` : "",
       waiting && unlocks.length ? `Unlocks ${unlocks.length}` : "",
       blocked ? `${waits.lead}${waits.more > 0 ? ` +${waits.more}` : ""}` : "",
     ]
@@ -36,11 +42,11 @@
   );
 </script>
 
-<!-- A tile is the title, one signal and its dependency cues: the rest is in the panel. -->
+<!-- A tile is the title, its priority and goal, one signal, its build bar or dependency cues: the rest is in the panel. -->
 <div
   class="bead tone-{bead.tone ?? 'quiet'}"
   class:needs={bead.needs}
-  class:done={bead.column === "done"}
+  class:done
   class:open
   class:blocked
   class:focus={relation === "focus"}
@@ -57,12 +63,26 @@
   onmouseleave={() => onhover(false)}
 >
   {#if repo}<span class="repo">{repo}</span>{/if}
-  <span class="title">{bead.title}</span>
-  {#if bead.signal || (waiting && unlocks.length)}
+  <span class="head-row">
+    {#if bead.column === "queued" && bead.place}<span class="place">#{bead.place}</span>{/if}
+    <span class="title">{bead.title}</span>
+  </span>
+  {#if meta || bead.signal || (waiting && unlocks.length)}
     <span class="foot">
+      {#if meta}<span class="meta">{meta}</span>{/if}
       {#if bead.signal}<span class="signal">{bead.signal}</span>{/if}
       {#if waiting && unlocks.length}<span class="dep unlocks">Unlocks {unlocks.length}</span>{/if}
     </span>
+  {/if}
+  {#if stage >= 0}
+    <div class="stages" role="img" aria-label={`Stage: ${buildStages[stage].label} (${stage + 1} of ${buildStages.length})`}>
+      {#each buildStages as s, i (s.key)}
+        <span class="step" class:done={i < stage} class:now={i === stage}>
+          <span class="bar"></span>
+          <span class="step-label">{s.label}</span>
+        </span>
+      {/each}
+    </div>
   {/if}
   {#if blocked}
     <span class="dep waits" title={waitsOn.map((r) => r.title || r.id).join(", ")}>

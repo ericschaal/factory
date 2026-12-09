@@ -1,4 +1,4 @@
-import type { Bead, Ref } from "./api";
+import type { Bead, Goal, Ref, RepoBeads } from "./api";
 
 export type Relation = "" | "focus" | "waits" | "unlocks" | "dim";
 
@@ -13,6 +13,30 @@ const urgency: Record<string, number> = { alarm: 0, ask: 1, act: 2 };
 export function compareBeads(a: Bead, b: Bead): number {
   const u = (x: Bead) => (x.needs ? (urgency[x.tone ?? ""] ?? 3) : 4);
   return u(a) - u(b) || a.priority - b.priority || a.title.localeCompare(b.title, undefined, { numeric: true });
+}
+
+export const buildStages = [
+  { key: "build", label: "Build" },
+  { key: "ci", label: "CI" },
+  { key: "review", label: "Review" },
+  { key: "merge", label: "Merge" },
+] as const;
+
+export function stageIndex(stage: Bead["stage"]): number {
+  if (!stage) return -1;
+  return buildStages.findIndex((s) => s.key === stage);
+}
+
+// Building beads furthest along first (merge -> review -> ci -> build), then compareBeads.
+export function compareBuilding(a: Bead, b: Bead): number {
+  return stageIndex(b.stage) - stageIndex(a.stage) || compareBeads(a, b);
+}
+
+// Queued beads in start order (API 1-based place), then compareBeads.
+export function compareQueued(a: Bead, b: Bead): number {
+  const pa = a.place && a.place > 0 ? a.place : Number.MAX_SAFE_INTEGER;
+  const pb = b.place && b.place > 0 ? b.place : Number.MAX_SAFE_INTEGER;
+  return pa - pb || compareBeads(a, b);
 }
 
 export function relationOf(target: { repo: string; id: string }, active: { repo: string; bead: Bead } | null): Relation {
@@ -32,4 +56,110 @@ export function orderLater<T extends { bead: Bead }>(items: T[]): { stale: T[]; 
   const stale = items.filter((it) => it.bead.staleLater).sort((a, b) => a.bead.updated.localeCompare(b.bead.updated));
   const fresh = items.filter((it) => !it.bead.staleLater);
   return { stale, ordered: [...stale, ...fresh] };
+}
+
+export type StripCounts = {
+  shaping: number;
+  queued: number;
+  building: number;
+  done: number;
+  later: number;
+};
+
+// Counts of beads in each state shown on the pipeline strip.
+export function stripCounts(beads: readonly Bead[]): StripCounts {
+  const counts: StripCounts = { shaping: 0, queued: 0, building: 0, done: 0, later: 0 };
+  for (const b of beads) {
+    if (b.column === "shaping") counts.shaping++;
+    else if (b.column === "queued") counts.queued++;
+    else if (b.column === "building") counts.building++;
+    else if (b.column === "done") counts.done++;
+    else if (b.column === "later") counts.later++;
+  }
+  return counts;
+}
+
+export type WaitGroup<T> = {
+  key: string;
+  repo: string;
+  blocker: Ref;
+  items: T[];
+};
+
+export type ShapingGroups<T> = {
+  beads: T[];
+  groups: WaitGroup<T>[];
+};
+
+// Shaping beads: unblocked beads and sole waiters stay as cards (unblocked first);
+// two or more beads waiting on the same open bead in the same repo fold into one group.
+export function groupShaping<T extends { repo: string; bead: Bead }>(items: readonly T[]): ShapingGroups<T> {
+  const unblocked: T[] = [];
+  const byBlocker = new Map<string, WaitGroup<T>>();
+  for (const it of items) {
+    const blocker = it.bead.waitsOn?.[0];
+    if (!blocker) {
+      unblocked.push(it);
+      continue;
+    }
+    const key = `${it.repo}/${blocker.id}`;
+    let g = byBlocker.get(key);
+    if (!g) {
+      g = { key, repo: it.repo, blocker, items: [] };
+      byBlocker.set(key, g);
+    }
+    g.items.push(it);
+  }
+  const singletons: T[] = [];
+  const groups: WaitGroup<T>[] = [];
+  for (const g of byBlocker.values()) {
+    if (g.items.length < 2) {
+      singletons.push(...g.items);
+    } else {
+      g.items.sort((a, b) => compareBeads(a.bead, b.bead));
+      groups.push(g);
+    }
+  }
+  unblocked.sort((a, b) => compareBeads(a.bead, b.bead));
+  singletons.sort((a, b) => compareBeads(a.bead, b.bead));
+  groups.sort(
+    (a, b) =>
+      b.items.length - a.items.length ||
+      (a.blocker.title || a.blocker.id).localeCompare(b.blocker.title || b.blocker.id, undefined, { numeric: true }),
+  );
+  return { beads: [...unblocked, ...singletons], groups };
+}
+
+export function waitGroupRelation<T extends { repo: string; bead: Bead }>(
+  group: WaitGroup<T>,
+  active: { repo: string; bead: Bead } | null,
+): Relation {
+  if (!active) return "";
+  const rels = group.items.map((it) => relationOf({ repo: it.repo, id: it.bead.id }, active));
+  if (rels.includes("focus")) return "focus";
+  if (rels.includes("unlocks")) return "unlocks";
+  if (rels.includes("waits")) return "waits";
+  return rels[0] ?? "";
+}
+
+export type NextUp<T> = { kind: "merge" | "start"; item: T };
+
+// The bead closest to landing: furthest along in Building, or first to start in Queued.
+export function nextToLand<T extends { bead: Bead }>(building: readonly T[], queued: readonly T[]): NextUp<T> | null {
+  if (building.length) {
+    const ordered = [...building].sort((a, b) => compareBuilding(a.bead, b.bead));
+    return { kind: "merge", item: ordered[0] };
+  }
+  if (queued.length) {
+    const ordered = [...queued].sort((a, b) => compareQueued(a.bead, b.bead));
+    return { kind: "start", item: ordered[0] };
+  }
+  return null;
+}
+
+// Goals for the header: the selected repo's goals (focus first), or none when
+// several repos are shown together.
+export function selectedGoals(repos: readonly RepoBeads[], selected: string): Goal[] {
+  const shown = repos.filter((r) => selected === "all" || r.name === selected);
+  return shown.length === 1 ? shown[0].goals : [];
 }
