@@ -72,10 +72,12 @@ type BoardBead struct {
 	Risks    []string `json:"risks,omitempty"`    // the lead's words for the risks it names
 	Waiting  bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
 	Dropping bool     `json:"dropping,omitempty"` // the lead asked to drop it
-	Holder   string   `json:"holder,omitempty"`   // the run or person holding it
-	Ready    bool     `json:"ready,omitempty"`    // the planner judged it ready
-	Parent   string   `json:"parent,omitempty"`   // its epic
-	Epic     string   `json:"epic,omitempty"`     // its epic's title
+	// DropFailed: a drop of it failed, and it is still being dropped.
+	DropFailed bool   `json:"dropFailed,omitempty"`
+	Holder     string `json:"holder,omitempty"` // the run or person holding it
+	Ready      bool   `json:"ready,omitempty"`  // the planner judged it ready
+	Parent     string `json:"parent,omitempty"` // its epic
+	Epic       string `json:"epic,omitempty"`   // its epic's title
 	// Questions counts the planner's questions waiting for the lead.
 	// Replanning: the planner is replanning it with the lead's answers;
 	// ReplanFailed is why the latest replan failed.
@@ -126,6 +128,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	switch {
 	case v.Column == ColDone:
 		return "", "", false
+	case v.Dropping && v.DropFailed:
+		return "Drop failed", ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
 	case v.Waiting:

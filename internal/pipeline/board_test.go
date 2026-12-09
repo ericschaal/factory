@@ -283,6 +283,16 @@ func TestSignal(t *testing.T) {
 	}
 }
 
+// A drop that failed is the lead's to look at, not a quiet Dropping.
+func TestSignalDropFailed(t *testing.T) {
+	b := beadtype.Bead{Status: "open", Labels: []string{beadtype.DropRequested}}
+	v := Board(&b, ColBacklog, time.Now())
+	v.DropFailed = true
+	if s, tone, needs := Signal(&b, v); s != "Drop failed" || tone != ToneAlarm || !needs {
+		t.Errorf("signal %q %q %v, want Drop failed, alarm, needs", s, tone, needs)
+	}
+}
+
 func TestPlanSend(t *testing.T) {
 	format := contract.Question{Ask: "CSV or JSON?", Pick: "A", Options: []contract.Option{{Choice: "CSV"}, {Choice: "JSON"}}}
 	done := contract.Question{Ask: "Done by #143?", Pick: "A", Options: []contract.Option{

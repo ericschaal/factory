@@ -171,6 +171,12 @@ func (c *Client) Deps(ctx context.Context, id string) ([]Dep, error) {
 	return out, nil
 }
 
+// Unblock removes id's dependency on dependsOn.
+func (c *Client) Unblock(ctx context.Context, actor, id, dependsOn string) error {
+	_, err := c.bd(ctx, "--actor", actor, "dep", "remove", id, dependsOn)
+	return err
+}
+
 // Claim atomically claims the bead for actor.
 func (c *Client) Claim(ctx context.Context, id, actor string) error {
 	_, err := c.bd(ctx, "--actor", actor, "update", id, "--claim")
