@@ -482,10 +482,17 @@ esac
 		return calls, byID
 	}
 
+	wantCalls := []string{
+		"list --json -n 0 --status open,in_progress,blocked,deferred",
+		"list --json --brief -n 0 --status closed",
+	}
 	var callsOne, callsFive []string
 	t.Run("1 ready bead", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
 		callsOne, byID = runRead(t, 1)
+		if !slices.Equal(callsOne, wantCalls) {
+			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
+		}
 		if b := byID["b-ready-1"]; !b.Selectable || b.Seen == "" || b.Epic != "Closed epic" {
 			t.Errorf("b-ready-1 = %+v, want Selectable with Seen and closed epic title", b)
 		}
@@ -502,6 +509,9 @@ esac
 	t.Run("5 ready beads", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
 		callsFive, byID = runRead(t, 5)
+		if !slices.Equal(callsFive, wantCalls) {
+			t.Errorf("5-ready calls = %q, want %q", callsFive, wantCalls)
+		}
 		for i := 1; i <= 5; i++ {
 			id := fmt.Sprintf("b-ready-%d", i)
 			if b := byID[id]; !b.Selectable || b.Seen == "" {
@@ -509,14 +519,7 @@ esac
 			}
 		}
 	})
-	wantCalls := []string{
-		"list --json -n 0 --status open,in_progress,blocked,deferred",
-		"list --json --brief -n 0 --status closed",
-	}
-	if !slices.Equal(callsOne, wantCalls) {
-		t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
-	}
-	if !slices.Equal(callsFive, callsOne) {
+	if len(callsOne) > 0 && len(callsFive) > 0 && !slices.Equal(callsFive, callsOne) {
 		t.Errorf("5-ready calls = %q, want same as 1-ready (%q)", callsFive, callsOne)
 	}
 }
