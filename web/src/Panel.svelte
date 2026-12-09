@@ -1,19 +1,22 @@
 <script lang="ts">
-  import { answer, approve, bead, drop, park, queue, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, drop, park, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
+  import { rereads } from "./panel";
+  import { untrack } from "svelte";
 
   let {
     repo,
     id,
-    version,
+    onBoard,
     onopen,
     onclose,
     onsaid,
   }: {
     repo: string;
     id: string;
-    // Changes whenever the board does, so the panel reads the bead again.
-    version: number;
+    // The bead as the board last read it, absent when the board does not
+    // show it.
+    onBoard: Bead | undefined;
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did, and resolves once the board is read again.
@@ -45,8 +48,7 @@
   }
 
   $effect(() => {
-    void version;
-    read();
+    if (rereads(untrack(() => d), onBoard)) read();
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
