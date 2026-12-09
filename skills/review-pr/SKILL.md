@@ -35,17 +35,13 @@ You can only judge a change you understand, so read before you judge.
   return value or a behaviour changes, search for every caller.
 - **The repo's rules**: `CLAUDE.md`, and `AGENTS.md` when the brief quotes it.
 
-You are ready when you can say in two sentences what the bead wants and how
-the PR delivers it.
+## 2. What to look for
 
-## 2. Review in four passes
+Four questions cover what a review is for. Each names, in brackets, the
+`kind` its findings get in the result; work through them in whatever order
+the change suggests. Section 3 decides which findings you keep.
 
-Go through the change four times, with one question each time. A reviewer
-who looks for everything at once finds the easy problems and misses the
-rest. Each pass names, in brackets, the `kind` its findings get in the
-result. Collect findings as you go; step 3 decides which ones you keep.
-
-### Pass 1: Does it do what the bead asks? (`criterion`, `scope`)
+### Does it do what the bead asks? (`criterion`, `scope`)
 
 - Answer every numbered criterion: met or not met, with the file, test or
   command that shows it. A ticked box in the PR description is the author's
@@ -61,7 +57,7 @@ result. Collect findings as you go; step 3 decides which ones you keep.
   scope, and so is deleting what the change replaces, and a small side fix
   that the PR description mentions.
 
-### Pass 2: Does it work? (`bug`)
+### Does it work? (`bug`)
 
 CI is green, so look for what the tests do not show. Follow real data
 through the changed code, from where it comes in to where it is stored or
@@ -76,7 +72,7 @@ sent out, and try the inputs the PR's own tests leave out.
   once, a list or file that only grows, one query per item. Judge this by
   how the repo is really run, not by a scale you imagine.
 
-### Pass 3: Does it fit the code? (`structure`)
+### Does it fit the code? (`structure`)
 
 Ask whether the design still reads as one coherent model after this PR.
 Working code can still be a finding here, because it makes the next change
@@ -98,7 +94,7 @@ harder.
 The fix names the restructure, for example "move X into Y so that Z needs no
 flag". If the restructure does not fit in this PR, escalate.
 
-### Pass 4: Is it tested, and does it follow the repo's rules? (`tests`, `rules`)
+### Is it tested, and does it follow the repo's rules? (`tests`, `rules`)
 
 - **Tests**: risky new behaviour (a branch, a parser, a data write, a bug
   fix) has a test that fails when the behaviour breaks. One good test is
@@ -112,14 +108,12 @@ flag". If the restructure does not fit in this PR, escalate.
 Your taste is not a rule. If you cannot point to the written rule a piece of
 code breaks, its style is not a finding.
 
-## 3. Check every finding
+## 3. The bar for a finding
 
 A wrong finding costs the author a full round and makes the next review
-less trusted. So before you keep a finding, try to prove it wrong.
-
-Go back to the code at the head and follow the value or the call the finding
-depends on. Run a test or a command when reading cannot settle it. Keep the
-finding only if you can state the concrete case:
+less trusted. Keep a finding only if you can state the concrete case, from
+the code at the head (run a test or a command when reading cannot settle
+it):
 
 - for a bug, the input or state that triggers it and the wrong result;
 - for a rule, the rule's own words, and that it applies to this file;
@@ -177,7 +171,7 @@ Choose the verdict:
 them only with a merge verdict; the dispatcher files each one as a bead
 after the merge. With any other verdict, leave them empty.
 
-- A **bug** is a fault the PR leaves in place, checked as in step 3.
+- A **bug** is a fault the PR leaves in place, held to the bar in section 3.
 - An **improvement** is worthwhile work that is not a fault. Name at most
   two, the ones that matter most.
 
