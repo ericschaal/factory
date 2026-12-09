@@ -50,33 +50,32 @@ func readLastRefine(r *Repo) pipeline.LastRefine {
 	evs, _ := events.Read(events.Path(r.Path))
 	var l pipeline.LastRefine
 	for _, e := range evs {
-		switch {
-		case e.Event == events.RefineStarted:
-			l = pipeline.LastRefine{Run: e.Run, Started: e.Time}
-		case e.Event == events.RefineEnded && e.Run == l.Run:
-			l.Ended, l.Fingerprint = e.Time, e.Detail
-		}
+		l = l.Next(e)
 	}
 	return l
 }
 
 func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
+	e.Time = d.Now()
 	_ = r.Log.Add(e)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	l := d.refineLast[r.Name]
-	switch e.Event {
-	case events.RefineStarted:
-		l = pipeline.LastRefine{Run: e.Run, Started: d.Now()}
-	case events.RefineEnded:
-		l.Ended, l.Fingerprint = d.Now(), e.Detail
-	}
-	d.refineLast[r.Name] = l
+	d.refineLast[r.Name] = d.refineLast[r.Name].Next(e)
 }
 
-// maybeRefine starts a refinement round when pipeline.RefineDue says so. It
-// runs after the tick's starts, so a round only takes a slot no bead wanted.
-func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
+// dueRound is a refinement round pipeline.RefineDue says may start, with
+// what it read to decide.
+type dueRound struct {
+	forced bool
+	all    []beads.Bead
+	brief  contract.Brief
+	slots  int
+}
+
+// refineDue reads whether a refinement round is due. It runs before the
+// tick's starts, so the round and new builds can take turns for a free slot
+// (pipeline.TakeTurns). It returns nil when no round is due.
+func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) *dueRound {
 	now := d.Now()
 	last := d.lastRefine(r)
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
@@ -93,22 +92,40 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
 	if d.planningCount(r) > 0 || !n.Possible() {
-		return
+		return nil
 	}
 	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
 	if err != nil {
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
-		return
+		return nil
 	}
 	all = pipeline.Undropped(all) // the tick's drop step has them
 	brief, err := LoadBrief(ctx, r)
 	if err != nil {
 		d.logf("%s: refinement: %v", r.Name, err)
-		return
+		return nil
 	}
 	slots := min(ctrl.Cap, d.Global.RepoCap)
 	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots, briefPrint(brief)), pipeline.QueueRoom(all, slots)
 	if !pipeline.RefineDue(n) {
+		return nil
+	}
+	return &dueRound{forced: n.Forced, all: all, brief: brief, slots: slots}
+}
+
+// maybeRefine starts the due round when a slot is still free after the
+// tick's starts. took is who took a slot the round and a new build both
+// wanted: a build's turn is recorded, so the round goes next, even across a
+// restart.
+func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, due *dueRound, took pipeline.SlotTurn) {
+	if due == nil {
+		return
+	}
+	if took == pipeline.TurnBuild {
+		d.noteRefine(r, events.Event{Event: events.RefineWaited})
+		return
+	}
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r, ctrl) {
 		return
 	}
 	// Refinement judges beads against the code, so it reads origin's default
@@ -120,15 +137,19 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.logf("%s: refinement: %v", r.Name, err)
 		return
 	}
-	if n.Forced {
+	if due.forced {
 		_, _ = d.Control.Update(func(c *config.Control) {
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
 		})
 	}
-	id := newID(runrec.RunPrefix+"refine-", now)
-	d.noteRefine(r, events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)})
+	id := newID(runrec.RunPrefix+"refine-", d.Now())
+	ev := events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)}
+	if took == pipeline.TurnRefine {
+		ev.Detail = pipeline.RefineTurn
+	}
+	d.noteRefine(r, ev)
 	d.startPlanning(r, func(ctx context.Context) {
-		d.refine(ctx, r, id, ws, brief, all, slots)
+		d.refine(ctx, r, id, ws, due.brief, due.all, due.slots)
 	})
 }
 
