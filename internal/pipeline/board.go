@@ -35,8 +35,8 @@ const DoneFor = 7 * 24 * time.Hour
 
 // Column is the state bead b, with state s, is in at now; dropFailed says a
 // drop of it failed. "" is none: epics are only names on their beads, and a
-// bead closed longer than DoneFor has left the board. A shaped bead must be
-// the bead as bd show returns it, so its bar is checked whole.
+// bead closed longer than DoneFor has left the board. A shaped bead must
+// carry its full text (ListFull or Show), so its bar is checked whole.
 func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	switch {
 	case b.Type == "epic":
@@ -105,9 +105,12 @@ type BoardBead struct {
 	Ready      bool   `json:"ready,omitempty"`  // the planner judged it ready
 	// Shaped: refinement made it ready too, so it joins the queue by itself
 	// unless it names a risk.
-	Shaped bool   `json:"shaped,omitempty"`
-	Parent string `json:"parent,omitempty"` // its epic
-	Epic   string `json:"epic,omitempty"`   // its epic's title
+	Shaped bool `json:"shaped,omitempty"`
+	// SetAside: the lead said Not now to it, so it waits for them to queue
+	// it even when shaped.
+	SetAside bool   `json:"setAside,omitempty"`
+	Parent   string `json:"parent,omitempty"` // its epic
+	Epic     string `json:"epic,omitempty"`   // its epic's title
 	// Questions counts the planner's questions waiting for the lead.
 	// Replanning: the planner is replanning it with the lead's answers;
 	// ReplanFailed is why the latest replan failed.
@@ -184,7 +187,7 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "With the planner", ToneQuiet, false
 	case v.StaleLater:
 		return "Not now · 2+ weeks", ToneQuiet, false
-	case v.Column == ColLater && b.Has(beadtype.SetAside):
+	case v.Column == ColLater && v.SetAside:
 		return "You said not now", ToneQuiet, false
 	case v.Column == ColLater && v.Shaped:
 		return "Waits for room", ToneQuiet, false
@@ -210,14 +213,14 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	return "", "", false
 }
 
-// Board is b as the board shows it in column col at now. b must be the bead as
-// bd show returns it when it is ready, deferred or set aside, so that
+// Board is b as the board shows it in column col at now. b must carry its
+// full text (ListFull or Show) when it is ready, deferred or set aside, so that
 // QueueStage checks the whole bar and Seen is the hash Queue and guarded
 // Drop compare.
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
-		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
@@ -230,7 +233,7 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 		if err == nil && StaleLater(b, s, now) {
 			v.StaleLater, v.Seen = true, Hash(b)
 		}
-		v.CanLater = b.Status != beadtype.StatusDeferred && !b.Has(beadtype.SetAside) && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
+		v.CanLater = b.Status != beadtype.StatusDeferred && !v.SetAside && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
 		// Queue it on a Later bead that is not shaped asks for it once it is
 		// (Requestable).
 		if err == nil && col == ColLater && Requestable(b, s) {
