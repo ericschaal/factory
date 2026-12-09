@@ -22,9 +22,7 @@ type Slots struct {
 	Repo   int // free under this repo's cap
 }
 
-// Schedule picks the candidates to start, in order. Work already in flight
-// goes first (reviews, then changes), then new work in the order it was
-// filed: fair share is decided when a bead joins the queue (AutoQueue),
+// Schedule picks the candidates to start, in StartOrder: fair share is decided when a bead joins the queue (AutoQueue),
 // which holds about one bead per slot. A new bead
 // does not start while another bead with the same area: label is in flight
 // (a run holds it, or it has a PR that has not merged): overlapping work
@@ -39,18 +37,7 @@ func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candida
 	if free <= 0 {
 		return nil
 	}
-	rank := func(c Candidate) int {
-		switch c.Bead.Stage() {
-		case beadtype.StageReview:
-			return 0
-		case beadtype.StageChanges:
-			return 1
-		}
-		return 2
-	}
-	slices.SortStableFunc(cands, func(a, b Candidate) int {
-		return cmp.Or(cmp.Compare(rank(a), rank(b)), intakeOrder(a.Bead, b.Bead))
-	})
+	slices.SortStableFunc(cands, func(a, b Candidate) int { return StartOrder(a.Bead, b.Bead) })
 	busy := map[string]bool{}
 	for a := range busyAreas {
 		busy[a] = true
@@ -70,6 +57,22 @@ func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candida
 		out = append(out, c)
 	}
 	return out
+}
+
+// StartOrder is the order Schedule starts beads in: work already in flight
+// first (reviews, then changes), then new work in the order it was filed.
+func StartOrder(a, b *beadtype.Bead) int {
+	return cmp.Or(cmp.Compare(startRank(a), startRank(b)), intakeOrder(a, b))
+}
+
+func startRank(b *beadtype.Bead) int {
+	switch b.Stage() {
+	case beadtype.StageReview:
+		return 0
+	case beadtype.StageChanges:
+		return 1
+	}
+	return 2
 }
 
 // BusyAreas maps each area with a PR in flight to the lowest ID of a bead
