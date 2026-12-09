@@ -525,7 +525,7 @@ func TestE2ENoChecksUpdatesTheBranch(t *testing.T) {
 	if h.show(id).Stage() != beads.StageCI {
 		t.Fatalf("moved before NoChecksAfter: %s", h.show(id).Stage())
 	}
-	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	h.d.SetNow(func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) })
 	h.until("merged", 30, h.closed(id))
 	evs, _ := events.Read(events.Path(h.repo))
 	restarts := 0
@@ -638,7 +638,7 @@ func TestE2ENoChecksRetriesAFailedUpdate(t *testing.T) {
 	h.gh.mu.Lock()
 	h.gh.updateErr = "HTTP 502: Bad Gateway"
 	h.gh.mu.Unlock()
-	h.d.Now = func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) }
+	h.d.SetNow(func() time.Time { return time.Now().Add(pipeline.NoChecksAfter + time.Minute) })
 	stalled := func() int {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeStalled })
 	}
@@ -1601,7 +1601,7 @@ func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 	}
 
 	start := time.Now()
-	h.d.Now = func() time.Time { return start.Add(pipeline.MergeDeadline + time.Minute) }
+	h.d.SetNow(func() time.Time { return start.Add(pipeline.MergeDeadline + time.Minute) })
 	h.tick()
 	if n := queues(); n != 2 {
 		t.Fatalf("merge asked %d times past the deadline, want 2", n)
@@ -1610,7 +1610,7 @@ func acceptedMergeLeftOpen(t *testing.T, queue bool, event string) {
 		t.Fatalf("escalated with the second merge still inside its deadline: %+v", b)
 	}
 
-	h.d.Now = func() time.Time { return start.Add(2*pipeline.MergeDeadline + 2*time.Minute) }
+	h.d.SetNow(func() time.Time { return start.Add(2*pipeline.MergeDeadline + 2*time.Minute) })
 	h.until("escalated", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 	if n := queues(); n != 2 {
 		t.Errorf("merge asked %d times before escalating, want 2", n)
@@ -1666,7 +1666,7 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	}
 
 	start := time.Now()
-	h.d.Now = func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) }
+	h.d.SetNow(func() time.Time { return start.Add(pipeline.NoChecksAfter + time.Minute) })
 	h.until("restarted with empty commit", 3, func() bool { return h.headOf(id) != updated })
 	restarted := h.headOf(id)
 	if b := h.show(id); b.Has(beads.NeedsHuman) {
@@ -1677,7 +1677,7 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 		t.Fatalf("asked the lead inside the restart's deadline: %v", b.Labels)
 	}
 
-	h.d.Now = func() time.Time { return start.Add(2 * (pipeline.NoChecksAfter + time.Minute)) }
+	h.d.SetNow(func() time.Time { return start.Add(2 * (pipeline.NoChecksAfter + time.Minute)) })
 	h.until("asked", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 	if h.headOf(id) != restarted {
 		t.Errorf("the head moved a second time before the lead was asked")
@@ -1694,18 +1694,18 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	if _, err := Answer(h.ctx, h.r, id, "OK"); err != nil {
 		t.Fatal(err)
 	}
-	h.d.Now = time.Now
+	h.d.SetNow(time.Now)
 	h.tick()
 	if b := h.show(id); b.Has(beads.NeedsHuman) || b.Status != "open" {
 		t.Fatalf("asked again inside the deadline the answer started: %s %v", b.Status, b.Labels)
 	}
 	afterAnswer := time.Now()
-	h.d.Now = func() time.Time { return afterAnswer.Add(pipeline.NoChecksAfter + time.Minute) }
+	h.d.SetNow(func() time.Time { return afterAnswer.Add(pipeline.NoChecksAfter + time.Minute) })
 	h.until("restarted again", 3, func() bool { return h.headOf(id) != restarted })
 	if b := h.show(id); b.Has(beads.NeedsHuman) {
 		t.Fatalf("asked again instead of restarting CI after the answer: %v", b.Labels)
 	}
-	h.d.Now = func() time.Time { return afterAnswer.Add(2 * (pipeline.NoChecksAfter + time.Minute)) }
+	h.d.SetNow(func() time.Time { return afterAnswer.Add(2 * (pipeline.NoChecksAfter + time.Minute)) })
 	h.until("asked again", 3, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 	evs, _ := events.Read(events.Path(h.repo))
 	if n := count(evs, func(e events.Event) bool { return e.Bead == id && e.Event == events.CIRestart }); n != 2 {
@@ -2294,7 +2294,7 @@ func TestE2ECIRunStartsWithTheBaseMergedIn(t *testing.T) {
 	h.gh.mainRun = true
 	h.gh.mu.Unlock()
 	h.tick() // sees main's new head, still running its checks
-	h.d.Now = func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) }
+	h.d.SetNow(func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) })
 	var merge []string
 	h.tweak = func(in contract.ImplementInput, _ agent.Spec, _ *contract.Implement) {
 		if in.Mode == "changes" {
@@ -2326,7 +2326,7 @@ func TestE2EStalledMainStopsHoldingPRs(t *testing.T) {
 	if n := count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }); n != 0 {
 		t.Fatalf("sent to the author while main still runs the check inside its limit")
 	}
-	h.d.Now = func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) }
+	h.d.SetNow(func() time.Time { return time.Now().Add(pipeline.MainRunLimit + time.Minute) })
 	h.until("sent to the author", 5, func() bool {
 		return count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeCI }) > 0
 	})

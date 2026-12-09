@@ -21,8 +21,9 @@ import (
 func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	repo := t.TempDir()
-	d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Now: func() time.Time { return now }, Out: io.Discard,
+	d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Out: io.Discard,
 		Repos: []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}}}
+	d.SetNow(func() time.Time { return now })
 
 	snapshot := &config.Control{Cap: 1, Limits: map[string]config.Limit{
 		"claude": {Until: now.Add(-time.Minute)}, "other": {Until: now.Add(-time.Minute)}}}
@@ -107,10 +108,11 @@ func TestProbeLimits(t *testing.T) {
 			repo := t.TempDir()
 			fb := &fakeBackend{}
 			ws := newFakeWorkspace(t.TempDir())
-			d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Now: func() time.Time { return now }, Out: io.Discard,
+			d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Out: io.Discard,
 				Repos:    []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}},
 				Backends: map[string]agent.Backend{"claude": fb}, Workspace: ws,
 				probedAt: map[string]time.Time{"claude": now.Add(-c.probedAgo)}}
+			d.SetNow(func() time.Time { return now })
 			if c.probe != nil {
 				fb.probe = c.probe(d)
 			}
@@ -188,10 +190,12 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	// bd is missing, so tickRepo logs that it skips the repo: proof it ran.
 	bd := &beads.Client{Dir: repo, Bin: filepath.Join(t.TempDir(), "no-bd")}
 	d := &Dispatcher{Global: &config.Global{}, Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")),
-		Now: func() time.Time { return now }, Out: out,
+		Out:      out,
 		Repos:    []*Repo{{Name: "r", Path: repo, BD: bd, Log: events.Open(repo, "r")}},
 		Backends: map[string]agent.Backend{"claude": fb}, Workspace: newFakeWorkspace(t.TempDir()),
 		probedAt: map[string]time.Time{}}
+	clock := newFakeClock(now)
+	d.SetNow(clock.Now)
 	t.Cleanup(d.stopProbes)
 	if _, err := d.Control.Update(func(c *config.Control) {
 		c.Limits = map[string]config.Limit{
@@ -227,7 +231,7 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	}
 
 	// The next tick, when a probe would be due again, starts none.
-	now = now.Add(LimitCheck)
+	now = clock.Add(LimitCheck)
 	d.Tick(context.Background())
 	if !d.lastTick.Equal(now) {
 		t.Errorf("second tick did not run: last tick %v", d.lastTick)
@@ -274,7 +278,7 @@ func TestShutdownStopsProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Now = func() time.Time { return now }
+	d.SetNow(func() time.Time { return now })
 
 	d.probeLimits(context.Background(), snapshot)
 	<-started
@@ -339,9 +343,11 @@ func TestProbeAfterRestart(t *testing.T) {
 			ctrl := config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 			ws := newFakeWorkspace(t.TempDir())
 			dispatcher := func(fb *fakeBackend) *Dispatcher {
-				return &Dispatcher{Control: ctrl, Now: func() time.Time { return now }, Out: io.Discard,
+				d := &Dispatcher{Control: ctrl, Out: io.Discard,
 					Repos:    []*Repo{{Name: "r", Path: repo, Cfg: cfg, Log: events.Open(repo, "r")}},
 					Backends: map[string]agent.Backend{"agy": fb}, Workspace: ws, probedAt: map[string]time.Time{}}
+				d.SetNow(func() time.Time { return now })
+				return d
 			}
 			c.set(dispatcher(&fakeBackend{}))
 
