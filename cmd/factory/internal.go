@@ -39,7 +39,7 @@ type hookCmd struct {
 type pretoolCmd struct{}
 
 // Run always prints a reply and exits 0: the reply is the decision.
-func (c pretoolCmd) Run() error {
+func (pretoolCmd) Run() error {
 	return json.NewEncoder(os.Stdout).Encode(agent.PreToolUse(os.Getenv(agent.PolicyEnv), os.Stdin))
 }
 
