@@ -49,7 +49,7 @@ func TestFollowupFailureStillActs(t *testing.T) {
 				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) }}
 			var out bytes.Buffer
 			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &out)
-			d.Now = func() time.Time { return time.Unix(0, 0) }
+			d.SetNow(func() time.Time { return time.Unix(0, 0) })
 			v := pipeline.View{Bead: &beads.Bead{ID: "t-1", Title: "flaky", Status: "open"}, PR: &github.PR{URL: "pr", HeadRefOid: "h1"}}
 
 			d.act(context.Background(), r, v, pipeline.WithFollowups{Head: "h1", Beads: []runrec.Bead{flakyBead("t-1")}, Then: pipeline.ReadyToMerge{Head: "h1"}})
@@ -274,7 +274,7 @@ exit 1
 			var out bytes.Buffer
 			d := New(&config.Global{RepoCap: 2}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &out)
 			d.Workspace = newFakeWorkspace(t.TempDir())
-			d.Now = func() time.Time { return time.Unix(0, 0) }
+			d.SetNow(func() time.Time { return time.Unix(0, 0) })
 
 			d.tickRepo(context.Background(), r, &config.Control{Cap: 2})
 
@@ -743,7 +743,7 @@ exit 1
 			r := &Repo{Name: "demo", Path: dir, Cfg: cfg, BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
 			d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
 			d.Workspace = newFakeWorkspace(t.TempDir())
-			d.Now = func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) }
+			d.SetNow(func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) })
 
 			d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
 
@@ -801,7 +801,7 @@ func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
 	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
 	d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	d.Now = func() time.Time { return now }
+	d.SetNow(func() time.Time { return now })
 
 	b := &beads.Bead{ID: "t-1", Title: "Approved PR", Status: "open", Labels: []string{beads.StageMerge}}
 	v, err := r.observe(context.Background(), b, true)
@@ -831,7 +831,7 @@ func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
 func TestOwnRecord(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
 	d := New(&config.Global{}, nil, nil, nil, nil)
-	d.Now = func() time.Time { return now }
+	d.SetNow(func() time.Time { return now })
 
 	w := d.ownRecord(runrec.ModeRerun, beads.StageCI)
 	wantPrefix := runrec.RunPrefix + "dispatch-20261207T123000Z-"
@@ -884,7 +884,7 @@ func TestObserveAndDecide(t *testing.T) {
 	cfg.Models.Implement = config.ModelList{"claude:sonnet"}
 	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
 	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
-	d.Now = func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) }
+	d.SetNow(func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) })
 
 	queued := []beads.Bead{
 		{ID: "t-impl", Title: "Start candidate", Status: "open", Labels: []string{beads.StageImplement}},
@@ -978,7 +978,7 @@ exit 1
 	r := &Repo{Name: "demo", Path: dir, Cfg: config.DefaultRepo(), BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
 	d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 	d.Workspace = newFakeWorkspace(t.TempDir())
-	d.Now = func() time.Time { return now }
+	d.SetNow(func() time.Time { return now })
 
 	d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
 
@@ -1101,7 +1101,7 @@ exit 1
 			}
 			d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, n, &bytes.Buffer{})
 			d.Workspace = newFakeWorkspace(t.TempDir())
-			d.Now = func() time.Time { return now }
+			d.SetNow(func() time.Time { return now })
 
 			d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
 
@@ -1195,7 +1195,7 @@ func TestRestartChecksEmptyCommitErrors(t *testing.T) {
 				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
 			}
 			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
-			d.Now = func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }
+			d.SetNow(func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) })
 			v := pipeline.View{
 				Bead: &beads.Bead{ID: id, Title: "Err", Status: "open", Labels: []string{beads.StageMerge}},
 				PR:   pr,

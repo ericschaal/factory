@@ -63,7 +63,7 @@ func TestWriteDigestBeadsError(t *testing.T) {
 	var out bytes.Buffer
 	be := &digestAskBackend{answer: "## Shipped\nMerged PR #7.\n\n## In flight\nNone."}
 	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, &out)
-	d.Now = func() time.Time { return now }
+	d.SetNow(func() time.Time { return now })
 
 	dg := d.writeDigest(context.Background(), r, now.Local())
 	if dg == nil {
@@ -187,7 +187,7 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 	}
 	var out bytes.Buffer
 	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
-	d.Now = func() time.Time { return now }
+	d.SetNow(func() time.Time { return now })
 
 	got, err := d.digestBeads(context.Background(), r, now)
 	if err != nil {

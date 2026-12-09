@@ -82,7 +82,7 @@ func (a *askBackend) Ask(_ context.Context, _, _, prompt, schema string) (string
 	return a.answer, nil
 }
 
-func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBackend, *time.Time) {
+func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBackend, *fakeClock) {
 	t.Helper()
 	now := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
 	var repos []*Repo
@@ -102,20 +102,21 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBacke
 	be := &askBackend{answer: answer}
 	d := New(&config.Global{RetroIssues: "o/factory"}, repos, map[string]agent.Backend{"claude": be}, nil, nil)
 	d.Tracker = tr
-	d.Now = func() time.Time { return now }
-	return d, tr, be, &now
+	clock := newFakeClock(now)
+	d.SetNow(clock.Now)
+	return d, tr, be, clock
 }
 
 func TestRetro(t *testing.T) {
 	answer := `{"findings":[{"key":"asks-too-much","title":"Agents ask @ericschaal too much","problem":"p","check":"k","items":["factory-1"]}]}`
-	d, tr, be, now := retroRig(t, answer)
+	d, tr, be, clock := retroRig(t, answer)
 	ctx := context.Background()
 
 	next, err := d.runRetro(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tr.issues) != 1 || tr.labels != 1 || !next.Equal(now.Add(24*time.Hour)) {
+	if len(tr.issues) != 1 || tr.labels != 1 || !next.Equal(clock.Now().Add(24*time.Hour)) {
 		t.Fatalf("issues %+v, labels %d, next %v", tr.issues, tr.labels, next)
 	}
 	is := tr.issues[0]
@@ -128,18 +129,18 @@ func TestRetro(t *testing.T) {
 	}
 
 	// Within the day the marker on GitHub says it ran: no model call.
-	*now = now.Add(time.Hour)
-	if next, err = d.runRetro(ctx); err != nil || !next.Equal(now.Add(23*time.Hour)) || len(be.prompts) != 1 {
+	clock.Add(time.Hour)
+	if next, err = d.runRetro(ctx); err != nil || !next.Equal(clock.Now().Add(23*time.Hour)) || len(be.prompts) != 1 {
 		t.Errorf("a second run within the day: next %v, err %v, prompts %d", next, err, len(be.prompts))
 	}
 
 	// A day later, new friction on the same pattern is a comment, not a
 	// second issue; friction already reported is no reason to ask.
-	*now = now.Add(24 * time.Hour)
+	clock.Add(24 * time.Hour)
 	if _, err = d.runRetro(ctx); err != nil || len(be.prompts) != 1 {
 		t.Errorf("no new friction still asked the model: err %v, prompts %d", err, len(be.prompts))
 	}
-	if err := d.Repos[0].Log.Add(events.Event{Time: now.Add(-time.Hour), Bead: "factory-2", Event: events.Escalated}); err != nil {
+	if err := d.Repos[0].Log.Add(events.Event{Time: clock.Now().Add(-time.Hour), Bead: "factory-2", Event: events.Escalated}); err != nil {
 		t.Fatal(err)
 	}
 	be.answer = `{"findings":[{"key":"asks-too-much","title":"again","problem":"Once more.","items":["factory-2"]}]}`
@@ -157,7 +158,7 @@ func TestRetro(t *testing.T) {
 	if got := d.retroToday(ctx); len(got) != 1 || got[0].URL != is.URL {
 		t.Errorf("retroToday = %+v", got)
 	}
-	n := digestNotice(nil, d.retroToday(ctx), *now).Message().Text
+	n := digestNotice(nil, d.retroToday(ctx), clock.Now()).Message().Text
 	if !strings.Contains(n, "Retro: "+is.Title+" "+is.URL) {
 		t.Errorf("digest notice:\n%s", n)
 	}
@@ -175,10 +176,10 @@ func TestRetroOff(t *testing.T) {
 
 // A failed retro tries again in an hour, not on the next tick.
 func TestRetroRetry(t *testing.T) {
-	d, _, _, now := retroRig(t, "not json")
+	d, _, _, clock := retroRig(t, "not json")
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
-	if !d.retro.next.Equal(now.Add(retroRetry)) {
+	if !d.retro.next.Equal(clock.Now().Add(retroRetry)) {
 		t.Errorf("next = %v, want an hour on", d.retro.next)
 	}
 }

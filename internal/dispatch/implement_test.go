@@ -178,7 +178,7 @@ func applyEnv(t *testing.T, bdScript string) (*Dispatcher, *Repo, *fakeWorkspace
 		Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
 	d := New(&config.Global{}, []*Repo{r}, nil, n, &out)
 	d.Workspace = ws
-	d.Now = func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) }
+	d.SetNow(func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) })
 	return d, r, ws, n, logFile
 }
 
