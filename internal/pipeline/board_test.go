@@ -139,14 +139,16 @@ func TestBoardCanQueue(t *testing.T) {
 		col      string
 		want     bool
 		setAside bool
+		shaped   bool
 	}{
-		{"shaped, waiting for room", shaped, ColLater, true, false},
-		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true, true},
-		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true, true},
-		{"not shaped, deferred", with(raw, "deferred"), ColLater, true, false},
-		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true, true},
-		{"being shaped", raw, ColShaping, false, false},
-		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true},
+		{"shaped, waiting for room", shaped, ColLater, true, false, true},
+		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true, true, false},
+		{"ready and refined, deferred", with(shaped, "deferred"), ColLater, true, false, false},
+		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true, true, false},
+		{"not shaped, deferred", with(raw, "deferred"), ColLater, true, false, false},
+		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true, true, false},
+		{"being shaped", raw, ColShaping, false, false, false},
+		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := Board(&c.b, c.col, now)
@@ -155,6 +157,9 @@ func TestBoardCanQueue(t *testing.T) {
 			}
 			if v.SetAside != c.setAside {
 				t.Errorf("SetAside = %v, want %v", v.SetAside, c.setAside)
+			}
+			if v.Shaped != c.shaped {
+				t.Errorf("Shaped = %v, want %v", v.Shaped, c.shaped)
 			}
 			if v.CanQueue && v.Seen != Hash(&c.b) {
 				t.Errorf("Seen = %q, want its hash", v.Seen)
@@ -355,6 +360,7 @@ func TestSignal(t *testing.T) {
 		{"filed, nothing asked", beadtype.Bead{Status: "open"}, "", "", false},
 		{"you said not now", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.SetAside}}, "You said not now", ToneQuiet, false},
 		{"set aside by refinement", beadtype.Bead{Status: "deferred"}, "Set aside", ToneQuiet, false},
+		{"ready and refined, deferred", func() beadtype.Bead { b := with(ready, Refined); b.Status = "deferred"; return b }(), "Set aside", ToneQuiet, false},
 		{"stale", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-StaleLaterFor)}, "Not now · 2+ weeks", ToneQuiet, false},
 		{"stale dropping", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: now.Add(-StaleLaterFor)}, "Dropping", ToneQuiet, false},
 		{"queued", with(ready, beadtype.StageImplement), "", "", false},

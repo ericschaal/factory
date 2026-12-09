@@ -32,7 +32,8 @@ test("rereads", async (t) => {
 
 test("queueCopy", async (t) => {
   const cases: [string, Bead, string, string][] = [
-    ["shaped, waiting for room", onBoard({ canQueue: true }), "Shaped, waiting for room", "It joins the queue on its turn. Queue it puts it in now."],
+    ["shaped, waiting for room", onBoard({ canQueue: true, meetsBar: true, shaped: true }), "Shaped, waiting for room", "It joins the queue on its turn. Queue it puts it in now."],
+    ["meets the bar, not shaped", onBoard({ canQueue: true, meetsBar: true }), "Waiting for you", "It meets the bar but does not join the queue by itself. Queue it puts it in now."],
     ["shaped, set aside", onBoard({ canQueue: true, setAside: true }), "Set aside until you queue it", "You said not now, so it waits for you. Queue it puts it in now."],
     ["adopts a branch", onBoard({ canQueue: true, needs: true, column: "needs-you" }), "It adopts a branch", "Queueing it finds or opens the branch's PR."],
   ];

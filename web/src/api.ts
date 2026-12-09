@@ -16,6 +16,8 @@ export type Bead = {
   dropFailed?: boolean;
   holder?: string;
   ready?: boolean;
+  // It joins the queue on its turn unless it names a risk or adopts a branch.
+  shaped?: boolean;
   // The lead said Not now to it: it waits for them to queue it.
   setAside?: boolean;
   meetsBar?: boolean;

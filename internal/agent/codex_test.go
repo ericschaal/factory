@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -253,6 +254,76 @@ func TestMarkThreadTotal(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
 		t.Errorf("a thread no other log has: stat %v, want no log", err)
+	}
+}
+
+// threadTotal reads the other logs newest first and stops at the first with
+// a completed turn on the thread, so an older log, even one claiming a larger
+// total, is not read.
+func TestThreadTotal(t *testing.T) {
+	const thread = "01a255a3-7421-7d50-817c-28ace3939554"
+	turns := func(id string, input int64) string {
+		return `{"type":"thread.started","thread_id":"` + id + `"}
+{"type":"turn.started"}
+{"type":"turn.completed","usage":{"input_tokens":` + strconv.FormatInt(input, 10) + `,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1}}
+`
+	}
+	// A resume that failed before its first turn: the marker and no turn.
+	marked := `{"type":"factory.thread_total","thread_id":"` + thread + `","usage":{"input_tokens":5,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1}}
+{"type":"thread.started","thread_id":"` + thread + `"}
+`
+	other := turns("01a255a3-0000-7000-8000-000000000000", 900)
+	type log struct {
+		name, body string
+		age        time.Duration // before now
+	}
+	cases := []struct {
+		name string
+		logs []log
+		want int64 // input tokens; 0 for none found
+	}{
+		{"in no other log", []log{{"a.log", other, time.Hour}}, 0},
+		{"in one older log", []log{{"a.log", turns(thread, 100), 2 * time.Hour}, {"b.log", other, time.Hour}}, 100},
+		{"newest has the largest", []log{
+			{"c.log", turns(thread, 100), 3 * time.Hour},
+			{"a.log", turns(thread, 300), time.Hour},
+			{"b.log", turns(thread, 200), 2 * time.Hour},
+		}, 300},
+		{"older not read", []log{
+			{"a.log", turns(thread, 10_000), 2 * time.Hour},
+			{"b.log", turns(thread, 300), time.Hour},
+		}, 300},
+		{"newest has no completed turn", []log{
+			{"a.log", turns(thread, 200), 2 * time.Hour},
+			{"b.log", marked, time.Hour},
+		}, 200},
+	}
+	now := time.Now()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, l := range c.logs {
+				p := filepath.Join(dir, l.name)
+				if err := os.WriteFile(p, []byte(l.body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				mod := now.Add(-l.age)
+				if err := os.Chtimes(p, mod, mod); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := filepath.Join(dir, "run.log")
+			if err := os.WriteFile(run, []byte(turns(thread, 50_000)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			total, ok, err := threadTotal(run, thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != (c.want != 0) || total.Input != c.want {
+				t.Errorf("threadTotal = %+v, %v, want input %d", total, ok, c.want)
+			}
+		})
 	}
 }
 
