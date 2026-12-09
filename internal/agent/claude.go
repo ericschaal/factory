@@ -412,6 +412,20 @@ func addTokens(u *agentrun.Usage, input, output, cacheRead, cacheWrite int64) {
 	u.CacheWrite += cacheWrite
 }
 
+// claudeLog is what parseLog has read of a stream-json log so far.
+type claudeLog struct {
+	last          *resultLine
+	rejectedUntil int64 // reset time of the last rejected rate_limit_event
+	// Non-JSON lines (stderr): the turn that ended in the last result's, and
+	// those since, from the start of a resumed turn when one has started.
+	before, plain []string
+	// A resumed turn has started since the last result and not ended.
+	open bool
+	// The assistant messages since the last result, by id: a turn that was
+	// stopped leaves only these.
+	unreported map[string]messageUsage
+}
+
 // parseLog reads a run's stream-json log and fills in the result fields.
 func parseLog(path string, r *agentrun.Result, now time.Time) {
 	f, err := os.Open(path)
@@ -419,115 +433,41 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		return
 	}
 	defer f.Close()
-	var last *resultLine
-	var rejectedUntil int64 // reset time of the last rejected rate_limit_event
-	// Non-JSON lines (stderr): the turn that ended in the last result's, and
-	// those since, from the start of a resumed turn when one has started.
-	var before, plain []string
-	// A resumed turn has started since the last result and not ended.
-	open := false
-	// The assistant messages since the last result, by id: a turn that was
-	// stopped leaves only these.
-	unreported := map[string]messageUsage{}
+	l := claudeLog{unreported: map[string]messageUsage{}}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
-		ln := sc.Bytes()
-		if len(ln) > 0 && ln[0] == '{' {
-			var rl resultLine
-			if json.Unmarshal(ln, &rl) == nil {
-				switch {
-				case rl.Type == "result":
-					last, open = &rl, false
-					before, plain = plain, nil
-					for _, m := range rl.Since {
-						r.Usage.CostUSD += m.CostUSD
-						addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
-					}
-					clear(unreported)
-				case rl.Type == "assistant" && rl.Message != nil:
-					unreported[rl.Message.ID] = rl.Message.Usage
-				case rl.Type == "system" && rl.Subtype == "init":
-					// A resumed turn appends to the log: judge it on its own.
-					rejectedUntil = 0
-					// Its stderr starts here: what came after the last result
-					// was the previous turn's.
-					if last != nil {
-						open, plain = true, nil
-					}
-					if rl.Model != "" {
-						r.Model = rl.Model
-					}
-					// A turn stopped before its result leaves its session here.
-					if rl.SessionID != "" {
-						r.SessionID = rl.SessionID
-					}
-				case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
-					rejectedUntil = rl.RateLimitInfo.ResetsAt
-				}
-			}
-			continue
-		}
-		if s := strings.TrimSpace(string(ln)); s != "" {
-			plain = append(plain, s)
-			if len(plain) > 20 {
-				plain = plain[1:]
-			}
-		}
+		l.line(sc.Bytes(), r)
 	}
-	for _, m := range unreported {
+	for _, m := range l.unreported {
 		r.Usage.Unpriced = true
 		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
 	}
 	resumeFailed := false
-	if last != nil {
+	if last := l.last; last != nil {
 		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
 		// A resumed run appends to the same log: only the last result counts.
 		r.Structured = nil
 		if len(last.Structured) > 0 && string(last.Structured) != "null" {
 			r.Structured = last.Structured
 		}
-		for _, e := range last.Errors {
-			if strings.Contains(e, "No conversation found") {
-				resumeFailed = true
-			}
-		}
+		resumeFailed = slices.ContainsFunc(last.Errors, noConversation)
 	}
 	// The run is judged on its last turn: one still open after the last
 	// result, or the one that ended in it. A turn that succeeded is never a
 	// limit, whatever a hook or a tool printed.
-	final := last
-	if open {
+	final := l.last
+	if l.open {
 		final = nil
 	}
 	var limit *agentrun.LimitError
 	if final == nil || final.IsError {
-		candidates := plain
+		lines := l.plain
 		if final != nil {
-			candidates = slices.Concat(before, plain, final.Errors, []string{final.Result})
+			lines = slices.Concat(l.before, l.plain, final.Errors, []string{final.Result})
 		}
-		for _, c := range candidates {
-			if strings.Contains(c, "No conversation found") {
-				resumeFailed = true
-			}
-			if isLimit(c) {
-				limit = &agentrun.LimitError{Line: c, Reset: limitReset(c, now)}
-			}
-		}
-		// The typed fields are the contract; the wording above is a fallback
-		// for stderr and older CLIs.
-		if final != nil && final.APIErrorType == "rate_limit_error" {
-			reset := time.Time{}
-			if limit != nil {
-				reset = limit.Reset
-			}
-			if rejectedUntil > 0 {
-				reset = time.Unix(rejectedUntil, 0)
-			} else if reset.IsZero() {
-				reset = limitReset(final.Result, now)
-			}
-			limit = &agentrun.LimitError{Line: final.Result, Reset: reset}
-		}
+		resumeFailed = resumeFailed || slices.ContainsFunc(lines, noConversation)
+		limit = l.limit(final, lines, now)
 	}
 	var errs []error
 	if resumeFailed {
@@ -539,6 +479,95 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 	}
 	r.Err = errors.Join(errs...)
 }
+
+// line reads one line of the log: a stream-json event, or stderr.
+func (l *claudeLog) line(ln []byte, r *agentrun.Result) {
+	if len(ln) > 0 && ln[0] == '{' {
+		var rl resultLine
+		if json.Unmarshal(ln, &rl) == nil {
+			l.event(&rl, r)
+		}
+		return
+	}
+	if s := strings.TrimSpace(string(ln)); s != "" {
+		l.plain = append(l.plain, s)
+		if len(l.plain) > 20 {
+			l.plain = l.plain[1:]
+		}
+	}
+}
+
+func (l *claudeLog) event(rl *resultLine, r *agentrun.Result) {
+	switch {
+	case rl.Type == "result":
+		l.result(rl, r)
+	case rl.Type == "assistant" && rl.Message != nil:
+		l.unreported[rl.Message.ID] = rl.Message.Usage
+	case rl.Type == "system" && rl.Subtype == "init":
+		l.init(rl, r)
+	case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
+		l.rejectedUntil = rl.RateLimitInfo.ResetsAt
+	}
+}
+
+// result ends a turn, and adds what it used to r.
+func (l *claudeLog) result(rl *resultLine, r *agentrun.Result) {
+	l.last, l.open = rl, false
+	l.before, l.plain = l.plain, nil
+	for _, m := range rl.Since {
+		r.Usage.CostUSD += m.CostUSD
+		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
+	}
+	clear(l.unreported)
+}
+
+// init starts a turn.
+func (l *claudeLog) init(rl *resultLine, r *agentrun.Result) {
+	// A resumed turn appends to the log: judge it on its own.
+	l.rejectedUntil = 0
+	// Its stderr starts here: what came after the last result
+	// was the previous turn's.
+	if l.last != nil {
+		l.open, l.plain = true, nil
+	}
+	if rl.Model != "" {
+		r.Model = rl.Model
+	}
+	// A turn stopped before its result leaves its session here.
+	if rl.SessionID != "" {
+		r.SessionID = rl.SessionID
+	}
+}
+
+// limit is the usage or rate limit that ended the last turn, nil if none:
+// final is its result, nil when it has none, and lines are its error lines.
+func (l *claudeLog) limit(final *resultLine, lines []string, now time.Time) *agentrun.LimitError {
+	var limit *agentrun.LimitError
+	for _, c := range lines {
+		if isLimit(c) {
+			limit = &agentrun.LimitError{Line: c, Reset: limitReset(c, now)}
+		}
+	}
+	// The typed fields are the contract; the wording above is a fallback
+	// for stderr and older CLIs.
+	if final == nil || final.APIErrorType != "rate_limit_error" {
+		return limit
+	}
+	reset := time.Time{}
+	if limit != nil {
+		reset = limit.Reset
+	}
+	if l.rejectedUntil > 0 {
+		reset = time.Unix(l.rejectedUntil, 0)
+	} else if reset.IsZero() {
+		reset = limitReset(final.Result, now)
+	}
+	return &agentrun.LimitError{Line: final.Result, Reset: reset}
+}
+
+// noConversation reports whether an error line of Claude Code says the
+// session to resume does not exist.
+func noConversation(s string) bool { return strings.Contains(s, "No conversation found") }
 
 var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your (?:[\w-]+ )?limit|limit reached|limit will reset|out of extra usage)`)
 

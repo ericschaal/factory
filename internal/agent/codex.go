@@ -458,16 +458,7 @@ const noRollout = "no rollout found for thread id"
 // less its total before the log, which markThreadTotal wrote.
 // Codex reports no cost, so usage is marked NoPrice.
 func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
-	var (
-		text   string // the last turn's final agent message
-		failed string // why the last turn failed, if it did
-		turned bool   // a turn has ended
-		// since the last turn that completed: stderr lines and error events
-		since  []string
-		thread string
-		usage  = map[string]codexUsage{}
-		before = map[string]codexUsage{} // a thread's total before this log
-	)
+	l := codexLog{usage: map[string]codexUsage{}, before: map[string]codexUsage{}}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -475,63 +466,24 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		var e codexEvent
 		if len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
 			if s := strings.TrimSpace(string(ln)); s != "" && !strings.HasPrefix(s, factoryNote) {
-				since = append(since, s)
+				l.since = append(l.since, s)
 			}
 			continue
 		}
-		switch e.Type {
-		case "thread.started":
-			text, failed, turned = "", "", false
-			thread = e.ThreadID
-			r.SessionID = thread
-		case "turn.started":
-			text, failed, turned = "", "", false
-		case "item.completed":
-			if e.Item != nil && e.Item.Type == "agent_message" {
-				text = e.Item.Text
-			}
-		case "turn.completed":
-			turned, since = true, nil
-			if e.Usage != nil {
-				usage[thread] = *e.Usage
-			}
-		case threadTotalEvent:
-			if _, ok := before[e.ThreadID]; !ok && e.Usage != nil {
-				before[e.ThreadID] = *e.Usage
-			}
-		case "turn.failed":
-			turned, failed = true, "the turn failed"
-			if e.Error != nil && e.Error.Message != "" {
-				failed = e.Error.Message
-				since = append(since, failed)
-			}
-		case "error":
-			if e.Message != "" {
-				since = append(since, e.Message)
-			}
-		}
+		l.event(e, r)
 	}
-	var u agentrun.Usage
-	for id, t := range usage {
-		b := before[id]
-		u.Input += t.Input - t.Cached - (b.Input - b.Cached)
-		u.CacheRead += t.Cached - b.Cached
-		u.CacheWrite += t.CacheWrite - b.CacheWrite
-		u.Output += t.Output - b.Output
+	r.Usage = l.used()
+	r.IsError = l.failed != ""
+	r.Text, r.Structured = l.text, nil
+	if l.failed != "" && l.text == "" {
+		r.Text = l.failed
 	}
-	u.NoPrice = u != (agentrun.Usage{})
-	r.Usage = u
-	r.IsError = failed != ""
-	r.Text, r.Structured = text, nil
-	if failed != "" && text == "" {
-		r.Text = failed
-	}
-	if turned && failed == "" {
-		r.Structured = typedResult(text)
+	if l.turned && l.failed == "" {
+		r.Structured = typedResult(l.text)
 	}
 	var errs []error
 	var limit *agentrun.LimitError
-	for _, s := range since {
+	for _, s := range l.since {
 		if strings.Contains(s, noRollout) && !slices.Contains(errs, agentrun.ErrSessionNotFound) {
 			// The resume started no thread: the turn before it is not this
 			// run's result.
@@ -546,6 +498,66 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
+}
+
+// codexLog is what parseCodexLog has read of a log so far.
+type codexLog struct {
+	text   string // the last turn's final agent message
+	failed string // why the last turn failed, if it did
+	turned bool   // a turn has ended
+	// since the last turn that completed: stderr lines and error events
+	since  []string
+	thread string
+	usage  map[string]codexUsage // a thread's last count
+	before map[string]codexUsage // a thread's total before this log
+}
+
+func (l *codexLog) event(e codexEvent, r *agentrun.Result) {
+	switch e.Type {
+	case "thread.started":
+		l.text, l.failed, l.turned = "", "", false
+		l.thread = e.ThreadID
+		r.SessionID = l.thread
+	case "turn.started":
+		l.text, l.failed, l.turned = "", "", false
+	case "item.completed":
+		if e.Item != nil && e.Item.Type == "agent_message" {
+			l.text = e.Item.Text
+		}
+	case "turn.completed":
+		l.turned, l.since = true, nil
+		if e.Usage != nil {
+			l.usage[l.thread] = *e.Usage
+		}
+	case threadTotalEvent:
+		if _, ok := l.before[e.ThreadID]; !ok && e.Usage != nil {
+			l.before[e.ThreadID] = *e.Usage
+		}
+	case "turn.failed":
+		l.turned, l.failed = true, "the turn failed"
+		if e.Error != nil && e.Error.Message != "" {
+			l.failed = e.Error.Message
+			l.since = append(l.since, l.failed)
+		}
+	case "error":
+		if e.Message != "" {
+			l.since = append(l.since, e.Message)
+		}
+	}
+}
+
+// used is what the log's own turns used.
+func (l *codexLog) used() agentrun.Usage {
+	var u agentrun.Usage
+	for id, t := range l.usage {
+		b := l.before[id]
+		u.Input += t.Input - t.Cached - (b.Input - b.Cached)
+		u.CacheRead += t.Cached - b.Cached
+		u.CacheWrite += t.CacheWrite - b.CacheWrite
+		u.Output += t.Output - b.Output
+	}
+	u.NoPrice = u != (agentrun.Usage{})
+	return u
 }
 
 // typedResult is a final message that is a JSON object, with its null
