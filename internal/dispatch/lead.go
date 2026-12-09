@@ -638,85 +638,106 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool, n
 // bot share it, each with its clock's now. The caller loads each repo's
 // branch rules first (LoadRules).
 func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repos []*Repo, now time.Time) string {
-	var b strings.Builder
-	if c, err := ctrl.Load(); err == nil {
-		state := "running"
-		switch {
-		case !Running():
-			state = "stopped (no factory run)"
-		case c.Paused:
-			state = "paused"
-		}
-		var limits []string
-		for s, l := range pipeline.InForce(c.Limits, now) {
-			limits = append(limits, s+" usage limit until "+l.Until.Local().Format("Mon 15:04"))
-		}
-		slices.Sort(limits)
-		if len(limits) > 0 {
-			state += "; " + strings.Join(limits, ", ")
-		}
-		fmt.Fprintf(&b, "factory: %s, cap %d, auto-merge %v\n", state, c.Cap, g.AutoMerge)
-	}
 	var items []leadItem
 	var rest strings.Builder
 	for _, r := range repos {
 		fmt.Fprintf(&rest, "\n%s\n", r.Name)
-		all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
+		its, err := r.status(ctx, &rest, g.AutoMerge, now)
 		if err != nil {
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
 		}
-		// The beads the tick reads for busy areas, with a working run's.
-		holders := pipeline.AreaHolders(all)
-		// The tick drops deferred beads too, so they show while dropping.
-		deferred, err := r.BD.List(ctx, beads.StatusDeferred, beads.DropRequested)
-		if err != nil {
-			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
-			continue
-		}
-		all = append(all, deferred...)
-		items = append(items, r.needsYou(ctx, all, g.AutoMerge, now)...)
-		prs := make(map[string]string, len(all))
-		for i := range all {
-			if s, err := r.state(ctx, &all[i]); err == nil && s.PR != "" {
-				prs[all[i].ID] = s.PR
-			}
-		}
-		// Only the beads bd ready returns can start (startRuns); the rest of the
-		// queue waits on an open blocker. If the query fails, ready is nil.
-		var isReady map[string]bool
-		if ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview}); err == nil {
-			isReady = make(map[string]bool, len(ready))
-			for _, x := range ready {
-				isReady[x.ID] = true
-			}
-		}
-		st := pipeline.Status(all, prs, isReady, holders)
-		for _, row := range st.Listed {
-			fmt.Fprintf(&rest, "  %-8s %-9s %-14s %q", strings.TrimPrefix(row.Stage, "stage:"), row.Word, row.ID, row.Title)
-			if row.PR != "" {
-				fmt.Fprintf(&rest, "  %s", row.PR)
-			}
-			rest.WriteString("\n")
-		}
-		if st.Slot > 0 {
-			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", st.Slot)
-		}
-		if st.Dep > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) waiting on a dependency\n", st.Dep)
-		}
-		for _, a := range slices.Sorted(maps.Keys(st.Area)) {
-			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
-		}
-		if st.ToApprove > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.ToApprove)
-		}
-		if st.Unplanned > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
+		items = append(items, its...)
+	}
+	out := statusHeader(g, ctrl, now) + "\n" + renderNeedsYou(items) + rest.String()
+	return strings.TrimSpace(out)
+}
+
+// statusHeader is the line on the factory itself; "" when the control state
+// cannot be read.
+func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) string {
+	c, err := ctrl.Load()
+	if err != nil {
+		return ""
+	}
+	state := "running"
+	switch {
+	case !Running():
+		state = "stopped (no factory run)"
+	case c.Paused:
+		state = "paused"
+	}
+	var limits []string
+	for s, l := range pipeline.InForce(c.Limits, now) {
+		limits = append(limits, s+" usage limit until "+l.Until.Local().Format("Mon 15:04"))
+	}
+	slices.Sort(limits)
+	if len(limits) > 0 {
+		state += "; " + strings.Join(limits, ", ")
+	}
+	return fmt.Sprintf("factory: %s, cap %d, auto-merge %v\n", state, c.Cap, g.AutoMerge)
+}
+
+// status writes the repo's beads in the pipeline to w and returns what
+// needs the lead there. On an error, bd could not list the beads and nothing
+// was written.
+func (r *Repo) status(ctx context.Context, w *strings.Builder, autoMerge bool, now time.Time) ([]leadItem, error) {
+	all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
+	if err != nil {
+		return nil, err
+	}
+	// The beads the tick reads for busy areas, with a working run's.
+	holders := pipeline.AreaHolders(all)
+	// The tick drops deferred beads too, so they show while dropping.
+	deferred, err := r.BD.List(ctx, beads.StatusDeferred, beads.DropRequested)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, deferred...)
+	items := r.needsYou(ctx, all, autoMerge, now)
+	prs := make(map[string]string, len(all))
+	for i := range all {
+		if s, err := r.state(ctx, &all[i]); err == nil && s.PR != "" {
+			prs[all[i].ID] = s.PR
 		}
 	}
-	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()
-	return strings.TrimSpace(out)
+	// Only the beads bd ready returns can start (startRuns); the rest of the
+	// queue waits on an open blocker. If the query fails, isReady is nil.
+	var isReady map[string]bool
+	if ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview}); err == nil {
+		isReady = make(map[string]bool, len(ready))
+		for _, x := range ready {
+			isReady[x.ID] = true
+		}
+	}
+	renderStatus(w, pipeline.Status(all, prs, isReady, holders), holders)
+	return items, nil
+}
+
+// renderStatus writes one repo's listed beads, then the counts of the rest.
+func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string]string) {
+	for _, row := range st.Listed {
+		fmt.Fprintf(w, "  %-8s %-9s %-14s %q", strings.TrimPrefix(row.Stage, "stage:"), row.Word, row.ID, row.Title)
+		if row.PR != "" {
+			fmt.Fprintf(w, "  %s", row.PR)
+		}
+		w.WriteString("\n")
+	}
+	if st.Slot > 0 {
+		fmt.Fprintf(w, "  %d more bead(s) waiting for an agent slot\n", st.Slot)
+	}
+	if st.Dep > 0 {
+		fmt.Fprintf(w, "  %d bead(s) waiting on a dependency\n", st.Dep)
+	}
+	for _, a := range slices.Sorted(maps.Keys(st.Area)) {
+		fmt.Fprintf(w, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
+	}
+	if st.ToApprove > 0 {
+		fmt.Fprintf(w, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.ToApprove)
+	}
+	if st.Unplanned > 0 {
+		fmt.Fprintf(w, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
+	}
 }
 
 // approvals are the labels of the lead's approval of every risk: a bead
