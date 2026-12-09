@@ -164,7 +164,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		msg, err := Drop(ctx, r, id, "")
 		return c.Step, msg, err
 	}
-	msg, err := answer(ctx, r, id, c.Text, c.Grant)
+	msg, err := answer(ctx, r, id, c.Text, c.Grants, c.To)
 	return c.Step, msg, err
 }
 
@@ -253,12 +253,13 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 // press of the same answer finds it open and writes nothing. The answer is
 // then left as a comment, for people.
 func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
-	return answer(ctx, r, id, text, "")
+	return answer(ctx, r, id, text, nil, "")
 }
 
-// answer is Answer, adding label grant (if any) to the bead in the same
-// write: an option the factory carries out for the lead.
-func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error) {
+// answer is Answer, adding the labels grants to the bead and moving it to
+// stage to (if any) in the same write: an option the factory carries out
+// for the lead.
+func answer(ctx context.Context, r *Repo, id, text string, grants []string, to string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -272,8 +273,9 @@ func answer(ctx context.Context, r *Repo, id, text, grant string) (string, error
 	}
 	u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen, Remove: []string{beads.NeedsHuman},
 		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})}
-	if grant != "" {
-		u.Add = []string{grant}
+	u.Add = grants
+	if to != "" && b.Stage() != "" && b.Stage() != to {
+		u.Remove, u.Add = append(u.Remove, b.Stage()), append(slices.Clone(grants), to)
 	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {

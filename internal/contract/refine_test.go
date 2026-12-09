@@ -108,7 +108,7 @@ func TestRefineCheck(t *testing.T) {
 		{"ready a size m bead", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Size = "m" })}}}, "only size s"},
 		{"ready with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "ready", Reason: "x", Spec: spec()}}}, "changes CI workflows, which run with the repository's secrets); only the lead's select allows a risk"},
 		{"ready naming ci-workflows risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"ci-workflows"} })}}}, "changes CI workflows, which run with the repository's secrets); only the lead's select allows a risk"},
-		{"ready naming another risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"security"} })}}}, "touches security); only the lead's select allows a risk"},
+		{"ready naming another risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"security"} })}}}, "touches security: auth, secrets or permissions); only the lead's select allows a risk"},
 		{"update with a risk", in, Refine{Moves: []Move{{ID: "r-1", Action: "update", Reason: "x", Spec: spec()}}}, ""},
 		{"update naming ci-workflows risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"ci-workflows"} })}}}, ""},
 		{"update naming another risk", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Risks = []string{"stored-data"} })}}}, ""},

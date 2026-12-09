@@ -76,6 +76,13 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   stuck on main stops holding PRs, and the lead hears of it
   ([`waitChecks`](../internal/pipeline/nochecks.go),
   [`waitForMain`](../internal/pipeline/ci.go)).
+- **The reviewer checks the risks on the real change.** It names every
+  risk the change at the PR's head carries, from the one list the planner
+  uses; one the bead was not allowed stops the merge and asks the lead,
+  whose Approve sends the reviewed head to the merge line and whose Deny
+  drops the bead ([`pipeline.RiskQuestion`](../internal/pipeline/review.go)).
+  The review reads `AGENTS.md` from the base branch, so a PR cannot rewrite
+  its own review's rules.
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
   review by another model than the author's is a second opinion. That is a

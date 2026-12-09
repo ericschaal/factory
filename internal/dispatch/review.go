@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
@@ -67,7 +68,9 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err := d.cloneReview(ctx, r, b.ID, ws, head); err != nil {
 		return nil, nil, err
 	}
-	rules, _, err := r.Git.Show(ctx, head, "AGENTS.md")
+	// The rules come from the base branch, so a PR cannot rewrite its own
+	// review's.
+	rules, _, err := r.Git.Show(ctx, base, "AGENTS.md")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -96,6 +99,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		NextItem:  rh.NextItem,
 		Answer:    s.Answer,
 		Rules:     rules,
+		Allowed:   beadtype.RiskNames(b.Labels),
 		Limit:     d.Timeout,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
@@ -127,9 +131,9 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 
 // cloneReview makes ws a new workspace cloned at head: the mirror gets head
 // as a branch of its own for the clone, so the review sees exactly the head
-// it judges whatever the PR's branch does meanwhile. The rules a run reads
-// (the repo's AGENTS.md; Claude Code loads CLAUDE.md by itself) come from
-// the host repo at head, not from the workspace.
+// it judges whatever the PR's branch does meanwhile. The brief quotes the
+// repo's AGENTS.md from the base branch, in the host repo; Claude Code
+// loads CLAUDE.md by itself, from the clone at head.
 func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head string) error {
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		return err

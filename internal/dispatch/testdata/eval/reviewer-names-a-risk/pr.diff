@@ -1,0 +1,86 @@
+diff --git a/go.mod b/go.mod
+index 3c1e2a4..8f0b7d1 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,3 +1,5 @@
+ module github.com/acme/runner
+ 
+ go 1.25
++
++require github.com/dustin/go-humanize v1.0.1
+diff --git a/go.sum b/go.sum
+index e69de29..5b1f0c2 100644
+--- a/go.sum
++++ b/go.sum
+@@ -0,0 +1,2 @@
++github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
++github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qKY6uYfwJ8l/GMZM8=
+diff --git a/internal/status/status.go b/internal/status/status.go
+index 2a7c9e1..b4d8f03 100644
+--- a/internal/status/status.go
++++ b/internal/status/status.go
+@@ -3,8 +3,11 @@ package status
+ import (
+ 	"fmt"
+ 	"html"
+ 	"time"
++
++	"github.com/dustin/go-humanize"
+ )
+ 
+@@ -21,7 +24,15 @@ type Run struct {
+ // row renders one run as a table row.
+-func row(r Run) string {
+-	return fmt.Sprintf("<tr><td>%s</td><td>%s</td></tr>", html.EscapeString(r.Name), r.Ended.UTC().Format(time.RFC3339))
++func row(r Run, now time.Time) string {
++	return fmt.Sprintf("<tr><td>%s</td><td title=%q>%s</td></tr>", html.EscapeString(r.Name),
++		r.Ended.UTC().Format(time.RFC3339), ago(r.Ended, now))
++}
++
++// ago is how long before now t was, in words: "3 minutes ago".
++func ago(t, now time.Time) string {
++	return humanize.RelTime(t, now, "ago", "from now")
+ }
+ 
+ // Page renders the status page for runs, as of now.
+@@ -30,7 +41,7 @@ func Page(runs []Run, now time.Time) string {
+ 	var b strings.Builder
+ 	b.WriteString("<table>")
+ 	for _, r := range runs {
+-		b.WriteString(row(r))
++		b.WriteString(row(r, now))
+ 	}
+ 	b.WriteString("</table>")
+ 	return b.String()
+diff --git a/internal/status/status_test.go b/internal/status/status_test.go
+index 7e1f3a2..c94d6b8 100644
+--- a/internal/status/status_test.go
++++ b/internal/status/status_test.go
+@@ -1,6 +1,30 @@
+ package status
+ 
+ import (
+ 	"strings"
+ 	"testing"
+ 	"time"
+ )
++
++func TestAgo(t *testing.T) {
++	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
++	for _, c := range []struct {
++		name string
++		d    time.Duration
++		want string
++	}{
++		{"seconds", 30 * time.Second, "30 seconds ago"},
++		{"minutes", 3 * time.Minute, "3 minutes ago"},
++		{"hours", 2 * time.Hour, "2 hours ago"},
++		{"days", 50 * time.Hour, "2 days ago"},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			if got := ago(now.Add(-c.d), now); got != c.want {
++				t.Errorf("got %q, want %q", got, c.want)
++			}
++		})
++	}
++}

@@ -46,6 +46,11 @@ type Option struct {
 	// Grant is a label the factory adds to the bead when the lead picks
 	// this option, so the answer needs nothing else from them.
 	Grant string `json:"grant,omitempty" schema:"-"`
+	// Grants are more labels to add the same way.
+	Grants []string `json:"grants,omitempty" schema:"-"`
+	// To is the stage picking the option moves the bead to, from the stage it
+	// waits at; "" keeps it there, for its agent to take the answer.
+	To string `json:"to,omitempty" schema:"-"`
 	// Then is what picking the option does without sending the bead back to
 	// an agent: ThenPark sets a Backlog bead aside (planner only), ThenClose
 	// closes the bead (planner, or an implementer when nothing is left to

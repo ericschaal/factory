@@ -33,8 +33,11 @@ type Choice struct {
 	// nothing else.
 	Text string
 	Step ChoiceStep
-	// Grant is a label the answer adds to the bead (contract.Option.Grant).
-	Grant string
+	// Grants are the labels the answer adds to the bead
+	// (contract.Option.Grant and Grants).
+	Grants []string
+	// To is the stage the answer moves the bead to (contract.Option.To).
+	To string
 	// Why is the option's choice text when Step is ChoiceClose.
 	Why string
 }
@@ -57,7 +60,10 @@ func Choose(s State, choice string) (c Choice, ok bool) {
 		}
 		c.Text = "Go with " + choice + ": " + o.Choice + "."
 	}
-	c.Grant = o.Grant
+	if o.Grant != "" {
+		c.Grants = append(c.Grants, o.Grant)
+	}
+	c.Grants, c.To = append(c.Grants, o.Grants...), o.To
 	switch {
 	case o.Then == contract.ThenClose:
 		c.Step = ChoiceClose

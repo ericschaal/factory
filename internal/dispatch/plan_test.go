@@ -106,7 +106,7 @@ func TestE2ESelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := Select(h.ctx, h.r, id, "")
-	if err != nil || !strings.Contains(out, "Allowed: it adds a dependency") {
+	if err != nil || !strings.Contains(out, "Allowed: it adds or upgrades a dependency") {
 		t.Fatalf("select: %q, %v", out, err)
 	}
 	b := h.show(id)
