@@ -79,7 +79,7 @@ Some answers need no more planning. When picking an option means nothing
 should be built now, give it `then`: `park` sets the bead aside until the
 lead sends it to you again, and `close` closes it because there is nothing to
 build (already done, no longer wanted). The board does that at once instead
-of sending the bead back to you, so a question like "keep it parked?" or "it
+of sending the bead back to you, so a question like "leave it for later?" or "it
 is already done, close it?" ends with the lead's pick. Only the option that
 ends the work carries `then`: an option that keeps the bead to change
 anything, even a small test, has none, and the planner gets the bead back

@@ -152,8 +152,8 @@ func TestE2EReplan(t *testing.T) {
 		if !b.Has(beads.Replan) || s.ReplanFailed != "" || s.PlanRounds != 1 || strings.Count(s.Answer, "OK, as you recommend") != 1 {
 			t.Errorf("retried: labels %v, state %+v", b.Labels, s)
 		}
-		if _, err := Select(h.ctx, h.r, imp, ""); err == nil {
-			t.Error("selected a bead the planner holds")
+		if _, err := Queue(h.ctx, h.r, imp, ""); err == nil {
+			t.Error("queued a bead the planner holds")
 		}
 		// The lead takes it back before the planner starts.
 		if _, err := CancelReplan(h.ctx, h.r, imp); err != nil {
@@ -164,7 +164,7 @@ func TestE2EReplan(t *testing.T) {
 		}
 	})
 
-	t.Run("an answer that parks, then Plan it", func(t *testing.T) {
+	t.Run("an answer that sets it for later, then Plan it", func(t *testing.T) {
 		later := asking("z", "Archive old runs")
 		later.Questions = []contract.Question{{Proposal: "I'll archive runs older than a year.", Ask: "Archive now?",
 			Options: []contract.Option{{Choice: "Now", Consequence: "smaller history"}, {Choice: "Not now", Consequence: "nothing changes", Then: contract.ThenPark}},
@@ -181,13 +181,13 @@ func TestE2EReplan(t *testing.T) {
 		b := h.show(id)
 		s, _, _ := pipeline.LoadState(b)
 		if b.Status != "deferred" || !b.Has(beads.SetAside) || b.Has(beads.Replan) || len(s.Planning) != 0 || s.PlanRounds != 0 {
-			t.Fatalf("parked: status %s, labels %v, state %+v", b.Status, b.Labels, s)
+			t.Fatalf("later: status %s, labels %v, state %+v", b.Status, b.Labels, s)
 		}
-		if pipeline.Owner(b, s) != pipeline.OwnerParked || pipeline.Sendable(b, s) {
-			t.Errorf("parked by the lead: owner %q, sendable %v", pipeline.Owner(b, s), pipeline.Sendable(b, s))
+		if pipeline.Owner(b, s) != pipeline.OwnerLater || pipeline.Sendable(b, s) {
+			t.Errorf("set for later by the lead: owner %q, sendable %v", pipeline.Owner(b, s), pipeline.Sendable(b, s))
 		}
 		h.be.script = func(sp agent.Spec) script {
-			t.Errorf("a run started for a parked bead: %q", sp.Skill)
+			t.Errorf("a run started for a bead in Later: %q", sp.Skill)
 			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return agentrun.Result{} }
 		}
 		h.tick()
@@ -201,7 +201,7 @@ func TestE2EReplan(t *testing.T) {
 		if !b.Has(beads.Replan) || b.Has(beads.SetAside) || s.Answer != "" || s.PlanRounds != 0 {
 			t.Errorf("sent to plan: labels %v, state %+v", b.Labels, s)
 		}
-		// The planner makes it ready, and the lead selects it, deferred as it
+		// The planner makes it ready, and the lead queues it, deferred as it
 		// was.
 		var brief string
 		h.be.script = func(sp agent.Spec) script {
@@ -219,14 +219,14 @@ func TestE2EReplan(t *testing.T) {
 			t.Errorf("brief:\n%s", brief)
 		}
 		d, _ = board.Bead(h.ctx, id)
-		if !d.Selectable || d.Owner != pipeline.OwnerReady {
-			t.Fatalf("planned from parked: %+v", d.BoardBead)
+		if !d.MeetsBar || d.Owner != pipeline.OwnerReady {
+			t.Fatalf("planned from Later: %+v", d.BoardBead)
 		}
-		if _, err := Select(h.ctx, h.r, id, d.Hash); err != nil {
+		if _, err := Queue(h.ctx, h.r, id, d.Hash); err != nil {
 			t.Fatal(err)
 		}
 		if b := h.show(id); b.Status != "open" || b.Stage() != beads.StageImplement {
-			t.Errorf("selected: status %s, labels %v", b.Status, b.Labels)
+			t.Errorf("queued: status %s, labels %v", b.Status, b.Labels)
 		}
 	})
 
@@ -254,13 +254,13 @@ func TestE2EReplan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Park(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil {
+		if _, err := Later(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil {
 			t.Fatal(err)
 		}
 		b := h.show(id)
 		s, _, err := pipeline.LoadState(b)
-		if err != nil || pipeline.Owner(b, s) != pipeline.OwnerParked {
-			t.Errorf("parked by hand: %v, owner %q", err, pipeline.Owner(b, s))
+		if err != nil || pipeline.Owner(b, s) != pipeline.OwnerLater {
+			t.Errorf("set for later by hand: %v, owner %q", err, pipeline.Owner(b, s))
 		}
 	})
 }

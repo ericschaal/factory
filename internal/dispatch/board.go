@@ -24,7 +24,7 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 
 // Beads are r's beads by state. Ready beads and those in Later with no
 // stage are read again in full, so the board checks the whole bar and shows the
-// content Select, Approve and guarded Drop compare.
+// content Queue, Approve and guarded Drop compare.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
 	if err != nil {
@@ -65,8 +65,8 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	return pipeline.BoardDeps(out, all), nil
 }
 
-func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) {
-	return Select(ctx, b.Repo, id, seen)
+func (b boardRepo) Queue(ctx context.Context, id, seen string) (string, error) {
+	return Queue(ctx, b.Repo, id, seen)
 }
 
 func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error) {
@@ -155,8 +155,8 @@ func (b boardRepo) TakeBack(ctx context.Context, id string) (string, error) {
 	return CancelReplan(ctx, b.Repo, id)
 }
 
-func (b boardRepo) Park(ctx context.Context, id, seen string) (string, error) {
-	return Park(ctx, b.Repo, id, seen)
+func (b boardRepo) Later(ctx context.Context, id, seen string) (string, error) {
+	return Later(ctx, b.Repo, id, seen)
 }
 
 func (b boardRepo) Drop(ctx context.Context, id, seen string) (string, error) {

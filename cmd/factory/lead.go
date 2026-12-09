@@ -130,7 +130,7 @@ func (c queueCmd) Run(ctx context.Context) error {
 		r, err := repoFor(ctx, repos, id)
 		if err == nil {
 			var msg string
-			if msg, err = dispatch.Select(ctx, r, id, ""); err == nil {
+			if msg, err = dispatch.Queue(ctx, r, id, ""); err == nil {
 				fmt.Println(msg)
 				continue
 			}
@@ -158,7 +158,7 @@ func (c laterCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	msg, err := dispatch.Park(ctx, r, c.ID, "")
+	msg, err := dispatch.Later(ctx, r, c.ID, "")
 	if err == nil {
 		fmt.Println(msg)
 	}

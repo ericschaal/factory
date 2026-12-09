@@ -8,15 +8,15 @@ import (
 )
 
 // Dispatchable reports whether the dispatcher works on the bead: its stage
-// is in the pipeline. A Backlog bead has none until the lead selects it.
+// is in the pipeline. A Backlog bead has none until it is queued.
 func Dispatchable(b *beadtype.Bead) bool { return beadtype.InPipeline(b.Stage()) }
 
-// Selectable is the stage selecting the Backlog bead b gives it
+// QueueStage is the stage queueing the Backlog bead b gives it
 // (stage:implement, or stage:ci when it adopts a branch), or why it cannot
-// be selected. The planner marks a bead ready when it meets the bar; the
+// be queued. The planner marks a bead ready when it meets the bar; the
 // bead may have been edited by hand since, so what the bar asks of a bead
 // is checked again here.
-func Selectable(b *beadtype.Bead) (stage string, err error) {
+func QueueStage(b *beadtype.Bead) (stage string, err error) {
 	var why []string
 	switch {
 	case b.Type == "epic":

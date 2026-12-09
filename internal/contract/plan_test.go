@@ -23,7 +23,7 @@ func TestPlanCheck(t *testing.T) {
 		"b-1": {ID: "b-1", Title: "Old one", Status: "open"},
 		"b-2": {ID: "b-2", Title: "Busy", Status: "in_progress", Stage: "stage:implement"},
 		"b-3": {ID: "b-3", Title: "Reviewing", Status: "open", Stage: "stage:review"},
-		"b-4": {ID: "b-4", Title: "Selected", Status: "open", Stage: "stage:implement"},
+		"b-4": {ID: "b-4", Title: "Queued", Status: "open", Stage: "stage:implement"},
 		"e-1": {ID: "e-1", Title: "An epic", Status: "open", Type: "epic"},
 		"b-5": {ID: "b-5", Title: "Replanning", Status: "open", Replanning: true},
 		"b-6": {ID: "b-6", Title: "Child bead", Status: "open", Type: "task", Parent: "e-1"},
@@ -73,8 +73,8 @@ func TestPlanCheck(t *testing.T) {
 		{"duplicate title", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
 		{"groom unknown", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
 		{"groom busy", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
-		{"groom selected work", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-4" })}}, "was selected"},
-		{"groom past planning", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "was selected"},
+		{"groom queued work", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-4" })}}, "was queued"},
+		{"groom past planning", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "was queued"},
 		{"ready without criteria", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
 		{"ready without out of scope", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
 		{"advanced", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
@@ -156,8 +156,8 @@ func TestPlanOrderAndLabels(t *testing.T) {
 	}
 }
 
-// Filing never selects: a ready bead is marked ready (and with the branch
-// it adopts when selected), and never gets a stage.
+// Filing never queues: a ready bead is marked ready (and with the branch
+// it adopts when queued), and never gets a stage.
 func TestPlanGate(t *testing.T) {
 	ready, notReady := bead("a"), bead("n", func(b *PlannedBead) { b.Ready = false })
 	for _, tt := range []struct {

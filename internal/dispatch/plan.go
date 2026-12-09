@@ -21,8 +21,8 @@ import (
 
 // The product owner's beads go through one door: a contract.Plan, checked
 // whole against the beads that exist, then filed or groomed into the Backlog
-// here. Filing never selects: a ready bead waits in the Backlog until the
-// lead selects it (Select), which is the one yes that puts work in the
+// here. Filing never queues: a ready bead waits in the Backlog until it
+// joins the queue or the lead queues it (Queue), which is the one yes that puts work in the
 // pipeline.
 
 // PlanSchema is the JSON Schema of a plan.
@@ -75,7 +75,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 	fmt.Fprintln(tw, "id\ttitle\tsize\tpriority\tready\trisks")
 	var warnings []string
 	for _, pb := range p.Order() {
-		branch := "" // the branch this bead adopts when selected
+		branch := "" // the branch this bead adopts when queued
 		if p.Adopt != nil && p.Adopt.Key == pb.Key {
 			branch = p.Adopt.Branch
 		}
@@ -93,7 +93,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
 			}
 			// Read again just before the edit, which has no guard: the lead
-			// may have selected it since the plan was checked.
+			// may have queued it since the plan was checked.
 			if cur.Stage() != "" {
 				return b.String(), fmt.Errorf("groom %s: it was queued (%s); only the lead can drop it now", id, cur.Stage())
 			}
@@ -131,7 +131,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
 			}
 			u.IfStatus = cur.Status
-			// A parked bead the plan makes ready leaves Parked.
+			// A bead set for later that the plan makes ready leaves Later.
 			if pb.Ready && cur.Status == beads.StatusDeferred {
 				u.Status = beads.StatusOpen
 			}
@@ -171,14 +171,14 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
 	return b.String(), nil
 }
 
-// Select is the lead's yes on a Backlog bead: if it may be selected
-// (pipeline.Selectable), it takes its stage, and the risks it names are
+// Queue is the lead's Queue it on a Backlog bead: if it may be queued
+// (pipeline.QueueStage), it takes its stage, and the risks it names are
 // allowed, in one guarded write; a bead that adopts a branch has the
 // branch's PR found or opened first. It says what it did. seen is the
 // bead's content (pipeline.Hash) as the lead saw it on the board: a bead
 // that changed since is refused, so the lead never allows what they did
 // not see. "" skips that check, for factory queue.
-func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
+func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -190,7 +190,7 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stage, err := pipeline.Selectable(b)
+	stage, err := pipeline.QueueStage(b)
 	if err != nil && pipeline.Requestable(b, s) {
 		return requestQueue(ctx, r, b)
 	} else if err != nil {
@@ -198,7 +198,7 @@ func Select(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
 		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead queued it"}
-	return selectBead(ctx, r, b, s, stage, w, events.BeadSelected)
+	return giveStage(ctx, r, b, s, stage, w, events.BeadSelected)
 }
 
 // requestQueue is the lead's Queue it on Later bead b that cannot be
@@ -223,7 +223,7 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead) (string, error) {
 // Approve is the lead's yes to the risks shaped bead id names: they are
 // marked approved, and the bead then joins the queue on its fair-share
 // turn, like a bead that names none (pipeline.Queueable). seen is the bead's
-// content as the lead saw it, as for Select; "" skips that check.
+// content as the lead saw it, as for Queue; "" skips that check.
 func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -239,7 +239,7 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	case len(risks) == 0:
 		return "", fmt.Errorf("%s has no risk left to approve", id)
 	}
-	if _, err := pipeline.Selectable(b); err != nil {
+	if _, err := pipeline.QueueStage(b); err != nil {
 		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
 	}
 	var add []string
@@ -257,8 +257,8 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 }
 
 // queueBead puts shaped bead id in the queue by itself, if it still may
-// (pipeline.Queueable, and the bar Selectable checks): it takes its stage in
-// the same guarded write Select makes, with no risk to allow, recorded with
+// (pipeline.Queueable, and the bar QueueStage checks): it takes its stage in
+// the same guarded write Queue makes, with no risk to allow, recorded with
 // handoff.
 func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
@@ -272,20 +272,20 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff s
 	if !pipeline.Queueable(b) {
 		return "", nil
 	}
-	stage, err := pipeline.Selectable(b)
+	stage, err := pipeline.QueueStage(b)
 	if err != nil {
 		return "", fmt.Errorf("%s cannot join the queue: %w", id, err)
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"queue-", now), Skill: runrec.SkillDispatch, Mode: "queue", Model: "none",
 		Started: now, Ended: now, Outcome: stage, Handoff: handoff}
-	return selectBead(ctx, r, b, s, stage, w, events.BeadQueued)
+	return giveStage(ctx, r, b, s, stage, w, events.BeadQueued)
 }
 
-// selectBead gives Backlog bead b, with state s, its stage in one write
+// giveStage gives Backlog bead b, with state s, its stage in one write
 // guarded on its status and on nobody holding it, recorded as w and logged
 // as ev; a bead that adopts a branch has the branch's PR found or opened
 // first.
-func selectBead(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, stage string, w runrec.Write, ev string) (string, error) {
+func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, stage string, w runrec.Write, ev string) (string, error) {
 	id := b.ID
 	// Open, as bd ready skips a deferred bead.
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready, beads.SetAside, pipeline.QueueRequest}}

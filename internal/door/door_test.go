@@ -116,7 +116,7 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args any) (string, b
 
 // The door offers exactly its tools: reads, filing into the Backlog, and the
 // product brief.
-// Nothing selects, drops, answers or writes to GitHub.
+// Nothing queues, drops, answers or writes to GitHub.
 func TestTools(t *testing.T) {
 	cs := connect(t, &fakeBacklog{})
 	res, err := cs.ListTools(t.Context(), nil)
@@ -133,7 +133,7 @@ func TestTools(t *testing.T) {
 		t.Errorf("tools %v, want %v", names, want)
 	}
 	for _, n := range names {
-		for _, verb := range []string{"select", "drop", "answer", "close", "merge", "delete", "comment"} {
+		for _, verb := range []string{"queue", "later", "approve", "drop", "answer", "close", "merge", "delete", "comment"} {
 			if strings.Contains(n, verb) {
 				t.Errorf("tool %s %ss", n, verb)
 			}

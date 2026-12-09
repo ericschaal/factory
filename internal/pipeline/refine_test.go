@@ -38,7 +38,7 @@ func TestBacklog(t *testing.T) {
 		{ID: "s-1", Status: "deferred", Labels: []string{beadtype.StageReview}},                                       // set aside in a stage
 		{ID: "k-1", Status: "open", Metadata: stateMeta(State{Planning: []contract.Question{{Ask: "?"}}})},            // asks the lead
 		{ID: "k-2", Status: "open", Metadata: stateMeta(State{ReplanFailed: "no plan"})},                              // its planning failed
-		{ID: "k-3", Status: "deferred", Labels: []string{beadtype.SetAside}},                                          // the lead parked it
+		{ID: "k-3", Status: "deferred", Labels: []string{beadtype.SetAside}},                                          // the lead said not now
 		{ID: "k-4", Status: "open", Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":`)}}, // unreadable
 	}
 	got, own := map[string]bool{}, map[string]bool{}
@@ -141,10 +141,10 @@ func TestPlanSlots(t *testing.T) {
 		{"work going: one", []beadtype.Bead{mk("open", beadtype.StageImplement)}, 3, 1},
 		{"one with the planner", []beadtype.Bead{mk("deferred", RefineSent, beadtype.Replan)}, 3, 2},
 		{"one asking the lead", []beadtype.Bead{asks}, 1, 0},
-		{"ready, not selected: still counts", []beadtype.Bead{mk("open", RefineSent, beadtype.Ready)}, 1, 0},
-		{"selected: free again", []beadtype.Bead{mk("open", RefineSent, beadtype.StageImplement)}, 1, 1},
+		{"ready, not queued: still counts", []beadtype.Bead{mk("open", RefineSent, beadtype.Ready)}, 1, 0},
+		{"queued: free again", []beadtype.Bead{mk("open", RefineSent, beadtype.StageImplement)}, 1, 1},
 		{"taken back by the lead: free again", []beadtype.Bead{mk("open", RefineSent, beadtype.SetAside)}, 1, 1},
-		{"parked by the lead: free again", []beadtype.Bead{mk("deferred", RefineSent, beadtype.SetAside)}, 1, 1},
+		{"set for later by the lead: free again", []beadtype.Bead{mk("deferred", RefineSent, beadtype.SetAside)}, 1, 1},
 		{"closed: free again", []beadtype.Bead{mk("closed", RefineSent, beadtype.Replan)}, 1, 1},
 		{"a cap of 0 still allows one", nil, 0, 1},
 	}
