@@ -13,7 +13,7 @@
     stripCounts,
     waitGroupRelation,
   } from "./graph";
-  import { clear, dismiss, markKey, shown as shownMarks, step, type Marks, type Step } from "./pending";
+  import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Marks, type Step } from "./pending";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
@@ -136,10 +136,8 @@
     } catch (e) {
       res = { error: String(e) };
     }
-    for (const it of stale) {
-      if (res.error) marks = clear(marks, markKey(it.repo, it.bead.id));
-      else moved(it.repo, it.bead.id, { answer: res });
-    }
+    const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
+    marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
     busyStale = droppingStale = false;
     say(res.message ?? res.error ?? "", !!res.error);
   }

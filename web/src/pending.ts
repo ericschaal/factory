@@ -44,6 +44,18 @@ export function step(marks: Marks, key: string, s: Step, shown: number): Marks {
   return { ...marks, [key]: { act: m.act, version: r.version } };
 }
 
+// The marks after a bulk drop of refs answers: a bead it did not drop loses
+// its mark, as on an error, and the banner says why. The server names each
+// dropped bead by its id, or by repo/id when it serves many repos.
+export function answeredMany(marks: Marks, refs: { repo: string; id: string }[], r: Result, many: boolean, shown: number): Marks {
+  const dropped = new Set(r.dropped ?? []);
+  for (const ref of refs) {
+    const key = markKey(ref.repo, ref.id);
+    marks = !r.error && dropped.has(many ? key : ref.id) ? step(marks, key, { answer: r }, shown) : clear(marks, key);
+  }
+  return marks;
+}
+
 // The marks once a board at version is shown: the answered moves it shows
 // are cleared.
 export function shown(marks: Marks, version: number): Marks {

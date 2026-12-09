@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clear, dismiss, label, markKey, shown, step, type Marks, type Step } from "./pending.ts";
+import { answeredMany, clear, dismiss, label, markKey, shown, step, type Marks, type Step } from "./pending.ts";
 
 const k = markKey("factory", "b-1");
 const other = markKey("factory", "b-2");
@@ -53,5 +53,21 @@ test("label", async (t) => {
   ];
   for (const [name, m, want] of cases) {
     await t.test(name, () => assert.deepEqual(label(m), want));
+  }
+});
+
+test("answeredMany", async (t) => {
+  const refs = [{ repo: "factory", id: "b-1" }, { repo: "factory", id: "b-2" }];
+  const out: Marks = { [k]: { act: "drop" }, [other]: { act: "drop" } };
+  const cases: [string, Parameters<typeof answeredMany>[2], boolean, Marks][] = [
+    ["all dropped", { version: 7, dropped: ["b-1", "b-2"] }, false, { [k]: { act: "drop", version: 7 }, [other]: { act: "drop", version: 7 } }],
+    ["one skipped as stale", { version: 7, dropped: ["b-1"], skipped: ["b-2"], stale: true }, false, { [k]: { act: "drop", version: 7 } }],
+    ["one failed", { version: 7, dropped: ["b-2"], failed: ["b-1 (boom)"] }, false, { [other]: { act: "drop", version: 7 } }],
+    ["many repos name beads by repo/id", { version: 7, dropped: ["factory/b-1"] }, true, { [k]: { act: "drop", version: 7 } }],
+    ["one repo does not match repo/id", { version: 7, dropped: ["factory/b-1"] }, false, {}],
+    ["an error clears them all", { version: 7, error: "none dropped", skipped: ["b-1", "b-2"] }, false, {}],
+  ];
+  for (const [name, r, many, want] of cases) {
+    await t.test(name, () => assert.deepEqual(answeredMany(out, refs, r, many, 5), want));
   }
 });
