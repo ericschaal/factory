@@ -16,6 +16,8 @@ export type Bead = {
   dropFailed?: boolean;
   holder?: string;
   ready?: boolean;
+  // The lead said Not now to it: it waits for them to queue it.
+  setAside?: boolean;
   meetsBar?: boolean;
   toApprove?: string[];
   // The lead may Queue it now, or say Not now.

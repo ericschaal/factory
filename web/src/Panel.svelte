@@ -1,7 +1,7 @@
 <script lang="ts">
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
-  import { rereads } from "./panel";
+  import { queueCopy, rereads } from "./panel";
   import { untrack } from "svelte";
 
   let {
@@ -308,9 +308,10 @@
         </div>
       </section>
     {:else if d.canQueue}
+      {@const copy = queueCopy(d)}
       <section class="act" class:tone-act={d.needs}>
-        <h3>{d.needs ? "It adopts a branch" : "Shaped, waiting for room"}</h3>
-        <p class="lede">{d.needs ? "Queueing it finds or opens the branch's PR." : "It joins the queue on its turn. Queue it puts it in now."}</p>
+        <h3>{copy.heading}</h3>
+        <p class="lede">{copy.lede}</p>
         {#if d.risks?.length}
           <p class="lede">Queueing it allows it to:</p>
           <ul class="risks">
