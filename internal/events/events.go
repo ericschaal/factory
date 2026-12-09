@@ -24,6 +24,7 @@ const (
 	BeadFiled      = "bead.filed"
 	BeadSelected   = "bead.selected"  // the lead selected a Backlog bead; Detail is the stage it took
 	BeadQueued     = "bead.queued"    // a shaped bead with no risk joined the queue by itself
+	QueueAsked     = "queue.asked"    // the lead queued a Later bead not shaped yet: it joins once shaped
 	BeadApproved   = "bead.approved"  // the lead approved the risks a shaped bead names; Detail lists them
 	QueueRefused   = "queue.refused"  // a shaped bead could not join the queue; Detail says why
 	BeadLeveled    = "bead.leveled"   // code computed a new priority for a rated bead; Detail is the move
