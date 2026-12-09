@@ -35,8 +35,8 @@ const DoneFor = 7 * 24 * time.Hour
 
 // Column is the state bead b, with state s, is in at now; dropFailed says a
 // drop of it failed. "" is none: epics are only names on their beads, and a
-// bead closed longer than DoneFor has left the board. A shaped bead must be
-// the bead as bd show returns it, so its bar is checked whole.
+// bead closed longer than DoneFor has left the board. A shaped bead must
+// carry its full text (ListFull or Show), so its bar is checked whole.
 func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	switch {
 	case b.Type == "epic":
@@ -207,9 +207,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	return "", "", false
 }
 
-// Board is b as the board shows it in column col at now. b must be the bead as
-// bd show returns it when it is ready or stale-parked, so that Selectable
-// checks the whole bar and Seen is the hash Select and guarded Drop compare.
+// Board is b as the board shows it in column col at now. b must carry its
+// full text (ListFull or Show) when it is ready or stale-parked, so that
+// Selectable checks the whole bar and Seen is the hash Select and guarded
+// Drop compare.
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,

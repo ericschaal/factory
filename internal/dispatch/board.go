@@ -21,13 +21,32 @@ type boardRepo struct{ *Repo }
 
 func (b boardRepo) Name() string { return b.Repo.Name }
 
-// Beads are r's beads by state. Ready and stale-parked beads with no stage
-// are read again in full, so the board checks the whole bar and shows the
-// content Select, Approve and guarded Drop compare.
+// Beads are r's beads by state. Non-closed beads are read in full so the
+// board checks the whole bar and hashes the same content Select, Approve and
+// guarded Drop compare; closed beads are read in brief for recent Done, epic
+// titles and links.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
-	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	open, err := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
 	if err != nil {
 		return nil, err
+	}
+	closed, err := b.BD.List(ctx, beads.StatusClosed, "")
+	if err != nil {
+		return nil, err
+	}
+	all := make([]beads.Bead, 0, len(open)+len(closed))
+	seen := make(map[string]bool, len(open))
+	for _, x := range open {
+		if !seen[x.ID] {
+			seen[x.ID] = true
+			all = append(all, x)
+		}
+	}
+	for _, x := range closed {
+		if !seen[x.ID] {
+			seen[x.ID] = true
+			all = append(all, x)
+		}
 	}
 	now := time.Now()
 	titles := map[string]string{}
@@ -40,14 +59,7 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		if x.Type == "epic" || x.Status == beads.StatusClosed && now.Sub(x.UpdatedAt) > pipeline.DoneFor {
 			continue
 		}
-		s, _, err := pipeline.LoadState(x)
-		if x.Status != beads.StatusClosed && x.Stage() == "" && (x.Has(beads.Ready) || err == nil && pipeline.StaleParked(x, s, now)) {
-			full, err := b.BD.Show(ctx, x.ID)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", x.ID, err)
-			}
-			x = full
-		}
+		s, _, _ := pipeline.LoadState(x)
 		dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(x.ID, events.DropFailed)
 		col := pipeline.Column(x, s, dropFailed, now)
 		if col == "" {
