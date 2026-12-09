@@ -1,11 +1,22 @@
 package dispatch
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -143,4 +154,175 @@ func TestPrepareImplementHalfMadeWorkspaceIsNew(t *testing.T) {
 	if !j.In.NewClone || lr.start.Session != "" {
 		t.Errorf("NewClone %v, session %q; want a new clone in a fresh session", j.In.NewClone, lr.start.Session)
 	}
+}
+
+// applyEnv builds a Dispatcher backed by a recording fake bd script and a real
+// temp git repo, so implementJob.apply is tested even without bd installed.
+func applyEnv(t *testing.T, bdScript string) (*Dispatcher, *Repo, *fakeWorkspace, *fakeNotifier, string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	run(t, dir, "git", "init", "-q", "-b", "main", dir)
+	bin := filepath.Join(t.TempDir(), "bd")
+	logFile := filepath.Join(t.TempDir(), "bd.calls")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + logFile + "\n" + bdScript + "\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws := newFakeWorkspace(filepath.Join(t.TempDir(), "ws"))
+	n := &fakeNotifier{}
+	var out bytes.Buffer
+	r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin},
+		Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	d := New(&config.Global{}, []*Repo{r}, nil, n, &out)
+	d.Workspace = ws
+	d.Now = func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) }
+	return d, r, ws, n, logFile
+}
+
+func TestApplyImplementReshape(t *testing.T) {
+	const (
+		firstReason  = "store/sqlite.go was replaced by store/jsonfile.go"
+		secondReason = "JSONStore.Save now takes a context"
+	)
+	t.Run("first reshape strips stage, refined and approvals in one guarded write", func(t *testing.T) {
+		commentFile := filepath.Join(t.TempDir(), "comment.txt")
+		script := "prev=\"\"\nfor a; do\n  if [ \"$prev\" = \"--file\" ]; then cp \"$a\" " + commentFile + "; fi\n  prev=\"$a\"\ndone\nexit 0"
+		d, r, ws, n, logFile := applyEnv(t, script)
+		if err := ws.Make(context.Background(), beadWS(r, "b-1")); err != nil {
+			t.Fatal(err)
+		}
+		lr := &liveRun{id: "factory-r1", repo: r,
+			bead:    &beads.Bead{ID: "b-1", Title: "Stale spec", Labels: []string{beads.StageImplement, pipeline.Refined, beadtype.ApprovedLabel("security")}},
+			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+			started: d.Now().Add(-time.Minute)}
+		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
+			out: contract.Implement{Outcome: contract.OutcomeReshape, Reshape: firstReason}}
+		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("bd calls = %q, want 1 update + 1 comment", lines)
+		}
+		upd := lines[0]
+		for _, want := range []string{"update b-1", "--if-assignee factory-r1", "--status open", "--assignee ",
+			"--remove-label stage:implement", "--remove-label refined", "--remove-label approved:security", firstReason} {
+			if !strings.Contains(upd, want) {
+				t.Errorf("update call lacks %q:\n%s", want, upd)
+			}
+		}
+		comment, err := os.ReadFile(commentFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(comment), firstReason) {
+			t.Errorf("comment lacks reason %q:\n%s", firstReason, comment)
+		}
+		if ws.exists(beadWS(r, "b-1")) {
+			t.Errorf("workspace not removed on reshape")
+		}
+		if !r.Log.Seen("b-1", events.BeadReshaped, firstReason) {
+			t.Errorf("no bead.reshaped event logged")
+		}
+		if len(n.sent) != 0 {
+			t.Errorf("first reshape notified the lead: %+v", n.sent)
+		}
+	})
+
+	t.Run("second reshape escalates naming both reasons", func(t *testing.T) {
+		d, r, _, n, logFile := applyEnv(t, "exit 0")
+		lr := &liveRun{id: "factory-r2", repo: r,
+			bead:    &beads.Bead{ID: "b-1", Title: "Stale spec", Labels: []string{beads.StageImplement, pipeline.Refined}},
+			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+			started: d.Now().Add(-time.Minute)}
+		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
+			out: contract.Implement{Outcome: contract.OutcomeReshape, Reshape: secondReason}}
+		if err := j.apply(context.Background(), d, lr, pipeline.State{Reshaped: firstReason}); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upd := strings.Split(strings.TrimSpace(string(calls)), "\n")[0]
+		for _, want := range []string{"--status blocked", "--add-label needs-human", firstReason, secondReason} {
+			if !strings.Contains(upd, want) {
+				t.Errorf("update call lacks %q:\n%s", want, upd)
+			}
+		}
+		if r.Log.SeenEvent("b-1", events.BeadReshaped) {
+			t.Errorf("second reshape logged bead.reshaped instead of escalating")
+		}
+		if !r.Log.SeenEvent("b-1", events.Escalated) || len(n.sent) != 1 {
+			t.Errorf("second reshape did not escalate: sent=%d", len(n.sent))
+		}
+	})
+}
+
+func TestApplyImplementAlreadyDone(t *testing.T) {
+	const evidence = "cli/flags.go:12 already parses --limit"
+	t.Run("closes bead with evidence and cleans workspace", func(t *testing.T) {
+		d, r, ws, _, logFile := applyEnv(t, "exit 0")
+		if err := ws.Make(context.Background(), beadWS(r, "b-2")); err != nil {
+			t.Fatal(err)
+		}
+		lr := &liveRun{id: "factory-r3", repo: r,
+			bead:    &beads.Bead{ID: "b-2", Title: "Add --limit", Labels: []string{beads.StageImplement}},
+			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+			started: d.Now().Add(-time.Minute)}
+		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-2"}},
+			out: contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}
+		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(calls), "close b-2 --reason Already done: "+evidence) {
+			t.Errorf("bd calls lack close with evidence:\n%s", calls)
+		}
+		if ws.exists(beadWS(r, "b-2")) {
+			t.Errorf("workspace not removed on already-done")
+		}
+		if !r.Log.Seen("b-2", events.BeadClosed, "already done") {
+			t.Errorf("no bead.closed (already done) event logged")
+		}
+	})
+
+	t.Run("lost claim closes nothing", func(t *testing.T) {
+		d, r, ws, _, logFile := applyEnv(t, "for a; do [ \"$a\" = update ] && exit 13; done\nexit 0")
+		if err := ws.Make(context.Background(), beadWS(r, "b-3")); err != nil {
+			t.Fatal(err)
+		}
+		lr := &liveRun{id: "factory-r4", repo: r,
+			bead:    &beads.Bead{ID: "b-3", Title: "Add --limit", Labels: []string{beads.StageImplement}},
+			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+			started: d.Now().Add(-time.Minute)}
+		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-3"}},
+			out: contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}
+		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(calls), "close ") {
+			t.Errorf("closed bead after guard failure:\n%s", calls)
+		}
+		if !ws.exists(beadWS(r, "b-3")) {
+			t.Errorf("removed workspace after guard failure")
+		}
+		if r.Log.SeenEvent("b-3", events.BeadClosed) {
+			t.Errorf("logged bead.closed after guard failure")
+		}
+	})
 }

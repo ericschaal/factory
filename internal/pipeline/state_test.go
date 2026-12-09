@@ -350,6 +350,35 @@ func TestStepHandedUp(t *testing.T) {
 	}
 }
 
+// A reshape's reason stays across refinement and interruptions so a second
+// reshape escalates naming both reasons; the lead's answer starts it over.
+func TestStepReshaped(t *testing.T) {
+	first := ev(1, runrec.Doc{Skill: runrec.SkillImplement, Outcome: ColShaping,
+		Implement: &contract.Implement{Outcome: contract.OutcomeReshape, Reshape: "sqlite.go is gone"}})
+	refined := ev(2, runrec.Doc{Skill: runrec.SkillRefine, Mode: "ready", Outcome: "ready"})
+	interrupted := ev(3, runrec.Doc{Mode: runrec.ModeInterrupted})
+	secondEsc := ev(4, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.NeedsHuman,
+		Implement: &contract.Implement{Outcome: contract.OutcomeReshape, Reshape: "new signature"}})
+	cases := []struct {
+		name string
+		es   []Event
+		want string
+	}{
+		{"first reshape records reason", []Event{first}, "sqlite.go is gone"},
+		{"refinement keeps reason", []Event{first, refined}, "sqlite.go is gone"},
+		{"interruption keeps reason", []Event{first, refined, interrupted}, "sqlite.go is gone"},
+		{"second reshape escalation keeps first reason", []Event{first, refined, secondEsc}, "sqlite.go is gone"},
+		{"lead answer clears reason", []Event{first, refined, secondEsc, answer("Fix it.")}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := fold(c.es...).Reshaped; got != c.want {
+				t.Errorf("Reshaped = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // A plan record sets the planner's questions; the lead's answers for it
 // count a round and wait for the planner, through a failed replan too.
 func TestStepPlanning(t *testing.T) {

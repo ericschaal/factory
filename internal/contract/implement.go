@@ -44,11 +44,15 @@ type ImplementInput struct {
 }
 
 // Implement outcomes. OutcomeAdvanced hands a bead up to the advanced models.
+// OutcomeReshape sends a stale spec back to refinement. OutcomeAlreadyDone
+// closes a bead whose work is already on the base branch.
 const (
-	OutcomeDone     = "done"
-	OutcomeFlaky    = "flaky"
-	OutcomeEscalate = "escalate"
-	OutcomeAdvanced = "advanced"
+	OutcomeDone        = "done"
+	OutcomeFlaky       = "flaky"
+	OutcomeEscalate    = "escalate"
+	OutcomeAdvanced    = "advanced"
+	OutcomeReshape     = "reshape"
+	OutcomeAlreadyDone = "already-done"
 )
 
 // CIFailed is one failed check at the PR head.
@@ -60,19 +64,21 @@ type CIFailed struct {
 
 // Implement is an implement run's result.
 type Implement struct {
-	Outcome    string         `json:"outcome" enum:"done,flaky,escalate,advanced" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required)."`
-	Title      string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
-	Summary    string         `json:"summary" desc:"Two or three lines: what changed and why."`
-	Criteria   []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
-	Derived    []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
-	Choices    []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
-	Answers    []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
-	Tested     string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
-	Flaky      *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
-	Question   *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
-	Advanced   string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
-	Discovered []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
-	Notes      string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
+	Outcome     string         `json:"outcome" enum:"done,flaky,escalate,advanced,reshape,already-done" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required). reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement (reshape required). already-done: before a PR is open, the base branch already does what the bead asks (already_done required)."`
+	Title       string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
+	Summary     string         `json:"summary" desc:"Two or three lines: what changed and why."`
+	Criteria    []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
+	Derived     []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
+	Choices     []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
+	Answers     []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
+	Tested      string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
+	Flaky       *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
+	Question    *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
+	Advanced    string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
+	Reshape     string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
+	AlreadyDone string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
+	Discovered  []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
+	Notes       string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
 	Problem
 }
 
@@ -127,6 +133,12 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	if (r.Outcome == OutcomeAdvanced) != (strings.TrimSpace(r.Advanced) != "") {
 		addf(&errs, "/advanced: give the reason with outcome advanced, and only then")
 	}
+	if (r.Outcome == OutcomeReshape) != (strings.TrimSpace(r.Reshape) != "") {
+		addf(&errs, "/reshape: give the reason with outcome reshape, and only then")
+	}
+	if (r.Outcome == OutcomeAlreadyDone) != (strings.TrimSpace(r.AlreadyDone) != "") {
+		addf(&errs, "/already_done: give the evidence (a commit, or a file and line) with outcome already-done, and only then")
+	}
 	switch r.Outcome {
 	case OutcomeDone:
 		r.checkDone(in, wt, &errs)
@@ -136,6 +148,14 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 		}
 		if !wt.Clean {
 			addf(&errs, "/outcome: advanced, but the worktree has uncommitted changes or an unfinished merge; commit or discard them")
+		}
+	case OutcomeReshape:
+		if in.PR != nil {
+			addf(&errs, "/outcome: reshape is only before a PR is open; PR #%d is open, so update it or escalate", in.PR.Number)
+		}
+	case OutcomeAlreadyDone:
+		if in.PR != nil {
+			addf(&errs, "/outcome: already-done is only before a PR is open; PR #%d is open, so escalate with then: close if it should be closed", in.PR.Number)
 		}
 	case OutcomeFlaky:
 		r.checkFlaky(in, wt, &errs)
