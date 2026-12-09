@@ -1,15 +1,25 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { board, dropMany, key, select, type Bead, type Result, type View } from "./api";
-  import { compareRank, nextKey, orderParked, relationOf } from "./graph";
+  import { board, dropMany, key, type Bead, type View } from "./api";
+  import { compareBeads, orderLater, relationOf } from "./graph";
   import BeadCard from "./BeadCard.svelte";
   import Panel from "./Panel.svelte";
 
   const titles: Record<string, string> = {
-    backlog: "Backlog",
-    selected: "Selected",
+    "needs-you": "Needs you",
+    shaping: "Shaping",
+    later: "Later",
+    queued: "Queued",
     building: "Building",
     done: "Done",
+  };
+  // What an empty column says.
+  const empty: Record<string, string> = {
+    "needs-you": "Nothing waits on you",
+    shaping: "Nothing filed. Plan work with factory plan.",
+    later: "Nothing set aside",
+    queued: "Nothing queued",
+    building: "Nothing being built",
   };
 
   let view = $state<View | null>(null);
@@ -17,8 +27,6 @@
   let live = $state(false);
   let repo = $state("all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
-  let dragging = $state<{ repo: string; bead: Bead } | null>(null);
-  let over = $state(false);
   let opened = $state<{ repo: string; id: string } | null>(null);
   let hovered = $state<{ repo: string; id: string } | null>(null);
   let version = $state(0);
@@ -34,8 +42,6 @@
       if (n < shownRead) return;
       shownRead = n;
       view = v;
-      // A select shows as done once a read that started after it returns.
-      moving = Object.fromEntries(Object.entries(moving).filter(([, after]) => n <= after));
       failed = "";
       version++;
     } catch (e) {
@@ -71,30 +77,6 @@
   type Item = { repo: string; bead: Bead };
   type Group = { key: string; repo?: string; epic?: string; title: string; items: Item[] };
 
-  // What needs the lead comes first: an answer, then questions, then ready.
-  const urgency: Record<string, number> = { alarm: 0, ask: 1, act: 2 };
-  const rank = (b: Bead) => (b.needs ? (urgency[b.tone ?? ""] ?? 3) : 4);
-
-  // Beads being selected: they show in Selected at once, and go back with
-  // the reason if the factory refuses. Each maps to the last read started
-  // before the select returned (Infinity while it is out).
-  let moving = $state<Record<string, number>>({});
-  const columnOf = (r: string, b: Bead) => (`${r}/${b.id}` in moving ? "selected" : b.column);
-
-  async function selectBead(r: string, b: Bead): Promise<Result> {
-    const k = `${r}/${b.id}`;
-    moving = { ...moving, [k]: Infinity };
-    const res = await select(r, b);
-    if (res.error) {
-      const { [k]: _, ...rest } = moving;
-      moving = rest;
-    } else {
-      moving = { ...moving, [k]: reads };
-    }
-    return res;
-  }
-
-  const next = $derived(nextKey(shown, columnOf));
   const active = $derived.by(() => {
     const ref = hovered ?? opened;
     if (!ref) return null;
@@ -104,11 +86,11 @@
   });
 
   function inColumn(col: string): Item[] {
-    const items = shown.flatMap((r) => r.beads.filter((b) => columnOf(r.name, b) === col).map((b) => ({ repo: r.name, bead: b })));
-    return items.sort((a, b) => rank(a.bead) - rank(b.bead) || compareRank(a.bead, b.bead));
+    const items = shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
+    return items.sort((a, b) => compareBeads(a.bead, b.bead));
   }
 
-  // The rest of the Backlog by epic: each epic with its beads, then the
+  // Beads being shaped by epic: each epic with its beads, then the
   // beads in none.
   function byEpic(items: Item[]): Group[] {
     const groups = new Map<string, Group>();
@@ -138,14 +120,7 @@
     localStorage.setItem("folded", JSON.stringify(folded));
   }
 
-  // Parked beads stay folded unless the lead opens them.
-  let parkedOpen = $state(localStorage.getItem("parkedOpen") === "1");
-  function toggleParked() {
-    parkedOpen = !parkedOpen;
-    localStorage.setItem("parkedOpen", parkedOpen ? "1" : "0");
-  }
-
-  // Dropping the stale parked beads asks once more, naming how many it closes.
+  // Dropping the stale beads in Later asks once more, naming how many it closes.
   let droppingStale = $state(false);
   let busyStale = $state(false);
   async function dropStale(stale: Item[]) {
@@ -167,43 +142,17 @@
     note = text ? { text, bad } : null;
   }
 
-  // A bead dropped on Selected is selected, unless selecting it allows
-  // risks: the panel shows them first.
-  async function onDrop(e: DragEvent) {
-    e.preventDefault();
-    over = false;
-    const d = dragging;
-    dragging = null;
-    if (!d?.bead.selectable) return;
-    if (d.bead.risks?.length) {
-      opened = { repo: d.repo, id: d.bead.id };
-      return;
-    }
-    const res = await selectBead(d.repo, d.bead);
-    say(res.message ?? res.error ?? "", !!res.error);
-    await load();
-  }
 </script>
 
 {#snippet card({ repo: r, bead }: Item)}
   <BeadCard
     {bead}
     repo={many ? r : ""}
-    pending={`${r}/${bead.id}` in moving}
     open={opened?.repo === r && opened?.id === bead.id}
-    next={next === `${r}/${bead.id}`}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(on) => {
       if (on) hovered = { repo: r, id: bead.id };
       else if (hovered?.repo === r && hovered?.id === bead.id) hovered = null;
-    }}
-    ondragstart={() => {
-      hovered = null;
-      dragging = { repo: r, bead };
-    }}
-    ondragend={() => {
-      dragging = null;
-      over = false;
     }}
     onopen={() => (opened = { repo: r, id: bead.id })}
   />
@@ -241,28 +190,16 @@
   <main class:narrow={opened} aria-busy={!view}>
     {#each view?.columns ?? Object.keys(titles) as col (col)}
       {@const items = view ? inColumn(col) : []}
-      <section
-        class="col"
-        class:target={col === "selected" && dragging?.bead.selectable}
-        class:over={col === "selected" && over}
-        aria-label={titles[col]}
-        ondragover={(e) => {
-          if (col === "selected" && dragging?.bead.selectable && !dragging.bead.toApprove?.length) {
-            e.preventDefault();
-            over = true;
-          }
-        }}
-        ondragleave={() => (over = false)}
-        ondrop={col === "selected" ? onDrop : undefined}
-      >
+      <section class="col" class:you={col === "needs-you"} aria-label={titles[col]}>
         <h2>{titles[col] ?? col} {#if view}<span class="count">{items.length}</span>{/if}</h2>
         {#if !view}
-          {#each { length: col === "backlog" ? 4 : 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-        {:else if col === "backlog"}
-          {@const first = items.filter((it) => it.bead.needs)}
-          {#each first as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {@const parked = orderParked(items.filter((it) => !it.bead.needs && it.bead.owner === "parked"))}
-          {#each byEpic(items.filter((it) => !it.bead.needs && it.bead.owner !== "parked")) as g (g.key)}
+          {#each { length: col === "shaping" ? 4 : 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+        {:else if col === "shaping"}
+          {@const groups = byEpic(items)}
+          {#if groups.length === 1 && !groups[0].epic}
+            {#each items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {:else}
+          {#each groups as g (g.key)}
             {@const shut = folded.includes(g.key)}
             <div class="group">
               <div class="fold">
@@ -280,34 +217,26 @@
               {/if}
             </div>
           {/each}
-          {#if parked.ordered.length}
-            {@const n = parked.stale.length}
-            <div class="group">
-              <div class="fold">
-                <button class="quiet name" aria-expanded={parkedOpen} onclick={toggleParked}>
-                  <span class="chev" class:shut={!parkedOpen}>▾</span><span class="trunc">Parked</span>
-                  <span class="count">{parked.ordered.length}</span>
-                </button>
-              </div>
-              {#if parkedOpen}
-                {#if n}
-                  <div class="stale">
-                    {#if droppingStale}
-                      <p>Close {n} parked {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
-                      <div class="actions">
-                        <button class="warn" disabled={busyStale} onclick={() => dropStale(parked.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
-                        <button class="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</button>
-                      </div>
-                    {:else}
-                      <button class="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</button>
-                    {/if}
-                  </div>
-                {/if}
-                {#each parked.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {/if}
+          {#if !items.length}<p class="hint">{empty[col]}</p>{/if}
+        {:else if col === "later"}
+          {@const later = orderLater(items)}
+          {@const n = later.stale.length}
+          {#if n}
+            <div class="stale">
+              {#if droppingStale}
+                <p>Close {n} {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
+                <div class="actions">
+                  <button class="warn" disabled={busyStale} onclick={() => dropStale(later.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
+                  <button class="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</button>
+                </div>
+              {:else}
+                <button class="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</button>
               {/if}
             </div>
           {/if}
-          {#if !items.length}<p class="hint">Nothing filed. Plan work with <code>factory plan</code>.</p>{/if}
+          {#each later.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#if !items.length}<p class="hint">{empty[col]}</p>{/if}
         {:else if col === "done"}
           {#each latest(items) as it (it.repo + it.bead.id)}{@render card(it)}{/each}
           {#if items.length > doneShown}
@@ -317,11 +246,7 @@
           {/if}
         {:else}
           {#each items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !items.length}
-            <p class="hint" class:drop={col === "selected"}>
-              {col === "selected" ? "Drag a ready bead here" : "Nothing being built"}
-            </p>
-          {/if}
+          {#if !items.length}<p class="hint">{empty[col]}</p>{/if}
         {/if}
       </section>
     {/each}
@@ -335,7 +260,6 @@
         {version}
         onopen={(id) => (opened = { repo: o.repo, id })}
         onclose={() => (opened = null)}
-        onselect={(d) => selectBead(o.repo, d)}
         onsaid={async (text, bad) => {
           say(text, bad);
           await load();

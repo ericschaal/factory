@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -124,10 +125,10 @@ esac
 		byID[b.ID] = b
 	}
 	b1, b2 := byID["b-1"], byID["b-2"]
-	if !b1.Next || b1.Rank != 1 || len(b1.WaitsOn) != 0 || !slices.Equal(b1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
+	if b1.Column != pipeline.ColShaping || len(b1.WaitsOn) != 0 || !slices.Equal(b1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
 		t.Errorf("b-1 = %+v", b1)
 	}
-	if b2.Next || b2.Rank != 2 || !slices.Equal(b2.WaitsOn, []pipeline.Ref{{ID: "b-1", Title: "First"}}) || len(b2.Unlocks) != 0 {
+	if !slices.Equal(b2.WaitsOn, []pipeline.Ref{{ID: "b-1", Title: "First"}}) || len(b2.Unlocks) != 0 {
 		t.Errorf("b-2 = %+v", b2)
 	}
 
@@ -176,10 +177,10 @@ func TestE2EBoardDeps(t *testing.T) {
 	for _, b := range bs {
 		byID[b.ID] = b
 	}
-	if b := byID[first]; !b.Next || len(b.WaitsOn) != 0 || !slices.Equal(b.Unlocks, []pipeline.Ref{{ID: second, Title: "Second"}}) {
+	if b := byID[first]; len(b.WaitsOn) != 0 || !slices.Equal(b.Unlocks, []pipeline.Ref{{ID: second, Title: "Second"}}) {
 		t.Errorf("first = %+v", b)
 	}
-	if b := byID[second]; b.Next || !slices.Equal(b.WaitsOn, []pipeline.Ref{{ID: first, Title: "First"}}) || len(b.Unlocks) != 0 {
+	if b := byID[second]; !slices.Equal(b.WaitsOn, []pipeline.Ref{{ID: first, Title: "First"}}) || len(b.Unlocks) != 0 {
 		t.Errorf("second = %+v", b)
 	}
 	d, err := board.Bead(h.ctx, second)
@@ -336,5 +337,51 @@ func TestE2EDropSeen(t *testing.T) {
 	}
 	if b := h.show(keep); b.Status != beads.StatusDeferred {
 		t.Errorf("edited bead status = %s, want deferred", b.Status)
+	}
+}
+
+// The lead's Not now on a shaped bead with a risk, then Queue it from Later,
+// through the board: Queue it allows the risk, and the bead is queued with
+// nothing set aside.
+func TestE2EBoardLaterThenQueue(t *testing.T) {
+	h := newHarness(t, 0, false)
+	board := BoardRepo(h.r)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Risky", Type: "task", Description: "why", Acceptance: "- [ ] ok",
+		Design: "x.go. Out of scope: y.", Priority: 2, Labels: []string{beads.Ready, "size:s", pipeline.Refined, beadtype.RiskLabel("security")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func() pipeline.BoardBead {
+		t.Helper()
+		bs, err := board.Beads(h.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range bs {
+			if b.ID == id {
+				return b
+			}
+		}
+		t.Fatalf("%s not on the board", id)
+		return pipeline.BoardBead{}
+	}
+	if b := find(); b.Column != pipeline.ColNeedsYou || len(b.ToApprove) != 1 || !b.CanLater {
+		t.Fatalf("shaped with a risk: %+v", b)
+	}
+	if _, err := board.Park(h.ctx, id, find().Seen); err != nil {
+		t.Fatal(err)
+	}
+	b := find()
+	if b.Column != pipeline.ColLater || !b.CanQueue || b.CanLater {
+		t.Fatalf("after not now: %+v", b)
+	}
+	if _, err := board.Select(h.ctx, id, b.Seen); err != nil {
+		t.Fatal(err)
+	}
+	if b := find(); b.Column != pipeline.ColQueued {
+		t.Errorf("after queue it: %+v", b)
+	}
+	if x := h.show(id); x.Has(beads.SetAside) || !x.Has(beadtype.RiskLabel("security")) || x.Status != beads.StatusOpen {
+		t.Errorf("queued bead: %s %v; want open, its risk allowed, nothing set aside", x.Status, x.Labels)
 	}
 }

@@ -21,9 +21,9 @@ type boardRepo struct{ *Repo }
 
 func (b boardRepo) Name() string { return b.Repo.Name }
 
-// Beads are r's beads by column. Ready and stale-parked Backlog beads are read
-// again in full, so the board checks the whole bar and shows the content
-// Select and guarded Drop compare.
+// Beads are r's beads by state. Ready and stale-parked beads with no stage
+// are read again in full, so the board checks the whole bar and shows the
+// content Select, Approve and guarded Drop compare.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	all, err := b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
 	if err != nil {
@@ -37,20 +37,24 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	out := []pipeline.BoardBead{}
 	for i := range all {
 		x := &all[i]
-		col := pipeline.Column(x, now)
-		if col == "" {
+		if x.Type == "epic" || x.Status == beads.StatusClosed && now.Sub(x.UpdatedAt) > pipeline.DoneFor {
 			continue
 		}
 		s, _, err := pipeline.LoadState(x)
-		if col == pipeline.ColBacklog && (x.Has(beads.Ready) || err == nil && pipeline.StaleParked(x, s, now)) {
+		if x.Status != beads.StatusClosed && x.Stage() == "" && (x.Has(beads.Ready) || err == nil && pipeline.StaleParked(x, s, now)) {
 			full, err := b.BD.Show(ctx, x.ID)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", x.ID, err)
 			}
 			x = full
 		}
+		dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(x.ID, events.DropFailed)
+		col := pipeline.Column(x, s, dropFailed, now)
+		if col == "" {
+			continue
+		}
 		v := pipeline.Board(x, col, now)
-		if v.Dropping && b.Log.SeenEvent(x.ID, events.DropFailed) {
+		if dropFailed {
 			v.DropFailed = true
 			v.Signal, v.Tone, v.Needs = pipeline.Signal(x, v)
 		}
@@ -88,14 +92,15 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 		}
 	}
 	now := time.Now()
-	col := pipeline.Column(x, now)
+	dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(id, events.DropFailed)
+	col := pipeline.Column(x, s, dropFailed, now)
 	if col == "" {
 		col = pipeline.ColDone
 	}
 	d := pipeline.Detail(x, col, s, now, func(id string) string { return titles[id] })
 	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, all)
 	d.Children = children
-	if d.Dropping && b.Log.SeenEvent(id, events.DropFailed) {
+	if dropFailed {
 		d.DropFailed = true
 		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
 	}

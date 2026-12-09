@@ -14,6 +14,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -781,7 +782,8 @@ func TestE2EDropUnreadiesDependents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement}}); err != nil {
+		if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement, pipeline.Refined,
+			beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security")}}); err != nil {
 			t.Fatal(err)
 		}
 		return dep
@@ -793,8 +795,8 @@ func TestE2EDropUnreadiesDependents(t *testing.T) {
 	h.request(id)
 	h.tick()
 	h.assertDroppedUnpushed(id)
-	if b := h.show(queued); b.Status != "open" || b.Stage() != "" {
-		t.Errorf("unstarted dependent: status %s, stage %q; want open with no stage", b.Status, b.Stage())
+	if b := h.show(queued); b.Status != "open" || b.Stage() != "" || b.Has(pipeline.Refined) || b.Has(beadtype.ApprovedLabel("security")) {
+		t.Errorf("unstarted dependent: status %s, labels %v; want open with no stage, to be shaped and approved again", b.Status, b.Labels)
 	}
 	if b := h.show(started); b.Status != "in_progress" || b.Assignee != "eric" || b.Stage() != beads.StageImplement {
 		t.Errorf("started dependent: status %s, assignee %q, stage %q; want it left as it was", b.Status, b.Assignee, b.Stage())

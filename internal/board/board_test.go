@@ -43,7 +43,7 @@ func (f *fakeRepo) Beads(context.Context) ([]pipeline.BoardBead, error) {
 	if f.beads != nil {
 		return f.beads, nil
 	}
-	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColBacklog, Selectable: true, Seen: "h1"}}, nil
+	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, Selectable: true, Seen: "h1"}}, nil
 }
 
 func (f *fakeRepo) Select(_ context.Context, id, seen string) (string, error) {
@@ -256,7 +256,7 @@ func TestBoardIsReadOnceASecond(t *testing.T) {
 	for range 5 {
 		get()
 	}
-	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != 4 {
+	if v := get(); f.reads != 1 || len(v.Repos) != 1 || v.Repos[0].Beads[0].ID != "a-1" || len(v.Columns) != len(pipeline.Columns) {
 		t.Errorf("%d reads, view %+v", f.reads, v)
 	}
 	s.stale()
@@ -296,45 +296,6 @@ func TestEvents(t *testing.T) {
 		}
 	}
 	t.Errorf("no change event: %v", sc.Err())
-}
-
-// A board with several repos ranks selectable Backlog beads across all of them
-// and marks only one Next.
-func TestBoardRanksAcrossRepos(t *testing.T) {
-	t0 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
-	r1 := &fakeRepo{name: "alpha", beads: []pipeline.BoardBead{
-		{ID: "a-1", Title: "P2", Column: pipeline.ColBacklog, Selectable: true, Priority: 2, Created: t0, Rank: 1, Next: true},
-	}}
-	r2 := &fakeRepo{name: "beta", beads: []pipeline.BoardBead{
-		{ID: "b-1", Title: "P1", Column: pipeline.ColBacklog, Selectable: true, Priority: 1, Created: t0.Add(time.Hour), Rank: 1, Next: true},
-		{ID: "b-2", Title: "P3", Column: pipeline.ColBacklog, Selectable: true, Priority: 3, Created: t0, Rank: 2},
-	}}
-	s, err := New([]Repo{r1, r2}, fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _, err := s.Listen()
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.Close()
-	r := httptest.NewRequest("GET", "/api/board", nil)
-	r.Host = s.host
-	r.Header.Set(KeyHeader, s.key)
-	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatalf("GET /api/board: %d %s", w.Code, w.Body.String())
-	}
-	var v View
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
-	}
-	a1 := v.Repos[0].Beads[0]
-	b1, b2 := v.Repos[1].Beads[0], v.Repos[1].Beads[1]
-	if !b1.Next || b1.Rank != 1 || a1.Next || a1.Rank != 2 || b2.Next || b2.Rank != 3 {
-		t.Errorf("ranks: b1=%+v a1=%+v b2=%+v", b1, a1, b2)
-	}
 }
 
 func TestDropMany(t *testing.T) {

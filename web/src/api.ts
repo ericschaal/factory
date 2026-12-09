@@ -18,6 +18,9 @@ export type Bead = {
   ready?: boolean;
   selectable?: boolean;
   toApprove?: string[];
+  // The lead may Queue it now, or say Not now.
+  canQueue?: boolean;
+  canLater?: boolean;
   seen?: string;
   notWhy?: string;
   staleParked?: boolean;
@@ -34,8 +37,6 @@ export type Bead = {
   owner?: "parked" | "planner" | "lead" | "ready";
   waitsOn?: Ref[];
   unlocks?: Ref[];
-  rank?: number;
-  next?: boolean;
   updated: string;
 };
 
@@ -102,7 +103,7 @@ async function move(path: string, body: object): Promise<Result> {
   }
 }
 
-export const select = (repo: string, b: Bead) => move("/api/select", { repo, id: b.id, seen: b.seen });
+export const queue = (repo: string, d: Detail) => move("/api/select", { repo, id: d.id, seen: d.hash });
 export const approve = (repo: string, d: Detail) => move("/api/approve", { repo, id: d.id, seen: d.hash });
 export const drop = (repo: string, b: Bead) => move("/api/drop", { repo, id: b.id });
 export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
@@ -41,7 +42,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	if rep.Data != "" {
 		p := strings.Split(rep.Data, "|")
 		if len(p) == 3 && p[0] == "plan" {
-			reply("Planning moved to the terminal: what a plan files goes to the Backlog, and refinement queues it; one that names a risk waits for your factory select <id>.")
+			reply("Planning moved to the terminal: what a plan files goes to the Backlog, and refinement queues it; one that names a risk waits for your factory approve <id>.")
 			return
 		}
 		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
@@ -93,7 +94,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	}
 	// A new message (not a reply) is not planned here.
 	if text != "" && rep.ReplyTo == "" && !strings.HasPrefix(text, "/") {
-		reply("I plan only in the terminal now: run factory plan in the repo, and refinement queues the beads it files; one that names a risk waits for your factory select <id>.")
+		reply("I plan only in the terminal now: run factory plan in the repo, and refinement queues the beads it files; one that names a risk waits for your factory approve <id>.")
 	}
 }
 
@@ -464,8 +465,9 @@ func (d *Dispatcher) unblock(ctx context.Context, r *Repo, b *beads.Bead) error 
 	return nil
 }
 
-// unreadyDependents takes stage:implement off each bead that b blocks and
-// nothing has started (pipeline.DropDependent), in a write guarded on it
+// unreadyDependents sends each bead that b blocks back to Shaping (its
+// stage:implement off, and refinement's mark, so its spec is shaped again)
+// when nothing has started (pipeline.DropDependent), in a write guarded on it
 // still being open and unassigned, while b is still open and so still blocks
 // them. A dependent claimed in between is left as it is. Each put-back is
 // logged (events.BeadUnreadied), so a retry of a drop that failed later still
@@ -489,7 +491,7 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			lines = append(lines, putBack)
 		case pipeline.DependentUnready:
 			// bd's guards need a field to write: the status, unchanged.
-			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: []string{beads.StageImplement}}
+			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: append([]string{beads.StageImplement, pipeline.Refined}, approvals()...)}
 			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
 			case errors.Is(err, beads.ErrGuard):
 				step = pipeline.DependentLeave // claimed since it was read
@@ -707,7 +709,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 			fmt.Fprintf(&rest, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
 		}
 		if st.Selectable > 0 {
-			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for your yes (factory select <id>)\n", st.Selectable)
+			fmt.Fprintf(&rest, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.Selectable)
 		}
 		if st.Unplanned > 0 {
 			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
@@ -715,4 +717,14 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 	}
 	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()
 	return strings.TrimSpace(out)
+}
+
+// approvals are the labels of the lead's approval of every risk: a bead
+// shaped again is approved again.
+func approvals() []string {
+	var out []string
+	for _, r := range beadtype.Risks {
+		out = append(out, beadtype.ApprovedLabel(r.Name))
+	}
+	return out
 }

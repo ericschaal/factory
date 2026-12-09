@@ -20,9 +20,9 @@ func Selectable(b *beadtype.Bead) (stage string, err error) {
 	var why []string
 	switch {
 	case b.Type == "epic":
-		return "", fmt.Errorf("it is an epic; select its beads instead")
+		return "", fmt.Errorf("it is an epic; queue its beads instead")
 	case b.Stage() != "":
-		return "", fmt.Errorf("it is already selected (%s)", b.Stage())
+		return "", fmt.Errorf("it is already queued (%s)", b.Stage())
 	case b.Status != beadtype.StatusOpen && b.Status != beadtype.StatusDeferred:
 		return "", fmt.Errorf("it is %s", b.Status)
 	case b.Assignee != "":

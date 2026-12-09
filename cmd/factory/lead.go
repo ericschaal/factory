@@ -114,13 +114,13 @@ func (c dropCmd) Run(ctx context.Context) error {
 	return err
 }
 
-type selectCmd struct {
-	IDs []string `arg:"" name:"id" help:"Backlog bead ids."`
+type queueCmd struct {
+	IDs []string `arg:"" name:"id" help:"Ready bead ids."`
 }
 
-// Run selects each bead in turn and says what it did; a bead that cannot
-// be selected is reported and the rest still go.
-func (c selectCmd) Run(ctx context.Context) error {
+// Run is the lead's Queue it on each bead in turn, and says what it did; a
+// bead that cannot be queued is reported and the rest still go.
+func (c queueCmd) Run(ctx context.Context) error {
 	_, repos, err := load(false)
 	if err != nil {
 		return err
@@ -139,9 +139,30 @@ func (c selectCmd) Run(ctx context.Context) error {
 		failed = append(failed, id)
 	}
 	if len(failed) > 0 {
-		return fmt.Errorf("not selected: %s", strings.Join(failed, " "))
+		return fmt.Errorf("not queued: %s", strings.Join(failed, " "))
 	}
 	return nil
+}
+
+type laterCmd struct {
+	ID string `arg:"" help:"Bead id."`
+}
+
+// Run is the lead's Not now: the bead waits in Later until they queue it.
+func (c laterCmd) Run(ctx context.Context) error {
+	_, repos, err := load(false)
+	if err != nil {
+		return err
+	}
+	r, err := repoFor(ctx, repos, c.ID)
+	if err != nil {
+		return err
+	}
+	msg, err := dispatch.Park(ctx, r, c.ID, "")
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
 }
 
 type approveCmd struct {
