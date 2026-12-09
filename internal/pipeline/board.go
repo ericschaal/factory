@@ -132,8 +132,9 @@ type BoardBead struct {
 	Selectable bool   `json:"selectable,omitempty"`
 	Seen       string `json:"seen,omitempty"`
 	NotWhy     string `json:"notWhy,omitempty"`
-	// CanQueue: the lead may Queue it (Selectable, in Later or waiting on
-	// them only to adopt its branch). CanLater: the lead may say Not now.
+	// CanQueue: the lead may Queue it (any bead in Later, or a Selectable
+	// one waiting on them only to adopt its branch). CanLater: the lead may
+	// say Not now.
 	CanQueue bool `json:"canQueue,omitempty"`
 	CanLater bool `json:"canLater,omitempty"`
 	// StaleParked: a parked Backlog bead untouched for StaleParkedFor.
@@ -189,6 +190,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "Waits for room", ToneQuiet, false
 	case v.Column == ColLater:
 		return "Set aside", ToneQuiet, false
+	case v.Column == ColShaping && b.Has(QueueRequest):
+		return "You queued it · once shaped", ToneQuiet, false
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
@@ -208,8 +211,9 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 }
 
 // Board is b as the board shows it in column col at now. b must be the bead as
-// bd show returns it when it is ready or stale-parked, so that Selectable
-// checks the whole bar and Seen is the hash Select and guarded Drop compare.
+// bd show returns it when it is ready, deferred or set aside, so that
+// Selectable checks the whole bar and Seen is the hash Select and guarded
+// Drop compare.
 func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
@@ -227,6 +231,11 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 			v.StaleParked, v.Seen = true, Hash(b)
 		}
 		v.CanLater = b.Status != beadtype.StatusDeferred && !b.Has(beadtype.SetAside) && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
+		// Queue it on a Later bead that is not shaped asks for it once it is
+		// (Requestable).
+		if err == nil && col == ColLater && Requestable(b, s) {
+			v.CanQueue, v.Seen = true, Hash(b)
+		}
 	}
 	if unstaged(b, col) && v.Ready {
 		if _, err := Selectable(b); err != nil {
@@ -235,7 +244,7 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 			v.Selectable, v.Seen = true, Hash(b)
 			// Queue it allows the risks it names, so in Later it needs no
 			// Approve first; in Needs you a risk is approved instead.
-			v.CanQueue = col == ColLater || col == ColNeedsYou && len(v.ToApprove) == 0 && b.Adopts() != ""
+			v.CanQueue = v.CanQueue || col == ColLater || col == ColNeedsYou && len(v.ToApprove) == 0 && b.Adopts() != ""
 		}
 	}
 	v.Signal, v.Tone, v.Needs = Signal(b, v)
@@ -553,7 +562,7 @@ func PlannerSince(evs []Entry) time.Time {
 
 // said is an event in the lead's words.
 var said = map[string]string{
-	events.BeadFiled: "Filed", events.BeadSelected: "You queued it", events.BeadQueued: "Joined the queue", events.BeadApproved: "You approved its risks", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
+	events.BeadFiled: "Filed", events.BeadSelected: "You queued it", events.BeadQueued: "Joined the queue", events.QueueAsked: "You queued it, to join once shaped", events.BeadApproved: "You approved its risks", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",
