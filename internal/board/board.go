@@ -179,24 +179,31 @@ type View struct {
 }
 
 // board answers with every repo's beads, read at most once a second
-// however many pages ask: each read is a bd list per repo beside the
-// dispatcher.
+// however many pages ask, reading repos concurrently in configured order.
 func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cached == nil || time.Since(s.at) > fresh {
-		v := View{Columns: pipeline.Columns}
-		for _, n := range s.names {
-			bs, err := s.repos[n].Beads(r.Context())
-			rb := RepoBeads{Name: n, Beads: bs}
-			if err != nil {
-				rb.Error = err.Error()
-			}
-			if rb.Beads == nil {
-				rb.Beads = []pipeline.BoardBead{}
-			}
-			v.Repos = append(v.Repos, rb)
+		v := View{Columns: pipeline.Columns, Repos: make([]RepoBeads, len(s.names))}
+		ctx := r.Context()
+		var wg sync.WaitGroup
+		for i, n := range s.names {
+			repo := s.repos[n]
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				bs, err := repo.Beads(ctx)
+				rb := RepoBeads{Name: n, Beads: bs}
+				if err != nil {
+					rb.Error = err.Error()
+				}
+				if rb.Beads == nil {
+					rb.Beads = []pipeline.BoardBead{}
+				}
+				v.Repos[i] = rb
+			}()
 		}
+		wg.Wait()
 		b, err := json.Marshal(v)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

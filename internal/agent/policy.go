@@ -148,54 +148,9 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 	if !p.hasTool(fam) {
 		return false, c.Name + " is not one of this run's tools"
 	}
-	var subjects []subject // what rule specifiers match: the path, or each command
-	switch fam.kind {
-	case pathSubject:
-		pth := stringArg(c.Args, pathArgs...)
-		if pth == "" {
-			return false, c.Name + " has no path to check"
-		}
-		pth = p.abs(pth)
-		if fam.tools[0] == "Edit" {
-			for _, pr := range p.Protect {
-				if within(pth, pr) {
-					return false, pth + " is protected"
-				}
-			}
-		}
-		subjects = []subject{{text: pth}}
-	case commandSubject:
-		line := stringArg(c.Args, "CommandLine", "Command")
-		if strings.TrimSpace(line) == "" {
-			return false, c.Name + " has no command to check"
-		}
-		for _, pr := range p.Protect {
-			for _, form := range spellings(pr) {
-				if strings.Contains(line, form) {
-					return false, "the command names " + pr + ", which is protected"
-				}
-			}
-		}
-		sh := parseShell(line)
-		if sh.writes {
-			return false, "a confined run may not redirect output to a file"
-		}
-		if sh.substitutes {
-			return false, "a confined run may not use command substitution"
-		}
-		if sh.opaque {
-			return false, "the command runs code that cannot be checked"
-		}
-		if len(sh.cmds) == 0 {
-			subjects = []subject{{}}
-		} else {
-			subjects = make([]subject, len(sh.cmds))
-			for i, cmd := range sh.cmds {
-				subjects[i] = subject{text: cmd.text(), cmd: cmd}
-			}
-		}
-	default:
-		subjects = []subject{{}}
+	subjects, refusal := p.subjects(c, fam)
+	if refusal != "" {
+		return false, refusal
 	}
 	for _, s := range subjects {
 		for _, r := range p.Deny {
@@ -205,18 +160,70 @@ func (p Policy) Judge(c ToolCall) (bool, string) {
 		}
 	}
 	for _, s := range subjects {
-		allowed := false
-		for _, r := range p.Allow {
-			if p.matches(r, fam, s, false) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		if !slices.ContainsFunc(p.Allow, func(r string) bool { return p.matches(r, fam, s, false) }) {
 			return false, describe(c.Name, s.text) + " is not on this run's allow list"
 		}
 	}
 	return true, ""
+}
+
+// subjects is what rule specifiers are matched against for the call: the
+// path, or each command. A call that may not run whatever the rules say has
+// none, and the reason.
+func (p Policy) subjects(c ToolCall, fam family) ([]subject, string) {
+	switch fam.kind {
+	case pathSubject:
+		return p.pathSubjects(c, fam)
+	case commandSubject:
+		return p.commandSubjects(c)
+	}
+	return []subject{{}}, ""
+}
+
+func (p Policy) pathSubjects(c ToolCall, fam family) ([]subject, string) {
+	pth := stringArg(c.Args, pathArgs...)
+	if pth == "" {
+		return nil, c.Name + " has no path to check"
+	}
+	pth = p.abs(pth)
+	if fam.tools[0] == "Edit" {
+		for _, pr := range p.Protect {
+			if within(pth, pr) {
+				return nil, pth + " is protected"
+			}
+		}
+	}
+	return []subject{{text: pth}}, ""
+}
+
+func (p Policy) commandSubjects(c ToolCall) ([]subject, string) {
+	line := stringArg(c.Args, "CommandLine", "Command")
+	if strings.TrimSpace(line) == "" {
+		return nil, c.Name + " has no command to check"
+	}
+	for _, pr := range p.Protect {
+		for _, form := range spellings(pr) {
+			if strings.Contains(line, form) {
+				return nil, "the command names " + pr + ", which is protected"
+			}
+		}
+	}
+	sh := parseShell(line)
+	switch {
+	case sh.writes:
+		return nil, "a confined run may not redirect output to a file"
+	case sh.substitutes:
+		return nil, "a confined run may not use command substitution"
+	case sh.opaque:
+		return nil, "the command runs code that cannot be checked"
+	case len(sh.cmds) == 0:
+		return []subject{{}}, ""
+	}
+	subjects := make([]subject, len(sh.cmds))
+	for i, cmd := range sh.cmds {
+		subjects[i] = subject{text: cmd.text(), cmd: cmd}
+	}
+	return subjects, ""
 }
 
 func describe(tool, subject string) string {
@@ -463,36 +470,9 @@ func wordsMayMatch(pat []string, prefix bool, cmdWords []shellWord) bool {
 	skipStars(pat, cur)
 	for _, w := range cmdWords {
 		next := make([]bool, len(pat)+1)
-		for j := 0; j <= len(pat); j++ {
-			if !cur[j] {
-				continue
-			}
-			if j == len(pat) {
-				if prefix || w.splittable {
-					next[len(pat)] = true
-				}
-				continue
-			}
-			switch {
-			case !w.dynamic:
-				if pat[j] == "*" {
-					// A standalone "*" in a rule can span multiple words.
-					next[j] = true
-					next[j+1] = true
-				} else if globStringMatch(pat[j], w.text) {
-					next[j+1] = true
-				}
-			case !w.splittable:
-				// Quoted dynamic word expands to exactly one word.
-				if pat[j] == "*" {
-					next[j] = true
-				}
-				next[j+1] = true
-			default:
-				// Unquoted expansion/glob/brace (or "$@") can expand to 0, 1, or more words.
-				for k := j; k <= len(pat); k++ {
-					next[k] = true
-				}
+		for j := range cur {
+			if cur[j] {
+				stepWord(pat, prefix, j, w, next)
 			}
 		}
 		skipStars(pat, next)
@@ -502,6 +482,36 @@ func wordsMayMatch(pat []string, prefix bool, cmdWords []shellWord) bool {
 		}
 	}
 	return cur[len(pat)]
+}
+
+// stepWord marks in next the states the command word w leads to from state
+// j: the first j words of pat are matched.
+func stepWord(pat []string, prefix bool, j int, w shellWord, next []bool) {
+	switch {
+	case j == len(pat):
+		if prefix || w.splittable {
+			next[len(pat)] = true
+		}
+	case !w.dynamic:
+		if pat[j] == "*" {
+			// A standalone "*" in a rule can span multiple words.
+			next[j] = true
+			next[j+1] = true
+		} else if globStringMatch(pat[j], w.text) {
+			next[j+1] = true
+		}
+	case !w.splittable:
+		// Quoted dynamic word expands to exactly one word.
+		if pat[j] == "*" {
+			next[j] = true
+		}
+		next[j+1] = true
+	default:
+		// Unquoted expansion/glob/brace (or "$@") can expand to 0, 1, or more words.
+		for k := j; k <= len(pat); k++ {
+			next[k] = true
+		}
+	}
 }
 
 // skipStars marks the states reachable from the ones in reach without using
