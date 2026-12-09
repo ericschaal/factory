@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -878,6 +879,35 @@ func TestFailedReadKeepsTheLastGoodBeads(t *testing.T) {
 	}
 }
 
+// eventIDs sends the id of each event read from an event stream, until the
+// stream or ctx ends.
+func eventIDs(ctx context.Context, t *testing.T, stream io.Reader) <-chan uint64 {
+	t.Helper()
+	ids := make(chan uint64)
+	go func() {
+		defer close(ids)
+		var id uint64
+		sc := bufio.NewScanner(stream)
+		for sc.Scan() {
+			line := sc.Text()
+			if v, ok := strings.CutPrefix(line, "id: "); ok {
+				id, _ = strconv.ParseUint(v, 10, 64)
+			}
+			if strings.HasPrefix(line, "data:") {
+				if line != "data: changed" {
+					t.Errorf("event %q carries more than a change", line)
+				}
+				select {
+				case ids <- id:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return ids
+}
+
 // The event stream says changed, with the version, once a snapshot is
 // stored and not before: the board read on the event has that version.
 func TestEvents(t *testing.T) {
@@ -900,28 +930,7 @@ func TestEvents(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("content type %q", ct)
 	}
-	ids := make(chan uint64)
-	go func() {
-		defer close(ids)
-		var id uint64
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			line := sc.Text()
-			if v, ok := strings.CutPrefix(line, "id: "); ok {
-				id, _ = strconv.ParseUint(v, 10, 64)
-			}
-			if strings.HasPrefix(line, "data:") {
-				if line != "data: changed" {
-					t.Errorf("event %q carries more than a change", line)
-				}
-				select {
-				case ids <- id:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
+	ids := eventIDs(ctx, t, resp.Body)
 	if id := await(t, ids, "the first snapshot's event"); id != 1 || boardNow(t, s).Version != 1 {
 		t.Fatalf("first event has version %d, the board %d; want 1", id, boardNow(t, s).Version)
 	}
@@ -943,7 +952,7 @@ func TestEvents(t *testing.T) {
 func TestRunStopsWithItsContext(t *testing.T) {
 	var running atomic.Int32
 	entered := make(chan struct{}, 1)
-	f := &fakeRepo{beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+	f := &fakeRepo{beadsFn: func(ctx context.Context, _ int) ([]pipeline.BoardBead, error) {
 		running.Add(1)
 		defer running.Add(-1)
 		entered <- struct{}{}
