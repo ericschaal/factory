@@ -84,14 +84,16 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		day := d.Now().Format("2006-01-02")
 		_, _ = r.Log.Once(events.Event{Bead: v.Bead.ID, Title: v.Bead.Title, Event: events.MergeStuck, Detail: "waiting since " + v.Approval.Since.Local().Format("Jan 2 15:04") + " (" + day + ")", Link: v.PR.URL})
 	}
+	due := d.refineDue(ctx, r, ctrl, fetched)
+	var took pipeline.SlotTurn
 	if fetched {
 		d.closeOutWaiting(ctx, r, waiting)
-		d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy)
+		took = d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy, due != nil)
 	}
 	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
 	d.maybeReplan(ctx, r, ctrl)
-	d.maybeRefine(ctx, r, ctrl, fetched)
+	d.maybeRefine(ctx, r, ctrl, due, took)
 }
 
 // observeAndDecide observes the repo's default branch and queued beads, acts
@@ -229,58 +231,6 @@ func (d *Dispatcher) removeLeftover(ctx context.Context, r *Repo, id, branch str
 	d.logf("%s %s: removed the closed bead's workspace and branch %s", r.Name, id, branch)
 }
 
-// dropRequested carries out the drop requests on beads in any status but
-// closed, before anything else is observed, so nothing merges, moves or
-// starts on a bead the lead dropped. Any live run on the bead is stopped,
-// once; its end frees any claim it holds (finish) and a later tick drops the
-// bead. Another claim is waited for. The lead hears once when a drop is done
-// (a dropped bead is closed and no longer listed), and once per distinct error
-// while it fails. bs are the beads the tick listed with drop-requested, after
-// recovery; it returns them as listed.
-func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead) []beads.Bead {
-	for i := range bs {
-		b := &bs[i]
-		live := d.runsOn(r, b.ID)
-		switch pipeline.DropRequest(b, len(live) > 0) {
-		case pipeline.DropNow:
-		case pipeline.DropStopRun:
-			for _, lr := range live {
-				if !lr.dropped {
-					lr.dropped = true
-					d.logf("%s %s: drop requested, stopping run %s", r.Name, b.ID, lr.id)
-					go lr.run.Kill()
-				}
-			}
-			continue
-		default:
-			continue
-		}
-		s, stateErr := r.state(ctx, b)
-		if stateErr != nil {
-			// Still dropped: the PR is found by its branch instead.
-			d.logf("%s %s: drop: %v", r.Name, b.ID, stateErr)
-		}
-		pr, err := r.findPR(ctx, b, s.PR)
-		if err != nil {
-			d.dropFailed(ctx, r, b, err)
-			continue
-		}
-		dropped, dependents, err := d.dropBead(ctx, r, pipeline.View{Bead: b, State: s, PR: pr}, stateErr, pipeline.LeadDrop)
-		if err != nil {
-			d.dropFailed(ctx, r, b, err)
-			continue
-		}
-		if dropped {
-			n := notify.Notice{Kind: notify.Dropped, Repo: r.Name, Bead: b.ID, Title: b.Title, Line: "Dropped, as you asked.", Body: dependents}
-			if pr != nil {
-				n.Link = pr.URL
-			}
-			d.send(ctx, n.Message())
-		}
-	}
-	return bs
-}
-
 // unreadable tells the lead, once, that a bead's stored state cannot be
 // read: the dispatcher leaves the bead alone until it is fixed.
 func (d *Dispatcher) unreadable(ctx context.Context, r *Repo, b *beads.Bead, err error) {
@@ -307,18 +257,6 @@ func (d *Dispatcher) mergeHeld(ctx context.Context, r *Repo, b *beads.Bead, err 
 		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
 			Line: fmt.Sprintf("It cannot be observed, so no PR in %s merges until it is fixed: %s", r.Name, detail),
 			Body: []string{fix}})
-}
-
-// dropFailed logs a drop that failed and tells the lead once per distinct
-// error: the drop is tried again each tick and the bead waits meanwhile.
-func (d *Dispatcher) dropFailed(ctx context.Context, r *Repo, b *beads.Bead, err error) {
-	d.logf("%s %s: drop: %v", r.Name, b.ID, err)
-	detail := oneLine(err.Error(), 160)
-	d.noticeOnce(ctx, r,
-		events.Event{Bead: b.ID, Title: b.Title, Event: events.DropFailed, Detail: detail},
-		notify.Notice{Kind: notify.Failed, Repo: r.Name, Bead: b.ID, Title: b.Title,
-			Line: "Your drop failed: " + detail,
-			Body: []string{"The factory tries it again each tick; until it goes through, the bead waits."}})
 }
 
 // observeMain reads the checks at the default branch's head, one GitHub call
@@ -504,18 +442,20 @@ func (d *Dispatcher) lastStarts() map[string]time.Time {
 	return out
 }
 
-// startRuns starts what Schedule picks, unless the factory is paused. A
-// candidate whose provider is at its usage limit waits. Each start is decided
-// again from its view with the starts made since, so the runs started in one
-// tick spread over a stage's models too.
-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string) {
+// startRuns starts what Schedule picks, unless the factory is paused, sharing
+// the free slots with a due refinement round (refineDue) by TakeTurns, and
+// returns who took a slot both wanted. A candidate whose provider is at its
+// usage limit waits. Each start is decided again from its view with the
+// starts made since, so the runs started in one tick spread over a stage's
+// models too.
+func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string, refineDue bool) pipeline.SlotTurn {
 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
 	if len(cands) == 0 {
-		return
+		return ""
 	}
 	ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})
 	if err != nil {
-		return
+		return ""
 	}
 	isReady := map[string]bool{}
 	for _, b := range ready {
@@ -529,7 +469,8 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	slots := d.freeSlots(r, ctrl)
 	p := d.policy(r)
-	for _, c := range pipeline.Schedule(ok, busy, slots) {
+	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), min(slots.Global, slots.Repo), refineDue, d.lastRefine(r).Turn)
+	for _, c := range picks {
 		// The view's state, not the listed bead's: this tick may have
 		// written it since (fileFound).
 		v := views[c.Bead.ID]
@@ -540,6 +481,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 		}
 		d.startRun(ctx, r, c.Bead, start, v.State)
 	}
+	return took
 }
 
 // act carries out one decision. Every action can be repeated safely: a tick

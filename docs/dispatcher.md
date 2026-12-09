@@ -35,7 +35,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   finished by the next.
 - **A drop is a request on the bead.** `/drop`, Stop and `factory drop` only
   label it; the tick carries the drop out before it decides anything
-  ([`dropRequested`](../internal/dispatch/tick.go),
+  ([`dropRequested`](../internal/dispatch/drop.go),
   [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
   that claims and merges, so a drop never races either. `factory drop`
   writes from another process, mid-tick too, so a merge or a merge-queue
@@ -174,7 +174,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs in a free
   run slot when the backlog or the brief changed: right away when the queue
   has room, else at most hourly. `factory refine` starts one now
-  ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Each move is one guarded write,
+  ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). When a due round
+  and a new build both want the last free slot they take turns, so at a low
+  cap neither starves the other; reviews and changes go before both
+  ([`pipeline.TakeTurns`](../internal/pipeline/turn.go)). Each move is one guarded write,
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.

@@ -574,23 +574,43 @@ func TestBoardNeedsYou(t *testing.T) {
 
 func TestBoardPlaces(t *testing.T) {
 	at := func(h int) time.Time { return time.Date(2026, 12, 1, h, 0, 0, 0, time.UTC) }
-	all := []beadtype.Bead{
-		{ID: "q-late-p0", Status: "open", Priority: 0, CreatedAt: at(3), Labels: []string{beadtype.StageImplement}},
-		{ID: "q-early-p4", Status: "open", Priority: 4, CreatedAt: at(1), Labels: []string{beadtype.StageImplement}},
-		{ID: "q-tie-b", Status: "open", Priority: 2, CreatedAt: at(2), Labels: []string{beadtype.StageImplement}},
-		{ID: "q-tie-a", Status: "open", Priority: 2, CreatedAt: at(2), Labels: []string{beadtype.StageImplement}},
-		{ID: "building", Status: "in_progress", Assignee: "run-1", CreatedAt: at(0), Labels: []string{beadtype.StageImplement}},
+	queued := func(id string, prio, h int) beadtype.Bead {
+		return beadtype.Bead{ID: id, Status: "open", Priority: prio, CreatedAt: at(h), Labels: []string{beadtype.StageImplement}}
 	}
-	var board []BoardBead
-	for i := range all {
-		board = append(board, Board(&all[i], Column(&all[i], State{}, false, time.Time{}), time.Time{}))
+	building := beadtype.Bead{ID: "building", Status: "in_progress", Assignee: "run-1", CreatedAt: at(0), Labels: []string{beadtype.StageImplement}}
+	cases := []struct {
+		name    string
+		all     []beadtype.Bead
+		waitsOn map[string][]Ref
+		want    map[string]int
+	}{
+		{
+			name: "start order",
+			all:  []beadtype.Bead{queued("q-late-p0", 0, 3), queued("q-early-p4", 4, 1), queued("q-tie-b", 2, 2), queued("q-tie-a", 2, 2), building},
+			want: map[string]int{"q-early-p4": 1, "q-tie-a": 2, "q-tie-b": 3, "q-late-p0": 4, "building": 0},
+		},
+		{
+			name:    "waits on an open bead",
+			all:     []beadtype.Bead{queued("blocked-first", 2, 1), queued("free-b", 2, 2), queued("free-c", 2, 3), building},
+			waitsOn: map[string][]Ref{"blocked-first": {{ID: "building"}}},
+			want:    map[string]int{"blocked-first": 0, "free-b": 1, "free-c": 2, "building": 0},
+		},
 	}
-	got := map[string]int{}
-	for _, v := range BoardPlaces(board, all) {
-		got[v.ID] = v.Place
-	}
-	want := map[string]int{"q-early-p4": 1, "q-tie-a": 2, "q-tie-b": 3, "q-late-p0": 4, "building": 0}
-	if !maps.Equal(got, want) {
-		t.Errorf("places = %v, want %v", got, want)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var board []BoardBead
+			for i := range c.all {
+				v := Board(&c.all[i], Column(&c.all[i], State{}, false, time.Time{}), time.Time{})
+				v.WaitsOn = c.waitsOn[v.ID]
+				board = append(board, v)
+			}
+			got := map[string]int{}
+			for _, v := range BoardPlaces(board, c.all) {
+				got[v.ID] = v.Place
+			}
+			if !maps.Equal(got, c.want) {
+				t.Errorf("places = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
