@@ -135,6 +135,35 @@ func TestImplementCheck(t *testing.T) {
 			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "hard"}
 		}, "commit or discard"},
 		{"reason on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Advanced = "hard" }, "give the reason with outcome advanced"},
+		{"reshape", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeReshape, Reshape: "store/sqlite.go was replaced by store/jsonfile.go"}
+		}, ""},
+		{"reshape missing reason", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeReshape}
+		}, "/reshape: give the reason"},
+		{"reshape whitespace reason", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeReshape, Reshape: "   "}
+		}, "/reshape: give the reason"},
+		{"reshape field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Reshape = "stale" }, "give the reason with outcome reshape"},
+		{"reshape with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeReshape, Reshape: "stale"}
+		}, "PR #7 is open"},
+		{"already-done with commit", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "commit 0de3360 already adds --limit"}
+		}, ""},
+		{"already-done with file and line", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12 already parses --limit"}
+		}, ""},
+		{"already-done missing evidence", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeAlreadyDone}
+		}, "/already_done: give the evidence"},
+		{"already-done whitespace evidence", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: " \t "}
+		}, "/already_done: give the evidence"},
+		{"already-done field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.AlreadyDone = "cli/flags.go:12" }, "give the evidence"},
+		{"already-done with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12"}
+		}, "PR #7 is open"},
 		{"duplicate discovered", "new", moved, func(_ *ImplementInput, r *Implement) {
 			r.Discovered = []BeadSpec{{Title: "Fix X"}, {Title: "fix x"}}
 		}, "listed twice"},

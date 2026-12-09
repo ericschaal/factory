@@ -32,6 +32,11 @@ func TestActionUpdate(t *testing.T) {
 			want: beads.Update{Status: "open", Add: []string{beads.TierAdvanced}},
 		},
 		{
+			name: "reshape",
+			act:  pipeline.Reshape{Stage: beads.StageImplement, Reason: "spec is stale"},
+			want: beads.Update{Status: "open", Remove: append([]string{beads.StageImplement, pipeline.Refined}, approvals()...)},
+		},
+		{
 			name: "wait",
 			act:  pipeline.Wait{},
 			want: beads.Update{Status: "open"},

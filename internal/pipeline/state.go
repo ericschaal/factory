@@ -69,6 +69,10 @@ type State struct {
 	// HandedUp is why the latest implement run handed the bead up to the
 	// advanced models, for the next run's brief; "" when it did not.
 	HandedUp string `json:"handed_up,omitempty"`
+	// Reshaped is the reason an implement run sent the bead back to
+	// refinement, so a second reshape asks the lead naming both reasons
+	// instead of looping. The lead's answer starts it over.
+	Reshaped string `json:"reshaped,omitempty"`
 	// Answer is what the lead wrote since the last skill run, for its brief.
 	Answer string `json:"answer,omitempty"`
 	// Question is the latest question asked of the lead.
@@ -233,7 +237,7 @@ func stepAnswer(s State, e Event) State {
 		}
 		s.ReplanFailed = ""
 	}
-	s.Failures, s.NoPR, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, 0, 0, 0
+	s.Failures, s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, "", 0, 0, 0
 	s.Review.Answered = s.Review.Changes
 	s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
 	return s
@@ -312,6 +316,9 @@ func stepImplement(s State, d *runrec.Doc) State {
 	s.HandedUp = ""
 	if up {
 		s.HandedUp = d.Implement.Advanced
+	}
+	if d.Implement != nil && d.Implement.Outcome == contract.OutcomeReshape && d.Outcome != beadtype.NeedsHuman {
+		s.Reshaped = strings.TrimSpace(d.Implement.Reshape)
 	}
 	a := &Author{Model: d.Model, Head: d.Head}
 	if d.Implement != nil {
