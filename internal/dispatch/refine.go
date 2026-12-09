@@ -336,10 +336,14 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		}
 		// The spec names every risk the change needs: one it no longer names
 		// is off.
+		// So is the lead's approval of it.
 		risks := s.RiskLabels()
-		for _, l := range beadtype.RiskLabels() {
-			if cur.Has(l) && !slices.Contains(risks, l) {
+		for _, r := range beadtype.Risks {
+			if l := beadtype.RiskLabel(r.Name); cur.Has(l) && !slices.Contains(risks, l) {
 				u.Remove = append(u.Remove, l)
+				if a := beadtype.ApprovedLabel(r.Name); cur.Has(a) {
+					u.Remove = append(u.Remove, a)
+				}
 			}
 		}
 		u.Add = append(u.Add, risks...)

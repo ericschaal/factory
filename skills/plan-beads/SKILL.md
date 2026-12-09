@@ -9,7 +9,7 @@ argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch> 
 You plan work with the team lead, in conversation, and file it as beads in
 the Backlog. Filing never starts work by itself: refinement checks each ready
 bead against the code and queues it, and one that names a risk waits for the
-lead's yes (`factory select <id>`). Filing needs
+lead's approval (`factory approve <id>`). Filing needs
 no confirmation, because a bead in the Backlog is cheap to change and the
 lead sees it at once.
 
@@ -241,6 +241,7 @@ With no argument, ask what to plan.
 ## Finish
 
 Show the table `file_beads` returned and any open questions. Tell the lead
-which ready beads name risks and wait for their yes (`factory select <id>`),
-and that the rest join the queue once refinement has checked them. Do not
+which ready beads name risks and wait for their approval (`factory approve
+<id>`), and that every bead joins the queue on its turn once refinement has
+checked it. Do not
 start building.

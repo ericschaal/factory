@@ -69,9 +69,12 @@ type BoardBead struct {
 	Priority int      `json:"priority"`
 	Size     string   `json:"size,omitempty"`
 	Column   string   `json:"column"`
-	Risks    []string `json:"risks,omitempty"`    // the lead's words for the risks it names
-	Waiting  bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
-	Dropping bool     `json:"dropping,omitempty"` // the lead asked to drop it
+	Risks    []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	// ToApprove are the lead's words for the risks it names that they have
+	// not approved yet.
+	ToApprove []string `json:"toApprove,omitempty"`
+	Waiting   bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
+	Dropping  bool     `json:"dropping,omitempty"` // the lead asked to drop it
 	// DropFailed: a drop of it failed, and it is still being dropped.
 	DropFailed bool   `json:"dropFailed,omitempty"`
 	Holder     string `json:"holder,omitempty"` // the run or person holding it
@@ -147,10 +150,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return fmt.Sprintf("%d questions", v.Questions), ToneAsk, true
 	case v.Selectable && !v.Shaped:
 		return "Being shaped", ToneQuiet, false
-	case v.Selectable && len(v.Risks) == 1:
+	case v.Selectable && len(v.ToApprove) == 1:
 		return "Ready · 1 risk", ToneAct, true
-	case v.Selectable && len(v.Risks) > 1:
-		return fmt.Sprintf("Ready · %d risks", len(v.Risks)), ToneAct, true
+	case v.Selectable && len(v.ToApprove) > 1:
+		return fmt.Sprintf("Ready · %d risks", len(v.ToApprove)), ToneAct, true
 	case v.Selectable:
 		return "Joins the queue", ToneQuiet, false
 	case v.StaleParked:
@@ -184,6 +187,7 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: b.Has(beadtype.Ready) && b.Has(Refined), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt}
+	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size
@@ -560,7 +564,7 @@ func PlannerSince(evs []Entry) time.Time {
 
 // said is an event in the lead's words.
 var said = map[string]string{
-	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.BeadQueued: "Joined the queue", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
+	events.BeadFiled: "Filed", events.BeadSelected: "You selected it", events.BeadQueued: "Joined the queue", events.BeadApproved: "You approved its risks", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",
@@ -593,5 +597,14 @@ func History(evs, comments []Entry) []Entry {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int { return b.Time.Compare(a.Time) })
+	return out
+}
+
+// riskLabels are the labels of the named risks.
+func riskLabels(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = beadtype.RiskLabel(n)
+	}
 	return out
 }

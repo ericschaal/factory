@@ -64,6 +64,10 @@ func (b boardRepo) Select(ctx context.Context, id, seen string) (string, error) 
 	return Select(ctx, b.Repo, id, seen)
 }
 
+func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error) {
+	return Approve(ctx, b.Repo, id, seen)
+}
+
 // Bead is one bead in full, with its history: its events and comments,
 // newest first.
 func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {

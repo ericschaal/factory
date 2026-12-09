@@ -10,7 +10,8 @@
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory drop <id>         ask the dispatcher to drop a bead
 //	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
-//	factory select <id>...    select ready Backlog beads into the pipeline, allowing the risks they name
+//	factory approve <id>...   approve the risks shaped beads name; each joins the queue on its turn
+//	factory select <id>...    put ready Backlog beads in the queue now, allowing the risks they name
 //	factory board             serve the board on this machine: every bead by column; drag a ready one to select it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
@@ -31,24 +32,25 @@ import (
 
 // cli is the command line: one struct per command, each with its own --help.
 type cli struct {
-	Init   initCmd   `cmd:"" help:"Onboard the current repo."`
-	Add    addCmd    `cmd:"" help:"Register a repo that already has .factory/config.toml."`
-	Run    runCmd    `cmd:"" help:"Run the dispatcher in the foreground."`
-	Status statusCmd `cmd:"" help:"Live runs, the merge line, what waits on you."`
-	Log    logCmd    `cmd:"" help:"The event log of every registered repo."`
-	Pause  pauseCmd  `cmd:"" help:"Stop new runs (running agents finish)."`
-	Resume resumeCmd `cmd:"" help:"Restart new runs."`
-	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
-	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
-	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
-	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
-	Select selectCmd `cmd:"" help:"Select ready Backlog beads into the pipeline, allowing the risks they name."`
-	Board  boardCmd  `cmd:"" help:"Serve the board on this machine until you stop it: every bead by column, live; select or drop from it."`
-	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
-	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
-	Doctor doctorCmd `cmd:"" help:"Check that docker can run agents safely here."`
-	Hook   hookCmd   `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
-	MCP    mcpCmd    `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`
+	Init    initCmd    `cmd:"" help:"Onboard the current repo."`
+	Add     addCmd     `cmd:"" help:"Register a repo that already has .factory/config.toml."`
+	Run     runCmd     `cmd:"" help:"Run the dispatcher in the foreground."`
+	Status  statusCmd  `cmd:"" help:"Live runs, the merge line, what waits on you."`
+	Log     logCmd     `cmd:"" help:"The event log of every registered repo."`
+	Pause   pauseCmd   `cmd:"" help:"Stop new runs (running agents finish)."`
+	Resume  resumeCmd  `cmd:"" help:"Restart new runs."`
+	Cap     capCmd     `cmd:"" help:"Global cap on concurrent runs."`
+	Answer  answerCmd  `cmd:"" help:"Answer an escalation; the bead goes back to work."`
+	Drop    dropCmd    `cmd:"" help:"Ask the dispatcher to drop a bead."`
+	Plan    planCmd    `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
+	Approve approveCmd `cmd:"" help:"Approve the risks shaped beads name; each then joins the queue on its turn."`
+	Select  selectCmd  `cmd:"" help:"Put ready Backlog beads in the queue now, allowing the risks they name."`
+	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by column, live; select or drop from it."`
+	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`
+	Beads   beadsCmd   `cmd:"" help:"The product owner's door to bd."`
+	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here."`
+	Hook    hookCmd    `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
+	MCP     mcpCmd     `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`
 }
 
 func main() {

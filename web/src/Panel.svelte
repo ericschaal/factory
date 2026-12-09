@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answer, bead, drop, park, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, drop, park, replan, takeBack, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { markdown } from "./markdown";
 
   let {
@@ -286,6 +286,19 @@
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>
       {/if}
+    {:else if d.selectable && d.toApprove?.length}
+      <section class="act tone-act">
+        <h3>Approve its risks</h3>
+        <p class="lede">Approving lets it:</p>
+        <ul class="risks">
+          {#each d.toApprove as r (r)}<li>{r}</li>{/each}
+        </ul>
+        <p class="lede">It then joins the queue on its turn.</p>
+        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+        <div class="actions">
+          {@render sendButton("Approve", false, () => d && act(() => approve(repo, d!)))}
+        </div>
+      </section>
     {:else if d.selectable}
       <section class="act tone-act">
         <h3>Ready to build</h3>

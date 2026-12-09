@@ -51,7 +51,7 @@ func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, h
 		if Unplanned(x) && !x.Has(beadtype.DropRequested) {
 			out.Unplanned++ // follow-ups, flaky checks, discovered: not planned yet
 		}
-		if Shaped(x) && len(beadtype.RiskNames(x.Labels)) > 0 {
+		if Shaped(x) && len(beadtype.Unapproved(x.Labels)) > 0 {
 			out.Selectable++
 		}
 		if !x.Has(beadtype.DropRequested) && (!Dispatchable(x) || x.Has(beadtype.NeedsHuman)) {

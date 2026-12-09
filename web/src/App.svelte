@@ -247,7 +247,7 @@
         class:over={col === "selected" && over}
         aria-label={titles[col]}
         ondragover={(e) => {
-          if (col === "selected" && dragging?.bead.selectable) {
+          if (col === "selected" && dragging?.bead.selectable && !dragging.bead.toApprove?.length) {
             e.preventDefault();
             over = true;
           }

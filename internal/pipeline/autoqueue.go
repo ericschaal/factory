@@ -21,11 +21,11 @@ func Shaped(b *beadtype.Bead) bool {
 		!b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !b.Has(beadtype.Replan)
 }
 
-// Queueable reports whether shaped bead b joins the queue without the
-// lead: it names no risk, and adopts no branch (adopting one asks GitHub,
-// which the lead's select does).
+// Queueable reports whether shaped bead b joins the queue on its turn: the
+// lead approved every risk it names (Approve), and it adopts no branch
+// (adopting one asks GitHub, which the lead's select does).
 func Queueable(b *beadtype.Bead) bool {
-	return Shaped(b) && len(beadtype.RiskNames(b.Labels)) == 0 && b.Adopts() == ""
+	return Shaped(b) && len(beadtype.Unapproved(b.Labels)) == 0 && b.Adopts() == ""
 }
 
 // queued reports whether b is in the queue and could start: given

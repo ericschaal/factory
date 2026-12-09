@@ -59,7 +59,7 @@
   class:related-unlocks={relation === "unlocks"}
   class:dim={relation === "dim"}
   aria-busy={pending}
-  draggable={bead.selectable && !pending}
+  draggable={bead.selectable && !bead.toApprove?.length && !pending}
   role="button"
   tabindex="0"
   aria-label={ariaLabel}
