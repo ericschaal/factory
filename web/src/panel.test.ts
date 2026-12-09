@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { rereads } from "./panel.ts";
+import { queueCopy, rereads } from "./panel.ts";
 
 const onBoard = (over: Partial<Bead> = {}): Bead => ({
   id: "b-1",
@@ -27,5 +27,16 @@ test("rereads", async (t) => {
   ];
   for (const [name, d, b, want] of cases) {
     await t.test(name, () => assert.equal(rereads(d, b), want));
+  }
+});
+
+test("queueCopy", async (t) => {
+  const cases: [string, Bead, string, string][] = [
+    ["shaped, waiting for room", onBoard({ canQueue: true }), "Shaped, waiting for room", "It joins the queue on its turn. Queue it puts it in now."],
+    ["shaped, set aside", onBoard({ canQueue: true, setAside: true }), "Set aside until you queue it", "You said not now, so it waits for you. Queue it puts it in now."],
+    ["adopts a branch", onBoard({ canQueue: true, needs: true, column: "needs-you" }), "It adopts a branch", "Queueing it finds or opens the branch's PR."],
+  ];
+  for (const [name, b, heading, lede] of cases) {
+    await t.test(name, () => assert.deepEqual(queueCopy(b), { heading, lede }));
   }
 });
