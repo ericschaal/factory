@@ -694,7 +694,7 @@ var said = map[string]string{
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",
 	events.ReviewStale: "The review is out of date", events.PRConflict: "The PR conflicts", events.PRUpdated: "Updated the PR",
 	events.PRMissing: "The PR is missing", events.PRMerged: "Merged", events.BeadClosed: "Closed", events.Escalated: "Asked you",
-	events.Answered: "You answered", events.HandedUp: "Handed up to the advanced models", events.BeadReshaped: "Sent back to Shaping", events.RunRetried: "Ran again",
+	events.Answered: "You answered", events.HandedUp: "Handed up to the advanced models", events.BeadReshaped: "Sent back to Shaping", events.BeadRespecced: "Its spec changed: back to Shaping", events.RunRetried: "Ran again",
 	events.RunCrashed: "The run crashed", events.ReadyToMerge: "Ready to merge", events.MergeQueued: "Queued to merge",
 	events.MergePending: "Merging", events.MergeRefused: "The merge was refused", events.MergeStuck: "The merge is stuck",
 	events.MergeHeld: "Merges held", events.StateUnreadable: "Its state could not be read", events.DropRequested: "You asked to drop it",

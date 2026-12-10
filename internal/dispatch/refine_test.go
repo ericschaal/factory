@@ -690,3 +690,41 @@ func TestE2ERefineSeesARequestOnABeadItRated(t *testing.T) {
 		t.Errorf("%d rounds, want 2", rounds)
 	}
 }
+
+// A groom that sends a shaped bead back to Shaping while a round runs, which
+// was not given that bead, outdates the round: the next round is given the
+// bead with no other backlog edit (factory-958r).
+func TestE2ERefineSeesABeadGroomedMidRound(t *testing.T) {
+	h := newHarness(t, 2, false) // room beside the shaped bead
+	a := readyBead("a", "Shaped")
+	a.Risks = []string{"design"} // waits for Approve, so it does not queue
+	// Another bead in the backlog, so the first round is due.
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a, readyBead("o", "Other")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids[a.Title]
+	h.refine(id)
+	a.ID = id
+	a.Design = "y.go. Out of scope: the rest."
+	var briefs []string
+	h.be.refine = func(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
+		b, _ := os.ReadFile(s.Prompt)
+		briefs = append(briefs, string(b))
+		if len(briefs) == 1 {
+			if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err != nil {
+				t.Error(err)
+			}
+		}
+		return refineResult(contract.Refine{})
+	}
+	h.tick()
+	h.waitRefine()
+	if len(briefs) != 1 || strings.Contains(briefs[0], "y.go") {
+		t.Fatalf("first round: %d briefs; want one, without the groomed design\n%s", len(briefs), h.out.String())
+	}
+	h.until("a later round was given the groomed bead", 10, func() bool {
+		h.waitRefine()
+		return len(briefs) >= 2 && strings.Contains(briefs[len(briefs)-1], "y.go")
+	})
+}
