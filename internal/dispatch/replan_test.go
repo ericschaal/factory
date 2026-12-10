@@ -323,3 +323,31 @@ func TestE2ECancelReplanDropsQueueRequest(t *testing.T) {
 		t.Errorf("queued again: %v; want the request, out of Later", b.Labels)
 	}
 }
+
+// A bead refinement defers while the lead's request waits on it lands in
+// Later; Queue it from there sends it back to Shaping, still requested.
+func TestE2EQueueAfterRefinementDefers(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Unready", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, refineUpdate(h.show(id), contract.Move{ID: id, Action: "defer"})); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != beads.StatusDeferred || !b.Has(pipeline.QueueRequest) {
+		t.Fatalf("deferred by refinement: %s %v", b.Status, b.Labels)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatalf("Queue it from Later after refinement deferred it: %v", err)
+	}
+	if b := h.show(id); b.Status != beads.StatusOpen || !b.Has(pipeline.QueueRequest) || b.Stage() != "" {
+		t.Errorf("queued again: %s %v; want open, with the request", b.Status, b.Labels)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "queued it already") {
+		t.Errorf("a second Queue it in Shaping: %v; want the duplicate refused", err)
+	}
+}

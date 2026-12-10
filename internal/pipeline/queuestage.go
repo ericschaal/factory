@@ -114,7 +114,8 @@ func unrequestable(b *beadtype.Bead, s State) error {
 		return fmt.Errorf("its replan failed: %s", s.ReplanFailed)
 	case len(s.Planning) > 0:
 		return fmt.Errorf("the planner's questions wait for your answer")
-	case b.Has(QueueRequest):
+	case b.Has(QueueRequest) && b.Status != beadtype.StatusDeferred && !b.Has(beadtype.SetAside):
+		// In Later, refinement leaves it be: Queue it sends it back.
 		return fmt.Errorf("you queued it already: it joins the queue once refinement shapes it")
 	}
 	return nil

@@ -153,6 +153,7 @@ func TestBoardCanQueue(t *testing.T) {
 		{"being shaped", raw, ColShaping, true, false, false, true},
 		{"ready, not shaped", ready, ColShaping, true, false, false, true},
 		{"queued before shaped", with(raw, "open", QueueRequest), ColShaping, false, false, false, false},
+		{"queued before shaped, then deferred", with(raw, "deferred", QueueRequest), ColLater, true, false, false, true},
 		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

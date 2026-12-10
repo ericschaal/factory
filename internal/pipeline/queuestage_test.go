@@ -125,6 +125,7 @@ func TestDecideQueue(t *testing.T) {
 		{"shaped below the bar in Later: request", shaped(func(b *beadtype.Bead) { later(b); b.Design = "x.go" }), State{}, "", unready, ""},
 		{"shaped below the bar: refused", shaped(func(b *beadtype.Bead) { b.Design = "x.go" }), State{}, "", nil, "out of scope"},
 		{"requested already", readyBead(add(QueueRequest)), State{}, "", nil, "queued it already"},
+		{"requested, then deferred: request again", raw(func(b *beadtype.Bead) { b.Status, b.Labels = beadtype.StatusDeferred, []string{QueueRequest} }), State{}, "", unready, ""},
 		{"requested, shaped with a risk: approve it", shaped(add(QueueRequest, "risk:security")), State{}, "", nil, "approve them"},
 		{"requested, shaped with its risk approved: queued now", shaped(add(QueueRequest, "risk:security", "approved:security")), State{}, beadtype.StageImplement, nil, ""},
 		{"requested, shaped: queued now", shaped(add(QueueRequest)), State{}, beadtype.StageImplement, nil, ""},
