@@ -315,7 +315,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: question, Implement: &out, Discovered: discovered}
-	if a, ok := act.(pipeline.AlreadyDone); ok {
+	if c, ok := act.(pipeline.Close); ok {
 		// Guard on the run still holding the claim, keeping the claim until
 		// Close succeeds so a failed close retries on the next tick or after
 		// a restart.
@@ -327,13 +327,13 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		case err != nil:
 			return err
 		}
-		if err := r.BD.Close(ctx, lr.bead.ID, lr.id, pipeline.AlreadyDoneReason(a.Evidence)); err != nil {
+		if err := r.BD.Close(ctx, lr.bead.ID, lr.id, c.Reason); err != nil {
 			return err
 		}
 		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
 			d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
 		}
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: "already done"})
+		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
 		d.ended(ctx, lr, w, "")
 		return nil
 	}

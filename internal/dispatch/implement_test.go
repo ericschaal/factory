@@ -292,7 +292,7 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 		if ws.exists(beadWS(r, "b-2")) {
 			t.Errorf("workspace not removed on already-done")
 		}
-		if !r.Log.Seen("b-2", events.BeadClosed, "already done") {
+		if !r.Log.Seen("b-2", events.BeadClosed, pipeline.ClosedAlreadyDone) {
 			t.Errorf("no bead.closed (already done) event logged")
 		}
 	})

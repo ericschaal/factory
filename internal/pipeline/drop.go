@@ -140,6 +140,11 @@ const (
 	alreadyDonePrefix = "Already done: "
 )
 
+// The bead.closed details of a bead an implement run closed.
+const (
+	ClosedAlreadyDone = "already done"
+)
+
 // DroppedReason is the close reason of a bead dropped for why.
 func DroppedReason(why string) string { return droppedPrefix + why }
 

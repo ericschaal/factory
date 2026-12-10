@@ -106,7 +106,7 @@ func TestDecideImplement(t *testing.T) {
 			name:        "already-done closes without PR",
 			stage:       beadtype.StageImplement,
 			out:         contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: "  cli/flags.go:12 already parses --limit  "},
-			wantAct:     AlreadyDone{Evidence: "cli/flags.go:12 already parses --limit"},
+			wantAct:     Close{Reason: "Already done: cli/flags.go:12 already parses --limit", Detail: ClosedAlreadyDone},
 			wantHandoff: "already on the base branch: cli/flags.go:12 already parses --limit",
 		},
 	}

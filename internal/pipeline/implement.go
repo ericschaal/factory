@@ -45,7 +45,7 @@ func DecideImplement(stage string, s State, out contract.Implement, held []strin
 		return Reshape{Stage: stage, Reason: reason}, "sent back to refinement: " + reason
 	case contract.OutcomeAlreadyDone:
 		ev := strings.TrimSpace(out.AlreadyDone)
-		return AlreadyDone{Evidence: ev}, "already on the base branch: " + ev
+		return Close{Reason: AlreadyDoneReason(ev), Detail: ClosedAlreadyDone}, "already on the base branch: " + ev
 	default:
 		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
 	}

@@ -3286,7 +3286,7 @@ func TestE2EAlreadyDoneClosesWithoutPR(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := count(evs, func(e events.Event) bool {
-		return e.Event == events.BeadClosed && e.Bead == id && e.Detail == "already done"
+		return e.Event == events.BeadClosed && e.Bead == id && e.Detail == pipeline.ClosedAlreadyDone
 	}); n != 1 {
 		t.Errorf("%d bead.closed (already done) events, want 1", n)
 	}
