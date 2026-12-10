@@ -283,7 +283,7 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			lines = append(lines, putBack)
 		case pipeline.DependentUnready:
 			// bd's guards need a field to write: the status, unchanged.
-			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: append([]string{beads.StageImplement, pipeline.Refined}, approvals()...)}
+			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: append([]string{beads.StageImplement, pipeline.Refined}, beads.Settled()...)}
 			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
 			case errors.Is(err, beads.ErrGuard):
 				step = pipeline.DependentLeave // claimed since it was read

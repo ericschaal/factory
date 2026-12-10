@@ -281,13 +281,18 @@ func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 	return infra("network "+container.Network, w.Docker.NetworkEnsure(ctx, container.Network))
 }
 
-// Image tags. A repo's recipe Dockerfile builds FROM BaseImage, which carries
-// the agent CLIs and the repo's factory plugin; a recipe's image gets them
-// copied in from it (factory.LayerDockerfile).
+// Image tags. BaseImage carries the agent CLIs and the repo's factory
+// plugin; a recipe's image gets them copied in from it
+// (factory.LayerDockerfile), whether the recipe names an image or a
+// Dockerfile, which is built first as recipeImage.
 const BaseImage = "factory-base"
 
-func repoImage(r *Repo) string {
-	return "factory-repo-" + strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
+func repoImage(r *Repo) string { return "factory-repo-" + imageName(r) }
+
+func recipeImage(r *Repo) string { return "factory-recipe-" + imageName(r) }
+
+func imageName(r *Repo) string {
+	return strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
 }
 
 // image is the image r's runs use, built (docker's layer cache makes a
@@ -372,14 +377,27 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
 		return "", w.stepInfra(ctx, "building "+BaseImage, err)
 	}
-	if recipe.Image != "" {
-		layer := filepath.Join(factoryCtx, "layer.Dockerfile")
-		if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
-			return "", err
+	from := recipe.Image
+	if recipe.Dockerfile != "" {
+		from = recipeImage(r)
+		if err := w.Docker.Build(ctx, from, recipe.Dockerfile, recipe.Context, recipe.Args, ""); err != nil {
+			return "", w.stepInfra(ctx, "building the repo's recipe Dockerfile", err)
 		}
-		args := map[string]string{"RECIPE_IMAGE": recipe.Image, "BASE": BaseImage}
-		what := "adding the agents to the recipe's image " + recipe.Image + " (it must be Debian or Ubuntu, else use a recipe Dockerfile FROM " + BaseImage + ")"
-		return repoImage(r), w.stepInfra(ctx, what, w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
 	}
-	return repoImage(r), w.stepInfra(ctx, "building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
+	layer := filepath.Join(factoryCtx, "layer.Dockerfile")
+	if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
+		return "", err
+	}
+	args := map[string]string{"RECIPE_IMAGE": from, "BASE": BaseImage}
+	return repoImage(r), w.stepInfra(ctx, layerFailure(from), w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
+}
+
+// layerFailure says what adding the agents to the recipe's image from needs,
+// for when that fails: the error keeps only the start of docker's output,
+// and the layer's own message is near its end.
+func layerFailure(from string) string {
+	return "adding the agents to the recipe's image " + from +
+		": its final image must be Debian or Ubuntu, with glibc and apt-get (for an Alpine one, use the Debian variant" +
+		" of the same image, such as node:26-bookworm-slim for node:26-alpine), and user agent (uid 1000, HOME=/home/agent)" +
+		" must be able to run git and the agent CLIs: install tools system-wide or as uid 1000, not for root alone"
 }

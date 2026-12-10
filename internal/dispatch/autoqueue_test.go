@@ -139,7 +139,7 @@ func TestE2EQueueBeforeShaped(t *testing.T) {
 	}
 	find := func(id string) pipeline.BoardBead {
 		t.Helper()
-		bs, err := board.Beads(h.ctx)
+		bs, err := readBeads(h.ctx, board)
 		if err != nil {
 			t.Fatal(err)
 		}

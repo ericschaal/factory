@@ -1,6 +1,7 @@
 # Layers the agent CLIs and the plugin from factory-base onto a repo's own
-# image, a recipe's `image:`. The CLIs need glibc and the layer apt-get, so
-# the image must be Debian or Ubuntu; any other fails here, saying so.
+# image: a recipe's `image:`, or the image its Dockerfile builds. The CLIs
+# need glibc and the layer apt-get, so the image must be Debian or Ubuntu;
+# any other fails here, saying so.
 # Copying from a stage, not --from=${BASE}, keeps the legacy builder working.
 
 ARG RECIPE_IMAGE
@@ -11,7 +12,7 @@ FROM ${RECIPE_IMAGE}
 USER root
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN if ! command -v apt-get >/dev/null 2>&1; then \
-      echo "factory: the recipe's image has no apt-get, so the agents cannot be added to it: use a Debian or Ubuntu image, or a recipe Dockerfile FROM factory-base" >&2; \
+      echo "factory: the recipe's image has no apt-get, so the agents cannot be added to it. It must be Debian or Ubuntu: for an Alpine image, use the Debian variant of the same image, such as node:26-bookworm-slim instead of node:26-alpine" >&2; \
       exit 1; \
     fi \
  && apt-get update \
@@ -38,10 +39,15 @@ COPY --from=base --chown=agent:agent /home/agent/.agents /home/agent/.agents
 COPY --from=base --chown=agent:agent /home/agent/.local /home/agent/.local
 USER agent
 ENV HOME=/home/agent PATH=/home/agent/.local/bin:$PATH DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=1
-RUN command -v timeout git \
- && claude --version \
- && agy --version \
- && codex --version
+# What every run starts, started as user agent: an image where uid 1000
+# cannot run them fails here rather than mid-run.
+RUN for c in "timeout 10 true" "git --version" "claude --version" "agy --version" "codex --version"; do \
+      if ! out="$($c 2>&1)"; then \
+        echo "$out" >&2; \
+        echo "factory: '$c' fails as user agent (uid 1000, HOME=/home/agent): install the recipe's tools system-wide or as uid 1000, not for root alone" >&2; \
+        exit 1; \
+      fi; \
+    done
 WORKDIR /work
 # Runs name their command whole: the image's own entrypoint would wrap it.
 ENTRYPOINT []

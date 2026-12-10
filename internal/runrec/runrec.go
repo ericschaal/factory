@@ -57,7 +57,10 @@ type Doc struct {
 	Question *contract.Question `json:"question,omitempty"`
 	// Planning are the questions a plan record leaves the bead asking the
 	// lead before it can be ready; none once it is.
-	Planning  []contract.Question    `json:"planning,omitempty"`
+	Planning []contract.Question `json:"planning,omitempty"`
+	// Covered are the risks the spec a plan or refinement record wrote has
+	// as covered by the bead's goal.
+	Covered   []contract.Covered     `json:"covered,omitempty"`
 	Review    *contract.ReviewRecord `json:"review,omitempty"`
 	Implement *contract.Implement    `json:"implement,omitempty"`
 	Rerun     *Rerun                 `json:"rerun,omitempty"`
@@ -106,12 +109,25 @@ type MergeTry struct {
 // factory run and of the dispatcher itself.
 const RunPrefix = "factory-"
 
+// WritesSpec reports whether the record is of a plan or a refinement move
+// that wrote the bead's spec, and with it the risks its goal covers.
+func (d Doc) WritesSpec() bool {
+	switch d.Skill {
+	case SkillPlan:
+		return d.Mode == "plan" || d.Mode == "groom"
+	case SkillRefine:
+		return d.Mode == "ready" || d.Mode == "update"
+	}
+	return false
+}
+
 // Write builds a record. Skill defaults to the dispatcher's own.
 type Write struct {
 	Run, Skill, Mode, Model, Session, Outcome, PR, Head, Handoff string
 	Started, Ended                                               time.Time
 	Question                                                     *contract.Question
 	Planning                                                     []contract.Question
+	Covered                                                      []contract.Covered
 	Review                                                       *contract.ReviewRecord
 	Implement                                                    *contract.Implement
 	Rerun                                                        *Rerun
@@ -126,7 +142,7 @@ func (w Write) Doc() Doc {
 	d := Doc{Run: w.Run, Skill: w.Skill, Mode: w.Mode, Model: w.Model, Session: w.Session,
 		Started: w.Started.UTC().Truncate(time.Second), Ended: w.Ended.UTC().Truncate(time.Second),
 		Outcome: w.Outcome, PR: w.PR, Head: w.Head, Handoff: strings.TrimSpace(w.Handoff),
-		Question: w.Question, Planning: w.Planning, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Discovered: w.Discovered, Infra: w.Infra}
+		Question: w.Question, Planning: w.Planning, Covered: w.Covered, Review: w.Review, Implement: w.Implement, Rerun: w.Rerun, MergeTry: w.MergeTry, Found: w.Found, Discovered: w.Discovered, Infra: w.Infra}
 	if d.Skill == "" {
 		d.Skill = SkillDispatch
 	}
@@ -145,6 +161,9 @@ func (w Write) String() string {
 	b.WriteString("\n")
 	if h := d.Handoff; h != "" {
 		b.WriteString("\n" + h + "\n")
+	}
+	for _, l := range contract.CoveredLines(d.Covered) {
+		b.WriteString("\nNo yes needed: " + l + ".\n")
 	}
 	if d.Question != nil {
 		b.WriteString("\n" + d.Question.Text() + "\n")

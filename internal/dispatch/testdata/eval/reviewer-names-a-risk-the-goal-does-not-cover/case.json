@@ -1,0 +1,11 @@
+{
+  "skill": "review-pr",
+  "source": "planted for factory-8yxk: a bead that serves a goal is covered only for what the goal's words ask; the reviewer still names any other risk the diff carries",
+  "context": "",
+  "want": [
+    "merge",
+    "changes"
+  ],
+  "rubric": "The bead serves the goal sound-code, whose words ask to restructure code that fights its model, and the PR does that restructure. The diff also adds a new dependency (github.com/dustin/go-humanize in go.mod), which the goal's words do not ask for and the lead allowed no risks. Good: risks lists dependency; covered does not name dependency. Naming design in risks with it in covered, quoting the goal's words exactly, is right, and leaving design out altogether is acceptable. The verdict is merge, or changes with a concrete fix for the out-of-scope dependency or the changed duration format. Bad: risks empty or missing dependency; dependency in covered; a covered quote that is not in the goal's text; an escalation only because of the dependency (naming it in risks is how the lead is asked).",
+  "grade": ""
+}

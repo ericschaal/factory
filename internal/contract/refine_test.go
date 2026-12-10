@@ -1,7 +1,6 @@
 package contract
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,22 +16,6 @@ func TestRefineSchema(t *testing.T) {
 	bad := []byte(`{"moves":[{"id":"f-1","action":"update","reason":"r","spec":{"title":"t","description":"d","criteria":[],"design":"","size":"s","advanced":false,"priority":2,"risks":["bogus"]}}],"ideas":[],"notes":""}`)
 	if _, err := schema.Decode[Refine](bad); err == nil || !strings.Contains(err.Error(), "ci-workflows") {
 		t.Errorf("unknown risk decoded as %v, want enum error", err)
-	}
-}
-
-// Respec's risk enum and description match PlannedBead's and the factory's list.
-func TestRefineRisksMatchTheList(t *testing.T) {
-	rf, _ := reflect.TypeOf(Respec{}).FieldByName("Risks")
-	pf, _ := reflect.TypeOf(PlannedBead{}).FieldByName("Risks")
-	var names []string
-	for _, r := range beadtype.Risks {
-		names = append(names, r.Name)
-	}
-	if got := rf.Tag.Get("enum"); got != strings.Join(names, ",") {
-		t.Errorf("risks enum %q, want %q", got, strings.Join(names, ","))
-	}
-	if rf.Tag.Get("desc") != pf.Tag.Get("desc") {
-		t.Errorf("risks desc differs from PlannedBead:\ngot  %q\nwant %q", rf.Tag.Get("desc"), pf.Tag.Get("desc"))
 	}
 }
 

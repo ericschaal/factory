@@ -368,7 +368,7 @@ func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) age
 
 // approve is a merge verdict that answers everything in the input.
 func approve(in contract.ReviewInput) contract.Review {
-	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Followups: []contract.Followup{}, Risks: []string{}}
+	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Followups: []contract.Followup{}, Risks: []string{}, Covered: contract.CoveredRisks{}}
 	for _, c := range in.Criteria {
 		rev.Criteria = append(rev.Criteria, contract.CriterionCheck{N: c.N, Met: true, Evidence: "checked"})
 	}
