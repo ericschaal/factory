@@ -55,6 +55,12 @@ type Repo interface {
 	// Drop asks the dispatcher to drop a bead; when seen is non-empty, a bead
 	// that changed since is refused with pipeline.ErrStale.
 	Drop(ctx context.Context, id, seen string) (string, error)
+	// IdleGoals are the brief's goals the lead is asked whether they are done
+	// (pipeline.IdleGoals).
+	IdleGoals(ctx context.Context) ([]contract.Goal, error)
+	// AnswerGoal is the lead's answer on an idle goal: done removes it from
+	// the brief, and otherwise it is asked about again in a week.
+	AnswerGoal(ctx context.Context, id string, done bool) (string, error)
 	// Stamp changes whenever the repo's event log does.
 	Stamp() string
 }
@@ -146,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
 	mux.HandleFunc("POST /api/takeback", s.keyed(s.posted(s.takeBack)))
 	mux.HandleFunc("POST /api/later", s.keyed(s.posted(s.later)))
+	mux.HandleFunc("POST /api/goal", s.keyed(s.posted(s.goal)))
 	mux.Handle("GET /", http.FileServerFS(s.page))
 	return s.hosted(mux)
 }
@@ -195,10 +202,12 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 }
 
 // RepoBeads are one repo's beads and its brief's goals, the focus first, or
-// why they could not be read.
+// why they could not be read. Idle are the ids of the goals the lead is
+// asked whether they are done (Repo.IdleGoals).
 type RepoBeads struct {
 	Name  string               `json:"name"`
 	Goals []Goal               `json:"goals"`
+	Idle  []string             `json:"idle"`
 	Beads []pipeline.BoardBead `json:"beads"`
 	Error string               `json:"error,omitempty"`
 }
@@ -213,15 +222,17 @@ type Goal struct {
 // takes from last, the repo as it was last read, and says why.
 func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
 	var (
-		rb                 = RepoBeads{Name: r.Name(), Goals: []Goal{}}
-		brief              contract.Brief
-		beadsErr, briefErr error
-		wg                 sync.WaitGroup
+		rb                          = RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}}
+		brief                       contract.Brief
+		idle                        []contract.Goal
+		beadsErr, briefErr, idleErr error
+		wg                          sync.WaitGroup
 	)
 	wg.Go(func() { rb.Beads, beadsErr = r.Beads(ctx) })
 	wg.Go(func() { brief, briefErr = r.Brief(ctx) })
+	wg.Go(func() { idle, idleErr = r.IdleGoals(ctx) })
 	wg.Wait()
-	if err := errors.Join(beadsErr, briefErr); err != nil {
+	if err := errors.Join(beadsErr, briefErr, idleErr); err != nil {
 		rb.Error = err.Error()
 	}
 	if beadsErr != nil {
@@ -235,6 +246,12 @@ func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
 	}
 	if briefErr != nil && last.Goals != nil {
 		rb.Goals = last.Goals
+	}
+	for _, g := range idle {
+		rb.Idle = append(rb.Idle, g.ID)
+	}
+	if idleErr != nil && last.Idle != nil {
+		rb.Idle = last.Idle
 	}
 	return rb
 }
@@ -419,6 +436,8 @@ type move struct {
 	Question string `json:"question"`
 	Choice   string `json:"choice"`
 	Text     string `json:"text"`
+	// A goal's answer: Done, or else Not yet.
+	Done bool `json:"done"`
 	// A replan's: the answers to the planner's questions, and a note.
 	Answers []pipeline.LeadAnswer `json:"answers"`
 	Note    string                `json:"note"`
@@ -656,6 +675,21 @@ func (s *Server) takeBack(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) later(w http.ResponseWriter, r *http.Request) {
 	s.seenMove(w, r, "Not now", Repo.Later)
+}
+
+// goal answers whether an idle goal (its id in the move's) is done.
+func (s *Server) goal(w http.ResponseWriter, r *http.Request) {
+	repo, m, ok := s.read(w, r)
+	if !ok {
+		return
+	}
+	msg, err := repo.AnswerGoal(r.Context(), m.ID, m.Done)
+	ver := s.changed()
+	if err != nil {
+		reply(w, http.StatusUnprocessableEntity, result{Version: ver, Error: err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, result{Version: ver, Message: msg})
 }
 
 func reply(w http.ResponseWriter, code int, res result) {

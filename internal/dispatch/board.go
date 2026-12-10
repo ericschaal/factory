@@ -82,6 +82,17 @@ func (b boardRepo) Brief(ctx context.Context) (contract.Brief, error) {
 	return LoadBrief(ctx, b.Repo)
 }
 
+func (b boardRepo) IdleGoals(ctx context.Context) ([]contract.Goal, error) {
+	return IdleGoals(ctx, b.Repo, time.Now())
+}
+
+func (b boardRepo) AnswerGoal(ctx context.Context, id string, done bool) (string, error) {
+	if done {
+		return GoalDone(ctx, b.Repo, id, time.Now())
+	}
+	return GoalNotYet(ctx, b.Repo, id, time.Now())
+}
+
 func (b boardRepo) Queue(ctx context.Context, id, seen string) (string, error) {
 	return Queue(ctx, b.Repo, id, seen)
 }

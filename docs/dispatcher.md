@@ -158,7 +158,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   goal P2, another goal or a cost with a way around it P3, the rest P4; a
   bead takes the best level of what it blocks, and a `priority:pinned` bead
   or one nobody rated keeps its own ([`pipeline.Levels`](../internal/pipeline/level.go)).
-  Reordering the goals relevels every bead at once. It never touches a bead the lead
+  Reordering the goals relevels every bead at once. A goal whose beads have
+  all closed, the last a week ago, is asked about in Needs you and in
+  `factory status`: Done removes it from the brief, Not yet asks again a
+  week later ([`pipeline.IdleGoals`](../internal/pipeline/level.go),
+  [`GoalDone`](../internal/dispatch/brief.go)). It never touches a bead the lead
   set for later or must answer, and its sends to the planner count against a
   limit like its ready beads, until the lead queues, sets aside or drops them
   ([`pipeline.Sendable`](../internal/pipeline/owner.go),
