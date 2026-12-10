@@ -180,6 +180,8 @@ them only with a merge verdict; the dispatcher files each one as a bead
 after the merge. With any other verdict, leave them empty.
 
 - A **bug** is a fault the PR leaves in place, held to the bar in section 3.
+  When you traced it to the base branch commit that introduced it
+  (`git blame --first-parent`), name that commit; never guess one.
 - An **improvement** is worthwhile work that is not a fault. Name at most
   two, the ones that matter most.
 

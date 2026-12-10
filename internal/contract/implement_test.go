@@ -3,6 +3,8 @@ package contract
 import (
 	"strings"
 	"testing"
+
+	"github.com/ericschaal/factory/internal/schema"
 )
 
 func implementInput(mode string) ImplementInput {
@@ -407,6 +409,32 @@ func TestBriefBeadType(t *testing.T) {
 			}
 			if b := brief(Bead{ID: "b-1"}); strings.Contains(b, "Bead type") {
 				t.Errorf("no type, but the brief names one:\n%s", b)
+			}
+		})
+	}
+}
+
+// The commit that introduced a bug is optional on a discovered bead and on
+// a review's follow-up, and is a sha when given.
+func TestCommitOptional(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		ok          bool
+	}{
+		{"left out", ``, true},
+		{"empty", `,"commit":""`, true},
+		{"short sha", `,"commit":"abcdef1"`, true},
+		{"full sha", `,"commit":"0123456789abcdef0123456789abcdef01234567"`, true},
+		{"not a sha", `,"commit":"HEAD~1"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := `{"title":"T","type":"bug","priority":2,"description":"D","criteria":[],"design":""` + tc.field + `}`
+			if _, err := schema.Decode[BeadSpec]([]byte(spec)); (err == nil) != tc.ok {
+				t.Errorf("BeadSpec: err %v, want ok %v", err, tc.ok)
+			}
+			f := `{"title":"T","type":"bug","priority":2,"why":"W"` + tc.field + `}`
+			if _, err := schema.Decode[Followup]([]byte(f)); (err == nil) != tc.ok {
+				t.Errorf("Followup: err %v, want ok %v", err, tc.ok)
 			}
 		})
 	}
