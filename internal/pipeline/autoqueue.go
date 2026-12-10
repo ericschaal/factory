@@ -23,10 +23,11 @@ const QueueRequest = "queue-request"
 // leaves the planner and refinement, and the lead's request on it ends. A
 // requested bead refinement shaped with a risk the lead has not approved
 // loses its shape too, so a later Queue it asks refinement again rather
-// than allowing that risk unseen.
+// than allowing that risk unseen; so does one not shaped when read, which
+// refinement may shape before the write.
 func SetAsideRemoves(b *beadtype.Bead) []string {
 	out := []string{beadtype.Replan, RefineSent, QueueRequest}
-	if b.Has(QueueRequest) && b.Has(Refined) && len(beadtype.Unapproved(b.Labels)) > 0 {
+	if b.Has(QueueRequest) && (!b.Has(Refined) || len(beadtype.Unapproved(b.Labels)) > 0) {
 		out = append(out, Refined)
 	}
 	return out

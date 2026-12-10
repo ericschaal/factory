@@ -142,7 +142,7 @@ func TestSetAsideRemoves(t *testing.T) {
 		want   []string
 	}{
 		{"not requested", []string{beadtype.Ready, Refined, "risk:security"}, base},
-		{"requested, not shaped", []string{beadtype.Ready, QueueRequest, "risk:security"}, base},
+		{"requested, not shaped: refinement may shape it before the write", []string{beadtype.Ready, QueueRequest, "risk:security"}, append(slices.Clone(base), Refined)},
 		{"requested, shaped, no risk", []string{beadtype.Ready, Refined, QueueRequest}, base},
 		{"requested, shaped, risk approved", []string{beadtype.Ready, Refined, QueueRequest, "risk:security", "approved:security"}, base},
 		{"requested, shaped with a risk to approve", []string{beadtype.Ready, Refined, QueueRequest, "risk:security"}, append(slices.Clone(base), Refined)},
