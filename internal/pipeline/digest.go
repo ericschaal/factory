@@ -42,6 +42,10 @@ type StuckBead struct {
 // ClosedBead is a bead closed on the digest's day.
 type ClosedBead struct{ ID, Title string }
 
+// Escape is a bug bead filed on the digest's day that Trace traced to the
+// PR the factory merged that let it through.
+type Escape struct{ ID, Title, PR string }
+
 // Digest is every fact the digest states. The helper model writes prose
 // around it and never computes any of it.
 type Digest struct {
@@ -52,6 +56,8 @@ type Digest struct {
 	// CannotReproduce are the day's beads closed because an implement run
 	// could not reproduce the bug, in the order they closed.
 	CannotReproduce []ClosedBead
+	// Escapes are the day's escapes, in the order they were filed.
+	Escapes []Escape
 	// HandUps are the day's hand-ups to the advanced models; Advanced counts
 	// the open beads labelled tier:advanced.
 	HandUps, Advanced int
@@ -206,6 +212,8 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 			d.Escalations++
 		case events.HandedUp:
 			d.HandUps++
+		case events.BugEscaped:
+			d.Escapes = append(d.Escapes, Escape{ID: e.Bead, Title: e.Title, PR: e.Link})
 		}
 	}
 	return d
@@ -318,6 +326,10 @@ func (d Digest) NumbersMarkdown() string {
 			names[i] = fmt.Sprintf("%s %q", c.ID, c.Title)
 		}
 		fmt.Fprintf(&b, "- Closed as cannot reproduce: %d (%s)\n", len(names), strings.Join(names, ", "))
+	}
+	fmt.Fprintf(&b, "- Bugs traced to merged PRs: %d\n", len(d.Escapes))
+	for _, e := range d.Escapes {
+		fmt.Fprintf(&b, "  - %s %q, from %s\n", e.ID, e.Title, e.PR)
 	}
 	fmt.Fprintf(&b, "- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %s)\n- Token cost: %s",
 		d.Runs, d.Escalations, d.HandUps, advanced, d.Spend.Line())

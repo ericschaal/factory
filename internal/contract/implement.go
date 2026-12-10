@@ -112,6 +112,7 @@ type BeadSpec struct {
 	Description string   `json:"description" min:"1" desc:"What is wrong or wanted and why, in plain words."`
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no."`
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and what is out of scope."`
+	Commit      string   `json:"commit,omitempty" pattern:"^([0-9a-f]{7,40})?$" desc:"Optional, a bug only, and only when you traced it: the sha of the base branch commit that introduced it, as git blame --first-parent shows. Leave it out when you did not trace it."`
 }
 
 // Worktree is what git says about the worktree after the run.

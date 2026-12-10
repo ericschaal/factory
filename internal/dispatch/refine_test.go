@@ -162,7 +162,7 @@ func TestE2ERefine(t *testing.T) {
 	if n := h.show(next); !n.Has(beads.Replan) || !n.Has(pipeline.RefineSent) || n.Status != "open" {
 		t.Errorf("sent to the planner: status %s, labels %v", n.Status, n.Labels)
 	}
-	ideas, _ := h.bd.ListFull(h.ctx, "deferred")
+	ideas, _ := h.bd.ListFull(h.ctx, "deferred", "")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
 		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
 	}) {
@@ -289,6 +289,32 @@ func TestRefineUpdateTier(t *testing.T) {
 	}
 }
 
+// Reshaping a retro bead keeps the retro's trail, so the next retro still
+// finds it; another bead's description is the spec's alone.
+func TestRefineUpdateKeepsRetroTrail(t *testing.T) {
+	trail := "Items: f-1\n\n<!-- factory-retro key=loops at=2026-12-04T18:00:00Z -->"
+	spec := &contract.Respec{Title: "t", Description: "You get: x.", Size: "s", Rating: contract.Rating{Severity: "none"}}
+	for _, c := range []struct {
+		name   string
+		labels []string
+		want   string
+	}{
+		{"retro bead", []string{pipeline.RetroLabel}, "You get: x.\n\nItems: f-1\n<!-- factory-retro key=loops at=2026-12-04T18:00:00Z -->"},
+		{"other bead", nil, "You get: x."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: "open", Description: "## Problem\np\n\n" + trail, Labels: c.labels}
+			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "ready", Spec: spec})
+			if u.Text == nil || u.Text.Description != c.want {
+				t.Errorf("description %q, want %q", u.Text.Description, c.want)
+			}
+			if rbs, _ := pipeline.RetroBeads([]beads.Bead{{ID: "b-1", Status: "open", Description: u.Text.Description}}, nil); c.labels != nil && (len(rbs) != 1 || rbs[0].Key != "loops") {
+				t.Errorf("the shaped bead is not the retro's any more: %+v", rbs)
+			}
+		})
+	}
+}
+
 // An update move's risks replace the bead's: it adds the label for each one
 // named and removes any other risk label.
 func TestRefineUpdateRisks(t *testing.T) {
@@ -336,7 +362,7 @@ func TestApplyRefineRisks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred")
+	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		t.Fatal(err)
 	}

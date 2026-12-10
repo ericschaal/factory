@@ -46,19 +46,27 @@ func Reviews(s State, prURL string, budget int) ReviewHistory {
 	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
 }
 
+// ToFile is a bead to file, and the merge it escaped from (see Trace), or
+// nil.
+type ToFile struct {
+	Spec   beadtype.Spec
+	Escape *Merged
+}
+
 // MergeFollowups are the beads to file for the latest merge review's
 // follow-ups: a bug open, anything else deferred as a task until the lead or
-// a planning pass promotes it. Only a merge verdict names follow-ups, judged
-// once at the final head.
-func MergeFollowups(s State, beadID, prURL string) []beadtype.Spec {
-	var out []beadtype.Spec
+// a planning pass promotes it, each bug traced through ms. Only a merge
+// verdict names follow-ups, judged once at the final head.
+func MergeFollowups(s State, beadID, prURL string, ms []Merged) []ToFile {
+	var out []ToFile
 	for _, f := range s.Followups {
 		sp := beadtype.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
 			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
 		if !f.Bug() {
 			sp.Type, sp.Status = "task", beadtype.StatusDeferred
 		}
-		out = append(out, sp)
+		m := Trace(&sp, f.Commit, ms)
+		out = append(out, ToFile{Spec: sp, Escape: m})
 	}
 	return out
 }

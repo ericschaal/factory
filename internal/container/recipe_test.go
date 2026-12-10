@@ -166,3 +166,19 @@ func TestLoadRecipe(t *testing.T) {
 		})
 	}
 }
+
+// The factory builds this repo's own recipe for every run here, so it must
+// load as a Dockerfile recipe.
+func TestLoadRecipeOfThisRepo(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadRecipe(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Dockerfile == "" || r.Image != "" {
+		t.Fatalf("recipe = %+v, want a Dockerfile", r)
+	}
+}
