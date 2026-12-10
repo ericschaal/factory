@@ -151,6 +151,24 @@ const NotApplied = "not applied"
 // next round sees that change.
 const Outdated = "outdated"
 
+// RequestedMeanwhile reports whether the backlog after a round holds a bead
+// the lead asked to queue (QueueRequest), not shaped (Refined), that is not
+// as the round's brief showed it (before) and that the round did not write
+// (wrote): the round never saw that request, so it is outdated.
+func RequestedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bool {
+	seen := map[string]string{}
+	for i := range before {
+		seen[before[i].ID] = Hash(&before[i])
+	}
+	for i := range after {
+		b := &after[i]
+		if b.Has(QueueRequest) && !b.Has(Refined) && !wrote[b.ID] && seen[b.ID] != Hash(b) {
+			return true
+		}
+	}
+	return false
+}
+
 // EndFingerprint is the fingerprint a round ends with, given whether it
 // applied its result, whether it skipped a move on a bead changed since its
 // brief, and the backlog's fingerprint now (now), so that its own writes

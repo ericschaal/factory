@@ -564,3 +564,40 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 		t.Errorf("%d rounds, want 2", rounds)
 	}
 }
+
+// The lead's Queue it on a ready bead during a round whose result leaves
+// that bead out: the round did not see the request, so the next round
+// shapes it with no other backlog edit.
+func TestE2ERefineSeesARequestMadeMidRound(t *testing.T) {
+	h := newHarness(t, 1, false)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("f", "Fresh")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Fresh"]
+	rounds := 0
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		rounds++
+		if rounds == 1 {
+			if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+				t.Error(err)
+			}
+			return refineResult(contract.Refine{})
+		}
+		spec := &contract.Respec{Title: "Fresh", Description: "why it matters", Criteria: []string{"it works"},
+			Design: "x.go. Out of scope: the rest.", Size: "s", Rating: contract.Rating{Severity: "none"}}
+		return refineResult(contract.Refine{Moves: []contract.Move{{ID: id, Action: "ready", Reason: "small", Spec: spec}}})
+	}
+	h.tick()
+	h.waitRefine()
+	if b := h.show(id); b.Has(pipeline.Refined) || !b.Has(pipeline.QueueRequest) {
+		t.Fatalf("after the first round: %v; want it unshaped, with the request", b.Labels)
+	}
+	h.until("a later round shaped and queued it", 10, func() bool {
+		h.waitRefine()
+		return len(h.beadEvents(id, events.BeadQueued)) == 1
+	})
+	if rounds != 2 {
+		t.Errorf("%d rounds, want 2", rounds)
+	}
+}
