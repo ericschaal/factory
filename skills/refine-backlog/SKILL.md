@@ -106,7 +106,11 @@ queued or being built.
     blank line and what is wrong and why it matters (a bug keeps its
     `## Steps to Reproduce`);
   - acceptance criteria, each checkable yes or no, including the test that
-    proves it;
+    proves it. The agents prove them in a container with the repo and the
+    network, not the lead's machine, data or accounts: write criteria that
+    container can prove, or name in the criterion the closest proof it
+    accepts (a benchmark on generated data rather than timings on the
+    lead's repo, say);
   - a design naming the files and an `Out of scope:` line;
   - a rating (above), and a size. Size `s` is one focused change, in one or two
     files; `m` is a few files, still one PR. Anything bigger is more than
