@@ -100,6 +100,15 @@ queued or being built.
   dependency is `dependency`), and only those: a risk you leave out is
   caught later by the reviewer and stops the work just before merge.
 
+  One kind of risk needs no yes: the lead's yes on the product brief
+  already gave it. When the bead serves a goal (the `goal` you rate it
+  with), and that goal's own words (its goal or its done line) explicitly
+  ask for the kind of change the risk names, put the risk in `covered`
+  instead of `risks` and quote the words exactly. Coverage is never
+  inferred: "make the board fast" does not cover a new dependency or a CI
+  workflow change unless the goal says so. A risk no goal's words cover
+  stays in `risks` and waits for the lead.
+
   A ready spec has:
   - a title that says the change;
   - a description opening with `You get:` and `Watch out:` as above, then a
@@ -133,7 +142,8 @@ queued or being built.
   waiting. Use it when a bead is worth keeping but not next, or when two
   beads describe related work: widen one bead's spec to cover both, and
   close the other (if closable) as folded into it. The `risks` you give
-  replace the bead's: name every one the change needs.
+  replace the bead's, and so does `covered`: name every one the change
+  needs.
 - **rate**: change only a bead's rating, when the goals changed (see Rate).
 - **defer**: set aside an open bead that can wait.
 - **close**: only beads marked `closable`: the factory's own beads with
