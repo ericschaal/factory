@@ -112,6 +112,9 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	h.n = &fakeNotifier{}
 	h.bd = &beads.Client{Dir: repo}
+	if os.Getenv("FACTORY_TEST_BD_SERVE") == "1" {
+		h.bd.Reader = startBDReadServer(t, repo)
+	}
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
 		if s.JSONSchema == reviewSchema {
 			return h.review

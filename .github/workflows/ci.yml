@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [packages, dispatch-1, dispatch-2]
+        suite: [packages, dispatch-1, dispatch-2, dispatch-http-1, dispatch-http-2]
     # Turns off bd's anonymous usage metrics.
     env:
       BD_DISABLE_METRICS: "1"
@@ -88,10 +88,14 @@ jobs:
             # assigns newly added tests without a list to maintain.
             tests=$(go test -race -list '^(Test|Example|Fuzz)' ./internal/dispatch)
             pattern=$(printf '%s\n' "$tests" | LC_ALL=C sort |
-              awk -v shard="${SUITE#dispatch-}" '/^(Test|Example|Fuzz)/ { if ((n++ % 2) + 1 == shard) print }' |
+              awk -v shard="${SUITE##*-}" '/^(Test|Example|Fuzz)/ { if ((n++ % 2) + 1 == shard) print }' |
               paste -sd '|' -)
             test -n "$pattern"
             args=(-run "^($pattern)\$" ./internal/dispatch)
+          fi
+
+          if [[ "$SUITE" == dispatch-http-* ]]; then
+            export FACTORY_TEST_BD_SERVE=1
           fi
 
           status=0
@@ -101,6 +105,9 @@ jobs:
             echo '=== failures ==='
             grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
             exit "$status"
+          fi
+          if [[ "$SUITE" == dispatch-http-* ]]; then
+            grep -qE 'bd serve reads: [1-9][0-9]*' "$RUNNER_TEMP/test.log"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
 
