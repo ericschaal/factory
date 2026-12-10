@@ -41,10 +41,10 @@
 
 <style>
   @layer {
-    button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: white; border-radius: 6px; padding: 5px 14px; min-height: 30px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-    button:hover:not(:disabled) { filter: brightness(1.08); }
-    button:disabled { opacity: 0.55; cursor: default; }
-    button.is-secondary { background: none; color: var(--accent); }
+    button, :global(button.is-secondary) { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: white; border-radius: 6px; padding: 5px 14px; min-height: 30px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+    button:hover:not(:disabled), :global(button.is-secondary:hover:not(:disabled)) { filter: brightness(1.08); }
+    button:disabled, :global(button.is-secondary:disabled) { opacity: 0.55; cursor: default; }
+    :global(button.is-secondary) { background: none; color: var(--accent); }
     button.is-quiet { background: none; border: none; color: var(--muted); padding: 4px 6px; min-height: 28px; }
     button.is-quiet:hover:not(:disabled) { color: var(--ink); filter: none; }
     button.is-danger { background: var(--alarm); border-color: var(--alarm); }
