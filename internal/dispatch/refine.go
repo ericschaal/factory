@@ -346,6 +346,9 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 	if s := m.Spec; s != nil {
 		// The priority stays until the next tick computes it from the rating.
 		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: cur.Priority}
+		if cur.Has(pipeline.RetroLabel) {
+			u.Text.Description = pipeline.KeepRetroTrail(cur.Description, s.Description)
+		}
 		add, remove := pipeline.RatingLabels(cur, s.Severity, s.Goal)
 		u.Add, u.Remove = append(u.Add, add...), append(u.Remove, remove...)
 		size := "size:" + s.Size

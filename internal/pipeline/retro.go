@@ -363,6 +363,25 @@ func (rb *RetroBead) scanText(s string) {
 	}
 }
 
+// KeepRetroTrail is a retro bead's new description with the old one's
+// Items lines and retro markers added at its end when the new text lacks
+// them, so a bead refinement reshapes is still the retro's: the next run
+// finds its key, its cited items and when it was written.
+func KeepRetroTrail(old, shaped string) string {
+	var trail []string
+	for _, re := range []*regexp.Regexp{retroCited, retroMarker} {
+		for _, m := range re.FindAllString(old, -1) {
+			if !strings.Contains(shaped, m) && !slices.Contains(trail, m) {
+				trail = append(trail, m)
+			}
+		}
+	}
+	if len(trail) == 0 {
+		return shaped
+	}
+	return strings.TrimRight(shaped, "\n") + "\n\n" + strings.Join(trail, "\n")
+}
+
 // RetroDue reports whether a retro should run: none ran within RetroEvery.
 func RetroDue(last, now time.Time) bool { return now.Sub(last) >= RetroEvery }
 

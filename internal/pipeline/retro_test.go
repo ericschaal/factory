@@ -116,6 +116,29 @@ func TestRetroBeads(t *testing.T) {
 	}
 }
 
+func TestKeepRetroTrail(t *testing.T) {
+	m := marker("review-loops", retroNow)
+	old := "## Problem\np\n\n## Evidence\n- f-1\n\nItems: f-1, f-2\n\n" + m
+	for _, tc := range []struct {
+		name, old, new, want string
+	}{
+		{"carried over a reshape", old, "You get: x.\n", "You get: x.\n\nItems: f-1, f-2\n" + m},
+		{"a bead with no trail", "You get: y.", "You get: z.", "You get: z."},
+		{"the new text keeps it already", old, "You get: x.\n\nItems: f-1, f-2\n\n" + m, "You get: x.\n\nItems: f-1, f-2\n\n" + m},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := KeepRetroTrail(tc.old, tc.new); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// A reshaped bead still reads back as the retro's, with its key and items.
+	got, last := RetroBeads([]beadtype.Bead{retroBead("f-r1", "open", KeepRetroTrail(old, "You get: x."))}, nil)
+	if len(got) != 1 || got[0].Key != "review-loops" || !got[0].Cited["f-2"] || !last.Equal(retroNow.Truncate(time.Second)) {
+		t.Errorf("reshaped bead read back as %+v, last %v", got, last)
+	}
+}
+
 func TestRetroComments(t *testing.T) {
 	for _, tc := range []struct {
 		name string
