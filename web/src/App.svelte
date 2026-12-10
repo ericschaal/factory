@@ -23,6 +23,7 @@
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
+  import { boardTitle, connectionLabel } from "./board-status";
 
   import { format, parse, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
@@ -42,6 +43,7 @@
   let failed = $state("");
   let reading = $state(false);
   let live = $state(false);
+  let connected = $state(false);
   let requestedRepo = $state(initialRoute.repo);
   const repo = $derived(view?.repos.find((r) => r.name === requestedRepo)?.name ?? "all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
@@ -172,7 +174,10 @@
     load();
     // The server says changed once a new board is ready to read.
     const es = new EventSource("/api/events");
-    es.onopen = () => (live = true);
+    es.onopen = () => {
+      live = true;
+      connected = true;
+    };
     es.onerror = () => (live = false);
     es.onmessage = load;
     window.addEventListener("popstate", readRoute);
@@ -196,6 +201,10 @@
   const idleGoals = $derived(
     shown.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
   );
+  const needsYouCount = $derived(needsYou.length + idleGoals.length);
+  $effect(() => {
+    document.title = boardTitle(needsYouCount);
+  });
   // The goals answered from the board, by repo and id, until the board drops them.
   let answeringGoal = $state<Record<string, boolean>>({});
 
@@ -400,7 +409,7 @@
         </select>
       </label>
     {/if}
-    <span class="live" class:on={live}><span class="dot"></span>{live ? "Live" : "Reconnecting…"}</span>
+    <span class="live" class:on={live}><span class="dot"></span>{connectionLabel(live, connected)}</span>
   </div>
 </header>
 
@@ -464,7 +473,7 @@
 
   <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
     <section class="col you" aria-label={columnLabels["needs-you"]}>
-      <h2>{columnLabels["needs-you"]} {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
+      <h2>{columnLabels["needs-you"]} {#if view}<span class="count">{needsYouCount}</span>{/if}</h2>
       {#if !view}
         {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
       {:else if needsYou.length || idleGoals.length}
