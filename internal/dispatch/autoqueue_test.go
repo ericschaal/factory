@@ -3,6 +3,7 @@ package dispatch
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -305,6 +306,12 @@ func TestE2EQueueReadyBeforeShaped(t *testing.T) {
 	h.tick()
 	if b := h.show(risky); b.Stage() != "" || len(beadtype.Unapproved(b.Labels)) != 1 {
 		t.Fatalf("shaped with a risk the lead had not seen: %v; want it waiting for Approve", b.Labels)
+	}
+	if _, err := Queue(h.ctx, h.r, risky, ""); err == nil || !strings.Contains(err.Error(), "approve") {
+		t.Errorf("Queue it again on the shaped risky bead: %v; want it refused, pointing to Approve", err)
+	}
+	if b := h.show(risky); b.Stage() != "" {
+		t.Fatalf("a second Queue it allowed a risk the lead had not seen: %v", b.Labels)
 	}
 	if _, err := Approve(h.ctx, h.r, risky, ""); err != nil {
 		t.Fatal(err)

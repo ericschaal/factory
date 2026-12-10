@@ -71,11 +71,15 @@ type QueueMove struct {
 // a branch, takes its stage now (QueueStage). Any other, and a shaped one in
 // Later that fell below the bar, is a request: refinement shapes it first,
 // so its risks wait for the lead's Approve like any shaped bead's
-// (Requested).
+// (Requested). A request the lead made before refinement named a risk is
+// not their yes to it: that risk waits for Approve, not a second Queue it.
 func DecideQueue(b *beadtype.Bead, s State) (QueueMove, error) {
 	stage, err := QueueStage(b)
 	later := b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)
 	switch {
+	case b.Has(QueueRequest) && b.Has(Refined) && len(beadtype.Unapproved(b.Labels)) > 0:
+		return QueueMove{}, fmt.Errorf("refinement found risks you have not seen: %s; approve them to let it join the queue",
+			strings.Join(beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels))), "; "))
 	case err == nil && (b.Has(Refined) || b.Adopts() != ""):
 		return QueueMove{Stage: stage}, nil
 	case err != nil && b.Has(Refined) && !later:

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { queueCopy, rereads, shown, type Shown } from "./panel.ts";
+import { plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Shown } from "./panel.ts";
 
 const base = {
   id: "b-1",
@@ -53,5 +53,20 @@ test("shown", async (t) => {
   ];
   for (const [name, d, entry, want] of cases) {
     await t.test(name, () => assert.deepEqual(shown(d, entry), want));
+  }
+});
+
+test("queueBesidePlanner", async (t) => {
+  const cases: [string, Detail, boolean, boolean][] = [
+    ["not ready in Shaping, Queue it shapes it first", { ...detail, column: "shaping", canQueue: true, shapeFirst: true }, true, true],
+    ["not ready in Shaping, queued already", { ...detail, column: "shaping" }, true, false],
+    ["ready in Shaping", { ...detail, column: "shaping", ready: true, canQueue: true, shapeFirst: true }, false, false],
+    ["not ready in Later", { ...detail, column: "later", canQueue: true, shapeFirst: true }, false, false],
+  ];
+  for (const [name, d, form, queue] of cases) {
+    await t.test(name, () => {
+      assert.equal(plannerForm(d), form);
+      assert.equal(queueBesidePlanner(d), queue);
+    });
   }
 });

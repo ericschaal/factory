@@ -2,7 +2,7 @@
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
   import { markdown } from "./markdown";
-  import { queueCopy, rereads, shown } from "./panel";
+  import { plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { untrack } from "svelte";
 
@@ -173,6 +173,25 @@
   {/if}
 {/snippet}
 
+{#snippet queueAct(d: Detail, alert = true)}
+  {@const copy = queueCopy(d)}
+  <section class="act" class:tone-act={d.needs}>
+    <h3>{copy.heading}</h3>
+    <p class="lede">{copy.lede}</p>
+    {#if d.risks?.length && !d.shapeFirst}
+      <p class="lede">Queueing it allows it to:</p>
+      <ul class="risks">
+        {#each d.risks as r (r)}<li>{r}</li>{/each}
+      </ul>
+    {/if}
+    {@render covered(d)}
+    {#if alert && refused}<p class="bad" role="alert">{refused}</p>{/if}
+    <div class="actions">
+      {@render sendButton("Queue it", false, () => act("queue", () => queue(repo, id, d.hash ?? "")), !d.needs)}
+    </div>
+  </section>
+{/snippet}
+
 {#snippet sendButton(label: string, disabled: boolean, onclick: () => void, quiet = false)}
   <button class:secondary={quiet} disabled={busy || disabled} {onclick}>
     {#if busy}<span class="spin" aria-hidden="true"></span>Sending…{:else}{label}{/if}
@@ -312,7 +331,7 @@
           </button>
         </div>
       </section>
-    {:else if (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable}
+    {:else if showsPlannerForm(d)}
       {@const qs = d.planning ?? []}
       {#if d.replanFailed}
         <section class="act tone-alarm">
@@ -341,6 +360,7 @@
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>
       {/if}
+      {#if queueBesidePlanner(d)}{@render queueAct(d, false)}{/if}
     {:else if d.column === "needs-you" && d.meetsBar && d.toApprove?.length}
       <section class="act tone-act">
         <h3>Approve its risks</h3>
@@ -357,22 +377,7 @@
         </div>
       </section>
     {:else if d.canQueue}
-      {@const copy = queueCopy(d)}
-      <section class="act" class:tone-act={d.needs}>
-        <h3>{copy.heading}</h3>
-        <p class="lede">{copy.lede}</p>
-        {#if d.risks?.length && !d.shapeFirst}
-          <p class="lede">Queueing it allows it to:</p>
-          <ul class="risks">
-            {#each d.risks as r (r)}<li>{r}</li>{/each}
-          </ul>
-        {/if}
-        {@render covered(d)}
-        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions">
-          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, id, d!.hash ?? "")), !d.needs)}
-        </div>
-      </section>
+      {@render queueAct(d)}
     {:else if d.ready && d.notWhy && d.column === "needs-you"}
       <section class="act tone-alarm">
         <h3>The spec falls short</h3>
