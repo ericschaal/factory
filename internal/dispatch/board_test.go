@@ -90,7 +90,9 @@ func TestBoardDepsWithFakeBD(t *testing.T) {
 	// returns full text without list-format depends_on_id so the test proves
 	// BoardRepo reads links from list, not show.
 	script := `#!/bin/sh
-case "$1" in
+call=$1
+case " $* " in *" --parent "*) call=children ;; esac
+case "$call" in
   list)
     cat <<'JSON'
 [
@@ -769,8 +771,10 @@ func TestBoardBeadReadsConcurrently(t *testing.T) {
 	// Fake bd: every call sleeps; the call named in $FAIL exits 1.
 	script := `#!/bin/sh
 sleep 0.4
-[ "$1" = "$FAIL" ] && exit 1
-case "$1" in
+call=$1
+case " $* " in *" --parent "*) call=children ;; esac
+[ "$call" = "$FAIL" ] && exit 1
+case "$call" in
   list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   children) echo '[{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
@@ -945,5 +949,43 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 				t.Errorf("history = %+v; full read %+v, want %d entries", got.History, want.History, c.history)
 			}
 		})
+	}
+}
+
+// A repo's list.limit does not cut an epic's children short on its panel.
+func TestE2EBoardBeadChildrenIgnoreListLimit(t *testing.T) {
+	h := newHarness(t, 1, false)
+	file := func(title, typ, parent string) string {
+		t.Helper()
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+			Title: title, Type: typ, Description: "why", Acceptance: "- [ ] ok",
+			Design: "x.go. Out of scope: y.", Priority: 2, Parent: parent,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	epic := file("Epic", "epic", "")
+	shipped := file("Shipped child", "task", epic)
+	if err := h.bd.Close(h.ctx, shipped, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	open := file("Open child", "task", epic)
+	run(t, h.repo, "bd", "config", "set", "list.limit", "1")
+
+	got, err := BoardRepo(h.r).Bead(h.ctx, epic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kids []string
+	for _, r := range got.Children {
+		kids = append(kids, r.ID)
+	}
+	slices.Sort(kids)
+	want := []string{shipped, open}
+	slices.Sort(want)
+	if !slices.Equal(kids, want) {
+		t.Errorf("children = %v; want %v", kids, want)
 	}
 }
