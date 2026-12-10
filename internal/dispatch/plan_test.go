@@ -617,6 +617,7 @@ func TestE2EApplyRespecResetsShaping(t *testing.T) {
 					!strings.Contains(evs[0].Detail, pipeline.Refined) {
 					t.Errorf("respec events: %+v", evs)
 				}
+				h.inRefinement(id, a)
 				return
 			}
 			if !pipeline.Shaped(b) || !b.Has(beadtype.ApprovedLabel("design")) {
@@ -673,4 +674,69 @@ func TestE2EApplyRefusedGroomKeepsTheOldSpec(t *testing.T) {
 		t.Errorf("after the retry: design %q, criteria %q, labels %v; want the new spec, not refined nor approved",
 			b.Design, b.AcceptanceCriteria, b.Labels)
 	}
+}
+
+// inRefinement checks that bead id is in what the next refinement round is
+// given, with pb's spec.
+func (h *harness) inRefinement(id string, pb contract.PlannedBead) {
+	h.t.Helper()
+	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	i := slices.IndexFunc(pipeline.Backlog(all), func(b contract.BacklogBead) bool { return b.ID == id })
+	if i < 0 {
+		h.t.Fatalf("%s is not in refinement's backlog", id)
+	}
+	if b := pipeline.Backlog(all)[i]; b.Design != pb.Design || b.Criteria != pb.Acceptance() {
+		h.t.Errorf("refinement's backlog has design %q, criteria %q; want %q, %q", b.Design, b.Criteria, pb.Design, pb.Acceptance())
+	}
+}
+
+// Refinement that shapes a bead while the planner grooms its spec cannot
+// slip its check in between the groom's read and its write: the groom waits
+// for refinement's write, then sees the check and takes it back
+// (factory-958r).
+func TestE2EApplyGroomWaitsForRefinement(t *testing.T) {
+	h := newHarness(t, 0, true)
+	a := readyBead("a", "Groomed while refined")
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids[a.Title]
+	// Refinement is between its read and its write.
+	unlock, err := h.r.lockBacklog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ID = id
+	a.Design = "y.go. Out of scope: the rest."
+	raw, _ := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{a}})
+	p, err := CheckPlan(h.ctx, h.r, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groomed := make(chan error, 1)
+	go func() {
+		_, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive")
+		groomed <- err
+	}()
+	select {
+	case err := <-groomed:
+		t.Fatalf("the groom did not wait for refinement: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	if b := h.show(id); b.Design != "x.go. Out of scope: the rest." {
+		t.Errorf("the groom wrote %q while refinement held the bead", b.Design)
+	}
+	h.refine(id) // refinement shapes the spec it read
+	unlock()
+	if err := <-groomed; err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Design != a.Design || b.Has(pipeline.Refined) || pipeline.Shaped(b) {
+		t.Errorf("after the groom: design %q, labels %v; want the new design, not refined", b.Design, b.Labels)
+	}
+	h.inRefinement(id, a)
 }

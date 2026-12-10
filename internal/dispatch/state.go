@@ -2,9 +2,11 @@ package dispatch
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 )
@@ -15,6 +17,19 @@ import (
 func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 	s, _, err := pipeline.LoadState(b)
 	return s, err
+}
+
+// lockBacklog takes repo r's lock on rewriting a Backlog bead's spec and
+// checks, which the planner (factory beads apply, its own process) and
+// refinement each hold from reading a bead to their guarded write: bd's
+// guards see only status and assignee, so without it one could write over
+// what the other wrote after its read. Release it with unlock.
+func (r *Repo) lockBacklog() (unlock func(), err error) {
+	f, err := filelock.Lock(filepath.Join(runsDir(r), "backlog.lock"))
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
 
 // read reads bead id and its pipeline state.

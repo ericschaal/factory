@@ -141,6 +141,11 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	} else {
 		mode = "groom"
+		var unlock func()
+		if unlock, err = r.lockBacklog(); err != nil {
+			return "", nil, err
+		}
+		defer unlock() // through the commit below
 		if s, respec, err = a.groom(ctx, pb, spec, &u); err != nil {
 			return "", nil, fmt.Errorf("groom %s: %w", id, err)
 		}
