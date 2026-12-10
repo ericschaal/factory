@@ -16,7 +16,7 @@ auto_merge = false
 digest_at = "18:00"
 # The GitHub repo ("owner/name") of the registered repo whose backlog takes
 # the daily retro's findings, as beads. Empty turns the retro off.
-retro_issues = ""
+retro_repo = ""
 
 # Read by the dispatcher, never by the skills. Each model is pinned as
 # <provider>:<exact model id>; the provider picks the agent backend:

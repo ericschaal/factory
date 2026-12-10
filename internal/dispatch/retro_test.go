@@ -114,7 +114,7 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeBacklog, *askBacke
 		repos = append(repos, r)
 	}
 	be := &askBackend{answer: answer}
-	d := New(&config.Global{RetroIssues: "o/factory"}, repos, map[string]agent.Backend{"claude": be}, nil, nil)
+	d := New(&config.Global{RetroRepo: "o/factory"}, repos, map[string]agent.Backend{"claude": be}, nil, nil)
 	d.Tracker = tr
 	bl := &fakeBacklog{}
 	d.retroBeads = bl
@@ -204,7 +204,7 @@ func TestRetro(t *testing.T) {
 
 func TestRetroOff(t *testing.T) {
 	d, _, _, _ := retroRig(t, "")
-	d.Global().RetroIssues = ""
+	d.Global().RetroRepo = ""
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
 	if d.Tracker.(*fakeTracker).reads != 0 {
@@ -212,10 +212,10 @@ func TestRetroOff(t *testing.T) {
 	}
 }
 
-// A retro_issues no registered repo matches files nothing and waits.
+// A retro_repo no registered repo matches files nothing and waits.
 func TestRetroNoTarget(t *testing.T) {
 	d, bl, be, clock := retroRig(t, `{"findings":[]}`)
-	d.Global().RetroIssues = "o/elsewhere"
+	d.Global().RetroRepo = "o/elsewhere"
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
 	if len(be.prompts) != 0 || len(bl.specs) != 0 || !d.retro.next.Equal(clock.Now().Add(retroRetry)) {

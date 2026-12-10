@@ -47,8 +47,8 @@ type Global struct {
 	DigestAt string `toml:"digest_at"`
 	// The GitHub repo ("owner/name") of the registered repo whose backlog
 	// takes the daily retro's findings, as beads. Empty turns the retro off.
-	RetroIssues string `toml:"retro_issues"`
-	Telegram    struct {
+	RetroRepo string `toml:"retro_repo"`
+	Telegram  struct {
 		ChatID int64 `toml:"chat_id"`
 	} `toml:"telegram"`
 	Containers Containers `toml:"containers"`
@@ -147,7 +147,7 @@ digest_at = "18:00"
 # files it as beads in the backlog of the registered repo whose GitHub repo
 # ("owner/name") this names, for refinement to shape. Only that repo's own
 # beads are named; other repos show as counts. Empty turns it off.
-retro_issues = ""
+retro_repo = ""
 
 [models]
 # Each model is pinned as <provider>:<exact model id>; the provider picks the

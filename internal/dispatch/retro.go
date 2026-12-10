@@ -15,7 +15,7 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// Tracker says which registered repo is the one retro_issues names: the
+// Tracker says which registered repo is the one retro_repo names: the
 // gh CLI, or a fake in tests.
 type Tracker interface {
 	Slug(ctx context.Context, dir string) (string, error)
@@ -60,11 +60,11 @@ const (
 	retroRefile = 5 * time.Minute
 )
 
-// maybeRetro starts the daily retro when retro_issues is set and the last one
+// maybeRetro starts the daily retro when retro_repo is set and the last one
 // is RetroEvery old. The newest retro marker on the retro's beads says when
 // that was.
 func (d *Dispatcher) maybeRetro(ctx context.Context) {
-	if d.Global().RetroIssues == "" {
+	if d.Global().RetroRepo == "" {
 		return
 	}
 	s := &d.retro
@@ -118,7 +118,7 @@ type retroOutcome struct {
 	New, Updated []pipeline.RetroAction
 }
 
-// retroTarget finds the registered repo retro_issues names, whose backlog
+// retroTarget finds the registered repo retro_repo names, whose backlog
 // takes the retro's beads and whose own beads alone are named in them.
 func (d *Dispatcher) retroTarget(ctx context.Context) (*Repo, error) {
 	tr := d.tracker()
@@ -127,11 +127,11 @@ func (d *Dispatcher) retroTarget(ctx context.Context) (*Repo, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s slug: %w", r.Name, err)
 		}
-		if strings.EqualFold(slug, d.Global().RetroIssues) {
+		if strings.EqualFold(slug, d.Global().RetroRepo) {
 			return r, nil
 		}
 	}
-	return nil, fmt.Errorf("no registered repo is %s, retro_issues", d.Global().RetroIssues)
+	return nil, fmt.Errorf("no registered repo is %s, retro_repo", d.Global().RetroRepo)
 }
 
 func (d *Dispatcher) retroBacklog(target *Repo) RetroBacklog {
@@ -218,7 +218,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	acts, dropped, err := pipeline.PlanRetro(answer, items, rbs, d.Global().RetroIssues, now)
+	acts, dropped, err := pipeline.PlanRetro(answer, items, rbs, d.Global().RetroRepo, now)
 	if err != nil {
 		return time.Time{}, err
 	}

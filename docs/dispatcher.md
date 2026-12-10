@@ -191,7 +191,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Trace`](../internal/pipeline/escape.go)), and the digest lists
   each with the PR it came from, so the lead can see whether the factory can
   be trusted with more and pick the escapes worth an eval case.
-- **The factory looks back at itself, if asked.** With `retro_issues` set in
+- **The factory looks back at itself, if asked.** With `retro_repo` set in
   the global config to the GitHub repo of a registered repo, a daily retro
   reads every repo's event log for friction that recurs and files it as
   beads in that repo's backlog, labelled `retro` and not ready, so
