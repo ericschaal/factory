@@ -81,6 +81,8 @@ const (
 	ReplanStarted   = "replan.started" // the planner started on them
 	ReplanEnded     = "replan.ended"   // it ended; Detail says how
 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
+	AuditStarted    = "audit.started"  // a code audit started
+	AuditEnded      = "audit.ended"    // it ended; Detail is the commit it read, or why it failed
 )
 
 // Event is one line of the log.
