@@ -9,6 +9,7 @@
     groupShaping,
     nextToLand,
     orderLater,
+    relationLabels,
     relationOf,
     selectedGoals,
     stripCounts,
@@ -47,7 +48,7 @@
   let noteTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
   let opened = $state<{ repo: string; id: string } | null>(null);
-  let hovered = $state<{ repo: string; id: string } | null>(null);
+  let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<StripCol | null>(null);
   let expanded = $state<string[]>([]);
   // The lead's moves on the board, by markKey, until the board shows them.
@@ -173,12 +174,32 @@
   const next = $derived(nextToLand(building, queued));
 
   const active = $derived.by(() => {
-    const ref = hovered ?? opened;
+    const ref = opened ?? hovered;
     if (!ref) return null;
     const r = shown.find((x) => x.name === ref.repo);
     const b = r?.beads.find((x) => x.id === ref.id);
     return b ? { repo: ref.repo, bead: b } : null;
   });
+
+  function trackHover(node: HTMLElement, ref: { repo: string; id: string }) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function enter() {
+      timer = setTimeout(() => (hovered = ref), 150);
+    }
+    function leave() {
+      clearTimeout(timer);
+      if (hovered === ref) hovered = null;
+    }
+    node.addEventListener("mouseenter", enter);
+    node.addEventListener("mouseleave", leave);
+    return {
+      destroy() {
+        leave();
+        node.removeEventListener("mouseenter", enter);
+        node.removeEventListener("mouseleave", leave);
+      },
+    };
+  }
 
   function pick(col: StripCol) {
     picked = picked === col ? null : col;
@@ -240,10 +261,7 @@
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
     relation={relationOf({ repo: r, id: bead.id }, active)}
-    onhover={(on) => {
-      if (on) hovered = { repo: r, id: bead.id };
-      else if (hovered?.repo === r && hovered?.id === bead.id) hovered = null;
-    }}
+    onhover={(node) => trackHover(node, { repo: r, id: bead.id })}
     onopen={() => open(r, bead.id)}
   />
 {/snippet}
@@ -269,27 +287,17 @@
     {@const isOpen = expanded.includes(g.key)}
     {@const rel = waitGroupRelation(g, active)}
     <div class="wait-group">
-      <div
-        class="fold wait-fold"
-        class:focus={rel === "focus"}
-        class:related={rel === "waits" || rel === "unlocks"}
-        class:related-waits={rel === "waits"}
-        class:related-unlocks={rel === "unlocks"}
-        class:dim={rel === "dim"}
-      >
+      <div class="fold wait-fold" use:trackHover={{ repo: g.repo, id: g.blocker.id }}>
         <Button
           variant="quiet" class="name"
           aria-expanded={isOpen}
           title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
           onclick={() => toggleWait(g.key)}
-          onmouseenter={() => (hovered = { repo: g.repo, id: g.blocker.id })}
-          onmouseleave={() => {
-            if (hovered?.repo === g.repo && hovered?.id === g.blocker.id) hovered = null;
-          }}
         >
           <span class="chev" class:shut={!isOpen}>▾</span>
           {#if showRepo}<span class="repo">{g.repo}</span>{/if}
           <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
+          {#if rel}<span class="relation-tag">{relationLabels[rel]}</span>{/if}
         </Button>
         <Button
           variant="quiet"
