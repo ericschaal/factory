@@ -3,6 +3,7 @@ package events
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -210,5 +211,47 @@ func TestRevision(t *testing.T) {
 				t.Errorf("Revision(%q) = %q, want %q", in, got, want)
 			}
 		})
+	}
+}
+
+func TestReadBead(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want []string // the events kept, by name
+	}{
+		{"its own event", `{"bead":"b-1","event":"ci.failed"}`, []string{CIFailed}},
+		{"another bead's event", `{"bead":"b-2","event":"ci.failed"}`, nil},
+		{"id only in another field", `{"bead":"b-2","event":"bead.unreadied","detail":"b-1"}`, nil},
+		{"malformed line with the id", `{"bead":"b-1","event":`, nil},
+		// The id escaped in JSON decodes to b-1, so only the byte check
+		// skipping the line keeps it out.
+		{"line not mentioning the id is not decoded", `{"bead":"b\u002d1","event":"ci.failed"}`, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			if err := os.WriteFile(path, []byte(c.line+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			evs, err := ReadBead(path, "b-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range evs {
+				got = append(got, e.Event)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("ReadBead kept %v; want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestReadBeadMissingFile(t *testing.T) {
+	evs, err := ReadBead(filepath.Join(t.TempDir(), "missing.jsonl"), "b-1")
+	if err != nil || evs != nil {
+		t.Errorf("ReadBead(missing) = %v, %v; want nil, nil", evs, err)
 	}
 }
