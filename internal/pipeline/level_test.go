@@ -2,9 +2,12 @@ package pipeline
 
 import (
 	"maps"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 )
 
 func TestLevel(t *testing.T) {
@@ -104,5 +107,67 @@ func TestRelevel(t *testing.T) {
 	// The lead makes docs the focus: both move at once.
 	if got := Relevel(all, Goals{"docs", "export"}, false); !maps.Equal(got, map[string]int{"same": 3}) {
 		t.Errorf("%v", got)
+	}
+}
+
+func TestIdleGoals(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	brief := contract.Brief{Goals: []contract.Goal{{ID: "export"}, {ID: "docs"}, {ID: "speed"}}}
+	bead := func(goal, status string, age time.Duration) beadtype.Bead {
+		b := beadtype.Bead{Status: status, UpdatedAt: now.Add(-age)}
+		if goal != "" {
+			b.Labels = []string{SeverityNone, GoalPrefix + goal}
+		}
+		return b
+	}
+	week := GoalIdleFor
+	for _, c := range []struct {
+		name   string
+		beads  []beadtype.Bead
+		notYet map[string]time.Time
+		want   []string
+	}{
+		{"never tagged", []beadtype.Bead{bead("", beadtype.StatusClosed, 2*week)}, nil, nil},
+		{"still open", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusOpen, 2*week)}, nil, nil},
+		{"deferred counts as open", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusDeferred, 2*week)}, nil, nil},
+		{"closed under 7 days", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusClosed, week-time.Hour)}, nil, nil},
+		{"idle", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusClosed, week)}, nil, []string{"export"}},
+		{"a goal not in the brief", []beadtype.Bead{bead("gone", beadtype.StatusClosed, 2*week)}, nil, nil},
+		{"in the brief's order", []beadtype.Bead{bead("speed", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusClosed, 2*week)}, nil, []string{"export", "speed"}},
+		{"not yet under 7 days", []beadtype.Bead{bead("export", beadtype.StatusClosed, 3*week)}, map[string]time.Time{"export": now.Add(-week + time.Hour)}, nil},
+		{"not yet 7 days ago", []beadtype.Bead{bead("export", beadtype.StatusClosed, 3*week)}, map[string]time.Time{"export": now.Add(-week)}, []string{"export"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, g := range IdleGoals(c.beads, brief, c.notYet, now) {
+				got = append(got, g.ID)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("idle %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestWithoutGoal(t *testing.T) {
+	brief := contract.Brief{Purpose: "p", Goals: []contract.Goal{{ID: "export"}, {ID: "docs"}, {ID: "speed"}}}
+	for _, c := range []struct {
+		name, id string
+		ok       bool
+		want     []string
+	}{
+		{"the focus: the next goal becomes it", "export", true, []string{"docs", "speed"}},
+		{"another goal: the focus stays first", "docs", true, []string{"export", "speed"}},
+		{"no such goal", "gone", false, []string{"export", "docs", "speed"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := WithoutGoal(brief, c.id)
+			if ok != c.ok || !slices.Equal(got.GoalIDs(), c.want) || got.Purpose != "p" {
+				t.Errorf("%v, %v; want %v, %v", got.GoalIDs(), ok, c.want, c.ok)
+			}
+			if len(brief.Goals) != 3 {
+				t.Error("changed the brief it was given")
+			}
+		})
 	}
 }

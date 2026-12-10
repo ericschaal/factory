@@ -417,7 +417,8 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 	oldAt := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
 	staleAt := now.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
 
-	// The board read: every bead and the brief, each repo once.
+	// The board read: every bead and the brief, each repo once, and what the
+	// idle goals are read from.
 	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead, []board.Goal) {
 		t.Helper()
 		dir := t.TempDir()
@@ -459,7 +460,7 @@ printf '%%s\n' "$*" >> %q
 case "$1" in
   list)
     case " $* " in
-      *" --status closed "*)
+      *" --status closed "*|*" --status open,in_progress,blocked,deferred,closed "*)
         cat %q
         ;;
       *" --brief "*)
@@ -472,6 +473,7 @@ case "$1" in
     esac
     ;;
   kv)
+    [ "$3" = factory.brief ] || { echo '{"found":false}'; exit 0; }
     echo '{"found":true,"value":"{\\"purpose\\":\\"p\\",\\"goals\\":[{\\"id\\":\\"faster-builds\\",\\"goal\\":\\"Fast.\\",\\"done\\":\\"d\\"}]}"}'
     ;;
   *)
@@ -527,7 +529,10 @@ esac
 
 	wantCalls := []string{
 		"kv get factory.brief --json",
+		"kv get factory.brief --json",
+		"kv get factory.goal-notyet --json",
 		"list --json --brief -n 0 --status closed",
+		"list --json --brief -n 0 --status open,in_progress,blocked,deferred,closed",
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
 	}
 	var callsOne, callsFive []string
