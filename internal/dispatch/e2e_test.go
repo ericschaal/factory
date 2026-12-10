@@ -2751,6 +2751,7 @@ func TestE2EPlanApply(t *testing.T) {
 	filed, _ := h.bd.List(h.ctx, "open,deferred", "")
 	for _, f := range filed {
 		if f.Has(beads.Ready) {
+			h.refine(f.ID)
 			if _, err := Queue(h.ctx, h.r, f.ID, ""); err != nil {
 				t.Fatal(err)
 			}

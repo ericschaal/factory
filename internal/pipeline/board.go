@@ -145,11 +145,12 @@ type BoardBead struct {
 	MeetsBar bool   `json:"meetsBar,omitempty"`
 	Seen     string `json:"seen,omitempty"`
 	NotWhy   string `json:"notWhy,omitempty"`
-	// CanQueue: the lead may Queue it (any bead in Later, or a MeetsBar
-	// one waiting on them only to adopt its branch). CanLater: the lead may
-	// say Not now.
-	CanQueue bool `json:"canQueue,omitempty"`
-	CanLater bool `json:"canLater,omitempty"`
+	// CanQueue: the lead may Queue it (DecideQueue), in Later or Shaping, or
+	// in Needs you only to adopt its branch; ShapeFirst, when Queue it asks
+	// refinement to shape it first. CanLater: the lead may say Not now.
+	CanQueue   bool `json:"canQueue,omitempty"`
+	ShapeFirst bool `json:"shapeFirst,omitempty"`
+	CanLater   bool `json:"canLater,omitempty"`
 	// StaleLater: a Backlog bead in Later untouched for StaleLaterFor.
 	StaleLater bool `json:"staleLater,omitempty"`
 	// WaitsOn are the open beads this bead waits on (blocks links), and Unlocks
@@ -163,6 +164,7 @@ type BoardBead struct {
 	Place int `json:"place,omitempty"`
 	// Stage is a Building bead's (BuildStage).
 	Stage string `json:"stage,omitempty"`
+	PR    string `json:"pr,omitempty"`
 	// Question is what it asks while it waits for the lead's answer.
 	Question *BoardQuestion `json:"question,omitempty"`
 }
@@ -288,6 +290,9 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		v.Seen = Hash(b)
 	case ColBuilding:
 		v.Stage = BuildStage(b)
+		if readable {
+			v.PR = s.PR
+		}
 	}
 	if q := s.Question; v.Waiting && q != nil && q.Proposal != "" {
 		bq := boardQuestion(*q)
@@ -300,10 +305,11 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 			v.StaleLater, v.Seen = true, Hash(b)
 		}
 		v.CanLater = b.Status != beadtype.StatusDeferred && !v.SetAside && Replannable(b) == nil && !b.Has(beadtype.DropRequested)
-		// Queue it on a Later bead that is not shaped asks for it once it is
-		// (Requestable).
-		if readable && col == ColLater && Requestable(b, s) {
-			v.CanQueue, v.Seen = true, Hash(b)
+		// Queue it on a shaped bead allows the risks it names, so in Later it
+		// needs no Approve first; in Needs you a risk is approved instead.
+		if m, err := DecideQueue(b, s); readable && err == nil &&
+			(col == ColLater || col == ColShaping || col == ColNeedsYou && m.Stage != "" && len(v.ToApprove) == 0 && b.Adopts() != "") {
+			v.CanQueue, v.ShapeFirst, v.Seen = true, m.Request, Hash(b)
 		}
 	}
 	if unstaged(b, col) && v.Ready {
@@ -311,9 +317,6 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 			v.NotWhy = err.Error()
 		} else {
 			v.MeetsBar, v.Seen = true, Hash(b)
-			// Queue it allows the risks it names, so in Later it needs no
-			// Approve first; in Needs you a risk is approved instead.
-			v.CanQueue = v.CanQueue || col == ColLater || col == ColNeedsYou && len(v.ToApprove) == 0 && b.Adopts() != ""
 		}
 	}
 	v.Signal, v.Tone, v.Needs = Signal(b, v)
@@ -467,7 +470,6 @@ type BeadDetail struct {
 	Design      string `json:"design,omitempty"`
 	Parent      *Ref   `json:"parent,omitempty"`
 	Children    []Ref  `json:"children,omitempty"`
-	PR          string `json:"pr,omitempty"`
 	// Planning are the planner's questions, and Answers what the lead last
 	// sent it, kept while the planner has not replanned with it.
 	Planning []BoardQuestion `json:"planning,omitempty"`
@@ -491,7 +493,8 @@ type BeadDetail struct {
 // other beads it refers to.
 func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id string) string) BeadDetail {
 	d := BeadDetail{BoardBead: boardWith(b, col, s, true, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
-		Design: b.Design, PR: s.PR}
+		Design: b.Design}
+	d.PR = s.PR
 	if b.Parent != "" {
 		d.Parent = &Ref{ID: b.Parent, Title: title(b.Parent)}
 	}

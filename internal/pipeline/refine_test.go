@@ -184,22 +184,23 @@ func TestRefineDue(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	ended := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-2*time.Hour + time.Minute), Fingerprint: "old"}
 	recent := LastRefine{Started: now.Add(-30 * time.Minute), Ended: now.Add(-29 * time.Minute), Fingerprint: "old"}
+	retry := LastRefine{Started: now.Add(-time.Hour), Ended: now.Add(-time.Hour + time.Minute), Fingerprint: NotApplied}
 	live := LastRefine{Started: now.Add(-10 * time.Minute), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	lost := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
-	base := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
+	base := RefineNow{Fetched: true, FreeSlot: true, Room: 1, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
 	failed := func(l LastRefine) LastRefine { l.Fingerprint = NotApplied; return l }
 	cases := []struct {
 		name string
 		edit func(*RefineNow)
 		want bool
 	}{
-		{"backlog changed", func(*RefineNow) {}, true},
+		{"backlog changed with no room after an hour", func(r *RefineNow) { r.Room = 0 }, false},
 		{"never ran", func(r *RefineNow) { r.Last = LastRefine{} }, true},
 		{"unchanged", func(r *RefineNow) { r.Fingerprint = "old" }, false},
-		{"within the hour", func(r *RefineNow) { r.Last = recent }, false},
-		{"within the hour, with a slot to fill", func(r *RefineNow) { r.Last, r.Room = recent, 1 }, true},
+		{"backlog changed with no room after a recent round", func(r *RefineNow) { r.Last, r.Room = recent, 0 }, false},
+		{"backlog changed with room", func(r *RefineNow) { r.Last = recent }, true},
 		{"slot to fill, unchanged", func(r *RefineNow) { r.Room, r.Fingerprint = 1, "old" }, false},
-		{"forced within the hour", func(r *RefineNow) { r.Last, r.Forced = recent, true }, true},
+		{"forced with no room", func(r *RefineNow) { r.Room, r.Forced = 0, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
 		{"fetch failed", func(r *RefineNow) { r.Fetched, r.Room = false, 1 }, false},
 		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
@@ -210,7 +211,8 @@ func TestRefineDue(t *testing.T) {
 		{"the last applied nothing, within the hour, with a slot to fill", func(r *RefineNow) {
 			r.Last, r.Room = failed(recent), 1
 		}, false},
-		{"the last applied nothing, an hour ago", func(r *RefineNow) { r.Last = failed(ended) }, true},
+		{"the last applied nothing, an hour ago, with room", func(r *RefineNow) { r.Last = retry }, true},
+		{"the last applied nothing, an hour ago, with no room", func(r *RefineNow) { r.Last, r.Room = retry, 0 }, false},
 		{"the last applied nothing, forced", func(r *RefineNow) { r.Last, r.Forced = failed(recent), true }, true},
 	}
 	for _, c := range cases {
@@ -218,6 +220,56 @@ func TestRefineDue(t *testing.T) {
 			r := base
 			c.edit(&r)
 			if got := RefineDue(r); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestEndFingerprint(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		applied, outdated bool
+		want              string
+	}{
+		{"applied", true, false, "now"},
+		{"applied, a move skipped on a changed bead", true, true, Outdated},
+		{"applied nothing", false, false, NotApplied},
+		{"applied nothing, outdated", false, true, NotApplied},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EndFingerprint(tt.applied, tt.outdated, "now"); got != tt.want {
+				t.Errorf("EndFingerprint = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequestedMeanwhile(t *testing.T) {
+	bead := func(labels ...string) beadtype.Bead {
+		return beadtype.Bead{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: append([]string{beadtype.Ready}, labels...)}
+	}
+	plain, requested := bead(), bead(QueueRequest)
+	other := requested
+	other.ID = "b"
+	for _, c := range []struct {
+		name          string
+		before, after []beadtype.Bead
+		wrote         map[string]bool
+		want          bool
+	}{
+		{"nothing changed", []beadtype.Bead{plain}, []beadtype.Bead{plain}, nil, false},
+		{"a request the brief showed", []beadtype.Bead{requested}, []beadtype.Bead{requested}, nil, false},
+		{"queued during the round", []beadtype.Bead{plain}, []beadtype.Bead{requested}, nil, true},
+		{"filed and queued during the round", nil, []beadtype.Bead{other}, nil, true},
+		{"queued during the round, and the round rated it", []beadtype.Bead{plain}, []beadtype.Bead{requested}, map[string]bool{"a": true}, true},
+		{"a request the brief showed, the round's own move on it", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, map[string]bool{"a": true}, false},
+		{"a request the brief showed, edited meanwhile", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, nil, true},
+		{"queued, and shaped by the round", []beadtype.Bead{plain}, []beadtype.Bead{bead(QueueRequest, Refined)}, map[string]bool{"a": true}, false},
+		{"another edit, no request", []beadtype.Bead{plain}, []beadtype.Bead{bead("size:s")}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := RequestedMeanwhile(c.before, c.after, c.wrote); got != c.want {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})

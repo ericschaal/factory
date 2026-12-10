@@ -252,7 +252,7 @@ func listed(o beads.Bead) string {
 // until the lead sends it to the planner again. why goes on the bead.
 func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusDeferred, Add: []string{beads.SetAside},
-		Remove: []string{beads.Replan, pipeline.RefineSent, pipeline.QueueRequest}, State: pipeline.Later(s)}
+		Remove: pipeline.SetAsideRemoves(b), State: pipeline.Later(s)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
 	} else if err != nil {
@@ -295,7 +295,7 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if !b.Has(beads.Replan) {
 		return "", fmt.Errorf("%s is not with the planner", id)
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan, pipeline.RefineSent}, Add: []string{beads.SetAside}}); err != nil {
+	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan, pipeline.RefineSent, pipeline.QueueRequest}, Add: []string{beads.SetAside}}); err != nil {
 		return "", err
 	}
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})

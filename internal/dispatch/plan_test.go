@@ -46,6 +46,14 @@ func (h *harness) apply(p contract.Plan) (map[string]string, error) {
 	return ids, nil
 }
 
+// refine marks bead id refined, as refinement does when it shapes it.
+func (h *harness) refine(id string) {
+	h.t.Helper()
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: []string{pipeline.Refined}}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 // stages are the bead's stage labels.
 func stages(b *beads.Bead) []string {
 	return slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return !strings.HasPrefix(l, "stage:") })
@@ -91,7 +99,7 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	}
 }
 
-// Queueing is the lead's yes: a ready bead takes its stage once, opens if
+// Queueing is the lead's yes: a shaped bead takes its stage once, opens if
 // deferred, and says the risks it allows; after that the planner cannot
 // groom it.
 func TestE2ESelect(t *testing.T) {
@@ -104,6 +112,7 @@ func TestE2ESelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := ids["New A"]
+	h.refine(id)
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "deferred"}); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +133,7 @@ func TestE2ESelect(t *testing.T) {
 	if _, err := Queue(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "already queued") {
 		t.Errorf("second queue: %v", err)
 	}
-	if _, err := Queue(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "not ready") {
+	if _, err := Queue(h.ctx, h.r, ids["Not ready"], ""); err == nil || !strings.Contains(err.Error(), "planner's questions") {
 		t.Errorf("queue of a bead not ready: %v", err)
 	}
 	a.ID = id
@@ -143,6 +152,7 @@ func TestE2ESelectRefusesAStaleView(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := ids["New A"]
+	h.refine(id)
 	seen := pipeline.Hash(h.show(id))
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beadtype.RiskLabel("security")}}); err != nil {
 		t.Fatal(err)
@@ -158,8 +168,8 @@ func TestE2ESelectRefusesAStaleView(t *testing.T) {
 	}
 }
 
-// A bead edited by hand in the Backlog until it no longer meets the bar
-// cannot be queued.
+// A shaped bead edited by hand in the Backlog until it no longer meets the
+// bar cannot be queued.
 func TestE2ESelectRechecksTheBar(t *testing.T) {
 	h := newHarness(t, 0, true)
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
@@ -167,6 +177,7 @@ func TestE2ESelectRechecksTheBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := ids["New A"]
+	h.refine(id)
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{"size:s"}}); err != nil {
 		t.Fatal(err)
 	}

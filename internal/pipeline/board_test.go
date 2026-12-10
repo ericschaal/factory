@@ -73,8 +73,8 @@ func TestBoard(t *testing.T) {
 	if !v.MeetsBar || v.Seen != Hash(&ready) || v.Size != "s" || len(v.Risks) != 1 || v.NotWhy != "" {
 		t.Errorf("ready bead: %+v", v)
 	}
-	if v.CanQueue || !v.CanLater {
-		t.Errorf("a bead being shaped: queue %v, not now %v; want only not now", v.CanQueue, v.CanLater)
+	if !v.CanQueue || !v.ShapeFirst || !v.CanLater {
+		t.Errorf("a bead being shaped: queue %v, shape first %v, not now %v; want Queue it to shape it first, and not now", v.CanQueue, v.ShapeFirst, v.CanLater)
 	}
 	shaped := ready
 	shaped.Labels = []string{beadtype.Ready, "size:s", Refined}
@@ -94,7 +94,7 @@ func TestBoard(t *testing.T) {
 	}
 	edited := ready
 	edited.Design = "x.go"
-	if v := Board(&edited, ColShaping, now); v.MeetsBar || v.Seen != "" || !strings.Contains(v.NotWhy, "out of scope") {
+	if v := Board(&edited, ColShaping, now); v.MeetsBar || !v.ShapeFirst || !strings.Contains(v.NotWhy, "out of scope") {
 		t.Errorf("a ready bead edited below the bar: %+v", v)
 	}
 	filed := beadtype.Bead{ID: "b-2", Status: "open"}
@@ -122,8 +122,8 @@ func TestBoard(t *testing.T) {
 	}
 }
 
-// Every bead in Later may be queued: a shaped one joins the queue now, and
-// one that is not shaped asks for it (Requestable).
+// Every bead in Later or Shaping may be queued (DecideQueue): a shaped one
+// joins the queue now, and one that is not shaped asks for it once it is.
 func TestBoardCanQueue(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	shaped := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
@@ -133,22 +133,28 @@ func TestBoardCanQueue(t *testing.T) {
 		return b
 	}
 	raw := beadtype.Bead{ID: "b-2", Title: "Raw", Status: "open"}
+	ready := shaped
+	ready.Labels = []string{beadtype.Ready, "size:s"}
 	for _, c := range []struct {
-		name     string
-		b        beadtype.Bead
-		col      string
-		want     bool
-		setAside bool
-		shaped   bool
+		name       string
+		b          beadtype.Bead
+		col        string
+		want       bool
+		setAside   bool
+		shaped     bool
+		shapeFirst bool
 	}{
-		{"shaped, waiting for room", shaped, ColLater, true, false, true},
-		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true, true, false},
-		{"ready and refined, deferred", with(shaped, "deferred"), ColLater, true, false, false},
-		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true, true, false},
-		{"not shaped, deferred", with(raw, "deferred"), ColLater, true, false, false},
-		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true, true, false},
-		{"being shaped", raw, ColShaping, false, false, false},
-		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true, false},
+		{"shaped, waiting for room", shaped, ColLater, true, false, true, false},
+		{"shaped, not now", with(shaped, "deferred", beadtype.SetAside), ColLater, true, true, false, false},
+		{"ready and refined, deferred", with(shaped, "deferred"), ColLater, true, false, false, false},
+		{"not shaped, not now", with(raw, "deferred", beadtype.SetAside), ColLater, true, true, false, true},
+		{"not shaped, deferred", with(raw, "deferred"), ColLater, true, false, false, true},
+		{"ready below the bar, not now", with(beadtype.Bead{ID: "b-3", Status: "open", Labels: []string{beadtype.Ready}}, "deferred", beadtype.SetAside), ColLater, true, true, false, true},
+		{"being shaped", raw, ColShaping, true, false, false, true},
+		{"ready, not shaped", ready, ColShaping, true, false, false, true},
+		{"queued before shaped", with(raw, "open", QueueRequest), ColShaping, false, false, false, false},
+		{"queued before shaped, then deferred", with(raw, "deferred", QueueRequest), ColLater, true, false, false, true},
+		{"not shaped, with the planner", with(raw, "deferred", beadtype.SetAside, beadtype.Replan), ColLater, false, true, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := Board(&c.b, c.col, now)
@@ -157,6 +163,9 @@ func TestBoardCanQueue(t *testing.T) {
 			}
 			if v.SetAside != c.setAside {
 				t.Errorf("SetAside = %v, want %v", v.SetAside, c.setAside)
+			}
+			if v.ShapeFirst != c.shapeFirst {
+				t.Errorf("ShapeFirst = %v, want %v", v.ShapeFirst, c.shapeFirst)
 			}
 			if v.Shaped != c.shaped {
 				t.Errorf("Shaped = %v, want %v", v.Shaped, c.shaped)
@@ -610,6 +619,35 @@ func TestBoardPlaces(t *testing.T) {
 			}
 			if !maps.Equal(got, c.want) {
 				t.Errorf("places = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestBoardPR(t *testing.T) {
+	const pr = "https://github.com/acme/factory/pull/352"
+	b := beadtype.Bead{Labels: []string{beadtype.StageCI}}
+	for _, tt := range []struct {
+		name, column, pr string
+		readable, want   bool
+	}{
+		{"building with PR", ColBuilding, pr, true, true},
+		{"building without PR", ColBuilding, "", true, false},
+		{"unreadable state", ColBuilding, pr, false, false},
+		{"outside building", ColDone, pr, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := json.Marshal(boardWith(&b, tt.column, State{PR: tt.pr}, tt.readable, time.Time{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := fields["pr"]
+			if ok != tt.want || ok && string(got) != `"`+tt.pr+`"` {
+				t.Errorf("pr field = %s (present: %t), want URL %q (present: %t)", got, ok, tt.pr, tt.want)
 			}
 		})
 	}
