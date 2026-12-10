@@ -35,7 +35,7 @@
   aria-label={ariaLabel}
   aria-labelledby={labelledBy ?? (loading && !ariaLabel ? labelId : undefined)}
 >
-  <span class="label" id={labelId}>{@render children()}</span>
+  <span class="btn-label" id={labelId}>{@render children()}</span>
   {#if loading}<span class="spinner" aria-hidden="true"><span class="spin"></span></span>{/if}
 </button>
 
@@ -49,8 +49,8 @@
     button.is-quiet:hover:not(:disabled) { color: var(--ink); filter: none; }
     button.is-danger { background: var(--alarm); border-color: var(--alarm); }
     button.loading { position: relative; }
-    .label { display: contents; }
-    .loading .label { visibility: hidden; }
+    .btn-label { display: contents; }
+    .loading .btn-label { visibility: hidden; }
     .spinner { position: absolute; inset: 0; display: grid; place-items: center; }
   }
 </style>
