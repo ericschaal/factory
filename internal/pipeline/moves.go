@@ -231,7 +231,7 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveQueue:         {[]LifecycleState{LifecycleShaped, LifecycleLater}, queueLifecycle},
 	MoveLeadQueue:     {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater}, queueLeadLifecycle},
 	MoveQueueRequest:  {[]LifecycleState{LifecycleShaping, LifecycleLater}, requestLifecycleQueue},
-	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning}, setAsideLifecycle},
+	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld}, setAsideLifecycle},
 	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning}, requestLifecycleReplan},
 	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning}, failLifecycleReplan},
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning}, setAsideLifecycle},
@@ -374,9 +374,15 @@ func deferLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 
 // setAsideLifecycle is the one encoding of the lead's Later: deferred, with
 // set-aside on it.
+//
+// A held Backlog bead is parked with its hold taken off; a staged or claimed
+// one is not the lead's to park.
 func setAsideLifecycle(in *LifecycleInput, _ LifecycleAction) error {
+	if err := Replannable(&in.Bead); err != nil && in.Bead.Has(beadtype.NeedsHuman) {
+		return err
+	}
 	in.Bead.Status, in.State = beadtype.StatusDeferred, Later(in.State)
-	in.change(SetAsideRemoves(&in.Bead), beadtype.SetAside)
+	in.change(append(SetAsideRemoves(&in.Bead), beadtype.NeedsHuman), beadtype.SetAside)
 	return nil
 }
 
@@ -519,14 +525,14 @@ func closeLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 // taking a bead back from the planner used to write, set-aside without the
 // deferred status, and the update that rewrites it to the one encoding
 // (setAsideLifecycle). The planner's questions it was taken back with go, as
-// Not now takes them. A bead that is somewhere else by now (staged, held,
-// held by someone, or with a failed replan for the lead) only loses the
-// label, so it stays where it is.
+// Not now takes them, and so does the failure of a replan that was running
+// when it was taken back. A bead that is somewhere else by now (staged, held
+// or held by someone) only loses the label, so it stays where it is.
 func LegacyLater(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
 	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred || b.Status == beadtype.StatusClosed {
 		return LifecycleUpdate{}, false
 	}
-	if b.Status != beadtype.StatusOpen || b.Stage() != "" || b.Assignee != "" || s.ReplanFailed != "" {
+	if b.Status != beadtype.StatusOpen || b.Stage() != "" || b.Assignee != "" {
 		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, true
 	}
 	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: SetAsideRemoves(b), State: Later(s)}, true

@@ -482,3 +482,33 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 		t.Errorf("retried: %s %v, failure %q, answer %q (%v); want it with the planner, with the kept answer", b.Status, b.Labels, s.ReplanFailed, s.Answer, err)
 	}
 }
+
+// A replan that fails after the lead took the bead back leaves it in Later:
+// the failure is not recorded on a bead that is no longer the planner's.
+func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken back mid-run", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); err != nil {
+		t.Fatal(err)
+	}
+	b := h.show(id)
+	s, err := h.r.state(h.ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || s.ReplanFailed != "" {
+		t.Errorf("after the run failed: %s %v, failure %q; want it as take-back left it", b.Status, b.Labels, s.ReplanFailed)
+	}
+	if col := pipeline.Column(b, s, false, time.Now()); col != pipeline.ColLater {
+		t.Errorf("column = %q, want %q", col, pipeline.ColLater)
+	}
+}

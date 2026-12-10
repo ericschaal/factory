@@ -137,11 +137,21 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) 
 	_ = r.Log.Add(ev)
 }
 
-// replanFailed takes the replan mark off the bead and records why.
+// replanFailed takes the replan mark off the bead and records why, unless
+// the lead took the bead back while the run was going (CancelReplan): it is
+// then no longer the planner's, and stays as they left it.
 func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why string) error {
-	_, s, err := r.read(ctx, id)
+	unlock, err := r.lockBacklog() // from the read through the write, as CancelReplan
 	if err != nil {
 		return err
+	}
+	defer unlock()
+	b, s, err := r.read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !b.Has(beads.Replan) {
+		return nil
 	}
 	now := d.Now()
 	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Config().Models.Plan.First(), Started: now, Ended: now,
@@ -347,6 +357,11 @@ func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // leaves a bead (pipeline.MoveReplanCancel). A replan already running still
 // files its plan.
 func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the write, as replanFailed
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
