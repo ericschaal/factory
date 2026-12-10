@@ -22,6 +22,10 @@ ARG DOLT_VERSION=2.7.8
 ARG DOLT_SHA256_AMD64=65d157750ba0d44e88baa16c675d34cdc8489cba2e17d656fb1a671d8213469d
 ARG DOLT_SHA256_ARM64=2de7d0ef85fd2acb7aeb53dd7846d6d8cd13ae105d872bbb044f7ea74d70f747
 USER root
+# Node's arm64 build needs libatomic, which factory-base does not carry.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
 RUN arch="$(dpkg --print-architecture)" \
  && case "$arch" in \
