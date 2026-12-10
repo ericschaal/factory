@@ -225,6 +225,12 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 
 /* A Needs you card's act, joined under its tile. */
 .you-item { display: flex; flex-direction: column; }
+.goal-ask { background: var(--panel); border: 1px solid var(--ask); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink); }
+.goal-ask p { margin: 0; }
+.goal-ask .head-row { display: flex; align-items: baseline; gap: 6px; }
+.goal-ask :is(.why, .repo) { color: var(--muted); }
+.goal-ask .repo { font-size: 12px; }
+.goal-ask .actions { display: flex; gap: 8px; margin-top: 2px; }
 .you-item > .bead:has(+ .card-act) { border-end-start-radius: 0; border-end-end-radius: 0; }
 .card-act { border: 1px solid var(--line); border-top: none; border-radius: 0 0 6px 6px; padding: 8px 10px; background: var(--raise); display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink); }
 .card-act p { margin: 0; }

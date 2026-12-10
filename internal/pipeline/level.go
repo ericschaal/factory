@@ -3,6 +3,7 @@ package pipeline
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
@@ -72,6 +73,61 @@ func CoveredRisks(b *beadtype.Bead, s State) []contract.Covered {
 		}
 	}
 	return out
+}
+
+// GoalIdleFor is how long a goal's work must have all been closed, or since
+// the lead last said Not yet to it, before the lead is asked whether it is
+// done.
+const GoalIdleFor = 7 * 24 * time.Hour
+
+// IdleGoals are the goals of brief, in its order, that the lead is asked
+// whether they are done at now: at least one bead in all was tagged with the
+// goal, none of them is still open, the last of them closed GoalIdleFor ago
+// or more, and the lead did not say Not yet to it (notYet, by goal id) within
+// GoalIdleFor. A closed bead's last update is when it closed.
+func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time.Time, now time.Time) []contract.Goal {
+	type work struct {
+		open       bool
+		lastClosed time.Time
+	}
+	byGoal := map[string]*work{}
+	for i := range all {
+		g := GoalOf(&all[i])
+		if g == "" {
+			continue
+		}
+		w := byGoal[g]
+		if w == nil {
+			w = &work{}
+			byGoal[g] = w
+		}
+		if all[i].Status != beadtype.StatusClosed {
+			w.open = true
+		} else if all[i].UpdatedAt.After(w.lastClosed) {
+			w.lastClosed = all[i].UpdatedAt
+		}
+	}
+	var idle []contract.Goal
+	for _, g := range brief.Goals {
+		w := byGoal[g.ID]
+		if w == nil || w.open || now.Sub(w.lastClosed) < GoalIdleFor || now.Sub(notYet[g.ID]) < GoalIdleFor {
+			continue
+		}
+		idle = append(idle, g)
+	}
+	return idle
+}
+
+// WithoutGoal is brief with goal id removed, the others in their order, so
+// the focus stays first (or the next goal becomes it); ok is false when the
+// brief has no such goal.
+func WithoutGoal(brief contract.Brief, id string) (contract.Brief, bool) {
+	i := slices.IndexFunc(brief.Goals, func(g contract.Goal) bool { return g.ID == id })
+	if i < 0 {
+		return brief, false
+	}
+	brief.Goals = slices.Delete(slices.Clone(brief.Goals), i, i+1)
+	return brief, true
 }
 
 // RatingLabels is the label change that gives b, rated or not, the rating

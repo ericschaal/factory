@@ -310,7 +310,7 @@ func Pause(ctrl config.ControlFile, repos []*Repo, on bool) string {
 // leadItem is one thing that needs the lead, with the one action it needs.
 type leadItem struct {
 	Bead, Title string
-	Action      string // "answer" or "merge #N"
+	Action      string // "answer", "merge #N" or "goal done?", whose Bead is the goal's id
 	Detail      string // the question's first line, for an answer
 	Link        string
 }
@@ -448,6 +448,12 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, autoMerge bool, n
 	}
 	all = append(all, deferred...)
 	items := r.needsYou(ctx, all, autoMerge, now)
+	// A goal the brief can no longer be read for is asked about on the next status.
+	idle, _ := IdleGoals(ctx, r, now)
+	for _, g := range idle {
+		items = append(items, leadItem{Bead: g.ID, Title: g.Goal, Action: "goal done?",
+			Detail: fmt.Sprintf("its work has all closed, none for a week; factory goal done %s, or factory goal not-yet %s", g.ID, g.ID)})
+	}
 	prs := make(map[string]string, len(all))
 	for i := range all {
 		if s, err := r.state(ctx, &all[i]); err == nil && s.PR != "" {

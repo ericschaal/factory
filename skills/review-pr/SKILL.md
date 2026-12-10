@@ -49,6 +49,13 @@ the change suggests. Section 3 decides which findings you keep.
   command that shows it. A ticked box in the PR description is the author's
   claim, not evidence, so check it yourself. An unmet criterion is also a
   finding, with the fix that would meet it.
+- A criterion the PR says it could not prove in its container, with a
+  closer proof and the gap stated, is judged by "Don't ask: a check your
+  container cannot run" in `../../shared/team-lead.md` (relative to this
+  skill's base directory). Check that the gap is real: when the container
+  truly cannot close it and the closer proof holds, the stated gap is the
+  evidence and the criterion is met. When it could have been closed, it is
+  a `criterion` change whose fix says how to close it.
 - A criterion exists to serve the bead's purpose. If the PR meets its
   wording in a way that defeats that purpose, that is a finding.
 - When the brief says the criteria were derived in the PR, the bead had

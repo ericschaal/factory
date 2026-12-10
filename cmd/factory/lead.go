@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -159,6 +160,53 @@ func (c laterCmd) Run(ctx context.Context) error {
 		return err
 	}
 	msg, err := dispatch.Later(ctx, r, c.ID, "")
+	if err == nil {
+		fmt.Println(msg)
+	}
+	return err
+}
+
+type goalCmd struct {
+	Done   goalDoneCmd   `cmd:"" help:"The goal is done: it is removed from the product brief."`
+	NotYet goalNotYetCmd `cmd:"" name:"not-yet" help:"The goal is not done: you are asked again in a week."`
+}
+
+type goalDoneCmd struct {
+	ID string `arg:"" help:"Goal id."`
+}
+
+// Run removes the idle goal from its repo's brief.
+func (c goalDoneCmd) Run(ctx context.Context) error {
+	return answerGoal(ctx, c.ID, dispatch.GoalDone)
+}
+
+type goalNotYetCmd struct {
+	ID string `arg:"" help:"Goal id."`
+}
+
+// Run records the lead's Not yet on the idle goal.
+func (c goalNotYetCmd) Run(ctx context.Context) error {
+	return answerGoal(ctx, c.ID, dispatch.GoalNotYet)
+}
+
+// answerGoal answers the question on goal id in the repo whose brief has it.
+func answerGoal(ctx context.Context, id string, answer func(context.Context, *dispatch.Repo, string, time.Time) (string, error)) error {
+	_, repos, err := load(false)
+	if err != nil {
+		return err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	r, err := findRepo(wd, repos, id, func(r *dispatch.Repo) (bool, error) {
+		b, err := dispatch.LoadBrief(ctx, r)
+		return slices.Contains(b.GoalIDs(), id), err
+	})
+	if err != nil {
+		return err
+	}
+	msg, err := answer(ctx, r, id, time.Now())
 	if err == nil {
 		fmt.Println(msg)
 	}
