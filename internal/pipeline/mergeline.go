@@ -72,9 +72,10 @@ func beforeLine(v View, p Policy) (a Action, ok bool) {
 	if a := prPrelude(v, beadtype.StageMerge, p); a != nil {
 		return a, true
 	}
-	if v.CI.State == ghtype.CIFail && waitsForMain(v, p) {
-		// Red because main is: it waits outside the line, so the line
-		// keeps moving and a fix for main can merge.
+	if v.CI.State == ghtype.CIFail && (waitsForMain(v, p) || waitsForLimit(v)) {
+		// Red because main is, or because a usage limit stopped its
+		// checks: it waits outside the line, so the line keeps moving and
+		// a fix for main can merge.
 		return TriageCI(v, beadtype.StageMerge, p), true
 	}
 	return nil, false

@@ -50,6 +50,11 @@ type View struct {
 	// HeadAt: the committer date of the PR head.
 	BaseAhead bool
 	HeadAt    time.Time
+	// CILogs is the end of the failed jobs' logs of each workflow run, by
+	// run id, read once per failed head at stages ci, review and merge.
+	CILogs map[int64]string
+	// Now is the dispatcher's clock when the bead was observed.
+	Now time.Time
 	// Paused are the usage limits in force, by scope, and LastStart is when
 	// each model (a pinned id) last started a run: what PickModel reads.
 	Paused    map[string]config.Limit

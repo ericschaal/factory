@@ -389,3 +389,79 @@ func TestMainHeadAge(t *testing.T) {
 		})
 	}
 }
+
+// limited gives the failed check's workflow run the log tail log, and the
+// dispatcher's clock now.
+func limited(v View, log string, now time.Time) View {
+	v.CILogs = map[int64]string{v.CI.Failed[0].RunID(): log}
+	v.Now = now
+	return v
+}
+
+// A failed check whose log has TestEval's limit line waits for the reset,
+// then is rerun, MaxInfraReruns times, then the lead is asked; any other log
+// goes to the author.
+func TestTriageCILimit(t *testing.T) {
+	reset := t0.Add(2 * time.Hour)
+	line := "2026-12-01T12:03:04.5678901Z " + LimitLine(reset)
+	before, after := t0, reset.Add(time.Minute)
+	limitRec := func() Event { return rerunRec(RerunLimit) }
+	mixed := limited(ciView("FAILURE"), line, after)
+	other := failed("FAILURE")
+	other.Name, other.DetailsURL = "lint", "https://github.com/o/r/actions/runs/7/job/8"
+	mixed.CI.Failed = append(mixed.CI.Failed, other)
+	withInfra := limited(ciView("FAILURE"), line, after)
+	cancelled := failed("CANCELLED")
+	cancelled.Name, cancelled.DetailsURL = "lint", "https://github.com/o/r/actions/runs/7/job/8"
+	withInfra.CI.Failed = append(withInfra.CI.Failed, cancelled)
+	cases := []struct {
+		name string
+		v    View
+		want string
+	}{
+		{"marker before the reset: wait", limited(ciView("FAILURE"), line, before), "Wait"},
+		{"marker without GitHub's timestamp: wait", limited(ciView("FAILURE"), LimitLine(reset), before), "Wait"},
+		{"marker after the reset: rerun", limited(ciView("FAILURE"), line, after), "Rerun:limit"},
+		{"marker, behind green main: wait, no update", behind(limited(ciView("FAILURE"), line, before)), "Wait"},
+		{"marker after one rerun: rerun", limited(ciView("FAILURE", limitRec()), line, after), "Rerun:limit"},
+		{"marker after the rerun bound: lead", limited(ciView("FAILURE", limitRec(), limitRec()), line, before), "Escalate"},
+		{"marker after the bound and the lead's answer: rerun", limited(ciView("FAILURE", limitRec(), limitRec(), leadRec("It has room.")), line, after), "Rerun:limit"},
+		{"bound at another head: rerun", limited(ciView("FAILURE", rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h0", "rerun: limit"), rec(t0, "run: d", "skill: dispatcher", "mode: rerun", "head: h0", "rerun: limit")), line, after), "Rerun:limit"},
+		{"no marker: author", limited(ciView("FAILURE"), "--- FAIL: TestEval\nusage limit reached", after), "Move:stage:changes"},
+		{"no log: author", ciView("FAILURE"), "Move:stage:changes"},
+		{"marker in model output: author", limited(ciView("FAILURE"), "        eval_test.go:300: attempt 1: no result: "+LimitLine(reset), after), "Move:stage:changes"},
+		{"indented marker: author", limited(ciView("FAILURE"), "2026-12-01T12:03:04Z     "+LimitLine(reset), after), "Move:stage:changes"},
+		{"marker with text after it: author", limited(ciView("FAILURE"), line+" and more", after), "Move:stage:changes"},
+		{"marker with a bad time: author", limited(ciView("FAILURE"), LimitMarker+"18:30", after), "Move:stage:changes"},
+		{"another check failed by its code: author", mixed, "Move:stage:changes"},
+		{"another check cancelled: rerun both", withInfra, "Rerun:limit"},
+		{"fails on main too: wait for main", onMain(limited(ciView("FAILURE"), line, after), macos), "Wait"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := Decide(c.v, policy())
+			if got := describe(a); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+			if r, ok := a.(Rerun); ok && len(r.Checks) != len(c.v.CI.Failed) {
+				t.Errorf("reran %d checks, want all %d failed", len(r.Checks), len(c.v.CI.Failed))
+			}
+		})
+	}
+	// Two runs stopped by limits that reset at different times: wait for the later.
+	v := limited(ciView("FAILURE"), line, after)
+	other.DetailsURL = "https://github.com/o/r/actions/runs/7/job/8"
+	v.CI.Failed = append(v.CI.Failed, other)
+	v.CILogs[7] = LimitLine(after.Add(time.Hour))
+	if got := describe(Decide(v, policy())); got != "Wait" {
+		t.Errorf("one limit still in force: %s", got)
+	}
+}
+
+func TestLimitLineRoundTrip(t *testing.T) {
+	reset := time.Date(2026, 12, 9, 18, 30, 0, 0, time.FixedZone("EST", -5*3600))
+	got, ok := limitReset("== evals\nsome output\n" + LimitLine(reset) + "\r\n--- FAIL: TestEval\n")
+	if !ok || !got.Equal(reset) {
+		t.Errorf("limitReset = %v, %v, want %v", got, ok, reset)
+	}
+}

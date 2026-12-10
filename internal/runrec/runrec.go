@@ -90,7 +90,7 @@ type Bead struct {
 
 // Rerun is what a rerun record keeps: why, and which checks.
 type Rerun struct {
-	Kind   string   `json:"kind"` // infra or flaky
+	Kind   string   `json:"kind"` // infra, limit or flaky
 	Checks []string `json:"checks"`
 	Links  []string `json:"links,omitempty"` // each check's failed job, in the same order
 }

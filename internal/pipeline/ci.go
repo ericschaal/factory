@@ -12,8 +12,14 @@ import (
 )
 
 // CI triage. A red CI at the PR head (judged once nothing is pending) goes
-// one of three ways:
+// one of four ways:
 //
+//   - Usage limit: every failed check either stopped for infrastructure or
+//     its job's log has LimitLine, which TestEval prints when a Claude usage
+//     limit stopped it (limitReset). The checks stay red until the reset,
+//     then the dispatcher reruns the failed jobs, up to MaxInfraReruns times
+//     at the same head, then asks the lead. Only the fixed line counts, never
+//     a check's name.
 //   - Infra: every failed job was cancelled, timed out, or never started (a
 //     runner that did not come). Nobody's code failed, so the dispatcher
 //     reruns the failed jobs, up to MaxInfraReruns times at the same head,
@@ -41,7 +47,73 @@ import (
 const (
 	RerunInfra = "infra"
 	RerunFlaky = "flaky"
+	RerunLimit = "limit"
 )
+
+// LimitMarker starts the line TestEval prints when a Claude usage limit
+// stopped it (LimitLine).
+const LimitMarker = "FACTORY-USAGE-LIMIT reset="
+
+// LimitLine is the one line TestEval prints, alone at the start of a line,
+// when a Claude usage limit that resets at reset stopped it.
+func LimitLine(reset time.Time) string {
+	return LimitMarker + reset.UTC().Format(time.RFC3339)
+}
+
+// limitReset finds LimitLine in the end of a job's log and returns its reset.
+// GitHub starts each log line with a timestamp; past it, the line must be
+// exactly LimitLine, so the marker quoted in a test's or a model's output
+// (indented, or with text around it) does not count.
+func limitReset(log string) (time.Time, bool) {
+	var reset time.Time
+	found := false
+	for l := range strings.Lines(log) {
+		l = strings.TrimRight(l, "\r\n")
+		if ts, rest, ok := strings.Cut(l, " "); ok {
+			if _, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+				l = rest
+			}
+		}
+		at, ok := strings.CutPrefix(l, LimitMarker)
+		if !ok {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, at)
+		if err != nil || LimitLine(t) != l {
+			continue
+		}
+		if !found || t.After(reset) {
+			reset = t
+		}
+		found = true
+	}
+	return reset, found
+}
+
+// limitWait is the latest reset of the usage limits that stopped the failed
+// checks, when one did and every other failed check stopped for
+// infrastructure: rerunning the failed jobs after it is the fix.
+func limitWait(v View) (time.Time, bool) {
+	var reset time.Time
+	limited := false
+	for _, c := range v.CI.Failed {
+		if c.RunID() == 0 {
+			return time.Time{}, false
+		}
+		if c.Infra() {
+			continue
+		}
+		t, ok := limitReset(v.CILogs[c.RunID()])
+		if !ok {
+			return time.Time{}, false
+		}
+		if t.After(reset) {
+			reset = t
+		}
+		limited = true
+	}
+	return reset, limited
+}
 
 // MaxInfraReruns bounds automatic reruns of cancelled or timed-out jobs at
 // one head before the lead is asked.
@@ -227,6 +299,10 @@ func TriageCI(v View, from string, p Policy) Action {
 		return Wait{Reason: why}
 	}
 	head := v.PR.HeadRefOid
+	names := strings.Join(checkNames(v.CI.Failed), ", ")
+	if reset, ok := limitWait(v); ok {
+		return limitRerun(v, head, names, reset)
+	}
 	infra, rerunnable := true, true
 	var code []ghtype.Check // failed by a check, not by infrastructure
 	for _, c := range v.CI.Failed {
@@ -242,7 +318,6 @@ func TriageCI(v View, from string, p Policy) Action {
 			Reason: fmt.Sprintf("red on a head behind green %s: merged %s into the branch; CI reruns", p.DefaultBranch, p.DefaultBranch),
 		}
 	}
-	names := strings.Join(checkNames(v.CI.Failed), ", ")
 	if infra {
 		// Reruns before the lead's answer do not count (State.Reruns): the answer reruns.
 		n := v.State.RerunsAt(head).Infra
@@ -282,6 +357,33 @@ func TriageCI(v View, from string, p Policy) Action {
 				{Choice: "Fix the dispatcher's GitHub access, then OK", Consequence: "the bead goes back to CI and the checks are rerun."},
 			},
 			Pick: "A", Why: "the checks were never rerun, so nothing says they are not flaky."}}
+}
+
+func waitsForLimit(v View) bool {
+	_, ok := limitWait(v)
+	return ok
+}
+
+// limitRerun waits for a usage limit that stopped the checks to reset, then
+// reruns them: MaxInfraReruns times at one head since the lead's latest
+// answer, then the lead is asked.
+func limitRerun(v View, head, names string, reset time.Time) Action {
+	n := v.State.RerunsAt(head).Limit
+	if n >= MaxInfraReruns {
+		return Escalate{Mode: runrec.ModeCI, Handoff: "CI checks keep hitting the Claude usage limit: " + names,
+			Question: &contract.Question{
+				Proposal: "I'll rerun the checks once you say the limit has room again, since the change itself is not the cause.",
+				Ask:      fmt.Sprintf("Checks %s hit the Claude usage limit again after %d automatic reruns at %s.", names, n, short(head)),
+				Options: []contract.Option{
+					{Choice: "Wait until the limit has room, then OK", Consequence: "the bead goes back to CI and the checks are rerun."},
+					{Choice: "Give the checks more usage, then OK", Consequence: "the bead goes back to CI and the checks are rerun."},
+				},
+				Pick: "A", Why: "the code was not the cause."}}
+	}
+	if v.Now.Before(reset) {
+		return Wait{Reason: fmt.Sprintf("%s hit the Claude usage limit: rerun after %s", names, reset.UTC().Format("2006-01-02 15:04 UTC"))}
+	}
+	return Rerun{Head: head, Kind: RerunLimit, Checks: v.CI.Failed}
 }
 
 // neverRan reports whether the flaky rerun r did not run: every check failed

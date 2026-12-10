@@ -130,6 +130,9 @@ type Reruns struct {
 	// Infra counts infra reruns since the lead's latest answer: the answer
 	// reruns the jobs instead of asking again.
 	Infra int `json:"infra,omitempty"`
+	// Limit counts reruns after a usage limit since the lead's latest
+	// answer.
+	Limit int `json:"limit,omitempty"`
 	// Flaky is the latest flaky rerun, nil before one.
 	Flaky *runrec.Rerun `json:"flaky,omitempty"`
 	// Flakies counts flaky reruns since the lead's latest answer: more than
@@ -237,7 +240,7 @@ func stepAnswer(s State, e Event) State {
 		}
 		s.ReplanFailed = ""
 	}
-	s.Failures, s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, "", 0, 0, 0
+	s.Failures, s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Limit, s.Reruns.Flakies, s.Infra = 0, false, "", 0, 0, 0, 0
 	s.Review.Answered = s.Review.Changes
 	s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
 	return s
@@ -391,6 +394,8 @@ func stepRerun(r Reruns, d *runrec.Doc) Reruns {
 	switch d.Rerun.Kind {
 	case RerunInfra:
 		r.Infra++
+	case RerunLimit:
+		r.Limit++
 	case RerunFlaky:
 		r.Flaky = d.Rerun
 		r.Flakies++

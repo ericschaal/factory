@@ -314,3 +314,29 @@ func TestStuck(t *testing.T) {
 		t.Fatal("stuck after 24h")
 	}
 }
+
+// The head of the line whose checks a usage limit stopped waits for the
+// reset out of the line, red and unmerged, and the PR behind it merges.
+func TestMergeLineNotHeldByLimit(t *testing.T) {
+	p := policy()
+	p.AutoMerge = true
+	reset := t0.Add(time.Hour)
+	a := line("a", "a1", "a1", t0, true)
+	a.CI = ghtype.CI{State: "fail", Failed: []ghtype.Check{failed("FAILURE")}}
+	a.CILogs = map[int64]string{a.CI.Failed[0].RunID(): LimitLine(reset)}
+	b := line("b", "b1", "b1", t0.Add(time.Minute), true)
+	a.Now, b.Now = t0, t0
+	got := MergeLine([]View{a, b}, nil, p, t0)
+	if describe(got["a"]) != "Wait" || describe(got["b"]) != "Merge" {
+		t.Fatalf("before the reset: a=%s b=%s", describe(got["a"]), describe(got["b"]))
+	}
+	a.Now = reset
+	if got := MergeLine([]View{a}, nil, p, reset); describe(got["a"]) != "Rerun:limit" {
+		t.Fatalf("at the reset: a=%s", describe(got["a"]))
+	}
+	// A new push while it waits: CI runs at the new head as usual.
+	a.PR.HeadRefOid, a.CI, a.Approval.Valid = "a2", ghtype.CI{State: "pending"}, false
+	if got := MergeLine([]View{a}, nil, p, t0); describe(got["a"]) != "Move:stage:ci" {
+		t.Fatalf("new head: a=%s", describe(got["a"]))
+	}
+}
