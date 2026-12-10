@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Bead } from "./api";
   import { prLabel } from "./card";
-  import { buildStages, stageIndex, waitsOnText, type Relation } from "./graph";
+  import { buildStages, relationLabels, stageIndex, waitsOnText, type Relation } from "./graph";
   import { label, type Mark } from "./pending";
 
   let {
@@ -23,7 +23,7 @@
     // The lead's move on it, until the board shows it.
     mark?: Mark;
     onopen: () => void;
-    onhover: (on: boolean) => void;
+    onhover: (node: HTMLElement) => { destroy: () => void };
   } = $props();
 
   // Not queued yet: what it unlocks and waits on matters for what comes next.
@@ -44,6 +44,7 @@
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
       meta,
+      relation && relationLabels[relation],
       signal,
       stage >= 0 ? `Stage: ${buildStages[stage].label}` : "",
       waiting && unlocks.length ? `Unlocks ${unlocks.length}` : "",
@@ -60,12 +61,6 @@
   class:needs={bead.needs}
   class:done
   class:open
-  class:blocked
-  class:focus={relation === "focus"}
-  class:related={relation === "waits" || relation === "unlocks"}
-  class:related-waits={relation === "waits"}
-  class:related-unlocks={relation === "unlocks"}
-  class:dim={relation === "dim"}
   class:moving={marked && marked.state !== "refused"}
   role="button"
   tabindex="0"
@@ -73,13 +68,13 @@
   aria-label={ariaLabel}
   onclick={onopen}
   onkeydown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onopen())}
-  onmouseenter={() => onhover(true)}
-  onmouseleave={() => onhover(false)}
+  use:onhover
 >
   {#if repo}<span class="repo">{repo}</span>{/if}
   <span class="head-row">
     {#if bead.column === "queued" && bead.place}<span class="place">#{bead.place}</span>{/if}
     <span class="title">{bead.title}</span>
+    {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
   </span>
   {#if meta || signal || (waiting && unlocks.length)}
     <span class="foot">
