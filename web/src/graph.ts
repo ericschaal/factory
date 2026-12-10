@@ -32,6 +32,27 @@ export function stageIndex(stage: Bead["stage"]): number {
   return buildStages.findIndex((s) => s.key === stage);
 }
 
+export function stageTracker({ stage, rework = "", rounds = 0 }: Pick<Bead, "stage" | "rework" | "rounds">) {
+  const index = stageIndex(stage);
+  if (index < 0) return null;
+
+  const steps = buildStages.map((step, i) => ({ ...step, done: i < index, current: i === index }));
+  const reviewed = index >= stageIndex("review");
+  const dots = reviewed ? [...Array<string>(rounds).fill("changes"), "current"] : [];
+  const passed = steps.filter((step) => step.done).map((step) => step.label);
+  let label: string = steps[index].label;
+  if (reviewed) label += `, round ${rounds + 1}`;
+  if (rework) {
+    const activity = rework.replace(/^Round \d+ · /, "");
+    label += `: ${activity.replace(/^[A-Z][a-z]/, (letter) => letter.toLowerCase())}`;
+  }
+  label += ".";
+  if (passed.length) label += ` ${new Intl.ListFormat("en").format(passed)} passed.`;
+  return { steps, dots, rework, label };
+}
+
+export type Tracker = NonNullable<ReturnType<typeof stageTracker>>;
+
 // Building beads furthest along first (merge -> review -> ci -> build), then compareBeads.
 export function compareBuilding(a: Bead, b: Bead): number {
   return stageIndex(b.stage) - stageIndex(a.stage) || compareBeads(a, b);

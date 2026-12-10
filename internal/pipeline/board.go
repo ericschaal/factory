@@ -161,10 +161,12 @@ type BoardBead struct {
 	Goal string `json:"goal,omitempty"`
 	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces); a
 	// bead that waits on an open bead has none.
-	Place int `json:"place,omitempty"`
-	// Stage is a Building bead's (BuildStage).
-	Stage string `json:"stage,omitempty"`
-	PR    string `json:"pr,omitempty"`
+	Place  int    `json:"place,omitempty"`
+	Stage  string `json:"stage,omitempty"`
+	Rework string `json:"rework,omitempty"`
+	Rounds int    `json:"rounds,omitempty"`
+	Items  int    `json:"items,omitempty"`
+	PR     string `json:"pr,omitempty"`
 	// Question is what it asks while it waits for the lead's answer.
 	Question *BoardQuestion `json:"question,omitempty"`
 }
@@ -177,23 +179,51 @@ const (
 	BuildMerge  = "merge"
 )
 
-// BuildStage is the stage of building bead b: "" when b is not being built.
-func BuildStage(b *beadtype.Bead) string {
-	switch b.Stage() {
-	case beadtype.StageImplement:
-		if b.Assignee != "" {
-			return BuildBuild
-		}
-	case beadtype.StageChanges:
-		return BuildBuild
-	case beadtype.StageCI:
-		return BuildCI
-	case beadtype.StageReview:
-		return BuildReview
-	case beadtype.StageMerge:
-		return BuildMerge
+func buildStage(b *beadtype.Bead, s State) (stage, rework string, rounds, items int) {
+	current := b.Stage()
+	review := s.ReviewOf(s.PR)
+	rounds, items = review.Changes, len(review.Items)
+	switch {
+	case current == beadtype.StageMerge, !review.Since.IsZero(),
+		review.Verdict == contract.VerdictMerge && s.Changes == ChangesUpdate:
+		stage = BuildMerge
+	case current == beadtype.StageReview, review.Verdict != "":
+		stage = BuildReview
+	case current == beadtype.StageCI,
+		current == beadtype.StageChanges && (s.Changes == ChangesCI || s.Changes == ChangesUpdate):
+		stage = BuildCI
+	case current == beadtype.StageChanges, current == beadtype.StageImplement && b.Assignee != "":
+		stage = BuildBuild
 	}
-	return ""
+
+	switch current {
+	case beadtype.StageChanges:
+		switch s.Changes {
+		case ChangesReview:
+			rework = "Fixing"
+			if items == 1 {
+				rework = "Fixing 1 item"
+			} else if items > 1 {
+				rework = fmt.Sprintf("Fixing %d items", items)
+			}
+		case ChangesCI:
+			rework = "Fixing CI"
+			if rounds > 0 {
+				rework = fmt.Sprintf("Round %d · Fixing CI", rounds+1)
+			}
+		case ChangesUpdate:
+			rework = "Updating branch"
+		}
+	case beadtype.StageCI:
+		if rounds > 0 {
+			rework = fmt.Sprintf("Round %d · CI", rounds+1)
+		}
+	case beadtype.StageReview:
+		if rounds > 0 {
+			rework = fmt.Sprintf("Round %d · Reviewing", rounds+1)
+		}
+	}
+	return stage, rework, rounds, items
 }
 
 // Signal tones.
@@ -289,9 +319,11 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	case ColNeedsYou:
 		v.Seen = Hash(b)
 	case ColBuilding:
-		v.Stage = BuildStage(b)
 		if readable {
+			v.Stage, v.Rework, v.Rounds, v.Items = buildStage(b, s)
 			v.PR = s.PR
+		} else {
+			v.Stage, _, _, _ = buildStage(b, State{})
 		}
 	}
 	if q := s.Question; v.Waiting && q != nil && q.Proposal != "" {

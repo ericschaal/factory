@@ -52,6 +52,9 @@ export type Bead = {
   place?: number;
   // A Building bead's stage.
   stage?: "build" | "ci" | "review" | "merge";
+  rework?: string;
+  rounds?: number;
+  items?: number;
   // What it asks while it waits for the lead's answer.
   question?: Question;
   pr?: string;
