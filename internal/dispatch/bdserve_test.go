@@ -267,8 +267,10 @@ func (s *httpBeads) Create(ctx context.Context, actor, title, typ, priority, des
 	return s.create(ctx, actor, beads.Spec{Title: title, Type: typ, Description: description, Deps: deps}, explicitPriority)
 }
 
-func (s *httpBeads) File(ctx context.Context, actor string, spec beads.Spec) (string, error) {
-	return s.create(ctx, actor, spec, &spec.Priority)
+// bd serve attributes the create operation without setting the bead's
+// CreatedBy field. Dispatcher filing uses the embedded CLI client's File.
+func (s *httpBeads) createFixture(ctx context.Context, spec beads.Spec) (string, error) {
+	return s.create(ctx, "eric", spec, &spec.Priority)
 }
 
 func (s *httpBeads) create(ctx context.Context, actor string, spec beads.Spec, priority *int) (string, error) {
@@ -444,11 +446,11 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 	})
 
 	t.Run("creation and dependencies", func(t *testing.T) {
-		parent, err := server.File(t.Context(), "eric", beads.Spec{Title: "Parent", Type: "epic", Priority: 2})
+		parent, err := server.createFixture(t.Context(), beads.Spec{Title: "Parent", Type: "epic", Priority: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
-		child, err := server.File(t.Context(), "eric", beads.Spec{
+		child, err := server.createFixture(t.Context(), beads.Spec{
 			Title: "Child", Type: "task", Parent: parent, Priority: 0,
 			Labels: []string{"fixture"}, Acceptance: "- [ ] complete",
 			Deps: []string{first, "discovered-from:" + second},
@@ -489,7 +491,7 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 	})
 
 	t.Run("claims and close", func(t *testing.T) {
-		id, err := server.File(t.Context(), "eric", beads.Spec{
+		id, err := server.createFixture(t.Context(), beads.Spec{
 			Title: "Available", Type: "task", Priority: 2, Labels: []string{"claim-parity"},
 		})
 		if err != nil {
