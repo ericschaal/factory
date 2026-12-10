@@ -149,9 +149,11 @@ func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, args...))
 }
 
-// Children returns an epic's children.
+// Children returns bead id's children in every status, the repo's custom
+// ones and closed included. It lists them with -n 0 because `bd children`
+// honours the repo's list.limit.
 func (c *Client) Children(ctx context.Context, id string) ([]Bead, error) {
-	return decode[[]Bead](c.bd(ctx, "children", id, "--json"))
+	return decode[[]Bead](c.bd(ctx, "list", "--parent", id, "--status", "all", "--json", "--brief", "-n", "0"))
 }
 
 // Blocks returns the beads that bead id blocks: its dependents by a blocks

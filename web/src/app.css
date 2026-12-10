@@ -18,14 +18,6 @@ body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow
 #app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 code { font-size: 13px; }
 
-/* Buttons: one primary per state, the rest quiet. */
-button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: white; border-radius: 6px; padding: 5px 14px; min-height: 30px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-button:hover:not(:disabled) { filter: brightness(1.08); }
-button:disabled { opacity: 0.55; cursor: default; }
-button.secondary { background: none; color: var(--accent); }
-button.quiet { background: none; border: none; color: var(--muted); padding: 4px 6px; min-height: 28px; }
-button.quiet:hover:not(:disabled) { color: var(--ink); filter: none; }
-button.warn { background: var(--alarm); border-color: var(--alarm); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
@@ -45,6 +37,8 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 
 .banner { margin: 10px 20px 0; padding: 6px 6px 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .banner.bad { border-color: var(--alarm); }
+.toast { position: fixed; bottom: 20px; left: 20px; z-index: 1; max-width: min(24rem, calc(100% - 40px)); box-sizing: border-box; padding: 6px 6px 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.15); display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.toast.bad { border-color: var(--alarm); }
 .empty { padding: 40px 20px; color: var(--muted); }
 .bad { color: var(--alarm); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -70,6 +64,7 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 
 /* The board: Needs you as the main column, and the pipeline rail beside it. */
 main.board { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr); grid-template-rows: minmax(0, 1fr); gap: 20px; padding: 14px 20px; overflow-x: auto; align-items: start; }
+main.board:focus { outline: none; }
 main.board.narrow { margin-inline-end: 440px; }
 .col { border-radius: 8px; padding: 4px 4px 14px; max-height: 100%; overflow-y: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; }
 .col.you h2 { color: var(--alarm); }
@@ -148,7 +143,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .fold .name + button { font-size: 13px; flex: none; }
 .stale { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .stale p { margin: 0; }
-.stale > button.quiet { align-self: flex-start; }
+.stale > button.is-quiet { align-self: flex-start; }
 .stale .actions { display: flex; gap: 8px; }
 
 /* The panel: the title, one action, a short summary, the rest folded. */
@@ -188,7 +183,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel a { color: var(--accent); overflow-wrap: anywhere; }
 .panel .refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .panel .label { color: var(--muted); font-size: 13px; min-width: 58px; }
-.panel .chip { background: none; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; min-height: 26px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.panel .chip { font: inherit; cursor: pointer; background: none; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; min-height: 26px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
 .panel .chip:hover { border-color: var(--accent); color: var(--ink); filter: none; }
 .panel details summary { cursor: pointer; color: var(--soft); }
 .panel .fold { border-top: 1px solid var(--line); padding-top: 10px; display: block; }
@@ -213,7 +208,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel .history .time { color: var(--muted); font-size: 13px; margin-inline-start: 6px; }
 .panel .danger { border-top: 1px solid var(--line); padding-top: 10px; margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 .panel .danger p { margin: 0; }
-.panel .danger > button.quiet { align-self: flex-start; padding-inline: 0; }
+.panel .danger > button.is-quiet { align-self: flex-start; padding-inline: 0; }
 .panel .skeleton { border-radius: 6px; }
 .panel .skeleton.line { height: 16px; width: 60%; }
 .panel .skeleton.line.wide { height: 22px; width: 85%; }

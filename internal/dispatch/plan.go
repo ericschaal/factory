@@ -184,10 +184,11 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 	return s, nil
 }
 
-// Queue is the lead's Queue it on a Backlog bead: if it may be queued
-// (pipeline.QueueStage), it takes its stage, and the risks it names are
-// allowed, in one guarded write; a bead that adopts a branch has the
-// branch's PR found or opened first. It says what it did. seen is the
+// Queue is the lead's Queue it on a Backlog bead (pipeline.DecideQueue): a
+// shaped one takes its stage, and the risks it names are allowed, in one
+// guarded write; a bead that adopts a branch has the branch's PR found or
+// opened first; any other waits for refinement to shape it, with the lead's
+// request on it (requestQueue). It says what it did. seen is the
 // bead's content (pipeline.Hash) as the lead saw it on the board: a bead
 // that changed since is refused, so the lead never allows what they did
 // not see. "" skips that check, for factory queue.
@@ -203,27 +204,25 @@ func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stage, err := pipeline.QueueStage(b)
-	if err != nil && pipeline.Requestable(b, s) {
-		return requestQueue(ctx, r, b)
-	} else if err != nil {
+	m, err := pipeline.DecideQueue(b, s)
+	switch {
+	case err != nil:
 		return "", fmt.Errorf("%s cannot be queued: %w", id, err)
+	case m.Request:
+		return requestQueue(ctx, r, b, m.Clear)
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
-		Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: "the lead queued it"}
-	return giveStage(ctx, r, b, s, stage, w, events.BeadSelected)
+		Started: time.Now(), Ended: time.Now(), Outcome: m.Stage, Handoff: "the lead queued it"}
+	return giveStage(ctx, r, b, s, m.Stage, w, events.BeadSelected)
 }
 
-// requestQueue is the lead's Queue it on Later bead b that cannot be
-// queued yet: it leaves Later for Shaping with the lead's request on it, so
-// refinement shapes it and the dispatcher then queues it (pipeline.Requested).
-func requestQueue(ctx context.Context, r *Repo, b *beads.Bead) (string, error) {
-	// A Later bead that fell below the bar may still carry ready, refined, or
-	// earlier approvals: clear them so it enters Shaping and refinement shapes
-	// it again.
+// requestQueue is the lead's Queue it on bead b that refinement must shape
+// first: it goes to Shaping with the lead's request on it and the labels in
+// remove taken off, and the dispatcher queues it once shaped
+// (pipeline.Requested).
+func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, remove []string) (string, error) {
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen,
-		Add:    []string{pipeline.QueueRequest},
-		Remove: append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, beads.Settled()...)}
+		Add: []string{pipeline.QueueRequest}, Remove: remove}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", b.ID)
 	} else if err != nil {

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import Button from "./Button.svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
     compareBeads,
@@ -17,6 +18,8 @@
   import BeadCard from "./BeadCard.svelte";
   import CardAct from "./CardAct.svelte";
   import Panel from "./Panel.svelte";
+  import { fly } from "svelte/transition";
+  import { toastTimeout } from "./toast";
 
   type StripCol = "shaping" | "queued" | "building" | "done" | "later";
   type Item = { repo: string; bead: Bead };
@@ -40,12 +43,34 @@
   let live = $state(false);
   let repo = $state("all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+  let destroyed = false;
   let opened = $state<{ repo: string; id: string } | null>(null);
   let hovered = $state<{ repo: string; id: string } | null>(null);
   let picked = $state<StripCol | null>(null);
   let expanded = $state<string[]>([]);
   // The lead's moves on the board, by markKey, until the board shows them.
   let marks = $state<Marks>({});
+
+  // Where focus goes back to when the panel closes: what opened it from the
+  // board, or that bead's card when it was drawn again since, or the board.
+  let opener: { el: Element | null; key: string } | null = null;
+  let boardEl = $state<HTMLElement>();
+
+  function open(r: string, id: string) {
+    opener = { el: document.activeElement, key: markKey(r, id) };
+    opened = { repo: r, id };
+  }
+
+  async function close() {
+    const back = opener;
+    opened = opener = null;
+    await tick();
+    const el = back?.el;
+    const card = back && document.querySelector(`[data-key="${CSS.escape(back.key)}"]`);
+    const to = el instanceof HTMLElement && el !== document.body && el.isConnected ? el : card instanceof HTMLElement ? card : boardEl;
+    to?.focus();
+  }
 
   function moved(r: string, id: string, s: Step) {
     marks = step(marks, markKey(r, id), s, view?.version ?? 0);
@@ -60,10 +85,11 @@
       res = await call();
     } catch (e) {
       moved(r, id, { failed: String(e) });
+      say(String(e), true);
       return;
     }
     moved(r, id, { answer: res });
-    if (!res.error) say(res.message ?? "");
+    say(res.message ?? res.error ?? "", !!res.error);
   }
 
   // A refusal stays on its card until the lead turns from the bead.
@@ -119,18 +145,18 @@
     shown.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
   );
   // The goals answered from the board, by repo and id, until the board drops them.
-  let answeringGoal = $state<string[]>([]);
+  let answeringGoal = $state<Record<string, boolean>>({});
 
   async function goalAnswer(r: string, g: Goal, done: boolean) {
     const k = r + "/" + g.id;
-    answeringGoal = [...answeringGoal, k];
+    answeringGoal[k] = done;
     let res: Result;
     try {
       res = await answerGoal(r, g.id, done);
     } catch (e) {
       res = { error: String(e) };
     }
-    answeringGoal = answeringGoal.filter((x) => x !== k);
+    delete answeringGoal[k];
     say(res.message ?? res.error ?? "", !!res.error);
     if (!res.error) load();
   }
@@ -161,7 +187,6 @@
   // Dropping the stale beads in Later asks once more, naming how many it closes.
   let droppingStale = $state(false);
   let busyStale = $state(false);
-  // Each card is marked while they go; the banner says how it went.
   async function dropStale(stale: Item[]) {
     busyStale = true;
     for (const it of stale) moved(it.repo, it.bead.id, { act: "drop" });
@@ -174,11 +199,31 @@
     const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
     marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
     busyStale = droppingStale = false;
-    say(res.message ?? res.error ?? "", !!res.error);
+    say(res.message ?? res.error ?? "", !!res.error || !!res.failed?.length);
+  }
+
+  function dismissNote() {
+    clearTimeout(noteTimer);
+    noteTimer = undefined;
+    note = null;
   }
 
   function say(text: string, bad = false) {
-    note = text ? { text, bad } : null;
+    if (destroyed || !text) return;
+    clearTimeout(noteTimer);
+    note = { text, bad };
+    const timeout = toastTimeout(bad);
+    noteTimer = timeout === null ? undefined : setTimeout(dismissNote, timeout);
+  }
+
+  onDestroy(() => {
+    destroyed = true;
+    clearTimeout(noteTimer);
+  });
+
+  function toastTransition(node: Element) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return fly(node, { y: 8, duration: reduced ? 0 : 160 });
   }
 </script>
 
@@ -186,6 +231,7 @@
   <BeadCard
     {bead}
     repo={showRepo ? r : ""}
+    cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
     relation={relationOf({ repo: r, id: bead.id }, active)}
@@ -193,7 +239,7 @@
       if (on) hovered = { repo: r, id: bead.id };
       else if (hovered?.repo === r && hovered?.id === bead.id) hovered = null;
     }}
-    onopen={() => (opened = { repo: r, id: bead.id })}
+    onopen={() => open(r, bead.id)}
   />
 {/snippet}
 
@@ -206,7 +252,7 @@
       repo={it.repo}
       moving={!!m && !("refused" in m)}
       onact={(what, call) => act(it.repo, it.bead.id, what, call)}
-      onopen={() => (opened = { repo: it.repo, id: it.bead.id })}
+      onopen={() => open(it.repo, it.bead.id)}
     />
   </div>
 {/snippet}
@@ -226,8 +272,8 @@
         class:related-unlocks={rel === "unlocks"}
         class:dim={rel === "dim"}
       >
-        <button
-          class="quiet name"
+        <Button
+          variant="quiet" class="name"
           aria-expanded={isOpen}
           title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
           onclick={() => toggleWait(g.key)}
@@ -239,12 +285,12 @@
           <span class="chev" class:shut={!isOpen}>▾</span>
           {#if showRepo}<span class="repo">{g.repo}</span>{/if}
           <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
-        </button>
-        <button
-          class="quiet"
+        </Button>
+        <Button
+          variant="quiet"
           aria-label="Open {g.blocker.title || g.blocker.id}"
-          onclick={() => (opened = { repo: g.repo, id: g.blocker.id })}
-        >Open</button>
+          onclick={() => open(g.repo, g.blocker.id)}
+        >Open</Button>
       </div>
       {#if isOpen}
         <div class="wait-items">
@@ -296,19 +342,18 @@
     <p class="banner bad">{r.name}: {r.error}</p>
   {/each}
   {#if note}
-    <p class="banner" class:bad={note.bad} role="status">
-      <span>{note.text}</span>
-      <button class="quiet" onclick={() => (note = null)} aria-label="Dismiss">✕</button>
-    </p>
+    <div class="toast" class:bad={note.bad} transition:toastTransition>
+      <span role={note.bad ? "alert" : "status"}>{note.text}</span>
+      <Button variant="quiet" onclick={dismissNote} aria-label="Dismiss message">✕</Button>
+    </div>
   {/if}
 
   <nav class="strip" class:narrow={opened} aria-label="Pipeline">
     <div class="flow">
       {#each flowCols as s, i (s.col)}
         {#if i > 0}<span class="arrow" aria-hidden="true">→</span>{/if}
-        <button
-          class="stage-btn"
-          class:active={picked === s.col}
+        <Button
+          class={["stage-btn", { active: picked === s.col }]}
           aria-pressed={picked === s.col}
           disabled={!view}
           onclick={() => pick(s.col)}
@@ -319,12 +364,11 @@
           {:else}
             <span class="skeleton num-skel" aria-hidden="true"></span>
           {/if}
-        </button>
+        </Button>
       {/each}
     </div>
-    <button
-      class="stage-btn later-btn"
-      class:active={picked === "later"}
+    <Button
+      class={["stage-btn later-btn", { active: picked === "later" }]}
       aria-pressed={picked === "later"}
       disabled={!view}
       onclick={() => pick("later")}
@@ -335,10 +379,10 @@
       {:else}
         <span class="skeleton num-skel" aria-hidden="true"></span>
       {/if}
-    </button>
+    </Button>
   </nav>
 
-  <main class="board" class:narrow={opened} aria-busy={!view}>
+  <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
     <section class="col you" aria-label="Needs you">
       <h2>Needs you {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
       {#if !view}
@@ -346,7 +390,7 @@
       {:else if needsYou.length || idleGoals.length}
         {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
         {#each idleGoals as it (it.repo + "/" + it.goal.id)}
-          {@const busy = answeringGoal.includes(it.repo + "/" + it.goal.id)}
+          {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
           <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
             <p class="head-row">
               {#if showRepo}<span class="repo">{it.repo}</span>{/if}
@@ -355,14 +399,14 @@
             <p class="title">{it.goal.goal}</p>
             <p class="why">Its work has all closed, and none was filed for a week.</p>
             <div class="actions">
-              <button disabled={busy} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</button>
-              <button class="quiet" disabled={busy} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</button>
+              <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
+              <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
             </div>
           </div>
         {/each}
       {:else}
         <p class="calm">
-          Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => (opened = { repo: next.item.repo, id: next.item.bead.id })}>{next.item.bead.title}</button>{:else}.{/if}
+          Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
         </p>
       {/if}
     </section>
@@ -402,7 +446,7 @@
             {titles[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
             <span class="count">{counts[picked]}</span>
           </h2>
-          <button class="quiet back" onclick={() => (picked = null)}>Overview</button>
+          <Button variant="quiet" class="back" onclick={() => (picked = null)}>Overview</Button>
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
@@ -423,11 +467,11 @@
               {#if droppingStale}
                 <p>Close {n} {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
                 <div class="actions">
-                  <button class="warn" disabled={busyStale} onclick={() => dropStale(ordered.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
-                  <button class="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</button>
+                  <Button variant="danger" loading={busyStale} onclick={() => dropStale(ordered.stale)}>Drop {n}</Button>
+                  <Button variant="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</Button>
                 </div>
               {:else}
-                <button class="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</button>
+                <Button variant="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</Button>
               {/if}
             </div>
           {/if}
@@ -446,7 +490,7 @@
         id={o.id}
         onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
         onopen={(id) => (opened = { repo: o.repo, id })}
-        onclose={() => (opened = null)}
+        onclose={close}
         onsaid={say}
         onmove={(s) => moved(o.repo, o.id, s)}
       />

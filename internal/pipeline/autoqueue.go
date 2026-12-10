@@ -19,12 +19,18 @@ import (
 // at once (Requested), past its turn, like any Queue it.
 const QueueRequest = "queue-request"
 
-// Requestable reports whether the lead's Queue it on bead b, with state s,
-// which cannot be queued now (QueueStage), is kept as a request: b waits in
-// Later, not shaped, and nothing but refinement needs to move it.
-func Requestable(b *beadtype.Bead, s State) bool {
-	return (b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)) && Replannable(b) == nil &&
-		!b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && s.ReplanFailed == "" && len(s.Planning) == 0
+// SetAsideRemoves are the labels setting Backlog bead b aside takes off: it
+// leaves the planner and refinement, and the lead's request on it ends. A
+// requested bead refinement shaped with a risk the lead has not approved
+// loses its shape too, so a later Queue it asks refinement again rather
+// than allowing that risk unseen; so does one not shaped when read, which
+// refinement may shape before the write.
+func SetAsideRemoves(b *beadtype.Bead) []string {
+	out := []string{beadtype.Replan, RefineSent, QueueRequest}
+	if b.Has(QueueRequest) && (!b.Has(Refined) || len(beadtype.Unapproved(b.Labels)) > 0) {
+		out = append(out, Refined)
+	}
+	return out
 }
 
 // Requested picks the beads of all that the lead asked to queue

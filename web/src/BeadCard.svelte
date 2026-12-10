@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Bead } from "./api";
+  import { prLabel } from "./card";
   import { buildStages, stageIndex, waitsOnText, type Relation } from "./graph";
   import { label, type Mark } from "./pending";
 
   let {
     bead,
     repo,
+    cardKey,
     open,
     relation = "",
     mark,
@@ -14,6 +16,8 @@
   }: {
     bead: Bead;
     repo: string;
+    // Finds the card again when the panel it opened closes.
+    cardKey: string;
     open: boolean;
     relation?: Relation;
     // The lead's move on it, until the board shows it.
@@ -28,6 +32,8 @@
   const waiting = $derived(["needs-you", "shaping", "later", "queued"].includes(bead.column));
   const done = $derived(bead.column === "done");
   const stage = $derived(bead.column === "building" ? stageIndex(bead.stage) : -1);
+  const pr = $derived(bead.column === "building" ? bead.pr : undefined);
+  const pullNumber = $derived(pr ? prLabel(pr) : undefined);
   const waitsOn = $derived(bead.waitsOn ?? []);
   const unlocks = $derived(bead.unlocks ?? []);
   const waits = $derived(waitsOnText(waitsOn));
@@ -63,9 +69,10 @@
   class:moving={marked && marked.state !== "refused"}
   role="button"
   tabindex="0"
+  data-key={cardKey}
   aria-label={ariaLabel}
   onclick={onopen}
-  onkeydown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onopen())}
+  onkeydown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onopen())}
   onmouseenter={() => onhover(true)}
   onmouseleave={() => onhover(false)}
 >
@@ -77,6 +84,9 @@
   {#if meta || signal || (waiting && unlocks.length)}
     <span class="foot">
       {#if meta}<span class="meta">{meta}</span>{/if}
+      {#if pr && pullNumber}
+        <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
+      {/if}
       {#if marked}
         <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
       {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}

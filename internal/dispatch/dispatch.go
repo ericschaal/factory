@@ -64,11 +64,33 @@ type GitHub interface {
 	Checks(ctx context.Context, ref string) (*github.Commit, error)
 }
 
+type beadStore interface {
+	Blocks(ctx context.Context, id string) ([]beads.Bead, error)
+	Children(ctx context.Context, id string) ([]beads.Bead, error)
+	Claim(ctx context.Context, id, actor string) error
+	Close(ctx context.Context, id, actor, reason string) error
+	Comment(ctx context.Context, id, actor, text string) error
+	Comments(ctx context.Context, id string) ([]beads.Note, error)
+	Deps(ctx context.Context, id string) ([]beads.Dep, error)
+	Edit(ctx context.Context, actor, id string, spec beads.Spec, remove []string) error
+	File(ctx context.Context, actor string, spec beads.Spec) (string, error)
+	Heartbeat(ctx context.Context, id, actor string) error
+	KVGet(ctx context.Context, key string) (string, bool, error)
+	KVSet(ctx context.Context, key, value string) error
+	Lint(ctx context.Context, id string) string
+	List(ctx context.Context, status, label string) ([]beads.Bead, error)
+	ListFull(ctx context.Context, status, label string) ([]beads.Bead, error)
+	Ready(ctx context.Context, anyLabel []string) ([]beads.Bead, error)
+	Show(ctx context.Context, id string) (*beads.Bead, error)
+	Unblock(ctx context.Context, actor, id, dependsOn string) error
+	Update(ctx context.Context, id, actor string, u beads.Update) error
+}
+
 // Repo is one registered repo.
 type Repo struct {
 	Name      string
 	Path      string
-	BD        *beads.Client
+	BD        beadStore
 	GH        GitHub
 	Git       *gitx.Repo
 	Log       *events.Log

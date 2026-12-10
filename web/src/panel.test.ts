@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { queueCopy, rereads, shown, type Shown } from "./panel.ts";
+import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Escape, type Shown } from "./panel.ts";
 
 const base = {
   id: "b-1",
@@ -36,6 +36,7 @@ test("queueCopy", async (t) => {
     ["meets the bar, not shaped", onBoard({ canQueue: true, meetsBar: true }), "Waiting for you", "It meets the bar but does not join the queue by itself. Queue it puts it in now."],
     ["shaped, set aside", onBoard({ canQueue: true, setAside: true }), "Set aside until you queue it", "You said not now, so it waits for you. Queue it puts it in now."],
     ["adopts a branch", onBoard({ canQueue: true, needs: true, column: "needs-you" }), "It adopts a branch", "Queueing it finds or opens the branch's PR."],
+    ["not shaped yet", onBoard({ canQueue: true, shapeFirst: true, meetsBar: true }), "Not shaped yet", "Queue it sends it to be shaped first; it then joins the queue by itself. A risk it names still waits for your Approve."],
   ];
   for (const [name, b, heading, lede] of cases) {
     await t.test(name, () => assert.deepEqual(queueCopy(b), { heading, lede }));
@@ -52,5 +53,34 @@ test("shown", async (t) => {
   ];
   for (const [name, d, entry, want] of cases) {
     await t.test(name, () => assert.deepEqual(shown(d, entry), want));
+  }
+});
+
+test("queueBesidePlanner", async (t) => {
+  const cases: [string, Detail, boolean, boolean][] = [
+    ["not ready in Shaping, Queue it shapes it first", { ...detail, column: "shaping", canQueue: true, shapeFirst: true }, true, true],
+    ["not ready in Shaping, queued already", { ...detail, column: "shaping" }, true, false],
+    ["ready in Shaping", { ...detail, column: "shaping", ready: true, canQueue: true, shapeFirst: true }, false, false],
+    ["not ready in Later", { ...detail, column: "later", canQueue: true, shapeFirst: true }, false, false],
+  ];
+  for (const [name, d, form, queue] of cases) {
+    await t.test(name, () => {
+      assert.equal(plannerForm(d), form);
+      assert.equal(queueBesidePlanner(d), queue);
+    });
+  }
+});
+
+test("escapeKey", async (t) => {
+  const cases: [string, boolean, boolean, boolean, Escape][] = [
+    ["elsewhere", false, false, false, "close"],
+    ["elsewhere, a move out", false, true, false, "stay"],
+    ["in a text box", true, false, false, "blur"],
+    ["in a text box, a move out", true, true, false, "blur"],
+    ["held down, after leaving a text box", false, false, true, "stay"],
+    ["held down, in a text box", true, false, true, "stay"],
+  ];
+  for (const [name, inTextField, busy, repeat, want] of cases) {
+    await t.test(name, () => assert.equal(escapeKey(inTextField, busy, repeat), want));
   }
 });

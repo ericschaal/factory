@@ -45,7 +45,7 @@ type harness struct {
 	ws    *fakeWorkspace
 	d     *Dispatcher
 	r     *Repo
-	bd    *beads.Client
+	bd    *httpBeads
 	files map[string][2]string // bead → file name, content
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
@@ -113,7 +113,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h := &harness{t: t, ctx: context.Background(), repo: repo, files: map[string][2]string{}}
 	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	h.n = &fakeNotifier{}
-	h.bd = &beads.Client{Dir: repo}
+	h.bd = startBDServer(t, repo)
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
 		if s.JSONSchema == reviewSchema {
 			return h.review
@@ -154,14 +154,15 @@ func (h *harness) bead(title, name, content string, labels ...string) string {
 // beadOf is bead with the bead's type.
 func (h *harness) beadOf(typ, title, name, content string, labels ...string) string {
 	h.t.Helper()
-	id, err := h.bd.Create(h.ctx, "eric", title, typ, "2", "test bead", nil)
+	spec := beads.Spec{
+		Title: title, Type: typ, Priority: 2, Description: "test bead",
+		Labels:     append([]string{beads.StageImplement, "size:s"}, labels...),
+		Acceptance: "- [ ] " + name + " holds the new content\n- [ ] nothing else changes",
+	}
+	id, err := h.bd.createFixture(h.ctx, spec)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: append([]string{beads.StageImplement, "size:s"}, labels...)}); err != nil {
-		h.t.Fatal(err)
-	}
-	run(h.t, h.repo, "bd", "update", id, "--acceptance", "- [ ] "+name+" holds the new content\n- [ ] nothing else changes")
 	h.files[id] = [2]string{name, content}
 	return id
 }
@@ -2638,7 +2639,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 	for i := 0; i < 2; i++ {
 		h.tick()
 	}
@@ -2671,7 +2672,7 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 	want := "t " + id + ": follow-ups: list beads: "
 	logged := func() bool {
 		for _, l := range strings.Split(h.out.String(), "\n") {
@@ -2763,6 +2764,7 @@ func TestE2EPlanApply(t *testing.T) {
 	filed, _ := h.bd.List(h.ctx, "open,deferred", "")
 	for _, f := range filed {
 		if f.Has(beads.Ready) {
+			h.refine(f.ID)
 			if _, err := Queue(h.ctx, h.r, f.ID, ""); err != nil {
 				t.Fatal(err)
 			}
