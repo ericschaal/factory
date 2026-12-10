@@ -3,6 +3,7 @@ package dispatch
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,5 +96,67 @@ func TestE2EEpicClosedWhenLastChildDropped(t *testing.T) {
 	}
 	if b := h.show(empty); b.Status != "open" {
 		t.Errorf("childless epic %s, want open", b.Status)
+	}
+}
+
+// An epic stays open while a child sits in a status the repo configured,
+// such as in_review, and closes once that child closes.
+func TestE2EEpicOpenWhileChildInCustomStatus(t *testing.T) {
+	h := newHarness(t, 0, false) // cap 0: nothing starts
+	run(t, h.repo, "bd", "config", "set", "status.custom", "in_review")
+	epic := h.epic("Import")
+	done := h.bead("Import CSV", "csv.txt", "csv\n")
+	h.child(done, epic)
+	if err := h.bd.Close(h.ctx, done, "eric", "done by hand"); err != nil {
+		t.Fatal(err)
+	}
+	review := h.bead("Import JSON", "json.txt", "json\n")
+	h.child(review, epic)
+	run(t, h.repo, "bd", "update", review, "--status", "in_review")
+
+	h.tick()
+	// bd refuses to close an epic with an open child, so the dispatcher's
+	// attempt shows only in its log.
+	if strings.Contains(h.out.String(), epic+": close epic") {
+		t.Fatalf("dispatcher tried to close the epic while child %s is in_review\n--- dispatcher output\n%s", review, h.out.String())
+	}
+	if b := h.show(epic); b.Status == "closed" {
+		t.Fatalf("epic closed while child %s is in_review", review)
+	}
+	// The panel lists children in bd's built-in statuses only, as it did
+	// when it read them from a list of those statuses.
+	d, err := BoardRepo(h.r).Bead(h.ctx, epic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []pipeline.Ref{{ID: done, Title: "Import CSV"}}; !slices.Equal(d.Children, want) {
+		t.Errorf("panel children = %+v; want %+v", d.Children, want)
+	}
+
+	if err := h.bd.Close(h.ctx, review, "eric", "done by hand"); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if b := h.show(epic); b.Status != "closed" {
+		t.Fatalf("epic %s after its last child closed, want closed\n--- dispatcher output\n%s", b.Status, h.out.String())
+	}
+}
+
+// A bead's panel names its parent only when the parent is in one of bd's
+// built-in statuses, as it did when it read titles from a list of them.
+func TestE2EBoardBeadParentInCustomStatus(t *testing.T) {
+	h := newHarness(t, 0, false) // cap 0: nothing starts
+	run(t, h.repo, "bd", "config", "set", "status.custom", "in_review")
+	epic := h.epic("Import")
+	kid := h.bead("Import CSV", "csv.txt", "csv\n")
+	h.child(kid, epic)
+	run(t, h.repo, "bd", "update", epic, "--status", "in_review")
+
+	d, err := BoardRepo(h.r).Bead(h.ctx, kid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (pipeline.Ref{ID: epic}); d.Parent == nil || *d.Parent != want {
+		t.Errorf("panel parent = %+v; want %+v", d.Parent, want)
 	}
 }

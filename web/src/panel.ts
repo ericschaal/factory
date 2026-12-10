@@ -48,3 +48,15 @@ export function plannerForm(d: Detail): boolean {
 export function queueBesidePlanner(d: Detail): boolean {
   return plannerForm(d) && !!d.canQueue && !!d.shapeFirst;
 }
+
+export type Escape = "close" | "blur" | "stay";
+
+// What Escape does with the panel open: in a text box it only leaves the
+// box, so the words typed stay; elsewhere it closes the panel, unless a move
+// is out. A key held down repeats, and does nothing: closing after leaving a
+// box takes a press of its own.
+export function escapeKey(inTextField: boolean, busy: boolean, repeat: boolean): Escape {
+  if (repeat) return "stay";
+  if (inTextField) return "blur";
+  return busy ? "stay" : "close";
+}

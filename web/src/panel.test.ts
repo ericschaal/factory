@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Shown } from "./panel.ts";
+import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Escape, type Shown } from "./panel.ts";
 
 const base = {
   id: "b-1",
@@ -68,5 +68,19 @@ test("queueBesidePlanner", async (t) => {
       assert.equal(plannerForm(d), form);
       assert.equal(queueBesidePlanner(d), queue);
     });
+  }
+});
+
+test("escapeKey", async (t) => {
+  const cases: [string, boolean, boolean, boolean, Escape][] = [
+    ["elsewhere", false, false, false, "close"],
+    ["elsewhere, a move out", false, true, false, "stay"],
+    ["in a text box", true, false, false, "blur"],
+    ["in a text box, a move out", true, true, false, "blur"],
+    ["held down, after leaving a text box", false, false, true, "stay"],
+    ["held down, in a text box", true, false, true, "stay"],
+  ];
+  for (const [name, inTextField, busy, repeat, want] of cases) {
+    await t.test(name, () => assert.equal(escapeKey(inTextField, busy, repeat), want));
   }
 });
