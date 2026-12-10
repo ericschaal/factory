@@ -536,3 +536,22 @@ func TestE2ERequestReplanOnHeldBacklogBead(t *testing.T) {
 		t.Errorf("sent: %s %v; want open with the planner, without the hold", b.Status, b.Labels)
 	}
 }
+
+// A replan asked for on a held Backlog bead before the table kept it blocked
+// with its hold: taking it back parks it, with the hold taken off.
+func TestE2ECancelReplanOfHeldBacklogBead(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held, then sent", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusBlocked, Add: []string{beads.NeedsHuman, beads.Replan}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || b.Has(beads.Replan) || b.Has(beads.NeedsHuman) {
+		t.Errorf("taken back: %s %v; want deferred and set aside, off the planner, without the hold", b.Status, b.Labels)
+	}
+}

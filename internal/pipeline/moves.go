@@ -83,12 +83,12 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	switch {
 	case drop:
 		return LifecycleDropping, nil
+	case replan && stage == "":
+		// Also a blocked Backlog bead, held or not: a replan asked for
+		// before the table kept its status and its hold.
+		return LifecycleReplanning, nil
 	case hold:
 		return LifecycleHeld, nil
-	case replan && stage == "":
-		// Also a blocked Backlog bead: a replan asked for before the table
-		// kept its status.
-		return LifecycleReplanning, nil
 	case b.Status == beadtype.StatusBlocked:
 		return LifecycleTakenOver, nil
 	case stage != "":
@@ -152,14 +152,15 @@ func validateActiveLifecycle(b *beadtype.Bead, s State) error {
 			return fmt.Errorf("illegal lifecycle: a staged bead is outside planning and queueing")
 		}
 	case replan:
-		// Ready is not refused: a replan the lead asked for before the
-		// table kept it.
-		if refined || hold || failed {
-			return fmt.Errorf("illegal lifecycle: a replan cannot carry refinement's check, a hold or a failure")
+		// Ready and a hold are not refused: a replan the lead asked for
+		// before the table kept them.
+		if refined || failed {
+			return fmt.Errorf("illegal lifecycle: a replan cannot carry refinement's check or a failure")
 		}
 	case failed || questions:
-		if refined || hold {
-			return fmt.Errorf("illegal lifecycle: planning needs the lead before refinement's check or a hold")
+		// A hold is not refused: a held bead's replan may fail or ask.
+		if refined {
+			return fmt.Errorf("illegal lifecycle: planning needs the lead before refinement's check")
 		}
 	case (refined || sent) && !ready:
 		return fmt.Errorf("illegal lifecycle: refined or previously sent beads outside planning must be ready")
@@ -547,17 +548,18 @@ func closeLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 // deferred status, and the update that rewrites it to the one encoding
 // (setAsideLifecycle). The planner's questions it was taken back with go, as
 // Not now takes them, and so does the failure of a replan that was running
-// when it was taken back. A bead that is somewhere else by now (staged, held
-// or held by someone) only loses the label, so it stays where it is.
+// when it was taken back, and the hold of a bead taken back while it waited
+// for the lead's answer. A bead that is somewhere else by now (staged or held
+// by someone) only loses the label, so it stays where it is.
 func LegacyLater(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
 	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred || b.Status == beadtype.StatusClosed {
 		return LifecycleUpdate{}, false
 	}
-	// Blocked without a hold: taken back from a replan asked for on a bead
-	// that was blocked, which kept its status.
-	backlog := b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusBlocked && !b.Has(beadtype.NeedsHuman)
+	// Blocked: taken back from a replan asked for on a bead that was blocked,
+	// which kept its status and its hold.
+	backlog := b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusBlocked
 	if !backlog || b.Stage() != "" || b.Assignee != "" {
 		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, true
 	}
-	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: SetAsideRemoves(b), State: Later(s)}, true
+	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: append(SetAsideRemoves(b), beadtype.NeedsHuman), State: Later(s)}, true
 }

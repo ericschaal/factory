@@ -162,6 +162,7 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "replan-leaves-a-taken-over-stage", bead: takenOverStage, action: LifecycleAction{Kind: MoveReplanRequest}},
 		{name: "replan-a-held-backlog-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{beadtype.NeedsHuman}},
 		{name: "replan-leaves-a-held-staged-bead", bead: heldStage, action: LifecycleAction{Kind: MoveReplanRequest}},
+		{name: "cancel-a-replan-asked-for-on-a-held-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.Replan, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{beadtype.Replan, beadtype.NeedsHuman}},
 		{name: "take-over-without-a-stage", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveTakeOver}, want: LifecycleTakenOver, remove: []string{beadtype.NeedsHuman}},
 		{name: "cancel-a-ready-replan-sent-from-later", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, beadtype.Replan), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside, beadtype.Ready}, remove: []string{beadtype.Replan}},
 		{name: "retry-a-replan-that-failed-in-later", bead: lifecycleFixture(beadtype.StatusDeferred, RefineSent), state: State{ReplanFailed: "failed"}, action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{RefineSent}},
@@ -292,7 +293,8 @@ func TestLegacyLater(t *testing.T) {
 		{name: "taken-back-while-blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside), old: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-while-blocked-with-a-request", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, QueueRequest, RefineSent), old: true, status: beadtype.StatusDeferred, remove: []string{QueueRequest, RefineSent}},
 		{name: "blocked-and-claimed", bead: beadtype.Bead{Status: beadtype.StatusBlocked, Assignee: "run-1", Labels: []string{beadtype.SetAside, Refined, beadtype.StageCI}}, old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
-		{name: "held", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman), old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
+		{name: "taken-back-while-held", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman), state: asks, old: true, status: beadtype.StatusDeferred, remove: []string{beadtype.NeedsHuman}},
+		{name: "held-at-a-stage", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman, Refined, beadtype.StageCI), old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := LifecycleInput{Bead: tc.bead, State: tc.state}
