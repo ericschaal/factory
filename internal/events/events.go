@@ -4,6 +4,7 @@ package events
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -261,6 +262,21 @@ func (l *Log) Add(e Event) error {
 
 // Read returns every event in a log file. A missing file is empty.
 func Read(path string) ([]Event, error) {
+	return read(path, func([]byte) bool { return true }, func(Event) bool { return true })
+}
+
+// ReadBead returns bead id's events in a log file, without decoding the
+// lines that do not mention id. A missing file is empty.
+func ReadBead(path, id string) ([]Event, error) {
+	key := []byte(id)
+	return read(path,
+		func(line []byte) bool { return bytes.Contains(line, key) },
+		func(e Event) bool { return e.Bead == id })
+}
+
+// read returns the events in a log file whose line passes scan and whose
+// decoded event passes keep, skipping lines that do not parse.
+func read(path string, scan func([]byte) bool, keep func(Event) bool) ([]Event, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -273,8 +289,11 @@ func Read(path string) ([]Event, error) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
+		if !scan(sc.Bytes()) {
+			continue
+		}
 		var e Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil {
+		if json.Unmarshal(sc.Bytes(), &e) == nil && keep(e) {
 			out = append(out, e)
 		}
 	}
