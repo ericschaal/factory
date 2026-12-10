@@ -171,8 +171,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	now, outdated := "unread", w.outdated
 	if applied {
 		if after, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
-			now = pipeline.RoundFingerprint(all, after, w.wrote, slots, briefPrint(brief))
-			outdated = outdated || pipeline.RequestedMeanwhile(all, after, w.wrote)
+			now = pipeline.RoundFingerprint(all, after, w.writes, slots, briefPrint(brief))
 		}
 	}
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, outdated, now), Time: clock()}
@@ -254,11 +253,11 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 	}
 	done := map[string]int{}
 	var ready []string // the beads made ready, for the lead
-	skipped, rw := 0, roundWrites{wrote: map[string]bool{}}
+	skipped, rw := 0, roundWrites{}
 	for _, m := range out.Moves {
 		if m.Action == "rate" {
-			if d.rate(ctx, r, id, m) {
-				rw.wrote[m.ID] = true
+			if w, ok := d.rate(ctx, r, id, m); ok {
+				rw.writes = append(rw.writes, w)
 				done[m.Action]++
 			} else {
 				skipped++
@@ -285,7 +284,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			skipped++
 			continue
 		}
-		rw.wrote[m.ID] = true
+		rw.writes = append(rw.writes, pipeline.RoundWrite{ID: m.ID, Text: u.Text != nil, Status: u.Status != "", Add: u.Add, Remove: u.Remove})
 		done[m.Action]++
 		title := cur.Title
 		if m.Spec != nil {
@@ -305,7 +304,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			skipped++
 			continue
 		}
-		rw.wrote[bid] = true
+		rw.writes = append(rw.writes, pipeline.RoundWrite{ID: bid, Filed: true})
 		done["idea"]++
 		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
 	}
@@ -318,11 +317,11 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 	return refineMessage(done, ready), rw
 }
 
-// roundWrites is what applying a round's result did: the beads its moves
-// changed and its ideas (wrote), and whether it skipped a move because its bead changed
+// roundWrites is what applying a round's result did: its moves' writes and
+// its ideas (writes), and whether it skipped a move because its bead changed
 // since the brief (outdated).
 type roundWrites struct {
-	wrote    map[string]bool
+	writes   []pipeline.RoundWrite
 	outdated bool
 }
 
@@ -334,23 +333,25 @@ func ideaLabels(rt contract.Rating) []string {
 
 // rate applies a rate move: the bead's rating labels alone, on a bead in the
 // backlog or in flight, guarded on its status; the next tick relevels it.
-func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.Move) bool {
+// It returns what it wrote, and whether the move holds.
+func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.Move) (pipeline.RoundWrite, bool) {
 	cur, err := r.BD.Show(ctx, m.ID)
 	if err != nil || cur.Status == beads.StatusClosed {
-		return false
+		return pipeline.RoundWrite{}, false
 	}
 	add, remove := pipeline.RerateLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	w := pipeline.RoundWrite{ID: m.ID, Add: add, Remove: remove}
 	if len(add)+len(remove) == 0 {
-		return true
+		return w, true
 	}
 	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, Add: add, Remove: remove}); err != nil {
 		if !errors.Is(err, beads.ErrGuard) {
 			d.logf("%s %s: refinement rate: %v", r.Name, m.ID, err)
 		}
-		return false
+		return pipeline.RoundWrite{}, false
 	}
 	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + oneLine(m.Reason, 200)})
-	return true
+	return w, true
 }
 
 // refineUpdate is a move as one guarded bd update: only while the bead has

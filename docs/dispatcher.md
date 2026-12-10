@@ -172,15 +172,14 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   run slot, less those queued or shaped, so a spec is written against main
   as it is when the bead is built
   ([`pipeline.QueueRoom`](../internal/pipeline/autoqueue.go),
-  [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs
-  whenever the backlog or the brief changed since the last one ended, with a
-  free run slot, full queue or not, and rounds that applied nothing back off
-  ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). Changes close
-  together share a round: every change made before a round reads the
-  backlog goes into it, and every change made while it runs into the next,
-  as one runs at a time and each ends with the backlog it read plus its own
-  writes
-  ([`pipeline.RoundFingerprint`](../internal/pipeline/refine.go)). When a due round
+  [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs,
+  with a free run slot, full queue or not, whenever the backlog or the brief
+  differs from what the last round read plus its own writes, and rounds that
+  applied nothing back off ([`pipeline.RefineDue`](../internal/pipeline/refine.go),
+  [`pipeline.RoundFingerprint`](../internal/pipeline/refine.go)). Changes
+  close together share a round: every change made before a round reads the
+  backlog goes into it, and every change made while it runs, which is not
+  among its own writes, into the next, as one runs at a time. When a due round
   that may make beads ready and a new build both want the last free slot
   they take turns, so at a low cap neither starves the other; a round with
   a full queue takes only a slot no build wants, and reviews and changes go

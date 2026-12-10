@@ -181,53 +181,62 @@ const LostRound = "lost"
 // next round sees that change.
 const Outdated = "outdated"
 
-// RequestedMeanwhile reports whether the backlog after a round holds a bead
-// the lead asked to queue (QueueRequest), not shaped (Refined), whose request
-// the round's brief (before) did not show: the request is new, or the bead
-// is not as the brief showed it and the round did not write it (wrote). The
-// round never saw that request, so it is outdated.
-func RequestedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bool {
-	seen := map[string]*beadtype.Bead{}
-	for i := range before {
-		seen[before[i].ID] = &before[i]
-	}
-	for i := range after {
-		b := &after[i]
-		if !b.Has(QueueRequest) || b.Has(Refined) {
-			continue
-		}
-		was := seen[b.ID]
-		if was == nil || !was.Has(QueueRequest) || !wrote[b.ID] && Hash(was) != Hash(b) {
-			return true
-		}
-	}
-	return false
+// RoundWrite is one of a round's writes to bead ID: whether it set the
+// bead's planning text (Text) and its status (Status), and the labels it
+// added and removed. Filed marks a bead the round filed: its idea.
+type RoundWrite struct {
+	ID           string
+	Text, Status bool
+	Filed        bool
+	Add, Remove  []string
 }
 
 // RoundFingerprint is the fingerprint of the backlog a round was briefed on
-// (before) plus its own writes: the beads it wrote, filed or closed (wrote),
-// as they are after it (after). A bead someone else filed or changed while
-// it ran stays out or as before, so the next round sees it; the queue room
-// and plan slots its own moves took are in, so they start no other round.
-func RoundFingerprint(before, after []beadtype.Bead, wrote map[string]bool, slots int, brief string) string {
+// (before) plus its own writes, each applied to the bead as the brief showed
+// it: the fields a write set as they are after the round (after), its
+// labels added and removed, and the beads it filed. Whatever someone else
+// filed or changed while it ran, even on a bead the round wrote, stays out
+// or as before, so the next round sees it; the queue room and plan slots its
+// own moves took are in, so they start no other round.
+func RoundFingerprint(before, after []beadtype.Bead, writes []RoundWrite, slots int, brief string) string {
 	now := map[string]*beadtype.Bead{}
 	for i := range after {
 		now[after[i].ID] = &after[i]
 	}
-	var own []beadtype.Bead
-	seen := map[string]bool{}
-	for _, b := range before {
-		seen[b.ID] = true
-		if !wrote[b.ID] {
-			own = append(own, b)
-		} else if a := now[b.ID]; a != nil {
-			own = append(own, *a) // absent: the round closed it
-		}
+	own := slices.Clone(before)
+	at := map[string]int{}
+	for i, b := range own {
+		at[b.ID] = i
 	}
-	for _, a := range after {
-		if wrote[a.ID] && !seen[a.ID] {
-			own = append(own, a) // its idea
+	for _, w := range writes {
+		a := now[w.ID]
+		if w.Filed {
+			if a != nil {
+				own = append(own, *a)
+			}
+			continue
 		}
+		i, ok := at[w.ID]
+		if !ok {
+			continue
+		}
+		b := &own[i]
+		if w.Text && a != nil {
+			b.Title, b.Description, b.Design, b.AcceptanceCriteria = a.Title, a.Description, a.Design, a.AcceptanceCriteria
+		}
+		if w.Status {
+			b.Status = beadtype.StatusClosed // not listed after: closed
+			if a != nil {
+				b.Status = a.Status
+			}
+		}
+		labels := slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return slices.Contains(w.Remove, l) })
+		for _, l := range w.Add {
+			if !slices.Contains(labels, l) {
+				labels = append(labels, l)
+			}
+		}
+		b.Labels = labels
 	}
 	return Fingerprint(own, slots, brief)
 }
