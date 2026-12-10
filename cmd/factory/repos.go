@@ -50,7 +50,7 @@ func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatc
 	if err != nil {
 		return nil, err
 	}
-	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) (bool, error) {
+	r, err := findRepo(wd, repos, sought{"bead", bead, ""}, func(r *dispatch.Repo) (bool, error) {
 		_, err := r.BD.Show(ctx, bead)
 		if errors.Is(err, beads.ErrNotFound) {
 			return false, nil
@@ -63,15 +63,21 @@ func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatc
 	return r, err
 }
 
-// findRepo picks the repo that has bead: the one containing wd if it does,
+// sought is what findRepo looks for, to name it in its errors: a kind of
+// thing with its id, and what in a repo holds it when not the repo itself.
+type sought struct{ kind, id, in string }
+
+func (s sought) String() string { return s.kind + " " + s.id }
+
+// findRepo picks the repo that has what: the one containing wd if it does,
 // else the only other one that does. has errs when it cannot tell; with no
 // match, the first such error is returned, as the likelier cause.
-func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) (bool, error)) (*dispatch.Repo, error) {
+func findRepo(wd string, repos []*dispatch.Repo, what sought, has func(*dispatch.Repo) (bool, error)) (*dispatch.Repo, error) {
 	var lookupErr error
 	check := func(r *dispatch.Repo) bool {
 		ok, err := has(r)
 		if err != nil && lookupErr == nil {
-			lookupErr = fmt.Errorf("looking for bead %s in repo %s: %w", bead, r.Name, err)
+			lookupErr = fmt.Errorf("looking for %s in repo %s: %w", what, r.Name, err)
 		}
 		return err == nil && ok
 	}
@@ -96,7 +102,7 @@ func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
-		return nil, fmt.Errorf("no registered repo has bead %s", bead)
+		return nil, fmt.Errorf("no registered repo%s has %s", what.in, what)
 	case 1:
 		return found[0], nil
 	}
@@ -104,7 +110,7 @@ func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch
 	for _, r := range found {
 		names = append(names, r.Name)
 	}
-	return nil, fmt.Errorf("bead %s is in several registered repos (%s); run it inside the one you mean", bead, strings.Join(names, ", "))
+	return nil, fmt.Errorf("%s is in several registered repos (%s); run it inside the one you mean", what, strings.Join(names, ", "))
 }
 
 // contains reports whether path is r's directory or inside it.
