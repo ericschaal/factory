@@ -132,6 +132,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	// Not while a run holds it, and only while it has no stage.
 	u := beads.Update{IfAssignee: beads.Ptr(""), Add: pb.Gate(branch)}
 	var s pipeline.State
+	var respec []string // the labels a groom takes off because the spec changed
 	mode := "plan"
 	if id = pb.ID; id == "" {
 		if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
@@ -140,7 +141,12 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	} else {
 		mode = "groom"
-		if s, err = a.groom(ctx, pb, spec, &u); err != nil {
+		var unlock func()
+		if unlock, err = r.lockBacklog(); err != nil {
+			return "", nil, err
+		}
+		defer unlock() // through the commit below
+		if s, respec, err = a.groom(ctx, pb, spec, &u); err != nil {
 			return "", nil, fmt.Errorf("groom %s: %w", id, err)
 		}
 	}
@@ -149,9 +155,15 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions,
 		Covered: contract.Recorded(pb.Goal, pb.Covered)}
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
-		warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
+		what := "whether it is ready and the plan's record were"
+		if mode == "groom" {
+			what = "the groom, whether it is ready and the plan's record were"
+		}
+		warnings = append(warnings, id+": a run holds it or its status changed; "+what+" not written")
 	} else if err != nil {
 		return "", nil, err
+	} else if len(respec) > 0 {
+		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")})
 	}
 	if lint := r.BD.Lint(ctx, id); lint != "" {
 		warnings = append(warnings, lint)
@@ -159,29 +171,39 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	return id, warnings, nil
 }
 
-// groom edits existing bead pb.ID to spec, and adds to u what the commit
-// that follows changes on a bead that exists. It returns the bead's state.
-func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (pipeline.State, error) {
+// groom makes existing bead pb.ID depend on spec's deps, and adds to u the
+// rest of spec and what the commit that follows changes on a bead that
+// exists, so the bead's new content, its gate and the checks the content
+// takes back are written together or not at all. It returns the bead's
+// state and the labels the commit takes off because the spec changed
+// (pipeline.Respec).
+func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (s pipeline.State, respec []string, err error) {
 	r := a.r
 	cur, err := r.BD.Show(ctx, pb.ID)
 	if err != nil {
-		return pipeline.State{}, err
+		return pipeline.State{}, nil, err
 	}
-	// Read just before the edit, which has no guard: the lead may have
+	// Read just before the write, which guards no stage: the lead may have
 	// queued it since the plan was checked.
 	if cur.Stage() != "" {
-		return pipeline.State{}, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
+		return pipeline.State{}, nil, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
 	}
-	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, pipeline.StaleLabels(cur, spec.Labels)); err != nil {
-		return pipeline.State{}, err
+	// Safe to write again: a commit refused below leaves them for the retry.
+	if err := r.BD.BlockOn(ctx, actorDispatcher, pb.ID, spec.Deps); err != nil {
+		return pipeline.State{}, nil, err
 	}
-	s, err := r.state(ctx, cur)
-	if err != nil {
-		return pipeline.State{}, err
+	if s, err = r.state(ctx, cur); err != nil {
+		return pipeline.State{}, nil, err
 	}
+	next := &beads.Bead{Title: spec.Title, Description: spec.Description, Design: spec.Design, AcceptanceCriteria: spec.Acceptance, Labels: spec.Labels}
+	var remove []string
 	u.IfStatus = cur.Status
-	u.Status, u.Remove = pipeline.Groom(cur, pb.Ready, u.Add)
-	return s, nil
+	u.Status, remove, respec = pipeline.Groom(cur, next, pb.Ready, u.Add)
+	u.Text = &beads.Text{Title: spec.Title, Description: spec.Description, Acceptance: spec.Acceptance, Design: spec.Design,
+		Priority: spec.Priority, Type: spec.Type, Parent: spec.Parent}
+	u.Remove = append(pipeline.StaleLabels(cur, spec.Labels), remove...)
+	u.Add = append(u.Add, spec.Labels...)
+	return s, respec, nil
 }
 
 // Queue is the lead's Queue it on a Backlog bead (pipeline.DecideQueue): a
@@ -193,6 +215,11 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 // that changed since is refused, so the lead never allows what they did
 // not see. "" skips that check, for factory queue.
 func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -237,6 +264,11 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, remove []string) 
 // turn, like a bead that names none (pipeline.Queueable). seen is the bead's
 // content as the lead saw it, as for Queue; "" skips that check.
 func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -277,6 +309,11 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // the same guarded write Queue makes, with no risk to allow, recorded with
 // handoff.
 func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err

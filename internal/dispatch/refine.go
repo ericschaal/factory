@@ -259,23 +259,9 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			}
 			continue
 		}
-		cur, s, err := r.read(ctx, m.ID)
-		if err != nil || pipeline.Hash(cur) != brief[m.ID].Hash {
-			rw.outdated = rw.outdated || err == nil
-			skipped++
-			continue
-		}
-		u := refineUpdate(cur, m)
-		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
-			Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
-		if m.Spec != nil {
-			w.Covered = contract.Recorded(m.Spec.Goal, m.Spec.Covered)
-		}
-		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
-			if !errors.Is(err, beads.ErrGuard) {
-				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
-			}
-			rw.outdated = rw.outdated || errors.Is(err, beads.ErrGuard)
+		cur, u, outdated := d.move(ctx, r, clock, id, brief[m.ID].Hash, m, model, session)
+		if cur == nil {
+			rw.outdated = rw.outdated || outdated
 			skipped++
 			continue
 		}
@@ -357,6 +343,37 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	}
 	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + oneLine(m.Reason, 200)})
 	return w, true
+}
+
+// move writes refinement move m of round run on a bead the brief showed with
+// hash shown, in one guarded write while the bead is still as shown, and
+// holds the repo's Backlog lock from the read to the write. It returns the
+// bead as it read it and the update it wrote, nil when it wrote nothing, and
+// whether that was because the bead had changed.
+func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, run, shown string, m contract.Move, model, session string) (*beads.Bead, beads.Update, bool) {
+	unlock, err := r.lockBacklog()
+	if err != nil {
+		d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
+		return nil, beads.Update{}, false
+	}
+	defer unlock()
+	cur, s, err := r.read(ctx, m.ID)
+	if err != nil || pipeline.Hash(cur) != shown {
+		return nil, beads.Update{}, err == nil
+	}
+	u := refineUpdate(cur, m)
+	w := runrec.Write{Run: run, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
+		Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
+	if m.Spec != nil {
+		w.Covered = contract.Recorded(m.Spec.Goal, m.Spec.Covered)
+	}
+	if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
+		if !errors.Is(err, beads.ErrGuard) {
+			d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
+		}
+		return nil, beads.Update{}, errors.Is(err, beads.ErrGuard)
+	}
+	return cur, u, false
 }
 
 // refineUpdate is a move as one guarded bd update: only while the bead has

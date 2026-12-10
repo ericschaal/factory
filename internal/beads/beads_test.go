@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// TestEditType runs Edit on a stand-in bd that records its arguments, one per
-// line.
-func TestEditType(t *testing.T) {
+// TestUpdateTextType runs Update with Text on a stand-in bd that records its
+// arguments, one per line.
+func TestUpdateTextType(t *testing.T) {
 	cases := []struct {
 		name     string
 		typ      string
@@ -28,8 +28,8 @@ func TestEditType(t *testing.T) {
 			if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+rec+"'\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			s := Spec{Title: "A bead", Type: c.typ, Parent: "t-p"}
-			if err := (&Client{Bin: bin}).Edit(t.Context(), "eric", "t-x", s, nil); err != nil {
+			u := Update{Text: &Text{Title: "A bead", Type: c.typ, Parent: "t-p"}}
+			if err := (&Client{Bin: bin}).Update(t.Context(), "t-x", "eric", u); err != nil {
 				t.Fatal(err)
 			}
 			out, err := os.ReadFile(rec)
@@ -40,9 +40,12 @@ func TestEditType(t *testing.T) {
 			i := slices.Index(args, "--type")
 			switch {
 			case c.wantType == "" && i >= 0:
-				t.Errorf("Edit passed --type with type empty: %q", args)
+				t.Errorf("Update passed --type with type empty: %q", args)
 			case c.wantType != "" && (i < 0 || i+1 >= len(args) || args[i+1] != c.wantType):
-				t.Errorf("Edit args %q, want --type %s", args, c.wantType)
+				t.Errorf("Update args %q, want --type %s", args, c.wantType)
+			}
+			if i := slices.Index(args, "--parent"); i < 0 || i+1 >= len(args) || args[i+1] != "t-p" {
+				t.Errorf("Update args %q, want --parent t-p", args)
 			}
 		})
 	}
@@ -154,7 +157,7 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	}
 }
 
-func TestEditDeps(t *testing.T) {
+func TestBlockOn(t *testing.T) {
 	cases := []struct {
 		name      string
 		existing  string // JSON output of `bd dep list --direction down --json`
@@ -164,9 +167,8 @@ func TestEditDeps(t *testing.T) {
 		wantErr   bool
 	}{
 		{
-			name:      "no deps skips dep list",
-			existing:  `[{"id":"t-1","dependency_type":"discovered-from"}]`,
-			wantCalls: []string{"--actor dispatcher update t-2"},
+			name:     "no deps calls nothing",
+			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
 		},
 		{
 			name:     "new dep adds blocks",
@@ -175,7 +177,6 @@ func TestEditDeps(t *testing.T) {
 			wantCalls: []string{
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep add t-2 t-1",
-				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -186,7 +187,6 @@ func TestEditDeps(t *testing.T) {
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",
-				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -197,7 +197,6 @@ func TestEditDeps(t *testing.T) {
 				"dep list t-2 --direction down --json",
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",
-				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -206,7 +205,6 @@ func TestEditDeps(t *testing.T) {
 			deps:     []string{"t-1"},
 			wantCalls: []string{
 				"dep list t-2 --direction down --json",
-				"--actor dispatcher update t-2",
 			},
 		},
 		{
@@ -218,11 +216,10 @@ func TestEditDeps(t *testing.T) {
 				"--actor dispatcher dep remove t-2 t-1",
 				"--actor dispatcher dep add t-2 t-1",
 				"--actor dispatcher dep add t-2 t-4",
-				"--actor dispatcher update t-2",
 			},
 		},
 		{
-			name:    "dep list fails, fields unchanged",
+			name:    "dep list fails",
 			deps:    []string{"t-1"},
 			failCmd: "dep list",
 			wantErr: true,
@@ -231,7 +228,7 @@ func TestEditDeps(t *testing.T) {
 			},
 		},
 		{
-			name:     "dep remove fails, fields unchanged",
+			name:     "dep remove fails",
 			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
 			deps:     []string{"t-1"},
 			failCmd:  "--actor dispatcher dep remove",
@@ -242,7 +239,7 @@ func TestEditDeps(t *testing.T) {
 			},
 		},
 		{
-			name:     "dep add fails, fields unchanged",
+			name:     "dep add fails",
 			existing: `[{"id":"t-1","dependency_type":"discovered-from"}]`,
 			deps:     []string{"t-1"},
 			failCmd:  "--actor dispatcher dep add",
@@ -264,11 +261,7 @@ func TestEditDeps(t *testing.T) {
 			}
 			bin := filepath.Join(dir, "bd")
 			script := "#!/bin/sh\n" +
-				"if [ \"$1\" = \"--actor\" ] && [ \"$3\" = \"update\" ]; then\n" +
-				"  printf '%s %s %s %s\\n' \"$1\" \"$2\" \"$3\" \"$4\" >> '" + logPath + "'\n" +
-				"else\n" +
-				"  printf '%s\\n' \"$*\" >> '" + logPath + "'\n" +
-				"fi\n"
+				"printf '%s\\n' \"$*\" >> '" + logPath + "'\n"
 			if c.failCmd != "" {
 				script += "case \"$*\" in '" + c.failCmd + "'*) echo 'boom' >&2; exit 1;; esac\n"
 			}
@@ -278,15 +271,18 @@ func TestEditDeps(t *testing.T) {
 			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			err := (&Client{Bin: bin}).Edit(t.Context(), "dispatcher", "t-2", Spec{Title: "T", Deps: c.deps}, nil)
+			err := (&Client{Bin: bin}).BlockOn(t.Context(), "dispatcher", "t-2", c.deps)
 			if (err != nil) != c.wantErr {
-				t.Fatalf("Edit() error = %v, wantErr %v", err, c.wantErr)
+				t.Fatalf("BlockOn() error = %v, wantErr %v", err, c.wantErr)
 			}
 			raw, err := os.ReadFile(logPath)
-			if err != nil {
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
 			}
-			got := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			var got []string
+			if calls := strings.TrimSpace(string(raw)); calls != "" {
+				got = strings.Split(calls, "\n")
+			}
 			if !slices.Equal(got, c.wantCalls) {
 				t.Errorf("bd calls =\n  %q\nwant:\n  %q", got, c.wantCalls)
 			}

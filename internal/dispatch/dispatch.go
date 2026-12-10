@@ -65,6 +65,7 @@ type GitHub interface {
 }
 
 type beadStore interface {
+	BlockOn(ctx context.Context, actor, id string, deps []string) error
 	Blocks(ctx context.Context, id string) ([]beads.Bead, error)
 	Children(ctx context.Context, id string) ([]beads.Bead, error)
 	Claim(ctx context.Context, id, actor string) error
@@ -72,7 +73,6 @@ type beadStore interface {
 	Comment(ctx context.Context, id, actor, text string) error
 	Comments(ctx context.Context, id string) ([]beads.Note, error)
 	Deps(ctx context.Context, id string) ([]beads.Dep, error)
-	Edit(ctx context.Context, actor, id string, spec beads.Spec, remove []string) error
 	File(ctx context.Context, actor string, spec beads.Spec) (string, error)
 	Heartbeat(ctx context.Context, id, actor string) error
 	KVGet(ctx context.Context, key string) (string, bool, error)

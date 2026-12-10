@@ -3154,9 +3154,9 @@ func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
 		all, _ := h.bd.List(h.ctx, "open", "")
 		for _, b := range all {
 			if b.Title == found.Title {
-				spec := beads.Spec{Title: "Rename the helper to what it does", Description: b.Description, Acceptance: b.AcceptanceCriteria,
+				text := beads.Text{Title: "Rename the helper to what it does", Description: b.Description, Acceptance: b.AcceptanceCriteria,
 					Design: b.Design, Priority: b.Priority}
-				if err := h.bd.Edit(h.ctx, "eric", b.ID, spec, nil); err != nil {
+				if err := h.bd.Update(h.ctx, b.ID, "eric", beads.Update{Text: &text}); err != nil {
 					t.Error(err)
 				}
 			}

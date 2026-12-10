@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -63,9 +64,76 @@ func TestGroom(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beadtype.Bead{ID: "b", Status: c.status, Labels: c.labels}
-			status, remove := Groom(cur, c.ready, c.add)
-			if status != c.wantStatus || !slices.Equal(remove, c.wantRemove) {
-				t.Errorf("got %q %v, want %q %v", status, remove, c.wantStatus, c.wantRemove)
+			status, remove, respec := Groom(cur, cur, c.ready, c.add)
+			if status != c.wantStatus || !slices.Equal(remove, c.wantRemove) || respec != nil {
+				t.Errorf("got %q %v %v, want %q %v and no respec", status, remove, respec, c.wantStatus, c.wantRemove)
+			}
+		})
+	}
+}
+
+// A groom that changes the spec of a shaped, approved bead also takes off
+// Refined and the approvals, and says so.
+func TestGroomRespec(t *testing.T) {
+	cur := &beadtype.Bead{ID: "b", Status: beadtype.StatusOpen, Title: "t", Design: "d",
+		Labels: []string{beadtype.Ready, Refined, beadtype.RiskLabel("design"), beadtype.ApprovedLabel("design")}}
+	next := &beadtype.Bead{Title: "t", Design: "d2", Labels: []string{beadtype.RiskLabel("design")}}
+	_, remove, respec := Groom(cur, next, true, []string{beadtype.Ready})
+	want := []string{Refined, beadtype.ApprovedLabel("design")}
+	if !slices.Equal(remove, want) || !slices.Equal(respec, want) {
+		t.Errorf("got remove %v respec %v, want %v", remove, respec, want)
+	}
+}
+
+func TestRespec(t *testing.T) {
+	approved := beadtype.ApprovedLabel("design")
+	cur := beadtype.Bead{Title: "t", Description: "why", Design: "x.go", AcceptanceCriteria: "- [ ] it works\n", Priority: 2,
+		Labels: []string{beadtype.Ready, Refined, "size:s", "area:cli", beadtype.RiskLabel("design"), approved, beadtype.ApprovedLabel("security")}}
+	shaped := []string{Refined, beadtype.ApprovedLabel("security"), approved} // in the order of beadtype.Risks
+	cases := []struct {
+		name string
+		cur  func(*beadtype.Bead)
+		next func(*beadtype.Bead)
+		want []string
+	}{
+		{"nothing changed", nil, nil, nil},
+		{"priority only", nil, func(b *beadtype.Bead) { b.Priority = 0 }, nil},
+		{"area only", nil, func(b *beadtype.Bead) { b.Labels = []string{"size:s", "area:web", beadtype.RiskLabel("design")} }, nil},
+		{"gate and tier only", nil, func(b *beadtype.Bead) {
+			b.Labels = []string{"size:s", beadtype.TierAdvanced, beadtype.RiskLabel("design")}
+		}, nil},
+		{"trailing space only", nil, func(b *beadtype.Bead) { b.AcceptanceCriteria = "- [ ] it works" }, nil},
+		{"title", nil, func(b *beadtype.Bead) { b.Title = "t2" }, shaped},
+		{"description", nil, func(b *beadtype.Bead) { b.Description = "why not" }, shaped},
+		{"design", nil, func(b *beadtype.Bead) { b.Design = "y.go" }, shaped},
+		{"acceptance criteria", nil, func(b *beadtype.Bead) { b.AcceptanceCriteria = "- [ ] it works\n- [ ] it says why\n" }, shaped},
+		{"size", nil, func(b *beadtype.Bead) { b.Labels = []string{"size:m", beadtype.RiskLabel("design")} }, shaped},
+		{"risk added", nil, func(b *beadtype.Bead) {
+			b.Labels = []string{"size:s", beadtype.RiskLabel("design"), beadtype.RiskLabel("security")}
+		}, shaped},
+		{"risk dropped", nil, func(b *beadtype.Bead) { b.Labels = []string{"size:s"} }, shaped},
+		{"not shaped: nothing to take off", func(b *beadtype.Bead) { b.Labels = []string{beadtype.Ready, "size:s", beadtype.RiskLabel("design")} },
+			func(b *beadtype.Bead) { b.Design = "y.go" }, nil},
+		{"shaped, no approval", func(b *beadtype.Bead) { b.Labels = []string{beadtype.Ready, Refined, "size:s"} },
+			func(b *beadtype.Bead) { b.Design = "y.go"; b.Labels = []string{"size:s"} }, []string{Refined}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := cur
+			before.Labels = slices.Clone(cur.Labels)
+			if c.cur != nil {
+				c.cur(&before)
+			}
+			// The plan's labels: size, tier, area and risks, no gate.
+			next := before
+			next.Labels = slices.DeleteFunc(slices.Clone(before.Labels), func(l string) bool {
+				return l == beadtype.Ready || l == Refined || strings.HasPrefix(l, "approved:")
+			})
+			if c.next != nil {
+				c.next(&next)
+			}
+			if got := Respec(&before, &next); !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
 	}
