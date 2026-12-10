@@ -27,7 +27,7 @@ import (
 // The dispatcher checks them whole, then applies each with a guard, skipping
 // a bead that changed since the brief. Its event-log entries are the only
 // record of a round: refine.started, one refine.move per applied move, and
-// refine.ended with the backlog's fingerprint.
+// refine.ended with the fingerprint of its brief's backlog plus its writes.
 
 // RefineSchema is the JSON Schema of a refinement result.
 var RefineSchema = schema.For[contract.Refine]()
@@ -71,6 +71,7 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
 // what it read to decide.
 type dueRound struct {
 	forced bool
+	room   bool // it may make a bead ready, so it takes turns with builds
 	all    []beads.Bead
 	brief  contract.Brief
 	slots  int
@@ -85,7 +86,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
 		// Left by a restart: stop the process if it is still there.
 		agent.KillStale(pidPath(r, last.Run))
-		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: "lost"})
+		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
 		last = d.lastRefine(r)
 	}
 	n := pipeline.RefineNow{
@@ -110,11 +111,11 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		return nil
 	}
 	slots := min(d.Global().Cap, d.Global().RepoCap)
-	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots, briefPrint(brief)), pipeline.QueueRoom(all, slots)
+	n.Fingerprint = pipeline.Fingerprint(all, slots, briefPrint(brief))
 	if !pipeline.RefineDue(n) {
 		return nil
 	}
-	return &dueRound{forced: n.Forced, all: all, brief: brief, slots: slots}
+	return &dueRound{forced: n.Forced, room: pipeline.QueueRoom(all, slots) > 0, all: all, brief: brief, slots: slots}
 }
 
 // maybeRefine starts the due round when a slot is still free after the
@@ -159,9 +160,9 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 }
 
 // refine runs one round in the workspace ws, applies it, ends it in the event
-// log with the backlog's fingerprint as it is now (so its own writes do not
-// start another) and the brief as the round read it (so a change made while
-// it ran can trigger another round), and sends the lead one short message.
+// log with the fingerprint of the backlog and brief it read plus its own
+// writes (so its own writes do not start another, and a change someone else
+// made while it ran does), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
 	notice, failure, res, applied, w := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
@@ -170,7 +171,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	now, outdated := "unread", w.outdated
 	if applied {
 		if after, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
-			now = pipeline.Fingerprint(after, slots, briefPrint(brief))
+			now = pipeline.RoundFingerprint(all, after, w.wrote, slots, briefPrint(brief))
 			outdated = outdated || pipeline.RequestedMeanwhile(all, after, w.wrote)
 		}
 	}
@@ -304,6 +305,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			skipped++
 			continue
 		}
+		rw.wrote[bid] = true
 		done["idea"]++
 		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
 	}
@@ -317,7 +319,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 }
 
 // roundWrites is what applying a round's result did: the beads its moves
-// changed (wrote), and whether it skipped a move because its bead changed
+// changed and its ideas (wrote), and whether it skipped a move because its bead changed
 // since the brief (outdated).
 type roundWrites struct {
 	wrote    map[string]bool
