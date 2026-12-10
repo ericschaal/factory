@@ -405,7 +405,7 @@
 {/snippet}
 
 {#snippet shapingList(items: Item[])}
-  {@const grouped = groupShaping(items)}
+  {@const grouped = searching ? { beads: items, groups: [] } : groupShaping(items)}
   {#each grouped.beads as it (it.repo + it.bead.id)}{@render card(it)}{/each}
   {#each grouped.groups as g (g.key)}
     {@const isOpen = expanded.includes(g.key)}
