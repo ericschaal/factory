@@ -226,7 +226,8 @@ func waitsForMain(v View, p Policy) bool {
 // stage from. It is called only when CI has failed and nothing is pending.
 // When every failed check also fails on main (see waitForMain), it waits: no
 // move, no rerun, no flaky bead, since the cause is main's (the lead hears
-// once per red main head).
+// once per red main head). So does a PR whose checks failed again after a
+// flaky rerun when the author showed the base fails them all too (OnBase).
 func TriageCI(v View, from string, p Policy) Action {
 	if why, ok := waitForMain(v, p.DefaultBranch); ok {
 		return Wait{Reason: why}
@@ -270,6 +271,11 @@ func TriageCI(v View, from string, p Policy) Action {
 	}
 	reruns := v.State.RerunsAt(head)
 	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
+		// The author showed the base fails them too: another round would
+		// only say so again, so the PR waits for the base to change.
+		if covers(claim.OnBase, code) {
+			return Wait{Reason: strings.Join(checkNames(code), ", ") + " fail on " + p.DefaultBranch + " too, as the author showed; waiting for " + p.DefaultBranch + " to move"}
+		}
 		return toChanges(from, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
 	}

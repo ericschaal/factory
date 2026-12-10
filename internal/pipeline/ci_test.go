@@ -263,6 +263,36 @@ func rerunJobs(v View) View {
 	return v
 }
 
+// A PR-only check the author showed fails the same on the untouched base
+// fails again after the rerun: the PR waits at CI instead of going back to
+// an author who could only say so again. A failure outside that claim, or a
+// base that moved on green, still goes the usual way.
+func TestOnBaseFailsAgain(t *testing.T) {
+	onBase := authorRec("h1", "flaky: "+macos, "on_base: "+macos)
+	lint := failed("FAILURE")
+	lint.Name = "lint"
+	both := func(v View) View { v.CI.Failed = append(v.CI.Failed, lint); return v }
+	behind := func(v View) View { v.BaseAhead = true; return v }
+	cases := []struct {
+		name string
+		v    View
+		want string
+	}{
+		{"on the base, failed again: waits at CI", rerunJobs(ciView("FAILURE", onBase, flakyRerun())), "Wait"},
+		{"not on the base, failed again: author", rerunJobs(ciView("FAILURE", authorRec("h1", "flaky: "+macos), flakyRerun())), "Move:stage:changes"},
+		{"on the base, before the rerun: rerun", ciView("FAILURE", onBase), "Rerun:flaky"},
+		{"another check failed too: author", both(rerunJobs(ciView("FAILURE", authorRec("h1", "flaky: "+macos+" | lint", "on_base: "+macos), flakyRerun()))), "Move:stage:changes"},
+		{"on the base, base moved on green: update", behind(rerunJobs(ciView("FAILURE", onBase, flakyRerun()))), "UpdateBranch"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := describe(Decide(c.v, policy())); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 // A flaky rerun GitHub refused leaves the failed jobs with the links the
 // rerun recorded: the checks never ran again, so they did not fail again.
 func TestRefusedFlakyRerun(t *testing.T) {
