@@ -264,7 +264,7 @@ func (c *Container) seedAgy(ctx context.Context) error {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("agy sign-in volume %s does not exist", c.AgyAuth)
+			return fmt.Errorf("agy sign-in volume %s does not exist: sign in with `factory login agy`", c.AgyAuth)
 		}
 	}
 	args, err := container.SeedArgs(c.step(), c.AgyAuth)

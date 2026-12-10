@@ -535,7 +535,7 @@ newer() {
 const codexSeedScript = `set -eu
 auth=$1 home=$2
 ` + codexNewer + `if [ ! -f "$auth/auth.json" ]; then
-  echo "the codex sign-in volume has no auth.json: sign in to codex into it" >&2
+  echo "the codex sign-in volume has no auth.json: sign in with factory login codex" >&2
   exit 1
 fi
 mkdir -p "$home"

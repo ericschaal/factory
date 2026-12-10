@@ -1,0 +1,83 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/config"
+)
+
+// fakeDocker puts a docker on PATH that runs script, with the arguments
+// it was called with appended to the file it returns.
+func fakeDocker(t *testing.T, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	body := "#!/bin/sh\necho \"$*\" >> " + calls + "\n" + script
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
+// A login that ends on its own reports how; one whose container is still
+// there was let go by Ctrl-C, so it is cancelled and its container removed.
+func TestDockerAttached(t *testing.T) {
+	for name, c := range map[string]struct {
+		script  string
+		err     string // in the error; "" for none
+		removed bool
+	}{
+		"signed in": {script: "case \"$1\" in container) exit 1 ;; esac\nexit 0\n"},
+		"failed":    {script: "case \"$1\" in container) exit 1 ;; esac\nexit 1\n", err: "exit status 1"},
+		"Ctrl-C":    {script: "exit 0\n", err: "cancelled", removed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := fakeDocker(t, c.script)
+			err := dockerAttached(t.Context(), "factory-login-x", []string{"run", "x"})
+			if c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+				t.Errorf("dockerAttached = %v, want %q", err, c.err)
+			}
+			got, _ := os.ReadFile(calls)
+			if removed := strings.Contains(string(got), "rm --force factory-login-x"); removed != c.removed {
+				t.Errorf("removed: %v, want %v; calls:\n%s", removed, c.removed, got)
+			}
+		})
+	}
+}
+
+// Claude's login prints a token; the one pasted is kept where runs read it,
+// readable by the lead alone.
+func TestLoginKeepsToken(t *testing.T) {
+	fakeDocker(t, "case \"$1\" in container) exit 1 ;; esac\nexit 0\n")
+	file := filepath.Join(t.TempDir(), "sub", "claude-token")
+	s, err := agent.SignInFor("claude", config.Containers{ClaudeEnvFile: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = stdin })
+	if _, err := w.WriteString("sk-ant-oat01-abc\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err := login(t.Context(), s, "img"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc\n" {
+		t.Errorf("token file = %q, %v", got, err)
+	}
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("token file mode = %v, %v; want 0600", fi.Mode().Perm(), err)
+	}
+}
