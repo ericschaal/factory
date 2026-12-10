@@ -18,12 +18,12 @@ func TestRunRefusesModelWithoutBackend(t *testing.T) {
 		wantErr   string
 	}{
 		{"every provider has a backend", config.ModelList{"claude:claude-opus-5-5"}, ""},
-		{"second entry has none", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4-neon-xhigh"}, `t: models.implement: model "agy:gemini-4-neon-xhigh": no agent backend for provider "agy"`},
+		{"second entry has none", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4-neon-xhigh"}, `models.implement: model "agy:gemini-4-neon-xhigh": no agent backend for provider "agy"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cfg := config.DefaultRepo()
+			cfg := defaultRepo()
 			cfg.Models.Implement = c.implement
-			d := New(&config.Global{}, []*Repo{{Name: "t", Cfg: cfg}}, map[string]agent.Backend{"claude": &fakeBackend{}}, nil, nil)
+			d := New(&config.Global{Models: cfg.Models}, []*Repo{testRepo(&Repo{Name: "t"}, cfg)}, map[string]agent.Backend{"claude": &fakeBackend{}}, nil, nil)
 			err := d.checkBackends()
 			if c.wantErr == "" {
 				if err != nil {
@@ -80,7 +80,7 @@ func TestBackendOfModel(t *testing.T) {
 // The policy carries the providers the dispatcher has a backend for, so
 // Decide never starts a run on another.
 func TestPolicyBackends(t *testing.T) {
-	r := &Repo{Name: "t", Cfg: config.DefaultRepo()}
+	r := testRepo(&Repo{Name: "t"}, defaultRepo())
 	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, nil, nil)
 	if got := d.policy(r).Backends; len(got) != 1 || !got["claude"] {
 		t.Errorf("Backends = %v, want only claude", got)

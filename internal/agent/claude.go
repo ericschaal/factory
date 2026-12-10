@@ -242,7 +242,8 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Run, error) {
 	}
 	if in {
 		s.SystemPrompt = strings.TrimSpace(s.SystemPrompt + "\n\n" + ContainerNote)
-		return startIn(ctx, s, claudeCmd(s), claudeVars, nil, nil, parseLog)
+		ctr := *s.Container
+		return startIn(ctx, s, claudeCmd(s), claudeVars, claudeAuth(&ctr), ctr.checkClaudeAuth, parseLog)
 	}
 	return start(c.bin(), c.Args(s), s, append(os.Environ(), s.Env...), parseLog, "")
 }
@@ -253,15 +254,42 @@ var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-c
 
 // claudeCmd is the command a container run starts: claude -p with the
 // image's plugin and every permission, since the container is the boundary.
-// Its credentials come from the container's env file only.
+// Its credentials are the sign-in volume's token only.
 func claudeCmd(s Spec) []string {
 	args := claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)
-	return append([]string{"claude"}, args...)
+	return container.WithClaudeToken(append([]string{"claude"}, args...)...)
+}
+
+// claudeAuth mounts c's sign-in volume read-only where claudeCmd reads it.
+func claudeAuth(c *Container) []container.SubpathMount {
+	if c.ClaudeAuth == "" {
+		return nil
+	}
+	return []container.SubpathMount{{Volume: c.ClaudeAuth, Target: container.ClaudeAuthTarget, ReadOnly: true}}
+}
+
+// ClaudeSignIn says how the lead signs Claude in, in its sign-in volume.
+const ClaudeSignIn = "sign in with `factory login claude`"
+
+// checkClaudeAuth refuses a run with no sign-in volume, or one that does
+// not exist: docker would make it, empty.
+func (c *Container) checkClaudeAuth(ctx context.Context) error {
+	if c.ClaudeAuth == "" {
+		return errors.New("a claude run in a container needs the sign-in volume, and this one names none: " + ClaudeSignIn)
+	}
+	ok, err := container.Docker{}.VolumeExists(ctx, c.ClaudeAuth)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("claude sign-in volume %s does not exist: %s", c.ClaudeAuth, ClaudeSignIn)
+	}
+	return nil
 }
 
 // ContainerArgs is the docker command line of a run in the container name.
 func (c *Claude) ContainerArgs(s Spec, name string) ([]string, error) {
-	return dockerArgs(s, name, claudeCmd(s), claudeVars, nil)
+	return dockerArgs(s, name, claudeCmd(s), claudeVars, claudeAuth(s.Container))
 }
 
 // Parse reads a run's stream-json log.

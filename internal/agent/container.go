@@ -20,12 +20,14 @@ import (
 // no host path in the Spec reaches it: it works in the clone at
 // container.RepoDir of the run's volume, which Start refuses to run without.
 type Container struct {
-	Image   string
-	RunID   string // names the run's volume and containers
-	Home    string // the factory home that labels its containers, or ""
-	Mirror  string // host folder of the repo's bare mirror
-	Limits  container.Limits
-	EnvFile string // host file of the model's credentials, KEY=value lines; or ""
+	Image  string
+	RunID  string // names the run's volume and containers
+	Home   string // the factory home that labels its containers, or ""
+	Mirror string // host folder of the repo's bare mirror
+	Limits container.Limits
+	// ClaudeAuth is a docker volume holding Claude's long-lived token,
+	// mounted read-only in a claude run; or "".
+	ClaudeAuth string
 	// AgyAuth is a docker volume holding a signed-in ~/.gemini, copied into
 	// an agy run's volume at each start; or "".
 	AgyAuth string
@@ -128,7 +130,7 @@ func dockerArgs(s Spec, name string, cmd, vars []string, mounts []container.Subp
 		}
 	}
 	return container.AgentArgs(container.Agent{RunID: c.RunID, Home: c.Home, Name: name, Image: c.Image, Mirror: c.Mirror,
-		Env: names, EnvFile: c.EnvFile, Mounts: mounts, Limits: c.Limits, Cmd: cmd})
+		Env: names, Mounts: mounts, Limits: c.Limits, Cmd: cmd})
 }
 
 // containerEnv is the docker CLI's environment for s's agent: what docker

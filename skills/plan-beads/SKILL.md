@@ -28,8 +28,8 @@ becomes a bead.
 
 ## Read first
 
-Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`,
-`.factory/config.toml` for the default branch, the product brief
+Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`
+(your clone is checked out at the default branch's tip), the product brief
 (`show_brief`), the code the request touches,
 the beads already in the Backlog (`list_beads`, so you groom a bead that
 covers this instead of filing a twin), and any PR or issue the lead names.

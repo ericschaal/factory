@@ -85,8 +85,8 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 // when a run slot is free. A repo runs one planning round at a time,
 // refinement or replan, and the lead's answers go first.
 func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Control) {
-	model := r.Cfg.Models.Plan.First()
-	if d.planningCount(r) > 0 || !d.hasFreeSlot(r, ctrl) || d.paused(ctrl, model) != "" {
+	model := r.Config().Models.Plan.First()
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) || d.paused(ctrl, model) != "" {
 		return
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
@@ -123,7 +123,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) 
 		// It stays marked, and starts again once the limit ends.
 		ev.Detail = "usage limit"
 		_ = r.Log.Add(ev)
-		d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
+		d.pauseForLimit(r.Config().Models.Plan.First(), limit)
 		return
 	}
 	if failure != "" {
@@ -142,7 +142,7 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why str
 		return err
 	}
 	now := d.Now()
-	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Cfg.Models.Plan.First(), Started: now, Ended: now,
+	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Config().Models.Plan.First(), Started: now, Ended: now,
 		Outcome: "backlog", Handoff: why}
 	return d.commit(ctx, r, id, actorDispatcher, s, &w, beads.Update{Remove: []string{beads.Replan}})
 }
@@ -159,7 +159,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err := writeRunFiles(r, run, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return err.Error(), agentrun.Result{}
 	}
-	model := r.Cfg.Models.Plan.First()
+	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: runrec.SkillPlan, Prompt: "replan " + d.Workspace.InputPath(ws, briefPath(r, run)),
 		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, run), PIDPath: pidPath(r, run)}
 	if err := d.prepareSpec(ctx, r, run, ws, model, &spec, []string{"brief.md"}); err != nil {

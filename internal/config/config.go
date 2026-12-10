@@ -1,6 +1,5 @@
-// Package config reads the factory's two config files: the global one in the
-// factory home (repos, caps, auto-merge, digest, Telegram) and the per-repo
-// .factory/config.toml (documented in config.example.toml).
+// Package config reads the factory's config, one file in the factory home
+// (config.example.toml), and keeps its control state.
 package config
 
 import (
@@ -20,7 +19,7 @@ import (
 	"github.com/ericschaal/factory/internal/filelock"
 )
 
-// Home is the factory's own folder: global config, control state, the lock.
+// Home is the factory's own folder: config, control state, the lock.
 // $FACTORY_HOME overrides the default ~/.factory.
 func Home() string {
 	if h := os.Getenv("FACTORY_HOME"); h != "" {
@@ -33,24 +32,37 @@ func Home() string {
 	return filepath.Join(d, ".factory")
 }
 
-// Global is ~/.factory/config.toml.
+// LegacyClaudeTokenFile is where Claude's token was kept before it moved
+// into its sign-in volume: factory moves one it finds there.
+func LegacyClaudeTokenFile() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "factory", "claude-oauth-token")
+}
+
+// Global is ~/.factory/config.toml, the factory's only config. What a repo's
+// GitHub settings say (default branch, merge methods, required checks) is
+// read from GitHub, not kept here.
 type Global struct {
-	// Per-repo cap on concurrent runs. The global cap lives in the control
-	// state, so `factory cap N` can change it while the dispatcher runs.
+	// Cap on concurrent runs over every repo.
+	Cap int `toml:"cap"`
+	// Cap on concurrent runs in one repo.
 	RepoCap int `toml:"repo_cap"`
 	// Merge on a merge verdict. Off: the bead waits at stage:merge as
 	// "ready to merge" until the lead merges the PR by hand.
 	AutoMerge bool `toml:"auto_merge"`
 	// Local time for the daily digest, "HH:MM". Empty turns it off.
 	DigestAt string `toml:"digest_at"`
-	// The GitHub repo ("owner/name") of the registered repo whose backlog
-	// takes the daily retro's findings, as beads. Empty turns the retro off.
-	RetroIssues string `toml:"retro_issues"`
-	Telegram    struct {
+	// Retro turns the daily retro on: friction in the factory's own work,
+	// filed as beads in the factory's repo when it is registered.
+	Retro    bool `toml:"retro"`
+	Telegram struct {
 		ChatID int64 `toml:"chat_id"`
 	} `toml:"telegram"`
-	Containers Containers  `toml:"containers"`
-	Repos      []RepoEntry `toml:"repo"`
+	Containers Containers `toml:"containers"`
+	// Models run every repo's runs: they follow the lead's subscriptions,
+	// not the repo.
+	Models Models      `toml:"models"`
+	Repos  []RepoEntry `toml:"repo"`
 }
 
 // Containers is how agent runs get their containers (docs/containers.md).
@@ -58,8 +70,9 @@ type Containers struct {
 	// Mirrors holds each repo's bare mirror, the one host folder runs see:
 	// on a Mac the factory Colima profile shares exactly this folder.
 	Mirrors string `toml:"mirrors"`
-	// ClaudeEnvFile holds CLAUDE_CODE_OAUTH_TOKEN=..., Claude's sign-in.
-	ClaudeEnvFile string `toml:"claude_env_file"`
+	// ClaudeAuthVolume is a docker volume holding Claude's long-lived
+	// token, which runs mount read-only.
+	ClaudeAuthVolume string `toml:"claude_auth_volume"`
 	// AgyAuthVolume is a docker volume holding a signed-in ~/.gemini.
 	AgyAuthVolume string `toml:"agy_auth_volume"`
 	// CodexAuthVolume is a docker volume holding a signed-in Codex's
@@ -77,8 +90,8 @@ func (c *Containers) defaults() {
 	if c.Mirrors == "" {
 		c.Mirrors = filepath.Join(home, ".factory", "mirrors")
 	}
-	if c.ClaudeEnvFile == "" {
-		c.ClaudeEnvFile = filepath.Join(home, ".config", "factory", "claude-oauth-token")
+	if c.ClaudeAuthVolume == "" {
+		c.ClaudeAuthVolume = "factory-claude-auth"
 	}
 	if c.AgyAuthVolume == "" {
 		c.AgyAuthVolume = "factory-agy-gemini"
@@ -100,27 +113,70 @@ func (c *Containers) defaults() {
 // RepoEntry is one registered repo.
 type RepoEntry struct {
 	Path string `toml:"path"`
+	// Test is the repo's full local check, which implement-bead runs until
+	// green, such as "make check".
+	Test string `toml:"test"`
 }
 
-const globalTemplate = `# factory global settings. Repos are added by ` + "`factory init` / `factory add`" + `.
+// Repo is what runs in one repo are configured with.
+type Repo struct {
+	Models Models
+	Test   string
+}
 
-# Concurrent runs per repo. The global cap is set with ` + "`factory cap N`" + `.
+// Repo is the config of the registered repo at path.
+func (g *Global) Repo(path string) (*Repo, error) {
+	for _, e := range g.Repos {
+		if filepath.Clean(e.Path) != filepath.Clean(path) {
+			continue
+		}
+		if strings.TrimSpace(e.Test) == "" {
+			return nil, fmt.Errorf("%s: the [[repo]] entry for %s has no test command", GlobalPath(), path)
+		}
+		return &Repo{Models: g.Models, Test: e.Test}, nil
+	}
+	return nil, fmt.Errorf("%s is not registered in %s (run factory init there)", path, GlobalPath())
+}
+
+const globalTemplate = `# factory settings. The dispatcher reads this file again when it changes:
+# caps, auto_merge, models and test commands apply at once; repos,
+# containers and telegram at its next start.
+
+# Concurrent runs over every repo.
+cap = 1
+# Concurrent runs in one repo.
 repo_cap = 1
 # Merge on a merge verdict. Off: the bead waits as "ready to merge" until you
 # merge the PR yourself.
 auto_merge = false
 # Local time for the daily digest. Empty turns it off.
 digest_at = "18:00"
-# The daily retro reads every repo's event log for friction that recurs and
-# files it as beads in the backlog of the registered repo whose GitHub repo
-# ("owner/name") this names, for refinement to shape. Only that repo's own
-# beads are named; other repos show as counts. Empty turns it off.
-retro_issues = ""
+# The daily retro reads every repo's event log for friction in the factory's
+# own work and files it as beads in the factory's repo, for refinement to
+# shape. It needs the factory's own checkout registered; other repos' beads
+# show only as counts.
+retro = false
+
+[models]
+# Each model is pinned as <provider>:<exact model id>; the provider picks the
+# agent backend: claude (Claude Code), agy (Antigravity, for Gemini models)
+# or codex. Each key takes one id or a list of them. implement,
+# implement_advanced and review spread their runs over the list and skip a
+# provider at its usage limit; the review prefers a model that did not write
+# the code. plan and helper run the first. These are the defaults.
+# plan = "claude:claude-opus-5-5"
+# implement = "claude:claude-opus-5-5"
+# For beads labelled tier:advanced: the planner marks a bead it judges hard,
+# and an implementer may hand a bead up once. A model: label overrides both.
+# implement_advanced = "claude:claude-fable-5-2"
+# review = "claude:claude-opus-5-5"
+# Cheap helpers, such as CI log summaries.
+# helper = "claude:claude-haiku-5-5"
 
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.
 # mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
-# claude_env_file = "~/.config/factory/claude-oauth-token"   # CLAUDE_CODE_OAUTH_TOKEN=...
+# claude_auth_volume = "factory-claude-auth"   # docker volume with Claude's token (factory login claude)
 # agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
 # codex_auth_volume = "factory-codex-auth"   # docker volume with a signed-in Codex's auth.json
 # cpus = 4
@@ -131,12 +187,17 @@ retro_issues = ""
 # Your own chat id. The bot token lives in the keychain:
 #   security add-generic-password -s factory-telegram -a bot -w <token>
 chat_id = 0
+
+# Repos are added by ` + "`factory init`" + `, each with its test command:
+# [[repo]]
+# path = "/path/to/repo"
+# test = "make check"
 `
 
-// GlobalPath is the global config file.
+// GlobalPath is the config file.
 func GlobalPath() string { return filepath.Join(Home(), "config.toml") }
 
-// LoadGlobal reads the global config, writing the template first if there is none.
+// LoadGlobal reads the config, writing the template first if there is none.
 func LoadGlobal() (*Global, error) {
 	p := GlobalPath()
 	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
@@ -147,9 +208,20 @@ func LoadGlobal() (*Global, error) {
 			return nil, err
 		}
 	}
-	g := &Global{RepoCap: 1, DigestAt: "18:00"}
+	return ReadGlobal(p)
+}
+
+// ReadGlobal reads the config at p over the defaults and checks it.
+func ReadGlobal(p string) (*Global, error) {
+	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: DefaultModels()}
 	if err := decodeFile(p, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if err := g.Models.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if g.Cap < 0 {
+		return nil, fmt.Errorf("%s: cap: %d is below 0", p, g.Cap)
 	}
 	if g.RepoCap < 1 {
 		g.RepoCap = 1
@@ -158,9 +230,10 @@ func LoadGlobal() (*Global, error) {
 	return g, nil
 }
 
-// AddRepo registers a repo path in the global config, appending to the file so
-// comments and hand edits survive. It does nothing if the path is registered.
-func AddRepo(path string) (bool, error) {
+// AddRepo registers a repo and its test command in the config, appending to
+// the file so comments and hand edits survive. It does nothing if the path is
+// registered.
+func AddRepo(path, test string) (bool, error) {
 	g, err := LoadGlobal()
 	if err != nil {
 		return false, err
@@ -174,28 +247,11 @@ func AddRepo(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = fmt.Fprintf(f, "\n[[repo]]\npath = %q\n", path)
+	_, err = fmt.Fprintf(f, "\n[[repo]]\npath = %q\ntest = %q\n", path, test)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	return err == nil, err
-}
-
-// Repo is a repo's .factory/config.toml. Keys match config.example.toml.
-type Repo struct {
-	Repo struct {
-		DefaultBranch  string   `toml:"default_branch"`
-		MergeMethods   []string `toml:"merge_methods"`
-		RequiredChecks []string `toml:"required_checks"`
-	} `toml:"repo"`
-	Commands struct {
-		Setup string `toml:"setup"`
-		Test  string `toml:"test"`
-	} `toml:"commands"`
-	Review struct {
-		MaxRounds int `toml:"max_rounds"`
-	} `toml:"review"`
-	Models Models `toml:"models"`
 }
 
 // Models maps roles to pinned model ids, <provider>:<model> such as
@@ -296,12 +352,9 @@ func (m ModelList) First() string {
 	return m[0]
 }
 
-// DefaultRepo returns the defaults documented in config.example.toml.
-func DefaultRepo() *Repo {
-	r := &Repo{}
-	r.Repo.DefaultBranch = "main"
-	r.Review.MaxRounds = 3
-	r.Models = Models{
+// DefaultModels are the models of a config with no [models] table.
+func DefaultModels() Models {
+	return Models{
 		Backend:           "claude",
 		Plan:              ModelList{"claude:claude-opus-5-5"},
 		Implement:         ModelList{"claude:claude-opus-5-5"},
@@ -309,28 +362,6 @@ func DefaultRepo() *Repo {
 		Review:            ModelList{"claude:claude-opus-5-5"},
 		Helper:            ModelList{"claude:claude-haiku-5-5"},
 	}
-	return r
-}
-
-// RepoConfigPath is the repo's config file.
-func RepoConfigPath(repo string) string {
-	return filepath.Join(repo, ".factory", "config.toml")
-}
-
-// LoadRepo reads the repo's config over the defaults. A missing file is an error:
-// the dispatcher only works on repos that went through `factory init`.
-func LoadRepo(repo string) (*Repo, error) {
-	r := DefaultRepo()
-	if err := decodeFile(RepoConfigPath(repo), r); err != nil {
-		return nil, fmt.Errorf("%s: %w", RepoConfigPath(repo), err)
-	}
-	if err := r.Models.check(); err != nil {
-		return nil, fmt.Errorf("%s: %w", RepoConfigPath(repo), err)
-	}
-	if r.Review.MaxRounds < 1 {
-		r.Review.MaxRounds = 3
-	}
-	return r, nil
 }
 
 // decodeFile decodes a TOML file into v and fails on a key v has no field
@@ -351,11 +382,10 @@ func decodeFile(path string, v any) error {
 	return nil
 }
 
-// Control is the dispatcher's control state: what `factory pause`, `resume`
-// and `cap` set, and the usage-limit pauses. It is the only state the factory
+// Control is the dispatcher's control state: what `factory pause` and
+// `resume` set, and the usage-limit pauses. It is the only state the factory
 // keeps outside beads and git, and it is a switch, not a record of work.
 type Control struct {
-	Cap    int  `json:"cap"`
 	Paused bool `json:"paused"`
 	// Limits are the usage limits, by quota scope (see Limit). The old
 	// limit_until key held one time for every provider and is ignored.
@@ -402,9 +432,10 @@ func LoadControl() (*Control, error) { return DefaultControl().Load() }
 // UpdateControl changes the control state in DefaultControl.
 func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl().Update(f) }
 
-// Load reads the control state. Missing: cap 1, running.
+// Load reads the control state. Missing: running. The cap key that files
+// written before the cap moved to the config hold is ignored.
 func (p ControlFile) Load() (*Control, error) {
-	c := &Control{Cap: 1}
+	c := &Control{}
 	b, err := os.ReadFile(string(p))
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
@@ -414,9 +445,6 @@ func (p ControlFile) Load() (*Control, error) {
 	}
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
-	}
-	if c.Cap < 0 {
-		c.Cap = 0
 	}
 	return c, nil
 }

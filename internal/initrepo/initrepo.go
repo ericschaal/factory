@@ -1,6 +1,6 @@
-// Package initrepo onboards a repo: `factory init`. It detects what it can,
-// asks only for what it cannot, writes .factory/config.toml, and dry-runs
-// the setup and test commands in a fresh worktree.
+// Package initrepo onboards a repo: `factory init`. It reads what GitHub
+// says of the repo, detects or asks for its test command, registers both in
+// the factory's config, and dry-runs the test command in a fresh worktree.
 package initrepo
 
 import (
@@ -27,7 +27,7 @@ type Detected struct {
 	DefaultBranch  string
 	MergeMethods   []string
 	RequiredChecks []string
-	Setup, Test    string
+	Test           string
 }
 
 // IO is where init talks to the person.
@@ -53,9 +53,19 @@ func Run(ctx context.Context, dir string, io IO) error {
 	}
 	say("Default branch:  %s", d.DefaultBranch)
 	say("Merge methods:   %s (from the branch rules)", strings.Join(d.MergeMethods, ", "))
-	say("Required checks: %s", orNone(strings.Join(d.RequiredChecks, ", ")))
+	say("Required checks: %s", orEvery(strings.Join(d.RequiredChecks, ", ")))
 	if len(d.MergeMethods) == 0 {
 		return errors.New("the default branch accepts no merge method; fix the repo settings or rulesets first")
+	}
+	g, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+	registered := false
+	for _, e := range g.Repos {
+		if filepath.Clean(e.Path) == filepath.Clean(repo) && e.Test != "" {
+			d.Test, registered = e.Test, true
+		}
 	}
 	if d.Test == "" {
 		d.Test = ask(in, io.Out, "Local test command (the full check an agent runs until green)")
@@ -64,41 +74,39 @@ func Run(ctx context.Context, dir string, io IO) error {
 		}
 	}
 	say("Test command:    %s", d.Test)
-	say("Setup command:   %s", orNone(d.Setup))
 
-	if err := writeConfig(repo, d); err != nil {
-		return err
-	}
-	say("Wrote %s", config.RepoConfigPath(repo))
 	if err := ignore(repo, ".factory/events.jsonl", ".factory/digests/", ".factory/runs/"); err != nil {
 		return err
 	}
-
 	if _, err := os.Stat(filepath.Join(repo, ".beads")); errors.Is(err, os.ErrNotExist) {
 		say("No .beads/ here: running bd init")
 		if out, err := sh.Run(ctx, repo, nil, "bd", "init", "--quiet"); err != nil {
 			return fmt.Errorf("bd init: %w\n%s", err, out)
 		}
 	}
-	if added, err := config.AddRepo(repo); err != nil {
+	if registered {
+		say("Already registered in %s; edit its entry there to change it", config.GlobalPath())
+	} else if added, err := config.AddRepo(repo, d.Test); err != nil {
 		return err
 	} else if added {
-		say("Registered in %s", config.GlobalPath())
+		say("Registered in %s; edit its entry there to change the test command", config.GlobalPath())
+	} else {
+		say("Registered in %s with no test command: add test = %q to its [[repo]] entry", config.GlobalPath(), d.Test)
 	}
 
-	say("Dry run: setup and test in a fresh worktree of origin/%s…", d.DefaultBranch)
+	say("Dry run: the test command in a fresh worktree of origin/%s…", d.DefaultBranch)
 	if err := DryRun(ctx, repo, d, io.Out); err != nil {
 		say("Dry run failed: %v", err)
-		say("Fix it (or the commands in %s) before the first run.", config.RepoConfigPath(repo))
+		say("Fix it (or the test command in %s) before the first run.", config.GlobalPath())
 		return nil
 	}
 	say("Dry run passed. Start the dispatcher with `factory run`.")
 	return nil
 }
 
-func orNone(s string) string {
+func orEvery(s string) string {
 	if s == "" {
-		return "none"
+		return "none: every check on a PR must pass"
 	}
 	return s
 }
@@ -122,11 +130,7 @@ func Detect(ctx context.Context, repo string, gh *github.Client) (*Detected, err
 	}
 	d.MergeMethods = rules.MergeMethods
 	d.RequiredChecks = rules.RequiredChecks
-	if len(d.RequiredChecks) == 0 {
-		d.RequiredChecks, _ = gh.RecentCheckNames(ctx)
-	}
 	d.Test = detectTest(repo)
-	d.Setup = detectSetup(repo)
 	return d, nil
 }
 
@@ -172,85 +176,6 @@ func packageManager(repo string) string {
 	return "npm"
 }
 
-func detectSetup(repo string) string {
-	switch {
-	case exists(repo, "pnpm-lock.yaml"):
-		return "pnpm install --frozen-lockfile"
-	case exists(repo, "yarn.lock"):
-		return "yarn install --frozen-lockfile"
-	case exists(repo, "package-lock.json"):
-		return "npm ci"
-	case exists(repo, "bun.lockb"), exists(repo, "bun.lock"):
-		return "bun install"
-	case exists(repo, "uv.lock"):
-		return "uv sync"
-	}
-	return ""
-}
-
-const configTemplate = `# Factory settings for this repo, written by factory init. Keys are documented
-# in config.example.toml in the factory repo.
-
-[repo]
-default_branch = %q
-# Read from the branch rules by factory init; the dispatcher re-reads them
-# if GitHub refuses a merge.
-merge_methods = %s
-required_checks = %s
-
-[commands]
-setup = %q
-test = %q
-
-[review]
-max_rounds = 3
-
-[models]
-plan = "claude:claude-opus-5-5"
-implement = "claude:claude-opus-5-5"
-implement_advanced = "claude:claude-fable-5-2"
-# Reviews in a fresh session, even when it also wrote the code.
-review = "claude:claude-opus-5-5"
-helper = "claude:claude-haiku-5-5"
-`
-
-func tomlList(xs []string) string {
-	q := make([]string, len(xs))
-	for i, x := range xs {
-		q[i] = fmt.Sprintf("%q", x)
-	}
-	return "[" + strings.Join(q, ", ") + "]"
-}
-
-// writeConfig writes a new config, or refreshes the detected branch facts in
-// an existing one and keeps everything else as edited.
-func writeConfig(repo string, d *Detected) error {
-	p := config.RepoConfigPath(repo)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	b, err := os.ReadFile(p)
-	if errors.Is(err, os.ErrNotExist) {
-		body := fmt.Sprintf(configTemplate, d.DefaultBranch, tomlList(d.MergeMethods), tomlList(d.RequiredChecks), d.Setup, d.Test)
-		return os.WriteFile(p, []byte(body), 0o644)
-	}
-	if err != nil {
-		return err
-	}
-	s := string(b)
-	s = replaceKey(s, "default_branch", fmt.Sprintf("%q", d.DefaultBranch))
-	s = replaceKey(s, "merge_methods", tomlList(d.MergeMethods))
-	return os.WriteFile(p, []byte(s), 0o644)
-}
-
-func replaceKey(s, key, value string) string {
-	re := regexp.MustCompile(`(?m)^` + key + `\s*=.*$`)
-	if re.MatchString(s) {
-		return re.ReplaceAllString(s, key+" = "+strings.ReplaceAll(value, "$", "$$"))
-	}
-	return strings.Replace(s, "[repo]\n", "[repo]\n"+key+" = "+value+"\n", 1)
-}
-
 // ignore adds lines to .gitignore that are not there yet.
 func ignore(repo string, lines ...string) error {
 	p := filepath.Join(repo, ".gitignore")
@@ -283,8 +208,8 @@ func ignore(repo string, lines ...string) error {
 	return err
 }
 
-// DryRun creates a throwaway worktree of the default branch, runs setup and
-// test there, and removes it.
+// DryRun creates a throwaway worktree of the default branch, runs the test
+// command there, and removes it.
 func DryRun(ctx context.Context, repo string, d *Detected, out io.Writer) error {
 	g := &gitx.Repo{Dir: repo}
 	if err := g.Fetch(ctx); err != nil {
@@ -295,23 +220,18 @@ func DryRun(ctx context.Context, repo string, d *Detected, out io.Writer) error 
 		return err
 	}
 	defer os.RemoveAll(path)
-	for _, c := range []struct{ name, cmd string }{{"setup", d.Setup}, {"test", d.Test}} {
-		if c.cmd == "" {
-			continue
+	fmt.Fprintf(out, "  test: %s\n", d.Test)
+	start := time.Now()
+	cmd := sh.Command(ctx, "sh", "-c", d.Test)
+	cmd.Dir = path
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		tail := string(b)
+		if len(tail) > 2000 {
+			tail = tail[len(tail)-2000:]
 		}
-		fmt.Fprintf(out, "  %s: %s\n", c.name, c.cmd)
-		start := time.Now()
-		cmd := sh.Command(ctx, "sh", "-c", c.cmd)
-		cmd.Dir = path
-		b, err := cmd.CombinedOutput()
-		if err != nil {
-			tail := string(b)
-			if len(tail) > 2000 {
-				tail = tail[len(tail)-2000:]
-			}
-			return fmt.Errorf("%s failed after %s: %w\n%s", c.name, time.Since(start).Round(time.Second), err, tail)
-		}
-		fmt.Fprintf(out, "  %s passed in %s\n", c.name, time.Since(start).Round(time.Second))
+		return fmt.Errorf("test failed after %s: %w\n%s", time.Since(start).Round(time.Second), err, tail)
 	}
+	fmt.Fprintf(out, "  test passed in %s\n", time.Since(start).Round(time.Second))
 	return nil
 }

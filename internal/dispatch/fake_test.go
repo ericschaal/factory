@@ -18,6 +18,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 )
@@ -51,6 +52,7 @@ type fakeGitHub struct {
 	queued   bool                                  // Merge accepts without merging, as a merge queue does
 	queues   int                                   // merges accepted while queued
 	mergeErr string                                // Merge fails with this, when set
+	rulesErr string                                // DefaultBranch fails with this, when set
 	// lint adds check "lint", in a second workflow run that ends as "test"
 	// does and whose rerun GitHub refuses.
 	lint bool
@@ -395,6 +397,15 @@ func (g *fakeGitHub) Checks(_ context.Context, ref string) (*github.Commit, erro
 	return &github.Commit{Oid: sha, CommittedAt: time.Now().Add(-g.mainOld), Checks: []github.Check{c}}, nil
 }
 
+func (g *fakeGitHub) DefaultBranch(context.Context) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rulesErr != "" {
+		return "", errors.New(g.rulesErr)
+	}
+	return "main", nil
+}
+
 func (g *fakeGitHub) BranchRules(context.Context, string) (*github.Rules, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -642,4 +653,20 @@ func writeFile(t *testing.T, path, body string) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// testRepo gives r the config c, the default models when c is nil, and the
+// facts of a default branch main with no rules.
+func testRepo(r *Repo, c *config.Repo) *Repo {
+	if c == nil {
+		c = &config.Repo{Models: config.DefaultModels()}
+	}
+	r.SetConfig(c)
+	r.SetFacts(Facts{Branch: "main"})
+	return r
+}
+
+// defaultRepo is the config of a repo with the default models.
+func defaultRepo() *config.Repo {
+	return &config.Repo{Models: config.DefaultModels(), Test: "make check"}
 }

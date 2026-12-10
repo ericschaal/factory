@@ -63,7 +63,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err := r.fetch(ctx); err != nil {
 		return nil, nil, err
 	}
-	head, base := pr.HeadRefOid, "origin/"+r.Cfg.Repo.DefaultBranch
+	head, base := pr.HeadRefOid, "origin/"+r.Branch()
 	ws := reviewWS(r, b.ID)
 	if err := d.cloneReview(ctx, r, b.ID, ws, head); err != nil {
 		return nil, nil, err
@@ -90,13 +90,13 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err != nil {
 		return nil, nil, err
 	}
-	rh := pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds)
+	rh := pipeline.Reviews(s, pr.URL, d.reviewRounds)
 	in := contract.ReviewInput{
 		Bead:      contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
-		PR:        contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Cfg.Repo.DefaultBranch, Head: head},
+		PR:        contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Branch(), Head: head},
 		Round:     rh.Round,
 		MaxRounds: rh.MaxRounds,
-		Checks:    passed(pr.Checks, r.Cfg.Repo.RequiredChecks),
+		Checks:    passed(pr.Checks, r.RequiredChecks()),
 		Worktree:  d.Workspace.RepoDir(ws),
 		Changed:   changed,
 		Earlier:   rh.Earlier,
@@ -153,10 +153,10 @@ func (d *Dispatcher) cloneReview(ctx context.Context, r *Repo, bead, ws, head st
 	if err := r.syncMirror(ctx); err != nil {
 		return err
 	}
-	if _, err := d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Cfg.Repo.DefaultBranch); err != nil {
+	if _, err := d.Workspace.Clone(ctx, r, ws, gitx.ReviewBranch(bead), r.Branch()); err != nil {
 		return err
 	}
-	return d.Workspace.PinRules(ctx, r, ws, r.Cfg.Repo.DefaultBranch)
+	return d.Workspace.PinRules(ctx, r, ws, r.Branch())
 }
 
 // passed names the checks that gate the review: the required ones, or every

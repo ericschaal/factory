@@ -73,7 +73,7 @@ func (d *Dispatcher) preparePlanningWS(ctx context.Context, r *Repo) (string, er
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		return "", err
 	}
-	if _, err := d.Workspace.Clone(ctx, r, ws, r.Cfg.Repo.DefaultBranch, r.Cfg.Repo.DefaultBranch); err != nil {
+	if _, err := d.Workspace.Clone(ctx, r, ws, r.Branch(), r.Branch()); err != nil {
 		return "", err
 	}
 	return ws, nil
