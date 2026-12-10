@@ -68,7 +68,7 @@ func CanHandUp(b *beadtype.Bead, m config.Models, model string) bool {
 func ReviewModel(v View, m config.Models) (model string, ok bool) {
 	list := m.Review
 	if len(list) == 0 {
-		list = config.DefaultRepo().Models.Review
+		list = config.DefaultModels().Review
 	}
 	return PickModel(list, v.Paused, v.LastStart, v.State.AuthorModels())
 }

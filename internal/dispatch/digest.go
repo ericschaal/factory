@@ -27,7 +27,7 @@ func DigestPath(r *Repo, day time.Time) string {
 // skips nor repeats a digest. A failed attempt waits an hour.
 func (d *Dispatcher) maybeDigest(ctx context.Context) {
 	now := d.Now()
-	at, ok := d.Global.DigestTime(now.Local())
+	at, ok := d.Global().DigestTime(now.Local())
 	if !ok || now.Before(at) {
 		return
 	}
@@ -96,7 +96,7 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([
 			d.logf("%s digest: %s: %v", r.Name, b.ID, err)
 			continue
 		}
-		db := pipeline.DigestBead{Bead: b, State: s, Required: r.Cfg.Repo.RequiredChecks}
+		db := pipeline.DigestBead{Bead: b, State: s, Required: r.RequiredChecks()}
 		if b.Stage() == beads.StageCI && pipeline.DigestStuck(b, s, now) {
 			if db.PR, err = r.findPR(ctx, &b, db.State.PR); err != nil {
 				d.logf("%s digest: %s: PR: %v", r.Name, b.ID, err)
@@ -134,7 +134,7 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	if len(lines) == 0 {
 		lines = append(lines, "(no events today)")
 	}
-	be, model, err := d.backend(r.Cfg.Models.Helper.First())
+	be, model, err := d.backend(r.Config().Models.Helper.First())
 	var prose string
 	if err == nil {
 		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")), "")

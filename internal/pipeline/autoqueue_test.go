@@ -54,6 +54,34 @@ func TestAutoQueue(t *testing.T) {
 	}
 }
 
+func TestShapedUnrefined(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		b                 beadtype.Bead
+		shaped, unrefined bool
+	}{
+		{"refined", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, Refined}}, true, false},
+		{"ready, not refined yet", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready}}, false, true},
+		{"sent to refinement", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, RefineSent}}, false, true},
+		{"queued", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement}}, false, false},
+		{"queued, refined", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, Refined, beadtype.StageImplement}}, false, false},
+		{"not ready", beadtype.Bead{Status: "open"}, false, false},
+		{"later", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.Ready}}, false, false},
+		{"set aside", beadtype.Bead{Status: "open", Labels: []string{beadtype.Ready, beadtype.SetAside}}, false, false},
+		{"taken", beadtype.Bead{Status: "open", Assignee: "x", Labels: []string{beadtype.Ready}}, false, false},
+		{"epic", beadtype.Bead{Status: "open", Type: "epic", Labels: []string{beadtype.Ready}}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Shaped(&c.b); got != c.shaped {
+				t.Errorf("Shaped = %v, want %v", got, c.shaped)
+			}
+			if got := Unrefined(&c.b); got != c.unrefined {
+				t.Errorf("Unrefined = %v, want %v", got, c.unrefined)
+			}
+		})
+	}
+}
+
 func TestQueueRoom(t *testing.T) {
 	shaped := beadtype.Bead{ID: "s", Status: "open", Labels: []string{beadtype.Ready, Refined}}
 	risky := beadtype.Bead{ID: "r", Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security"}}

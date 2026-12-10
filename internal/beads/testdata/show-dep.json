@@ -1,0 +1,31 @@
+[
+  {
+    "id": "t-zir",
+    "title": "B",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "owner@example.com",
+    "created_at": "2026-12-10T12:14:29Z",
+    "created_by": "unknown",
+    "updated_at": "2026-12-10T12:14:29Z",
+    "dependencies": [
+      {
+        "id": "t-z4r",
+        "title": "A",
+        "status": "open",
+        "priority": 2,
+        "issue_type": "task",
+        "owner": "owner@example.com",
+        "created_at": "2026-12-10T12:14:29Z",
+        "created_by": "unknown",
+        "updated_at": "2026-12-10T12:14:29Z",
+        "dependency_type": "blocks"
+      }
+    ],
+    "dependent_count": 0,
+    "dependency_count": 1,
+    "comment_count": 0,
+    "revision": "7807276303063335893"
+  }
+]

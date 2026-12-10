@@ -105,12 +105,9 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	run(t, repo, "git", "remote", "add", "origin", remote)
 	run(t, repo, "git", "push", "-q", "-u", "origin", "main")
 	initBeads(t, repo)
-	writeFile(t, filepath.Join(repo, ".factory", "config.toml"), "[repo]\ndefault_branch = \"main\"\nmerge_methods = [\"merge\"]\n"+
-		"[models]\nimplement = \"claude:claude-sonnet-5-5\"\nimplement_advanced = \"claude:claude-opus-5-5\"\n")
-	cfg, err := config.LoadRepo(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := &config.Repo{Models: config.DefaultModels(), Test: "make check"}
+	cfg.Models.Implement = config.ModelList{"claude:claude-sonnet-5-5"}
+	cfg.Models.ImplementAdvanced = config.ModelList{"claude:claude-opus-5-5"}
 	h := &harness{t: t, ctx: context.Background(), repo: repo, files: map[string][2]string{}}
 	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	h.n = &fakeNotifier{}
@@ -123,8 +120,8 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	}, refine: func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
 		return refineResult(contract.Refine{})
 	}}
-	h.r = &Repo{Name: "t", Path: repo, Cfg: cfg, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t"),
-		Mirror: filepath.Join(root, "mirrors", "t")}
+	h.r = testRepo(&Repo{Name: "t", Path: repo, BD: h.bd, GH: h.gh, Git: &gitx.Repo{Dir: repo}, Log: events.Open(repo, "t"),
+		Mirror: filepath.Join(root, "mirrors", "t")}, cfg)
 	h.ws = newFakeWorkspace(filepath.Join(root, "workspaces"))
 	h.recs = map[string][]runrec.Doc{}
 	h.r.onRecord = func(id string, d runrec.Doc) {
@@ -132,16 +129,13 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 		h.recs[id] = append(h.recs[id], d)
 		h.recMu.Unlock()
 	}
-	h.global = &config.Global{RepoCap: capN, AutoMerge: autoMerge}
+	h.global = &config.Global{Cap: capN, RepoCap: capN, AutoMerge: autoMerge}
 	h.d = New(h.global, []*Repo{h.r}, map[string]agent.Backend{"claude": h.be}, h.n, &h.out)
 	h.d.Workspace = h.ws
 	if err := h.d.sweepWorkspaces(h.ctx); err != nil {
 		t.Fatal(err)
 	}
 	h.d.Control = config.ControlFile(filepath.Join(root, "home", "state.json"))
-	if err := h.d.Control.Save(&config.Control{Cap: capN}); err != nil {
-		t.Fatal(err)
-	}
 	// Cleanups run last in, first out: this one ends the runs a tick left
 	// going before the repo and TempDir under them are removed.
 	t.Cleanup(h.d.Shutdown)
@@ -463,40 +457,6 @@ func TestE2ENothingARunPlantsInItsCloneRuns(t *testing.T) {
 			names = append(names, e.Name())
 		}
 		t.Errorf("the dispatcher ran what a run planted in its clone: %v", names)
-	}
-}
-
-// The dispatcher does not run the repo's setup command: the brief hands it
-// to the run, which runs it in its container, once for each new clone. A
-// bead keeps its clone through review, so the round of changes after one
-// finds it set up.
-func TestE2ESetupIsLeftToTheRun(t *testing.T) {
-	h := newHarness(t, 1, true)
-	ran := filepath.Join(t.TempDir(), "setup-ran")
-	h.r.Cfg.Commands.Setup = "touch " + ran
-	var briefs []contract.ImplementInput
-	h.tweak = func(in contract.ImplementInput, _ agent.Spec, _ *contract.Implement) { briefs = append(briefs, in) }
-	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
-		rev := approve(in)
-		if in.Round == 1 {
-			rev.Verdict = "changes"
-			rev.Changes = []contract.Change{{Kind: "tests", File: "a.txt", Problem: "untested", Fix: "test it"}}
-		}
-		return rev
-	}
-	id := h.bead("Add a", "a.txt", "a\n")
-	h.until("merged", 40, h.closed(id))
-	if _, err := os.Stat(ran); err == nil {
-		t.Error("the dispatcher ran the repo's setup command")
-	}
-	if len(briefs) != 2 {
-		t.Fatalf("%d implement runs, want 2", len(briefs))
-	}
-	if !briefs[0].NewClone || !strings.Contains(briefs[0].Brief(), "Run `touch "+ran+"` in it first") {
-		t.Errorf("the first run was not told to set its new clone up:\n%s", briefs[0].Brief())
-	}
-	if briefs[1].NewClone || !strings.Contains(briefs[1].Brief(), "an earlier run ran `touch "+ran+"`") {
-		t.Errorf("the second run, in the kept clone, was told to set it up again:\n%s", briefs[1].Brief())
 	}
 }
 
@@ -923,7 +883,7 @@ func TestE2ETakeItOverHoldsTheBead(t *testing.T) {
 func takenOver(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t, 1, true)
-	h.r.Cfg.Review.MaxRounds = 1
+	h.d.reviewRounds = 1
 	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
 		rev := approve(in)
 		rev.Verdict = "changes"
@@ -1079,7 +1039,7 @@ func TestE2EUsageLimitPausesOnlyItsQuota(t *testing.T) {
 		return h.implement
 	}
 	h.d.Backends["other"] = other
-	h.r.Cfg.Models.Implement = config.ModelList{"other:model-a", "other:model-b"}
+	h.setImplement(config.ModelList{"other:model-a", "other:model-b"})
 	id := h.bead("Quota", "q.txt", "q\n")
 	h.until("moved to ci", 10, func() bool { return h.show(id).Stage() != beads.StageImplement })
 	if got := h.starts(id, "implement-bead new"); len(got) != 2 || got[0] != "other:model-a" || got[1] != "other:model-b" {
@@ -1114,7 +1074,7 @@ func (h *harness) twoProviders() *fakeBackend {
 	h.t.Helper()
 	other := &fakeBackend{script: func(agent.Spec) script { return h.implement }}
 	h.d.Backends["other"] = other
-	h.r.Cfg.Models.Implement = config.ModelList{"claude:claude-sonnet-5-5", "other:model-x"}
+	h.setImplement(config.ModelList{"claude:claude-sonnet-5-5", "other:model-x"})
 	return other
 }
 
@@ -1167,7 +1127,7 @@ func TestE2ESpreadsWithinATick(t *testing.T) {
 // rotates past it instead of sending every run to it.
 func TestE2EFailedLaunchRotates(t *testing.T) {
 	h := newHarness(t, 1, true)
-	h.r.Cfg.Models.Implement = config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"}
+	h.setImplement(config.ModelList{"missing:model-x", "claude:claude-sonnet-5-5"})
 	h.bead("First", "a.txt", "a\n")
 	h.bead("Second", "b.txt", "b\n")
 	// The bead whose launch failed retries on the same list, and the next
@@ -1514,8 +1474,7 @@ func TestE2EAutoMergeOffNewPushAndHandMerge(t *testing.T) {
 // merge retried with what they allow.
 func TestE2EMergeMethodRefusedRereadsRules(t *testing.T) {
 	h := newHarness(t, 1, true)
-	h.r.Cfg.Repo.MergeMethods = []string{"squash"}
-	h.r.rules = nil
+	h.r.SetFacts(Facts{Branch: "main", Rules: github.Rules{MergeMethods: []string{"squash"}}})
 	h.gh.rules.MergeMethods = []string{"merge"}
 	id := h.bead("Method", "m.txt", "m\n")
 	h.until("merged", 20, h.closed(id))
@@ -1647,10 +1606,11 @@ func TestE2EStalledChecksAtTheHeadOfTheMergeLine(t *testing.T) {
 	h.gh.mergeErr = "error connecting to api.github.com" // holds it at merge, recording nothing
 	id := h.bead("Stalled", "st.txt", "st\n")
 	h.until("at merge", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
-	h.r.Cfg.Repo.RequiredChecks = []string{"test", "e2e"} // e2e never reports
 	h.gh.mu.Lock()
+	h.gh.rules.RequiredChecks = []string{"test", "e2e"} // e2e never reports
 	h.gh.mergeErr = ""
 	h.gh.mu.Unlock()
+	h.d.loadRules(h.ctx, h.r)
 	h.tick()
 	if b := h.show(id); b.Stage() != beads.StageMerge || b.Has(beads.NeedsHuman) {
 		t.Fatalf("acted inside the deadline: %s %v", b.Status, b.Labels)
@@ -3346,4 +3306,11 @@ func TestE2ECannotReproduceClosesWithoutPR(t *testing.T) {
 		t.Errorf("%d bead.closed (cannot reproduce) events, want 1", n)
 	}
 	h.stateIsRecords(id)
+}
+
+// setImplement gives the repo's runs the implement models m.
+func (h *harness) setImplement(m config.ModelList) {
+	c := *h.r.Config()
+	c.Models.Implement = m
+	h.r.SetConfig(&c)
 }

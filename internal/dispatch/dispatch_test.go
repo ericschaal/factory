@@ -1,9 +1,14 @@
 package dispatch
 
 import (
+	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/github"
 )
 
 // fakeClock is a test clock whose time can move while the dispatcher's
@@ -82,4 +87,35 @@ func TestSetNowWhileRead(_ *testing.T) {
 		clock.Add(time.Second)
 	}
 	<-done
+}
+
+// The default branch, merge methods and required checks come from GitHub; a
+// read that fails keeps what the last one gave.
+func TestLoadRules(t *testing.T) {
+	gh := &fakeGitHub{rules: github.Rules{MergeMethods: []string{"squash"}, RequiredChecks: []string{"go"}}}
+	r := NewRepo(t.TempDir(), &config.Repo{Models: config.DefaultModels()})
+	r.GH = gh
+	if r.Branch() != "" {
+		t.Fatalf("branch %q before a read", r.Branch())
+	}
+	for _, c := range []struct {
+		name    string
+		err     string
+		wantErr bool
+	}{
+		{"read", "", false},
+		{"GitHub unreachable", "no answer", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gh.rulesErr = c.err
+			if err := r.LoadRules(context.Background()); (err != nil) != c.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+			p := r.policy(true)
+			if r.Branch() != "main" || !slices.Equal(r.RequiredChecks(), []string{"go"}) ||
+				p.DefaultBranch != "main" || !slices.Equal(p.MergeMethods, []string{"squash"}) {
+				t.Errorf("branch %q, checks %v, policy %+v", r.Branch(), r.RequiredChecks(), p)
+			}
+		})
+	}
 }

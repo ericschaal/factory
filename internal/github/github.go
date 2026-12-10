@@ -576,24 +576,3 @@ func (a *ruleSet) rules() *Rules {
 	}
 	return r
 }
-
-// RecentCheckNames returns the check names seen on recent merged PRs, for repos
-// with no required checks in their rules.
-func (c *Client) RecentCheckNames(ctx context.Context) ([]string, error) {
-	var ps []PR
-	if err := c.ghJSON(ctx, &ps, "pr", "list", "--state", "merged", "--limit", "5", "--json", "statusCheckRollup"); err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	var names []string
-	for _, p := range ps {
-		for _, ch := range p.Checks {
-			if n := ch.Label(); n != "" && !seen[n] {
-				seen[n] = true
-				names = append(names, n)
-			}
-		}
-	}
-	slices.Sort(names)
-	return names, nil
-}

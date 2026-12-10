@@ -12,26 +12,23 @@ import (
 	"time"
 )
 
-// writeRepo writes body as a repo's .factory/config.toml and returns the repo.
-func writeRepo(t *testing.T, body string) string {
+// readConfig writes body as the config file and reads it.
+func readConfig(t *testing.T, body string) (*Global, error) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".factory"), 0o755); err != nil {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(RepoConfigPath(dir), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return ReadGlobal(p)
 }
 
 func TestModels(t *testing.T) {
-	def := DefaultRepo().Models
+	def := DefaultModels()
 	for _, c := range []struct {
 		name, body string
 		want       Models
 	}{
-		{"no models section", "[repo]\ndefault_branch = \"main\"\n", def},
+		{"no models section", "repo_cap = 2\n", def},
 		{"one model", "[models]\nreview = \"claude:claude-sonnet-5-5\"\n",
 			func() Models { m := def; m.Review = ModelList{"claude:claude-sonnet-5-5"}; return m }()},
 		{"a list of models", "[models]\nimplement = [\"claude:claude-opus-5-5\", \"claude:claude-fable-5-2\"]\nhelper = [\"claude:claude-haiku-5-5\"]\n",
@@ -43,12 +40,12 @@ func TestModels(t *testing.T) {
 		{"backend claude", "[models]\nbackend = \"claude\"\n", def},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := LoadRepo(writeRepo(t, c.body))
+			g, err := readConfig(t, c.body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(r.Models, c.want) {
-				t.Errorf("got %+v, want %+v", r.Models, c.want)
+			if !reflect.DeepEqual(g.Models, c.want) {
+				t.Errorf("got %+v, want %+v", g.Models, c.want)
 			}
 		})
 	}
@@ -66,7 +63,7 @@ func TestModelsRejected(t *testing.T) {
 		{"empty backend", "[models]\nbackend = \"\"\n", "models.backend"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := LoadRepo(writeRepo(t, c.body))
+			_, err := readConfig(t, c.body)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want one naming %s", err, c.want)
 			}
@@ -75,17 +72,78 @@ func TestModelsRejected(t *testing.T) {
 }
 
 // A key the config has no field for fails the load and is named, rather than
-// being dropped.
+// being dropped: keys of the per-repo file the config replaced among them.
 func TestUnknownKeyRejected(t *testing.T) {
 	for _, c := range []struct{ name, body, want string }{
-		{"top level", "max_runz = 3\n", "unknown key max_runz"},
-		{"in a section", "[review]\nmax_roundz = 2\n", "unknown key review.max_roundz"},
+		{"top level", "repo_kap = 3\n", "unknown key repo_kap"},
+		{"in a section", "[models]\nplann = \"claude:claude-opus-5-5\"\n", "unknown key models.plann"},
 		{"unknown section", "[modles]\nplan = \"claude:claude-opus-5-5\"\n", "unknown key modles"},
+		{"the old review section", "[review]\nmax_rounds = 2\n", "unknown key review"},
+		{"a repo's setup", "[[repo]]\npath = \"/r\"\nsetup = \"npm ci\"\n", "unknown key repo.setup"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := LoadRepo(writeRepo(t, c.body))
+			_, err := readConfig(t, c.body)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want one with %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestCaps(t *testing.T) {
+	for _, c := range []struct {
+		name, body    string
+		cap, repoCap  int
+		wantErrSubstr string
+	}{
+		{"defaults", "", 1, 1, ""},
+		{"set", "cap = 10\nrepo_cap = 3\n", 10, 3, ""},
+		{"cap 0 stops new runs", "cap = 0\n", 0, 1, ""},
+		{"negative cap", "cap = -1\n", 0, 0, "cap"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, err := readConfig(t, c.body)
+			if c.wantErrSubstr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErrSubstr) {
+					t.Errorf("err = %v, want one naming %s", err, c.wantErrSubstr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g.Cap != c.cap || g.RepoCap != c.repoCap {
+				t.Errorf("cap %d, repo_cap %d; want %d, %d", g.Cap, g.RepoCap, c.cap, c.repoCap)
+			}
+		})
+	}
+}
+
+func TestRepo(t *testing.T) {
+	g, err := readConfig(t, "[models]\nplan = \"claude:m\"\n\n[[repo]]\npath = \"/src/a\"\ntest = \"make check\"\n\n[[repo]]\npath = \"/src/b\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, path, test, wantErr string
+	}{
+		{"registered", "/src/a/", "make check", ""},
+		{"no test command", "/src/b", "", "no test command"},
+		{"not registered", "/src/c", "", "not registered"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, err := g.Repo(c.path)
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Errorf("err = %v, want one with %q", err, c.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Test != c.test || r.Models.Plan.First() != "claude:m" {
+				t.Errorf("got %+v", r)
 			}
 		})
 	}
@@ -94,7 +152,7 @@ func TestUnknownKeyRejected(t *testing.T) {
 func TestGlobalUnknownKeyRejected(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("FACTORY_HOME", home)
-	body := globalTemplate + "repo_kap = 2\n"
+	body := "repo_kap = 2\n" + globalTemplate
 	if err := os.WriteFile(GlobalPath(), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -103,20 +161,32 @@ func TestGlobalUnknownKeyRejected(t *testing.T) {
 	}
 }
 
+// The template loads, and a repo AddRepo appends to it is registered with
+// its test command; adding it again changes nothing.
 func TestGlobalTemplateLoads(t *testing.T) {
 	t.Setenv("FACTORY_HOME", t.TempDir())
 	if _, err := LoadGlobal(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AddRepo("/tmp/some-repo"); err != nil {
-		t.Fatal(err)
+	for i, want := range []bool{true, false} {
+		added, err := AddRepo("/tmp/some-repo", "make check")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if added != want {
+			t.Errorf("add %d: added %v, want %v", i, added, want)
+		}
 	}
 	g, err := LoadGlobal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.Repos) != 1 {
-		t.Errorf("repos = %+v, want one", g.Repos)
+	r, err := g.Repo("/tmp/some-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Repos) != 1 || r.Test != "make check" || !reflect.DeepEqual(r.Models, DefaultModels()) {
+		t.Errorf("repos %+v, repo %+v", g.Repos, r)
 	}
 }
 
@@ -127,7 +197,7 @@ func TestGlobalContainers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Containers{Mirrors: "/home/x/.factory/mirrors", ClaudeEnvFile: "/home/x/.config/factory/claude-oauth-token",
+	want := Containers{Mirrors: "/home/x/.factory/mirrors", ClaudeAuthVolume: "factory-claude-auth",
 		AgyAuthVolume: "factory-agy-gemini", CodexAuthVolume: "factory-codex-auth", CPUs: 4, Memory: "8g", PIDs: 4096}
 	if g.Containers != want {
 		t.Errorf("defaults %+v, want %+v", g.Containers, want)
@@ -145,16 +215,15 @@ func TestGlobalContainers(t *testing.T) {
 }
 
 func TestExampleConfigLoads(t *testing.T) {
-	b, err := os.ReadFile("../../config.example.toml")
+	g, err := ReadGlobal("../../config.example.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := LoadRepo(writeRepo(t, string(b)))
-	if err != nil {
-		t.Fatal(err)
+	if !reflect.DeepEqual(g.Models, DefaultModels()) {
+		t.Errorf("the example's models %+v differ from the defaults %+v", g.Models, DefaultModels())
 	}
-	if !reflect.DeepEqual(r.Models, DefaultRepo().Models) {
-		t.Errorf("the example's models %+v differ from the defaults %+v", r.Models, DefaultRepo().Models)
+	if _, err := g.Repo("/path/to/repo"); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -169,7 +238,7 @@ func TestLoadControlOldLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Cap != 8 || len(c.Limits) != 0 {
+	if len(c.Limits) != 0 {
 		t.Errorf("got %+v", c)
 	}
 }
@@ -223,7 +292,7 @@ func TestUpdateControlConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := UpdateControl(func(c *Control) { c.Cap++ })
+			_, err := UpdateControl(func(c *Control) { c.Refine = append(c.Refine, "r") })
 			errs <- err
 		}()
 	}
@@ -238,8 +307,8 @@ func TestUpdateControlConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Cap != n {
-		t.Errorf("cap %d after %d updates", c.Cap, n)
+	if len(c.Refine) != n {
+		t.Errorf("%d writes after %d updates", len(c.Refine), n)
 	}
 }
 
@@ -276,7 +345,7 @@ func TestUpdateControlReleasesLock(t *testing.T) {
 			fail(t)
 			done := make(chan error, 1)
 			go func() {
-				_, err := UpdateControl(func(c *Control) { c.Cap = 3 })
+				_, err := UpdateControl(func(c *Control) { c.Paused = true })
 				done <- err
 			}()
 			select {
@@ -316,7 +385,7 @@ func TestUpdateControlProcesses(t *testing.T) {
 		}()
 	}
 	for range each {
-		if _, err := UpdateControl(func(c *Control) { c.Cap++ }); err != nil {
+		if _, err := UpdateControl(func(c *Control) { c.Refine = append(c.Refine, "r") }); err != nil {
 			t.Error(err)
 		}
 	}
@@ -325,12 +394,12 @@ func TestUpdateControlProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (procs + 1) * each; c.Cap != want {
-		t.Errorf("cap %d after %d updates", c.Cap, want)
+	if want := (procs + 1) * each; len(c.Refine) != want {
+		t.Errorf("%d writes after %d updates", len(c.Refine), want)
 	}
 }
 
-// TestUpdateControlChild increments the cap $FACTORY_TEST_UPDATE_CHILD times
+// TestUpdateControlChild writes to the control state $FACTORY_TEST_UPDATE_CHILD times
 // when TestUpdateControlProcesses starts it; otherwise it skips.
 func TestUpdateControlChild(t *testing.T) {
 	n, err := strconv.Atoi(os.Getenv(updateChildEnv))
@@ -338,7 +407,7 @@ func TestUpdateControlChild(t *testing.T) {
 		t.Skip("run by TestUpdateControlProcesses")
 	}
 	for range n {
-		if _, err := UpdateControl(func(c *Control) { c.Cap++ }); err != nil {
+		if _, err := UpdateControl(func(c *Control) { c.Refine = append(c.Refine, "r") }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -356,7 +425,7 @@ func TestModelsUses(t *testing.T) {
 		"codex in a model": {edit: func(m *Models) { m.Plan = ModelList{"claude:codex"} }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m := DefaultRepo().Models
+			m := DefaultModels()
 			c.edit(&m)
 			if got := m.Uses("codex"); got != c.want {
 				t.Errorf("Uses(codex) = %v, want %v", got, c.want)

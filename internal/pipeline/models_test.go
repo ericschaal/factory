@@ -125,7 +125,7 @@ func TestReviewModel(t *testing.T) {
 	}{
 		{"one review model: the author's", config.ModelList{"claude:claude-opus-5-5"}, hist(author), nil, "claude:claude-opus-5-5"},
 		{"two review models: not the author's", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}, hist(author), nil, "claude:claude-fable-5-2"},
-		{"no review models: the default", nil, hist(author), nil, config.DefaultRepo().Models.Review.First()},
+		{"no review models: the default", nil, hist(author), nil, config.DefaultModels().Review.First()},
 		{"every author avoided", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4", "claude:claude-fable-5-2"}, hist(author, failover), nil, "claude:claude-fable-5-2"},
 		{"the other model paused: the author's", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}, hist(author), map[string]config.Limit{"agy": {}}, "claude:claude-opus-5-5"},
 	} {

@@ -172,16 +172,16 @@ func TestAgentArgs(t *testing.T) {
 		err  string
 	}{
 		"minimal": {edit: func(*Agent) {}, want: with()},
-		"env, env file and a volume subpath": {
+		"env, a volume subpath and a read-only volume": {
 			edit: func(a *Agent) {
 				a.Env = []string{"ANTHROPIC_API_KEY", "DISABLE_AUTOUPDATER"}
-				a.EnvFile = "/runs/r1/env"
-				a.Mounts = []SubpathMount{{Volume: "factory-auth", Subpath: "gemini", Target: "/home/agent/.gemini"}}
+				a.Mounts = []SubpathMount{{Volume: "factory-auth", Subpath: "gemini", Target: "/home/agent/.gemini"},
+					{Volume: "claude-auth", Target: "/factory/claude-auth", ReadOnly: true}}
 			},
 			want: with(
 				"--env", "ANTHROPIC_API_KEY", "--env", "DISABLE_AUTOUPDATER",
-				"--env-file", "/runs/r1/env",
-				"--mount", "type=volume,src=factory-auth,dst=/home/agent/.gemini,volume-subpath=gemini"),
+				"--mount", "type=volume,src=factory-auth,dst=/home/agent/.gemini,volume-subpath=gemini",
+				"--mount", "type=volume,src=claude-auth,dst=/factory/claude-auth,readonly"),
 		},
 		"labelled with its home": {
 			edit: func(a *Agent) { a.Home = "/Users/x/.factory" },
@@ -190,7 +190,7 @@ func TestAgentArgs(t *testing.T) {
 		"relative home":     {edit: func(a *Agent) { a.Home = "home" }, err: "not an absolute path"},
 		"env value":         {edit: func(a *Agent) { a.Env = []string{"TOKEN=secret"} }, err: "a name only"},
 		"comma in mount":    {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Subpath: "s", Target: "/x,readonly=false"}} }, err: "comma"},
-		"no subpath":        {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Target: "/x"}} }, err: "mount subpath"},
+		"bad subpath":       {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Subpath: "a,b", Target: "/x"}} }, err: "mount subpath"},
 		"relative target":   {edit: func(a *Agent) { a.Mounts = []SubpathMount{{Volume: "v", Subpath: "s", Target: "x"}} }, err: "not an absolute path"},
 		"no limits":         {edit: func(a *Agent) { a.Limits = Limits{} }, err: "every limit"},
 		"no memory limit":   {edit: func(a *Agent) { a.Limits.Memory = "" }, err: "memory"},
@@ -452,7 +452,7 @@ func TestCodexSeedScript(t *testing.T) {
 		"same":                     {run: signIn("r", then), volume: signIn("v", then), want: signIn("v", then)},
 		"the run refreshed":        {run: signIn("r", later), volume: signIn("v", then), want: signIn("r", later)},
 		"the run's is no sign-in":  {run: "{}", volume: signIn("v", then), want: signIn("v", then)},
-		"no sign-in in the volume": {run: signIn("r", later), err: "sign in to codex"},
+		"no sign-in in the volume": {run: signIn("r", later), err: "sign in with factory login codex"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			auth, home := t.TempDir(), filepath.Join(t.TempDir(), "codex-home")

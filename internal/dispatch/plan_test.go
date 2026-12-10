@@ -539,3 +539,34 @@ func TestQueueRequestQueueClearsStaleLabels(t *testing.T) {
 		t.Errorf("backlog = %+v; want %s touchable by refinement", backlog, after.ID)
 	}
 }
+
+// The lead's Approve on a bead with nothing to approve says why: one
+// refinement has not checked yet shows in Needs you once it has, and a
+// queued one is past approving.
+func TestE2EApproveNothingYet(t *testing.T) {
+	h := newHarness(t, 0, true)
+	risk := beadtype.RiskLabel("security")
+	for _, c := range []struct {
+		name           string
+		remove, labels []string
+		want           string
+	}{
+		{"ready, not refined yet", []string{beads.StageImplement}, []string{beads.Ready, risk},
+			"refinement has not checked it yet; it shows in Needs you once it has"},
+		{"queued", nil, []string{risk}, "it is queued already"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id := h.bead(c.name, "x.txt", "x\n")
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: c.remove, Add: c.labels}); err != nil {
+				t.Fatal(err)
+			}
+			msg, err := Approve(h.ctx, h.r, id, "")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Approve: %q, %v; want an error saying %q", msg, err, c.want)
+			}
+			if b := h.show(id); b.Has(beadtype.ApprovedLabel("security")) {
+				t.Errorf("approved: %v", b.Labels)
+			}
+		})
+	}
+}

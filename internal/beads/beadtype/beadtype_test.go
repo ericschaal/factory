@@ -1,6 +1,11 @@
 package beadtype
 
-import "testing"
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestLabelGetters(t *testing.T) {
 	cases := []struct {
@@ -129,5 +134,49 @@ func TestRisks(t *testing.T) {
 	}
 	if RiskLabel("ci-workflows") != AllowWorkflows || RiskLabel("security") != "risk:security" {
 		t.Errorf("RiskLabel: %s %s", RiskLabel("ci-workflows"), RiskLabel("security"))
+	}
+}
+
+// TestDepUnmarshal decodes a dependency in each shape bd gives one: bd list
+// gives the link, bd show the bead depended on.
+func TestDepUnmarshal(t *testing.T) {
+	cases := []struct {
+		name, in string
+		want     Dep
+	}{
+		{name: "bd list link", in: `{"issue_id":"t-b","depends_on_id":"t-a","type":"blocks","created_at":"2026-12-10T12:14:29Z","metadata":"{}"}`, want: Dep{DependsOn: "t-a", Type: "blocks"}},
+		{name: "bd show bead", in: `{"id":"t-a","title":"A","status":"open","priority":2,"issue_type":"task","dependency_type":"blocks"}`, want: Dep{DependsOn: "t-a", Type: "blocks"}},
+		{name: "link wins over bead fields", in: `{"id":"t-x","depends_on_id":"t-a","type":"parent-child","dependency_type":"blocks"}`, want: Dep{DependsOn: "t-a", Type: "parent-child"}},
+		{name: "empty", in: `{}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var got Dep
+			if err := json.Unmarshal([]byte(c.in), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Errorf("Dep = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestDepMarshal keeps the link shape bd list gives.
+func TestDepMarshal(t *testing.T) {
+	out, err := json.Marshal(Dep{DependsOn: "t-a", Type: "blocks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"depends_on_id":"t-a","type":"blocks"}`; string(out) != want {
+		t.Errorf("Marshal = %s, want %s", out, want)
+	}
+}
+
+func TestStatusAll(t *testing.T) {
+	got := strings.Split(StatusAll, ",")
+	want := []string{StatusOpen, StatusInProgress, StatusBlocked, StatusDeferred, StatusClosed}
+	if !slices.Equal(got, want) {
+		t.Errorf("StatusAll = %q, want each status once: %q", StatusAll, want)
 	}
 }

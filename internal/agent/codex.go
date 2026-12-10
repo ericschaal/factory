@@ -196,13 +196,10 @@ func (c *Codex) startIn(ctx context.Context, s Spec) (Run, error) {
 	return startIn(ctx, s, cmd, codexVars, codexHome(&ctr), ctr.seedCodex, exited)
 }
 
-// CodexSignIn says how the lead signs in to Codex in the sign-in volume,
-// with the codex of image. It is a sign-in of the volume's own: a copy of
-// the host's would be superseded by the host's next refresh.
-func CodexSignIn(volume, image string) string {
-	return "sign in to Codex in it with `docker run --rm -it --mount type=volume,src=" + volume + ",dst=" + container.CodexHomeTarget +
-		" " + image + " codex login --device-auth`"
-}
+// CodexSignIn says how the lead signs in to Codex in the sign-in volume. It
+// is a sign-in of the volume's own: a copy of the host's would be
+// superseded by the host's next refresh.
+const CodexSignIn = "sign in with `factory login codex`"
 
 // codexAuth is c's sign-in volume, which a codex run cannot start without:
 // docker would make a missing one, empty.
@@ -215,7 +212,7 @@ func (c *Container) codexAuth(ctx context.Context) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("codex sign-in volume %s does not exist: %s", c.CodexAuth, CodexSignIn(c.CodexAuth, c.Image))
+		return fmt.Errorf("codex sign-in volume %s does not exist: %s", c.CodexAuth, CodexSignIn)
 	}
 	return nil
 }
@@ -230,7 +227,7 @@ func (c *Container) seedCodex(ctx context.Context) error {
 		return err
 	}
 	if err := (container.Docker{}).Run(ctx, args...); err != nil {
-		return fmt.Errorf("making codex's home in the run from the sign-in volume %s (%s): %w", c.CodexAuth, CodexSignIn(c.CodexAuth, c.Image), err)
+		return fmt.Errorf("making codex's home in the run from the sign-in volume %s (%s): %w", c.CodexAuth, CodexSignIn, err)
 	}
 	return nil
 }

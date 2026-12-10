@@ -53,13 +53,12 @@ func TestWriteDigestBeadsError(t *testing.T) {
 		}
 	}
 
-	r := &Repo{
+	r := testRepo(&Repo{
 		Name: "demo",
 		Path: repoDir,
-		Cfg:  config.DefaultRepo(),
 		BD:   &beads.Client{Dir: repoDir, Bin: stub},
 		Log:  log,
-	}
+	}, defaultRepo())
 	var out bytes.Buffer
 	be := &digestAskBackend{answer: "## Shipped\nMerged PR #7.\n\n## In flight\nNone."}
 	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, &out)
@@ -177,14 +176,13 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 			"https://github.com/o/r/pull/11": errors.New("gh: boom"),
 		},
 	}
-	r := &Repo{
+	r := testRepo(&Repo{
 		Name: "demo",
 		Path: dir,
-		Cfg:  config.DefaultRepo(),
 		BD:   &beads.Client{Dir: dir, Bin: stub},
 		GH:   gh,
 		Log:  events.Open(dir, "demo"),
-	}
+	}, defaultRepo())
 	var out bytes.Buffer
 	d := New(&config.Global{}, []*Repo{r}, nil, nil, &out)
 	d.SetNow(func() time.Time { return now })
