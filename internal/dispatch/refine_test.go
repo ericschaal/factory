@@ -428,7 +428,7 @@ func TestApplyRefineRisks(t *testing.T) {
 	covered := contract.Refine{Moves: []contract.Move{{ID: secBead, Action: "ready", Reason: "the goal asks for it", Spec: &contract.Respec{
 		Title: "Rotate signing keys", Description: "desc", Criteria: []string{"c"}, Design: "Out of scope: x", Size: "s",
 		Rating: contract.Rating{Severity: "none", Goal: "sound-code"}, Covered: contract.CoveredRisks{{Risk: "design", Quote: "restructure code"}}}}}}
-	all, err = h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred")
+	all, err = h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		t.Fatal(err)
 	}
