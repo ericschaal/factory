@@ -12,8 +12,9 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   result with its own credentials.
 - **The container is the boundary, so the agent has no rules.** Claude
   Code, agy and Codex run with every permission and no allow or deny lists.
-  The model's sign-in is the one secret that enters (Claude's by env file,
-  agy's and Codex's as a copy of a signed-in volume), and the agent's
+  The model's sign-in is the one secret that enters, each from a docker
+  volume (Claude's long-lived token mounted read-only, since it never
+  refreshes; agy's and Codex's as a copy), and the agent's
   session state lives in the run volume so a later run resumes it
   ([internal/agent/container.go](../internal/agent/container.go)). Confined
   runs, whose allowed commands use the lead's credentials, stay on the host.

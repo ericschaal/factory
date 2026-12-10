@@ -13,10 +13,11 @@ import (
 // SignIn is how one provider's CLI signs in for container runs: where its
 // sign-in is kept, the command that makes it and the one that checks it.
 // The CLIs keep their sign-ins differently, and the runs read them so
-// (docs/containers.md): Claude's is a long-lived token in an env file the
-// runs pass to docker; agy's is a ~/.gemini the runs copy in; Codex's is a
-// home the runs copy in and write back, since its refresh supersedes an old
-// copy. `factory login` and the checks at start hide that difference.
+// (docs/containers.md), each in a docker volume: Claude's is a long-lived
+// token the runs mount read-only; agy's is a ~/.gemini the runs copy in;
+// Codex's is a home the runs copy in and write back, since its refresh
+// supersedes an old copy. `factory login` and the checks at start hide that
+// difference.
 type SignIn struct {
 	Provider string
 	// Volume holds the sign-in, mounted at Target; "" for none.
@@ -24,13 +25,11 @@ type SignIn struct {
 	// Root runs the CLI as root with the agent's home: agy's volume is
 	// written and read as root, as the step that copies it into a run does.
 	Root bool
-	// EnvFile is the host file of KEY=value lines the runs pass to docker
-	// (Claude's token); the check reads it the same way.
-	EnvFile string
 	// Login signs in, interactively; Status exits 0 when signed in.
 	Login, Status []string
 	// Token, for a login that prints a token to keep rather than writing
-	// one: the variable the env file sets.
+	// one (Claude's): the variable runs set from it. The login runs without
+	// the volume, and the pasted token is stored in it.
 	Token string
 }
 
@@ -41,8 +40,8 @@ var Providers = []string{"claude", "agy", "codex"}
 func SignInFor(provider string, c config.Containers) (SignIn, error) {
 	switch provider {
 	case "claude":
-		return SignIn{Provider: provider, EnvFile: c.ClaudeEnvFile, Token: "CLAUDE_CODE_OAUTH_TOKEN",
-			Login: []string{"claude", "setup-token"}, Status: []string{"claude", "auth", "status"}}, nil
+		return SignIn{Provider: provider, Volume: c.ClaudeAuthVolume, Target: container.ClaudeAuthTarget, Token: "CLAUDE_CODE_OAUTH_TOKEN",
+			Login: []string{"claude", "setup-token"}, Status: container.WithClaudeToken("claude", "auth", "status")}, nil
 	case "agy":
 		return SignIn{Provider: provider, Volume: c.AgyAuthVolume, Target: container.AgyHomeTarget, Root: true,
 			Login: []string{"agy", "login", "--no-browser"}, Status: []string{"agy", "login", "--status"}}, nil
@@ -88,24 +87,24 @@ func (s SignIn) args(image, name string, extra, cmd []string, check bool) ([]str
 	if s.Root {
 		args = append(args, "--user", "0", "--env", "HOME=/home/agent")
 	}
-	if s.Volume != "" {
+	switch {
+	case s.Volume != "" && check:
+		args = append(args, "--mount", "type=volume,src="+s.Volume+",dst="+s.Target+",readonly")
+	case s.Volume != "" && s.Token == "":
 		args = append(args, "--mount", "type=volume,src="+s.Volume+",dst="+s.Target)
-	}
-	if s.EnvFile != "" && check {
-		args = append(args, "--env-file", s.EnvFile)
 	}
 	return append(append(args, "--entrypoint", cmd[0], image), cmd[1:]...), nil
 }
 
-// TokenLine is the env file line that keeps token, as the login printed
-// it, for s; an error when token is not one: empty, or with a space or a
+// TokenOf is the token a login printed, as pasted: bare or as
+// VARIABLE=token; an error when it is not one: empty, or with a space or a
 // line break in it.
-func (s SignIn) TokenLine(token string) (string, error) {
-	token = strings.TrimPrefix(strings.TrimSpace(token), s.Token+"=")
+func (s SignIn) TokenOf(pasted string) (string, error) {
+	token := strings.TrimPrefix(strings.TrimSpace(pasted), s.Token+"=")
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
 		return "", errors.New("that is not a token: paste the one line the login printed")
 	}
-	return s.Token + "=" + token + "\n", nil
+	return token, nil
 }
 
 // Used are the providers of Providers that cfgs name a model of, in order.

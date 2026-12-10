@@ -32,6 +32,13 @@ func Home() string {
 	return filepath.Join(d, ".factory")
 }
 
+// LegacyClaudeTokenFile is where Claude's token was kept before it moved
+// into its sign-in volume: factory moves one it finds there.
+func LegacyClaudeTokenFile() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "factory", "claude-oauth-token")
+}
+
 // Global is ~/.factory/config.toml, the factory's only config. What a repo's
 // GitHub settings say (default branch, merge methods, required checks) is
 // read from GitHub, not kept here.
@@ -63,8 +70,9 @@ type Containers struct {
 	// Mirrors holds each repo's bare mirror, the one host folder runs see:
 	// on a Mac the factory Colima profile shares exactly this folder.
 	Mirrors string `toml:"mirrors"`
-	// ClaudeEnvFile holds CLAUDE_CODE_OAUTH_TOKEN=..., Claude's sign-in.
-	ClaudeEnvFile string `toml:"claude_env_file"`
+	// ClaudeAuthVolume is a docker volume holding Claude's long-lived
+	// token, which runs mount read-only.
+	ClaudeAuthVolume string `toml:"claude_auth_volume"`
 	// AgyAuthVolume is a docker volume holding a signed-in ~/.gemini.
 	AgyAuthVolume string `toml:"agy_auth_volume"`
 	// CodexAuthVolume is a docker volume holding a signed-in Codex's
@@ -82,8 +90,8 @@ func (c *Containers) defaults() {
 	if c.Mirrors == "" {
 		c.Mirrors = filepath.Join(home, ".factory", "mirrors")
 	}
-	if c.ClaudeEnvFile == "" {
-		c.ClaudeEnvFile = filepath.Join(home, ".config", "factory", "claude-oauth-token")
+	if c.ClaudeAuthVolume == "" {
+		c.ClaudeAuthVolume = "factory-claude-auth"
 	}
 	if c.AgyAuthVolume == "" {
 		c.AgyAuthVolume = "factory-agy-gemini"
@@ -168,7 +176,7 @@ retro_issues = ""
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.
 # mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
-# claude_env_file = "~/.config/factory/claude-oauth-token"   # CLAUDE_CODE_OAUTH_TOKEN=...
+# claude_auth_volume = "factory-claude-auth"   # docker volume with Claude's token (factory login claude)
 # agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
 # codex_auth_volume = "factory-codex-auth"   # docker volume with a signed-in Codex's auth.json
 # cpus = 4
