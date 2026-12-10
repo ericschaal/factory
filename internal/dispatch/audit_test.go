@@ -91,7 +91,7 @@ func TestE2EAudit(t *testing.T) {
 	if ended := audits(events.AuditEnded); len(ended) != 1 || ended[0].Detail != head {
 		t.Fatalf("audit.ended %+v, want one with the commit %s", ended, head)
 	}
-	own, err := h.bd.ListFull(h.ctx, auditStatuses, pipeline.AuditLabel)
+	own, err := h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestE2EAudit(t *testing.T) {
 	}
 
 	// Close what it filed; 49 merges and its own fix: not due.
-	all, _ := h.bd.ListFull(h.ctx, auditStatuses, pipeline.AuditLabel)
+	all, _ := h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
 	for _, b := range all {
 		if b.Status != beads.StatusClosed {
 			if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {

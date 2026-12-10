@@ -19,7 +19,7 @@ import (
 
 func testContainer() *Container {
 	return &Container{Image: "factory-default", RunID: "r1", Mirror: "/m/repo.git",
-		Limits: container.Limits{CPUs: 2, Memory: "8g", PIDs: 4096}, EnvFile: "/cfg/claude-oauth-token"}
+		Limits: container.Limits{CPUs: 2, Memory: "8g", PIDs: 4096}, ClaudeAuth: "claude-auth"}
 }
 
 const testName = "factory-r1-agent-0123abcd"
@@ -37,8 +37,8 @@ func TestClaudeContainerArgs(t *testing.T) {
 		// None of these reach the container.
 		Dir: "/host/wt", AddDirs: []string{"/host/run"}, PluginDir: "/host/plugin",
 		AllowedTools: []string{"Bash(go test:*)"}, DisallowedTools: []string{"Bash(git push:*)"}}
-	env := []string{"--env", "CLAUDE_CONFIG_DIR", "--env-file", "/cfg/claude-oauth-token", "--workdir", "/work/repo", "factory-default"}
-	claude := []string{"claude", "-p", "--model", "claude-haiku-5-5", "--output-format", "stream-json", "--verbose"}
+	env := []string{"--env", "CLAUDE_CONFIG_DIR", "--mount", "type=volume,src=claude-auth,dst=/factory/claude-auth,readonly", "--workdir", "/work/repo", "factory-default"}
+	claude := []string{"sh", "-c", `CLAUDE_CODE_OAUTH_TOKEN="$(cat /factory/claude-auth/token)" && export CLAUDE_CODE_OAUTH_TOKEN && exec "$@"`, "sh", "claude", "-p", "--model", "claude-haiku-5-5", "--output-format", "stream-json", "--verbose"}
 	for name, c := range map[string]struct {
 		edit func(*Spec)
 		want []string
@@ -81,7 +81,7 @@ func TestClaudeContainerArgs(t *testing.T) {
 
 func TestAgyContainerArgs(t *testing.T) {
 	ctr := testContainer()
-	ctr.EnvFile = ""
+	ctr.ClaudeAuth = ""
 	base := Spec{Model: "gemini-4-carbon-low", SessionID: "c1", Container: ctr, Dir: "/host/wt", AddDirs: []string{"/host/run"}}
 	env := []string{"--env", "AGY_CLI_DISABLE_AUTO_UPDATE",
 		"--mount", "type=volume,src=run-r1,dst=/home/agent/.gemini,volume-subpath=agy-home",
@@ -125,7 +125,7 @@ func TestCodexContainerArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctr := testContainer()
-	ctr.EnvFile = ""
+	ctr.ClaudeAuth = ""
 	base := Spec{Model: "gpt-5.5-codex", Prompt: "go", SessionID: "t1", Container: ctr, LogPath: "/host/runs/r1.log",
 		// None of these reach the container.
 		Dir: "/host/wt", AddDirs: []string{"/host/run"}, PluginDir: plugin}
@@ -176,7 +176,7 @@ func TestCodexRunSeedsAndSaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctr := testContainer()
-	ctr.EnvFile, ctr.CodexAuth, ctr.Inputs = "", "factory-codex-auth", []string{brief}
+	ctr.ClaudeAuth, ctr.CodexAuth, ctr.Inputs = "", "factory-codex-auth", []string{brief}
 	logPath := filepath.Join(dir, "run.log")
 	r, err := (&Codex{}).Start(context.Background(), Spec{Model: "m", Prompt: "go", JSONSchema: `{"type":"object","properties":{"a":{"type":"string"}}}`,
 		Container: ctr, LogPath: logPath})
@@ -359,10 +359,12 @@ func TestKillRemovesTheContainer(t *testing.T) {
 		}
 	}
 	// The run's exit removes the container; Kill does not again.
-	if len(got) != 4 || got[0] != "volume inspect --format {{.Name}} run-r1" ||
-		!strings.HasPrefix(got[1], "run --interactive --rm --name factory-r1-input ") ||
-		!strings.HasPrefix(got[2], "run --rm --init --name "+name+" --label factory.run=r1 ") || rms != 1 ||
-		strings.Contains(got[2], "GH_TOKEN") {
+	// Before it, the run's volume and the sign-in volume are looked for.
+	if len(got) != 5 || got[0] != "volume inspect --format {{.Name}} run-r1" ||
+		got[1] != "volume inspect --format {{.Name}} claude-auth" ||
+		!strings.HasPrefix(got[2], "run --interactive --rm --name factory-r1-input ") ||
+		!strings.HasPrefix(got[3], "run --rm --init --name "+name+" --label factory.run=r1 ") || rms != 1 ||
+		strings.Contains(got[3], "GH_TOKEN") {
 		t.Errorf("docker calls:\n%s", strings.Join(got, "\n"))
 	}
 	if _, err := os.Stat(pidPath); err == nil {
@@ -401,7 +403,7 @@ func TestStartRefuses(t *testing.T) {
 			ran: []string{"volume inspect --format {{.Name}} run-missing-r1"}},
 		"no sign-in volume": {be: &Agy{}, edit: func(c *Container) { c.AgyAuth = "missing-auth" }, err: "missing-auth does not exist",
 			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
-		"no codex sign-in volume": {be: &Codex{}, edit: func(c *Container) { c.CodexAuth = "missing-auth" }, err: "sign in to Codex in it with `docker run --rm -it --mount type=volume,src=missing-auth,dst=/home/agent/.codex factory-default codex login --device-auth`",
+		"no codex sign-in volume": {be: &Codex{}, edit: func(c *Container) { c.CodexAuth = "missing-auth" }, err: "codex sign-in volume missing-auth does not exist: sign in with `factory login codex`",
 			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
 		"codex sign-in volume unnamed": {be: &Codex{}, edit: func(*Container) {}, err: "needs the sign-in volume",
 			ran: []string{"volume inspect --format {{.Name}} run-r1"}},
@@ -577,7 +579,7 @@ done
 if [ "$last" = sleep ]; then trap '' TERM; exec sleep 300; fi
 printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake"}\n' "$sid"
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"%s|%s|%s|%s|%s"}\n' \
-  "$sid" "$(cat /work/.factory/brief.md)" "$CLAUDE_CONFIG_DIR" "$FAKE_TOKEN" "$(pwd)" "${GH_TOKEN:-none}"
+  "$sid" "$(cat /work/.factory/brief.md)" "$CLAUDE_CONFIG_DIR" "$CLAUDE_CODE_OAUTH_TOKEN" "$(pwd)" "${GH_TOKEN:-none}"
 `
 
 const imageAgy = `#!/bin/sh
@@ -695,8 +697,17 @@ func TestContainerRun(t *testing.T) {
 	if err := os.WriteFile(brief, []byte("the brief"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	envFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(envFile, []byte("FAKE_TOKEN=tok\n"), 0o600); err != nil {
+	claudeAuth := "factory-itest-claude-auth-" + suffix
+	t.Cleanup(func() {
+		if err := d.VolumeRemove(context.Background(), claudeAuth); err != nil {
+			t.Error(err)
+		}
+	})
+	store, err := container.ClaudeTokenStoreArgs(fakeImage, claudeAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RunInput(ctx, strings.NewReader("tok\n"), store...); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GH_TOKEN", "secret")
@@ -730,7 +741,7 @@ func TestContainerRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		return &Container{Image: fakeImage, RunID: id, Mirror: mirror, Limits: container.Limits{CPUs: 1, Memory: "256m", PIDs: 128},
-			EnvFile: envFile, AgyAuth: auth, Inputs: []string{brief}}
+			ClaudeAuth: claudeAuth, AgyAuth: auth, Inputs: []string{brief}}
 	}
 
 	t.Run("claude", func(t *testing.T) {
@@ -821,7 +832,7 @@ func TestContainerRun(t *testing.T) {
 		}
 		inAuth(t, "true")
 		ctr := newRun(t, "codex")
-		ctr.EnvFile, ctr.AgyAuth, ctr.CodexAuth = "", "", codexAuth
+		ctr.ClaudeAuth, ctr.AgyAuth, ctr.CodexAuth = "", "", codexAuth
 		run := func(t *testing.T, s Spec) agentrun.Result {
 			t.Helper()
 			s.Model, s.Container, s.JSONSchema, s.LogPath = "m", ctr, `{"type":"object"}`, filepath.Join(t.TempDir(), "run.log")
@@ -837,7 +848,7 @@ func TestContainerRun(t *testing.T) {
 		}
 
 		_, err := (&Codex{}).Start(ctx, Spec{Model: "m", Prompt: "go", Container: ctr, LogPath: filepath.Join(t.TempDir(), "run.log")})
-		if err == nil || !strings.Contains(err.Error(), "has no auth.json") || !strings.Contains(err.Error(), "codex login --device-auth") {
+		if err == nil || !strings.Contains(err.Error(), "has no auth.json") || !strings.Contains(err.Error(), "factory login codex") {
 			t.Fatalf("Start with an empty sign-in volume: %v", err)
 		}
 		// A sign-in as one made in another image leaves it: of another

@@ -134,25 +134,25 @@ func TestPrepareImplementHalfMadeWorkspaceIsNew(t *testing.T) {
 	id := h.bead("Half made", "f.txt", "x\n")
 	b := h.show(id)
 	h.ws.failClone = func(string) error { return errors.New("clone step: killed") }
-	start := func() (*liveRun, *implementJob, error) {
+	start := func() (*liveRun, error) {
 		lr := &liveRun{id: "run-" + id, repo: h.r, bead: b,
 			start: pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1"}}
-		j, _, err := h.d.prepareImplement(h.ctx, lr, pipeline.State{})
-		return lr, j, err
+		_, _, err := h.d.prepareImplement(h.ctx, lr, pipeline.State{})
+		return lr, err
 	}
-	if _, _, err := start(); err == nil {
+	if _, err := start(); err == nil {
 		t.Fatal("the failed clone step went unnoticed")
 	}
 	if !h.ws.exists(beadWS(h.r, id)) {
 		t.Fatal("the failed clone left no volume: the case is not set up")
 	}
 	h.ws.failClone = nil
-	lr, j, err := start()
+	lr, err := start()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !j.In.NewClone || lr.start.Session != "" {
-		t.Errorf("NewClone %v, session %q; want a new clone in a fresh session", j.In.NewClone, lr.start.Session)
+	if lr.start.Session != "" {
+		t.Errorf("session %q; want a fresh session in the new clone", lr.start.Session)
 	}
 }
 
@@ -174,8 +174,8 @@ func applyEnv(t *testing.T, bdScript string) (*Dispatcher, *Repo, *fakeWorkspace
 	ws := newFakeWorkspace(filepath.Join(t.TempDir(), "ws"))
 	n := &fakeNotifier{}
 	var out bytes.Buffer
-	r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin},
-		Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	r := testRepo(&Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin},
+		Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, &config.Repo{})
 	d := New(&config.Global{}, []*Repo{r}, nil, n, &out)
 	d.Workspace = ws
 	d.SetNow(func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) })

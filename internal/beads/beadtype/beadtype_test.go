@@ -1,6 +1,10 @@
 package beadtype
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestLabelGetters(t *testing.T) {
 	cases := []struct {
@@ -129,5 +133,13 @@ func TestRisks(t *testing.T) {
 	}
 	if RiskLabel("ci-workflows") != AllowWorkflows || RiskLabel("security") != "risk:security" {
 		t.Errorf("RiskLabel: %s %s", RiskLabel("ci-workflows"), RiskLabel("security"))
+	}
+}
+
+func TestStatusAll(t *testing.T) {
+	got := strings.Split(StatusAll, ",")
+	want := []string{StatusOpen, StatusInProgress, StatusBlocked, StatusDeferred, StatusClosed}
+	if !slices.Equal(got, want) {
+		t.Errorf("StatusAll = %q, want each status once: %q", StatusAll, want)
 	}
 }

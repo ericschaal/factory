@@ -23,7 +23,6 @@ func TestParseFreeText(t *testing.T) {
 		{[]string{"plan", "fix", "the", "--cap", "parsing"}, func(c cli) bool {
 			return len(c.Plan.Goal) == 4 && c.Plan.Goal[2] == "--cap"
 		}},
-		{[]string{"cap", "3"}, func(c cli) bool { return c.Cap.N == 3 }},
 		{[]string{"hook", "pretool"}, func(cli) bool { return true }},
 		{[]string{"drop", "x"}, func(c cli) bool { return c.Drop.ID == "x" }},
 		{[]string{"doctor", "--colima-yaml"}, func(c cli) bool { return c.Doctor.ColimaYAML }},

@@ -16,7 +16,7 @@ import (
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func policy() Policy {
-	return Policy{Models: config.DefaultRepo().Models, DefaultBranch: "main", MergeMethods: []string{"merge"}, StuckAfter: 24 * time.Hour,
+	return Policy{Models: config.DefaultModels(), DefaultBranch: "main", MergeMethods: []string{"merge"}, StuckAfter: 24 * time.Hour,
 		Backends: map[string]bool{"claude": true, "agy": true}}
 }
 

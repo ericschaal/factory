@@ -52,6 +52,7 @@ type GitHub interface {
 	EmptyCommit(ctx context.Context, branch, head, message string) (string, error)
 	ClosePR(ctx context.Context, number int, comment string) error
 	RerunFailed(ctx context.Context, runID int64) error
+	DefaultBranch(ctx context.Context) (string, error)
 	BranchRules(ctx context.Context, branch string) (*github.Rules, error)
 	Review(ctx context.Context, number int, body string) error
 	ReviewBodies(ctx context.Context, number int) ([]string, error)
@@ -67,7 +68,6 @@ type GitHub interface {
 type Repo struct {
 	Name      string
 	Path      string
-	Cfg       *config.Repo
 	BD        *beads.Client
 	GH        GitHub
 	Git       *gitx.Repo
@@ -77,7 +77,11 @@ type Repo struct {
 	// (gitx.Repo.SyncMirror).
 	Mirror string
 
-	rules *github.Rules // read from GitHub at start and after a refused merge
+	// cfg is the repo's config, swapped when the config file changes.
+	cfg atomic.Pointer[config.Repo]
+	// facts are what GitHub says of the default branch, read at start and
+	// after a refused merge.
+	facts atomic.Pointer[Facts]
 
 	// mainHead is main's head sha and when this process first saw it, read
 	// by the tick and the lead's merge list (mainChecks). It is not kept
@@ -93,16 +97,53 @@ type Repo struct {
 // NewRepo is the repo at path, named after its directory, with its clients.
 func NewRepo(path string, cfg *config.Repo) *Repo {
 	name := filepath.Base(path)
-	return &Repo{Name: name, Path: path, Cfg: cfg,
+	r := &Repo{Name: name, Path: path,
 		BD: &beads.Client{Dir: path}, GH: &github.Client{Dir: path},
 		Git: &gitx.Repo{Dir: path}, Log: events.Open(path, name)}
+	r.SetConfig(cfg)
+	return r
 }
+
+// Config is the repo's config as it is now.
+func (r *Repo) Config() *config.Repo { return r.cfg.Load() }
+
+// SetConfig replaces the repo's config.
+func (r *Repo) SetConfig(c *config.Repo) { r.cfg.Store(c) }
+
+// Facts are what GitHub says of a repo: its default branch and that
+// branch's rules.
+type Facts struct {
+	Branch string
+	Rules  github.Rules
+}
+
+// Branch is the repo's default branch, where PRs go and merge; "" until
+// LoadRules has read it.
+func (r *Repo) Branch() string {
+	if f := r.facts.Load(); f != nil {
+		return f.Branch
+	}
+	return ""
+}
+
+// RequiredChecks are the checks the default branch's rules require; none
+// means every check on the PR.
+func (r *Repo) RequiredChecks() []string {
+	if f := r.facts.Load(); f != nil {
+		return f.Rules.RequiredChecks
+	}
+	return nil
+}
+
+// SetFacts sets what GitHub says of the repo, for tests and LoadRules.
+func (r *Repo) SetFacts(f Facts) { r.facts.Store(&f) }
 
 // Tunables. They are constants of the design, not settings.
 const (
 	DefaultInterval = 45 * time.Second
 	DefaultTimeout  = 45 * time.Minute
 	StuckAfter      = 24 * time.Hour
+	MaxReviewRounds = 3               // review rounds on one PR before the bead goes to the lead
 	LimitProbe      = time.Hour       // retry after a usage limit with no reset time
 	LimitCheck      = 5 * time.Minute // probe a provider at its usage limit for an early reset
 	actorDispatcher = "factory-dispatcher"
@@ -110,9 +151,14 @@ const (
 
 // Dispatcher runs the loop.
 type Dispatcher struct {
-	Global   *config.Global
-	Repos    []*Repo
-	Backends map[string]agent.Backend // by provider, the prefix of a pinned model id
+	global atomic.Pointer[config.Global]
+	// ConfigFile, when set, is read again on a tick after it changes
+	// (reload); "" keeps the config the dispatcher was made with.
+	ConfigFile   string
+	configStamp  time.Time
+	configFailed string // the last reload error, logged once
+	Repos        []*Repo
+	Backends     map[string]agent.Backend // by provider, the prefix of a pinned model id
 	// Workspace is where unconfined runs (implement, review, refine) work.
 	Workspace Workspace
 	Notifier  notify.Notifier
@@ -120,7 +166,12 @@ type Dispatcher struct {
 
 	Interval time.Duration
 	Timeout  time.Duration
-	Control  config.ControlFile // pause, cap and usage limits
+	// reviewRounds is MaxReviewRounds, lowered by tests.
+	reviewRounds int
+	// factorySlug is the factory's own GitHub repo, where the retro files
+	// (sourceSlug); tests set their own.
+	factorySlug string
+	Control     config.ControlFile // pause, cap and usage limits
 	// Tracker finds the repo whose backlog takes the retro's beads; nil is
 	// the gh CLI.
 	Tracker Tracker
@@ -162,16 +213,23 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	if out == nil {
 		out = io.Discard
 	}
-	d := &Dispatcher{Global: g, Repos: repos, Backends: backends, Notifier: n, Out: out,
-		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(),
+	d := &Dispatcher{Repos: repos, Backends: backends, Notifier: n, Out: out,
+		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
 		mainRed:        map[string]bool{},
 		planning:       map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
+	d.SetGlobal(g)
 	d.SetNow(time.Now)
 	return d
 }
+
+// Global is the factory config as it is now.
+func (d *Dispatcher) Global() *config.Global { return d.global.Load() }
+
+// SetGlobal replaces the factory config.
+func (d *Dispatcher) SetGlobal(g *config.Global) { d.global.Store(g) }
 
 // Now is the dispatcher's clock: time.Now unless SetNow replaced it.
 func (d *Dispatcher) Now() time.Time {
@@ -234,8 +292,8 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	if err := d.sweepWorkspaces(ctx); err != nil {
 		return fmt.Errorf("cleaning up after stopped runs: %w", err)
 	}
-	for _, r := range d.Repos {
-		d.loadRules(ctx, r)
+	if err := d.awaitFacts(ctx); err != nil {
+		return nil // stopped while waiting
 	}
 	replies := d.Notifier.Replies(ctx)
 	t := time.NewTicker(d.Interval)
@@ -266,40 +324,72 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // every model of a list takes runs, so one the dispatcher cannot start would
 // fail every run sent to it.
 func (d *Dispatcher) checkBackends() error {
-	for _, r := range d.Repos {
-		for key, list := range r.Cfg.Models.Roles() {
-			for _, m := range list {
-				if _, _, err := d.backend(m); err != nil {
-					return fmt.Errorf("%s: models.%s: %w", r.Name, key, err)
-				}
+	return d.checkModels(d.Global().Models)
+}
+
+// checkModels refuses models naming a provider with no backend.
+func (d *Dispatcher) checkModels(m config.Models) error {
+	for key, list := range m.Roles() {
+		for _, id := range list {
+			if _, _, err := d.backend(id); err != nil {
+				return fmt.Errorf("models.%s: %w", key, err)
 			}
 		}
 	}
 	return nil
 }
 
-func (d *Dispatcher) loadRules(ctx context.Context, r *Repo) {
-	if err := r.LoadRules(ctx); err != nil {
-		d.logf("%s: could not read branch rules, using config: %v", r.Name, err)
+// awaitFacts reads every repo's facts from GitHub before the first tick, and
+// tries again each interval while GitHub cannot be reached: runs need the
+// default branch. It fails only when ctx ends.
+func (d *Dispatcher) awaitFacts(ctx context.Context) error {
+	for {
+		missing := 0
+		for _, r := range d.Repos {
+			if r.Branch() != "" {
+				continue
+			}
+			if err := r.LoadRules(ctx); err != nil {
+				missing++
+				d.logf("%s: could not read the default branch and its rules from GitHub, trying again in %s: %v", r.Name, d.Interval, err)
+			}
+		}
+		if missing == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d.Interval):
+		}
 	}
 }
 
-// LoadRules reads the default branch's rules from GitHub. On an error the
-// previous rules, or the config, stay in force.
+func (d *Dispatcher) loadRules(ctx context.Context, r *Repo) {
+	if err := r.LoadRules(ctx); err != nil {
+		d.logf("%s: could not read branch rules, keeping the ones read before: %v", r.Name, err)
+	}
+}
+
+// LoadRules reads the repo's default branch and its rules from GitHub. On an
+// error the facts read before stay in force.
 func (r *Repo) LoadRules(ctx context.Context) error {
-	rules, err := r.GH.BranchRules(ctx, r.Cfg.Repo.DefaultBranch)
+	branch, err := r.GH.DefaultBranch(ctx)
 	if err != nil {
 		return err
 	}
-	r.rules = rules
+	rules, err := r.GH.BranchRules(ctx, branch)
+	if err != nil {
+		return err
+	}
+	r.SetFacts(Facts{Branch: branch, Rules: *rules})
 	return nil
 }
 
 // policy builds the pipeline policy for a repo. Merge methods come from the
-// config (written by factory init from the branch rules), refreshed by the
-// rules read at start, never a hardcoded method.
+// branch rules GitHub gave, never a hardcoded method.
 func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
-	p := r.policy(d.Global.AutoMerge)
+	p := r.policy(d.Global().AutoMerge)
 	p.Backends = make(map[string]bool, len(d.Backends))
 	for provider := range d.Backends {
 		p.Backends[provider] = true
@@ -309,17 +399,14 @@ func (d *Dispatcher) policy(r *Repo) pipeline.Policy {
 
 func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	p := pipeline.Policy{
-		Models:        r.Cfg.Models,
-		DefaultBranch: r.Cfg.Repo.DefaultBranch,
+		Models:        r.Config().Models,
+		DefaultBranch: r.Branch(),
 		AutoMerge:     autoMerge,
-		MergeMethods:  r.Cfg.Repo.MergeMethods,
 		StuckAfter:    StuckAfter,
 	}
-	if r.rules != nil {
-		p.MergeQueue = r.rules.MergeQueue
-		if len(r.rules.MergeMethods) > 0 {
-			p.MergeMethods = r.rules.MergeMethods
-		}
+	if f := r.facts.Load(); f != nil {
+		p.MergeQueue = f.Rules.MergeQueue
+		p.MergeMethods = f.Rules.MergeMethods
 	}
 	return p
 }
@@ -331,10 +418,11 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	// Runs that ended are applied first: a usage limit one hit must hold
 	// in the control state the starts below read.
 	d.superviseRuns(ctx)
+	d.reload()
 	ctrl, err := d.Control.Load()
 	if err != nil {
 		d.logf("control state: %v", err)
-		ctrl = &config.Control{Cap: 1}
+		ctrl = &config.Control{}
 	}
 	d.probeLimits(ctx, ctrl)
 	d.resumeAfterLimit(ctrl)
@@ -485,7 +573,7 @@ func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
 		return l.Model
 	}
 	for _, r := range d.Repos {
-		for _, list := range r.Cfg.Models.Roles() {
+		for _, list := range r.Config().Models.Roles() {
 			for _, id := range list {
 				if pipeline.Covers(scope, l, id) {
 					return id

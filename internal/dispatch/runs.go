@@ -140,7 +140,7 @@ func (d *Dispatcher) liveIn(r *Repo) []*liveRun {
 
 // freeSlots returns the free run slots globally and in r, counting both live
 // bead runs and planning rounds.
-func (d *Dispatcher) freeSlots(r *Repo, ctrl *config.Control) pipeline.Slots {
+func (d *Dispatcher) freeSlots(r *Repo) pipeline.Slots {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	inRepo := 0
@@ -154,14 +154,14 @@ func (d *Dispatcher) freeSlots(r *Repo, ctrl *config.Control) pipeline.Slots {
 		planInRepo = 1
 	}
 	return pipeline.Slots{
-		Global: ctrl.Cap - len(d.runs) - len(d.planning),
-		Repo:   d.Global.RepoCap - inRepo - planInRepo,
+		Global: d.Global().Cap - len(d.runs) - len(d.planning),
+		Repo:   d.Global().RepoCap - inRepo - planInRepo,
 	}
 }
 
 // hasFreeSlot reports whether a run slot is free globally and in r.
-func (d *Dispatcher) hasFreeSlot(r *Repo, ctrl *config.Control) bool {
-	s := d.freeSlots(r, ctrl)
+func (d *Dispatcher) hasFreeSlot(r *Repo) bool {
+	s := d.freeSlots(r)
 	return s.Global > 0 && s.Repo > 0
 }
 
