@@ -8,6 +8,7 @@ import {
   groupShaping,
   nextToLand,
   orderLater,
+  relationLabels,
   relationOf,
   selectedGoals,
   stageIndex,
@@ -89,7 +90,7 @@ test("compareQueued orders by API place, then compareBeads", () => {
   );
 });
 
-test("relationOf highlights waitsOn and unlocks and dims others", () => {
+test("relationOf labels prerequisites and dependents within the same repo", () => {
   const active = {
     repo: "app",
     bead: bead("mid", {
@@ -98,13 +99,13 @@ test("relationOf highlights waitsOn and unlocks and dims others", () => {
     }),
   };
   assert.equal(relationOf({ repo: "app", id: "mid" }, null), "");
-  assert.equal(relationOf({ repo: "app", id: "mid" }, { repo: "app", bead: bead("solo") }), "");
-  assert.equal(relationOf({ repo: "app", id: "mid" }, active), "focus");
-  assert.equal(relationOf({ repo: "app", id: "pre" }, active), "waits");
-  assert.equal(relationOf({ repo: "app", id: "post" }, active), "unlocks");
-  assert.equal(relationOf({ repo: "app", id: "other" }, active), "dim");
-  // Same id in another repo is dimmed, never linked across repos.
-  assert.equal(relationOf({ repo: "other-repo", id: "pre" }, active), "dim");
+  assert.equal(relationOf({ repo: "app", id: "mid" }, active), "");
+  const prerequisite = relationOf({ repo: "app", id: "pre" }, active);
+  const dependent = relationOf({ repo: "app", id: "post" }, active);
+  assert.equal(prerequisite && relationLabels[prerequisite], "Needed first");
+  assert.equal(dependent && relationLabels[dependent], "Waits on it");
+  assert.equal(relationOf({ repo: "app", id: "other" }, active), "");
+  assert.equal(relationOf({ repo: "other-repo", id: "pre" }, active), "");
 });
 
 test("orderLater puts stale beads first, oldest updated first", () => {
@@ -193,30 +194,27 @@ test("groupShaping folds a bead under the blocker most beads wait on, not the fi
   );
 });
 
-test("waitGroupRelation highlights a folded group when hovering its blocker", () => {
+test("waitGroupRelation labels a group for its blocker and its members", () => {
   const blocker = { id: "b-lint", title: "Turn on gocognit" };
   const { groups } = groupShaping([
     { repo: "app", bead: bead("w1", { column: "shaping", waitsOn: [blocker] }) },
     { repo: "app", bead: bead("w2", { column: "shaping", waitsOn: [blocker] }) },
   ]);
   const g = groups[0];
-  const activeBlocker = {
-    repo: "app",
-    bead: bead("b-lint", {
-      column: "building",
-      unlocks: [
-        { id: "w1", title: "w1" },
-        { id: "w2", title: "w2" },
-      ],
-    }),
-  };
+  const activeBlocker = { repo: "app", bead: bead(blocker.id, { column: "building" }) };
   const unrelated = {
     repo: "app",
     bead: bead("other", { unlocks: [{ id: "x", title: "x" }] }),
   };
   assert.equal(waitGroupRelation(g, null), "");
   assert.equal(waitGroupRelation(g, activeBlocker), "unlocks");
-  assert.equal(waitGroupRelation(g, unrelated), "dim");
+  assert.equal(waitGroupRelation(g, g.items[0]), "waits");
+  assert.equal(waitGroupRelation(g, { ...g.items[0], repo: "other" }), "");
+  assert.equal(waitGroupRelation(g, unrelated), "");
+  assert.equal(waitGroupRelation(g, {
+    repo: "app",
+    bead: bead("outside", { waitsOn: [{ id: "w2", title: "w2" }] }),
+  }), "waits");
 });
 
 test("nextToLand names the next bead to merge, else the next to start, else null", () => {

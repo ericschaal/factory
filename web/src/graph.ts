@@ -1,6 +1,11 @@
 import type { Bead, Goal, Ref, RepoBeads } from "./api";
 
-export type Relation = "" | "focus" | "waits" | "unlocks" | "dim";
+export const relationLabels = {
+  waits: "Needed first",
+  unlocks: "Waits on it",
+} as const;
+
+export type Relation = "" | keyof typeof relationLabels;
 
 export function waitsOnText(refs: Ref[] | undefined): { lead: string; more: number } {
   if (!refs?.length) return { lead: "", more: 0 };
@@ -40,15 +45,10 @@ export function compareQueued(a: Bead, b: Bead): number {
 }
 
 export function relationOf(target: { repo: string; id: string }, active: { repo: string; bead: Bead } | null): Relation {
-  if (!active) return "";
-  const waits = active.bead.waitsOn ?? [];
-  const unlocks = active.bead.unlocks ?? [];
-  if (!waits.length && !unlocks.length) return "";
-  if (target.repo !== active.repo) return "dim";
-  if (target.id === active.bead.id) return "focus";
-  if (waits.some((r) => r.id === target.id)) return "waits";
-  if (unlocks.some((r) => r.id === target.id)) return "unlocks";
-  return "dim";
+  if (!active || target.repo !== active.repo || target.id === active.bead.id) return "";
+  if (active.bead.waitsOn?.some((r) => r.id === target.id)) return "waits";
+  if (active.bead.unlocks?.some((r) => r.id === target.id)) return "unlocks";
+  return "";
 }
 
 // Beads in Later show stale ones first (oldest updated first), then the rest.
@@ -150,12 +150,13 @@ export function waitGroupRelation<T extends { repo: string; bead: Bead }>(
   group: WaitGroup<T>,
   active: { repo: string; bead: Bead } | null,
 ): Relation {
-  if (!active) return "";
+  if (!active || group.repo !== active.repo) return "";
+  if (group.blocker.id === active.bead.id) return "unlocks";
+  if (group.items.some((it) => it.bead.id === active.bead.id)) return "waits";
   const rels = group.items.map((it) => relationOf({ repo: it.repo, id: it.bead.id }, active));
-  if (rels.includes("focus")) return "focus";
   if (rels.includes("unlocks")) return "unlocks";
   if (rels.includes("waits")) return "waits";
-  return rels[0] ?? "";
+  return "";
 }
 
 export type NextUp<T> = { kind: "merge" | "start"; item: T };
