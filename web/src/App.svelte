@@ -1,6 +1,6 @@
 <script lang="ts">
   import Button from "./Button.svelte";
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
     compareBeads,
@@ -18,6 +18,8 @@
   import BeadCard from "./BeadCard.svelte";
   import CardAct from "./CardAct.svelte";
   import Panel from "./Panel.svelte";
+  import { fly } from "svelte/transition";
+  import { toastTimeout } from "./toast";
 
   type StripCol = "shaping" | "queued" | "building" | "done" | "later";
   type Item = { repo: string; bead: Bead };
@@ -41,6 +43,8 @@
   let live = $state(false);
   let repo = $state("all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+  let destroyed = false;
   let opened = $state<{ repo: string; id: string } | null>(null);
   let hovered = $state<{ repo: string; id: string } | null>(null);
   let picked = $state<StripCol | null>(null);
@@ -81,10 +85,11 @@
       res = await call();
     } catch (e) {
       moved(r, id, { failed: String(e) });
+      say(String(e), true);
       return;
     }
     moved(r, id, { answer: res });
-    if (!res.error) say(res.message ?? "");
+    say(res.message ?? res.error ?? "", !!res.error);
   }
 
   // A refusal stays on its card until the lead turns from the bead.
@@ -182,7 +187,6 @@
   // Dropping the stale beads in Later asks once more, naming how many it closes.
   let droppingStale = $state(false);
   let busyStale = $state(false);
-  // Each card is marked while they go; the banner says how it went.
   async function dropStale(stale: Item[]) {
     busyStale = true;
     for (const it of stale) moved(it.repo, it.bead.id, { act: "drop" });
@@ -195,11 +199,31 @@
     const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
     marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
     busyStale = droppingStale = false;
-    say(res.message ?? res.error ?? "", !!res.error);
+    say(res.message ?? res.error ?? "", !!res.error || !!res.failed?.length);
+  }
+
+  function dismissNote() {
+    clearTimeout(noteTimer);
+    noteTimer = undefined;
+    note = null;
   }
 
   function say(text: string, bad = false) {
-    note = text ? { text, bad } : null;
+    if (destroyed || !text) return;
+    clearTimeout(noteTimer);
+    note = { text, bad };
+    const timeout = toastTimeout(bad);
+    noteTimer = timeout === null ? undefined : setTimeout(dismissNote, timeout);
+  }
+
+  onDestroy(() => {
+    destroyed = true;
+    clearTimeout(noteTimer);
+  });
+
+  function toastTransition(node: Element) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return fly(node, { y: 8, duration: reduced ? 0 : 160 });
   }
 </script>
 
@@ -318,10 +342,10 @@
     <p class="banner bad">{r.name}: {r.error}</p>
   {/each}
   {#if note}
-    <p class="banner" class:bad={note.bad} role="status">
-      <span>{note.text}</span>
-      <Button variant="quiet" onclick={() => (note = null)} aria-label="Dismiss">✕</Button>
-    </p>
+    <div class="toast" class:bad={note.bad} transition:toastTransition>
+      <span role={note.bad ? "alert" : "status"}>{note.text}</span>
+      <Button variant="quiet" onclick={dismissNote} aria-label="Dismiss message">✕</Button>
+    </div>
   {/if}
 
   <nav class="strip" class:narrow={opened} aria-label="Pipeline">
