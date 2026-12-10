@@ -22,9 +22,9 @@ code { font-size: 13px; }
 
 header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
 h1 { font-size: 16px; margin: 0; white-space: nowrap; }
-.header-right { margin-inline-start: auto; display: flex; align-items: center; gap: 16px; }
+.header-right { margin-inline-start: auto; max-width: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 16px; }
 label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
-input.search { font: inherit; width: 220px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; background: var(--panel); color: var(--ink); }
+input.search { font: inherit; width: 220px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; background: var(--panel); color: var(--ink); }
 input.search::placeholder { color: var(--muted); }
 .live { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
