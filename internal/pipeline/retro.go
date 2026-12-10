@@ -10,25 +10,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/schema"
 )
 
 // The daily retro reads the event logs of every repo the factory serves for
-// friction that recurs, and files what it finds as issues on the factory's
-// own repo. Code decides everything here; the model only names the patterns
-// in a summary it is given and writes their issues.
+// friction that recurs, and files what it finds as unready beads in the
+// factory repo's own backlog, for refinement to shape. Code decides
+// everything here; the model only names the patterns in a summary it is
+// given and says what happened.
 const (
 	// RetroEvery is how long after the newest retro marker the next retro is due.
 	RetroEvery = 24 * time.Hour
 	// RetroWindow is how far back the retro reads: enough to see a pattern.
 	RetroWindow = 7 * 24 * time.Hour
-	// RetroLabel marks the retro's issues.
+	// RetroLabel marks the retro's beads.
 	RetroLabel = "retro"
-	// RetroKeepClosed is how long a closed retro issue keeps its pattern from
-	// being filed again: the lead closed it as fixed or as not worth it.
-	RetroKeepClosed = 14 * 24 * time.Hour
 	// RetroCostly is what a bead must cost in the window to count as friction
 	// on cost alone.
 	RetroCostly = 5.0
@@ -54,7 +52,7 @@ var noted = map[string]bool{
 }
 
 // RetroRepo is one repo's event log for the retro. Public says whether its
-// titles and details may go into the factory's public tracker; a private
+// titles and details may go into the factory repo's backlog; a private
 // repo shows only counts, under a made-up name.
 type RetroRepo struct {
 	Name   string
@@ -270,25 +268,26 @@ func RetroSummary(items []RetroItem) string {
 	return b.String()
 }
 
-// RetroIssue is one of the retro's own issues, read back from GitHub.
-type RetroIssue struct {
-	Number   int
-	Title    string
-	Body     string
-	Open     bool
-	ClosedAt time.Time
-	URL      string
-	Key      string    // the pattern it tracks, from its marker
-	Last     time.Time // its newest retro marker, in its body or a comment
-	// Cited is every item the issue and its retro comments already name.
+// RetroBead is one of the retro's own beads, read back from the factory
+// repo's backlog.
+type RetroBead struct {
+	ID          string
+	Title       string
+	Description string
+	Open        bool
+	ClosedAt    time.Time
+	Key         string    // the pattern it tracks, from its marker
+	Last        time.Time // its newest retro marker, in its description or a comment
+	// Cited is every item the bead and its retro comments already name.
 	Cited map[string]bool
 }
 
-// retroMarker ends every issue body and comment the retro writes. It is how
-// the retro finds its own work again: the pattern's key and when it wrote.
+// retroMarker ends every bead description and comment the retro writes. It
+// is how the retro finds its own work again: the pattern's key and when it
+// wrote.
 var (
 	retroMarker = regexp.MustCompile(`<!-- factory-retro key=([a-z0-9-]+) at=(\S+) -->`)
-	// retroCited is the line that lists the items an issue or comment cites.
+	// retroCited is the line that lists the items a bead or comment cites.
 	retroCited = regexp.MustCompile(`(?m)^Items: (.*)$`)
 )
 
@@ -296,49 +295,58 @@ func marker(key string, at time.Time) string {
 	return fmt.Sprintf("<!-- factory-retro key=%s at=%s -->", key, at.UTC().Format(time.RFC3339))
 }
 
-// RetroIssues reads the retro's issues from gh's list: each one's key and
-// newest marker, and the newest marker of all, when the last retro ran.
-// Only markers in the issue's body or its author's comments count.
-func RetroIssues(list []ghtype.Issue) (out []RetroIssue, last time.Time) {
-	for _, is := range list {
-		ri, ok := parseRetroIssue(is)
+// RetroComments reports whether the retro needs a bead's comments: an open
+// one takes more evidence, and a bead closed within the window may hold the
+// newest marker. A comment on a bead closed before that is older than
+// anything the window reads.
+func RetroComments(b beadtype.Bead, now time.Time) bool {
+	return b.Status != beadtype.StatusClosed || now.Sub(b.ClosedAt) < RetroWindow
+}
+
+// RetroBeads reads the retro's beads from the beads labelled RetroLabel and
+// the comments read for them, by bead id: each one's key and newest marker,
+// and the newest marker of all, when the last retro ran. Only markers in the
+// description or in comments by ActorRetro count; a bead with none was
+// labelled by hand.
+func RetroBeads(list []beadtype.Bead, comments map[string][]beadtype.Note) (out []RetroBead, last time.Time) {
+	for _, b := range list {
+		rb, ok := parseRetroBead(b, comments[b.ID])
 		if !ok {
-			continue // labelled by hand, not the retro's
+			continue
 		}
-		if ri.Last.After(last) {
-			last = ri.Last
+		if rb.Last.After(last) {
+			last = rb.Last
 		}
-		out = append(out, ri)
+		out = append(out, rb)
 	}
 	return out, last
 }
 
-func parseRetroIssue(is ghtype.Issue) (RetroIssue, bool) {
-	ri := RetroIssue{
-		Number:   is.Number,
-		Title:    is.Title,
-		Body:     is.Body,
-		Open:     is.State == "OPEN",
-		ClosedAt: is.ClosedAt,
-		URL:      is.URL,
-		Cited:    map[string]bool{},
+func parseRetroBead(b beadtype.Bead, notes []beadtype.Note) (RetroBead, bool) {
+	rb := RetroBead{
+		ID:          b.ID,
+		Title:       b.Title,
+		Description: b.Description,
+		Open:        b.Status != beadtype.StatusClosed,
+		ClosedAt:    b.ClosedAt,
+		Cited:       map[string]bool{},
 	}
-	ri.scanText(is.Body)
-	for _, c := range is.Comments {
-		if c.Author.Login == is.Author.Login {
-			ri.scanText(c.Body)
+	rb.scanText(b.Description)
+	for _, n := range notes {
+		if n.Author == ActorRetro {
+			rb.scanText(n.Text)
 		}
 	}
-	return ri, ri.Key != ""
+	return rb, rb.Key != ""
 }
 
-func (ri *RetroIssue) scanText(s string) {
-	if ri.Cited == nil {
-		ri.Cited = map[string]bool{}
+func (rb *RetroBead) scanText(s string) {
+	if rb.Cited == nil {
+		rb.Cited = map[string]bool{}
 	}
 	for _, m := range retroCited.FindAllStringSubmatch(s, -1) {
 		for _, id := range strings.Split(m[1], ", ") {
-			ri.Cited[strings.TrimSpace(id)] = true
+			rb.Cited[strings.TrimSpace(id)] = true
 		}
 	}
 	for _, m := range retroMarker.FindAllStringSubmatch(s, -1) {
@@ -346,40 +354,48 @@ func (ri *RetroIssue) scanText(s string) {
 		if err != nil {
 			continue
 		}
-		if ri.Key == "" {
-			ri.Key = m[1]
+		if rb.Key == "" {
+			rb.Key = m[1]
 		}
-		if at.After(ri.Last) {
-			ri.Last = at
+		if at.After(rb.Last) {
+			rb.Last = at
 		}
 	}
 }
 
-// RetroSince is the issues the retro wrote to after since, newest first.
-func RetroSince(issues []RetroIssue, since time.Time) []RetroIssue {
-	var out []RetroIssue
-	for _, is := range issues {
-		if is.Last.After(since) {
-			out = append(out, is)
+// KeepRetroTrail is a retro bead's new description with the old one's
+// Items lines and retro markers added at its end when the new text lacks
+// them, so a bead refinement reshapes is still the retro's: the next run
+// finds its key, its cited items and when it was written.
+func KeepRetroTrail(old, shaped string) string {
+	var trail []string
+	for _, re := range []*regexp.Regexp{retroCited, retroMarker} {
+		for _, m := range re.FindAllString(old, -1) {
+			if !strings.Contains(shaped, m) && !slices.Contains(trail, m) {
+				trail = append(trail, m)
+			}
 		}
 	}
-	slices.SortStableFunc(out, func(a, b RetroIssue) int { return b.Last.Compare(a.Last) })
-	return out
+	if len(trail) == 0 {
+		return shaped
+	}
+	return strings.TrimRight(shaped, "\n") + "\n\n" + strings.Join(trail, "\n")
 }
 
 // RetroDue reports whether a retro should run: none ran within RetroEvery.
 func RetroDue(last, now time.Time) bool { return now.Sub(last) >= RetroEvery }
 
-// RetroIssuesSummary renders the retro's issues for the model: open ones it
-// may add to, recently closed ones it must not file again.
-func RetroIssuesSummary(issues []RetroIssue, now time.Time) string {
+// RetroBeadsSummary renders the retro's beads for the model: open ones it
+// may add to, and ones closed within the window, which it files again only
+// on friction newer than the close.
+func RetroBeadsSummary(rbs []RetroBead, now time.Time) string {
 	var b strings.Builder
-	for _, is := range issues {
+	for _, rb := range rbs {
 		switch {
-		case is.Open:
-			fmt.Fprintf(&b, "- #%d open key=%s %q\n    %s\n", is.Number, is.Key, is.Title, clip(retroMarker.ReplaceAllString(is.Body, ""), 500))
-		case now.Sub(is.ClosedAt) < RetroKeepClosed:
-			fmt.Fprintf(&b, "- #%d closed by the lead key=%s %q\n", is.Number, is.Key, is.Title)
+		case rb.Open:
+			fmt.Fprintf(&b, "- %s open key=%s %q\n    %s\n", rb.ID, rb.Key, rb.Title, clip(retroMarker.ReplaceAllString(rb.Description, ""), 500))
+		case now.Sub(rb.ClosedAt) < RetroWindow:
+			fmt.Fprintf(&b, "- %s closed %s key=%s %q\n", rb.ID, rb.ClosedAt.UTC().Format("2006-01-02"), rb.Key, rb.Title)
 		}
 	}
 	if b.Len() == 0 {
@@ -388,16 +404,16 @@ func RetroIssuesSummary(issues []RetroIssue, now time.Time) string {
 	return b.String()
 }
 
-// RetroFinding is one pattern as the model reports it (skills/retro). Issue 0
-// files a new issue from the rest; otherwise the finding adds its items to
-// that issue and the rest is ignored.
+// RetroFinding is one pattern as the model reports it (skills/retro). An
+// empty Bead files a new bead from the rest; otherwise the finding adds its
+// items to that bead and the rest is ignored.
 type RetroFinding struct {
 	Key     string   `json:"key" pattern:"^[a-z0-9][a-z0-9-]{2,39}$" desc:"A short kebab-case name for the pattern, such as review-rounds-on-most-beads. Keep it stable: the same pattern gets the same key tomorrow."`
-	Issue   int      `json:"issue,omitempty" min:"0" desc:"0 for a new issue; else the number of the open retro issue that tracks the pattern, and the fields after items are ignored, since code writes the comment."`
+	Bead    string   `json:"bead,omitempty" desc:"Empty for a new bead; else the id of the open retro bead that tracks the pattern, and the fields after items are ignored, since code writes the comment."`
 	Items   []string `json:"items" min:"1" desc:"The ids of the friction lines that show the pattern, at least one of them NEW."`
-	Title   string   `json:"title,omitempty" desc:"What goes wrong, in a sentence a person scanning issues understands."`
-	Problem string   `json:"problem,omitempty" desc:"What happens and what it costs, in two or three sentences, with the numbers from the lines, in the words of the notes where they say why."`
-	Check   string   `json:"check,omitempty" desc:"How to tell next week that a fix worked, in terms of these lines: which friction should drop, and on what kind of bead."`
+	Title   string   `json:"title,omitempty" desc:"What happens, in a sentence a person scanning the backlog understands."`
+	Problem string   `json:"problem,omitempty" desc:"What happened and what it cost, in two or three sentences, with the numbers from the lines and in the words of the notes. No cause and no fix."`
+	Check   string   `json:"check,omitempty" desc:"How to tell next week that the pattern is gone, in terms of these lines: which friction should drop, and on what kind of bead."`
 }
 
 // RetroAnswer is what the retro skill returns.
@@ -408,34 +424,49 @@ type RetroAnswer struct {
 // RetroSchema is the JSON Schema the retro's answer must match.
 var RetroSchema = schema.For[RetroAnswer]()
 
-// RetroAction is a finding the dispatcher files: a new issue when Issue is 0,
-// else a comment on it. Body ends with the marker. A comment is written by
-// code, not the model: the new items the issue does not name yet, so it
-// never restates the issue.
+// ActorRetro files the retro's beads and comments, so the next retro finds
+// its own markers and refinement may close the beads as the factory's own.
+const ActorRetro = "factory-retro"
+
+// RetroAction is a finding the dispatcher files: a new bead when Bead is
+// "", else a comment on it. Body ends with the marker. A comment is written
+// by code, not the model: the new items the bead does not name yet, so it
+// never restates the bead. Related is the closed retro bead a new one
+// follows, "" for none.
 type RetroAction struct {
-	Issue      int
+	Bead       string
 	Key, Title string
 	Body       string
 	Items      []string
-	IssueTitle string // the title of the issue commented on
-	IssueURL   string
+	Related    string
+}
+
+// Spec is the new bead an action files: an unready task in the backlog,
+// for refinement to shape.
+func (a RetroAction) Spec() beadtype.Spec {
+	s := beadtype.Spec{Title: a.Title, Type: "task", Priority: 3, Description: a.Body, Labels: []string{RetroLabel}}
+	if a.Related != "" {
+		s.Deps = []string{"related:" + a.Related}
+	}
+	return s
 }
 
 // PlanRetro checks the model's answer and turns it into actions, written at
 // now. A finding is dropped, with the reason in dropped, when it cites no new
-// item, it names an issue that is not an open retro issue, or its pattern was
-// closed by the lead lately; a new issue also needs a title, a problem and a
-// check. A new finding whose
-// key an open issue already tracks becomes a comment on it. Every body names
-// the factory commits its friction happened on, linked to their source on
-// repo, so whoever fixes it sees the code as it was. An answer that does not
-// match RetroSchema is an error.
-func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo string, now time.Time) (acts []RetroAction, dropped []string, err error) {
+// item, it names a bead that is not an open retro bead, or its pattern's
+// retro bead was closed after all its friction; a new bead also needs a
+// title, a problem and a check. A new finding whose key an open bead
+// already tracks becomes a comment on it; one whose key a closed bead
+// tracked is filed new, related to that bead. Every body names the factory
+// commits its friction happened on, linked to their source on repo, so
+// whoever takes it sees the code as it was. An answer that does not match
+// RetroSchema is an error.
+func PlanRetro(answer string, items []RetroItem, rbs []RetroBead, repo string, now time.Time) (acts []RetroAction, dropped []string, err error) {
 	got, err := schema.Decode[RetroAnswer]([]byte(answer))
 	if err != nil {
 		return nil, nil, fmt.Errorf("retro answer: %w", err)
 	}
-	idx := newRetroPlanIndex(items, issues)
+	idx := newRetroPlanIndex(items, rbs)
 	done := map[string]bool{}
 	for _, f := range got.Findings {
 		a, why := planRetroFinding(f, idx, done, repo, now)
@@ -449,24 +480,27 @@ func PlanRetro(answer string, items []RetroItem, issues []RetroIssue, repo strin
 }
 
 type retroPlanIndex struct {
-	byItem   map[string]RetroItem
-	byNumber map[int]RetroIssue
-	byKey    map[string]RetroIssue
+	byItem map[string]RetroItem
+	byID   map[string]RetroBead
+	byKey  map[string]RetroBead
 }
 
-func newRetroPlanIndex(items []RetroItem, issues []RetroIssue) retroPlanIndex {
+// newRetroPlanIndex indexes the beads by id and by key; a key's bead is the
+// open one, else the one closed last.
+func newRetroPlanIndex(items []RetroItem, rbs []RetroBead) retroPlanIndex {
 	idx := retroPlanIndex{
-		byItem:   make(map[string]RetroItem, len(items)),
-		byNumber: make(map[int]RetroIssue, len(issues)),
-		byKey:    make(map[string]RetroIssue, len(issues)),
+		byItem: make(map[string]RetroItem, len(items)),
+		byID:   make(map[string]RetroBead, len(rbs)),
+		byKey:  make(map[string]RetroBead, len(rbs)),
 	}
 	for _, it := range items {
 		idx.byItem[it.ID] = it
 	}
-	for _, is := range issues {
-		idx.byNumber[is.Number] = is
-		if prev, ok := idx.byKey[is.Key]; !ok || (is.Open && !prev.Open) {
-			idx.byKey[is.Key] = is
+	for _, rb := range rbs {
+		idx.byID[rb.ID] = rb
+		prev, ok := idx.byKey[rb.Key]
+		if !ok || (rb.Open && !prev.Open) || (!rb.Open && !prev.Open && rb.ClosedAt.After(prev.ClosedAt)) {
+			idx.byKey[rb.Key] = rb
 		}
 	}
 	return idx
@@ -477,15 +511,16 @@ func planRetroFinding(f RetroFinding, idx retroPlanIndex, done map[string]bool, 
 	if !fresh {
 		return RetroAction{}, "cites no friction since the last retro"
 	}
-	issueNum, why := matchRetroIssue(f, idx.byKey, now)
+	target, related, why := matchRetroBead(f, idx.byKey, cited)
 	if why != "" {
 		return RetroAction{}, why
 	}
 	var a RetroAction
-	if issueNum != 0 {
-		a, cited, why = planCommentAction(issueNum, idx.byNumber, cited)
+	if target != "" {
+		a, cited, why = planCommentAction(target, idx.byID, cited)
 	} else {
-		a, why = planNewIssueAction(f)
+		a, why = planNewBeadAction(f)
+		a.Related = related
 	}
 	if why != "" {
 		return RetroAction{}, why
@@ -515,43 +550,49 @@ func citedRetroItems(ids []string, byItem map[string]RetroItem) (cited []RetroIt
 	return cited, fresh
 }
 
-func matchRetroIssue(f RetroFinding, byKey map[string]RetroIssue, now time.Time) (int, string) {
-	if f.Issue != 0 {
-		return f.Issue, ""
+// matchRetroBead says which bead a finding adds to (target), or which
+// closed bead a new one follows (related), or why it is dropped. A pattern
+// whose bead was closed after every new item it cites was settled by the
+// lead or refinement: only friction since the close is news.
+func matchRetroBead(f RetroFinding, byKey map[string]RetroBead, cited []RetroItem) (target, related, why string) {
+	if f.Bead != "" {
+		return f.Bead, "", ""
 	}
-	is, ok := byKey[f.Key]
+	rb, ok := byKey[f.Key]
 	if !ok {
-		return 0, ""
+		return "", "", ""
 	}
-	if is.Open {
-		return is.Number, ""
+	if rb.Open {
+		return rb.ID, "", ""
 	}
-	if now.Sub(is.ClosedAt) < RetroKeepClosed {
-		return 0, fmt.Sprintf("#%d tracked it and was closed lately", is.Number)
+	for _, it := range cited {
+		if it.New && it.Last.After(rb.ClosedAt) {
+			return "", rb.ID, ""
+		}
 	}
-	return 0, ""
+	return "", "", fmt.Sprintf("%s tracked it and was closed after this friction", rb.ID)
 }
 
-func planCommentAction(issueNum int, byNumber map[int]RetroIssue, cited []RetroItem) (RetroAction, []RetroItem, string) {
-	is, ok := byNumber[issueNum]
-	if !ok || !is.Open {
-		return RetroAction{}, nil, fmt.Sprintf("#%d is not an open retro issue", issueNum)
+func planCommentAction(id string, byID map[string]RetroBead, cited []RetroItem) (RetroAction, []RetroItem, string) {
+	rb, ok := byID[id]
+	if !ok || !rb.Open {
+		return RetroAction{}, nil, fmt.Sprintf("%s is not an open retro bead", id)
 	}
-	// A bead the issue names is old news; a repo-wide item recurs
+	// A bead the retro bead names is old news; a repo-wide item recurs
 	// under the same id, so it is news whenever it is new.
 	var kept []RetroItem
 	for _, it := range cited {
-		if it.New && (!is.Cited[it.ID] || it.Repowide) {
+		if it.New && (!rb.Cited[it.ID] || it.Repowide) {
 			kept = append(kept, it)
 		}
 	}
 	if len(kept) == 0 {
-		return RetroAction{}, nil, fmt.Sprintf("nothing #%d does not already name", is.Number)
+		return RetroAction{}, nil, fmt.Sprintf("nothing %s does not already name", rb.ID)
 	}
-	return RetroAction{Issue: is.Number, Key: is.Key, IssueTitle: is.Title, IssueURL: is.URL}, kept, ""
+	return RetroAction{Bead: rb.ID, Key: rb.Key, Title: rb.Title}, kept, ""
 }
 
-func planNewIssueAction(f RetroFinding) (RetroAction, string) {
+func planNewBeadAction(f RetroFinding) (RetroAction, string) {
 	if why := incomplete(f); why != "" {
 		return RetroAction{}, why
 	}
@@ -569,7 +610,7 @@ func formatRetroAction(a *RetroAction, f RetroFinding, cited []RetroItem, repo s
 		}
 	}
 	slices.Sort(versions)
-	if a.Issue != 0 {
+	if a.Bead != "" {
 		a.Body = "Seen again since the last retro:\n\n" + Defang(RetroSummary(cited))
 	} else {
 		a.Body = a3(f, cited)
@@ -590,9 +631,11 @@ func incomplete(f RetroFinding) string {
 	return ""
 }
 
-// a3 is a new issue's body, after the A3 report of lean practice cut to what
-// the retro can know without the source: the problem, the evidence (written
-// by code from the items) and how to check a fix worked.
+// a3 is a new bead's description, after the A3 report of lean practice cut
+// to what the retro can know without the source: the problem as it
+// happened, the evidence (written by code from the items) and how to check
+// the pattern is gone. Its cause and the steps are refinement's to write
+// from the code.
 func a3(f RetroFinding, cited []RetroItem) string {
 	return fmt.Sprintf("## Problem\n%s\n\n## Evidence\n%s\n## Check\n%s",
 		clip(Defang(f.Problem), 1200), Defang(RetroSummary(cited)), clip(Defang(f.Check), 600))

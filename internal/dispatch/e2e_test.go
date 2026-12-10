@@ -2392,11 +2392,14 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 		}
 		rev := approve(in) // marks item 1 fixed
 		rev.Followups = []contract.Followup{
-			{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "t.txt with no lines: index out of range"},
+			{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "t.txt with no lines: index out of range", Commit: "abcdef1"},
 			{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call per tick"},
 		}
 		return rev
 	}
+	// An earlier merge of the factory's, which the bug traces to.
+	const escapedFrom = "https://github.com/o/r/pull/99"
+	_ = h.r.Log.Add(events.Event{Bead: "t-old", Event: events.PRMerged, Detail: "abcdef1234567890", Link: escapedFrom})
 	h.until("merged", 30, h.closed(id))
 
 	if len(repairs) != 1 || !strings.Contains(repairs[0], "criterion 2 is not answered") {
@@ -2426,6 +2429,19 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 		if !filed {
 			t.Errorf("follow-up %q not filed %s after merge", title, status)
 		}
+	}
+	evs, _ := events.Read(events.Path(h.repo))
+	var escapes []string
+	for _, e := range evs {
+		if e.Event == events.BugEscaped {
+			escapes = append(escapes, e.Title+" from "+e.Link)
+			if b := h.show(e.Bead); !strings.Contains(b.Description, "Escaped from "+escapedFrom) {
+				t.Errorf("escaped bug's description: %q", b.Description)
+			}
+		}
+	}
+	if want := "Empty input panics from " + escapedFrom; strings.Join(escapes, ";") != want {
+		t.Errorf("escapes %q, want %q", escapes, want)
 	}
 	if _, err := os.Stat(h.ws.dir(reviewWS(h.r, id))); !os.IsNotExist(err) {
 		t.Errorf("review checkout left behind")

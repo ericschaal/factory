@@ -119,6 +119,16 @@ func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.Vi
 		Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
 }
 
+// mergedPRs are the factory's merge records in r, for pipeline.Trace; none
+// when the event log cannot be read, so no bug counts as an escape.
+func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
+	evs, err := events.Read(events.Path(r.Path))
+	if err != nil {
+		d.logf("%s: merge records: %v", r.Name, err)
+	}
+	return pipeline.MergedPRs(evs)
+}
+
 func isConflict(err error) bool {
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "conflict")
@@ -208,7 +218,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		sha = pr.MergeCommit.Oid
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
-	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
+	var followups []pipeline.ToFile
+	if len(v.State.Followups) > 0 {
+		followups = pipeline.MergeFollowups(v.State, b.ID, pr.URL, d.mergedPRs(r))
+	}
 	n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
 	if k := len(followups); k == 1 {
 		n.Line = "1 follow-up filed."
@@ -233,15 +246,18 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 			return
 		}
 		for _, f := range followups {
-			if existing[f.Title] {
+			if existing[f.Spec.Title] {
 				continue
 			}
-			id, err := r.BD.File(ctx, actorDispatcher, f)
+			id, err := r.BD.File(ctx, actorDispatcher, f.Spec)
 			if err != nil {
-				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Title, err)
+				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Spec.Title, err)
 				return
 			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: f.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
+			_ = r.Log.Add(events.Event{Bead: id, Title: f.Spec.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
+			if f.Escape != nil {
+				_ = r.Log.Add(pipeline.EscapeEvent(id, f.Spec.Title, *f.Escape))
+			}
 		}
 	}
 
