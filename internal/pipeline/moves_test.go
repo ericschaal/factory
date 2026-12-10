@@ -283,6 +283,9 @@ func TestLegacyLater(t *testing.T) {
 		{name: "taken-back-with-the-planner's-questions", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: asks, old: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-before-its-replan-failed", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{ReplanFailed: "no"}, old: true, status: beadtype.StatusDeferred},
 		{name: "staged", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.SetAside, Refined, beadtype.StageImplement), old: true, status: beadtype.StatusInProgress, remove: []string{beadtype.SetAside}},
+		{name: "taken-back-while-blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside), old: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-while-blocked-with-a-request", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, QueueRequest, RefineSent), old: true, status: beadtype.StatusDeferred, remove: []string{QueueRequest, RefineSent}},
+		{name: "blocked-and-claimed", bead: beadtype.Bead{Status: beadtype.StatusBlocked, Assignee: "run-1", Labels: []string{beadtype.SetAside, Refined, beadtype.StageCI}}, old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
 		{name: "held", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman), old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

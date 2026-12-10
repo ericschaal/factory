@@ -532,7 +532,10 @@ func LegacyLater(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
 	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred || b.Status == beadtype.StatusClosed {
 		return LifecycleUpdate{}, false
 	}
-	if b.Status != beadtype.StatusOpen || b.Stage() != "" || b.Assignee != "" {
+	// Blocked without a hold: taken back from a replan asked for on a bead
+	// that was blocked, which kept its status.
+	backlog := b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusBlocked && !b.Has(beadtype.NeedsHuman)
+	if !backlog || b.Stage() != "" || b.Assignee != "" {
 		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, true
 	}
 	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: SetAsideRemoves(b), State: Later(s)}, true
