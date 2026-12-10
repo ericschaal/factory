@@ -10,7 +10,22 @@ permissions:
 
 jobs:
   go:
+    if: ${{ always() }}
+    needs: go-tests
     runs-on: ubuntu-latest
+    steps:
+      - name: Require all Go jobs to pass
+        env:
+          RESULT: ${{ needs.go-tests.result }}
+        run: test "$RESULT" = success
+
+  go-tests:
+    name: Go (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [packages, dispatch-1, dispatch-2]
     # Turns off bd's anonymous usage metrics.
     env:
       BD_DISABLE_METRICS: "1"
@@ -20,11 +35,16 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
+        if: matrix.suite == 'packages'
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go build ./...
+        if: matrix.suite == 'packages'
       - run: go vet ./...
+        if: matrix.suite == 'packages'
       - run: go tool staticcheck ./...
+        if: matrix.suite == 'packages'
       - uses: golangci/golangci-lint-action@v9
+        if: matrix.suite == 'packages'
         with:
           version: v2.15.0
       # The end-to-end tests in internal/dispatch skip without bd. They run it
@@ -55,14 +75,39 @@ jobs:
       # end-to-end tests ran. On failure, the markers -v buries far above the
       # tail are listed again at the end.
       - name: go test
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
-          set -o pipefail
+          set -euo pipefail
+          if [[ "$SUITE" == packages ]]; then
+            dispatch=$(go list ./internal/dispatch)
+            packages=$(go list ./... | grep -Fxv "$dispatch")
+            mapfile -t args <<< "$packages"
+          else
+            # Alternating sorted names balanced the historical runtimes and
+            # assigns newly added tests without a list to maintain.
+            tests=$(go test -race -list '^(Test|Example|Fuzz)' ./internal/dispatch)
+            pattern=$(printf '%s\n' "$tests" | LC_ALL=C sort |
+              awk -v shard="${SUITE#dispatch-}" '/^(Test|Example|Fuzz)/ { if ((n++ % 2) + 1 == shard) print }' |
+              paste -sd '|' -)
+            test -n "$pattern"
+            args=(-run "^($pattern)\$" ./internal/dispatch)
+          fi
+
           status=0
-          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log" || status=$?
+          # Give the race-enabled dispatch suites room for shared runner contention.
+          go test -race -count=1 -timeout=25m -v "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
           if [ "$status" -ne 0 ]; then
             echo
             echo '=== failures ==='
             grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
+            echo
+            echo '=== slowest tests ==='
+            awk '/^[[:space:]]*--- (PASS|FAIL): .* \([0-9]+(\.[0-9]+)?s\)$/ {
+              duration = $NF
+              sub(/^\(/, "", duration)
+              print duration + 0 "\t" $0
+            }' "$RUNNER_TEMP/test.log" | sort -nr -k1,1 | sed -n '1,15p' | cut -f2-
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"

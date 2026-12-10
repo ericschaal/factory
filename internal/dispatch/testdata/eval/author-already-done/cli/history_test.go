@@ -33,9 +33,18 @@ func TestHistoryLimit(t *testing.T) {
 			t.Fatalf("got %q, want r-25..r-23", lines)
 		}
 	})
-	t.Run("unknown flag", func(t *testing.T) {
-		if _, err := History([]string{"--bogus"}, runs); err == nil {
-			t.Fatal("expected error for unknown flag")
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"unknown flag alone", []string{"--bogus"}},
+		{"unknown flag before limit", []string{"--bogus", "--limit", "3"}},
+		{"unknown flag after limit", []string{"--limit", "3", "--bogus"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := History(tc.args, runs); err == nil || !strings.Contains(err.Error(), "--bogus") {
+				t.Fatalf("got error %v, want an error naming --bogus", err)
+			}
+		})
+	}
 }

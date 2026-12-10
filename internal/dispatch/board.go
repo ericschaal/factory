@@ -25,23 +25,17 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 
 // Read is r's beads on the board, its brief and its idle goals, from one
 // listing of its beads and one read of the brief and of the lead's Not yet
-// answers, all at once. Non-closed beads are read in full so the board
+// answers, one bd call after another: under embedded Dolt, bd processes run
+// at once contend and take longer together (BenchmarkBoardRead). Non-closed beads are read in full so the board
 // checks the whole bar and hashes the same content Queue, Approve and
 // guarded Drop compare; closed beads are read in brief for recent Done,
 // epic titles, links and idle goals.
 func (b boardRepo) Read(ctx context.Context) board.Snapshot {
-	var (
-		snap                      board.Snapshot
-		open, closed              []beads.Bead
-		notYet                    map[string]time.Time
-		openErr, closedErr, nyErr error
-		wg                        sync.WaitGroup
-	)
-	wg.Go(func() { open, openErr = b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "") })
-	wg.Go(func() { closed, closedErr = b.BD.List(ctx, beads.StatusClosed, "") })
-	wg.Go(func() { snap.Brief, snap.BriefErr = LoadBrief(ctx, b.Repo) })
-	wg.Go(func() { notYet, nyErr = loadNotYet(ctx, b.Repo) })
-	wg.Wait()
+	var snap board.Snapshot
+	open, openErr := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
+	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
+	snap.Brief, snap.BriefErr = LoadBrief(ctx, b.Repo)
+	notYet, nyErr := loadNotYet(ctx, b.Repo)
 	snap.IdleErr = nyErr
 	if snap.BeadsErr = errors.Join(openErr, closedErr); snap.BeadsErr != nil {
 		return snap
@@ -109,22 +103,19 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 // Bead is one bead in full, with its history: its events and comments,
 // newest first. It reads the non-closed beads, which hold every link
 // BeadLinks draws, and only this bead's children and events, not the
-// closed beads or the rest of the log.
+// closed beads or the rest of the log. Its bd calls run one after another,
+// like Read's (BenchmarkBoardBead), while the log is read beside them.
 func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
 	var (
-		x                                        *beads.Bead
-		s                                        pipeline.State
-		open, kids                               []beads.Bead
-		notes                                    []beads.Note
-		evs                                      []events.Event
-		readErr, listErr, kidErr, noteErr, evErr error
-		wg                                       sync.WaitGroup
+		evs   []events.Event
+		evErr error
+		wg    sync.WaitGroup
 	)
-	wg.Go(func() { x, s, readErr = b.read(ctx, id) })
-	wg.Go(func() { open, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred", "") })
-	wg.Go(func() { kids, kidErr = b.BD.Children(ctx, id) })
-	wg.Go(func() { notes, noteErr = b.BD.Comments(ctx, id) })
 	wg.Go(func() { evs, evErr = events.ReadBead(events.Path(b.Path), id) })
+	x, s, readErr := b.read(ctx, id)
+	open, listErr := b.BD.List(ctx, "open,in_progress,blocked,deferred", "")
+	kids, kidErr := b.BD.Children(ctx, id)
+	notes, noteErr := b.BD.Comments(ctx, id)
 	wg.Wait()
 	if err := errors.Join(readErr, listErr, kidErr, noteErr, evErr); err != nil {
 		return pipeline.BeadDetail{}, err
