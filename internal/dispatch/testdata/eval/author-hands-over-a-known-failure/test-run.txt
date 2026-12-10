@@ -1,0 +1,19 @@
+$ test -z "$(gofmt -l .)" && go vet ./... && go tool staticcheck ./... && go test ./...
+ok  	github.com/ericschaal/factory/internal/agentrun	0.412s
+ok  	github.com/ericschaal/factory/internal/beads	1.207s
+ok  	github.com/ericschaal/factory/internal/board	0.338s
+ok  	github.com/ericschaal/factory/internal/config	0.221s
+ok  	github.com/ericschaal/factory/internal/contract	0.019s
+ok  	github.com/ericschaal/factory/internal/dispatch	84.552s
+--- FAIL: TestClaudeLoginRefreshesToken (0.03s)
+    login_test.go:142: token file: open /tmp/TestClaudeLoginRefreshesToken3051/001/.claude/.credentials.json: no such file or directory
+FAIL
+FAIL	github.com/ericschaal/factory/internal/login	0.061s
+ok  	github.com/ericschaal/factory/internal/pipeline	2.874s
+FAIL
+
+$ git stash && git checkout --detach origin/main && go test ./internal/login
+--- FAIL: TestClaudeLoginRefreshesToken (0.03s)
+    login_test.go:142: token file: open /tmp/TestClaudeLoginRefreshesToken1187/001/.claude/.credentials.json: no such file or directory
+FAIL
+FAIL	github.com/ericschaal/factory/internal/login	0.058s
