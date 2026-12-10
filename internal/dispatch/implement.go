@@ -45,7 +45,8 @@ func (j *implementJob) cleanup(*Dispatcher, *Repo) {}
 
 // prepareImplement readies the bead's workspace on its branch (the
 // dispatcher runs none of the repo's code), and gathers what the run needs:
-// the bead, and in changes mode why it is back (the review's items, the
+// the bead, what the factory knows is broken (the checks red on the base
+// branch and the beads that own a breakage), and in changes mode why it is back (the review's items, the
 // failed checks with their logs, or an update from the base, which the
 // workspace starts merging here).
 func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeline.State) (*implementJob, map[string]string, error) {
@@ -97,6 +98,13 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
+	notClosed, err := r.BD.List(ctx, "", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	d.mu.Lock()
+	mainRed := slices.Clone(d.mainFailed[r.Name])
+	d.mu.Unlock()
 	in := contract.ImplementInput{
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
@@ -104,6 +112,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Answer: s.Answer, Test: r.Config().Test, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Config().Models, lr.start.Model), HandedUp: s.HandedUp,
 		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
+		MainRed: mainRed, Known: pipeline.KnownBroken(notClosed, b.ID),
 	}
 	if pr != nil && pr.State == github.PROpen {
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
@@ -305,8 +314,8 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question
 	}
-	if _, moves := act.(pipeline.Move); out.Outcome == contract.OutcomeDone && moves {
-		if prURL, err = j.publish(ctx, lr, filed); err != nil {
+	if _, moves := act.(pipeline.Move); moves {
+		if prURL, err = j.handOver(ctx, lr, filed, prURL); err != nil {
 			return err
 		}
 	}
@@ -352,6 +361,22 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	}
 	d.ended(ctx, lr, w, "")
 	return nil
+}
+
+// handOver updates the PR, at prURL so far, for a result that moves the
+// bead on: a done result is published, and a flaky one whose checks fail
+// the same on the base says so in the PR body, which the reviewer reads and
+// the author cannot edit. It returns the PR's URL.
+func (j *implementJob) handOver(ctx context.Context, lr *liveRun, filed []string, prURL string) (string, error) {
+	if j.out.Outcome == contract.OutcomeDone {
+		return j.publish(ctx, lr, filed)
+	}
+	if body := j.out.FlakyBody(j.In); body != "" {
+		if err := lr.repo.GH.EditBody(ctx, j.In.PR.Number, body); err != nil {
+			return "", err
+		}
+	}
+	return prURL, nil
 }
 
 // publish pushes the done result's checked commit, records it as the

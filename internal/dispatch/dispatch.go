@@ -64,11 +64,33 @@ type GitHub interface {
 	Checks(ctx context.Context, ref string) (*github.Commit, error)
 }
 
+type beadStore interface {
+	Blocks(ctx context.Context, id string) ([]beads.Bead, error)
+	Children(ctx context.Context, id string) ([]beads.Bead, error)
+	Claim(ctx context.Context, id, actor string) error
+	Close(ctx context.Context, id, actor, reason string) error
+	Comment(ctx context.Context, id, actor, text string) error
+	Comments(ctx context.Context, id string) ([]beads.Note, error)
+	Deps(ctx context.Context, id string) ([]beads.Dep, error)
+	Edit(ctx context.Context, actor, id string, spec beads.Spec, remove []string) error
+	File(ctx context.Context, actor string, spec beads.Spec) (string, error)
+	Heartbeat(ctx context.Context, id, actor string) error
+	KVGet(ctx context.Context, key string) (string, bool, error)
+	KVSet(ctx context.Context, key, value string) error
+	Lint(ctx context.Context, id string) string
+	List(ctx context.Context, status, label string) ([]beads.Bead, error)
+	ListFull(ctx context.Context, status, label string) ([]beads.Bead, error)
+	Ready(ctx context.Context, anyLabel []string) ([]beads.Bead, error)
+	Show(ctx context.Context, id string) (*beads.Bead, error)
+	Unblock(ctx context.Context, actor, id, dependsOn string) error
+	Update(ctx context.Context, id, actor string, u beads.Update) error
+}
+
 // Repo is one registered repo.
 type Repo struct {
 	Name      string
 	Path      string
-	BD        *beads.Client
+	BD        beadStore
 	GH        GitHub
 	Git       *gitx.Repo
 	Log       *events.Log
@@ -189,6 +211,9 @@ type Dispatcher struct {
 	// mainRed is, by repo, whether its default branch was red when last
 	// read: what confirms a broken bead for P0 (pipeline.Level).
 	mainRed map[string]bool
+	// mainFailed is, by repo, the checks failed at its default branch's head
+	// when last read (pipeline.MainFailed), for implement briefs.
+	mainFailed map[string][]string
 	// Planning rounds going (backlog refinement and replan), by repo, and
 	// each repo's last refinement round.
 	planning   map[string]*planningRun
@@ -217,8 +242,8 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
-		mainRed:        map[string]bool{},
-		planning:       map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
+		mainRed:        map[string]bool{}, mainFailed: map[string][]string{},
+		planning: map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 	d.SetGlobal(g)
 	d.SetNow(time.Now)

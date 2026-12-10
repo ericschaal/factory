@@ -22,7 +22,12 @@ var bdTemplate struct {
 	err  error
 }
 
+const fixtureActor = "factory-test"
+
 func TestMain(m *testing.M) {
+	if err := os.Setenv("BEADS_ACTOR", fixtureActor); err != nil {
+		panic(err)
+	}
 	// The end-to-end tests run in parallel, so each keeps its control state
 	// in Dispatcher.Control rather than under $FACTORY_HOME. Anything still
 	// reading the home finds an empty one, never the live factory's.

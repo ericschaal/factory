@@ -38,6 +38,12 @@ type ImplementInput struct {
 	StoppedModel string `json:"stopped_model,omitempty"`
 	// Limit is the run's time limit; 0 for none.
 	Limit time.Duration `json:"limit,omitempty"`
+	// MainRed is the checks that had failed at the base branch's head when
+	// the dispatcher last read them (pipeline.MainFailed); Known the open beads rated broken or
+	// blocker. With them the run tells a failure the factory already knows
+	// from one its change made.
+	MainRed []string       `json:"main_red,omitempty"`
+	Known   []InFlightBead `json:"known,omitempty"`
 }
 
 // Implement outcomes. OutcomeAdvanced hands a bead up to the advanced models.
@@ -70,7 +76,8 @@ type Implement struct {
 	Derived         []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
 	Choices         []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
 	Answers         []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
-	Tested          string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
+	Tested          string         `json:"tested" desc:"The full sha of the head you hand over, at which you ran the test command in this run: it passed, or failed only the way it fails on the untouched base branch (then give base_fails). Empty unless done."`
+	BaseFails       string         `json:"base_fails,omitempty" desc:"Only when the test command failed at tested, and only the way it fails on the untouched base branch: the failing tests, the listed bead that owns them (or the one you put in discovered), and how you showed the base fails the same."`
 	Flaky           *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
 	Question        *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
 	Advanced        string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
@@ -97,8 +104,11 @@ type Derived struct {
 
 // Flaky is the author's judgement that failed checks are flaky and unrelated.
 type Flaky struct {
-	Checks   []string `json:"checks" min:"1" desc:"The failed checks, by the names in the brief."`
-	Evidence string   `json:"evidence" min:"1" desc:"Why: it fails on the base branch too, or tests code the diff does not touch, and the failure is a timeout or race."`
+	Checks []string `json:"checks" min:"1" desc:"The failed checks, by the names in the brief."`
+	// OnBase are the checks the base branch fails too: no bead is filed
+	// for them as flaky, and the PR body says they fail only as it does.
+	OnBase   []string `json:"on_base,omitempty" desc:"The checks among them whose failure you reproduced the same way on the untouched base branch. Leave out a timeout or race you did not reproduce there."`
+	Evidence string   `json:"evidence" min:"1" desc:"Why: it fails the same way on the untouched base branch (name the listed bead that owns it, or the one you put in discovered), or it tests code the diff does not touch and the failure is a timeout or race."`
 }
 
 // BeadSpec is a bead to file.
@@ -143,6 +153,9 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	}
 	if (r.Outcome == OutcomeCannotReproduce) != (strings.TrimSpace(r.CannotReproduce) != "") {
 		addf(&errs, "/cannot_reproduce: say what you tried with outcome cannot-reproduce, and only then")
+	}
+	if r.Outcome != OutcomeDone && strings.TrimSpace(r.BaseFails) != "" {
+		addf(&errs, "/base_fails: give it only with outcome done")
 	}
 	switch r.Outcome {
 	case OutcomeDone:
@@ -249,6 +262,22 @@ func (r Implement) checkFlaky(in ImplementInput, wt Worktree, errs *[]string) {
 			addf(errs, "/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
 		}
 	}
+	for i, c := range r.Flaky.OnBase {
+		if !slices.Contains(r.Flaky.Checks, c) {
+			addf(errs, "/flaky/on_base/%d: %q is not in checks", i, c)
+		}
+	}
+}
+
+// FlakyBody is the open PR's body with its Checks section saying which
+// failed checks fail only the way the base branch's do, from a flaky
+// result; "" when the result names none.
+func (r Implement) FlakyBody(in ImplementInput) string {
+	if in.PR == nil || r.Flaky == nil || len(r.Flaky.OnBase) == 0 {
+		return ""
+	}
+	checks := fmt.Sprintf("CI at %s: %s fail only the way they fail on %s: %s", short(in.Start), strings.Join(r.Flaky.OnBase, ", "), in.Base, oneLine(r.Flaky.Evidence))
+	return ReplaceSection(in.PR.Body, "Checks", checks)
 }
 
 // PRBody renders the PR body from a done result: a new run opens the PR with
@@ -298,7 +327,11 @@ func (r Implement) PRBody(in ImplementInput, filed []string) string {
 	if in.Test != "" {
 		test = "`" + in.Test + "`"
 	}
-	fmt.Fprintf(&b, "\n## Checks\n%s: passed locally at %s\n", test, short(r.Tested))
+	if bf := strings.TrimSpace(r.BaseFails); bf != "" {
+		fmt.Fprintf(&b, "\n## Checks\n%s: at %s, fails only the way it fails on %s: %s\n", test, short(r.Tested), in.Base, oneLine(bf))
+	} else {
+		fmt.Fprintf(&b, "\n## Checks\n%s: passed locally at %s\n", test, short(r.Tested))
+	}
 	if n := strings.TrimSpace(r.Notes); n != "" {
 		fmt.Fprintf(&b, "\n## Notes\n%s\n", n)
 	}
@@ -344,6 +377,7 @@ func (in ImplementInput) Brief() string {
 	in.briefBead(&b)
 	in.briefChanges(&b)
 	in.briefMerge(&b)
+	in.briefKnown(&b)
 	in.briefNotes(&b)
 	return b.String()
 }
@@ -367,9 +401,9 @@ func (in ImplementInput) briefSetting(b *strings.Builder) {
 		b.WriteString("- No PR yet: the dispatcher opens it from your result.\n")
 	}
 	if in.Test != "" {
-		fmt.Fprintf(b, "- Test command: `%s`. It must pass at the head you hand over.\n", in.Test)
+		fmt.Fprintf(b, "- Test command: `%s`. It must pass at the head you hand over, or fail only the way it fails on the untouched base branch.\n", in.Test)
 	} else {
-		b.WriteString("- No test command is configured: run the checks the repo's docs give. They must pass at the head you hand over.\n")
+		b.WriteString("- No test command is configured: run the checks the repo's docs give. They must pass at the head you hand over, or fail only the way they fail on the untouched base branch.\n")
 	}
 	if l := limitLine(in.Limit, "A run that reaches it is stopped, and the next run continues from what you left in the worktree."); l != "" {
 		b.WriteString("- " + l)
@@ -424,6 +458,24 @@ func (in ImplementInput) briefMerge(b *strings.Builder) {
 		fmt.Fprintf(b, "\n## Update from %s\n\nThe branch conflicted with %s on GitHub. The dispatcher merged origin/%s into it here without conflicts: run the tests, fix what the merge broke, and commit.\n", in.Base, in.Base, in.Base)
 	case in.Merge == "conflicts":
 		fmt.Fprintf(b, "\n## Update from %s\n\nThe dispatcher started merging origin/%s into the branch; it stopped on conflicts (`git status`). Resolve them inside the bead's scope, commit the merge, and run the tests. No rebase, no force.\n", in.Base, in.Base)
+	}
+}
+
+// briefKnown is what the factory already knows is broken: the checks red on
+// the base branch and the open beads that own a breakage.
+func (in ImplementInput) briefKnown(b *strings.Builder) {
+	if len(in.MainRed) == 0 && len(in.Known) == 0 {
+		return
+	}
+	b.WriteString("\n## Known failures\n\nA test that fails the same way on the untouched base branch is not yours to fix and not a question for the lead: show it fails there too, name the bead below that owns it (or put it in discovered when none does), state the gap in your result, and hand over.\n")
+	if len(in.MainRed) > 0 {
+		fmt.Fprintf(b, "\nRed on %s when the dispatcher last read its checks: %s.\n", in.Base, strings.Join(in.MainRed, ", "))
+	}
+	if len(in.Known) > 0 {
+		b.WriteString("\nOpen beads rated broken or blocker:\n\n")
+		for _, k := range in.Known {
+			fmt.Fprintf(b, "- %s (%s): %s\n", k.ID, k.Severity, oneLine(k.Title))
+		}
 	}
 }
 

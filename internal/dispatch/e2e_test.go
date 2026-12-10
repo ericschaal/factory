@@ -45,11 +45,13 @@ type harness struct {
 	ws    *fakeWorkspace
 	d     *Dispatcher
 	r     *Repo
-	bd    *beads.Client
+	bd    *httpBeads
 	files map[string][2]string // bead → file name, content
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
 	claimFlaky bool
+	// flakyOnBase: the flaky check fails the same on the base branch.
+	flakyOnBase bool
 	// alreadyFixed: a changes run for review items commits nothing.
 	alreadyFixed bool
 	// tweak changes an implement result before it is returned.
@@ -111,7 +113,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h := &harness{t: t, ctx: context.Background(), repo: repo, files: map[string][2]string{}}
 	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	h.n = &fakeNotifier{}
-	h.bd = &beads.Client{Dir: repo}
+	h.bd = startBDServer(t, repo)
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
 		if s.JSONSchema == reviewSchema {
 			return h.review
@@ -152,14 +154,15 @@ func (h *harness) bead(title, name, content string, labels ...string) string {
 // beadOf is bead with the bead's type.
 func (h *harness) beadOf(typ, title, name, content string, labels ...string) string {
 	h.t.Helper()
-	id, err := h.bd.Create(h.ctx, "eric", title, typ, "2", "test bead", nil)
+	spec := beads.Spec{
+		Title: title, Type: typ, Priority: 2, Description: "test bead",
+		Labels:     append([]string{beads.StageImplement, "size:s"}, labels...),
+		Acceptance: "- [ ] " + name + " holds the new content\n- [ ] nothing else changes",
+	}
+	id, err := h.bd.createFixture(h.ctx, spec)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: append([]string{beads.StageImplement, "size:s"}, labels...)}); err != nil {
-		h.t.Fatal(err)
-	}
-	run(h.t, h.repo, "bd", "update", id, "--acceptance", "- [ ] "+name+" holds the new content\n- [ ] nothing else changes")
 	h.files[id] = [2]string{name, content}
 	return id
 }
@@ -312,6 +315,9 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 	case h.claimFlaky && len(in.Failed) > 0:
 		out.Outcome = "flaky"
 		out.Flaky = &contract.Flaky{Checks: []string{in.Failed[0].Check}, Evidence: "fails on main too"}
+		if h.flakyOnBase {
+			out.Flaky.OnBase = out.Flaky.Checks
+		}
 		return result(out)
 	case in.Merge == "conflicts":
 		git("checkout", "--ours", ".")
@@ -2082,6 +2088,26 @@ func TestE2ECITriage(t *testing.T) {
 			}
 			h.stateIsRecords(id)
 		}},
+		{"author shows it fails the same on the base", true, func(a int) string {
+			if a == 0 {
+				return "fail"
+			}
+			return "pass"
+		}, func(h *harness, id string) {
+			h.t.Helper()
+			h.flakyOnBase = true
+			h.until("reviewed", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+			all, _ := h.bd.List(h.ctx, "open,closed", "")
+			if n := count(all, func(b beads.Bead) bool { return strings.HasPrefix(b.Title, "Fix flaky CI check") }); n != 0 {
+				h.t.Errorf("filed %d flaky beads for a check the base fails too", n)
+			}
+			h.gh.mu.Lock()
+			body := h.gh.find("bead/" + id).body
+			h.gh.mu.Unlock()
+			if c := contract.Section(body, "Checks"); !strings.Contains(c, "fail only the way they fail on main: fails on main too") {
+				h.t.Errorf("PR body's checks: %q\n%s", c, body)
+			}
+		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
 			h.t.Helper()
 			h.until("escalated", 15, func() bool { return h.show(id).Has(beads.NeedsHuman) })
@@ -2613,7 +2639,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 	for i := 0; i < 2; i++ {
 		h.tick()
 	}
@@ -2646,7 +2672,7 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 	want := "t " + id + ": follow-ups: list beads: "
 	logged := func() bool {
 		for _, l := range strings.Split(h.out.String(), "\n") {
