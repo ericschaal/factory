@@ -79,6 +79,7 @@ type Implement struct {
 	Advanced        string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
 	Reshape         string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
 	AlreadyDone     string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
+	Reproduced      string         `json:"reproduced,omitempty" desc:"Only for a bug, with outcome done: the test that reproduces it, and the end of its run failing on the base branch and passing at the head; or, when no test can show the bug, why."`
 	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Only with outcome cannot-reproduce: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there."`
 	Discovered      []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
 	Notes           string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
@@ -208,6 +209,9 @@ func (r Implement) checkDone(in ImplementInput, wt Worktree, errs *[]string) {
 	if strings.TrimSpace(r.Summary) == "" {
 		addf(errs, "/summary: say what changed and why")
 	}
+	if in.Bead.Type == "bug" && strings.TrimSpace(r.Reproduced) == "" {
+		addf(errs, "/reproduced: this bead is a bug, so give the test that reproduces it with its failing run on %s and its passing run at the head, or why no test can", in.Base)
+	}
 	nums := make([]int, len(in.Criteria))
 	for i, c := range in.Criteria {
 		nums[i] = c.N
@@ -270,6 +274,9 @@ func (r Implement) PRBody(in ImplementInput, filed []string) string {
 		for _, d := range r.Derived {
 			fmt.Fprintf(&b, "- [x] %s — %s\n", oneLine(d.Criterion), oneLine(d.Evidence))
 		}
+	}
+	if rep := strings.TrimSpace(r.Reproduced); rep != "" {
+		fmt.Fprintf(&b, "\n## Reproduction\n%s\n", rep)
 	}
 	if len(r.Choices) > 0 {
 		b.WriteString("\n## Choices made\n")

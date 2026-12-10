@@ -164,6 +164,13 @@ func TestImplementCheck(t *testing.T) {
 		{"already-done with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12"}
 		}, "PR #7 is open"},
+		{"bug done with reproduction", "new", moved, func(in *ImplementInput, r *Implement) {
+			in.Bead.Type = "bug"
+			r.Reproduced = "TestLimit fails on main (got 20 rows, want 5) and passes at the head"
+		}, ""},
+		{"bug done without reproduction", "new", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "bug" }, "/reproduced: this bead is a bug"},
+		{"bug done in changes mode without reproduction", "changes", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "bug" }, "/reproduced: this bead is a bug"},
+		{"task done without reproduction", "new", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "task" }, ""},
 		{"cannot-reproduce on a bug", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
 			in.Bead.Type = "bug"
 			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "followed the steps on main at s0; the list paginates"}
@@ -290,8 +297,10 @@ func TestPRBodyAndReply(t *testing.T) {
 	in := implementInput("new")
 	r := done(in, "0123456789abcdef")
 	r.Choices = []string{"kept the old name"}
+	r.Reproduced = "TestX fails on main: got 1, want 2\nTestX passes at the head"
 	body := r.PRBody(in, []string{"b-9"})
 	for _, w := range []string{"Bead: b-1 — Do it", "did it", "## Acceptance criteria\n- [x] a — TestA", "## Choices made\n- kept the old name",
+		"## Reproduction\nTestX fails on main: got 1, want 2\nTestX passes at the head\n",
 		"## Filed\nb-9", "`go test ./...`: passed locally at 0123456789ab"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("PR body lacks %q:\n%s", w, body)
