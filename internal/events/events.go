@@ -81,6 +81,7 @@ const (
 	ReplanStarted   = "replan.started" // the planner started on them
 	ReplanEnded     = "replan.ended"   // it ended; Detail says how
 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
+	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
 )
 
 // Event is one line of the log.

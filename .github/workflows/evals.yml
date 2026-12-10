@@ -15,39 +15,50 @@ on:
 
 permissions:
   contents: read
+  # GitHub's OIDC token, traded below for an Anthropic token.
+  id-token: write
 
 jobs:
   evals:
     runs-on: ubuntu-latest
-    # The secrets live only in this environment, which needs the lead's
-    # approval: a PR's workflow or test code cannot read them unseen.
+    # The environment's name is in the OIDC token's subject, which the
+    # Anthropic federation rule matches.
     environment: evals
     timeout-minutes: 20
-    env:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
-      # A repo without a key passes with a warning, so a skills PR is not sent
-      # back to its author for a missing secret.
-      - name: key
-        id: key
-        run: |
-          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY" ]; then
-            echo "::warning::evals skipped: add a CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) or ANTHROPIC_API_KEY secret"
-          else
-            echo "ok=1" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@v7
-        if: steps.key.outputs.ok
       - uses: actions/setup-go@v5
-        if: steps.key.outputs.ok
         with:
           go-version-file: go.mod
       - name: install claude
-        if: steps.key.outputs.ok
         run: npm install -g @anthropic-ai/claude-code && claude --version
+      # Workload identity federation: the job's short-lived GitHub OIDC token
+      # buys a short-lived Anthropic token for the factory-evals service
+      # account, so CI holds no Anthropic secret. The exchange runs in this
+      # step so the token reaches no other.
       - name: eval
-        if: steps.key.outputs.ok
         env:
           FACTORY_EVAL: "1"
-        run: go test -count=1 -v -run TestEval -timeout 15m ./internal/dispatch
+        run: |
+          set -euo pipefail
+          jwt=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value)
+          echo "::add-mask::$jwt"
+          resp=$(jq -n --arg jwt "$jwt" '{
+            grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            assertion: $jwt,
+            federation_rule_id: "fdrl_01GrgL8DZTqNVS7h9xnQ48sU",
+            organization_id: "5d16cb61-4c45-48ae-b403-d11856699d28",
+            service_account_id: "svac_01NnQsw1aKvtnXsygMNc9icF",
+            workspace_id: "wrkspc_01JU96TX8tJWCe8HkbEKRtfr"
+          }' | curl -sS https://api.anthropic.com/v1/oauth/token \
+            -H "content-type: application/json" -d @-)
+          token=$(jq -r '.access_token // empty' <<<"$resp" 2>/dev/null || true)
+          if [ -z "$token" ]; then
+            msg=$(jq -r '.error.message // .error_description // .error // "no access_token"' <<<"$resp" 2>/dev/null || echo "response was not JSON")
+            echo "::error::Anthropic token exchange failed: $msg"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "Anthropic token expires in $(jq -r .expires_in <<<"$resp")s"
+          ANTHROPIC_AUTH_TOKEN=$token go test -count=1 -v -run TestEval -timeout 15m ./internal/dispatch

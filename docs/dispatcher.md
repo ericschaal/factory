@@ -185,6 +185,12 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.
+- **Judge the factory by its escapes.** An escape is a bug an agent filed
+  and traced to a commit the factory itself merged; an agent's guess counts
+  only when the factory's own merge records confirm it
+  ([`pipeline.Trace`](../internal/pipeline/escape.go)), and the digest lists
+  each with the PR it came from, so the lead can see whether the factory can
+  be trusted with more and pick the escapes worth an eval case.
 - **The factory looks back at itself, if asked.** With `retro_issues` set in
   the global config to the GitHub repo of a registered repo, a daily retro
   reads every repo's event log for friction that recurs and files it as
