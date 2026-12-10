@@ -52,10 +52,10 @@ type Global struct {
 	AutoMerge bool `toml:"auto_merge"`
 	// Local time for the daily digest, "HH:MM". Empty turns it off.
 	DigestAt string `toml:"digest_at"`
-	// The GitHub repo ("owner/name") of the registered repo whose backlog
-	// takes the daily retro's findings, as beads. Empty turns the retro off.
-	RetroIssues string `toml:"retro_issues"`
-	Telegram    struct {
+	// Retro turns the daily retro on: friction in the factory's own work,
+	// filed as beads in the factory's repo when it is registered.
+	Retro    bool `toml:"retro"`
+	Telegram struct {
 		ChatID int64 `toml:"chat_id"`
 	} `toml:"telegram"`
 	Containers Containers `toml:"containers"`
@@ -151,11 +151,11 @@ repo_cap = 1
 auto_merge = false
 # Local time for the daily digest. Empty turns it off.
 digest_at = "18:00"
-# The daily retro reads every repo's event log for friction that recurs and
-# files it as beads in the backlog of the registered repo whose GitHub repo
-# ("owner/name") this names, for refinement to shape. Only that repo's own
-# beads are named; other repos show as counts. Empty turns it off.
-retro_issues = ""
+# The daily retro reads every repo's event log for friction in the factory's
+# own work and files it as beads in the factory's repo, for refinement to
+# shape. It needs the factory's own checkout registered; other repos' beads
+# show only as counts.
+retro = false
 
 [models]
 # Each model is pinned as <provider>:<exact model id>; the provider picks the
