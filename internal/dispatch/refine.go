@@ -168,13 +168,8 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
-	now, outdated := "unread", w.outdated
-	if applied {
-		if after, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
-			now = pipeline.RoundFingerprint(all, after, w.writes, slots, briefPrint(brief))
-		}
-	}
-	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, outdated, now), Time: clock()}
+	now := pipeline.RoundFingerprint(all, w.writes, slots, briefPrint(brief))
+	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, w.outdated, now), Time: clock()}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
 	}
@@ -284,7 +279,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			skipped++
 			continue
 		}
-		rw.writes = append(rw.writes, pipeline.RoundWrite{ID: m.ID, Text: u.Text != nil, Status: u.Status != "", Add: u.Add, Remove: u.Remove})
+		rw.writes = append(rw.writes, roundWrite(m.ID, u))
 		done[m.Action]++
 		title := cur.Title
 		if m.Spec != nil {
@@ -296,15 +291,16 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		}
 	}
 	for _, idea := range out.Ideas {
-		bid, err := r.BD.File(ctx, pipeline.ActorRefine, beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
+		spec := beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
 			Priority: pipeline.Level(idea.Severity, idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
-			Labels: ideaLabels(idea.Rating)})
+			Labels: ideaLabels(idea.Rating)}
+		bid, err := r.BD.File(ctx, pipeline.ActorRefine, spec)
 		if err != nil {
 			d.logf("%s: refinement idea %q: %v", r.Name, idea.Title, err)
 			skipped++
 			continue
 		}
-		rw.writes = append(rw.writes, pipeline.RoundWrite{ID: bid, Filed: true})
+		rw.writes = append(rw.writes, pipeline.RoundWrite{ID: bid, Filed: true, Text: &spec})
 		done["idea"]++
 		_ = r.Log.Add(events.Event{Bead: bid, Title: idea.Title, Event: events.RefineMove, Run: id, Detail: "idea: filed deferred"})
 	}
@@ -323,6 +319,15 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 type roundWrites struct {
 	writes   []pipeline.RoundWrite
 	outdated bool
+}
+
+// roundWrite is the update u a move wrote to bead id, with its values.
+func roundWrite(id string, u beads.Update) pipeline.RoundWrite {
+	w := pipeline.RoundWrite{ID: id, Status: u.Status, Add: u.Add, Remove: u.Remove}
+	if t := u.Text; t != nil {
+		w.Text = &beads.Spec{Title: t.Title, Description: t.Description, Acceptance: t.Acceptance, Design: t.Design}
+	}
+	return w
 }
 
 // ideaLabels are a new idea's rating labels.

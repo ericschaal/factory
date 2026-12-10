@@ -512,7 +512,8 @@ func TestE2ERefineWithNoRoomTakesNoTurn(t *testing.T) {
 }
 
 // A round with a full queue is told so, and its other moves still apply: it
-// closes a follow-up that repeats another bead.
+// closes a follow-up that repeats another bead, rewrites a deferred one and
+// files an idea. Those writes, as bd stores them, start no other round.
 func TestE2ERefineWithNoRoomClosesADuplicate(t *testing.T) {
 	h := newHarness(t, 1, false)
 	// Shaped, waiting for the lead's yes on its risk: it fills the queue
@@ -526,11 +527,29 @@ func TestE2ERefineWithNoRoomClosesADuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	later, err := h.bd.Create(h.ctx, "eric", "Cache it", "task", "3", "rough", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, later, "eric", beads.Update{Status: "deferred"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, charterPath(h.repo), "1. Prune dead code.\n") // becomes the brief's purpose
 	var brief string
+	rounds := 0
 	h.be.refine = func(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
+		rounds++
 		raw, _ := os.ReadFile(s.Prompt)
 		brief = string(raw)
-		return refineResult(contract.Refine{Moves: []contract.Move{{ID: dup, Action: "close", Reason: "repeats the shaped bead"}}})
+		spec := &contract.Respec{Title: "Cache the lookup", Description: "it is slow\n\nsee the trace", Criteria: []string{"a test shows one call", "nothing else changes"},
+			Design: "lookup.go. Out of scope: eviction.", Size: "m", Rating: contract.Rating{Severity: "workaround"}}
+		return refineResult(contract.Refine{
+			Moves: []contract.Move{
+				{ID: dup, Action: "close", Reason: "repeats the shaped bead"},
+				{ID: later, Action: "update", Reason: "sharper", Spec: spec},
+			},
+			Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Rating: contract.Rating{Severity: "none"}}},
+		})
 	}
 	h.tick()
 	h.waitRefine()
@@ -540,8 +559,18 @@ func TestE2ERefineWithNoRoomClosesADuplicate(t *testing.T) {
 	if s := h.show(dup).Status; s != "closed" {
 		t.Errorf("duplicate %s, want closed", s)
 	}
-	if msg := h.n.texts(); !strings.Contains(msg, "1 closed.") {
+	if msg := h.n.texts(); !strings.Contains(msg, "1 closed") {
 		t.Errorf("message %q", msg)
+	}
+	if b := h.show(later); b.Title != "Cache the lookup" || b.Status != "deferred" {
+		t.Errorf("updated: %q %s", b.Title, b.Status)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if rounds != 1 {
+		t.Errorf("%d rounds, want 1: the round's own writes started another", rounds)
 	}
 }
 

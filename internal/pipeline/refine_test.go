@@ -328,17 +328,21 @@ func TestRoundFingerprint(t *testing.T) {
 	}
 	a, dup, lead, rated := b("a", "A"), b("d", "Dup"), b("l", "Lead's"), b("r", "Rated")
 	dup.CreatedBy = ActorRefine
-	before := []beadtype.Bead{a, dup, lead, rated}
+	later := beadtype.Bead{ID: "u", Title: "Later", Status: beadtype.StatusDeferred}
+	before := []beadtype.Bead{a, dup, lead, rated, later}
 	shaped := b("a", "A, shaped", beadtype.Ready, Refined, "size:s")
 	ratedNow := b("r", "Rated", SeverityBlocker)
+	updated := beadtype.Bead{ID: "u", Title: "Later, sharper", Status: beadtype.StatusDeferred, Labels: []string{"size:m"}}
 	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine}
 	writes := []RoundWrite{
-		{ID: "a", Text: true, Status: true, Add: []string{beadtype.Ready, Refined, "size:s"}},
-		{ID: "d", Status: true}, // closed: not listed after
+		{ID: "a", Text: &beadtype.Spec{Title: "A, shaped"}, Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined, "size:s"}},
+		{ID: "d", Status: beadtype.StatusClosed}, // not listed after
 		{ID: "r", Add: []string{SeverityBlocker}},
-		{ID: "i", Filed: true},
+		{ID: "u", Text: &beadtype.Spec{Title: "Later, sharper"}, Add: []string{"size:m"}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred}},
 	}
-	ownAfter := []beadtype.Bead{shaped, lead, ratedNow, idea}
+	ownAfter := []beadtype.Bead{shaped, lead, ratedNow, updated, idea}
+	retitled := func(x beadtype.Bead, title string) beadtype.Bead { x.Title = title; return x }
 	// with is ownAfter with bead i replaced by x.
 	with := func(i int, x beadtype.Bead) []beadtype.Bead {
 		out := slices.Clone(ownAfter)
@@ -355,11 +359,14 @@ func TestRoundFingerprint(t *testing.T) {
 		{"its own moves and idea", ownAfter, writes, false},
 		{"another bead edited meanwhile", with(1, b("l", "Lead's, sharper")), writes, true},
 		{"a bead filed meanwhile", append(slices.Clone(ownAfter), b("n", "New")), writes, true},
-		{"edited meanwhile, nothing written", []beadtype.Bead{a, dup, b("l", "Lead's, sharper"), rated}, nil, true},
-		{"a bead it rated retitled meanwhile", with(2, b("r", "Rated, retitled", SeverityBlocker)), writes, true},
+		{"edited meanwhile, nothing written", []beadtype.Bead{a, dup, b("l", "Lead's, sharper"), rated, later}, nil, true},
+		{"a bead it rated retitled meanwhile", with(2, retitled(ratedNow, "Rated, retitled")), writes, true},
+		{"a deferred bead it updated retitled after", with(3, retitled(updated, "Later, the lead's")), writes, true},
+		{"a deferred bead it updated reopened after", with(3, func() beadtype.Bead { x := updated; x.Status = beadtype.StatusOpen; return x }()), writes, true},
+		{"its idea edited after", with(4, retitled(idea, "Idea, the lead's")), writes, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			last := LastRefine{Fingerprint: RoundFingerprint(before, c.after, c.writes, slots, "brief")}
+			last := LastRefine{Fingerprint: RoundFingerprint(before, c.writes, slots, "brief")}
 			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.after, slots, "brief"), Last: last}
 			if due := RefineDue(r); due != c.due {
 				t.Errorf("next round due %v, want %v", due, c.due)
@@ -386,9 +393,9 @@ func TestRefineRoundsSettle(t *testing.T) {
 		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{SeverityPrefix + "none"}},
 	}
 	writes := []RoundWrite{
-		{ID: "a", Status: true, Add: []string{beadtype.Ready, Refined}},
+		{ID: "a", Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined}},
 		{ID: "b", Add: []string{SeverityBlocker}},
-		{ID: "i", Filed: true},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{SeverityPrefix + "none"}}},
 	}
 	// The ticks after it: code recomputes the priorities, then a joins the
 	// queue.
@@ -423,7 +430,7 @@ func TestRefineRoundsSettle(t *testing.T) {
 				starts = append(starts, now)
 				end := NotApplied
 				if !c.fail {
-					end = EndFingerprint(true, false, RoundFingerprint(all, after, writes, slots, ""))
+					end = EndFingerprint(true, false, RoundFingerprint(all, writes, slots, ""))
 					since = 0
 				}
 				last = last.Next(events.Event{Event: events.RefineStarted, Run: "r", Time: now})

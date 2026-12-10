@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -181,38 +182,36 @@ const LostRound = "lost"
 // next round sees that change.
 const Outdated = "outdated"
 
-// RoundWrite is one of a round's writes to bead ID: whether it set the
-// bead's planning text (Text) and its status (Status), and the labels it
-// added and removed. Filed marks a bead the round filed: its idea.
+// RoundWrite is one of a round's writes to bead ID, with the values it
+// wrote: the planning text (Text's Title, Description, Design and
+// Acceptance; nil keeps it), the status ("" keeps it), and the labels it
+// added and removed. Filed marks a bead the round filed from Text, its idea.
 type RoundWrite struct {
-	ID           string
-	Text, Status bool
-	Filed        bool
-	Add, Remove  []string
+	ID          string
+	Text        *beadtype.Spec
+	Status      string
+	Add, Remove []string
+	Filed       bool
 }
 
 // RoundFingerprint is the fingerprint of the backlog a round was briefed on
-// (before) plus its own writes, each applied to the bead as the brief showed
-// it: the fields a write set as they are after the round (after), its
-// labels added and removed, and the beads it filed. Whatever someone else
-// filed or changed while it ran, even on a bead the round wrote, stays out
-// or as before, so the next round sees it; the queue room and plan slots its
-// own moves took are in, so they start no other round.
-func RoundFingerprint(before, after []beadtype.Bead, writes []RoundWrite, slots int, brief string) string {
-	now := map[string]*beadtype.Bead{}
-	for i := range after {
-		now[after[i].ID] = &after[i]
-	}
+// (before) plus its own writes, replayed on it with the values they wrote.
+// Whatever someone else filed or changed while it ran, even on a bead the
+// round wrote, stays out or as before, so the next round sees it; the queue
+// room and plan slots its own moves took are in, so they start no other
+// round.
+func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, brief string) string {
 	own := slices.Clone(before)
 	at := map[string]int{}
 	for i, b := range own {
 		at[b.ID] = i
 	}
 	for _, w := range writes {
-		a := now[w.ID]
 		if w.Filed {
-			if a != nil {
-				own = append(own, *a)
+			if t := w.Text; t != nil {
+				status := cmp.Or(t.Status, beadtype.StatusOpen)
+				own = append(own, beadtype.Bead{ID: w.ID, Title: t.Title, Type: t.Type, Description: t.Description, Design: t.Design,
+					AcceptanceCriteria: t.Acceptance, Status: status, Priority: t.Priority, Labels: slices.Clone(t.Labels), CreatedBy: ActorRefine})
 			}
 			continue
 		}
@@ -221,15 +220,10 @@ func RoundFingerprint(before, after []beadtype.Bead, writes []RoundWrite, slots 
 			continue
 		}
 		b := &own[i]
-		if w.Text && a != nil {
-			b.Title, b.Description, b.Design, b.AcceptanceCriteria = a.Title, a.Description, a.Design, a.AcceptanceCriteria
+		if t := w.Text; t != nil {
+			b.Title, b.Description, b.Design, b.AcceptanceCriteria = t.Title, t.Description, t.Design, t.Acceptance
 		}
-		if w.Status {
-			b.Status = beadtype.StatusClosed // not listed after: closed
-			if a != nil {
-				b.Status = a.Status
-			}
-		}
+		b.Status = cmp.Or(w.Status, b.Status)
 		labels := slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return slices.Contains(w.Remove, l) })
 		for _, l := range w.Add {
 			if !slices.Contains(labels, l) {
