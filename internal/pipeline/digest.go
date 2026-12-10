@@ -39,6 +39,9 @@ type StuckBead struct {
 	Since                    time.Time
 }
 
+// ClosedBead is a bead closed on the digest's day.
+type ClosedBead struct{ ID, Title string }
+
 // Digest is every fact the digest states. The helper model writes prose
 // around it and never computes any of it.
 type Digest struct {
@@ -46,6 +49,9 @@ type Digest struct {
 	Stuck                     []StuckBead // oldest first
 	BeadsErr                  string      // why the open beads could not be read, if they could not
 	Closed, Runs, Escalations int
+	// CannotReproduce are the day's beads closed because an implement run
+	// could not reproduce the bug, in the order they closed.
+	CannotReproduce []ClosedBead
 	// HandUps are the day's hand-ups to the advanced models; Advanced counts
 	// the open beads labelled tier:advanced.
 	HandUps, Advanced int
@@ -191,6 +197,9 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
 		switch e.Event {
 		case events.BeadClosed:
 			d.Closed++
+			if e.Detail == ClosedCannotReproduce {
+				d.CannotReproduce = append(d.CannotReproduce, ClosedBead{ID: e.Bead, Title: e.Title})
+			}
 		case events.RunStarted:
 			d.Runs++
 		case events.Escalated:
@@ -301,8 +310,18 @@ func (d Digest) NumbersMarkdown() string {
 	if d.BeadsErr != "" {
 		advanced = "unknown"
 	}
-	return fmt.Sprintf("- Beads closed: %d\n- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %s)\n- Token cost: %s",
-		d.Closed, d.Runs, d.Escalations, d.HandUps, advanced, d.Spend.Line())
+	var b strings.Builder
+	fmt.Fprintf(&b, "- Beads closed: %d\n", d.Closed)
+	if len(d.CannotReproduce) > 0 {
+		names := make([]string, len(d.CannotReproduce))
+		for i, c := range d.CannotReproduce {
+			names[i] = fmt.Sprintf("%s %q", c.ID, c.Title)
+		}
+		fmt.Fprintf(&b, "- Closed as cannot reproduce: %d (%s)\n", len(names), strings.Join(names, ", "))
+	}
+	fmt.Fprintf(&b, "- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %s)\n- Token cost: %s",
+		d.Runs, d.Escalations, d.HandUps, advanced, d.Spend.Line())
+	return b.String()
 }
 
 // Line is the spend in one line: the total at API prices, by kind of run,

@@ -103,6 +103,42 @@ func TestBuildDigest(t *testing.T) {
 	}
 }
 
+func TestDigestCannotReproduce(t *testing.T) {
+	today := digestNow.Local()
+	closed := func(at time.Time, id, detail string) events.Event {
+		return events.Event{Time: at, Event: events.BeadClosed, Bead: id, Title: "Title " + id, Detail: detail}
+	}
+	for _, tc := range []struct {
+		name string
+		evs  []events.Event
+		want []ClosedBead
+		line string // the Numbers line, "" for none
+	}{
+		{"none", nil, nil, ""},
+		{"other closes", []events.Event{closed(today, "a-1", ClosedAlreadyDone), closed(today, "a-2", "")}, nil, ""},
+		{"one", []events.Event{closed(today, "a-1", ClosedCannotReproduce)},
+			[]ClosedBead{{"a-1", "Title a-1"}}, `- Closed as cannot reproduce: 1 (a-1 "Title a-1")`},
+		{"two among others", []events.Event{
+			closed(today, "a-1", ClosedCannotReproduce), closed(today, "a-2", ClosedAlreadyDone), closed(today, "a-3", ClosedCannotReproduce),
+		}, []ClosedBead{{"a-1", "Title a-1"}, {"a-3", "Title a-3"}}, `- Closed as cannot reproduce: 2 (a-1 "Title a-1", a-3 "Title a-3")`},
+		{"another day", []events.Event{closed(today.Add(-24*time.Hour), "a-1", ClosedCannotReproduce)}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BuildDigest(nil, tc.evs, today, digestNow)
+			if !reflect.DeepEqual(d.CannotReproduce, tc.want) {
+				t.Errorf("CannotReproduce = %v, want %v", d.CannotReproduce, tc.want)
+			}
+			numbers := d.NumbersMarkdown()
+			if got := strings.Contains(numbers, "cannot reproduce"); got != (tc.line != "") {
+				t.Errorf("Numbers names cannot reproduce = %v, want %v:\n%s", got, tc.line != "", numbers)
+			}
+			if !strings.Contains(numbers, tc.line) {
+				t.Errorf("Numbers lacks %q:\n%s", tc.line, numbers)
+			}
+		})
+	}
+}
+
 func TestDigestEmpty(t *testing.T) {
 	md := BuildDigest(nil, nil, digestNow, digestNow).Markdown("", digestNow)
 	if strings.Count(md, "None.") != 4 {
