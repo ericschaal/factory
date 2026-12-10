@@ -570,3 +570,58 @@ func TestE2EApproveNothingYet(t *testing.T) {
 		})
 	}
 }
+
+// A groom that changes a shaped, approved bead's spec sends it back to
+// Shaping and takes back the lead's approvals, in the same commit; one that
+// changes nothing of the spec but its priority keeps both (factory-958r).
+func TestE2EApplyRespecResetsShaping(t *testing.T) {
+	h := newHarness(t, 0, true)
+	for _, c := range []struct {
+		name    string
+		edit    func(*contract.PlannedBead)
+		respecs bool
+	}{
+		{"design and criteria changed", func(b *contract.PlannedBead) {
+			b.Design, b.Criteria = "y.go. Out of scope: the rest.", []string{"it works", "it also says why"}
+		}, true},
+		{"priority only", func(b *contract.PlannedBead) { b.Priority = 1 }, false},
+		{"nothing changed", func(*contract.PlannedBead) {}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := readyBead("a", "Shaped "+c.name)
+			a.Risks = []string{"design"}
+			ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := ids[a.Title]
+			h.refine(id)
+			if _, err := Approve(h.ctx, h.r, id, ""); err != nil {
+				t.Fatal(err)
+			}
+			if b := h.show(id); !pipeline.Shaped(b) || !b.Has(beadtype.ApprovedLabel("design")) {
+				t.Fatalf("before the groom: %v", b.Labels)
+			}
+			a.ID = id
+			c.edit(&a)
+			if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err != nil {
+				t.Fatal(err)
+			}
+			b := h.show(id)
+			if c.respecs {
+				if pipeline.Shaped(b) || !pipeline.Unrefined(b) || b.Has(pipeline.Refined) || b.Has(beadtype.ApprovedLabel("design")) ||
+					!b.Has(beadtype.RiskLabel("design")) {
+					t.Errorf("after a groom of its spec: %v, want ready and the risk, not refined nor approved", b.Labels)
+				}
+				if evs := slices.DeleteFunc(h.refineEvents(events.BeadRespecced), func(e events.Event) bool { return e.Bead != id }); len(evs) != 1 ||
+					!strings.Contains(evs[0].Detail, pipeline.Refined) {
+					t.Errorf("respec events: %+v", evs)
+				}
+				return
+			}
+			if !pipeline.Shaped(b) || !b.Has(beadtype.ApprovedLabel("design")) {
+				t.Errorf("after a groom that keeps its spec: %v, want refined and approved", b.Labels)
+			}
+		})
+	}
+}

@@ -132,6 +132,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	// Not while a run holds it, and only while it has no stage.
 	u := beads.Update{IfAssignee: beads.Ptr(""), Add: pb.Gate(branch)}
 	var s pipeline.State
+	var respec []string // the labels a groom takes off because the spec changed
 	mode := "plan"
 	if id = pb.ID; id == "" {
 		if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
@@ -140,7 +141,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	} else {
 		mode = "groom"
-		if s, err = a.groom(ctx, pb, spec, &u); err != nil {
+		if s, respec, err = a.groom(ctx, pb, spec, &u); err != nil {
 			return "", nil, fmt.Errorf("groom %s: %w", id, err)
 		}
 	}
@@ -152,6 +153,8 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
 	} else if err != nil {
 		return "", nil, err
+	} else if len(respec) > 0 {
+		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")})
 	}
 	if lint := r.BD.Lint(ctx, id); lint != "" {
 		warnings = append(warnings, lint)
@@ -160,28 +163,31 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 }
 
 // groom edits existing bead pb.ID to spec, and adds to u what the commit
-// that follows changes on a bead that exists. It returns the bead's state.
-func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (pipeline.State, error) {
+// that follows changes on a bead that exists. It returns the bead's state
+// and the labels the commit takes off because the spec changed
+// (pipeline.Respec).
+func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (s pipeline.State, respec []string, err error) {
 	r := a.r
 	cur, err := r.BD.Show(ctx, pb.ID)
 	if err != nil {
-		return pipeline.State{}, err
+		return pipeline.State{}, nil, err
 	}
 	// Read just before the edit, which has no guard: the lead may have
 	// queued it since the plan was checked.
 	if cur.Stage() != "" {
-		return pipeline.State{}, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
+		return pipeline.State{}, nil, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
 	}
 	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, pipeline.StaleLabels(cur, spec.Labels)); err != nil {
-		return pipeline.State{}, err
+		return pipeline.State{}, nil, err
 	}
-	s, err := r.state(ctx, cur)
+	s, err = r.state(ctx, cur)
 	if err != nil {
-		return pipeline.State{}, err
+		return pipeline.State{}, nil, err
 	}
+	next := &beads.Bead{Title: spec.Title, Description: spec.Description, Design: spec.Design, AcceptanceCriteria: spec.Acceptance, Labels: spec.Labels}
 	u.IfStatus = cur.Status
-	u.Status, u.Remove = pipeline.Groom(cur, pb.Ready, u.Add)
-	return s, nil
+	u.Status, u.Remove, respec = pipeline.Groom(cur, next, pb.Ready, u.Add)
+	return s, respec, nil
 }
 
 // Queue is the lead's Queue it on a Backlog bead (pipeline.DecideQueue): a
