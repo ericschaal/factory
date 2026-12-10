@@ -60,7 +60,8 @@ type BacklogBead struct {
 	Hash string `json:"-"`
 }
 
-// InFlightBead is a bead queued or being built, as refinement sees it.
+// InFlightBead is a bead by its id, title and rating: queued or being built,
+// as refinement sees it, or owning a known failure, as an implement run does.
 type InFlightBead struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`

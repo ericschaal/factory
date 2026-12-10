@@ -39,6 +39,9 @@ func rec(at time.Time, lines ...string) Event {
 	}
 	if c := f["flaky"]; c != "" {
 		w.Implement = &contract.Implement{Outcome: "flaky", Flaky: &contract.Flaky{Checks: strings.Split(c, " | "), Evidence: f["handoff"]}}
+		if b := f["on_base"]; b != "" {
+			w.Implement.Flaky.OnBase = strings.Split(b, " | ")
+		}
 	}
 	if k := f["rerun"]; k != "" {
 		w.Rerun = &runrec.Rerun{Kind: k, Checks: strings.Split(f["checks"], " | ")}

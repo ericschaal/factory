@@ -211,6 +211,9 @@ type Dispatcher struct {
 	// mainRed is, by repo, whether its default branch was red when last
 	// read: what confirms a broken bead for P0 (pipeline.Level).
 	mainRed map[string]bool
+	// mainFailed is, by repo, the checks failed at its default branch's head
+	// when last read (pipeline.MainFailed), for implement briefs.
+	mainFailed map[string][]string
 	// Planning rounds going (backlog refinement and replan), by repo, and
 	// each repo's last refinement round.
 	planning   map[string]*planningRun
@@ -239,8 +242,8 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
-		mainRed:        map[string]bool{},
-		planning:       map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
+		mainRed:        map[string]bool{}, mainFailed: map[string][]string{},
+		planning: map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
 		probedAt: map[string]time.Time{}, probes: map[string]context.CancelFunc{}}
 	d.SetGlobal(g)
 	d.SetNow(time.Now)

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,6 +105,10 @@ func MainRedNotice(main ghtype.CI) []string {
 	}
 	return checkNames(mainRed(main))
 }
+
+// MainFailed is the checks that have failed by their code at the default
+// branch's head, whether or not others still run there.
+func MainFailed(main ghtype.CI) []string { return checkNames(mainRed(main)) }
 
 // mainRed is the checks that fail at the default branch's head by their
 // code: a job cancelled or timed out on main does not make main red.
@@ -221,7 +226,9 @@ func waitsForMain(v View, p Policy) bool {
 // stage from. It is called only when CI has failed and nothing is pending.
 // When every failed check also fails on main (see waitForMain), it waits: no
 // move, no rerun, no flaky bead, since the cause is main's (the lead hears
-// once per red main head).
+// once per red main head). So does a PR whose checks the author showed the
+// base fails too (OnBase), once they cannot be rerun or failed again after
+// a rerun.
 func TriageCI(v View, from string, p Policy) Action {
 	if why, ok := waitForMain(v, p.DefaultBranch); ok {
 		return Wait{Reason: why}
@@ -260,11 +267,21 @@ func TriageCI(v View, from string, p Policy) Action {
 				Pick: "A", Why: "the code was not the cause."}}
 	}
 	claim := v.State.FlakyAt(head)
+	// The author showed the base fails every failed check too: when they cannot be
+	// rerun, or failed again after the rerun, another round would only say
+	// so again, so the PR waits for the base to move.
+	onBase := claim != nil && covers(claim.OnBase, v.CI.Failed)
+	if onBase && !rerunnable {
+		return waitOnBase(v.CI.Failed, p)
+	}
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {
 		return toChanges(from, runrec.ModeCI, ciHandoff(v.CI), "")
 	}
 	reruns := v.State.RerunsAt(head)
 	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
+		if onBase {
+			return waitOnBase(v.CI.Failed, p)
+		}
 		return toChanges(from, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
 	}
@@ -282,6 +299,12 @@ func TriageCI(v View, from string, p Policy) Action {
 				{Choice: "Fix the dispatcher's GitHub access, then OK", Consequence: "the bead goes back to CI and the checks are rerun."},
 			},
 			Pick: "A", Why: "the checks were never rerun, so nothing says they are not flaky."}}
+}
+
+// waitOnBase holds a PR whose failed checks the author all showed fail the
+// same on the base branch.
+func waitOnBase(failed []ghtype.Check, p Policy) Action {
+	return Wait{Reason: strings.Join(checkNames(failed), ", ") + " fail on " + p.DefaultBranch + " too, as the author showed; waiting for " + p.DefaultBranch + " to move"}
 }
 
 // neverRan reports whether the flaky rerun r did not run: every check failed
@@ -320,12 +343,12 @@ func flakyFollowups(v View) []runrec.Bead {
 	}
 	claimed := map[string]bool{}
 	for _, c := range claim.Checks {
-		claimed[c] = true
+		claimed[c] = !slices.Contains(claim.OnBase, c) // the base fails it too: its owner is not a flake
 	}
 	var bs []runrec.Bead
 	for i, c := range r.Checks {
 		if !claimed[c] {
-			continue // failed with it, but the author did not call it flaky
+			continue // failed with it, but the author did not call it flaky, or showed the base fails it too
 		}
 		job := ""
 		if i < len(r.Links) && r.Links[i] != "" {
