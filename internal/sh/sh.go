@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // Timeout bounds every command.
@@ -54,10 +55,32 @@ func (e *Error) Error() string {
 	if msg == "" {
 		return fmt.Sprintf("%s: %v", e.Cmd, e.Err)
 	}
-	if len(msg) > 600 {
-		msg = msg[:600] + "…"
+	return fmt.Sprintf("%s (%s: %v)", trim(msg), e.Cmd, e.Err)
+}
+
+// Stderr longer than headBytes+tailBytes is cut to its first headBytes and last
+// tailBytes: commands print their reason last, a docker build after all its
+// progress output.
+const (
+	headBytes = 200
+	tailBytes = 400
+)
+
+// trim keeps msg whole within headBytes+tailBytes, and otherwise its start and
+// end joined by an ellipsis, cut on rune boundaries.
+func trim(msg string) string {
+	if len(msg) <= headBytes+tailBytes {
+		return msg
 	}
-	return fmt.Sprintf("%s (%s: %v)", msg, e.Cmd, e.Err)
+	head := headBytes
+	for head > 0 && !utf8.RuneStart(msg[head]) {
+		head--
+	}
+	tail := len(msg) - tailBytes
+	for tail < len(msg) && !utf8.RuneStart(msg[tail]) {
+		tail++
+	}
+	return msg[:head] + "\n…\n" + msg[tail:]
 }
 
 func (e *Error) Unwrap() error { return e.Err }
