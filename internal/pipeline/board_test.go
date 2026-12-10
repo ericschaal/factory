@@ -544,15 +544,60 @@ func TestBuildStage(t *testing.T) {
 		{"in the backlog", beadtype.Bead{Status: "open"}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := BuildStage(&tt.b); got != tt.want {
-				t.Errorf("BuildStage = %q, want %q", got, tt.want)
-			}
 			col := Column(&tt.b, State{}, false, time.Time{})
 			if v := Board(&tt.b, col, time.Time{}); (col == ColBuilding) != (v.Stage != "") || v.Stage != "" && v.Stage != tt.want {
 				t.Errorf("in %s, Stage = %q, want %q only when building", col, v.Stage, tt.want)
 			}
 		})
 	}
+}
+
+func TestBoardBuildTracker(t *testing.T) {
+	const pr = "https://example.com/pull/1"
+	changes := Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 1, Items: make([]contract.Item, 3)}
+	approved := Review{PR: pr, Verdict: contract.VerdictMerge, Changes: 1, Since: time.Unix(1, 0)}
+	for _, tt := range []struct {
+		name, current, reason string
+		review                Review
+		stage, rework         string
+		rounds, items         int
+	}{
+		{"first build", beadtype.StageImplement, "", Review{}, BuildBuild, "", 0, 0},
+		{"first CI", beadtype.StageCI, "", Review{}, BuildCI, "", 0, 0},
+		{"first CI failure", beadtype.StageChanges, ChangesCI, Review{}, BuildCI, "Fixing CI", 0, 0},
+		{"updating branch before first review", beadtype.StageChanges, ChangesUpdate, Review{}, BuildCI, "Updating branch", 0, 0},
+		{"first review", beadtype.StageReview, "", Review{}, BuildReview, "", 0, 0},
+		{"review fixes", beadtype.StageChanges, ChangesReview, changes, BuildReview, "Fixing 3 items", 1, 3},
+		{"review fixes with no items", beadtype.StageChanges, ChangesReview, Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 2}, BuildReview, "Fixing", 2, 0},
+		{"review fix with one item", beadtype.StageChanges, ChangesReview, Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 1, Items: []contract.Item{{N: 1}}}, BuildReview, "Fixing 1 item", 1, 1},
+		{"fixes in CI", beadtype.StageCI, "", changes, BuildReview, "Round 2 · CI", 1, 3},
+		{"CI failure after review", beadtype.StageChanges, ChangesCI, changes, BuildReview, "Round 2 · Fixing CI", 1, 3},
+		{"next review", beadtype.StageReview, "", changes, BuildReview, "Round 2 · Reviewing", 1, 3},
+		{"updating approved branch", beadtype.StageChanges, ChangesUpdate, approved, BuildMerge, "Updating branch", 1, 0},
+		{"CI after branch update", beadtype.StageCI, "", approved, BuildMerge, "Round 2 · CI", 1, 0},
+		{"re-review after branch update", beadtype.StageReview, "", approved, BuildMerge, "Round 2 · Reviewing", 1, 0},
+		{"merging after changes", beadtype.StageMerge, "", approved, BuildMerge, "", 1, 0},
+		{"merging first pass", beadtype.StageMerge, "", Review{PR: pr, Verdict: contract.VerdictMerge}, BuildMerge, "", 0, 0},
+		{"new PR after review", beadtype.StageCI, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictChanges, Changes: 2, Items: changes.Items}, BuildCI, "", 0, 0},
+		{"new PR after approval", beadtype.StageReview, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictMerge, Since: approved.Since}, BuildReview, "", 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := beadtype.Bead{Labels: []string{tt.current}, Assignee: "run-1"}
+			s := State{PR: pr, Review: tt.review, Changes: tt.reason}
+			v := boardWith(&b, ColBuilding, s, true, time.Time{})
+			if v.Stage != tt.stage || v.Rework != tt.rework || v.Rounds != tt.rounds || v.Items != tt.items {
+				t.Errorf("tracker = (%q, %q, %d, %d), want (%q, %q, %d, %d)",
+					v.Stage, v.Rework, v.Rounds, v.Items, tt.stage, tt.rework, tt.rounds, tt.items)
+			}
+		})
+	}
+	t.Run("unreadable state", func(t *testing.T) {
+		b := beadtype.Bead{Labels: []string{beadtype.StageChanges}}
+		v := boardWith(&b, ColBuilding, State{PR: pr, Review: changes, Changes: ChangesReview}, false, time.Time{})
+		if v.Stage != BuildBuild || v.Rework != "" || v.Rounds != 0 || v.Items != 0 {
+			t.Errorf("tracker = (%q, %q, %d, %d), want Build alone", v.Stage, v.Rework, v.Rounds, v.Items)
+		}
+	})
 }
 
 // A bead waiting on the lead carries what an act on it sends: its seen stamp

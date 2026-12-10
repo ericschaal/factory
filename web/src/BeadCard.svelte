@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Bead } from "./api";
   import { prLabel } from "./card";
-  import { buildStages, relationLabels, stageIndex, waitsOnText, type Relation } from "./graph";
+  import { relationLabels, stageTracker, waitsOnText, type Relation } from "./graph";
+  import StageTracker from "./StageTracker.svelte";
   import { label, type Mark } from "./pending";
 
   let {
@@ -31,7 +32,7 @@
   const signal = $derived(marked?.text ?? bead.signal);
   const waiting = $derived(["needs-you", "shaping", "later", "queued"].includes(bead.column));
   const done = $derived(bead.column === "done");
-  const stage = $derived(bead.column === "building" ? stageIndex(bead.stage) : -1);
+  const tracker = $derived(bead.column === "building" ? stageTracker(bead) : null);
   const pr = $derived(bead.column === "building" ? bead.pr : undefined);
   const pullNumber = $derived(pr ? prLabel(pr) : undefined);
   const waitsOn = $derived(bead.waitsOn ?? []);
@@ -46,7 +47,7 @@
       meta,
       relation && relationLabels[relation],
       signal,
-      stage >= 0 ? `Stage: ${buildStages[stage].label}` : "",
+      tracker?.label,
       waiting && unlocks.length ? `Unlocks ${unlocks.length}` : "",
       blocked ? `${waits.lead}${waits.more > 0 ? ` +${waits.more}` : ""}` : "",
     ]
@@ -88,16 +89,7 @@
       {#if waiting && unlocks.length}<span class="dep unlocks">Unlocks {unlocks.length}</span>{/if}
     </span>
   {/if}
-  {#if stage >= 0}
-    <div class="stages" role="img" aria-label={`Stage: ${buildStages[stage].label} (${stage + 1} of ${buildStages.length})`}>
-      {#each buildStages as s, i (s.key)}
-        <span class="step" class:done={i < stage} class:now={i === stage}>
-          <span class="bar"></span>
-          <span class="step-label">{s.label}</span>
-        </span>
-      {/each}
-    </div>
-  {/if}
+  {#if tracker}<StageTracker {tracker} />{/if}
   {#if blocked}
     <span class="dep waits" title={waitsOn.map((r) => r.title || r.id).join(", ")}>
       <span class="trunc">{waits.lead}</span>{#if waits.more > 0}<span class="more-deps">+{waits.more}</span>{/if}

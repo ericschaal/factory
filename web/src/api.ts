@@ -1,6 +1,8 @@
 // The board's API (internal/board). The key comes from the link factory
 // board printed, in the fragment, and is kept in memory only.
 
+import { parse } from "./route";
+
 export type Ref = { id: string; title: string };
 
 export type Bead = {
@@ -52,6 +54,9 @@ export type Bead = {
   place?: number;
   // A Building bead's stage.
   stage?: "build" | "ci" | "review" | "merge";
+  rework?: string;
+  rounds?: number;
+  items?: number;
   // What it asks while it waits for the lead's answer.
   question?: Question;
   pr?: string;
@@ -89,7 +94,7 @@ export type DropTarget = { repo: string; id: string; seen: string };
 // version is the board's version from which it shows the move.
 export type Result = { version?: number; message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };
 
-export const key = new URLSearchParams(location.hash.slice(1)).get("key") ?? "";
+export const key = parse(location.hash).key;
 
 export async function board(): Promise<View> {
   const r = await fetch("/api/board", { headers: { "X-Factory-Key": key } });
