@@ -2,7 +2,10 @@ name: evals
 
 # The judgment evals replay recorded situations on the skills with claude
 # (TestEval in internal/dispatch), so they cost tokens: they run only on PRs
-# that change what the agents read.
+# that change what the agents read, and a push reruns them only when those
+# files differ from the last ones they passed on (the cache steps below). A
+# newer push cancels the run of an older one. They run on Sonnet, not the
+# models the factory pins, for the same reason.
 on:
   pull_request:
     paths:
@@ -12,6 +15,10 @@ on:
       - internal/dispatch/eval_test.go
       - internal/dispatch/testdata/eval/**
       - .github/workflows/evals.yml
+
+concurrency:
+  group: evals-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -27,18 +34,39 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      # Keep in step with the paths above. The key is a hash of everything
+      # the evals read at this head; a cache entry under it means a run
+      # already passed on exactly these files in this PR, so a
+      # push that changed none of them, such as a fix round in Go code or a
+      # merge of main that brought none, skips the rest. A run cancelled by a
+      # newer push saves nothing, so its files are checked by the next run.
+      - name: what the evals read
+        id: key
+        run: |
+          echo "key=evals-$(git ls-tree -r HEAD -- skills shared internal/contract \
+            internal/dispatch/eval_test.go internal/dispatch/testdata/eval .github/workflows/evals.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+      - id: done
+        uses: actions/cache/restore@v4
+        with:
+          path: .evals-passed
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
       - uses: actions/setup-go@v5
+        if: steps.done.outputs.cache-hit != 'true'
         with:
           go-version-file: go.mod
       - name: install claude
+        if: steps.done.outputs.cache-hit != 'true'
         run: npm install -g @anthropic-ai/claude-code && claude --version
       # Workload identity federation: the job's short-lived GitHub OIDC token
       # buys a short-lived Anthropic token for the factory-evals service
       # account, so CI holds no Anthropic secret. The exchange runs in this
       # step so the token reaches no other.
       - name: eval
+        if: steps.done.outputs.cache-hit != 'true'
         env:
           FACTORY_EVAL: "1"
+          FACTORY_EVAL_MODELS: implement-bead=claude:claude-sonnet-5-5,review-pr=claude:claude-sonnet-5-5,refine-backlog=claude:claude-sonnet-5-5,plan-beads=claude:claude-sonnet-5-5,retro=claude:claude-sonnet-5-5
         run: |
           set -euo pipefail
           jwt=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
@@ -62,3 +90,11 @@ jobs:
           echo "::add-mask::$token"
           echo "Anthropic token expires in $(jq -r .expires_in <<<"$resp")s"
           ANTHROPIC_AUTH_TOKEN=$token go test -count=1 -v -run TestEval -timeout 15m ./internal/dispatch
+      - name: remember the files passed
+        if: steps.done.outputs.cache-hit != 'true'
+        run: touch .evals-passed
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .evals-passed
+          key: ${{ steps.key.outputs.key }}
