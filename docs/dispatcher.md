@@ -69,7 +69,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   checks fail on the default branch's head too waits, outside the merge line
   so a fix for main can still merge, and the lead hears once per red main
   head ([`waitForMain`](../internal/pipeline/ci.go),
-  [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
+  [`observeMain`](../internal/dispatch/observe.go)). Reverting main is left to
   people.
 - **The merge line does not wait on CI forever.** When no check runs at its
   head past a deadline, CI is restarted once, then the lead is asked; a check
