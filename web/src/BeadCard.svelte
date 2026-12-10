@@ -6,6 +6,7 @@
   let {
     bead,
     repo,
+    cardKey,
     open,
     relation = "",
     mark,
@@ -14,6 +15,8 @@
   }: {
     bead: Bead;
     repo: string;
+    // Finds the card again when the panel it opened closes.
+    cardKey: string;
     open: boolean;
     relation?: Relation;
     // The lead's move on it, until the board shows it.
@@ -63,6 +66,7 @@
   class:moving={marked && marked.state !== "refused"}
   role="button"
   tabindex="0"
+  data-key={cardKey}
   aria-label={ariaLabel}
   onclick={onopen}
   onkeydown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onopen())}

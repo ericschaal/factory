@@ -184,22 +184,23 @@ func TestRefineDue(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	ended := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-2*time.Hour + time.Minute), Fingerprint: "old"}
 	recent := LastRefine{Started: now.Add(-30 * time.Minute), Ended: now.Add(-29 * time.Minute), Fingerprint: "old"}
+	retry := LastRefine{Started: now.Add(-time.Hour), Ended: now.Add(-time.Hour + time.Minute), Fingerprint: NotApplied}
 	live := LastRefine{Started: now.Add(-10 * time.Minute), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	lost := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
-	base := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
+	base := RefineNow{Fetched: true, FreeSlot: true, Room: 1, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
 	failed := func(l LastRefine) LastRefine { l.Fingerprint = NotApplied; return l }
 	cases := []struct {
 		name string
 		edit func(*RefineNow)
 		want bool
 	}{
-		{"backlog changed", func(*RefineNow) {}, true},
+		{"backlog changed with no room after an hour", func(r *RefineNow) { r.Room = 0 }, false},
 		{"never ran", func(r *RefineNow) { r.Last = LastRefine{} }, true},
 		{"unchanged", func(r *RefineNow) { r.Fingerprint = "old" }, false},
-		{"within the hour", func(r *RefineNow) { r.Last = recent }, false},
-		{"within the hour, with a slot to fill", func(r *RefineNow) { r.Last, r.Room = recent, 1 }, true},
+		{"backlog changed with no room after a recent round", func(r *RefineNow) { r.Last, r.Room = recent, 0 }, false},
+		{"backlog changed with room", func(r *RefineNow) { r.Last = recent }, true},
 		{"slot to fill, unchanged", func(r *RefineNow) { r.Room, r.Fingerprint = 1, "old" }, false},
-		{"forced within the hour", func(r *RefineNow) { r.Last, r.Forced = recent, true }, true},
+		{"forced with no room", func(r *RefineNow) { r.Room, r.Forced = 0, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
 		{"fetch failed", func(r *RefineNow) { r.Fetched, r.Room = false, 1 }, false},
 		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
@@ -210,7 +211,8 @@ func TestRefineDue(t *testing.T) {
 		{"the last applied nothing, within the hour, with a slot to fill", func(r *RefineNow) {
 			r.Last, r.Room = failed(recent), 1
 		}, false},
-		{"the last applied nothing, an hour ago", func(r *RefineNow) { r.Last = failed(ended) }, true},
+		{"the last applied nothing, an hour ago, with room", func(r *RefineNow) { r.Last = retry }, true},
+		{"the last applied nothing, an hour ago, with no room", func(r *RefineNow) { r.Last, r.Room = retry, 0 }, false},
 		{"the last applied nothing, forced", func(r *RefineNow) { r.Last, r.Forced = failed(recent), true }, true},
 	}
 	for _, c := range cases {
