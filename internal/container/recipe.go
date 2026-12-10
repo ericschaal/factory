@@ -42,6 +42,8 @@ type devcontainer struct {
 		Context    string            `json:"context"`
 		Args       map[string]string `json:"args"`
 	} `json:"build"`
+	// Features are read only to be refused: the factory does not install them.
+	Features map[string]any `json:"features"`
 }
 
 // LoadRecipe reads the recipe of the repo at repoDir. A repo without one gets
@@ -73,6 +75,9 @@ func LoadRecipe(repoDir string) (Recipe, error) {
 	var dc devcontainer
 	if err := json.Unmarshal(b, &dc); err != nil {
 		return Recipe{}, fmt.Errorf("%s: %w", RecipePath, err)
+	}
+	if len(dc.Features) > 0 {
+		return Recipe{}, fmt.Errorf("%s: features are not supported: install the tools in the recipe's Dockerfile", RecipePath)
 	}
 	switch {
 	case dc.Image != "" && dc.Build != nil:

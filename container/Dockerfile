@@ -1,7 +1,8 @@
 # The factory's images for agent runs. The build context holds this file and
 # the factory plugin at plugin/.
 #
-#   base     the agent CLIs and the plugin: what a repo's own recipe builds on
+#   base     the agent CLIs and the plugin, which container/layer.Dockerfile
+#            adds to a repo's own recipe
 #   default  base plus common toolchains, for repos without a recipe
 #
 # It uses nothing BuildKit alone has (TARGETARCH included): downloads pick
