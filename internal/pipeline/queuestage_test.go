@@ -1,10 +1,12 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 )
 
 func TestDispatchable(t *testing.T) {
@@ -74,5 +76,76 @@ func TestQueueStage(t *testing.T) {
 func TestReadyBeadIsNotUnplanned(t *testing.T) {
 	if b := readyBead(nil); Unplanned(&b) {
 		t.Error("a ready bead waits for the lead's Queue it, not for planning")
+	}
+}
+
+func TestDecideQueue(t *testing.T) {
+	add := func(labels ...string) func(*beadtype.Bead) {
+		return func(b *beadtype.Bead) { b.Labels = append(b.Labels, labels...) }
+	}
+	shaped := func(edit func(*beadtype.Bead)) beadtype.Bead {
+		return readyBead(func(b *beadtype.Bead) {
+			b.Labels = append(b.Labels, Refined)
+			if edit != nil {
+				edit(b)
+			}
+		})
+	}
+	later := func(b *beadtype.Bead) {
+		b.Status, b.Labels = beadtype.StatusDeferred, append(b.Labels, beadtype.SetAside)
+	}
+	raw := func(edit func(*beadtype.Bead)) beadtype.Bead {
+		b := beadtype.Bead{ID: "c-2", Type: "task", Status: beadtype.StatusOpen}
+		if edit != nil {
+			edit(&b)
+		}
+		return b
+	}
+	asks := State{Planning: make([]contract.Question, 1)}
+	request := append([]string{beadtype.SetAside, Refined, RefineSent}, beadtype.Settled()...)
+	unready := append(slices.Clone(request), beadtype.Ready)
+	for _, tt := range []struct {
+		name    string
+		b       beadtype.Bead
+		s       State
+		stage   string
+		request []string // the labels a request clears; nil for none
+		err     string
+	}{
+		{"shaped: queued now", shaped(nil), State{}, beadtype.StageImplement, nil, ""},
+		{"shaped with a risk: queued now, allowed", shaped(add("risk:security")), State{}, beadtype.StageImplement, nil, ""},
+		{"shaped, set aside: queued now", shaped(later), State{}, beadtype.StageImplement, nil, ""},
+		{"adopts a branch, not shaped: queued now", readyBead(add(beadtype.AdoptLabel("feat/x"))), State{}, beadtype.StageCI, nil, ""},
+		{"ready, not shaped: request, still ready", readyBead(nil), State{}, "", request, ""},
+		{"ready with a risk, not shaped: request", readyBead(add("risk:security")), State{}, "", request, ""},
+		{"ready below the bar, not shaped: request", readyBead(func(b *beadtype.Bead) { b.Design = "x.go" }), State{}, "", unready, ""},
+		{"not ready: request", raw(nil), State{}, "", unready, ""},
+		{"not now: request", raw(later), State{}, "", unready, ""},
+		{"deferred only: request", raw(func(b *beadtype.Bead) { b.Status = beadtype.StatusDeferred }), State{}, "", unready, ""},
+		{"shaped below the bar in Later: request", shaped(func(b *beadtype.Bead) { later(b); b.Design = "x.go" }), State{}, "", unready, ""},
+		{"shaped below the bar: refused", shaped(func(b *beadtype.Bead) { b.Design = "x.go" }), State{}, "", nil, "out of scope"},
+		{"requested already", readyBead(add(QueueRequest)), State{}, "", nil, "queued it already"},
+		{"queued already", readyBead(add(beadtype.StageImplement)), State{}, "", nil, "queued"},
+		{"an epic", raw(func(b *beadtype.Bead) { b.Type = "epic" }), State{}, "", nil, "epic"},
+		{"closed", raw(func(b *beadtype.Bead) { b.Status = beadtype.StatusClosed }), State{}, "", nil, "closed"},
+		{"held", raw(func(b *beadtype.Bead) { b.Assignee = "run-1" }), State{}, "", nil, "run-1 holds it"},
+		{"with the planner", raw(add(beadtype.Replan)), State{}, "", nil, "replanning"},
+		{"waits for an answer", raw(add(beadtype.NeedsHuman)), State{}, "", nil, "answer"},
+		{"being dropped", raw(add(beadtype.DropRequested)), State{}, "", nil, "dropped"},
+		{"the planner's questions", raw(nil), asks, "", nil, "planner's questions"},
+		{"a failed replan", raw(later), State{ReplanFailed: "no"}, "", nil, "replan failed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := DecideQueue(&tt.b, tt.s)
+			if m.Stage != tt.stage {
+				t.Errorf("stage = %q, want %q", m.Stage, tt.stage)
+			}
+			if m.Request != (tt.request != nil) || !slices.Equal(m.Clear, tt.request) {
+				t.Errorf("request %v clearing %v, want %v", m.Request, m.Clear, tt.request)
+			}
+			if (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+				t.Errorf("err = %v, want one saying %q", err, tt.err)
+			}
+		})
 	}
 }

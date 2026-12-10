@@ -201,8 +201,8 @@ func TestE2EReplan(t *testing.T) {
 		if !b.Has(beads.Replan) || b.Has(beads.SetAside) || s.Answer != "" || s.PlanRounds != 0 {
 			t.Errorf("sent to plan: labels %v, state %+v", b.Labels, s)
 		}
-		// The planner makes it ready, and the lead queues it, deferred as it
-		// was.
+		// The planner makes it ready, refinement shapes it, and the lead
+		// queues it, deferred as it was.
 		var brief string
 		h.be.script = func(sp agent.Spec) script {
 			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
@@ -222,7 +222,8 @@ func TestE2EReplan(t *testing.T) {
 		if !d.MeetsBar || d.Owner != pipeline.OwnerReady {
 			t.Fatalf("planned from Later: %+v", d.BoardBead)
 		}
-		if _, err := Queue(h.ctx, h.r, id, d.Hash); err != nil {
+		h.refine(id)
+		if _, err := Queue(h.ctx, h.r, id, pipeline.Hash(h.show(id))); err != nil {
 			t.Fatal(err)
 		}
 		if b := h.show(id); b.Status != "open" || b.Stage() != beads.StageImplement {

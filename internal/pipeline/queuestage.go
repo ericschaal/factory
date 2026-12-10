@@ -56,3 +56,62 @@ func QueueStage(b *beadtype.Bead) (stage string, err error) {
 	}
 	return beadtype.StageImplement, nil
 }
+
+// QueueMove is what the lead's Queue it does to a Backlog bead (DecideQueue):
+// it takes Stage now, or, with Request, it waits in Shaping with
+// QueueRequest on it, Clear taken off, until refinement shapes it.
+type QueueMove struct {
+	Stage   string
+	Request bool
+	Clear   []string
+}
+
+// DecideQueue is what the lead's Queue it on Backlog bead b, with state s,
+// does, or why it does nothing. A shaped bead (Refined), or one that adopts
+// a branch, takes its stage now (QueueStage). Any other, and a shaped one in
+// Later that fell below the bar, is a request: refinement shapes it first,
+// so its risks wait for the lead's Approve like any shaped bead's
+// (Requested).
+func DecideQueue(b *beadtype.Bead, s State) (QueueMove, error) {
+	stage, err := QueueStage(b)
+	later := b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)
+	switch {
+	case err == nil && (b.Has(Refined) || b.Adopts() != ""):
+		return QueueMove{Stage: stage}, nil
+	case err != nil && b.Has(Refined) && !later:
+		return QueueMove{}, err
+	}
+	if why := unrequestable(b, s); why != nil {
+		return QueueMove{}, why
+	}
+	remove := append([]string{beadtype.SetAside, Refined, RefineSent}, beadtype.Settled()...)
+	if err != nil {
+		// Below the bar: it is no longer ready, so refinement shapes it whole.
+		remove = append(remove, beadtype.Ready)
+	}
+	return QueueMove{Request: true, Clear: remove}, nil
+}
+
+// unrequestable says why the lead's Queue it on bead b, with state s, cannot
+// wait for refinement as a request: something other than refinement must
+// move it first.
+func unrequestable(b *beadtype.Bead, s State) error {
+	if err := Replannable(b); err != nil {
+		return err
+	}
+	switch {
+	case b.Status != beadtype.StatusOpen && b.Status != beadtype.StatusDeferred:
+		return fmt.Errorf("it is %s", b.Status)
+	case b.Has(beadtype.NeedsHuman):
+		return fmt.Errorf("it waits for your answer")
+	case b.Has(beadtype.DropRequested):
+		return fmt.Errorf("it is being dropped")
+	case s.ReplanFailed != "":
+		return fmt.Errorf("its replan failed: %s", s.ReplanFailed)
+	case len(s.Planning) > 0:
+		return fmt.Errorf("the planner's questions wait for your answer")
+	case b.Has(QueueRequest):
+		return fmt.Errorf("you queued it already: it joins the queue once refinement shapes it")
+	}
+	return nil
+}

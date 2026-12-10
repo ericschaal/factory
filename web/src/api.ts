@@ -26,6 +26,8 @@ export type Bead = {
   covered?: { risk: string; goal: string; quote: string }[];
   // The lead may Queue it now, or say Not now.
   canQueue?: boolean;
+  // Queue it sends it to be shaped first: it joins the queue once shaped.
+  shapeFirst?: boolean;
   canLater?: boolean;
   seen?: string;
   notWhy?: string;

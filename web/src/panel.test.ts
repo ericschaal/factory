@@ -36,6 +36,7 @@ test("queueCopy", async (t) => {
     ["meets the bar, not shaped", onBoard({ canQueue: true, meetsBar: true }), "Waiting for you", "It meets the bar but does not join the queue by itself. Queue it puts it in now."],
     ["shaped, set aside", onBoard({ canQueue: true, setAside: true }), "Set aside until you queue it", "You said not now, so it waits for you. Queue it puts it in now."],
     ["adopts a branch", onBoard({ canQueue: true, needs: true, column: "needs-you" }), "It adopts a branch", "Queueing it finds or opens the branch's PR."],
+    ["not shaped yet", onBoard({ canQueue: true, shapeFirst: true, meetsBar: true }), "Not shaped yet", "Queue it sends it to be shaped first; it then joins the queue by itself. A risk it names still waits for your Approve."],
   ];
   for (const [name, b, heading, lede] of cases) {
     await t.test(name, () => assert.deepEqual(queueCopy(b), { heading, lede }));

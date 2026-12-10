@@ -8,6 +8,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -269,4 +270,44 @@ func TestE2EQueueBelowBarLaterBead(t *testing.T) {
 	if col := pipeline.Column(b, s, false, time.Now()); col != pipeline.ColNeedsYou {
 		t.Errorf("after shaping with risk: column = %q, want %q", col, pipeline.ColNeedsYou)
 	}
+}
+
+// The lead's Queue it on a ready bead fresh from the planner, which
+// refinement has not shaped: it waits in Shaping with the request on it,
+// and joins the queue once refinement shapes it; a risk refinement adds
+// waits for Approve.
+func TestE2EQueueReadyBeforeShaped(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("p", "Plain"), readyBead("r", "Risky")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, risky := ids["Plain"], ids["Risky"]
+	for _, id := range []string{plain, risky} {
+		out, err := Queue(h.ctx, h.r, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := h.show(id); b.Stage() != "" || !b.Has(pipeline.QueueRequest) {
+			t.Fatalf("%s after Queue it: %v (%q); want no stage and the request", id, b.Labels, out)
+		}
+	}
+	h.tick()
+	if b := h.show(plain); b.Stage() != "" {
+		t.Fatalf("queued before refinement shaped it: %v", b.Labels)
+	}
+	for id, add := range map[string][]string{plain: {pipeline.Refined}, risky: {pipeline.Refined, beadtype.RiskLabel("security")}} {
+		if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: append([]string{beads.Ready}, add...)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.until("the shaped bead queued", 2, func() bool { return h.show(plain).Stage() == beads.StageImplement })
+	h.tick()
+	if b := h.show(risky); b.Stage() != "" || len(beadtype.Unapproved(b.Labels)) != 1 {
+		t.Fatalf("shaped with a risk the lead had not seen: %v; want it waiting for Approve", b.Labels)
+	}
+	if _, err := Approve(h.ctx, h.r, risky, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the approved bead queued", 2, func() bool { return h.show(risky).Stage() == beads.StageImplement })
 }

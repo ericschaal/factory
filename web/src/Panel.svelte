@@ -312,15 +312,6 @@
           </button>
         </div>
       </section>
-    {:else if d.column === "later" && d.canQueue && !d.meetsBar}
-      <section class="act">
-        <h3>Later</h3>
-        <p class="lede">Queue it sends it to be shaped; it then joins the queue by itself. A risk it names still waits for your Approve.</p>
-        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions">
-          {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, id, d!.hash ?? "")), true)}
-        </div>
-      </section>
     {:else if (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable}
       {@const qs = d.planning ?? []}
       {#if d.replanFailed}
@@ -370,7 +361,7 @@
       <section class="act" class:tone-act={d.needs}>
         <h3>{copy.heading}</h3>
         <p class="lede">{copy.lede}</p>
-        {#if d.risks?.length}
+        {#if d.risks?.length && !d.shapeFirst}
           <p class="lede">Queueing it allows it to:</p>
           <ul class="risks">
             {#each d.risks as r (r)}<li>{r}</li>{/each}

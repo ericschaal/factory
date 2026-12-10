@@ -19,14 +19,6 @@ import (
 // at once (Requested), past its turn, like any Queue it.
 const QueueRequest = "queue-request"
 
-// Requestable reports whether the lead's Queue it on bead b, with state s,
-// which cannot be queued now (QueueStage), is kept as a request: b waits in
-// Later, not shaped, and nothing but refinement needs to move it.
-func Requestable(b *beadtype.Bead, s State) bool {
-	return (b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)) && Replannable(b) == nil &&
-		!b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && s.ReplanFailed == "" && len(s.Planning) == 0
-}
-
 // Requested picks the beads of all that the lead asked to queue
 // (QueueRequest) and that may now join the queue by themselves
 // (Queueable): they join now, with no turn taken and whatever the room.

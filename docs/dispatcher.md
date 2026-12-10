@@ -119,13 +119,13 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   the board `factory board` serves on this machine), and then joins on its
   turn like the rest, allowed those risks; the planner cannot approve
   ([`pipeline.Queueable`](../internal/pipeline/autoqueue.go)). The lead's
-  Queue it (`factory queue`, or on the board) puts a ready bead in the queue
-  at once, past its turn, and Not now (`factory later`) sets one aside in
-  Later until they queue it
-  ([`pipeline.QueueStage`](../internal/pipeline/queuestage.go)). Queue it on a
-  Later bead that is not ready sends it back to Shaping with the lead's
-  request on it; once refinement shapes it, it joins the queue on the next
-  tick, past its turn, unless it names a risk still to approve
+  Queue it (`factory queue`, or on the board) puts a shaped bead, or one
+  that adopts a branch, in the queue at once, past its turn, and Not now
+  (`factory later`) sets one aside in Later until they queue it. Queue it on
+  any other bead sends it to Shaping with the lead's request on it
+  ([`pipeline.DecideQueue`](../internal/pipeline/queuestage.go)); once
+  refinement shapes it, it joins the queue on the next tick, past its turn,
+  unless it names a risk still to approve
   ([`pipeline.Requested`](../internal/pipeline/autoqueue.go)). The board shows
   each bead in one of six states: Needs you, Shaping, Later, Queued,
   Building, Done; anything else is a detail on its card
