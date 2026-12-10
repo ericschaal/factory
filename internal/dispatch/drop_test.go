@@ -278,7 +278,7 @@ func TestE2EFailedDropHidesBeadFromOtherSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	working := h.r.BD
-	h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
 	h.tick()
 	h.tick()
 	for _, id := range []string{queued, epic} {
@@ -297,7 +297,7 @@ func TestE2EFailedDropHidesBeadFromOtherSteps(t *testing.T) {
 		t.Errorf("the epic being dropped was closed as done:\n%s", log)
 	}
 
-	h.r.BD = working
+	h.setBD(working)
 	h.tick()
 	h.assertDroppedUnpushed(queued)
 	if b := h.show(epic); b.Status != "closed" || pipeline.ClosedAs(b.CloseReason) != pipeline.ClosedDropped {
@@ -879,7 +879,7 @@ func TestE2EDropRetriedAfterStripFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
 	h.request(id)
 	h.tick()
 	if exists(flag) {
@@ -912,7 +912,7 @@ func TestE2EPRClosedDropRetriedAfterCloseFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
 	h.gh.mu.Lock()
 	h.gh.find("1").state = "CLOSED"
 	h.gh.mu.Unlock()
