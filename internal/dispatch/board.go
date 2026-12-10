@@ -37,7 +37,7 @@ func (b boardRepo) Read(ctx context.Context) board.Snapshot {
 		openErr, closedErr, nyErr error
 		wg                        sync.WaitGroup
 	)
-	wg.Go(func() { open, openErr = b.BD.ListFull(ctx, "open,in_progress,blocked,deferred") })
+	wg.Go(func() { open, openErr = b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "") })
 	wg.Go(func() { closed, closedErr = b.BD.List(ctx, beads.StatusClosed, "") })
 	wg.Go(func() { snap.Brief, snap.BriefErr = LoadBrief(ctx, b.Repo) })
 	wg.Go(func() { notYet, nyErr = loadNotYet(ctx, b.Repo) })

@@ -151,6 +151,7 @@ type Bead struct {
 	CreatedBy          string    `json:"created_by"`
 	UpdatedAt          time.Time `json:"updated_at"`
 	StartedAt          time.Time `json:"started_at"`
+	ClosedAt           time.Time `json:"closed_at"`
 	CloseReason        string    `json:"close_reason"`
 	Dependencies       []Dep     `json:"dependencies"`
 	DependentCount     int       `json:"dependent_count"`
@@ -198,6 +199,13 @@ func (b *Bead) prefixed(p string) string {
 		}
 	}
 	return ""
+}
+
+// Note is one comment on a bead, as bd shows it.
+type Note struct {
+	Author    string    `json:"author"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // Spec is a bead to file with its planning fields.

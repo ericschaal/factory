@@ -121,8 +121,11 @@ type Dispatcher struct {
 	Interval time.Duration
 	Timeout  time.Duration
 	Control  config.ControlFile // pause, cap and usage limits
-	// Tracker reads and files the retro's issues; nil is the gh CLI.
+	// Tracker finds the repo whose backlog takes the retro's beads; nil is
+	// the gh CLI.
 	Tracker Tracker
+	// retroBeads, when set (tests), stands in for that repo's beads.
+	retroBeads RetroBacklog
 
 	mu       sync.Mutex
 	runs     map[string]*liveRun

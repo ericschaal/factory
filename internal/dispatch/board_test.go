@@ -735,7 +735,7 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listed, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred")
+	listed, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,69 +2,83 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github"
-	"github.com/ericschaal/factory/internal/github/ghtype"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// fakeTracker keeps issues in memory, as gh would report them.
+// fakeTracker knows each repo's slug.
 type fakeTracker struct {
-	mu     sync.Mutex
-	fail   int               // CreateIssue fails while this is above 0, counting down
-	slugs  map[string]string // by repo path
-	issues []github.Issue
-	labels int
-	reads  int
+	slugs map[string]string // by repo path
+	reads int
 }
 
-func (f *fakeTracker) Slug(_ context.Context, dir string) (string, error) { return f.slugs[dir], nil }
+func (f *fakeTracker) Slug(_ context.Context, dir string) (string, error) {
+	f.reads++
+	return f.slugs[dir], nil
+}
 
-func (f *fakeTracker) Issues(context.Context, string, string) ([]github.Issue, error) {
+// fakeBacklog keeps the retro's beads in memory, as bd would report them.
+type fakeBacklog struct {
+	mu       sync.Mutex
+	fail     int // File fails while this is above 0, counting down
+	beads    []beads.Bead
+	comments map[string][]beads.Note
+	specs    []beads.Spec
+}
+
+func (f *fakeBacklog) ListFull(_ context.Context, _, label string) ([]beads.Bead, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.reads++
-	b, _ := json.Marshal(f.issues)
-	var out []github.Issue
-	return out, json.Unmarshal(b, &out)
+	var out []beads.Bead
+	for _, b := range f.beads {
+		if b.Has(label) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 
-func (f *fakeTracker) EnsureLabel(context.Context, string, string, string) error {
-	f.labels++
-	return nil
+func (f *fakeBacklog) Comments(_ context.Context, id string) ([]beads.Note, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.comments[id], nil
 }
 
-func (f *fakeTracker) CreateIssue(_ context.Context, _, _, title, body string) (string, error) {
+func (f *fakeBacklog) File(_ context.Context, actor string, s beads.Spec) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail > 0 {
 		f.fail--
-		return "", errors.New("gh: network down")
+		return "", errors.New("bd: database locked")
 	}
-	n := len(f.issues) + 1
-	u := fmt.Sprintf("https://github.com/o/factory/issues/%d", n)
-	f.issues = append(f.issues, github.Issue{Number: n, Title: title, Body: body, State: "OPEN", URL: u, Author: ghtype.Login{Login: "me"}})
-	return u, nil
+	id := fmt.Sprintf("factory-r%d", len(f.beads)+1)
+	f.specs = append(f.specs, s)
+	f.beads = append(f.beads, beads.Bead{ID: id, Title: s.Title, Description: s.Description, Status: beads.StatusOpen,
+		Type: s.Type, Priority: s.Priority, Labels: s.Labels, CreatedBy: actor})
+	return id, nil
 }
 
-func (f *fakeTracker) CommentIssue(_ context.Context, _ string, n int, body string) (string, error) {
+func (f *fakeBacklog) Comment(_ context.Context, id, actor, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	is := &f.issues[n-1]
-	is.Comments = append(is.Comments, ghtype.IssueComment{Author: ghtype.Login{Login: "me"}, Body: body})
-	return fmt.Sprintf("%s#comment-%d", is.URL, len(is.Comments)), nil
+	if f.comments == nil {
+		f.comments = map[string][]beads.Note{}
+	}
+	f.comments[id] = append(f.comments[id], beads.Note{Author: actor, Text: text})
+	return nil
 }
 
 // askBackend answers Ask with answer and records the prompts.
@@ -82,7 +96,7 @@ func (a *askBackend) Ask(_ context.Context, _, _, prompt, schema string) (string
 	return a.answer, nil
 }
 
-func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBackend, *fakeClock) {
+func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeBacklog, *askBackend, *fakeClock) {
 	t.Helper()
 	now := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
 	var repos []*Repo
@@ -102,40 +116,55 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeTracker, *askBacke
 	be := &askBackend{answer: answer}
 	d := New(&config.Global{RetroIssues: "o/factory"}, repos, map[string]agent.Backend{"claude": be}, nil, nil)
 	d.Tracker = tr
+	bl := &fakeBacklog{}
+	d.retroBeads = bl
 	clock := newFakeClock(now)
 	d.SetNow(clock.Now)
-	return d, tr, be, clock
+	return d, bl, be, clock
 }
 
 func TestRetro(t *testing.T) {
 	answer := `{"findings":[{"key":"asks-too-much","title":"Agents ask @ericschaal too much","problem":"p","check":"k","items":["factory-1"]}]}`
-	d, tr, be, clock := retroRig(t, answer)
+	d, bl, be, clock := retroRig(t, answer)
 	ctx := context.Background()
 
 	next, err := d.runRetro(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tr.issues) != 1 || tr.labels != 1 || !next.Equal(clock.Now().Add(24*time.Hour)) {
-		t.Fatalf("issues %+v, labels %d, next %v", tr.issues, tr.labels, next)
+	if len(bl.specs) != 1 || !next.Equal(clock.Now().Add(24*time.Hour)) {
+		t.Fatalf("specs %+v, next %v", bl.specs, next)
 	}
-	is := tr.issues[0]
-	if strings.Contains(is.Title, "@ericschaal") || !strings.Contains(is.Body, "<!-- factory-retro key=asks-too-much at=") {
-		t.Errorf("issue %+v", is)
+	s := bl.specs[0]
+	if strings.Contains(s.Title, "@ericschaal") || s.Type != "task" || s.Priority != 3 || s.Status != "" ||
+		!slices.Equal(s.Labels, []string{pipeline.RetroLabel}) || len(s.Deps) != 0 || s.Design != "" || s.Acceptance != "" {
+		t.Errorf("spec %+v", s)
+	}
+	for _, want := range []string{"## Problem\np\n", "## Evidence\n- factory-1 [factory] \"factory secret title\" escalated×1", "## Check\nk",
+		"Factory commits: unknown", "Items: factory-1", "<!-- factory-retro key=asks-too-much at="} {
+		if !strings.Contains(s.Description, want) {
+			t.Errorf("description lacks %q:\n%s", want, s.Description)
+		}
+	}
+	if strings.Contains(s.Description, "## Cause") || strings.Contains(s.Description, "## Steps") {
+		t.Errorf("description has a cause or steps:\n%s", s.Description)
+	}
+	if bl.beads[0].CreatedBy != pipeline.ActorRetro {
+		t.Errorf("filed by %q", bl.beads[0].CreatedBy)
 	}
 	p := be.prompts[0]
 	if !strings.Contains(p, "factory secret title") || strings.Contains(p, "prysm") || !strings.Contains(p, "[private-") {
 		t.Errorf("the prompt shows the factory's beads and hides the other repos':\n%s", p)
 	}
 
-	// Within the day the marker on GitHub says it ran: no model call.
+	// Within the day the marker on the bead says it ran: no model call.
 	clock.Add(time.Hour)
 	if next, err = d.runRetro(ctx); err != nil || !next.Equal(clock.Now().Add(23*time.Hour)) || len(be.prompts) != 1 {
 		t.Errorf("a second run within the day: next %v, err %v, prompts %d", next, err, len(be.prompts))
 	}
 
 	// A day later, new friction on the same pattern is a comment, not a
-	// second issue; friction already reported is no reason to ask.
+	// second bead; friction already reported is no reason to ask.
 	clock.Add(24 * time.Hour)
 	if _, err = d.runRetro(ctx); err != nil || len(be.prompts) != 1 {
 		t.Errorf("no new friction still asked the model: err %v, prompts %d", err, len(be.prompts))
@@ -147,30 +176,50 @@ func TestRetro(t *testing.T) {
 	if _, err = d.runRetro(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(tr.issues) != 1 || len(tr.issues[0].Comments) != 1 {
-		t.Fatalf("a known pattern was filed again: %+v", tr.issues)
+	if !strings.Contains(be.prompts[1], "- factory-r1 open key=asks-too-much") {
+		t.Errorf("the prompt does not show the open retro bead:\n%s", be.prompts[1])
 	}
-	if c := tr.issues[0].Comments[0].Body; strings.Contains(c, "Once more") || !strings.Contains(c, "- factory-2 [factory]") || strings.Contains(c, "- factory-1") {
+	cs := bl.comments["factory-r1"]
+	if len(bl.specs) != 1 || len(cs) != 1 || cs[0].Author != pipeline.ActorRetro {
+		t.Fatalf("a known pattern was filed again: specs %+v, comments %+v", bl.specs, cs)
+	}
+	if c := cs[0].Text; strings.Contains(c, "Once more") || !strings.Contains(c, "- factory-2 [factory]") || strings.Contains(c, "- factory-1") {
 		t.Errorf("the comment is not the new evidence alone:\n%s", c)
 	}
 
-	// The digest links what the retro wrote in the last day.
-	if got := d.retroToday(ctx); len(got) != 1 || got[0].URL != is.URL {
-		t.Errorf("retroToday = %+v", got)
+	// Once the bead is closed, friction from before the close is settled.
+	bl.beads[0].Status, bl.beads[0].ClosedAt = beads.StatusClosed, clock.Now()
+	clock.Add(24 * time.Hour)
+	if err := d.Repos[0].Log.Add(events.Event{Time: clock.Now().Add(-time.Hour), Bead: "factory-3", Event: events.Escalated}); err != nil {
+		t.Fatal(err)
 	}
-	n := digestNotice(nil, d.retroToday(ctx), clock.Now()).Message().Text
-	if !strings.Contains(n, "Retro: "+is.Title+" "+is.URL) {
-		t.Errorf("digest notice:\n%s", n)
+	be.answer = `{"findings":[{"key":"asks-too-much","title":"again","problem":"p","check":"k","items":["factory-3"]}]}`
+	if _, err = d.runRetro(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(bl.specs) != 2 || !slices.Equal(bl.specs[1].Deps, []string{"related:factory-r1"}) {
+		t.Errorf("friction after the close is not a new bead related to the old: %+v", bl.specs)
 	}
 }
 
 func TestRetroOff(t *testing.T) {
-	d, tr, _, _ := retroRig(t, "")
+	d, _, _, _ := retroRig(t, "")
 	d.Global.RetroIssues = ""
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
-	if tr.reads != 0 || d.retroToday(context.Background()) != nil {
-		t.Error("the retro read GitHub while off")
+	if d.Tracker.(*fakeTracker).reads != 0 {
+		t.Error("the retro ran while off")
+	}
+}
+
+// A retro_issues no registered repo matches files nothing and waits.
+func TestRetroNoTarget(t *testing.T) {
+	d, bl, be, clock := retroRig(t, `{"findings":[]}`)
+	d.Global.RetroIssues = "o/elsewhere"
+	d.maybeRetro(context.Background())
+	d.retro.wg.Wait()
+	if len(be.prompts) != 0 || len(bl.specs) != 0 || !d.retro.next.Equal(clock.Now().Add(retroRetry)) {
+		t.Errorf("prompts %d, specs %d, next %v", len(be.prompts), len(bl.specs), d.retro.next)
 	}
 }
 
@@ -188,15 +237,15 @@ func TestRetroRetry(t *testing.T) {
 // the model again.
 func TestRetroFilingRetry(t *testing.T) {
 	answer := `{"findings":[{"key":"aaa","title":"A","problem":"p","check":"k","items":["factory-1"]},{"key":"bbb","title":"B","problem":"p","check":"k","items":["factory-1"]}]}`
-	d, tr, be, _ := retroRig(t, answer)
-	tr.fail = 1
+	d, bl, be, _ := retroRig(t, answer)
+	bl.fail = 1
 	ctx := context.Background()
 	d.maybeRetro(ctx)
 	d.retro.wg.Wait()
-	if len(tr.issues) != 0 || len(d.retro.pending) != 2 || !d.retro.next.Equal(d.Now().Add(retroRefile)) {
-		t.Fatalf("issues %d, pending %d, next %v", len(tr.issues), len(d.retro.pending), d.retro.next)
+	if len(bl.specs) != 0 || len(d.retro.pending) != 2 || !d.retro.next.Equal(d.Now().Add(retroRefile)) {
+		t.Fatalf("specs %d, pending %d, next %v", len(bl.specs), len(d.retro.pending), d.retro.next)
 	}
-	if _, err := d.runRetro(ctx); err != nil || len(tr.issues) != 2 || len(be.prompts) != 1 || d.retro.pending != nil {
-		t.Errorf("retry: err %v, issues %d, prompts %d, pending %d", err, len(tr.issues), len(be.prompts), len(d.retro.pending))
+	if _, err := d.runRetro(ctx); err != nil || len(bl.specs) != 2 || len(be.prompts) != 1 || d.retro.pending != nil {
+		t.Errorf("retry: err %v, specs %d, prompts %d, pending %d", err, len(bl.specs), len(be.prompts), len(d.retro.pending))
 	}
 }
