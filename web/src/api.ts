@@ -54,6 +54,7 @@ export type Bead = {
   stage?: "build" | "ci" | "review" | "merge";
   // What it asks while it waits for the lead's answer.
   question?: Question;
+  pr?: string;
 };
 
 export type Option = { letter: string; choice: string; consequence: string; waits?: boolean; then?: "park" | "close" };
@@ -65,7 +66,6 @@ export type Detail = Omit<Bead, "parent"> & {
   design?: string;
   parent?: Ref;
   children?: Ref[];
-  pr?: string;
   planning?: Question[];
   answers?: string;
   notReplannable?: string;

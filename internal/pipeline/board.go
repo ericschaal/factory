@@ -164,6 +164,7 @@ type BoardBead struct {
 	Place int `json:"place,omitempty"`
 	// Stage is a Building bead's (BuildStage).
 	Stage string `json:"stage,omitempty"`
+	PR    string `json:"pr,omitempty"`
 	// Question is what it asks while it waits for the lead's answer.
 	Question *BoardQuestion `json:"question,omitempty"`
 }
@@ -289,6 +290,9 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		v.Seen = Hash(b)
 	case ColBuilding:
 		v.Stage = BuildStage(b)
+		if readable {
+			v.PR = s.PR
+		}
 	}
 	if q := s.Question; v.Waiting && q != nil && q.Proposal != "" {
 		bq := boardQuestion(*q)
@@ -466,7 +470,6 @@ type BeadDetail struct {
 	Design      string `json:"design,omitempty"`
 	Parent      *Ref   `json:"parent,omitempty"`
 	Children    []Ref  `json:"children,omitempty"`
-	PR          string `json:"pr,omitempty"`
 	// Planning are the planner's questions, and Answers what the lead last
 	// sent it, kept while the planner has not replanned with it.
 	Planning []BoardQuestion `json:"planning,omitempty"`
@@ -490,7 +493,8 @@ type BeadDetail struct {
 // other beads it refers to.
 func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id string) string) BeadDetail {
 	d := BeadDetail{BoardBead: boardWith(b, col, s, true, now), Description: b.Description, Acceptance: b.AcceptanceCriteria,
-		Design: b.Design, PR: s.PR}
+		Design: b.Design}
+	d.PR = s.PR
 	if b.Parent != "" {
 		d.Parent = &Ref{ID: b.Parent, Title: title(b.Parent)}
 	}
