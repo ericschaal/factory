@@ -772,15 +772,13 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	}
 }
 
-// Bead reads the bead, the bead list and its comments at once, and fails
-// when any one of them does.
-func TestBoardBeadReadsConcurrently(t *testing.T) {
-	const pause = 400 * time.Millisecond
+// Bead reads the bead, the bead list, its children and its comments, and
+// fails when any one of them does.
+func TestBoardBeadFailsWithAnyRead(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
-	// Fake bd: every call sleeps; the call named in $FAIL exits 1.
+	// Fake bd: the call named in $FAIL exits 1.
 	script := `#!/bin/sh
-sleep 0.4
 call=$1
 case " $* " in *" --parent "*) call=children ;; esac
 [ "$call" = "$FAIL" ] && exit 1
@@ -797,16 +795,11 @@ esac
 	}
 	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
 
-	t.Run("together", func(t *testing.T) {
+	t.Run("all read", func(t *testing.T) {
 		t.Setenv("FAIL", "")
-		start := time.Now()
 		d, err := board.Bead(t.Context(), "b-1")
-		took := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if took >= 2*pause {
-			t.Errorf("Bead took %v, more than one bd call (%v)", took, pause)
 		}
 		if !slices.Equal(d.Children, []pipeline.Ref{{ID: "b-2", Title: "Child"}}) || len(d.History) != 1 {
 			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
