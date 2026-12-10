@@ -572,8 +572,8 @@ func newServer(t *testing.T, repos ...Repo) *Server {
 }
 
 // Each repo carries its brief's goals, the focus first, and the ones idle
-// enough to ask about, read once per board
-// read; a repo with no brief carries an empty list.
+// enough to ask about, read once per board read; a repo with no brief
+// carries empty lists.
 func TestBoardGoals(t *testing.T) {
 	briefed := &fakeRepo{name: "briefed", brief: contract.Brief{Purpose: "p", Goals: []contract.Goal{
 		{ID: "faster-builds", Goal: "Builds take under a minute.", Done: "CI says so."},
