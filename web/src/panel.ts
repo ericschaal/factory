@@ -30,3 +30,13 @@ export function queueCopy(d: Bead | Detail): { heading: string; lede: string } {
   if (d.shaped) return { heading: "Shaped, waiting for room", lede: "It joins the queue on its turn. Queue it puts it in now." };
   return { heading: "Waiting for you", lede: "It meets the bar but does not join the queue by itself. Queue it puts it in now." };
 }
+
+export type Escape = "close" | "blur" | "stay";
+
+// What Escape does with the panel open: in a text box it only leaves the
+// box, so the words typed stay; elsewhere it closes the panel, unless a move
+// is out.
+export function escapeKey(inTextField: boolean, busy: boolean): Escape {
+  if (inTextField) return "blur";
+  return busy ? "stay" : "close";
+}

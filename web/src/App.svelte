@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
     compareBeads,
@@ -46,6 +46,26 @@
   let expanded = $state<string[]>([]);
   // The lead's moves on the board, by markKey, until the board shows them.
   let marks = $state<Marks>({});
+
+  // Where focus goes back to when the panel closes: what opened it from the
+  // board, or that bead's card when it was drawn again since, or the board.
+  let opener: { el: Element | null; key: string } | null = null;
+  let boardEl = $state<HTMLElement>();
+
+  function open(r: string, id: string) {
+    opener = { el: document.activeElement, key: markKey(r, id) };
+    opened = { repo: r, id };
+  }
+
+  async function close() {
+    const back = opener;
+    opened = opener = null;
+    await tick();
+    const el = back?.el;
+    const card = back && document.querySelector(`[data-key="${CSS.escape(back.key)}"]`);
+    const to = el instanceof HTMLElement && el !== document.body && el.isConnected ? el : card instanceof HTMLElement ? card : boardEl;
+    to?.focus();
+  }
 
   function moved(r: string, id: string, s: Step) {
     marks = step(marks, markKey(r, id), s, view?.version ?? 0);
@@ -186,6 +206,7 @@
   <BeadCard
     {bead}
     repo={showRepo ? r : ""}
+    cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
     relation={relationOf({ repo: r, id: bead.id }, active)}
@@ -193,7 +214,7 @@
       if (on) hovered = { repo: r, id: bead.id };
       else if (hovered?.repo === r && hovered?.id === bead.id) hovered = null;
     }}
-    onopen={() => (opened = { repo: r, id: bead.id })}
+    onopen={() => open(r, bead.id)}
   />
 {/snippet}
 
@@ -206,7 +227,7 @@
       repo={it.repo}
       moving={!!m && !("refused" in m)}
       onact={(what, call) => act(it.repo, it.bead.id, what, call)}
-      onopen={() => (opened = { repo: it.repo, id: it.bead.id })}
+      onopen={() => open(it.repo, it.bead.id)}
     />
   </div>
 {/snippet}
@@ -243,7 +264,7 @@
         <button
           class="quiet"
           aria-label="Open {g.blocker.title || g.blocker.id}"
-          onclick={() => (opened = { repo: g.repo, id: g.blocker.id })}
+          onclick={() => open(g.repo, g.blocker.id)}
         >Open</button>
       </div>
       {#if isOpen}
@@ -338,7 +359,7 @@
     </button>
   </nav>
 
-  <main class="board" class:narrow={opened} aria-busy={!view}>
+  <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
     <section class="col you" aria-label="Needs you">
       <h2>Needs you {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
       {#if !view}
@@ -362,7 +383,7 @@
         {/each}
       {:else}
         <p class="calm">
-          Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => (opened = { repo: next.item.repo, id: next.item.bead.id })}>{next.item.bead.title}</button>{:else}.{/if}
+          Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</button>{:else}.{/if}
         </p>
       {/if}
     </section>
@@ -446,7 +467,7 @@
         id={o.id}
         onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
         onopen={(id) => (opened = { repo: o.repo, id })}
-        onclose={() => (opened = null)}
+        onclose={close}
         onsaid={say}
         onmove={(s) => moved(o.repo, o.id, s)}
       />
