@@ -6,17 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/plugin"
 )
 
@@ -88,6 +92,9 @@ const (
 	evalGrader      = "sonnet"
 	evalMaxTurns    = 20
 	evalMaxAttempts = 2
+	// evalLimitWait is how long after a usage limit with no reset time
+	// the limit line says to rerun.
+	evalLimitWait = time.Hour
 	evalPrompt      = "This run replays a recorded situation to evaluate your judgment. " +
 		"Only the brief and the files next to it are here, and you have only Read, Grep and Glob: " +
 		"the worktree, git, the test command, GitHub and other skills are not available, so do not try them. " +
@@ -100,8 +107,10 @@ const (
 // through that model's provider's backend. It checks the decision, and has a
 // fresh Claude model grade the result against the case's rubric, whichever
 // provider answered. A failing case is retried once to absorb one-off LLM
-// misses. It costs real tokens, so it runs only with FACTORY_EVAL=1; CI sets
-// it when skills change.
+// misses. A usage limit is not retried: it stops every case, fails the test
+// and prints pipeline.LimitLine once, so the dispatcher reruns the check after
+// the reset. It costs real tokens, so it runs only with FACTORY_EVAL=1; CI
+// sets it when skills change.
 func TestEval(t *testing.T) {
 	if os.Getenv("FACTORY_EVAL") == "" {
 		t.Skip("set FACTORY_EVAL=1 to replay the judgment evals with claude")
@@ -127,11 +136,15 @@ func TestEval(t *testing.T) {
 	}
 	backends := agent.Backends()
 	backends["agy"] = &agent.Agy{Factory: factoryBin}
+	stop := &evalStop{}
+	// After the cases, which run in parallel: near the end of the log the
+	// dispatcher reads.
+	t.Cleanup(func() { stop.report(os.Stdout, time.Now()) })
 	for _, dir := range evalCaseDirs(t) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			// The grader is the same Claude model whichever provider answered.
-			if fail := runEval(t, dir, pluginDir, evalRig{models, backends, &agent.Claude{}}); fail != "" {
+			if fail := runEval(t, dir, pluginDir, evalRig{models, backends, &agent.Claude{}, stop}); fail != "" {
 				t.Error(fail)
 			}
 		})
@@ -162,7 +175,7 @@ func TestEvalCases(t *testing.T) {
 	}
 	for _, dir := range evalCaseDirs(t) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
-			if _, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil}); err != nil {
+			if _, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil, nil}); err != nil {
 				t.Error(err)
 			}
 			if _, err := os.Stat(filepath.Join(dir, "brief.md")); err != nil {
@@ -173,12 +186,49 @@ func TestEvalCases(t *testing.T) {
 }
 
 // evalRig is what replays and grades a case: the pinned model each skill
-// runs on, the backends by provider, and the backend whose Ask grades with
-// evalGrader.
+// runs on, the backends by provider, the backend whose Ask grades with
+// evalGrader, and the usage limit that stops the cases.
 type evalRig struct {
 	models   map[string]string
 	backends map[string]agent.Backend
 	grader   agent.Backend
+	stop     *evalStop
+}
+
+// evalStop is the usage limit a replay or the grader hit, shared by the
+// cases of one run: once one hits it, the cases still to start stop.
+type evalStop struct {
+	mu    sync.Mutex
+	limit *agentrun.LimitError
+}
+
+// hit records limit, keeping the latest reset.
+func (s *evalStop) hit(limit *agentrun.LimitError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limit == nil || limit.Reset.After(s.limit.Reset) {
+		s.limit = limit
+	}
+}
+
+func (s *evalStop) stopped() *agentrun.LimitError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limit
+}
+
+// report prints pipeline.LimitLine on a line of its own when a limit was
+// hit, with evalLimitWait from now as the reset when the limit gave none.
+func (s *evalStop) report(w io.Writer, now time.Time) {
+	limit := s.stopped()
+	if limit == nil {
+		return
+	}
+	reset := limit.Reset
+	if reset.IsZero() {
+		reset = now.Add(evalLimitWait)
+	}
+	fmt.Fprintf(w, "\n%s\n", pipeline.LimitLine(reset))
 }
 
 // preparedEval holds the validated case and backend resolved once before
@@ -236,8 +286,9 @@ func prepareEval(src, pluginDir string, rig evalRig) (*preparedEval, error) {
 // attempt runs one replay in a fresh copy of the case directory so files from
 // an earlier attempt cannot leak into a retry. It returns why the attempt
 // failed (no structured result, wrong decision, or grader FAIL), or "" on
-// pass. Infrastructure errors fail t immediately.
-func (p *preparedEval) attempt(t *testing.T) string {
+// pass, or the usage limit the replay or the grader hit. Infrastructure
+// errors fail t immediately.
+func (p *preparedEval) attempt(t *testing.T) (string, *agentrun.LimitError) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(p.src)); err != nil {
@@ -259,15 +310,18 @@ func (p *preparedEval) attempt(t *testing.T) string {
 	}
 	res := run.Wait()
 	t.Logf("%s: %s, $%.2f", p.c.Source, p.pinned, res.Usage.CostUSD)
+	if limit, ok := errors.AsType[*agentrun.LimitError](res.Err); ok {
+		return "", limit
+	}
 	if res.Structured == nil {
-		return fmt.Sprintf("no result (exit %d): %.500s", res.ExitCode, res.Text)
+		return fmt.Sprintf("no result (exit %d): %.500s", res.ExitCode, res.Text), nil
 	}
 	var got map[string]any
 	if err := json.Unmarshal(res.Structured, &got); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := got[p.sk.decision].(string); p.sk.decision != "" && !slices.Contains(p.c.Want, d) {
-		return fmt.Sprintf("%s %q, want one of %q\n%s", p.sk.decision, d, p.c.Want, res.Structured)
+		return fmt.Sprintf("%s %q, want one of %q\n%s", p.sk.decision, d, p.c.Want, res.Structured), nil
 	}
 	graded := res.Structured
 	if p.c.Grade != "" {
@@ -276,18 +330,22 @@ func (p *preparedEval) attempt(t *testing.T) string {
 		}
 	}
 	verdict, err := p.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(p.c.Rubric, graded), "")
+	if limit, ok := errors.AsType[*agentrun.LimitError](err); ok {
+		return "", limit
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !readGrade(verdict) {
-		return fmt.Sprintf("the grader failed it: %s\n%s", verdict, res.Structured)
+		return fmt.Sprintf("the grader failed it: %s\n%s", verdict, res.Structured), nil
 	}
-	return ""
+	return "", nil
 }
 
 // runEval replays a case up to evalMaxAttempts times and returns "" on pass or
-// every attempt's failure reason when all attempts fail. Setup errors fail t
-// immediately without retrying.
+// every attempt's failure reason when all attempts fail. A usage limit, hit
+// by this case or another before it starts, fails it at once and is recorded
+// in rig.stop. Setup errors fail t immediately without retrying.
 func runEval(t *testing.T, src, pluginDir string, rig evalRig) string {
 	t.Helper()
 	p, err := prepareEval(src, pluginDir, rig)
@@ -296,7 +354,14 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) string {
 	}
 	var reasons []string
 	for range evalMaxAttempts {
-		reason := p.attempt(t)
+		if limit := rig.stop.stopped(); limit != nil {
+			return "not run: another case hit the " + limit.Error()
+		}
+		reason, limit := p.attempt(t)
+		if limit != nil {
+			rig.stop.hit(limit)
+			return "stopped, not retried: " + limit.Error()
+		}
 		if reason == "" {
 			for i, r := range reasons {
 				t.Logf("attempt %d failed (passed on retry): %s", i+1, r)
@@ -415,6 +480,7 @@ func TestEvalReplaysOnTheModelsBackend(t *testing.T) {
 		models:   map[string]string{"review-pr": "agy:gemini-4-neon-xhigh"},
 		backends: map[string]agent.Backend{"claude": &fakeBackend{}, "agy": replay},
 		grader:   grader,
+		stop:     &evalStop{},
 	}); fail != "" {
 		t.Fatal(fail)
 	}
@@ -509,6 +575,7 @@ func TestEvalRetry(t *testing.T) {
 				models:   map[string]string{"review-pr": "claude:sonnet"},
 				backends: map[string]agent.Backend{"claude": replay},
 				grader:   grader,
+				stop:     &evalStop{},
 			})
 			if tt.wantPass && fail != "" {
 				t.Errorf("runEval failed, want pass: %s", fail)
@@ -532,6 +599,81 @@ func TestEvalRetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A usage limit from a replay or from the grader stops the case without a
+// retry, and the cases after it without starting them; the run prints the
+// limit line once, at the latest reset.
+func TestEvalLimit(t *testing.T) {
+	reset := time.Date(2026, 12, 9, 18, 30, 0, 0, time.UTC)
+	limit := &agentrun.LimitError{Line: "Claude AI usage limit reached|1765305000", Reset: reset}
+	pass := agentrun.Result{Structured: []byte(`{"verdict":"changes"}`)}
+	for _, c := range []struct {
+		name      string
+		replay    agentrun.Result
+		graderErr error
+		wantGrade int
+	}{
+		{"replay", agentrun.Result{ExitCode: 1, IsError: true, Err: limit}, nil, 0},
+		{"grader", pass, fmt.Errorf("claude helper: %w", limit), 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			replay := &fakeBackend{script: func(agent.Spec) script {
+				return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return c.replay }
+			}}
+			grader := &gradeStub{err: c.graderErr}
+			rig := evalRig{
+				models:   map[string]string{"review-pr": "claude:sonnet"},
+				backends: map[string]agent.Backend{"claude": replay},
+				grader:   grader,
+				stop:     &evalStop{},
+			}
+			src := filepath.Join("testdata", "eval", "reviewer-decides-how")
+			fail := runEval(t, src, t.TempDir(), rig)
+			if !strings.Contains(fail, "usage limit") {
+				t.Errorf("failure %q does not name the usage limit", fail)
+			}
+			if len(replay.specs) != 1 || len(grader.models) != c.wantGrade {
+				t.Errorf("%d replays and %d grades, want 1 and %d: a limit is not retried", len(replay.specs), len(grader.models), c.wantGrade)
+			}
+			if fail := runEval(t, src, t.TempDir(), rig); fail == "" || len(replay.specs) != 1 {
+				t.Errorf("the next case ran after the limit (%d replays): %q", len(replay.specs), fail)
+			}
+			var out strings.Builder
+			rig.stop.report(&out, reset.Add(-time.Hour))
+			if got := strings.TrimSpace(out.String()); got != pipeline.LimitLine(reset) {
+				t.Errorf("printed %q, want only %q", out.String(), pipeline.LimitLine(reset))
+			}
+		})
+	}
+	t.Run("no reset given", func(t *testing.T) {
+		now := reset.Add(-3 * time.Hour)
+		s := &evalStop{}
+		s.hit(&agentrun.LimitError{Line: "rate limit"})
+		var out strings.Builder
+		s.report(&out, now)
+		if got, want := strings.TrimSpace(out.String()), pipeline.LimitLine(now.Add(evalLimitWait)); got != want {
+			t.Errorf("printed %q, want %q", got, want)
+		}
+	})
+	t.Run("latest reset", func(t *testing.T) {
+		s := &evalStop{}
+		s.hit(limit)
+		s.hit(&agentrun.LimitError{Reset: reset.Add(time.Hour)})
+		s.hit(&agentrun.LimitError{Reset: reset.Add(-time.Hour)})
+		var out strings.Builder
+		s.report(&out, reset)
+		if got, want := strings.TrimSpace(out.String()), pipeline.LimitLine(reset.Add(time.Hour)); got != want {
+			t.Errorf("printed %q, want %q", got, want)
+		}
+	})
+	t.Run("no limit", func(t *testing.T) {
+		var out strings.Builder
+		(&evalStop{}).report(&out, reset)
+		if out.Len() != 0 {
+			t.Errorf("printed %q with no limit", out.String())
+		}
+	})
 }
 
 func TestPrepareEvalErrors(t *testing.T) {
@@ -579,15 +721,19 @@ func TestPrepareEvalErrors(t *testing.T) {
 }
 
 // gradeStub records grader calls and returns replies in turn, or PASS once
-// replies is empty.
+// replies is empty; err, when set, instead of a reply.
 type gradeStub struct {
 	fakeBackend
 	models  []string
 	replies []string
+	err     error
 }
 
 func (g *gradeStub) Ask(_ context.Context, _, model, _, _ string) (string, error) {
 	g.models = append(g.models, model)
+	if g.err != nil {
+		return "", g.err
+	}
 	if len(g.replies) == 0 {
 		return "PASS", nil
 	}
