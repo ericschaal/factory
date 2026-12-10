@@ -2,6 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +15,7 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
+	"github.com/ericschaal/factory/internal/pipeline"
 )
 
 // headGitHub serves a fixed commit at main's head.
@@ -118,4 +123,69 @@ func TestObserveSetsBaseAheadOnFailedCI(t *testing.T) {
 			t.Errorf("HeadAt is zero, want commit time")
 		}
 	})
+}
+
+// logGitHub serves a failed job's log and counts the reads, failing them
+// while fail is set.
+type logGitHub struct {
+	GitHub
+	reads []int64
+	fail  bool
+}
+
+func (g *logGitHub) FailedLog(_ context.Context, runID int64, _ int) (string, error) {
+	g.reads = append(g.reads, runID)
+	if g.fail {
+		return "", errors.New("gh: HTTP 502")
+	}
+	return pipeline.LimitLine(time.Date(2026, 12, 9, 18, 30, 0, 0, time.UTC)), nil
+}
+
+// CI triage reads the failed jobs' logs once per failed head and job links,
+// only where it triages, and again after a read that failed.
+func TestCILogsOncePerFailedHead(t *testing.T) {
+	gh := &logGitHub{}
+	var out strings.Builder
+	d := &Dispatcher{Out: &out}
+	r := &Repo{Name: "demo", GH: gh}
+	job := func(run, job int) github.Check {
+		return github.Check{Typename: "CheckRun", Name: "evals", Status: "COMPLETED", Conclusion: "FAILURE",
+			DetailsURL: fmt.Sprintf("https://github.com/o/r/actions/runs/%d/job/%d", run, job)}
+	}
+	view := func(stage, head string, checks ...github.Check) pipeline.View {
+		return pipeline.View{Bead: &beads.Bead{ID: "t-1", Labels: []string{stage}},
+			PR: &github.PR{State: github.PROpen, HeadRefOid: head}, CI: github.CI{State: github.CIFail, Failed: checks}}
+	}
+	cancelled := job(9, 1)
+	cancelled.Conclusion = "CANCELLED"
+	for _, c := range []struct {
+		name  string
+		v     pipeline.View
+		fail  bool
+		reads []int64
+	}{
+		{"first failed head: read", view(beads.StageCI, "h1", job(7, 1), job(7, 2), cancelled), false, []int64{7}},
+		{"same head, next tick: no read", view(beads.StageCI, "h1", job(7, 1), job(7, 2), cancelled), false, nil},
+		{"same head at review: no read", view(beads.StageReview, "h1", job(7, 1), job(7, 2), cancelled), false, nil},
+		{"rerun failed again, new job links: read", view(beads.StageCI, "h1", job(7, 3)), false, []int64{7}},
+		{"new head: read", view(beads.StageMerge, "h2", job(8, 1)), false, []int64{8}},
+		{"stage changes: no read", view(beads.StageChanges, "h3", job(10, 1)), false, nil},
+		{"read fails: logged", view(beads.StageCI, "h4", job(11, 1)), true, []int64{11}},
+		{"after a failed read: read again", view(beads.StageCI, "h4", job(11, 1)), false, []int64{11}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gh.reads, gh.fail = nil, c.fail
+			logs := d.ciLogs(context.Background(), r, c.v)
+			if !slices.Equal(gh.reads, c.reads) {
+				t.Errorf("read runs %v, want %v", gh.reads, c.reads)
+			}
+			stage := c.v.Bead.Stage()
+			if want := !c.fail && stage != beads.StageChanges; want != strings.HasPrefix(logs[c.v.CI.Failed[0].RunID()], pipeline.LimitMarker) {
+				t.Errorf("logs %v, want the limit line: %v", logs, want)
+			}
+		})
+	}
+	if !strings.Contains(out.String(), "HTTP 502") {
+		t.Errorf("the failed read was not logged:\n%s", out.String())
+	}
 }

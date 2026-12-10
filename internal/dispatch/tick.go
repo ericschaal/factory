@@ -132,7 +132,7 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
-		v.Paused, v.LastStart = paused, d.lastStarts()
+		v.Paused, v.LastStart, v.Now = paused, d.lastStarts(), d.Now()
 		d.waitingApproval(ctx, r, v)
 		if stage == beads.StageMerge {
 			obs.merge = append(obs.merge, v)
@@ -489,8 +489,11 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 		names = append(names, c.Label())
 	}
 	why := "the jobs were cancelled or timed out, not failed by the code"
-	if a.Kind == pipeline.RerunFlaky {
+	switch a.Kind {
+	case pipeline.RerunFlaky:
 		why = "the author judged the failure flaky and unrelated to the change"
+	case pipeline.RerunLimit:
+		why = "a Claude usage limit stopped them, and it has reset"
 	}
 	w := d.ownRecord(runrec.ModeRerun, b.Stage())
 	w.PR, w.Head = v.PR.URL, a.Head

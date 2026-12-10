@@ -79,7 +79,71 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 	if v.PR != nil {
 		d.noticePR(r, b, v.PR)
 	}
+	if err == nil {
+		v.CILogs = d.ciLogs(ctx, r, v)
+	}
 	return v, err
+}
+
+// ciLogs reads the end of the failed jobs' logs of each workflow run behind
+// a failed check that CI triage judges (pipeline.TriageCI): at stages ci,
+// review and merge, on an open PR whose CI failed. It reads them once per
+// failed head: a rerun gives the failed jobs new links, and a new push a new
+// head. A run whose log cannot be read is left out and read again next tick.
+func (d *Dispatcher) ciLogs(ctx context.Context, r *Repo, v pipeline.View) map[int64]string {
+	switch v.Bead.Stage() {
+	case beads.StageCI, beads.StageReview, beads.StageMerge:
+	default:
+		return nil
+	}
+	if v.PR == nil || v.PR.State != github.PROpen || v.CI.State != github.CIFail {
+		return nil
+	}
+	key := []string{v.PR.HeadRefOid}
+	for _, c := range v.CI.Failed {
+		key = append(key, c.Link())
+	}
+	k := strings.Join(key, "\n")
+	r.logMu.Lock()
+	seen, ok := r.ciLogs[v.Bead.ID]
+	r.logMu.Unlock()
+	if ok && seen.key == k {
+		return seen.logs
+	}
+	logs := map[int64]string{}
+	complete := true
+	for _, c := range v.CI.Failed {
+		id := c.RunID()
+		if _, done := logs[id]; done || id == 0 || c.Infra() {
+			continue
+		}
+		log, err := r.GH.FailedLog(ctx, id, ciLogLines)
+		if err != nil {
+			d.logf("%s %s: log of workflow run %d: %v", r.Name, v.Bead.ID, id, err)
+			complete = false
+			continue
+		}
+		logs[id] = log
+	}
+	if complete {
+		r.logMu.Lock()
+		if r.ciLogs == nil {
+			r.ciLogs = map[string]failedLogs{}
+		}
+		r.ciLogs[v.Bead.ID] = failedLogs{key: k, logs: logs}
+		r.logMu.Unlock()
+	}
+	return logs
+}
+
+// ciLogLines is how many lines of each failed job's log CI triage reads.
+const ciLogLines = 150
+
+// failedLogs are the logs ciLogs read for one bead, and the failed head and
+// job links they were read at.
+type failedLogs struct {
+	key  string
+	logs map[int64]string
 }
 
 func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipeline.View, error) {

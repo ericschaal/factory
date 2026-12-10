@@ -132,7 +132,7 @@ func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr
 			for _, c := range github.Evaluate(pr.Checks, r.Cfg.Repo.RequiredChecks).Failed {
 				f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
 				if id := c.RunID(); id != 0 {
-					f.Log, _ = r.GH.FailedLog(ctx, id, 150)
+					f.Log, _ = r.GH.FailedLog(ctx, id, ciLogLines)
 				}
 				in.Failed = append(in.Failed, f)
 			}
