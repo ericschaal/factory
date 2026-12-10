@@ -2,8 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// Tracker says which registered repo is the one retro_repo names: the
+// Tracker says which registered repo holds the factory's own source: the
 // gh CLI, or a fake in tests.
 type Tracker interface {
 	Slug(ctx context.Context, dir string) (string, error)
@@ -60,11 +62,11 @@ const (
 	retroRefile = 5 * time.Minute
 )
 
-// maybeRetro starts the daily retro when retro_repo is set and the last one
-// is RetroEvery old. The newest retro marker on the retro's beads says when
+// maybeRetro starts the daily retro when it is on and the last one is
+// RetroEvery old. The newest retro marker on the retro's beads says when
 // that was.
 func (d *Dispatcher) maybeRetro(ctx context.Context) {
-	if d.Global().RetroRepo == "" {
+	if !d.Global().Retro {
 		return
 	}
 	s := &d.retro
@@ -118,20 +120,38 @@ type retroOutcome struct {
 	New, Updated []pipeline.RetroAction
 }
 
-// retroTarget finds the registered repo retro_repo names, whose backlog
-// takes the retro's beads and whose own beads alone are named in them.
-func (d *Dispatcher) retroTarget(ctx context.Context) (*Repo, error) {
+// retroTarget finds the registered repo that holds the factory's own
+// source (factorySlug), whose backlog takes the retro's beads and whose own
+// beads alone are named in them, and its GitHub slug.
+func (d *Dispatcher) retroTarget(ctx context.Context) (*Repo, string, error) {
+	if d.factorySlug == "" {
+		return nil, "", errors.New("this build does not know the factory's GitHub repo, so the retro has nowhere to file")
+	}
 	tr := d.tracker()
 	for _, r := range d.Repos {
 		slug, err := tr.Slug(ctx, r.Path)
 		if err != nil {
-			return nil, fmt.Errorf("%s slug: %w", r.Name, err)
+			return nil, "", fmt.Errorf("%s slug: %w", r.Name, err)
 		}
-		if strings.EqualFold(slug, d.Global().RetroRepo) {
-			return r, nil
+		if strings.EqualFold(slug, d.factorySlug) {
+			return r, slug, nil
 		}
 	}
-	return nil, fmt.Errorf("no registered repo is %s, retro_repo", d.Global().RetroRepo)
+	return nil, "", fmt.Errorf("the factory's repo, %s, is not registered: register its checkout for the retro to file in", d.factorySlug)
+}
+
+// sourceSlug is the GitHub repo ("owner/name") this build's module came
+// from, read from the build info; "" when it is not on GitHub or unknown.
+func sourceSlug() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(bi.Main.Path, "github.com/")
+	if !ok || strings.Count(rest, "/") != 1 {
+		return ""
+	}
+	return rest
 }
 
 func (d *Dispatcher) retroBacklog(target *Repo) RetroBacklog {
@@ -165,7 +185,7 @@ func (d *Dispatcher) readRetroBeads(ctx context.Context, bl RetroBacklog, now ti
 // old, reads the event logs, asks the model about the friction since and
 // files what it finds. It returns when to look again.
 func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
-	target, err := d.retroTarget(ctx)
+	target, slug, err := d.retroTarget(ctx)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -218,7 +238,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	acts, dropped, err := pipeline.PlanRetro(answer, items, rbs, d.Global().RetroRepo, now)
+	acts, dropped, err := pipeline.PlanRetro(answer, items, rbs, slug, now)
 	if err != nil {
 		return time.Time{}, err
 	}

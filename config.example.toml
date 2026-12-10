@@ -14,9 +14,9 @@ repo_cap = 2
 auto_merge = false
 # Local time for the daily digest. Empty turns it off.
 digest_at = "18:00"
-# The GitHub repo ("owner/name") of the registered repo whose backlog takes
-# the daily retro's findings, as beads. Empty turns the retro off.
-retro_repo = ""
+# The daily retro: friction in the factory's own work, filed as beads in the
+# factory's repo. It needs the factory's own checkout registered.
+retro = false
 
 # Read by the dispatcher, never by the skills. Each model is pinned as
 # <provider>:<exact model id>; the provider picks the agent backend:

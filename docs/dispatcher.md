@@ -191,10 +191,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.Trace`](../internal/pipeline/escape.go)), and the digest lists
   each with the PR it came from, so the lead can see whether the factory can
   be trusted with more and pick the escapes worth an eval case.
-- **The factory looks back at itself, if asked.** With `retro_repo` set in
-  the global config to the GitHub repo of a registered repo, a daily retro
+- **The factory looks back at itself, if asked.** With `retro = true` in
+  the config and the factory's own checkout registered, a daily retro
   reads every repo's event log for friction that recurs and files it as
-  beads in that repo's backlog, labelled `retro` and not ready, so
+  beads in the factory's backlog, labelled `retro` and not ready, so
   refinement shapes, rates and queues them like any other bead
   ([internal/dispatch/retro.go](../internal/dispatch/retro.go)). The
   [retro skill](../skills/retro/SKILL.md) is a process engineer's kaizen: it

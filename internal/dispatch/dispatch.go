@@ -168,7 +168,10 @@ type Dispatcher struct {
 	Timeout  time.Duration
 	// reviewRounds is MaxReviewRounds, lowered by tests.
 	reviewRounds int
-	Control      config.ControlFile // pause, cap and usage limits
+	// factorySlug is the factory's own GitHub repo, where the retro files
+	// (sourceSlug); tests set their own.
+	factorySlug string
+	Control     config.ControlFile // pause, cap and usage limits
 	// Tracker finds the repo whose backlog takes the retro's beads; nil is
 	// the gh CLI.
 	Tracker Tracker
@@ -211,7 +214,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 		out = io.Discard
 	}
 	d := &Dispatcher{Repos: repos, Backends: backends, Notifier: n, Out: out,
-		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds,
+		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
 		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
 		mainRed:        map[string]bool{},
