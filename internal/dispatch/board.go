@@ -102,11 +102,11 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 
 // Bead is one bead in full, with its history: its events and comments,
 // newest first. It reads only this bead, its children and its events, not
-// the closed beads or the rest of the log. Its links and its epic's title
-// come from seen, the board's last read of it; without one, it reads the
-// non-closed beads, which hold every link BeadLinks draws. Its bd calls run
-// one after another, like Read's (BenchmarkBoardBead), while the log is read
-// beside them.
+// the closed beads or the rest of the log. Its links come from seen, the
+// board's last read of it, and so does its epic's title while the bead keeps
+// that epic; without seen, it reads the non-closed beads, which hold every
+// link BeadLinks draws. Its bd calls run one after another, like Read's
+// (BenchmarkBoardBead), while the log is read beside them.
 func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error) {
 	var (
 		evs   []events.Event
@@ -135,7 +135,7 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	if x.Parent != "" {
 		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == x.Parent })
 		switch {
-		case seen != nil && seen.Epic != "":
+		case seen != nil && seen.Parent == x.Parent && seen.Epic != "":
 			parent = seen.Epic
 		case i >= 0:
 			parent = open[i].Title

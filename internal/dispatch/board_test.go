@@ -163,19 +163,24 @@ esac
 	}
 }
 
-// A panel for a bead the board has read takes its links and its epic's title
-// from that read, and lists no beads.
+// A panel for a bead the board has read takes its links from that read, and
+// its epic's title too unless the bead moved to another epic since; it lists
+// no beads.
 func TestBoardBeadFromBoardReadWithFakeBD(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
-	calls := filepath.Join(dir, "calls")
-	t.Setenv("CALLS", calls)
 	script := `#!/bin/sh
 echo "$*" >> "$CALLS"
 call=$1
 case " $* " in *" --parent "*) call=children ;; esac
 case "$call" in
-  show) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+  show)
+    case "$2" in
+      b-2) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+      b-epic) echo '[{"id":"b-epic","title":"New epic","issue_type":"epic","status":"open","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+      *) exit 1 ;;
+    esac
+    ;;
   comments|children) echo '[]' ;;
   *) exit 1 ;;
 esac
@@ -184,29 +189,47 @@ esac
 		t.Fatal(err)
 	}
 	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
-	seen := &pipeline.BoardBead{
-		ID: "b-2", Epic: "The epic",
-		WaitsOn: []pipeline.Ref{{ID: "b-1", Title: "First"}},
-		Unlocks: []pipeline.Ref{{ID: "b-3", Title: "Third"}},
-	}
-	d, err := board.Bead(t.Context(), "b-2", seen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(d.WaitsOn, seen.WaitsOn) || !slices.Equal(d.Unlocks, seen.Unlocks) {
-		t.Errorf("links = waitsOn:%+v unlocks:%+v; want the board's", d.WaitsOn, d.Unlocks)
-	}
-	if d.Parent == nil || *d.Parent != (pipeline.Ref{ID: "b-epic", Title: "The epic"}) {
-		t.Errorf("parent = %+v; want b-epic titled from the board", d.Parent)
-	}
-	out, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if strings.HasPrefix(c, "list") && !strings.Contains(c, "--parent") || strings.HasPrefix(c, "show b-epic") {
-			t.Errorf("bd %s; want no listing and no read of the parent", c)
-		}
+	for _, c := range []struct {
+		name, parent, epic string
+		wantTitle          string
+		readsParent        bool
+	}{
+		{"same epic", "b-epic", "The epic", "The epic", false},
+		{"moved to another epic", "b-old", "Old epic", "New epic", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("CALLS", calls)
+			seen := &pipeline.BoardBead{
+				ID: "b-2", Parent: c.parent, Epic: c.epic,
+				WaitsOn: []pipeline.Ref{{ID: "b-1", Title: "First"}},
+				Unlocks: []pipeline.Ref{{ID: "b-3", Title: "Third"}},
+			}
+			d, err := board.Bead(t.Context(), "b-2", seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(d.WaitsOn, seen.WaitsOn) || !slices.Equal(d.Unlocks, seen.Unlocks) {
+				t.Errorf("links = waitsOn:%+v unlocks:%+v; want the board's", d.WaitsOn, d.Unlocks)
+			}
+			if d.Parent == nil || *d.Parent != (pipeline.Ref{ID: "b-epic", Title: c.wantTitle}) {
+				t.Errorf("parent = %+v; want b-epic titled %q", d.Parent, c.wantTitle)
+			}
+			out, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readParent := false
+			for _, call := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if strings.HasPrefix(call, "list") && !strings.Contains(call, "--parent") {
+					t.Errorf("bd %s; want no listing", call)
+				}
+				readParent = readParent || strings.HasPrefix(call, "show b-epic")
+			}
+			if readParent != c.readsParent {
+				t.Errorf("read the parent: %v; want %v", readParent, c.readsParent)
+			}
+		})
 	}
 }
 
