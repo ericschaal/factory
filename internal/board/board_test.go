@@ -50,7 +50,15 @@ func (f *fakeRepo) Name() string {
 	return "app"
 }
 
-func (f *fakeRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
+func (f *fakeRepo) Read(ctx context.Context) Snapshot {
+	bs, err := f.readBeads(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.briefs++
+	return Snapshot{Beads: bs, BeadsErr: err, Brief: f.brief, Idle: f.idle}
+}
+
+func (f *fakeRepo) readBeads(ctx context.Context) ([]pipeline.BoardBead, error) {
 	if f.onBeads != nil {
 		f.onBeads()
 	}
@@ -75,19 +83,6 @@ func (f *fakeRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		return f.beads, nil
 	}
 	return []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, MeetsBar: true, Seen: "h1"}}, nil
-}
-
-func (f *fakeRepo) Brief(context.Context) (contract.Brief, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.briefs++
-	return f.brief, nil
-}
-
-func (f *fakeRepo) IdleGoals(context.Context) ([]contract.Goal, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.idle, nil
 }
 
 func (f *fakeRepo) AnswerGoal(_ context.Context, id string, done bool) (string, error) {

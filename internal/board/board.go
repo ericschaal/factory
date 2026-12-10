@@ -29,10 +29,9 @@ import (
 // Repo is one repo as the board reads and moves its beads.
 type Repo interface {
 	Name() string
-	// Beads are the repo's beads on the board.
-	Beads(ctx context.Context) ([]pipeline.BoardBead, error)
-	// Brief is the repo's product brief.
-	Brief(ctx context.Context) (contract.Brief, error)
+	// Read is the repo's beads on the board, its product brief and the
+	// brief's idle goals, read together.
+	Read(ctx context.Context) Snapshot
 	// Queue is the lead's Queue it on a Backlog bead as they saw it (seen);
 	// a bead that changed since is refused with pipeline.ErrStale.
 	Queue(ctx context.Context, id, seen string) (string, error)
@@ -55,9 +54,6 @@ type Repo interface {
 	// Drop asks the dispatcher to drop a bead; when seen is non-empty, a bead
 	// that changed since is refused with pipeline.ErrStale.
 	Drop(ctx context.Context, id, seen string) (string, error)
-	// IdleGoals are the brief's goals the lead is asked whether they are done
-	// (pipeline.IdleGoals).
-	IdleGoals(ctx context.Context) ([]contract.Goal, error)
 	// AnswerGoal is the lead's answer on an idle goal: done removes it from
 	// the brief, and otherwise it is asked about again in a week.
 	AnswerGoal(ctx context.Context, id string, done bool) (string, error)
@@ -201,9 +197,23 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// Snapshot is one read of a repo: its beads on the board, its product brief
+// and the brief's goals the lead is asked whether they are done
+// (pipeline.IdleGoals), each with why it could not be read. IdleErr is why
+// the idle goals' own read failed; they are also unknown when the beads or
+// the brief are.
+type Snapshot struct {
+	Beads    []pipeline.BoardBead
+	BeadsErr error
+	Brief    contract.Brief
+	BriefErr error
+	Idle     []contract.Goal
+	IdleErr  error
+}
+
 // RepoBeads are one repo's beads and its brief's goals, the focus first, or
 // why they could not be read. Idle are the ids of the goals the lead is
-// asked whether they are done (Repo.IdleGoals).
+// asked whether they are done (Snapshot.Idle).
 type RepoBeads struct {
 	Name  string               `json:"name"`
 	Goals []Goal               `json:"goals"`
@@ -218,20 +228,12 @@ type Goal struct {
 	Goal string `json:"goal"`
 }
 
-// read reads repo r's beads and brief, concurrently. What it cannot read it
-// takes from last, the repo as it was last read, and says why.
+// read reads repo r's beads and brief. What it cannot read it takes from
+// last, the repo as it was last read, and says why.
 func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
-	var (
-		rb                          = RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}}
-		brief                       contract.Brief
-		idle                        []contract.Goal
-		beadsErr, briefErr, idleErr error
-		wg                          sync.WaitGroup
-	)
-	wg.Go(func() { rb.Beads, beadsErr = r.Beads(ctx) })
-	wg.Go(func() { brief, briefErr = r.Brief(ctx) })
-	wg.Go(func() { idle, idleErr = r.IdleGoals(ctx) })
-	wg.Wait()
+	snap := r.Read(ctx)
+	rb := RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads}
+	beadsErr, briefErr, idleErr := snap.BeadsErr, snap.BriefErr, snap.IdleErr
 	if err := errors.Join(beadsErr, briefErr, idleErr); err != nil {
 		rb.Error = err.Error()
 	}
@@ -241,16 +243,16 @@ func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
 	if rb.Beads == nil {
 		rb.Beads = []pipeline.BoardBead{}
 	}
-	for _, g := range brief.Goals {
+	for _, g := range snap.Brief.Goals {
 		rb.Goals = append(rb.Goals, Goal{ID: g.ID, Goal: g.Goal})
 	}
 	if briefErr != nil && last.Goals != nil {
 		rb.Goals = last.Goals
 	}
-	for _, g := range idle {
+	for _, g := range snap.Idle {
 		rb.Idle = append(rb.Idle, g.ID)
 	}
-	if idleErr != nil && last.Idle != nil {
+	if (beadsErr != nil || briefErr != nil || idleErr != nil) && last.Idle != nil {
 		rb.Idle = last.Idle
 	}
 	return rb
