@@ -220,7 +220,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 /* Narrow windows: Needs you stacks above the rail, and the board scrolls as one column. */
 @media (max-width: 720px) {
   main.board { grid-template-columns: 1fr; grid-template-rows: none; overflow-x: hidden; overflow-y: auto; }
-  .col { min-width: 0; max-height: none; overflow: visible; }
+  .col { min-width: 0; max-height: none; overflow: visible; overflow-wrap: anywhere; }
 }
 
 /* A Needs you card's act, joined under its tile. */
