@@ -1,0 +1,183 @@
+package dispatch
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
+)
+
+// merged logs n merges on main, of beads named prefix-0 and on.
+func (h *harness) merged(n int, prefix string, at time.Time) {
+	h.t.Helper()
+	for i := range n {
+		if err := h.r.Log.Add(events.Event{Time: at, Bead: fmt.Sprintf("%s-%d", prefix, i), Event: events.PRMerged, Detail: "sha"}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// auditScript plays the audit skill with answer, and every other skill as
+// the harness does; it counts the audit's runs.
+func (h *harness) auditScript(runs *int, briefs *[]string, answer func() agentrun.Result) {
+	next := h.be.script
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema != pipeline.AuditSchema {
+			return next(s)
+		}
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			if !s.Resume {
+				*runs++
+				if s.Skill != "audit" {
+					h.t.Errorf("skill %q", s.Skill)
+				}
+				b, _ := os.ReadFile(s.Prompt)
+				*briefs = append(*briefs, string(b))
+			}
+			return answer()
+		}
+	}
+}
+
+// The audit runs once 50 beads merged that are not its own fixes, files at
+// most three unready beads labelled as its own, and records the commit it
+// read. It does not run again while one of them is open, and its own fixes
+// merging do not make it due.
+func TestE2EAudit(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	finding := func(title string) map[string]any {
+		return map[string]any{"title": title, "type": "chore", "problem": "nothing calls it", "evidence": []string{"README:1"}, "proposal": "delete it"}
+	}
+	runs := 0
+	var briefs []string
+	h.auditScript(&runs, &briefs, func() agentrun.Result {
+		return result(map[string]any{"findings": []map[string]any{finding("Drop helper a"), finding("Drop helper b"), {"title": "Vague", "type": "task", "problem": "p", "evidence": []string{"x"}, "proposal": " "}}})
+	})
+	audits := func(name string) []events.Event {
+		h.t.Helper()
+		evs, _ := events.Read(events.Path(h.repo))
+		var out []events.Event
+		for _, e := range evs {
+			if e.Event == name {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+
+	h.merged(pipeline.AuditMerges-1, "m", clock.Now())
+	h.tick()
+	h.waitRefine()
+	if runs != 0 {
+		t.Fatalf("%d audits after %d merges", runs, pipeline.AuditMerges-1)
+	}
+
+	h.merged(1, "n", clock.Now())
+	h.until("an audit", 5, func() bool { h.waitRefine(); return runs == 1 })
+	head := strings.TrimSpace(run(t, h.repo, "git", "rev-parse", "origin/main"))
+	if !strings.Contains(briefs[0], "first audit") || !strings.Contains(briefs[0], head) {
+		t.Errorf("brief:\n%s", briefs[0])
+	}
+	if ended := audits(events.AuditEnded); len(ended) != 1 || ended[0].Detail != head {
+		t.Fatalf("audit.ended %+v, want one with the commit %s", ended, head)
+	}
+	own, err := h.bd.ListFull(h.ctx, auditStatuses, pipeline.AuditLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(own) != 2 {
+		t.Fatalf("%d beads filed, want 2: %+v", len(own), own)
+	}
+	for _, b := range own {
+		if b.CreatedBy != pipeline.ActorAudit || b.Status != beads.StatusOpen || b.Has(beads.Ready) || b.Stage() != "" ||
+			!strings.HasSuffix(b.Description, "Audited: "+head) {
+			t.Errorf("filed %+v, want an unready open bead by %s naming %s", b, pipeline.ActorAudit, head)
+		}
+	}
+
+	// Another 50 merges, while its beads are open: not due. Its own fix
+	// merging, and the other set aside, still leaves too few merges.
+	h.merged(pipeline.AuditMerges, "p", clock.Now())
+	h.tick()
+	h.waitRefine()
+	if runs != 1 {
+		t.Fatalf("an audit ran while its beads were open")
+	}
+	if err := h.bd.Close(h.ctx, own[0].ID, "eric", "fixed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, own[1].ID, "eric", beads.Update{Status: beads.StatusDeferred, Add: []string{beads.SetAside}}); err != nil {
+		t.Fatal(err)
+	}
+	// Refinement may take the turn first: the backlog changed.
+	h.until("an audit once its beads were closed or set aside", 5, func() bool { h.waitRefine(); return runs == 2 })
+	if !strings.Contains(briefs[1], head+"..") || !strings.Contains(briefs[1], own[0].ID) {
+		t.Errorf("the second brief does not start at %s or name what it filed:\n%s", head, briefs[1])
+	}
+
+	// Close what it filed; 49 merges and its own fix: not due.
+	all, _ := h.bd.ListFull(h.ctx, auditStatuses, pipeline.AuditLabel)
+	for _, b := range all {
+		if b.Status != beads.StatusClosed {
+			if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.merged(pipeline.AuditMerges-1, "q", clock.Now())
+	if err := h.r.Log.Add(events.Event{Time: clock.Now(), Bead: all[len(all)-1].ID, Event: events.PRMerged}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 { // past any refinement round the closes start
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 2 {
+		t.Errorf("its own fix counted toward the next audit")
+	}
+}
+
+// A failed audit marks the log and waits AuditRetry before the next try.
+func TestE2EAuditRetry(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	runs := 0
+	var briefs []string
+	h.auditScript(&runs, &briefs, func() agentrun.Result { return agentrun.Result{} }) // no result, every turn
+	h.merged(pipeline.AuditMerges, "m", clock.Now())
+	h.until("an audit", 5, func() bool { h.waitRefine(); return runs == 1 })
+	evs, _ := events.Read(events.Path(h.repo))
+	l := pipeline.ReadLastAudit(evs)
+	if l.OK || l.Started.IsZero() {
+		t.Fatalf("after a failure: %+v", l)
+	}
+	var ended string
+	for _, e := range evs {
+		if e.Event == events.AuditEnded {
+			ended = e.Detail
+		}
+	}
+	if !strings.HasPrefix(ended, "failed: ") {
+		t.Errorf("audit.ended %q, want a failure", ended)
+	}
+
+	clock.Add(pipeline.AuditRetry - time.Minute)
+	h.tick()
+	h.waitRefine()
+	if runs != 1 {
+		t.Fatalf("retried within the hour")
+	}
+	clock.Add(time.Minute)
+	h.until("an audit an hour after the failure", 5, func() bool { h.waitRefine(); return runs == 2 })
+}
