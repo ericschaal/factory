@@ -54,21 +54,38 @@
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let expanded = $state<string[]>([]);
-  // The search box's text: only the cards whose title or id hold it show.
   let search = $state("");
   let searchEl = $state<HTMLInputElement>();
   const searching = $derived(search.trim() !== "");
+  // Set when `/` closes the panel that covers the search box, so the box
+  // takes focus once the panel has gone.
+  let searchAfterClose = false;
+
+  // A new search shows other beads, so an open bulk-drop confirmation closes.
+  function setSearch(text: string) {
+    search = text;
+    droppingStale = false;
+  }
+
+  function covered(el: HTMLElement): boolean {
+    const r = el.getBoundingClientRect();
+    const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !at || !el.contains(at);
+  }
 
   function windowKey(e: KeyboardEvent) {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || inTextField(e.target) || !searchEl) return;
     e.preventDefault();
-    searchEl.focus();
+    if (opened && covered(searchEl)) {
+      searchAfterClose = true;
+      close();
+    } else searchEl.focus();
   }
 
   function searchKey(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
     e.stopPropagation();
-    search = "";
+    setSearch("");
     boardEl?.focus();
   }
   // The lead's moves on the board, by markKey, until the board shows them.
@@ -130,6 +147,11 @@
     const back = opener ?? { el: null, key: markKey(previous.repo, previous.id) };
     opener = null;
     await tick();
+    if (searchAfterClose && searchEl) {
+      searchAfterClose = false;
+      searchEl.focus();
+      return;
+    }
     const el = back?.el;
     const card = back && document.querySelector(`[data-key="${CSS.escape(back.key)}"]`);
     const to = el instanceof HTMLElement && el !== document.body && el.isConnected ? el : card instanceof HTMLElement ? card : boardEl;
@@ -206,7 +228,6 @@
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
-  // The repos shown, holding only the beads and goals that match the search.
   const found = $derived(
     searching
       ? shown.map((r) => ({
@@ -226,13 +247,13 @@
   }
 
   const needsYou = $derived(itemsOf("needs-you").sort((a, b) => compareBeads(a.bead, b.bead)));
-  const idleGoals = $derived(
-    found.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
-  );
+  const idleGoalsOf = (repos: typeof shown) =>
+    repos.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal })));
+  const idleGoals = $derived(idleGoalsOf(found));
   const needsYouCount = $derived(needsYou.length + idleGoals.length);
   // The tab counts everything that needs the lead, whatever the search hides.
   const allNeedsYouCount = $derived(
-    shown.reduce((n, r) => n + r.beads.filter((b) => b.column === "needs-you").length + (r.idle?.length ?? 0), 0),
+    shown.reduce((n, r) => n + r.beads.filter((b) => b.column === "needs-you").length, 0) + idleGoalsOf(shown).length,
   );
   $effect(() => {
     document.title = boardTitle(allNeedsYouCount);
@@ -445,7 +466,7 @@
         placeholder="Filter by title or id  /"
         aria-label="Filter cards by title or id"
         aria-keyshortcuts="/"
-        bind:value={search}
+        bind:value={() => search, setSearch}
         bind:this={searchEl}
         onkeydown={searchKey}
       />
