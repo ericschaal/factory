@@ -192,6 +192,26 @@ func RequestedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bo
 	return false
 }
 
+// ReshapedMeanwhile reports whether the backlog after a round holds a bead
+// that was shaped in the round's brief (before), so the round was not given
+// it, and that refinement may act on now though the round did not write it
+// (wrote): a groom sent it back to Shaping while the round ran, so the round
+// is outdated.
+func ReshapedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bool {
+	shaped := map[string]bool{}
+	for i := range before {
+		if Shaped(&before[i]) {
+			shaped[before[i].ID] = true
+		}
+	}
+	for i := range after {
+		if b := &after[i]; shaped[b.ID] && !wrote[b.ID] && touchable(b) {
+			return true
+		}
+	}
+	return false
+}
+
 // EndFingerprint is the fingerprint a round ends with, given whether it
 // applied its result, whether it skipped a move on a bead changed since its
 // brief, and the backlog's fingerprint now (now), so that its own writes

@@ -319,3 +319,30 @@ func TestRequestedMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+func TestReshapedMeanwhile(t *testing.T) {
+	bead := func(labels ...string) beadtype.Bead {
+		return beadtype.Bead{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: append([]string{beadtype.Ready}, labels...)}
+	}
+	shaped, unshaped := bead(Refined), bead()
+	queued := bead(Refined, beadtype.StageImplement)
+	for _, c := range []struct {
+		name          string
+		before, after []beadtype.Bead
+		wrote         map[string]bool
+		want          bool
+	}{
+		{"still shaped", []beadtype.Bead{shaped}, []beadtype.Bead{shaped}, nil, false},
+		{"groomed back to Shaping during the round", []beadtype.Bead{shaped}, []beadtype.Bead{unshaped}, nil, true},
+		{"unshaped in the brief already", []beadtype.Bead{unshaped}, []beadtype.Bead{unshaped}, nil, false},
+		{"shaped, then queued", []beadtype.Bead{shaped}, []beadtype.Bead{queued}, nil, false},
+		{"back to Shaping, and the round wrote it", []beadtype.Bead{shaped}, []beadtype.Bead{unshaped}, map[string]bool{"a": true}, false},
+		{"filed during the round", nil, []beadtype.Bead{unshaped}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ReshapedMeanwhile(c.before, c.after, c.wrote); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}

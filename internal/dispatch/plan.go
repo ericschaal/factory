@@ -215,6 +215,11 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 // that changed since is refused, so the lead never allows what they did
 // not see. "" skips that check, for factory queue.
 func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -259,6 +264,11 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, remove []string) 
 // turn, like a bead that names none (pipeline.Queueable). seen is the bead's
 // content as the lead saw it, as for Queue; "" skips that check.
 func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err
@@ -299,6 +309,11 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // the same guarded write Queue makes, with no risk to allow, recorded with
 // handoff.
 func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded write
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
 		return "", err

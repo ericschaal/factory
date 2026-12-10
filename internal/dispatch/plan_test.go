@@ -740,3 +740,83 @@ func TestE2EApplyGroomWaitsForRefinement(t *testing.T) {
 	}
 	h.inRefinement(id, a)
 }
+
+// overlapGroom runs call while a groom holds bead id between its read and
+// its write: call must wait for the groom, which writes a new design and
+// takes off refined and the approvals as pipeline.Groom does. It returns
+// call's error.
+func (h *harness) overlapGroom(id string, call func() error) error {
+	h.t.Helper()
+	unlock, err := h.r.lockBacklog()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		unlock()
+		h.t.Fatalf("it did not wait for the groom: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	text := beads.Text{Title: h.show(id).Title, Description: "why it matters", Acceptance: "- [ ] it works\n", Design: "y.go. Out of scope: the rest.", Priority: 2}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Text: &text, Remove: []string{pipeline.Refined, beadtype.ApprovedLabel("design")}}); err != nil {
+		h.t.Fatal(err)
+	}
+	unlock()
+	return <-done
+}
+
+// The dispatcher's queueing of a shaped bead waits for a groom that holds
+// it, and then leaves the bead the groom sent back to Shaping (factory-958r).
+func TestE2EAutoQueueWaitsForAGroom(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "Queued while groomed")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Queued while groomed"]
+	h.refine(id)
+	if b := h.show(id); !pipeline.Queueable(b) {
+		t.Fatalf("not queueable before the groom: %v", b.Labels)
+	}
+	if err := h.overlapGroom(id, func() error {
+		_, err := queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Stage() != "" || b.Has(pipeline.Refined) {
+		t.Errorf("after the groom: %v; want no stage and not refined", b.Labels)
+	}
+}
+
+// The lead's Approve of a bead a groom holds waits for the groom, and then
+// refuses the bead the groom sent back to Shaping, though it names the same
+// risk (factory-958r).
+func TestE2EApproveWaitsForAGroom(t *testing.T) {
+	h := newHarness(t, 0, true)
+	a := readyBead("a", "Approved while groomed")
+	a.Risks = []string{"design"}
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids[a.Title]
+	h.refine(id)
+	seen := pipeline.Hash(h.show(id))
+	err = h.overlapGroom(id, func() error {
+		_, err := Approve(h.ctx, h.r, id, seen)
+		return err
+	})
+	if !errors.Is(err, pipeline.ErrStale) {
+		t.Errorf("approve of the old spec: %v, want it refused as stale", err)
+	}
+	if b := h.show(id); b.Has(beadtype.ApprovedLabel("design")) || !b.Has(beadtype.RiskLabel("design")) {
+		t.Errorf("after the groom: %v; want the risk, not approved", b.Labels)
+	}
+	// From the board without a view to check: it is refused as unshaped.
+	if _, err := Approve(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "refinement has not checked it") {
+		t.Errorf("approve after the groom: %v", err)
+	}
+}

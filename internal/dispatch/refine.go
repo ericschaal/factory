@@ -171,7 +171,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	if applied {
 		if after, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
 			now = pipeline.Fingerprint(after, slots, briefPrint(brief))
-			outdated = outdated || pipeline.RequestedMeanwhile(all, after, w.wrote)
+			outdated = outdated || pipeline.RequestedMeanwhile(all, after, w.wrote) || pipeline.ReshapedMeanwhile(all, after, w.wrote)
 		}
 	}
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, outdated, now), Time: clock()}
