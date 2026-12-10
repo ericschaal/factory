@@ -162,23 +162,9 @@ func (c *Client) Blocks(ctx context.Context, id string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, "dep", "list", id, "--direction", "up", "--type", "blocks", "--json"))
 }
 
-// depEntry is one row of `bd dep list --json`.
-type depEntry struct {
-	ID   string `json:"id"`
-	Type string `json:"dependency_type"`
-}
-
 // Deps returns bead id's outgoing dependencies with their types.
 func (c *Client) Deps(ctx context.Context, id string) ([]Dep, error) {
-	ds, err := decode[[]depEntry](c.bd(ctx, "dep", "list", id, "--direction", "down", "--json"))
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Dep, len(ds))
-	for i, d := range ds {
-		out[i] = Dep{DependsOn: d.ID, Type: d.Type}
-	}
-	return out, nil
+	return decode[[]Dep](c.bd(ctx, "dep", "list", id, "--direction", "down", "--json"))
 }
 
 // Unblock removes id's dependency on dependsOn.
