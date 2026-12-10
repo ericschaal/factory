@@ -8,6 +8,7 @@
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { onMount, untrack } from "svelte";
+  import { fly } from "svelte/transition";
 
   let {
     repo,
@@ -175,6 +176,11 @@
     if (what === "blur") (e.target as HTMLElement).blur();
     else if (what === "close") onclose();
   }
+
+  function slideIn(node: Element) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return fly(node, { x: "100%", opacity: 1, duration: reduced ? 0 : 150 });
+  }
 </script>
 
 <svelte:window onkeydown={keydown} />
@@ -263,7 +269,7 @@
   </div>
 {/snippet}
 
-<aside class="panel" aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
+<aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
       {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
