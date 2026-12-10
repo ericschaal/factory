@@ -80,7 +80,7 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 		d.noticePR(r, b, v.PR)
 	}
 	if err == nil {
-		v.CILogs = d.ciLogs(ctx, r, v)
+		v.CILogs, err = r.ciLogs(ctx, v)
 	}
 	return v, err
 }
@@ -89,15 +89,16 @@ func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR
 // a failed check that CI triage judges (pipeline.TriageCI): at stages ci,
 // review and merge, on an open PR whose CI failed. It reads them once per
 // failed head: a rerun gives the failed jobs new links, and a new push a new
-// head. A run whose log cannot be read is left out and read again next tick.
-func (d *Dispatcher) ciLogs(ctx context.Context, r *Repo, v pipeline.View) map[int64]string {
+// head. A log that cannot be read is an error, so the bead is not triaged
+// without it, and the logs are read again next tick.
+func (r *Repo) ciLogs(ctx context.Context, v pipeline.View) (map[int64]string, error) {
 	switch v.Bead.Stage() {
 	case beads.StageCI, beads.StageReview, beads.StageMerge:
 	default:
-		return nil
+		return nil, nil
 	}
 	if v.PR == nil || v.PR.State != github.PROpen || v.CI.State != github.CIFail {
-		return nil
+		return nil, nil
 	}
 	key := []string{v.PR.HeadRefOid}
 	for _, c := range v.CI.Failed {
@@ -105,13 +106,12 @@ func (d *Dispatcher) ciLogs(ctx context.Context, r *Repo, v pipeline.View) map[i
 	}
 	k := strings.Join(key, "\n")
 	r.logMu.Lock()
-	seen, ok := r.ciLogs[v.Bead.ID]
+	seen, ok := r.failedLogs[v.Bead.ID]
 	r.logMu.Unlock()
 	if ok && seen.key == k {
-		return seen.logs
+		return seen.logs, nil
 	}
 	logs := map[int64]string{}
-	complete := true
 	for _, c := range v.CI.Failed {
 		id := c.RunID()
 		if _, done := logs[id]; done || id == 0 || c.Infra() {
@@ -119,21 +119,17 @@ func (d *Dispatcher) ciLogs(ctx context.Context, r *Repo, v pipeline.View) map[i
 		}
 		log, err := r.GH.FailedLog(ctx, id, ciLogLines)
 		if err != nil {
-			d.logf("%s %s: log of workflow run %d: %v", r.Name, v.Bead.ID, id, err)
-			complete = false
-			continue
+			return nil, fmt.Errorf("log of workflow run %d: %w", id, err)
 		}
 		logs[id] = log
 	}
-	if complete {
-		r.logMu.Lock()
-		if r.ciLogs == nil {
-			r.ciLogs = map[string]failedLogs{}
-		}
-		r.ciLogs[v.Bead.ID] = failedLogs{key: k, logs: logs}
-		r.logMu.Unlock()
+	r.logMu.Lock()
+	if r.failedLogs == nil {
+		r.failedLogs = map[string]failedLogs{}
 	}
-	return logs
+	r.failedLogs[v.Bead.ID] = failedLogs{key: k, logs: logs}
+	r.logMu.Unlock()
+	return logs, nil
 }
 
 // ciLogLines is how many lines of each failed job's log CI triage reads.

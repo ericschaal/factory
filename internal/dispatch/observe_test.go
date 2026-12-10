@@ -142,11 +142,10 @@ func (g *logGitHub) FailedLog(_ context.Context, runID int64, _ int) (string, er
 }
 
 // CI triage reads the failed jobs' logs once per failed head and job links,
-// only where it triages, and again after a read that failed.
+// only where it triages. A read that fails is an error, so the bead is not
+// triaged without its log, and the logs are read again next tick.
 func TestCILogsOncePerFailedHead(t *testing.T) {
 	gh := &logGitHub{}
-	var out strings.Builder
-	d := &Dispatcher{Out: &out}
 	r := &Repo{Name: "demo", GH: gh}
 	job := func(run, job int) github.Check {
 		return github.Check{Typename: "CheckRun", Name: "evals", Status: "COMPLETED", Conclusion: "FAILURE",
@@ -170,12 +169,15 @@ func TestCILogsOncePerFailedHead(t *testing.T) {
 		{"rerun failed again, new job links: read", view(beads.StageCI, "h1", job(7, 3)), false, []int64{7}},
 		{"new head: read", view(beads.StageMerge, "h2", job(8, 1)), false, []int64{8}},
 		{"stage changes: no read", view(beads.StageChanges, "h3", job(10, 1)), false, nil},
-		{"read fails: logged", view(beads.StageCI, "h4", job(11, 1)), true, []int64{11}},
+		{"read fails: error", view(beads.StageCI, "h4", job(11, 1)), true, []int64{11}},
 		{"after a failed read: read again", view(beads.StageCI, "h4", job(11, 1)), false, []int64{11}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			gh.reads, gh.fail = nil, c.fail
-			logs := d.ciLogs(context.Background(), r, c.v)
+			logs, err := r.ciLogs(context.Background(), c.v)
+			if (err != nil) != c.fail {
+				t.Errorf("err = %v, want an error: %v", err, c.fail)
+			}
 			if !slices.Equal(gh.reads, c.reads) {
 				t.Errorf("read runs %v, want %v", gh.reads, c.reads)
 			}
@@ -185,7 +187,42 @@ func TestCILogsOncePerFailedHead(t *testing.T) {
 			}
 		})
 	}
-	if !strings.Contains(out.String(), "HTTP 502") {
-		t.Errorf("the failed read was not logged:\n%s", out.String())
+}
+
+// A failed log read fails the observation, so the tick does not triage the
+// bead without its log: no move to the author on a gh error.
+func TestObserveFailsWithoutCILog(t *testing.T) {
+	dir, _, _, gh := repoBehindMain(t, "t-1")
+	gh.mu.Lock()
+	gh.ci = func(string, int) string { return "fail" }
+	gh.mu.Unlock()
+	lg := &failLogGitHub{fakeGitHub: gh}
+	var out strings.Builder
+	d := &Dispatcher{Out: &out}
+	r := &Repo{Name: "demo", Path: dir, Cfg: config.DefaultRepo(), GH: lg, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	b := &beads.Bead{ID: "t-1", Title: "Red PR", Status: "open", Labels: []string{beads.StageCI}}
+	if _, err := d.observe(context.Background(), r, b, true); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Errorf("observe err = %v, want the failed log read", err)
 	}
+	lg.ok = true
+	v, err := d.observe(context.Background(), r, b, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.CILogs) != 1 {
+		t.Errorf("CILogs = %v, want the run's log once it reads", v.CILogs)
+	}
+}
+
+// failLogGitHub is fakeGitHub whose failed-job logs cannot be read until ok.
+type failLogGitHub struct {
+	*fakeGitHub
+	ok bool
+}
+
+func (g *failLogGitHub) FailedLog(ctx context.Context, runID int64, lines int) (string, error) {
+	if !g.ok {
+		return "", errors.New("gh: HTTP 502")
+	}
+	return g.fakeGitHub.FailedLog(ctx, runID, lines)
 }

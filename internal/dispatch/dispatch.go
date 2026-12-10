@@ -86,10 +86,10 @@ type Repo struct {
 	mainMu   sync.Mutex
 	mainHead pipeline.MainHead
 
-	// ciLogs are the failed jobs' logs last read for each bead, so CI
-	// triage reads them once per failed head (Dispatcher.ciLogs).
-	logMu  sync.Mutex
-	ciLogs map[string]failedLogs
+	// failedLogs are the failed jobs' logs last read for each bead, so CI
+	// triage reads them once per failed head (Repo.ciLogs).
+	logMu      sync.Mutex
+	failedLogs map[string]failedLogs
 
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)
