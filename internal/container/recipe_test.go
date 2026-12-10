@@ -67,6 +67,14 @@ func TestLoadRecipe(t *testing.T) {
 			},
 			want: want{dockerfile: "docker/dev.Dockerfile", context: "."},
 		},
+		"features": {
+			files: map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "features": {"ghcr.io/devcontainers/features/node:1": {}}}`},
+			want:  want{err: "features are not supported: install the tools in the recipe's Dockerfile"},
+		},
+		"no features": {
+			files: map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "features": {}}`},
+			want:  want{image: "x"},
+		},
 		"context outside the repo": {
 			files: map[string]string{
 				".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "context": "../.."}}`,
