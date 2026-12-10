@@ -79,7 +79,7 @@ main.board.narrow { margin-inline-end: 440px; }
 h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--soft); margin: 0 0 4px; padding: 0 2px; display: flex; align-items: baseline; gap: 6px; }
 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .empty-state { color: var(--muted); font-size: 13px; margin: 2px; }
-.inline-link { background: none; border: none; color: var(--ink); font-weight: 500; padding: 0; min-height: 0; display: inline; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.inline-link { overflow-wrap: anywhere; text-align: start; background: none; border: none; color: var(--ink); font-weight: 500; padding: 0; min-height: 0; display: inline; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .inline-link:hover:not(:disabled) { color: var(--accent); text-decoration-color: var(--accent); filter: none; }
 
 /* A tile: the title, priority and goal, one signal, its build bar or dependency cues.
