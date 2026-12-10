@@ -336,7 +336,14 @@ func (s *httpBeads) Blocks(ctx context.Context, id string) ([]beads.Bead, error)
 }
 
 func (h *harness) useBDWrapper(path string) {
-	h.r.BD = &beads.Client{Dir: h.repo, Bin: path}
+	h.setBD(&beads.Client{Dir: h.repo, Bin: path})
+}
+
+// setBD swaps the repo's bd for bd once no refinement round is going: a
+// round reads it from its own goroutine.
+func (h *harness) setBD(bd beadStore) {
+	h.waitRefine()
+	h.r.BD = bd
 }
 
 func TestBDReadServerMatchesCLI(t *testing.T) {

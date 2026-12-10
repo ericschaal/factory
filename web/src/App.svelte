@@ -9,6 +9,7 @@
     groupShaping,
     nextToLand,
     orderLater,
+    relationLabels,
     relationOf,
     selectedGoals,
     stripCounts,
@@ -40,13 +41,14 @@
 
   let view = $state<View | null>(null);
   let failed = $state("");
+  let reading = $state(false);
   let live = $state(false);
   let repo = $state("all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
   let noteTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
   let opened = $state<{ repo: string; id: string } | null>(null);
-  let hovered = $state<{ repo: string; id: string } | null>(null);
+  let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<StripCol | null>(null);
   let expanded = $state<string[]>([]);
   // The lead's moves on the board, by markKey, until the board shows them.
@@ -108,6 +110,8 @@
   let reads = 0;
   async function load() {
     const n = ++reads;
+    reading = true;
+    if (!view) failed = "";
     try {
       const v = await board();
       if (view && v.version < view.version) return;
@@ -116,6 +120,8 @@
       if (n === reads) failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
+    } finally {
+      if (n === reads) reading = false;
     }
   }
 
@@ -168,12 +174,32 @@
   const next = $derived(nextToLand(building, queued));
 
   const active = $derived.by(() => {
-    const ref = hovered ?? opened;
+    const ref = opened ?? hovered;
     if (!ref) return null;
     const r = shown.find((x) => x.name === ref.repo);
     const b = r?.beads.find((x) => x.id === ref.id);
     return b ? { repo: ref.repo, bead: b } : null;
   });
+
+  function trackHover(node: HTMLElement, ref: { repo: string; id: string }) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function enter() {
+      timer = setTimeout(() => (hovered = ref), 150);
+    }
+    function leave() {
+      clearTimeout(timer);
+      if (hovered === ref) hovered = null;
+    }
+    node.addEventListener("mouseenter", enter);
+    node.addEventListener("mouseleave", leave);
+    return {
+      destroy() {
+        leave();
+        node.removeEventListener("mouseenter", enter);
+        node.removeEventListener("mouseleave", leave);
+      },
+    };
+  }
 
   function pick(col: StripCol) {
     picked = picked === col ? null : col;
@@ -235,10 +261,7 @@
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
     relation={relationOf({ repo: r, id: bead.id }, active)}
-    onhover={(on) => {
-      if (on) hovered = { repo: r, id: bead.id };
-      else if (hovered?.repo === r && hovered?.id === bead.id) hovered = null;
-    }}
+    onhover={(node) => trackHover(node, { repo: r, id: bead.id })}
     onopen={() => open(r, bead.id)}
   />
 {/snippet}
@@ -264,27 +287,17 @@
     {@const isOpen = expanded.includes(g.key)}
     {@const rel = waitGroupRelation(g, active)}
     <div class="wait-group">
-      <div
-        class="fold wait-fold"
-        class:focus={rel === "focus"}
-        class:related={rel === "waits" || rel === "unlocks"}
-        class:related-waits={rel === "waits"}
-        class:related-unlocks={rel === "unlocks"}
-        class:dim={rel === "dim"}
-      >
+      <div class="fold wait-fold" use:trackHover={{ repo: g.repo, id: g.blocker.id }}>
         <Button
           variant="quiet" class="name"
           aria-expanded={isOpen}
           title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
           onclick={() => toggleWait(g.key)}
-          onmouseenter={() => (hovered = { repo: g.repo, id: g.blocker.id })}
-          onmouseleave={() => {
-            if (hovered?.repo === g.repo && hovered?.id === g.blocker.id) hovered = null;
-          }}
         >
           <span class="chev" class:shut={!isOpen}>▾</span>
           {#if showRepo}<span class="repo">{g.repo}</span>{/if}
           <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
+          {#if rel}<span class="relation-tag">{relationLabels[rel]}</span>{/if}
         </Button>
         <Button
           variant="quiet"
@@ -299,7 +312,7 @@
       {/if}
     </div>
   {/each}
-  {#if !items.length}<p class="hint">Nothing filed. Plan work with factory plan.</p>{/if}
+  {#if !items.length}<p class="empty-state">Nothing filed. Plan work with factory plan.</p>{/if}
 {/snippet}
 
 <header>
@@ -335,9 +348,17 @@
 {#if !key}
   <p class="empty">Open the link that <code>factory board</code> printed in your terminal: it carries the board's key.</p>
 {:else if failed && !view}
-  <p class="empty bad">Could not read the board: {failed}</p>
+  <div class="banner bad">
+    <span role="alert">Could not read the board: {failed}</span>
+    <button class="is-secondary" type="button" onclick={load}>Retry</button>
+  </div>
 {:else}
-  {#if failed}<p class="banner bad" role="alert">Could not read the board again: {failed}</p>{/if}
+  {#if failed}
+    <div class="banner bad">
+      <span role="alert">Could not read the board again: {failed}</span>
+      <button class="is-secondary" type="button" disabled={reading} onclick={load}>Retry</button>
+    </div>
+  {/if}
   {#each shown.filter((r) => r.error) as r (r.name)}
     <p class="banner bad">{r.name}: {r.error}</p>
   {/each}
@@ -405,7 +426,7 @@
           </div>
         {/each}
       {:else}
-        <p class="calm">
+        <p class="empty-state">
           Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
         </p>
       {/if}
@@ -429,12 +450,12 @@
         <div class="band">
           <h2>Building <span class="count">{building.length}</span></h2>
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="hint">Nothing being built</p>{/if}
+          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
         </div>
         <div class="band">
           <h2>Up next <span class="count">{queued.length}</span></h2>
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="hint">Nothing queued</p>{/if}
+          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
         </div>
         <div class="band">
           <h2>Shaping <span class="count">{shaping.length}</span></h2>
@@ -450,15 +471,15 @@
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="hint">Nothing being built</p>{/if}
+          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
         {:else if picked === "queued"}
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="hint">Nothing queued</p>{/if}
+          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
         {:else if picked === "shaping"}
           {@render shapingList(shaping)}
         {:else if picked === "done"}
           {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !done.length}<p class="hint">Nothing finished in the last 7 days</p>{/if}
+          {#if !done.length}<p class="empty-state">Nothing finished in the last 7 days</p>{/if}
         {:else if picked === "later"}
           {@const ordered = orderLater(later)}
           {@const n = ordered.stale.length}
@@ -476,7 +497,7 @@
             </div>
           {/if}
           {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !later.length}<p class="hint">Nothing set aside</p>{/if}
+          {#if !later.length}<p class="empty-state">Nothing set aside</p>{/if}
         {/if}
       {/if}
     </section>

@@ -24,12 +24,13 @@ const RefineTurn = "its turn"
 
 // TakeTurns shares a tick's free slots between the runs Schedule picked and a
 // due refinement round. Reviews and changes on open PRs keep their slots
-// whatever the round. When the round and a new build both want the last free
-// slot, the side that did not take the last contested slot takes it, builds
-// first when neither has. It returns the runs to start and who took a
+// whatever the round. When a round that may make beads ready (room) and a
+// new build both want the last free slot, the side that did not take the
+// last contested slot takes it, builds first when neither has; a round with
+// no room takes no turn. It returns the runs to start and who took a
 // contested slot, "" when none was: then a round starts if a slot is left.
-func TakeTurns(picks []Candidate, free int, refineDue bool, last SlotTurn) ([]Candidate, SlotTurn) {
-	if !refineDue || len(picks) < free {
+func TakeTurns(picks []Candidate, free int, refineDue, room bool, last SlotTurn) ([]Candidate, SlotTurn) {
+	if !refineDue || !room || len(picks) < free {
 		return picks, ""
 	}
 	build := -1 // the last new build picked: the one a round's turn displaces
@@ -51,13 +52,17 @@ func TakeTurns(picks []Candidate, free int, refineDue bool, last SlotTurn) ([]Ca
 func (l LastRefine) Next(e events.Event) LastRefine {
 	switch e.Event {
 	case events.RefineStarted:
-		l = LastRefine{Run: e.Run, Started: e.Time, Turn: l.Turn}
+		l = LastRefine{Run: e.Run, Started: e.Time, Fails: l.Fails, Turn: l.Turn}
 		if e.Detail == RefineTurn {
 			l.Turn = TurnRefine
 		}
 	case events.RefineEnded:
 		if e.Run == l.Run {
 			l.Ended, l.Fingerprint = e.Time, e.Detail
+			l.Fails++
+			if e.Detail != NotApplied && e.Detail != LostRound {
+				l.Fails = 0
+			}
 		}
 	case events.RefineWaited:
 		l.Turn = TurnBuild

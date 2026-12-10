@@ -2,12 +2,15 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 )
 
 // stateMeta is bead metadata holding s.
@@ -227,37 +230,38 @@ func TestFingerprintFollowsQueueRoom(t *testing.T) {
 func TestRefineDue(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	ended := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-2*time.Hour + time.Minute), Fingerprint: "old"}
-	recent := LastRefine{Started: now.Add(-30 * time.Minute), Ended: now.Add(-29 * time.Minute), Fingerprint: "old"}
-	retry := LastRefine{Started: now.Add(-time.Hour), Ended: now.Add(-time.Hour + time.Minute), Fingerprint: NotApplied}
+	recent := LastRefine{Started: now.Add(-5 * time.Minute), Ended: now.Add(-4 * time.Minute), Fingerprint: "old"}
 	live := LastRefine{Started: now.Add(-10 * time.Minute), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
 	lost := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-3 * time.Hour), Fingerprint: "old"}
-	base := RefineNow{Fetched: true, FreeSlot: true, Room: 1, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
-	failed := func(l LastRefine) LastRefine { l.Fingerprint = NotApplied; return l }
+	base := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: "new", Last: ended, Now: now, Timeout: 45 * time.Minute}
+	// failed is the n-th round in a row that applied nothing, started ago.
+	failed := func(n int, ago time.Duration, fp string) LastRefine {
+		return LastRefine{Started: now.Add(-ago), Ended: now.Add(-ago + time.Minute), Fingerprint: fp, Fails: n}
+	}
 	cases := []struct {
 		name string
 		edit func(*RefineNow)
 		want bool
 	}{
-		{"backlog changed with no room after an hour", func(r *RefineNow) { r.Room = 0 }, false},
 		{"never ran", func(r *RefineNow) { r.Last = LastRefine{} }, true},
+		{"changed", func(*RefineNow) {}, true},
+		{"changed just after a round", func(r *RefineNow) { r.Last = recent }, true},
 		{"unchanged", func(r *RefineNow) { r.Fingerprint = "old" }, false},
-		{"backlog changed with no room after a recent round", func(r *RefineNow) { r.Last, r.Room = recent, 0 }, false},
-		{"backlog changed with room", func(r *RefineNow) { r.Last = recent }, true},
-		{"slot to fill, unchanged", func(r *RefineNow) { r.Room, r.Fingerprint = 1, "old" }, false},
-		{"forced with no room", func(r *RefineNow) { r.Room, r.Forced = 0, true }, true},
 		{"forced, unchanged", func(r *RefineNow) { r.Fingerprint, r.Forced = "old", true }, true},
-		{"fetch failed", func(r *RefineNow) { r.Fetched, r.Room = false, 1 }, false},
+		{"fetch failed", func(r *RefineNow) { r.Fetched = false }, false},
 		{"fetch failed, forced", func(r *RefineNow) { r.Fetched, r.Forced = false, true }, false},
 		{"paused", func(r *RefineNow) { r.Paused, r.Forced = true, true }, false},
 		{"no free slot", func(r *RefineNow) { r.FreeSlot, r.Forced = false, true }, false},
 		{"one is going", func(r *RefineNow) { r.Last, r.Forced = live, true }, false},
-		{"the last was lost", func(r *RefineNow) { r.Last = lost }, true},
-		{"the last applied nothing, within the hour, with a slot to fill", func(r *RefineNow) {
-			r.Last, r.Room = failed(recent), 1
-		}, false},
-		{"the last applied nothing, an hour ago, with room", func(r *RefineNow) { r.Last = retry }, true},
-		{"the last applied nothing, an hour ago, with no room", func(r *RefineNow) { r.Last, r.Room = retry, 0 }, false},
-		{"the last applied nothing, forced", func(r *RefineNow) { r.Last, r.Forced = failed(recent), true }, true},
+		{"the last was lost, not yet ended", func(r *RefineNow) { r.Last = lost }, true},
+		{"the last applied nothing, 9 minutes ago", func(r *RefineNow) { r.Last = failed(1, 9*time.Minute, NotApplied) }, false},
+		{"the last applied nothing, 10 minutes ago", func(r *RefineNow) { r.Last = failed(1, 10*time.Minute, NotApplied) }, true},
+		{"the last was lost, 9 minutes ago", func(r *RefineNow) { r.Last = failed(1, 9*time.Minute, LostRound) }, false},
+		{"the second failure, 19 minutes ago", func(r *RefineNow) { r.Last = failed(2, 19*time.Minute, NotApplied) }, false},
+		{"the second failure, 20 minutes ago", func(r *RefineNow) { r.Last = failed(2, 20*time.Minute, NotApplied) }, true},
+		{"the third failure, 39 minutes ago", func(r *RefineNow) { r.Last = failed(3, 39*time.Minute, NotApplied) }, false},
+		{"the third failure, 40 minutes ago", func(r *RefineNow) { r.Last = failed(3, 40*time.Minute, NotApplied) }, true},
+		{"the last applied nothing, forced", func(r *RefineNow) { r.Last, r.Forced = failed(3, time.Minute, NotApplied), true }, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -265,6 +269,179 @@ func TestRefineDue(t *testing.T) {
 			c.edit(&r)
 			if got := RefineDue(r); got != c.want {
 				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// The queue's room does not decide whether a round is due: a full queue
+// still has duplicates to close and beads to rate.
+func TestRefineDueWhateverTheRoom(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	queued := beadtype.Bead{ID: "q", Status: "open", Labels: []string{beadtype.StageImplement, Refined}}
+	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: "deferred", CreatedBy: ActorRefine}
+	edited := idea
+	edited.Title = "Sharper idea"
+	last := func(all []beadtype.Bead) LastRefine {
+		return LastRefine{Started: now.Add(-time.Hour), Ended: now.Add(-time.Hour + time.Minute), Fingerprint: Fingerprint(all, 1, "")}
+	}
+	for _, c := range []struct {
+		name      string
+		was, is   []beadtype.Bead
+		slots     int
+		wantRoom  bool
+		wantRound bool
+	}{
+		{"changed, with no room", []beadtype.Bead{queued, idea}, []beadtype.Bead{queued, edited}, 1, false, true},
+		{"unchanged, with room", []beadtype.Bead{idea}, []beadtype.Bead{idea}, 1, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if room := QueueRoom(c.is, c.slots) > 0; room != c.wantRoom {
+				t.Fatalf("room %v, want %v", room, c.wantRoom)
+			}
+			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.is, c.slots, ""), Last: last(c.was), Now: now, Timeout: 45 * time.Minute}
+			if got := RefineDue(r); got != c.wantRound {
+				t.Errorf("due %v, want %v", got, c.wantRound)
+			}
+		})
+	}
+}
+
+func TestRefineRetry(t *testing.T) {
+	for n, want := range map[int]time.Duration{1: 10 * time.Minute, 2: 20 * time.Minute, 3: 40 * time.Minute, 4: 80 * time.Minute,
+		6: 320 * time.Minute, 7: 6 * time.Hour, 100: 6 * time.Hour} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			if got := RefineRetry(n); got != want {
+				t.Errorf("RefineRetry(%d) = %v, want %v", n, got, want)
+			}
+		})
+	}
+}
+
+// A round ends with the backlog it was briefed on plus its own writes: what
+// someone else filed or changed meanwhile makes the next round due, even on
+// a bead the round wrote; its own moves and ideas do not.
+func TestRoundFingerprint(t *testing.T) {
+	const slots = 2
+	b := func(id, title string, labels ...string) beadtype.Bead {
+		return beadtype.Bead{ID: id, Title: title, Status: beadtype.StatusOpen, Labels: labels}
+	}
+	a, dup, lead, rated := b("a", "A"), b("d", "Dup"), b("l", "Lead's"), b("r", "Rated")
+	dup.CreatedBy = ActorRefine
+	later := beadtype.Bead{ID: "u", Title: "Later", Status: beadtype.StatusDeferred}
+	before := []beadtype.Bead{a, dup, lead, rated, later}
+	shaped := b("a", "A, shaped", beadtype.Ready, Refined, "size:s")
+	ratedNow := b("r", "Rated", SeverityBlocker)
+	updated := beadtype.Bead{ID: "u", Title: "Later, sharper", Status: beadtype.StatusDeferred, Labels: []string{"size:m"}}
+	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine}
+	writes := []RoundWrite{
+		{ID: "a", Text: &beadtype.Spec{Title: "A, shaped"}, Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined, "size:s"}},
+		{ID: "d", Status: beadtype.StatusClosed}, // not listed after
+		{ID: "r", Add: []string{SeverityBlocker}},
+		{ID: "u", Text: &beadtype.Spec{Title: "Later, sharper"}, Add: []string{"size:m"}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred}},
+	}
+	ownAfter := []beadtype.Bead{shaped, lead, ratedNow, updated, idea}
+	retitled := func(x beadtype.Bead, title string) beadtype.Bead { x.Title = title; return x }
+	// with is ownAfter with bead i replaced by x.
+	with := func(i int, x beadtype.Bead) []beadtype.Bead {
+		out := slices.Clone(ownAfter)
+		out[i] = x
+		return out
+	}
+	for _, c := range []struct {
+		name   string
+		after  []beadtype.Bead
+		writes []RoundWrite
+		due    bool
+	}{
+		{"nothing written", before, nil, false},
+		{"its own moves and idea", ownAfter, writes, false},
+		{"another bead edited meanwhile", with(1, b("l", "Lead's, sharper")), writes, true},
+		{"a bead filed meanwhile", append(slices.Clone(ownAfter), b("n", "New")), writes, true},
+		{"edited meanwhile, nothing written", []beadtype.Bead{a, dup, b("l", "Lead's, sharper"), rated, later}, nil, true},
+		{"a bead it rated retitled meanwhile", with(2, retitled(ratedNow, "Rated, retitled")), writes, true},
+		{"a deferred bead it updated retitled after", with(3, retitled(updated, "Later, the lead's")), writes, true},
+		{"a deferred bead it updated reopened after", with(3, func() beadtype.Bead { x := updated; x.Status = beadtype.StatusOpen; return x }()), writes, true},
+		{"its idea edited after", with(4, retitled(idea, "Idea, the lead's")), writes, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			last := LastRefine{Fingerprint: RoundFingerprint(before, c.writes, slots, "brief")}
+			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.after, slots, "brief"), Last: last}
+			if due := RefineDue(r); due != c.due {
+				t.Errorf("next round due %v, want %v", due, c.due)
+			}
+		})
+	}
+}
+
+// Nothing the factory does by itself starts rounds without end. Each case
+// runs RefineDue tick by tick over a span: after a round that applied, its
+// own moves, code's priority recomputes and the queue room its moves took
+// start no second round; rounds that fail every time back off to the cap.
+func TestRefineRoundsSettle(t *testing.T) {
+	const slots = 2
+	start := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	backlog := []beadtype.Bead{
+		{ID: "a", Title: "A", Status: beadtype.StatusOpen},
+		{ID: "b", Title: "B", Status: beadtype.StatusOpen, Priority: 3},
+	}
+	// A round makes a ready, rates b and files an idea.
+	after := []beadtype.Bead{
+		{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready, Refined}},
+		{ID: "b", Title: "B", Status: beadtype.StatusOpen, Priority: 3, Labels: []string{SeverityBlocker}},
+		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{SeverityPrefix + "none"}},
+	}
+	writes := []RoundWrite{
+		{ID: "a", Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined}},
+		{ID: "b", Add: []string{SeverityBlocker}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{SeverityPrefix + "none"}}},
+	}
+	// The ticks after it: code recomputes the priorities, then a joins the
+	// queue.
+	releveled := slices.Clone(after)
+	releveled[1].Priority, releveled[2].Priority = 1, 4
+	queuedA := slices.Clone(releveled)
+	queuedA[0].Labels = []string{beadtype.StageImplement, Refined}
+	ticksAfter := [][]beadtype.Bead{after, releveled, queuedA}
+	for _, c := range []struct {
+		name     string
+		fail     bool
+		span     time.Duration
+		wantGaps []int // minutes between round starts
+	}{
+		{"a round that applied, then its own writes", false, 12 * time.Hour, nil},
+		{"every round fails", true, 30 * time.Hour, []int{10, 20, 40, 80, 160, 320, 360, 360, 360}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const tick = 45 * time.Second
+			var last LastRefine
+			var starts []time.Time
+			all, since := backlog, -1 // since: ticks since a round that applied
+			for now := start; now.Before(start.Add(c.span)); now = now.Add(tick) {
+				if since >= 0 {
+					all = ticksAfter[min(since, len(ticksAfter)-1)]
+					since++
+				}
+				r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(all, slots, ""), Last: last, Now: now, Timeout: 45 * time.Minute}
+				if !RefineDue(r) {
+					continue
+				}
+				starts = append(starts, now)
+				end := NotApplied
+				if !c.fail {
+					end = EndFingerprint(true, false, RoundFingerprint(all, writes, slots, ""))
+					since = 0
+				}
+				last = last.Next(events.Event{Event: events.RefineStarted, Run: "r", Time: now})
+				last = last.Next(events.Event{Event: events.RefineEnded, Run: "r", Time: now.Add(time.Minute), Detail: end})
+			}
+			var gaps []int
+			for i := 1; i < len(starts); i++ {
+				gaps = append(gaps, int(starts[i].Sub(starts[i-1])/time.Minute))
+			}
+			if len(starts) == 0 || !slices.Equal(gaps, c.wantGaps) {
+				t.Errorf("%d rounds, gaps %v minutes; want gaps %v", len(starts), gaps, c.wantGaps)
 			}
 		})
 	}
@@ -284,64 +461,6 @@ func TestEndFingerprint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := EndFingerprint(tt.applied, tt.outdated, "now"); got != tt.want {
 				t.Errorf("EndFingerprint = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRequestedMeanwhile(t *testing.T) {
-	bead := func(labels ...string) beadtype.Bead {
-		return beadtype.Bead{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: append([]string{beadtype.Ready}, labels...)}
-	}
-	plain, requested := bead(), bead(QueueRequest)
-	other := requested
-	other.ID = "b"
-	for _, c := range []struct {
-		name          string
-		before, after []beadtype.Bead
-		wrote         map[string]bool
-		want          bool
-	}{
-		{"nothing changed", []beadtype.Bead{plain}, []beadtype.Bead{plain}, nil, false},
-		{"a request the brief showed", []beadtype.Bead{requested}, []beadtype.Bead{requested}, nil, false},
-		{"queued during the round", []beadtype.Bead{plain}, []beadtype.Bead{requested}, nil, true},
-		{"filed and queued during the round", nil, []beadtype.Bead{other}, nil, true},
-		{"queued during the round, and the round rated it", []beadtype.Bead{plain}, []beadtype.Bead{requested}, map[string]bool{"a": true}, true},
-		{"a request the brief showed, the round's own move on it", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, map[string]bool{"a": true}, false},
-		{"a request the brief showed, edited meanwhile", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, nil, true},
-		{"queued, and shaped by the round", []beadtype.Bead{plain}, []beadtype.Bead{bead(QueueRequest, Refined)}, map[string]bool{"a": true}, false},
-		{"another edit, no request", []beadtype.Bead{plain}, []beadtype.Bead{bead("size:s")}, nil, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := RequestedMeanwhile(c.before, c.after, c.wrote); got != c.want {
-				t.Errorf("got %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
-func TestReshapedMeanwhile(t *testing.T) {
-	bead := func(labels ...string) beadtype.Bead {
-		return beadtype.Bead{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: append([]string{beadtype.Ready}, labels...)}
-	}
-	shaped, unshaped := bead(Refined), bead()
-	queued := bead(Refined, beadtype.StageImplement)
-	for _, c := range []struct {
-		name          string
-		before, after []beadtype.Bead
-		wrote         map[string]bool
-		want          bool
-	}{
-		{"still shaped", []beadtype.Bead{shaped}, []beadtype.Bead{shaped}, nil, false},
-		{"groomed back to Shaping during the round", []beadtype.Bead{shaped}, []beadtype.Bead{unshaped}, nil, true},
-		{"unshaped in the brief already", []beadtype.Bead{unshaped}, []beadtype.Bead{unshaped}, nil, false},
-		{"shaped, then queued", []beadtype.Bead{shaped}, []beadtype.Bead{queued}, nil, false},
-		{"back to Shaping, and the round wrote it", []beadtype.Bead{shaped}, []beadtype.Bead{unshaped}, map[string]bool{"a": true}, false},
-		{"filed during the round", nil, []beadtype.Bead{unshaped}, nil, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ReshapedMeanwhile(c.before, c.after, c.wrote); got != c.want {
-				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
 	}

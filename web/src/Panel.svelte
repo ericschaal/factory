@@ -31,6 +31,7 @@
 
   let d = $state<Detail | null>(null);
   let failed = $state("");
+  let reading = $state(false);
   // While a move is out the controls wait.
   let pending = $state<Act | "retry" | "parkPlan" | null>(null);
   const busy = $derived(pending !== null);
@@ -40,6 +41,8 @@
   let shownRead = 0;
   async function read() {
     const n = ++reads;
+    reading = true;
+    if (!d) failed = "";
     try {
       const x = await bead(repo, id);
       if (n < shownRead) return;
@@ -49,14 +52,16 @@
       d = x;
       failed = "";
     } catch (e) {
-      if (n >= shownRead) failed = String(e);
+      if (n === reads) failed = String(e);
+    } finally {
+      if (n === reads) reading = false;
     }
   }
 
   const view = $derived(shown(d, onBoard));
 
   $effect(() => {
-    if (rereads(untrack(() => d), onBoard)) read();
+    if (rereads(untrack(() => d), onBoard)) untrack(read);
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -248,7 +253,7 @@
   </div>
 {/snippet}
 
-<aside class="panel" aria-label={view.bead?.title ?? id} aria-busy={busy || !view.acts}>
+<aside class="panel" aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
       {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
@@ -270,18 +275,23 @@
     {#if b.parent}{@render refs("Epic", [{ id: b.parent, title: b.epic ?? "" }])}{/if}
     {#if b.waitsOn?.length}{@render refs("Waits on", b.waitsOn)}{/if}
     {#if b.unlocks?.length}{@render refs("Unlocks", b.unlocks)}{/if}
-    {#if failed}
-      <p class="bad">Could not read {id}: {failed}</p>
-    {:else}
-      <p class="status">Loading the rest…</p>
+  {/if}
+  {#if failed}
+    <div class="read-error bad">
+      <span role="alert">Could not read {id}: {failed}</span>
+      <button class="is-secondary" type="button" disabled={reading} onclick={read}>Retry</button>
+    </div>
+  {/if}
+
+  {#if !d}
+    {#if !failed}
+      {#if !view.bead}<div class="skeleton line wide" aria-hidden="true"></div>{/if}
+      <div class="skeleton block" aria-hidden="true"></div>
+      {#each { length: 2 } as _}
+        <div class="fold" aria-hidden="true"><div class="skeleton line"></div></div>
+      {/each}
+      <p class="sr" role="status">Loading {id}…</p>
     {/if}
-  {:else if failed && !d}
-    <p class="bad">Could not read {id}: {failed}</p>
-  {:else if !d}
-    <div class="skeleton line wide" aria-hidden="true"></div>
-    <div class="skeleton block" aria-hidden="true"></div>
-    <div class="skeleton line" aria-hidden="true"></div>
-    <p class="sr">Loading {id}…</p>
   {:else}
     <h2 class="name">{d.title}</h2>
     {#if opening.get || opening.watch}

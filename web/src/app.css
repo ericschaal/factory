@@ -76,8 +76,7 @@ main.board.narrow { margin-inline-end: 440px; }
 .rail-head .back { font-size: 13px; }
 h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--soft); margin: 0 0 4px; padding: 0 2px; display: flex; align-items: baseline; gap: 6px; }
 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.hint { color: var(--muted); font-size: 13px; margin: 2px; }
-.calm { color: var(--muted); font-size: 14px; margin: 6px 2px; line-height: 1.5; }
+.empty-state { color: var(--muted); font-size: 13px; margin: 2px; }
 .inline-link { background: none; border: none; color: var(--ink); font-weight: 500; padding: 0; min-height: 0; display: inline; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .inline-link:hover:not(:disabled) { color: var(--accent); text-decoration-color: var(--accent); filter: none; }
 
@@ -96,6 +95,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .bead .unlocks { margin-inline-start: auto; }
 .bead .waits { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
 .bead .more-deps { flex: none; font-weight: 500; }
+.relation-tag { flex: none; white-space: nowrap; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; font-weight: 500; }
 .bead .repo { font-size: 12px; color: var(--muted); }
 .bead.needs { color: var(--ink); }
 .bead.needs .signal { font-weight: 600; }
@@ -106,13 +106,8 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .bead.needs.tone-act { border-inline-start: 3px solid var(--accent); }
 .bead.needs.tone-act .signal { color: var(--accent); }
 .bead.done { background: none; color: var(--muted); }
-.bead.blocked { opacity: 0.58; }
-.bead.dim { opacity: 0.25; }
 .bead .foot .signal.mark { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--soft); }
 .bead .foot .signal.mark.bad { color: var(--alarm); }
-.bead.related-waits { border-color: var(--ask); background: color-mix(in srgb, var(--ask) 9%, var(--panel)); }
-.bead.related-unlocks { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
-.bead.focus, .bead.related, .bead.open, .bead:hover { opacity: 1; }
 .bead.moving { opacity: 0.6; }
 
 .bead .stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 3px; }
@@ -128,11 +123,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 .wait-group { display: flex; flex-direction: column; gap: 6px; }
-.wait-fold { border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; background: var(--raise); transition: opacity 0.12s, border-color 0.12s, background-color 0.12s; }
-.wait-fold.dim { opacity: 0.25; }
-.wait-fold.related-waits { border-color: var(--ask); background: color-mix(in srgb, var(--ask) 9%, var(--panel)); }
-.wait-fold.related-unlocks { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
-.wait-fold.focus, .wait-fold.related, .wait-fold:hover { opacity: 1; }
+.wait-fold { border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; background: var(--raise); }
 .wait-items { display: flex; flex-direction: column; gap: 6px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
 .fold { display: flex; align-items: center; min-width: 0; }
 .fold .name { flex: 1; min-width: 0; justify-content: flex-start; font-size: 13px; color: var(--soft); padding-inline: 2px; }
@@ -209,13 +200,14 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel .danger { border-top: 1px solid var(--line); padding-top: 10px; margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 .panel .danger p { margin: 0; }
 .panel .danger > button.is-quiet { align-self: flex-start; padding-inline: 0; }
+.panel .read-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
 .panel .skeleton { border-radius: 6px; }
-.panel .skeleton.line { height: 16px; width: 60%; }
+.panel .skeleton.line { height: 1.45em; width: 80px; }
 .panel .skeleton.line.wide { height: 22px; width: 85%; }
-.panel .skeleton.block { height: 140px; }
+.panel .skeleton.block { height: 140px; border-radius: 8px; }
 .spin { width: 12px; height: 12px; border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead, .wait-fold { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead { transition: none; } }
 @media (max-width: 900px) { main.board.narrow, .strip.narrow { margin-inline-end: 0; } .panel { width: 100%; } }
 
 /* A Needs you card's act, joined under its tile. */
