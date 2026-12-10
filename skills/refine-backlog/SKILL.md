@@ -94,7 +94,7 @@ queued or being built.
 
 - **ready**: the beads that should be worked on next, with a full spec,
   whoever filed them: every bead joins the queue through you. A ready bead
-  with no risk joins the queue by itself; one whose spec names a risk waits
+  with no risk for the lead joins the queue by itself; one whose spec names a risk waits
   for the lead's yes. So name in `risks` every risk from the schema's list
   the change needs (any edit under `.github/` is `ci-workflows`, a new
   dependency is `dependency`), and only those: a risk you leave out is
