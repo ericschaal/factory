@@ -3,11 +3,13 @@ package dispatch
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -268,5 +270,127 @@ func TestE2EQueueBelowBarLaterBead(t *testing.T) {
 	}
 	if col := pipeline.Column(b, s, false, time.Now()); col != pipeline.ColNeedsYou {
 		t.Errorf("after shaping with risk: column = %q, want %q", col, pipeline.ColNeedsYou)
+	}
+}
+
+// The lead's Queue it on a ready bead fresh from the planner, which
+// refinement has not shaped: it waits in Shaping with the request on it,
+// and joins the queue once refinement shapes it; a risk refinement adds
+// waits for Approve.
+func TestE2EQueueReadyBeforeShaped(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("p", "Plain"), readyBead("r", "Risky")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, risky := ids["Plain"], ids["Risky"]
+	for _, id := range []string{plain, risky} {
+		out, err := Queue(h.ctx, h.r, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := h.show(id); b.Stage() != "" || !b.Has(pipeline.QueueRequest) {
+			t.Fatalf("%s after Queue it: %v (%q); want no stage and the request", id, b.Labels, out)
+		}
+	}
+	h.tick()
+	if b := h.show(plain); b.Stage() != "" {
+		t.Fatalf("queued before refinement shaped it: %v", b.Labels)
+	}
+	for id, add := range map[string][]string{plain: {pipeline.Refined}, risky: {pipeline.Refined, beadtype.RiskLabel("security")}} {
+		if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: append([]string{beads.Ready}, add...)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.until("the shaped bead queued", 2, func() bool { return h.show(plain).Stage() == beads.StageImplement })
+	h.tick()
+	if b := h.show(risky); b.Stage() != "" || len(beadtype.Unapproved(b.Labels)) != 1 {
+		t.Fatalf("shaped with a risk the lead had not seen: %v; want it waiting for Approve", b.Labels)
+	}
+	if _, err := Queue(h.ctx, h.r, risky, ""); err == nil || !strings.Contains(err.Error(), "approve") {
+		t.Errorf("Queue it again on the shaped risky bead: %v; want it refused, pointing to Approve", err)
+	}
+	if b := h.show(risky); b.Stage() != "" {
+		t.Fatalf("a second Queue it allowed a risk the lead had not seen: %v", b.Labels)
+	}
+	if _, err := Approve(h.ctx, h.r, risky, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the approved bead queued", 2, func() bool { return h.show(risky).Stage() == beads.StageImplement })
+}
+
+// Not now on a requested bead refinement shaped with a risk the lead has
+// not approved, then Queue it again: it goes back to refinement, and the
+// risk still waits for Approve.
+func TestE2EQueueParkedRiskyRequest(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("r", "Risky")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Risky"]
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: []string{beads.Ready, pipeline.Refined, beadtype.RiskLabel("security")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Later(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Stage() != "" || !b.Has(pipeline.QueueRequest) || b.Has(pipeline.Refined) {
+		t.Fatalf("queued again after Not now: %v; want a new request, back to refinement", b.Labels)
+	}
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: []string{pipeline.Refined}}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if b := h.show(id); b.Stage() != "" || len(beadtype.Unapproved(b.Labels)) != 1 {
+		t.Errorf("shaped again: %v; want its risk waiting for Approve", b.Labels)
+	}
+}
+
+// Not now read a requested bead before refinement shaped it with a risk,
+// and wrote after: the bead loses that shape with the request, so Queue it
+// again sends it back to refinement and the risk still waits for Approve.
+func TestE2EParkRacesRefinement(t *testing.T) {
+	h := newHarness(t, 0, true)
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("r", "Risky")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Risky"]
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	read := h.show(id) // what Not now reads
+	s, err := h.r.state(h.ctx, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: []string{beads.Ready, pipeline.Refined, beadtype.RiskLabel("security")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setAside(h.ctx, h.r, read, s, "The lead said not now."); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Has(pipeline.Refined) || b.Has(pipeline.QueueRequest) {
+		t.Fatalf("parked: %v; want neither the shape nor the request", b.Labels)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Stage() != "" || !b.Has(pipeline.QueueRequest) {
+		t.Fatalf("queued again: %v; want a new request, no stage", b.Labels)
+	}
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Add: []string{pipeline.Refined}}); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	if b := h.show(id); b.Stage() != "" || len(beadtype.Unapproved(b.Labels)) != 1 {
+		t.Errorf("shaped again: %v; want its risk waiting for Approve", b.Labels)
 	}
 }

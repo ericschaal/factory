@@ -22,13 +22,31 @@ export function shown(d: Detail | null, onBoard: Bead | undefined): Shown {
 }
 
 // The heading and lede of the panel's Queue it section: a bead that adopts a
-// branch, one the lead set aside, a shaped one that joins the queue on its
-// turn, or one that meets the bar but waits for the lead.
+// branch, one refinement shapes first, one the lead set aside, a shaped one
+// that joins the queue on its turn, or one that meets the bar but waits for
+// the lead.
 export function queueCopy(d: Bead | Detail): { heading: string; lede: string } {
   if (d.needs) return { heading: "It adopts a branch", lede: "Queueing it finds or opens the branch's PR." };
+  if (d.shapeFirst)
+    return {
+      heading: "Not shaped yet",
+      lede: "Queue it sends it to be shaped first; it then joins the queue by itself. A risk it names still waits for your Approve.",
+    };
   if (d.setAside) return { heading: "Set aside until you queue it", lede: "You said not now, so it waits for you. Queue it puts it in now." };
   if (d.shaped) return { heading: "Shaped, waiting for room", lede: "It joins the queue on its turn. Queue it puts it in now." };
   return { heading: "Waiting for you", lede: "It meets the bar but does not join the queue by itself. Queue it puts it in now." };
+}
+
+// Whether the panel shows the planner's form for its bead: one in Needs you
+// or Shaping that is not ready and may go to the planner.
+export function plannerForm(d: Detail): boolean {
+  return (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable;
+}
+
+// Whether the panel offers Queue it beside the planner's form: refinement
+// would shape it first.
+export function queueBesidePlanner(d: Detail): boolean {
+  return plannerForm(d) && !!d.canQueue && !!d.shapeFirst;
 }
 
 export type Escape = "close" | "blur" | "stay";

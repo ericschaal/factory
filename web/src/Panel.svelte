@@ -3,7 +3,7 @@
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
   import { markdown } from "./markdown";
-  import { escapeKey, queueCopy, rereads, shown } from "./panel";
+  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { onMount, untrack } from "svelte";
 
@@ -191,6 +191,25 @@
   {/if}
 {/snippet}
 
+{#snippet queueAct(d: Detail, alert = true)}
+  {@const copy = queueCopy(d)}
+  <section class="act" class:tone-act={d.needs}>
+    <h3>{copy.heading}</h3>
+    <p class="lede">{copy.lede}</p>
+    {#if d.risks?.length && !d.shapeFirst}
+      <p class="lede">Queueing it allows it to:</p>
+      <ul class="risks">
+        {#each d.risks as r (r)}<li>{r}</li>{/each}
+      </ul>
+    {/if}
+    {@render covered(d)}
+    {#if alert && refused}<p class="bad" role="alert">{refused}</p>{/if}
+    <div class="actions">
+      <Button variant={d.needs ? "primary" : "secondary"} loading={pending === "queue"} disabled={busy} onclick={() => act("queue", () => queue(repo, id, d.hash ?? ""))}>Queue it</Button>
+    </div>
+  </section>
+{/snippet}
+
 {#snippet plannerForm(qs: Question[], primary: boolean)}
   {@const decision = outcome(qs)}
   {@const action = decision === "later" ? "parkPlan" : "send"}
@@ -326,16 +345,7 @@
           </Button>
         </div>
       </section>
-    {:else if d.column === "later" && d.canQueue && !d.meetsBar}
-      <section class="act">
-        <h3>Later</h3>
-        <p class="lede">Queue it sends it to be shaped; it then joins the queue by itself. A risk it names still waits for your Approve.</p>
-        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions">
-          <Button variant="secondary" loading={pending === "queue"} disabled={busy} onclick={() => d && act("queue", () => queue(repo, id, d!.hash ?? ""))}>Queue it</Button>
-        </div>
-      </section>
-    {:else if (d.column === "needs-you" || d.column === "shaping") && !d.ready && !d.notReplannable}
+    {:else if showsPlannerForm(d)}
       {@const qs = d.planning ?? []}
       {#if d.replanFailed}
         <section class="act tone-alarm">
@@ -364,6 +374,7 @@
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         </section>
       {/if}
+      {#if queueBesidePlanner(d)}{@render queueAct(d, false)}{/if}
     {:else if d.column === "needs-you" && d.meetsBar && d.toApprove?.length}
       <section class="act tone-act">
         <h3>Approve its risks</h3>
@@ -380,22 +391,7 @@
         </div>
       </section>
     {:else if d.canQueue}
-      {@const copy = queueCopy(d)}
-      <section class="act" class:tone-act={d.needs}>
-        <h3>{copy.heading}</h3>
-        <p class="lede">{copy.lede}</p>
-        {#if d.risks?.length}
-          <p class="lede">Queueing it allows it to:</p>
-          <ul class="risks">
-            {#each d.risks as r (r)}<li>{r}</li>{/each}
-          </ul>
-        {/if}
-        {@render covered(d)}
-        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions">
-          <Button variant={d.needs ? "primary" : "secondary"} loading={pending === "queue"} disabled={busy} onclick={() => d && act("queue", () => queue(repo, id, d!.hash ?? ""))}>Queue it</Button>
-        </div>
-      </section>
+      {@render queueAct(d)}
     {:else if d.ready && d.notWhy && d.column === "needs-you"}
       <section class="act tone-alarm">
         <h3>The spec falls short</h3>
