@@ -129,23 +129,25 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	if err := errors.Join(readErr, listErr, kidErr, noteErr, evErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
+	// The panel names a parent and lists children in bd's built-in statuses
+	// only.
+	builtin := strings.Split(beads.StatusAll, ",")
 	parent := ""
 	if x.Parent != "" {
 		if i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == x.Parent }); i >= 0 {
 			parent = open[i].Title
 		} else {
 			switch p, err := b.BD.Show(ctx, x.Parent); {
-			case err == nil:
+			case err == nil && slices.Contains(builtin, p.Status):
 				parent = p.Title
-			case !errors.Is(err, beads.ErrNotFound):
+			case err != nil && !errors.Is(err, beads.ErrNotFound):
 				return pipeline.BeadDetail{}, err
 			}
 		}
 	}
 	var children []pipeline.Ref
 	for _, o := range kids {
-		// The panel lists children in bd's built-in statuses only.
-		if !slices.Contains(strings.Split(beads.StatusAll, ","), o.Status) {
+		if !slices.Contains(builtin, o.Status) {
 			continue
 		}
 		children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
