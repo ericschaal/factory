@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { board, dropMany, key, type Bead, type Result, type View } from "./api";
+  import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
     compareBeads,
     compareBuilding,
@@ -115,6 +115,25 @@
   }
 
   const needsYou = $derived(itemsOf("needs-you").sort((a, b) => compareBeads(a.bead, b.bead)));
+  const idleGoals = $derived(
+    shown.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
+  );
+  // The goals answered from the board, by repo and id, until the board drops them.
+  let answeringGoal = $state<string[]>([]);
+
+  async function goalAnswer(r: string, g: Goal, done: boolean) {
+    const k = r + "/" + g.id;
+    answeringGoal = [...answeringGoal, k];
+    let res: Result;
+    try {
+      res = await answerGoal(r, g.id, done);
+    } catch (e) {
+      res = { error: String(e) };
+    }
+    answeringGoal = answeringGoal.filter((x) => x !== k);
+    say(res.message ?? res.error ?? "", !!res.error);
+    if (!res.error) load();
+  }
   const building = $derived(itemsOf("building").sort((a, b) => compareBuilding(a.bead, b.bead)));
   const queued = $derived(itemsOf("queued").sort((a, b) => compareQueued(a.bead, b.bead)));
   const shaping = $derived(itemsOf("shaping"));
@@ -321,11 +340,26 @@
 
   <main class="board" class:narrow={opened} aria-busy={!view}>
     <section class="col you" aria-label="Needs you">
-      <h2>Needs you {#if view}<span class="count">{needsYou.length}</span>{/if}</h2>
+      <h2>Needs you {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
       {#if !view}
         {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-      {:else if needsYou.length}
+      {:else if needsYou.length || idleGoals.length}
         {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
+        {#each idleGoals as it (it.repo + "/" + it.goal.id)}
+          {@const busy = answeringGoal.includes(it.repo + "/" + it.goal.id)}
+          <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
+            <p class="head-row">
+              {#if showRepo}<span class="repo">{it.repo}</span>{/if}
+              <strong>Is goal {it.goal.id} done?</strong>
+            </p>
+            <p class="title">{it.goal.goal}</p>
+            <p class="why">Its work has all closed, and none was filed for a week.</p>
+            <div class="actions">
+              <button disabled={busy} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</button>
+              <button class="quiet" disabled={busy} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</button>
+            </div>
+          </div>
+        {/each}
       {:else}
         <p class="calm">
           Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => (opened = { repo: next.item.repo, id: next.item.bead.id })}>{next.item.bead.title}</button>{:else}.{/if}
