@@ -1001,8 +1001,10 @@ const benchBeads = 300
 // comments, and the id of one bead with a parent, comments and events.
 func embeddedBoard(b *testing.B) (board.Repo, string) {
 	b.Helper()
-	if _, err := exec.LookPath("bd"); err != nil {
-		b.Skip("bd not on PATH")
+	for _, tool := range []string{"git", "bd"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			b.Skip(tool + " not on PATH")
+		}
 	}
 	dir := b.TempDir()
 	var rows bytes.Buffer
@@ -1050,14 +1052,31 @@ func embeddedBoard(b *testing.B) (board.Repo, string) {
 			b.Fatalf("%s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 	}
-	const id = "t-55" // a non-closed parent and three comments
+	const id = "t-55"
+	bd := &beads.Client{Dir: repo}
+	x, err := bd.Show(b.Context(), id)
+	if err != nil {
+		b.Fatal(err)
+	}
+	// The panel reads a parent among the non-closed beads, so a closed one
+	// would add a bd call to what the benchmark measures.
+	parent, err := bd.Show(b.Context(), x.Parent)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if parent.Status == beads.StatusClosed {
+		b.Fatalf("%s's parent %s is closed", id, parent.ID)
+	}
+	if notes, err := bd.Comments(b.Context(), id); err != nil || len(notes) != 3 {
+		b.Fatalf("%s has comments %v (%v); want 3", id, notes, err)
+	}
 	log := events.Open(repo, "t")
 	for _, e := range []string{events.RunStarted, events.BranchPushed, events.PROpened, events.RunEnded} {
 		if err := log.Add(events.Event{Bead: id, Event: e}); err != nil {
 			b.Fatal(err)
 		}
 	}
-	r := testRepo(&Repo{Name: "t", Path: repo, BD: &beads.Client{Dir: repo}, Log: log}, nil)
+	r := testRepo(&Repo{Name: "t", Path: repo, BD: bd, Log: log}, nil)
 	return BoardRepo(r), id
 }
 
