@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -385,31 +386,99 @@ func TestE2ELaterHasOneEncoding(t *testing.T) {
 	}
 }
 
-// A bead taken back before Later had one encoding (set-aside, still open)
-// is rewritten when the dispatcher starts, once.
+// A bead taken back before Later had one encoding (set-aside, still open,
+// with the planner's questions it was sent with) is rewritten to Not now's
+// encoding when the dispatcher starts, once.
 func TestE2EMigrateLater(t *testing.T) {
 	h := newHarness(t, 0, false)
+	h.d.Interval = time.Hour
 	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken back long ago", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.SetAside, pipeline.QueueRequest}}); err != nil {
+	asks := pipeline.State{V: pipeline.StateVersion, Planning: []contract.Question{{Proposal: "p", Ask: "a"}}, Answer: "A"}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.SetAside, pipeline.QueueRequest}, State: asks}); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := migrateLater(h.ctx, h.r); err != nil || n != 1 {
-		t.Fatalf("first start rewrote %d beads (%v), want 1", n, err)
+	start := func(stop func() bool) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(h.ctx)
+		stopped := make(chan error, 1)
+		go func() { stopped <- h.d.Run(ctx) }()
+		for deadline := time.Now().Add(20 * time.Second); !stop() && time.Now().Before(deadline); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
 	}
+	start(func() bool { return h.show(id).Status == beads.StatusDeferred })
 	b := h.show(id)
-	if b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || b.Has(pipeline.QueueRequest) {
-		t.Errorf("migrated: %s %v; want deferred and set aside, without the request", b.Status, b.Labels)
+	s, err := h.r.state(h.ctx, b)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b}); err != nil {
+	if b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || b.Has(pipeline.QueueRequest) || len(s.Planning) != 0 || s.Answer != "" {
+		t.Fatalf("migrated: %s %v, %d questions; want deferred and set aside, without the request or the questions\n%s", b.Status, b.Labels, len(s.Planning), h.out.String())
+	}
+	if _, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b, State: s}); err != nil {
 		t.Errorf("migrated: %v", err)
 	}
-	if n, err := migrateLater(h.ctx, h.r); err != nil || n != 0 {
-		t.Errorf("second start rewrote %d beads (%v), want none", n, err)
-	}
+	const rewrote = "rewrote 1 beads set for later"
+	ticked := time.Now().Add(time.Second)
+	start(func() bool { return time.Now().After(ticked) })
 	if after := h.show(id); pipeline.Hash(after) != pipeline.Hash(b) {
 		t.Errorf("second start changed it: %s %v", after.Status, after.Labels)
+	}
+	if out := h.out.String(); strings.Count(out, rewrote) != 1 || strings.Contains(out, "rewriting beads set for later") {
+		t.Errorf("want one rewrite at the first start and none at the second:\n%s", out)
+	}
+}
+
+// A replan the lead asked for on a ready bead in Later, before the table,
+// kept it deferred and ready: taking it back still leaves it in Later.
+func TestE2ECancelReplanOfReadyDeferredBead(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Sent from Later", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusDeferred, Add: []string{beads.Ready, beads.Replan}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || b.Has(beads.Replan) {
+		t.Errorf("taken back: %s %v; want deferred and set aside, off the planner", b.Status, b.Labels)
+	}
+}
+
+// A replan refinement sent from Later fails and leaves the bead deferred:
+// the lead's retry sends the kept answers again.
+func TestE2ERetryReplanFailedInLater(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Deferred by refinement", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := pipeline.State{V: pipeline.StateVersion, Answer: "Go with A."}
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Status: beads.StatusDeferred, Add: []string{beads.Replan, pipeline.RefineSent}, State: kept}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); err != nil {
+		t.Fatal(err)
+	}
+	b := h.show(id)
+	if s, err := h.r.state(h.ctx, b); err != nil || b.Status != beads.StatusDeferred || s.ReplanFailed == "" {
+		t.Fatalf("failed replan: %s %v, failure %q (%v); want it deferred with the failure", b.Status, b.Labels, s.ReplanFailed, err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(b), nil, ""); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	b = h.show(id)
+	if s, err := h.r.state(h.ctx, b); err != nil || !b.Has(beads.Replan) || s.ReplanFailed != "" || s.Answer != kept.Answer {
+		t.Errorf("retried: %s %v, failure %q, answer %q (%v); want it with the planner, with the kept answer", b.Status, b.Labels, s.ReplanFailed, s.Answer, err)
 	}
 }

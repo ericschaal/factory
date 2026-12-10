@@ -382,3 +382,30 @@ func TestFreeTextPointsToFactoryPlan(t *testing.T) {
 		t.Errorf("%d runs started", n)
 	}
 }
+
+// Take it over on a held bead with no stage keeps it blocked, off the
+// lead's list, and confirms the take-over.
+func TestE2ETakeOverWithoutStage(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := contract.Question{ID: "q1", Proposal: "I'll go on.", Ask: "Go on?", Pick: "A", Why: "it is close",
+		Options: []contract.Option{{Choice: "Go on", Consequence: "it goes on"}, {Choice: "Take it over", Consequence: "it is yours", Lead: contract.LeadTakes}}}
+	held := beads.Update{Status: beads.StatusBlocked, Add: []string{beads.NeedsHuman}, State: pipeline.State{V: pipeline.StateVersion, Question: &q}}
+	if err := h.bd.Update(h.ctx, id, "eric", held); err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.r.state(h.ctx, h.show(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, msg, err := Choose(h.ctx, h.r, id, s.QuestionID(), "B")
+	if err != nil || step != pipeline.ChoiceHold || !strings.Contains(msg, "is yours") {
+		t.Fatalf("Take it over: step %v, %q, %v; want the take-over confirmed", step, msg, err)
+	}
+	if b := h.show(id); b.Status != beads.StatusBlocked || b.Has(beads.NeedsHuman) {
+		t.Errorf("taken over: %s %v; want blocked, without needs-human", b.Status, b.Labels)
+	}
+}
