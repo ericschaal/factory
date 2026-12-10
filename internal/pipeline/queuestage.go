@@ -82,7 +82,9 @@ func DecideQueue(b *beadtype.Bead, s State) (QueueMove, error) {
 			strings.Join(beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels))), "; "))
 	case err == nil && (b.Has(Refined) || b.Adopts() != ""):
 		return QueueMove{Stage: stage}, nil
-	case err != nil && b.Has(Refined) && !later:
+	case err != nil && (b.Has(Refined) && !later || b.Adopts() != ""):
+		// Shaping a bead that adopts a branch would not queue it: only the
+		// lead's Queue it adopts a branch.
 		return QueueMove{}, err
 	}
 	if why := unrequestable(b, s); why != nil {

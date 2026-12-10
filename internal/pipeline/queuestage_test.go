@@ -116,6 +116,9 @@ func TestDecideQueue(t *testing.T) {
 		{"shaped with a risk: queued now, allowed", shaped(add("risk:security")), State{}, beadtype.StageImplement, nil, ""},
 		{"shaped, set aside: queued now", shaped(later), State{}, beadtype.StageImplement, nil, ""},
 		{"adopts a branch, not shaped: queued now", readyBead(add(beadtype.AdoptLabel("feat/x"))), State{}, beadtype.StageCI, nil, ""},
+		{"adopts a branch, criteria removed: refused", readyBead(func(b *beadtype.Bead) {
+			b.Labels, b.AcceptanceCriteria = append(b.Labels, beadtype.AdoptLabel("feat/x")), ""
+		}), State{}, "", nil, "no acceptance criteria"},
 		{"ready, not shaped: request, still ready", readyBead(nil), State{}, "", request, ""},
 		{"ready with a risk, not shaped: request", readyBead(add("risk:security")), State{}, "", request, ""},
 		{"ready below the bar, not shaped: request", readyBead(func(b *beadtype.Bead) { b.Design = "x.go" }), State{}, "", unready, ""},
