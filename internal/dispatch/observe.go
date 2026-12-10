@@ -33,12 +33,14 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 				Body:  []string{"Red PRs wait at ci, review and merge until they can be read."}})
 		return ci, 0
 	}
+	names := pipeline.MainRedNotice(ci)
 	d.mu.Lock()
-	d.mainRed[r.Name] = len(pipeline.MainRedNotice(ci)) > 0
+	d.mainRed[r.Name] = len(names) > 0
+	d.mainFailed[r.Name] = pipeline.MainFailed(ci)
 	d.mu.Unlock()
 	sha := head.Oid
 	at := sha[:min(12, len(sha))]
-	if names := pipeline.MainRedNotice(ci); len(names) > 0 {
+	if len(names) > 0 {
 		d.noticeOnce(ctx, r,
 			events.Event{Event: events.MainRed, Detail: sha},
 			notify.Notice{Kind: notify.Failed,

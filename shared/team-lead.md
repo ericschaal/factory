@@ -33,10 +33,28 @@ review and fixed in the PR; a question stalls the bead until someone answers.
   money or infrastructure, it needs a significant new dependency, or a repo
   rule says the owner must agree first.
 - **Blocked.** You cannot finish within those limits: the same failure
-  survives a real fix attempt, the tests pass only if weakened, or they fail
-  for a reason outside the bead. Say what you would do
-  next, as a recommendation. A check you cannot run in your container is
-  not one of these: see below.
+  survives a real fix attempt, or the tests pass only if weakened. Say what
+  you would do next, as a recommendation. A check you cannot run in your
+  container, and a failure outside the bead, are not one of these: see
+  below.
+
+## Don't ask: a failure outside the bead
+
+A test that fails for a reason outside your bead (the base branch is red,
+or another bead's bug) is never a question for the lead, and never yours
+to fix in this bead.
+
+- **Show it.** Run the failing test on the untouched base branch (a
+  `git stash` or a second checkout of it): it fails the same way there.
+  A failure the base does not share is yours.
+- **Name its owner.** The brief's "Known failures" lists the checks red on
+  the base branch and the open beads that own a breakage. Name the one that
+  owns this failure; put a bead in `discovered` only when none does, never
+  one that repeats a listed bead.
+- **State the gap** in your result and the PR body: which tests fail, the
+  bead that owns them, and how you showed the base fails the same.
+- **Hand over.** The dispatcher holds a PR whose checks fail the same way as
+  the base branch's, and runs them again once the base is fixed.
 
 ## Don't ask: a check your container cannot run
 
