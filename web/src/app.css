@@ -37,6 +37,8 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 
 .banner { margin: 10px 20px 0; padding: 6px 6px 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .banner.bad { border-color: var(--alarm); }
+.toast { position: fixed; bottom: 20px; left: 20px; z-index: 1; max-width: min(24rem, calc(100% - 40px)); box-sizing: border-box; padding: 6px 6px 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.15); display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.toast.bad { border-color: var(--alarm); }
 .empty { padding: 40px 20px; color: var(--muted); }
 .bad { color: var(--alarm); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

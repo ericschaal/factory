@@ -90,6 +90,7 @@
       res = await move();
     } catch (e) {
       refused = String(e);
+      onsaid(refused, true);
       onmove({ failed: refused });
       pending = null;
       return;
@@ -97,6 +98,7 @@
     onmove({ answer: res });
     if (res.error) {
       refused = res.error;
+      onsaid(refused, true);
       if (res.stale) read();
     } else {
       onsaid(res.message ?? "", false);
