@@ -29,11 +29,12 @@ func TestLifecycleMatrix(t *testing.T) {
 		LifecycleNew:        {MoveFile},
 		LifecycleShaping:    {MoveGroom, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
 		LifecycleShaped:     {MoveGroom, MoveApprove, MoveQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleLater:      {MoveGroom, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveReplanRequest, MoveDropRequest},
+		LifecycleLater:      {MoveGroom, MoveQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveReplanRequest, MoveDropRequest},
 		LifecycleReplanning: {MoveGroom, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleStaged:     {MoveHold, MoveDropRequest},
-		LifecycleHeld:       {MoveAnswer, MoveDropRequest},
+		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveDropRequest},
+		LifecycleTakenOver:  {MoveRelease, MoveDropRequest},
 		LifecycleDropping:   {MoveDrop},
 		LifecycleClosed:     {},
 	}
@@ -77,7 +78,15 @@ func TestLifecycleMatrix(t *testing.T) {
 					for _, kind := range actions {
 						a := LifecycleAction{Kind: kind, Spec: &spec, Failure: "failed", EligibleToClose: true}
 						u, err := Apply(in, a)
-						wantSuccess := invalid == nil && slices.Contains(allowed[phase], kind) && kind != MoveApprove
+						wantSuccess := invalid == nil && slices.Contains(allowed[phase], kind)
+						switch kind {
+						case MoveApprove:
+							wantSuccess = false // The matrix fixtures name no risks.
+						case MoveQueue:
+							wantSuccess = wantSuccess && b.Has(Refined) && b.Has(beadtype.Ready)
+						case MoveTakeOver:
+							wantSuccess = wantSuccess && b.Stage() != ""
+						}
 						if (err == nil) != wantSuccess {
 							t.Errorf("%s from %s with %v: got %v, want success %t", kind, phase, b.Labels, err, wantSuccess)
 						}
@@ -105,6 +114,8 @@ func TestLifecycleMoves(t *testing.T) {
 	risk, approved, covered := beadtype.RiskLabel(riskName), beadtype.ApprovedLabel(riskName), beadtype.CoveredLabel(riskName)
 	shaped := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined)
 	approvedSpec := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved)
+	heldStage := lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI, beadtype.NeedsHuman)
+	takenOverStage := lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI)
 	for _, tc := range []struct {
 		name   string
 		bead   beadtype.Bead
@@ -123,6 +134,14 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "cancel-replan-defers", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest, beadtype.Replan, RefineSent), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, remove: []string{QueueRequest, beadtype.Replan, RefineSent, beadtype.SetAside}},
 		{name: "hold-sets-needs-human", bead: shaped, action: LifecycleAction{Kind: MoveHold}, want: LifecycleHeld, keep: []string{beadtype.NeedsHuman}},
 		{name: "answer-releases-hold", bead: lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveAnswer}, want: LifecycleStaged, keep: []string{Refined, beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
+		{name: "later-keeps-readiness-and-settlements", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved, covered, QueueRequest, RefineSent), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.Ready, Refined, risk, approved, covered}, remove: []string{QueueRequest, RefineSent, beadtype.SetAside}},
+		{name: "queue-approved-work-from-later", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, Refined, risk, approved), action: LifecycleAction{Kind: MoveQueue}, want: LifecycleStaged, keep: []string{Refined, approved, beadtype.StageImplement}, remove: []string{beadtype.Ready}},
+		{name: "later-still-requires-refined-to-queue", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready), action: LifecycleAction{Kind: MoveQueue}},
+		{name: "take-over-keeps-stage-blocked", bead: heldStage, action: LifecycleAction{Kind: MoveTakeOver}, want: LifecycleTakenOver, keep: []string{Refined, beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
+		{name: "release-taken-over-stage", bead: takenOverStage, action: LifecycleAction{Kind: MoveRelease}, want: LifecycleStaged, keep: []string{Refined, beadtype.StageCI}},
+		{name: "request-drop-while-taken-over", bead: takenOverStage, action: LifecycleAction{Kind: MoveDropRequest}, want: LifecycleDropping, keep: []string{beadtype.StageCI, beadtype.DropRequested}},
+		{name: "answer-grants-risk-and-redirects-stage", bead: heldStage, action: LifecycleAction{Kind: MoveAnswer, Grants: []string{risk}, To: beadtype.StageMerge}, want: LifecycleStaged, keep: []string{risk, approved, beadtype.StageMerge}, remove: []string{beadtype.NeedsHuman, beadtype.StageCI}},
+		{name: "answer-can-grant-without-redirect", bead: heldStage, action: LifecycleAction{Kind: MoveAnswer, Grants: []string{beadtype.AllowWorkflows}}, want: LifecycleStaged, keep: []string{beadtype.AllowWorkflows, beadtype.ApprovedLabel("ci-workflows"), beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
 		{name: "failed-replan-blocks-shape", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest), state: State{ReplanFailed: "failed"}, action: LifecycleAction{Kind: MoveRefineShape}},
 		{name: "failed-replan-can-retry", bead: lifecycleFixture(beadtype.StatusOpen), state: State{ReplanFailed: "failed"}, action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}},
 	} {
@@ -206,7 +225,7 @@ func TestLifecycleIllegal(t *testing.T) {
 		{"unapproved-stage", beadtype.StatusOpen, []string{Refined, beadtype.StageImplement, beadtype.RiskLabel(r)}},
 		{"approval-without-risk", beadtype.StatusOpen, []string{beadtype.ApprovedLabel(r)}},
 		{"coverage-without-risk", beadtype.StatusOpen, []string{beadtype.CoveredLabel(r)}},
-		{"blocked-without-hold", beadtype.StatusBlocked, nil},
+		{"blocked-without-hold-or-stage", beadtype.StatusBlocked, nil},
 		{"open-with-hold", beadtype.StatusOpen, []string{beadtype.NeedsHuman}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
