@@ -32,6 +32,8 @@ type DockerWorkspace struct {
 	// Home is the factory home that labels the volumes and containers this
 	// dispatcher makes: List and Sweep see only those.
 	Home string
+	// Logf logs what Sweep does not fail on; nil logs to stderr.
+	Logf func(format string, a ...any)
 
 	mu     sync.Mutex
 	images map[string]*imageBuild // by repo and default-branch head
@@ -62,6 +64,11 @@ const (
 	// buildDeadline bounds a repo's image build; a cold build of the
 	// default image takes minutes.
 	buildDeadline = 30 * time.Minute
+	// pruneDeadline bounds Sweep's prunes of build cache and images.
+	pruneDeadline = 10 * time.Minute
+	// buildCacheKeep is how long build cache no build used is kept: a week
+	// covers a recipe that changes rarely.
+	buildCacheKeep = 7 * 24 * time.Hour
 )
 
 // infra marks err, from a docker command that runs nothing of a run's or a
@@ -269,8 +276,9 @@ func (w *DockerWorkspace) Homes(ctx context.Context) (map[string]string, error) 
 	return homes, nil
 }
 
-// Sweep removes every container this home's runs and steps left and makes
-// sure the runs' network is there.
+// Sweep removes every container this home's runs and steps left, makes
+// sure the runs' network is there, and frees what a rebuild brings back: old
+// build cache and dangling images. A failed prune is logged, not returned.
 func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 	if w.Home == "" {
 		return errors.New("the workspaces have no factory home to tell theirs by")
@@ -278,7 +286,26 @@ func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 	if _, err := w.Docker.RemoveLabeled(ctx, container.HomeLabel+"="+w.Home); err != nil {
 		return infra("removing leftover agent containers", err)
 	}
-	return infra("network "+container.Network, w.Docker.NetworkEnsure(ctx, container.Network))
+	if err := w.Docker.NetworkEnsure(ctx, container.Network); err != nil {
+		return infra("network "+container.Network, err)
+	}
+	pctx, cancel := context.WithTimeout(ctx, pruneDeadline)
+	defer cancel()
+	if err := w.Docker.PruneBuildCache(pctx, buildCacheKeep); err != nil {
+		w.logf("pruning the docker build cache: %v", err)
+	}
+	if err := w.Docker.PruneDanglingImages(pctx); err != nil {
+		w.logf("pruning dangling docker images: %v", err)
+	}
+	return nil
+}
+
+func (w *DockerWorkspace) logf(format string, a ...any) {
+	if w.Logf == nil {
+		fmt.Fprintf(os.Stderr, format+"\n", a...)
+		return
+	}
+	w.Logf(format, a...)
 }
 
 // Image tags. BaseImage carries the agent CLIs and the repo's factory

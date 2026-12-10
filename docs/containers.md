@@ -41,7 +41,10 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   container is labelled with the factory home that made it, and a
   dispatcher's sweeps touch only its own home's
   ([`pipeline.OwnWorkspaces`](../internal/pipeline/workspace.go)): one
-  docker may serve several homes. The workspaces of a repo that is no
+  docker may serve several homes. The exception is what a rebuild brings
+  back: at start, the dispatcher prunes docker's old build cache and
+  dangling images, whoever made them
+  ([`DockerWorkspace.Sweep`](../internal/dispatch/docker.go)). The workspaces of a repo that is no
   longer registered are logged at start and kept, since it may come back
   ([`pipeline.UnregisteredWorkspaces`](../internal/pipeline/workspace.go)).
 - **The runtime's failures are interruptions, up to a point.** A run
