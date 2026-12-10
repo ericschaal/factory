@@ -24,11 +24,11 @@ import (
 // (docs/containers.md). Its image is built per repo, from the repo's recipe
 // at the head of its default branch as the host repo has it.
 type DockerWorkspace struct {
-	Docker        container.Docker
-	Limits        container.Limits
-	ClaudeEnvFile string // Claude's sign-in, KEY=value lines
-	AgyAuth       string // docker volume with agy's signed-in ~/.gemini
-	CodexAuth     string // docker volume with Codex's signed-in auth.json
+	Docker     container.Docker
+	Limits     container.Limits
+	ClaudeAuth string // docker volume with Claude's token
+	AgyAuth    string // docker volume with agy's signed-in ~/.gemini
+	CodexAuth  string // docker volume with Codex's signed-in auth.json
 	// Home is the factory home that labels the volumes and containers this
 	// dispatcher makes: List and Sweep see only those.
 	Home string
@@ -52,7 +52,7 @@ type imageBuild struct {
 // NewDockerWorkspace is a DockerWorkspace with the settings c.
 func NewDockerWorkspace(c config.Containers) *DockerWorkspace {
 	return &DockerWorkspace{Limits: container.Limits{CPUs: c.CPUs, Memory: c.Memory, PIDs: c.PIDs},
-		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume, CodexAuth: c.CodexAuthVolume, Home: config.Home()}
+		ClaudeAuth: c.ClaudeAuthVolume, AgyAuth: c.AgyAuthVolume, CodexAuth: c.CodexAuthVolume, Home: config.Home()}
 }
 
 // Step deadlines. Clone and bundle grow with the repo; the rest are small.
@@ -190,7 +190,7 @@ func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider str
 func (w *DockerWorkspace) signIn(c *agent.Container, provider string) {
 	switch provider {
 	case "claude":
-		c.EnvFile = w.ClaudeEnvFile
+		c.ClaudeAuth = w.ClaudeAuth
 	case "agy":
 		c.AgyAuth = w.AgyAuth
 	case "codex":

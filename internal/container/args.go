@@ -617,35 +617,73 @@ func ParseCodexSave(b []byte) (bool, error) {
 // container, such as agy's ~/.gemini from a volume of agent CLI state.
 type SubpathMount struct {
 	Volume  string
-	Subpath string
+	Subpath string // "" mounts the whole volume
 	Target  string
+	// ReadOnly mounts it so: a sign-in the run reads and must not change.
+	ReadOnly bool
 }
 
 func (m SubpathMount) arg() (string, error) {
 	if err := checkWord("mount volume", m.Volume); err != nil {
 		return "", err
 	}
-	if err := checkWord("mount subpath", m.Subpath); err != nil {
-		return "", err
-	}
 	if err := checkAbs("mount target", m.Target); err != nil {
 		return "", err
 	}
-	return "type=volume,src=" + m.Volume + ",dst=" + m.Target + ",volume-subpath=" + m.Subpath, nil
+	s := "type=volume,src=" + m.Volume + ",dst=" + m.Target
+	if m.Subpath != "" {
+		if err := checkWord("mount subpath", m.Subpath); err != nil {
+			return "", err
+		}
+		s += ",volume-subpath=" + m.Subpath
+	}
+	if m.ReadOnly {
+		s += ",readonly"
+	}
+	return s, nil
+}
+
+// Where a run finds Claude's sign-in: a long-lived token (claude
+// setup-token) alone in the file token of the sign-in volume, mounted
+// read-only. It never refreshes, so every run reads the one copy.
+const (
+	ClaudeAuthTarget = "/factory/claude-auth"
+	ClaudeTokenFile  = ClaudeAuthTarget + "/token"
+)
+
+// WithClaudeToken is cmd run with CLAUDE_CODE_OAUTH_TOKEN read from
+// ClaudeTokenFile, where Claude Code looks for it.
+func WithClaudeToken(cmd ...string) []string {
+	return append([]string{"sh", "-c",
+		`CLAUDE_CODE_OAUTH_TOKEN="$(cat ` + ClaudeTokenFile + `)" && export CLAUDE_CODE_OAUTH_TOKEN && exec "$@"`, "sh"}, cmd...)
+}
+
+// ClaudeTokenStoreArgs keeps the token on stdin as ClaudeTokenFile in the
+// volume auth, readable by the agent user alone. It runs as root, since a
+// new volume's folder is root's.
+func ClaudeTokenStoreArgs(image, auth string) ([]string, error) {
+	if err := checkWord("image", image); err != nil {
+		return nil, err
+	}
+	if err := checkWord("auth volume", auth); err != nil {
+		return nil, err
+	}
+	return []string{"run", "--rm", "--interactive", "--network", "none", "--user", "0",
+		"--mount", "type=volume,src=" + auth + ",dst=" + ClaudeAuthTarget, "--entrypoint", "sh", image, "-c",
+		`umask 077 && cat > ` + ClaudeTokenFile + `.new && chown agent ` + ClaudeTokenFile + `.new && mv ` + ClaudeTokenFile + `.new ` + ClaudeTokenFile}, nil
 }
 
 // Agent is the agent step of a run.
 type Agent struct {
-	RunID   string
-	Home    string // the factory home that labels its container, or ""
-	Name    string // the container's, from AgentName(RunID)
-	Image   string
-	Mirror  string   // host folder of the repo's bare mirror
-	Env     []string // names of variables passed from the docker CLI's environment
-	EnvFile string   // or ""
-	Mounts  []SubpathMount
-	Limits  Limits
-	Cmd     []string
+	RunID  string
+	Home   string // the factory home that labels its container, or ""
+	Name   string // the container's, from AgentName(RunID)
+	Image  string
+	Mirror string   // host folder of the repo's bare mirror
+	Env    []string // names of variables passed from the docker CLI's environment
+	Mounts []SubpathMount
+	Limits Limits
+	Cmd    []string
 }
 
 // AgentArgs runs the agent CLI on the factory's network with the run volume,
@@ -687,12 +725,6 @@ func AgentArgs(a Agent) ([]string, error) {
 			return nil, fmt.Errorf("env %q: a name only, the value comes from the environment", name)
 		}
 		args = append(args, "--env", name)
-	}
-	if a.EnvFile != "" {
-		if err := checkAbs("env file", a.EnvFile); err != nil {
-			return nil, err
-		}
-		args = append(args, "--env-file", a.EnvFile)
 	}
 	for _, m := range a.Mounts {
 		s, err := m.arg()

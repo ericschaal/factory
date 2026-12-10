@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -64,11 +63,6 @@ func (c loginCmd) Run(ctx context.Context) error {
 // login runs s's login in image on this terminal; Ctrl-C cancels it and
 // removes its container (agent.LoginArgs).
 func login(ctx context.Context, s agent.SignIn, image string) error {
-	if s.EnvFile != "" {
-		if err := os.MkdirAll(filepath.Dir(s.EnvFile), 0o700); err != nil {
-			return err
-		}
-	}
 	args, err := agent.LoginArgs(s, image, isTerminal(os.Stdin))
 	if err != nil {
 		return err
@@ -87,14 +81,53 @@ func login(ctx context.Context, s agent.SignIn, image string) error {
 	if err != nil {
 		return err
 	}
-	kept, err := s.TokenLine(line)
+	token, err := s.TokenOf(line)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.EnvFile, []byte(kept), 0o600); err != nil {
+	return storeToken(ctx, s, image, token)
+}
+
+// storeToken keeps token in s's sign-in volume, where runs read it.
+func storeToken(ctx context.Context, s agent.SignIn, image, token string) error {
+	args, err := container.ClaudeTokenStoreArgs(image, s.Volume)
+	if err != nil {
 		return err
 	}
-	return os.Chmod(s.EnvFile, 0o600) // WriteFile keeps an existing file's mode
+	if err := (container.Docker{}).RunInput(ctx, strings.NewReader(token+"\n"), args...); err != nil {
+		return fmt.Errorf("keeping the token in the volume %s: %w", s.Volume, err)
+	}
+	return nil
+}
+
+// moveLegacyToken moves Claude's token from the file it was kept in before
+// it moved to its sign-in volume, when the volume does not exist yet. It
+// leaves the file, for the lead to delete.
+func moveLegacyToken(ctx context.Context, s agent.SignIn, image string, out io.Writer) error {
+	file := config.LegacyClaudeTokenFile()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil //nolint:nilerr // no file, nothing to move
+	}
+	ok, err := container.Docker{}.VolumeExists(ctx, s.Volume)
+	if err != nil || ok {
+		return err
+	}
+	for line := range strings.Lines(string(b)) {
+		if !strings.HasPrefix(line, s.Token+"=") {
+			continue
+		}
+		token, err := s.TokenOf(line)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if err := storeToken(ctx, s, image, token); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "moved Claude's token from %s into the volume %s; you can delete the file\n", file, s.Volume)
+		return nil
+	}
+	return nil
 }
 
 // checkSignIns checks each of providers' sign-ins in image, the way runs
@@ -106,6 +139,11 @@ func checkSignIns(ctx context.Context, c config.Containers, image string, provid
 		s, err := agent.SignInFor(p, c)
 		if err != nil {
 			return err
+		}
+		if s.Token != "" {
+			if err := moveLegacyToken(ctx, s, image, out); err != nil {
+				fmt.Fprintf(out, "%s: moving its old token file: %v\n", p, err)
+			}
 		}
 		if err := checkSignIn(ctx, s, image); err != nil {
 			fmt.Fprintf(out, "no    %s: %v\n", p, err)
@@ -121,11 +159,6 @@ func checkSignIns(ctx context.Context, c config.Containers, image string, provid
 }
 
 func checkSignIn(ctx context.Context, s agent.SignIn, image string) error {
-	if s.EnvFile != "" {
-		if _, err := os.Stat(s.EnvFile); err != nil {
-			return fmt.Errorf("no token file %s", s.EnvFile)
-		}
-	}
 	if s.Volume != "" {
 		ok, err := container.Docker{}.VolumeExists(ctx, s.Volume)
 		if err != nil {

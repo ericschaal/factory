@@ -16,7 +16,7 @@ func TestCheckSignIns(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	// A fake docker: a volume named missing does not exist, a CLI run with
-	// a volume or token file named lapsed says it is not signed in, and
+	// a volume named lapsed says it is not signed in, and
 	// docker itself fails a run with a volume named broken.
 	script := `#!/bin/sh
 echo "$*" >> ` + calls + `
@@ -30,25 +30,18 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	token := filepath.Join(dir, "token")
-	if err := os.WriteFile(token, []byte("CLAUDE_CODE_OAUTH_TOKEN=x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	lapsed := filepath.Join(dir, "lapsed-token")
-	if err := os.WriteFile(lapsed, []byte("CLAUDE_CODE_OAUTH_TOKEN=x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ok := config.Containers{ClaudeEnvFile: token, AgyAuthVolume: "agy", CodexAuthVolume: "codex"}
+	t.Setenv("HOME", dir) // no old token file to move
+	ok := config.Containers{ClaudeAuthVolume: "claude", AgyAuthVolume: "agy", CodexAuthVolume: "codex"}
 	for name, c := range map[string]struct {
 		cfg       config.Containers
 		providers []string
 		err       []string // each in the error; none for no error
 		ran       bool     // a CLI was asked
 	}{
-		"none used":     {cfg: ok},
-		"all signed in": {cfg: ok, providers: []string{"claude", "agy", "codex"}, ran: true},
-		"no token file": {cfg: config.Containers{ClaudeEnvFile: filepath.Join(dir, "none")}, providers: []string{"claude"}, err: []string{"factory login claude"}},
-		"token lapsed":  {cfg: config.Containers{ClaudeEnvFile: lapsed}, providers: []string{"claude"}, ran: true, err: []string{"factory login claude"}},
+		"none used":        {cfg: ok},
+		"all signed in":    {cfg: ok, providers: []string{"claude", "agy", "codex"}, ran: true},
+		"no claude volume": {cfg: config.Containers{ClaudeAuthVolume: "missing"}, providers: []string{"claude"}, err: []string{"factory login claude"}},
+		"claude lapsed":    {cfg: config.Containers{ClaudeAuthVolume: "lapsed"}, providers: []string{"claude"}, ran: true, err: []string{"factory login claude"}},
 		"docker failed": {cfg: config.Containers{CodexAuthVolume: "broken"}, providers: []string{"codex"}, ran: true,
 			err: []string{"factory login codex", "could not ask its CLI", "Conflict"}},
 		"no codex volume": {cfg: config.Containers{CodexAuthVolume: "missing"}, providers: []string{"codex"}, err: []string{"factory login codex"}},

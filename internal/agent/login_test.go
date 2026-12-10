@@ -8,7 +8,7 @@ import (
 	"github.com/ericschaal/factory/internal/config"
 )
 
-var testContainers = config.Containers{ClaudeEnvFile: "/h/claude-token", AgyAuthVolume: "agy-vol", CodexAuthVolume: "codex-vol"}
+var testContainers = config.Containers{ClaudeAuthVolume: "claude-vol", AgyAuthVolume: "agy-vol", CodexAuthVolume: "codex-vol"}
 
 // A login runs under --init and, on a terminal, with Ctrl-C as the detach
 // key, so Ctrl-C stops it; by a name it can be removed by, with its
@@ -22,7 +22,7 @@ func TestLoginArgs(t *testing.T) {
 	}{
 		"claude": {provider: "claude", tty: true,
 			want: []string{"run", "--rm", "--init", "--name", "factory-login-claude", "-it", "--detach-keys", "ctrl-c", "--entrypoint", "claude", "img", "setup-token"},
-			not:  []string{"--env-file", "--mount", "--user", "--label"}},
+			not:  []string{"--mount", "--user", "--label"}},
 		"agy": {provider: "agy", tty: true,
 			want: []string{"--init", "-it", "--user", "0", "--mount", "type=volume,src=agy-vol,dst=/home/agent/.gemini", "--entrypoint", "agy", "img", "login", "--no-browser"}},
 		"codex, no terminal": {provider: "codex",
@@ -50,15 +50,16 @@ func TestLoginArgs(t *testing.T) {
 	}
 }
 
-// A check reads the sign-in the way runs do: Claude's token file as env.
+// A check reads the sign-in the way runs do, and changes nothing.
 func TestStatusArgs(t *testing.T) {
 	for name, c := range map[string]struct {
 		provider string
 		want     []string
 	}{
-		"claude": {"claude", []string{"--init", "--name", "check-1", "--env-file", "/h/claude-token", "--entrypoint", "claude", "img", "auth", "status"}},
-		"agy":    {"agy", []string{"--user", "0", "--mount", "type=volume,src=agy-vol,dst=/home/agent/.gemini", "agy", "img", "login", "--status"}},
-		"codex":  {"codex", []string{"--mount", "type=volume,src=codex-vol,dst=/home/agent/.codex", "codex", "img", "login", "status"}},
+		"claude": {"claude", []string{"--init", "--name", "check-1", "--mount", "type=volume,src=claude-vol,dst=/factory/claude-auth,readonly",
+			"--entrypoint", "sh", "img", "-c", "claude", "auth", "status"}},
+		"agy":   {"agy", []string{"--user", "0", "--mount", "type=volume,src=agy-vol,dst=/home/agent/.gemini,readonly", "agy", "img", "login", "--status"}},
+		"codex": {"codex", []string{"--mount", "type=volume,src=codex-vol,dst=/home/agent/.codex,readonly", "codex", "img", "login", "status"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, err := SignInFor(c.provider, testContainers)
@@ -82,20 +83,20 @@ func TestSignInForUnknown(t *testing.T) {
 	}
 }
 
-func TestTokenLine(t *testing.T) {
+func TestTokenOf(t *testing.T) {
 	s, _ := SignInFor("claude", testContainers)
 	for name, c := range map[string]struct {
 		in, want string
 	}{
-		"bare":          {"sk-ant-oat01-abc\n", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc\n"},
-		"as a variable": {"  CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc ", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc\n"},
+		"bare":          {"sk-ant-oat01-abc\n", "sk-ant-oat01-abc"},
+		"as a variable": {"  CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc ", "sk-ant-oat01-abc"},
 		"empty":         {"\n", ""},
 		"two words":     {"sk-ant abc", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := s.TokenLine(c.in)
+			got, err := s.TokenOf(c.in)
 			if got != c.want || (err == nil) != (c.want != "") {
-				t.Errorf("TokenLine(%q) = %q, %v; want %q", c.in, got, err, c.want)
+				t.Errorf("TokenOf(%q) = %q, %v; want %q", c.in, got, err, c.want)
 			}
 		})
 	}

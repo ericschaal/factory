@@ -197,7 +197,7 @@ func TestGlobalContainers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Containers{Mirrors: "/home/x/.factory/mirrors", ClaudeEnvFile: "/home/x/.config/factory/claude-oauth-token",
+	want := Containers{Mirrors: "/home/x/.factory/mirrors", ClaudeAuthVolume: "factory-claude-auth",
 		AgyAuthVolume: "factory-agy-gemini", CodexAuthVolume: "factory-codex-auth", CPUs: 4, Memory: "8g", PIDs: 4096}
 	if g.Containers != want {
 		t.Errorf("defaults %+v, want %+v", g.Containers, want)

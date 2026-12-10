@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,12 +51,12 @@ func TestDockerAttached(t *testing.T) {
 	}
 }
 
-// Claude's login prints a token; the one pasted is kept where runs read it,
-// readable by the lead alone.
+// Claude's login prints a token; the one pasted is kept in its sign-in
+// volume, where runs read it.
 func TestLoginKeepsToken(t *testing.T) {
-	fakeDocker(t, "case \"$1\" in container) exit 1 ;; esac\nexit 0\n")
-	file := filepath.Join(t.TempDir(), "sub", "claude-token")
-	s, err := agent.SignInFor("claude", config.Containers{ClaudeEnvFile: file})
+	stored := filepath.Join(t.TempDir(), "stored")
+	calls := fakeDocker(t, "case \"$1\" in container) exit 1 ;; esac\ncase \"$*\" in *\"cat >\"*) cat > "+stored+" ;; esac\nexit 0\n")
+	s, err := agent.SignInFor("claude", config.Containers{ClaudeAuthVolume: "claude-vol"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +74,48 @@ func TestLoginKeepsToken(t *testing.T) {
 	if err := login(t.Context(), s, "img"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(file)
-	if err != nil || string(got) != "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc\n" {
-		t.Errorf("token file = %q, %v", got, err)
+	if got, err := os.ReadFile(stored); err != nil || string(got) != "sk-ant-oat01-abc\n" {
+		t.Errorf("stored token = %q, %v", got, err)
 	}
-	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("token file mode = %v, %v; want 0600", fi.Mode().Perm(), err)
+	got, _ := os.ReadFile(calls)
+	if !strings.Contains(string(got), "src=claude-vol,dst=/factory/claude-auth") {
+		t.Errorf("token not stored in the volume; calls:\n%s", got)
+	}
+}
+
+// A token in the old file moves into the volume when the volume is not
+// there yet, and stays put when it is.
+func TestMoveLegacyToken(t *testing.T) {
+	for name, c := range map[string]struct {
+		volume string
+		moved  bool
+	}{
+		"no volume yet": {volume: "missing", moved: true},
+		"volume there":  {volume: "claude-vol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			file := config.LegacyClaudeTokenFile()
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("CLAUDE_CODE_OAUTH_TOKEN=sk-old\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stored := filepath.Join(home, "stored")
+			fakeDocker(t, "case \"$*\" in \"volume inspect\"*missing*) echo \"no such volume\" >&2; exit 1 ;; *\"cat >\"*) cat > "+stored+" ;; esac\n")
+			s, err := agent.SignInFor("claude", config.Containers{ClaudeAuthVolume: c.volume})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := moveLegacyToken(t.Context(), s, "img", io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(stored)
+			if moved := err == nil; moved != c.moved || moved && string(got) != "sk-old\n" {
+				t.Errorf("stored %q (%v), want moved %v", got, err, c.moved)
+			}
+		})
 	}
 }

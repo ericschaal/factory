@@ -39,7 +39,7 @@ helper = "claude:claude-haiku-5-5"
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.
 # mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
-# claude_env_file = "~/.config/factory/claude-oauth-token"   # CLAUDE_CODE_OAUTH_TOKEN=...
+# claude_auth_volume = "factory-claude-auth"   # docker volume with Claude's token (factory login claude)
 # agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
 # codex_auth_volume = "factory-codex-auth"   # docker volume with a signed-in Codex's auth.json
 # cpus = 4
