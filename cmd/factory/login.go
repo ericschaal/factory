@@ -100,36 +100,6 @@ func storeToken(ctx context.Context, s agent.SignIn, image, token string) error 
 	return nil
 }
 
-// moveLegacyToken moves Claude's token from the file it was kept in before
-// it moved to its sign-in volume, when the volume does not exist yet. It
-// leaves the file, for the lead to delete.
-func moveLegacyToken(ctx context.Context, s agent.SignIn, image string, out io.Writer) error {
-	file := config.LegacyClaudeTokenFile()
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return nil //nolint:nilerr // no file, nothing to move
-	}
-	ok, err := container.Docker{}.VolumeExists(ctx, s.Volume)
-	if err != nil || ok {
-		return err
-	}
-	for line := range strings.Lines(string(b)) {
-		if !strings.HasPrefix(line, s.Token+"=") {
-			continue
-		}
-		token, err := s.TokenOf(line)
-		if err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-		if err := storeToken(ctx, s, image, token); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "moved Claude's token from %s into the volume %s; you can delete the file\n", file, s.Volume)
-		return nil
-	}
-	return nil
-}
-
 // checkSignIns checks each of providers' sign-ins in image, the way runs
 // read them, and says which are signed in. It fails naming each that is not,
 // with why and the command that signs it in.
@@ -139,11 +109,6 @@ func checkSignIns(ctx context.Context, c config.Containers, image string, provid
 		s, err := agent.SignInFor(p, c)
 		if err != nil {
 			return err
-		}
-		if s.Token != "" {
-			if err := moveLegacyToken(ctx, s, image, out); err != nil {
-				fmt.Fprintf(out, "%s: moving its old token file: %v\n", p, err)
-			}
 		}
 		if err := checkSignIn(ctx, s, image); err != nil {
 			fmt.Fprintf(out, "no    %s: %v\n", p, err)
