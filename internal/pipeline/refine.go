@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -23,9 +24,18 @@ const RefineSent = "refine-sent"
 // ActorRefine files refinement's own ideas, so a later round may close them.
 const ActorRefine = "factory-refine"
 
-// RefineRetry is the minimum time from the start of a round that applied
-// nothing to the start of an automatic retry.
-const RefineRetry = time.Hour
+// RefineRetry is the minimum time from the start of the n-th round in a row
+// that applied nothing (failed or lost) to the start of an automatic retry:
+// it doubles with each, so a round that fails every time runs ever more
+// rarely.
+func RefineRetry(n int) time.Duration {
+	const first, most = 10 * time.Minute, 6 * time.Hour
+	d := first
+	for i := 1; i < n && d < most; i++ {
+		d *= 2
+	}
+	return min(d, most)
+}
 
 // Backlog picks the beads refinement may touch from every open and deferred
 // bead, and says which the factory filed itself (own): a follow-up (it
@@ -116,10 +126,9 @@ func Hash(b *beadtype.Bead) string {
 
 // Fingerprint is what refinement acts on, as a whole: the backlog's content,
 // how many beads it may make ready, and the product brief (brief, as
-// stored). A round starts only when it differs
-// from the one the last round ended with, so the factory's own writes to
-// queued and in-flight beads never start one, but a queued bead starting
-// does: the queue has room again.
+// stored). A round starts when it differs from the one the last round ended
+// with, so the factory's own writes to queued and in-flight beads never
+// start one, but a queued bead starting does: the queue has room again.
 func Fingerprint(all []beadtype.Bead, slots int, brief string) string {
 	backlog := Backlog(all)
 	keys := make([]string, 0, len(backlog)+1)
@@ -164,38 +173,72 @@ func PlanSlots(all []beadtype.Bead, slots int) int {
 // limit, a stop) ends with: it matches no backlog.
 const NotApplied = "not applied"
 
+// LostRound is the fingerprint the dispatcher ends a lost round with: it
+// matches no backlog.
+const LostRound = "lost"
+
 // Outdated is the fingerprint a round ends with when it skipped a move
 // because the bead changed since its brief: it matches no backlog, so the
 // next round sees that change.
 const Outdated = "outdated"
 
-// RequestedMeanwhile reports whether the backlog after a round holds a bead
-// the lead asked to queue (QueueRequest), not shaped (Refined), whose request
-// the round's brief (before) did not show: the request is new, or the bead
-// is not as the brief showed it and the round did not write it (wrote). The
-// round never saw that request, so it is outdated.
-func RequestedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bool {
-	seen := map[string]*beadtype.Bead{}
-	for i := range before {
-		seen[before[i].ID] = &before[i]
+// RoundWrite is one of a round's writes to bead ID, with the values it
+// wrote: the planning text (Text's Title, Description, Design and
+// Acceptance; nil keeps it), the status ("" keeps it), and the labels it
+// added and removed. Filed marks a bead the round filed from Text, its idea.
+type RoundWrite struct {
+	ID          string
+	Text        *beadtype.Spec
+	Status      string
+	Add, Remove []string
+	Filed       bool
+}
+
+// RoundFingerprint is the fingerprint of the backlog a round was briefed on
+// (before) plus its own writes, replayed on it with the values they wrote.
+// Whatever someone else filed or changed while it ran, even on a bead the
+// round wrote, stays out or as before, so the next round sees it; the queue
+// room and plan slots its own moves took are in, so they start no other
+// round.
+func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, brief string) string {
+	own := slices.Clone(before)
+	at := map[string]int{}
+	for i, b := range own {
+		at[b.ID] = i
 	}
-	for i := range after {
-		b := &after[i]
-		if !b.Has(QueueRequest) || b.Has(Refined) {
+	for _, w := range writes {
+		if w.Filed {
+			if t := w.Text; t != nil {
+				status := cmp.Or(t.Status, beadtype.StatusOpen)
+				own = append(own, beadtype.Bead{ID: w.ID, Title: t.Title, Type: t.Type, Description: t.Description, Design: t.Design,
+					AcceptanceCriteria: t.Acceptance, Status: status, Priority: t.Priority, Labels: slices.Clone(t.Labels), CreatedBy: ActorRefine})
+			}
 			continue
 		}
-		was := seen[b.ID]
-		if was == nil || !was.Has(QueueRequest) || !wrote[b.ID] && Hash(was) != Hash(b) {
-			return true
+		i, ok := at[w.ID]
+		if !ok {
+			continue
 		}
+		b := &own[i]
+		if t := w.Text; t != nil {
+			b.Title, b.Description, b.Design, b.AcceptanceCriteria = t.Title, t.Description, t.Design, t.Acceptance
+		}
+		b.Status = cmp.Or(w.Status, b.Status)
+		labels := slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return slices.Contains(w.Remove, l) })
+		for _, l := range w.Add {
+			if !slices.Contains(labels, l) {
+				labels = append(labels, l)
+			}
+		}
+		b.Labels = labels
 	}
-	return false
+	return Fingerprint(own, slots, brief)
 }
 
 // EndFingerprint is the fingerprint a round ends with, given whether it
 // applied its result, whether it skipped a move on a bead changed since its
-// brief, and the backlog's fingerprint now (now), so that its own writes
-// start no other round.
+// brief, and the fingerprint of its brief's backlog plus its own writes
+// (RoundFingerprint).
 func EndFingerprint(applied, outdated bool, now string) string {
 	switch {
 	case !applied:
@@ -212,6 +255,7 @@ type LastRefine struct {
 	Started     time.Time
 	Ended       time.Time
 	Fingerprint string   // the backlog when it ended
+	Fails       int      // rounds in a row, to the last ended, that applied nothing: failed or lost
 	Turn        SlotTurn // who took the last slot a due round and a new build both wanted
 }
 
@@ -220,9 +264,6 @@ type LastRefine struct {
 func (l LastRefine) Live(now time.Time, timeout time.Duration) bool {
 	return l.Started.After(l.Ended) && now.Sub(l.Started) < timeout
 }
-
-// Failed reports whether the last round ended having applied nothing.
-func (l LastRefine) Failed() bool { return !l.Ended.IsZero() && l.Fingerprint == NotApplied }
 
 // Lost reports whether the last round started and never ended in time.
 func (l LastRefine) Lost(now time.Time, timeout time.Duration) bool {
@@ -234,7 +275,6 @@ type RefineNow struct {
 	Fetched     bool // this tick's git fetch worked
 	Paused      bool // paused or at a usage limit
 	FreeSlot    bool // a run slot is free before this tick's starts (TakeTurns shares it)
-	Room        int  // how many beads the round may make ready (QueueRoom)
 	Forced      bool // `factory refine` asked for a round
 	Fingerprint string
 	Last        LastRefine
@@ -248,17 +288,19 @@ func (r RefineNow) Possible() bool {
 	return r.Fetched && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
 }
 
-// RefineDue reports whether a refinement round should start now.
-// Automatic rounds need room in the queue. A round that applied nothing
-// backs off so a usage limit or a bad answer cannot trigger a run every tick.
+// RefineDue reports whether a refinement round should start now: when the
+// backlog changed since the last round, whatever the queue's room, since a
+// round with none still closes, rates and grooms. Rounds that applied nothing
+// back off (RefineRetry), so a usage limit or a bad answer cannot trigger a
+// run every tick.
 func RefineDue(r RefineNow) bool {
 	switch {
 	case !r.Possible():
 		return false
 	case r.Forced:
 		return true
-	case r.Last.Failed() && r.Now.Sub(r.Last.Started) < RefineRetry:
+	case r.Last.Fails > 0 && r.Now.Sub(r.Last.Started) < RefineRetry(r.Last.Fails):
 		return false
 	}
-	return r.Room > 0 && r.Fingerprint != r.Last.Fingerprint
+	return r.Fingerprint != r.Last.Fingerprint
 }

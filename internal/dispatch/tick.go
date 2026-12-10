@@ -88,7 +88,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	var took pipeline.SlotTurn
 	if fetched {
 		d.closeOutWaiting(ctx, r, waiting)
-		took = d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy, due != nil)
+		took = d.startRuns(ctx, r, ctrl, obs.cands, obs.views, busy, due)
 	}
 	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
@@ -298,12 +298,12 @@ func (d *Dispatcher) lastStarts() map[string]time.Time {
 }
 
 // startRuns starts what Schedule picks, unless the factory is paused, sharing
-// the free slots with a due refinement round (refineDue) by TakeTurns, and
+// the free slots with a due refinement round (due) by TakeTurns, and
 // returns who took a slot both wanted. A candidate whose provider is at its
 // usage limit waits. Each start is decided again from its view with the
 // starts made since, so the runs started in one tick spread over a stage's
 // models too.
-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string, refineDue bool) pipeline.SlotTurn {
+func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string, due *dueRound) pipeline.SlotTurn {
 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
 	if len(cands) == 0 {
 		return ""
@@ -324,7 +324,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	slots := d.freeSlots(r)
 	p := d.policy(r)
-	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), min(slots.Global, slots.Repo), refineDue, d.lastRefine(r).Turn)
+	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), min(slots.Global, slots.Repo), due != nil, due != nil && due.room, d.lastRefine(r).Turn)
 	for _, c := range picks {
 		// The view's state, not the listed bead's: this tick may have
 		// written it since (fileFound).

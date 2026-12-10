@@ -473,18 +473,12 @@ func TestRefineUpdateRating(t *testing.T) {
 	}
 }
 
-// At cap 1, a due refinement round and queued new builds take turns for the
-// slot, and the turn survives a restart: the dispatcher reads it back from
-// the event log.
-func TestE2ERefineTakesTurnsWithBuilds(t *testing.T) {
+// At cap 1, queued new builds fill the queue, so a due refinement round may
+// make nothing ready: it takes no turn from them, and starts on the first
+// slot no build wants. (pipeline.TakeTurns covers a round with room taking
+// turns, and TestLastRefineNextTurn the turn read back after a restart.)
+func TestE2ERefineWithNoRoomTakesNoTurn(t *testing.T) {
 	h := newHarness(t, 1, false)
-	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
-		// Another round is due as soon as this one ends.
-		if _, err := RequestRefine(h.d.Control, h.r); err != nil {
-			t.Error(err)
-		}
-		return refineResult(contract.Refine{})
-	}
 	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
 		t.Fatal(err)
 	}
@@ -505,25 +499,78 @@ func TestE2ERefineTakesTurnsWithBuilds(t *testing.T) {
 		}
 		return s
 	}
-	restart := func() {
-		h.d.mu.Lock()
-		delete(h.d.refineLast, h.r.Name)
-		h.d.mu.Unlock()
+	h.until("a round", 30, func() bool {
+		h.waitRefine()
+		return strings.Contains(order(), "r")
+	})
+	if got := order(); !strings.HasPrefix(got, "bbbr") {
+		t.Errorf("started %q, want every build before the round (bbbr)", got)
 	}
+	if n := len(h.refineEvents(events.RefineWaited)); n != 0 {
+		t.Errorf("%d turns taken by builds, want none", n)
+	}
+}
 
+// A round with a full queue is told so, and its other moves still apply: it
+// closes a follow-up that repeats another bead, rewrites a deferred one and
+// files an idea. Those writes, as bd stores them, start no other round.
+func TestE2ERefineWithNoRoomClosesADuplicate(t *testing.T) {
+	h := newHarness(t, 1, false)
+	// Shaped, waiting for the lead's yes on its risk: it fills the queue
+	// and starts no build.
+	risk := beadtype.RiskLabel(beadtype.Risks[0].Name)
+	if _, err := h.bd.createFixture(h.ctx, beads.Spec{Title: "Shaped", Type: "task", Priority: 2, Description: "x",
+		Labels: []string{beads.Ready, pipeline.Refined, risk}}); err != nil {
+		t.Fatal(err)
+	}
+	dup, err := h.bd.Create(h.ctx, "eric", "Same crash again", "bug", "3", "## Steps to Reproduce\nrun it", []string{"discovered-from:" + h.source()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := h.bd.Create(h.ctx, "eric", "Cache it", "task", "3", "rough", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, later, "eric", beads.Update{Status: "deferred"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, charterPath(h.repo), "1. Prune dead code.\n") // becomes the brief's purpose
+	var brief string
+	rounds := 0
+	h.be.refine = func(_ context.Context, s agent.Spec, _ <-chan struct{}) agentrun.Result {
+		rounds++
+		raw, _ := os.ReadFile(s.Prompt)
+		brief = string(raw)
+		spec := &contract.Respec{Title: "Cache the lookup", Description: "it is slow\n\nsee the trace", Criteria: []string{"a test shows one call", "nothing else changes"},
+			Design: "lookup.go. Out of scope: eviction.", Size: "m", Rating: contract.Rating{Severity: "workaround"}}
+		return refineResult(contract.Refine{
+			Moves: []contract.Move{
+				{ID: dup, Action: "close", Reason: "repeats the shaped bead"},
+				{ID: later, Action: "update", Reason: "sharper", Spec: spec},
+			},
+			Ideas: []contract.Idea{{Title: "Drop the dead helper", Type: "chore", Description: "prune: nothing calls it", Rating: contract.Rating{Severity: "none"}}},
+		})
+	}
 	h.tick()
 	h.waitRefine()
-	if got := order(); got != "b" {
-		t.Fatalf("first tick started %q, want the build first", got)
+	if !strings.Contains(brief, "The queue is full: make none ready this round.") {
+		t.Errorf("the brief does not say the queue is full:\n%s", brief)
 	}
-	restart()
-	h.until("a round and a second build", 30, func() bool {
+	if s := h.show(dup).Status; s != "closed" {
+		t.Errorf("duplicate %s, want closed", s)
+	}
+	if msg := h.n.texts(); !strings.Contains(msg, "1 closed") {
+		t.Errorf("message %q", msg)
+	}
+	if b := h.show(later); b.Title != "Cache the lookup" || b.Status != "deferred" {
+		t.Errorf("updated: %q %s", b.Title, b.Status)
+	}
+	for range 3 {
+		h.tick()
 		h.waitRefine()
-		restart()
-		return len(order()) >= 4
-	})
-	if got := order(); !strings.HasPrefix(got, "brbr") {
-		t.Errorf("started %q, want builds and rounds to take turns (brbr…)", got)
+	}
+	if rounds != 1 {
+		t.Errorf("%d rounds, want 1: the round's own writes started another", rounds)
 	}
 }
 

@@ -92,7 +92,7 @@ func TestE2EFlakyFollowupFiledLater(t *testing.T) {
 			if err := os.WriteFile(flag, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			h.r.BD = &beads.Client{Dir: h.repo, Bin: bin}
+			h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
 			view := func(pr *github.PR) pipeline.View {
 				t.Helper()
 				b := h.show(id)
@@ -495,6 +495,7 @@ func TestE2EUnobservedMergeBeadTellsTheLeadOnce(t *testing.T) {
 		t.Errorf("%d merge-held events for %s at stage implement, want 0", ev, other)
 	}
 
+	h.waitRefine()                     // a round writes the log from its own goroutine
 	h.r.Log = events.Open(h.repo, "t") // a restart reads the log again
 	h.tick()
 	if n := held(); n != 1 {
