@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,49 @@ func TestInFlight(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKnownBroken(t *testing.T) {
+	cases := []struct {
+		name string
+		b    beadtype.Bead
+		want bool
+	}{
+		{"broken", beadtype.Bead{ID: "x-1", Status: "open", Labels: []string{SeverityBroken}}, true},
+		{"blocker in a stage", beadtype.Bead{ID: "x-1", Status: "in_progress", Labels: []string{SeverityBlocker, beadtype.StageImplement}}, true},
+		{"deferred broken", beadtype.Bead{ID: "x-1", Status: "deferred", Labels: []string{SeverityBroken}}, true},
+		{"workaround", beadtype.Bead{ID: "x-1", Status: "open", Labels: []string{SeverityWorkaround}}, false},
+		{"not rated", beadtype.Bead{ID: "x-1", Status: "open"}, false},
+		{"closed broken", beadtype.Bead{ID: "x-1", Status: "closed", Labels: []string{SeverityBroken}}, false},
+		{"broken epic", beadtype.Bead{ID: "x-1", Status: "open", Type: "epic", Labels: []string{SeverityBroken}}, false},
+		{"the bead itself", beadtype.Bead{ID: "self", Status: "open", Labels: []string{SeverityBroken}}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.b.Title = "T"
+			got := KnownBroken([]beadtype.Bead{c.b}, "self")
+			if c.want != (len(got) == 1) {
+				t.Fatalf("got %v, want included=%v", got, c.want)
+			}
+			if c.want && (got[0].ID != "x-1" || got[0].Title != "T" || got[0].Severity == "") {
+				t.Errorf("got %+v, want id, title and severity", got[0])
+			}
+		})
+	}
+	t.Run("worst first", func(t *testing.T) {
+		got := KnownBroken([]beadtype.Bead{
+			{ID: "a", Status: "open", Labels: []string{SeverityBlocker}},
+			{ID: "b", Status: "open", Labels: []string{SeverityBroken}},
+			{ID: "c", Status: "open", Labels: []string{SeverityBlocker}},
+		}, "")
+		var ids []string
+		for _, k := range got {
+			ids = append(ids, k.ID)
+		}
+		if strings.Join(ids, ",") != "b,a,c" {
+			t.Errorf("got %v, want b,a,c", ids)
+		}
+	})
 }
 
 func TestHashAndFingerprint(t *testing.T) {

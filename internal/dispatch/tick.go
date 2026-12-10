@@ -630,7 +630,7 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 		return
 	}
 	d.mu.Lock()
-	red := d.mainRed[r.Name]
+	red := len(d.mainRed[r.Name]) > 0
 	d.mu.Unlock()
 	moves := pipeline.Relevel(notClosed, brief.GoalIDs(), red)
 	for i := range notClosed {

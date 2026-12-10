@@ -81,6 +81,21 @@ func TestImplementCheck(t *testing.T) {
 			in.Failed = []CIFailed{{Check: "test"}}
 			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "red on main"}}
 		}, ""},
+		{"flaky: fails the same on the base branch, no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers = nil, nil
+			in.Failed = []CIFailed{{Check: "test"}}
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"},
+				Evidence: "TestLogin fails the same way on the untouched base branch; b-7 owns it"}}
+		}, ""},
+		{"done, failing only as the base branch does", "new", moved, func(_ *ImplementInput, r *Implement) {
+			r.BaseFails = "TestLogin fails the same on main at s0; b-7 owns it"
+		}, ""},
+		{"base failures on an escalation", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
+			*r = Implement{Outcome: "escalate", Question: q, BaseFails: "TestLogin"}
+		}, "/base_fails: give it only with outcome done"},
+		{"done, failing as the base does, tested elsewhere", "new", moved, func(_ *ImplementInput, r *Implement) {
+			r.Tested, r.BaseFails = "s0", "TestLogin fails the same on main"
+		}, `"s0" is not the head h1`},
 		{"flaky without a failure", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
 		}, "no check failed"},
@@ -323,6 +338,52 @@ func TestPRBodyAndReply(t *testing.T) {
 	reply := done(ch, "h1").Reply("<!-- m -->")
 	if !strings.Contains(reply, "4. fixed — fixed") || !strings.Contains(reply, "<!-- m -->") {
 		t.Errorf("reply:\n%s", reply)
+	}
+}
+
+func TestImplementBriefKnownFailures(t *testing.T) {
+	const head = "## Known failures"
+	cases := []struct {
+		name  string
+		red   []string
+		known []InFlightBead
+		want  []string // "": no section
+	}{
+		{"none", nil, nil, nil},
+		{"main red and beads", []string{"test", "lint"}, []InFlightBead{{ID: "b-7", Title: "Fix the sign-in test", Severity: "broken"}},
+			[]string{"Red on main when the dispatcher last read its checks: test, lint.", "- b-7 (broken): Fix the sign-in test\n"}},
+		{"only beads", nil, []InFlightBead{{ID: "b-8", Title: "Unblock deploys", Severity: "blocker"}},
+			[]string{"- b-8 (blocker): Unblock deploys\n"}},
+		{"only main red", []string{"test"}, nil, []string{"Red on main when the dispatcher last read its checks: test."}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := implementInput("new")
+			in.MainRed, in.Known = c.red, c.known
+			brief := in.Brief()
+			if len(c.want) == 0 {
+				if strings.Contains(brief, head) {
+					t.Errorf("brief has a known failures section:\n%s", brief)
+				}
+				return
+			}
+			for _, w := range append([]string{head}, c.want...) {
+				if !strings.Contains(brief, w) {
+					t.Errorf("brief lacks %q:\n%s", w, brief)
+				}
+			}
+		})
+	}
+}
+
+func TestPRBodyBaseFails(t *testing.T) {
+	in := implementInput("new")
+	r := done(in, "0123456789abcdef")
+	r.BaseFails = "TestLogin fails the same on main; b-7 owns it"
+	body := r.PRBody(in, nil)
+	want := "`go test ./...`: at 0123456789ab, fails only the way it fails on main: TestLogin fails the same on main; b-7 owns it"
+	if !strings.Contains(body, want) || strings.Contains(body, "passed locally") {
+		t.Errorf("PR body lacks %q:\n%s", want, body)
 	}
 }
 

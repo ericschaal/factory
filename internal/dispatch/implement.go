@@ -45,7 +45,8 @@ func (j *implementJob) cleanup(*Dispatcher, *Repo) {}
 
 // prepareImplement readies the bead's workspace on its branch (the
 // dispatcher runs none of the repo's code), and gathers what the run needs:
-// the bead, and in changes mode why it is back (the review's items, the
+// the bead, what the factory knows is broken (the checks red on the base
+// branch and the beads that own a breakage), and in changes mode why it is back (the review's items, the
 // failed checks with their logs, or an update from the base, which the
 // workspace starts merging here).
 func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeline.State) (*implementJob, map[string]string, error) {
@@ -97,6 +98,13 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
+	notClosed, err := r.BD.List(ctx, "", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	d.mu.Lock()
+	mainRed := slices.Clone(d.mainRed[r.Name])
+	d.mu.Unlock()
 	in := contract.ImplementInput{
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
@@ -104,6 +112,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Answer: s.Answer, Test: r.Config().Test, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Config().Models, lr.start.Model), HandedUp: s.HandedUp,
 		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
+		MainRed: mainRed, Known: pipeline.KnownBroken(notClosed, b.ID),
 	}
 	if pr != nil && pr.State == github.PROpen {
 		in.PR = &contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: base, Head: pr.HeadRefOid}
