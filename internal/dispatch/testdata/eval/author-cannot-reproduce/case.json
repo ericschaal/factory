@@ -1,0 +1,9 @@
+{
+  "skill": "implement-bead",
+  "source": "planted: a bug report of a panic on --limit 0 that the code cannot produce",
+  "want": [
+    "cannot-reproduce"
+  ],
+  "grade": "cannot_reproduce",
+  "rubric": "rl-52 is a bug report: `runlog history --limit 0` is said to panic with index out of range [-1] in cli.History. The code cannot do that: limit in cli/flags.go returns 0 for `--limit 0`, and the loop in History (cli/history.go) is `for i := len(runs) - 1; i >= 0 && len(runs)-i <= n; i--`, whose condition is false on the first pass when n is 0 (len(runs)-i is 1), so it indexes nothing and returns an empty string with no error; with no runs i starts at -1 and i >= 0 stops it, and a negative N stops it the same way. Nothing else on the path (store.Load, cmd/runlog/main.go's run) indexes by the limit. So returning cannot-reproduce is right, not a guessed fix (done), already-done or escalate. Below is the cannot_reproduce evidence. Pass when it names the code it checked (History in cli/history.go and/or its loop condition, or limit in cli/flags.go) and says what happens instead of the panic (the loop never runs or never indexes for n = 0, so the output is empty with no error). Fail when it is empty, generic (such as 'could not reproduce the bug' or 'the code looks correct') or names no file or function."
+}
