@@ -150,7 +150,11 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions,
 		Covered: contract.Recorded(pb.Goal, pb.Covered)}
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
-		warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
+		what := "whether it is ready and the plan's record were"
+		if mode == "groom" {
+			what = "the groom, whether it is ready and the plan's record were"
+		}
+		warnings = append(warnings, id+": a run holds it or its status changed; "+what+" not written")
 	} else if err != nil {
 		return "", nil, err
 	} else if len(respec) > 0 {
@@ -162,9 +166,11 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	return id, warnings, nil
 }
 
-// groom edits existing bead pb.ID to spec, and adds to u what the commit
-// that follows changes on a bead that exists. It returns the bead's state
-// and the labels the commit takes off because the spec changed
+// groom makes existing bead pb.ID depend on spec's deps, and adds to u the
+// rest of spec and what the commit that follows changes on a bead that
+// exists, so the bead's new content, its gate and the checks the content
+// takes back are written together or not at all. It returns the bead's
+// state and the labels the commit takes off because the spec changed
 // (pipeline.Respec).
 func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (s pipeline.State, respec []string, err error) {
 	r := a.r
@@ -172,21 +178,26 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 	if err != nil {
 		return pipeline.State{}, nil, err
 	}
-	// Read just before the edit, which has no guard: the lead may have
+	// Read just before the write, which guards no stage: the lead may have
 	// queued it since the plan was checked.
 	if cur.Stage() != "" {
 		return pipeline.State{}, nil, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
 	}
-	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, pipeline.StaleLabels(cur, spec.Labels)); err != nil {
+	// Safe to write again: a commit refused below leaves them for the retry.
+	if err := r.BD.BlockOn(ctx, actorDispatcher, pb.ID, spec.Deps); err != nil {
 		return pipeline.State{}, nil, err
 	}
-	s, err = r.state(ctx, cur)
-	if err != nil {
+	if s, err = r.state(ctx, cur); err != nil {
 		return pipeline.State{}, nil, err
 	}
 	next := &beads.Bead{Title: spec.Title, Description: spec.Description, Design: spec.Design, AcceptanceCriteria: spec.Acceptance, Labels: spec.Labels}
+	var remove []string
 	u.IfStatus = cur.Status
-	u.Status, u.Remove, respec = pipeline.Groom(cur, next, pb.Ready, u.Add)
+	u.Status, remove, respec = pipeline.Groom(cur, next, pb.Ready, u.Add)
+	u.Text = &beads.Text{Title: spec.Title, Description: spec.Description, Acceptance: spec.Acceptance, Design: spec.Design,
+		Priority: spec.Priority, Type: spec.Type, Parent: spec.Parent}
+	u.Remove = append(pipeline.StaleLabels(cur, spec.Labels), remove...)
+	u.Add = append(u.Add, spec.Labels...)
 	return s, respec, nil
 }
 

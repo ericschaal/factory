@@ -625,3 +625,52 @@ func TestE2EApplyRespecResetsShaping(t *testing.T) {
 		})
 	}
 }
+
+// A groom whose guarded write is refused writes none of it: the bead keeps
+// its old spec, its checks and its approvals, so the same groom applied
+// again still sees the spec change and takes them back (factory-958r).
+func TestE2EApplyRefusedGroomKeepsTheOldSpec(t *testing.T) {
+	h := newHarness(t, 0, true)
+	a := readyBead("a", "Held while groomed")
+	a.Risks = []string{"design"}
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids[a.Title]
+	h.refine(id)
+	if _, err := Approve(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A run holds it: the groom's guard refuses the write.
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Assignee: beads.Ptr("a-run")}); err != nil {
+		t.Fatal(err)
+	}
+	a.ID = id
+	a.Design, a.Criteria = "y.go. Out of scope: the rest.", []string{"it works", "it also says why"}
+	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err != nil {
+		t.Fatal(err)
+	}
+	b := h.show(id)
+	if b.Design != "x.go. Out of scope: the rest." || strings.Contains(b.AcceptanceCriteria, "says why") ||
+		!b.Has(pipeline.Refined) || !b.Has(beadtype.ApprovedLabel("design")) {
+		t.Fatalf("after a refused groom: design %q, criteria %q, labels %v; want the old spec, refined and approved",
+			b.Design, b.AcceptanceCriteria, b.Labels)
+	}
+	if evs := slices.DeleteFunc(h.refineEvents(events.BeadRespecced), func(e events.Event) bool { return e.Bead != id }); len(evs) != 0 {
+		t.Errorf("a refused groom logged a respec: %+v", evs)
+	}
+	// Free again, the same groom writes the new spec and takes the checks back.
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Assignee: beads.Ptr("")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err != nil {
+		t.Fatal(err)
+	}
+	b = h.show(id)
+	if b.Design != a.Design || !strings.Contains(b.AcceptanceCriteria, "says why") || pipeline.Shaped(b) || !pipeline.Unrefined(b) ||
+		b.Has(beadtype.ApprovedLabel("design")) {
+		t.Errorf("after the retry: design %q, criteria %q, labels %v; want the new spec, not refined nor approved",
+			b.Design, b.AcceptanceCriteria, b.Labels)
+	}
+}

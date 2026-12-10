@@ -227,10 +227,12 @@ type Update struct {
 	Priority *int
 }
 
-// Text is a bead's planning fields.
+// Text is a bead's planning fields. An empty Type or Parent leaves the
+// bead's as it is.
 type Text struct {
 	Title, Description, Acceptance, Design string
 	Priority                               int
+	Type, Parent                           string
 }
 
 // Ptr returns &s, for Update's optional fields.
@@ -259,6 +261,11 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 		args = append(args, "--title", t.Title, "--description", t.Description, "--acceptance", t.Acceptance, "--design", t.Design)
 		if u.Priority == nil {
 			args = append(args, "--priority", strconv.Itoa(t.Priority))
+		}
+		for _, kv := range [][2]string{{"--type", t.Type}, {"--parent", t.Parent}} {
+			if kv[1] != "" {
+				args = append(args, kv[0], kv[1])
+			}
 		}
 	}
 	if u.Priority != nil {
@@ -313,35 +320,10 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 	return strings.TrimSpace(string(out)), err
 }
 
-// Edit changes a bead's planning fields; labels in Remove go, Labels come,
-// and Deps are added as blocks dependencies (replacing any existing link of
-// another type to the same bead, leaving an existing blocks link as is). The
-// deps go first: they are safe to write again, so when one fails the bead's
-// fields are still as they were and a retry writes both.
-func (c *Client) Edit(ctx context.Context, actor, id string, s Spec, remove []string) error {
-	if err := c.blockOn(ctx, actor, id, s.Deps); err != nil {
-		return err
-	}
-	args := []string{"--actor", actor, "update", id, "--title", s.Title, "--description", s.Description,
-		"--acceptance", s.Acceptance, "--design", s.Design, "--priority", strconv.Itoa(s.Priority)}
-	for _, kv := range [][2]string{{"--type", s.Type}, {"--parent", s.Parent}} {
-		if kv[1] != "" {
-			args = append(args, kv[0], kv[1])
-		}
-	}
-	for _, l := range remove {
-		args = append(args, "--remove-label", l)
-	}
-	for _, l := range s.Labels {
-		args = append(args, "--add-label", l)
-	}
-	_, err := c.bd(ctx, args...)
-	return err
-}
-
-// blockOn makes id blocked by each of deps, replacing a link of another type
-// to the same bead and leaving an existing blocks link as is.
-func (c *Client) blockOn(ctx context.Context, actor, id string, deps []string) error {
+// BlockOn makes id blocked by each of deps, replacing a link of another type
+// to the same bead and leaving an existing blocks link as is. It is safe to
+// run again.
+func (c *Client) BlockOn(ctx context.Context, actor, id string, deps []string) error {
 	if len(deps) == 0 {
 		return nil
 	}
