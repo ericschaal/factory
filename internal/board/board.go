@@ -369,7 +369,7 @@ func (s *Server) seen(repo, id string) *pipeline.BoardBead {
 		return nil
 	}
 	for _, r := range snap.repos {
-		if r.Name != repo || r.Error != "" {
+		if r.Name != repo {
 			continue
 		}
 		for i := range r.Beads {

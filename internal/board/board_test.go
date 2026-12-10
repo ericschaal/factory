@@ -39,6 +39,7 @@ type fakeRepo struct {
 	reads    int
 	stamp    string
 	brief    contract.Brief
+	briefErr error
 	briefs   int
 	idle     []contract.Goal
 	// seen is the board's read of the bead each panel read was given.
@@ -57,7 +58,7 @@ func (f *fakeRepo) Read(ctx context.Context) Snapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.briefs++
-	return Snapshot{Beads: bs, BeadsErr: err, Brief: f.brief, Idle: f.idle}
+	return Snapshot{Beads: bs, BeadsErr: err, Brief: f.brief, BriefErr: f.briefErr, Idle: f.idle}
 }
 
 func (f *fakeRepo) readBeads(ctx context.Context) ([]pipeline.BoardBead, error) {
@@ -234,7 +235,14 @@ func run(t *testing.T, s *Server) {
 // A bead's panel is read with the board's last read of the bead, when the
 // board holds one.
 func TestBeadGetsTheBoardsRead(t *testing.T) {
-	f := &fakeRepo{}
+	t.Run("all read", func(t *testing.T) { testBeadGetsTheBoardsRead(t, &fakeRepo{}) })
+	t.Run("brief unreadable", func(t *testing.T) {
+		testBeadGetsTheBoardsRead(t, &fakeRepo{briefErr: errors.New("brief is not valid YAML")})
+	})
+}
+
+func testBeadGetsTheBoardsRead(t *testing.T, f *fakeRepo) {
+	t.Helper()
 	s, err := New([]Repo{f}, fstest.MapFS{})
 	if err != nil {
 		t.Fatal(err)
