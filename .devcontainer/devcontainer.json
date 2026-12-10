@@ -1,0 +1,4 @@
+// The image the factory's runs in this repo use (docs/containers.md).
+{
+  "build": { "dockerfile": "Dockerfile" }
+}

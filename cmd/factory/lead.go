@@ -199,7 +199,7 @@ func answerGoal(ctx context.Context, id string, answer func(context.Context, *di
 	if err != nil {
 		return err
 	}
-	r, err := findRepo(wd, repos, id, func(r *dispatch.Repo) (bool, error) {
+	r, err := findRepo(wd, repos, sought{"goal", id, "'s brief"}, func(r *dispatch.Repo) (bool, error) {
 		b, err := dispatch.LoadBrief(ctx, r)
 		return slices.Contains(b.GoalIDs(), id), err
 	})
