@@ -4,6 +4,7 @@
 package beadtype
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -197,10 +198,26 @@ type Bead struct {
 	Metadata map[string]json.RawMessage `json:"metadata"`
 }
 
-// Dep is one of a bead's dependencies, as bd list shows it.
+// Dep is one of a bead's dependencies. It marshals as bd list shows it.
 type Dep struct {
 	DependsOn string `json:"depends_on_id"`
 	Type      string `json:"type"`
+}
+
+// UnmarshalJSON reads a dependency in either shape bd gives: bd list's link
+// (depends_on_id, type) or bd show's bead depended on (id, dependency_type).
+func (d *Dep) UnmarshalJSON(data []byte) error {
+	var v struct {
+		DependsOn      string `json:"depends_on_id"`
+		Type           string `json:"type"`
+		ID             string `json:"id"`
+		DependencyType string `json:"dependency_type"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*d = Dep{DependsOn: cmp.Or(v.DependsOn, v.ID), Type: cmp.Or(v.Type, v.DependencyType)}
+	return nil
 }
 
 // MetaKey is the metadata key that holds the dispatcher's state for a bead.
