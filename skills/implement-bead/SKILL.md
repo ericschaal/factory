@@ -115,7 +115,12 @@ over, and give that head's full sha in `tested`. The dispatcher compares it
 with the worktree, so a check you did not run cannot pass as one. Escalate
 instead when the same failure survives a real fix attempt, when it passes
 only with a weakened test, or when it fails for a reason outside the bead
-(broken base branch, missing tool); say which.
+(a broken base branch); say which.
+
+A check or a criterion your container cannot run as it stands is not a
+reason to escalate: read "Don't ask: a check your container cannot run" in
+`../../shared/team-lead.md` (relative to this skill's base directory) and
+do what it says.
 
 ## Return the result
 

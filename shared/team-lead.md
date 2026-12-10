@@ -35,7 +35,29 @@ review and fixed in the PR; a question stalls the bead until someone answers.
 - **Blocked.** You cannot finish within those limits: the same failure
   survives a real fix attempt, the tests pass only if weakened, or they fail
   for a reason outside the bead. Say what you would do
-  next, as a recommendation.
+  next, as a recommendation. A check you cannot run in your container is
+  not one of these: see below.
+
+## Don't ask: a check your container cannot run
+
+Whether to skip a proof is never a question for the lead.
+
+- **A missing tool.** When a check needs a tool your container lacks,
+  install it (the system package manager with `sudo`, or the language's own
+  installer) and run the real check. When the tool is one the repo's own
+  checks need, add one discovered bead titled `Add <tool> to the dev
+  container recipe`, saying how you installed it, so later runs have it;
+  the dispatcher files a title only once.
+- **A proof the container cannot give** even then (the lead's own data or
+  machine, a device, a service you have no access to): prove the criterion
+  the closest way you can, such as a benchmark or a test on a fake of the
+  real thing, and state the gap plainly in your result and the PR body:
+  what was not proven, why it could not be, and what was proven instead.
+  Then hand over as usual, without asking. The lead sees the gap in the PR.
+
+A gap is only a gap when the container truly cannot close it: a tool you
+could install, data you could generate or a service you could start in the
+container is not one, and the reviewer sends it back.
 
 ## How to ask
 
