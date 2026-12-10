@@ -107,7 +107,7 @@ JSON
       *) exit 1 ;;
     esac
     ;;
-  comments)
+  comments|children)
     echo '[]'
     ;;
   *)
