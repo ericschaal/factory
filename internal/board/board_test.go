@@ -40,6 +40,7 @@ type fakeRepo struct {
 	stamp    string
 	brief    contract.Brief
 	briefs   int
+	idle     []contract.Goal
 }
 
 func (f *fakeRepo) Name() string {
@@ -81,6 +82,19 @@ func (f *fakeRepo) Brief(context.Context) (contract.Brief, error) {
 	defer f.mu.Unlock()
 	f.briefs++
 	return f.brief, nil
+}
+
+func (f *fakeRepo) IdleGoals(context.Context) ([]contract.Goal, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.idle, nil
+}
+
+func (f *fakeRepo) AnswerGoal(_ context.Context, id string, done bool) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moves = append(f.moves, fmt.Sprintf("goal %s done=%v", id, done))
+	return "goal " + id + " answered", nil
 }
 
 func (f *fakeRepo) Queue(_ context.Context, id, seen string) (string, error) {
@@ -273,6 +287,11 @@ func TestRefusals(t *testing.T) {
 		{"later with no view", "POST", "/api/later", host, s.key, origin, "application/json", `{"repo":"app","id":"a-1"}`, 400},
 		{"later from another site", "POST", "/api/later", host, s.key, "http://evil.example", "application/json", body, 403},
 		{"answer without the key", "POST", "/api/answer", host, "", origin, "application/json", `{"repo":"app","id":"a-1","choice":"B"}`, 401},
+		{"goal done", "POST", "/api/goal", host, s.key, origin, "application/json", `{"repo":"app","id":"export","done":true}`, 200},
+		{"goal not yet", "POST", "/api/goal", host, s.key, origin, "application/json", `{"repo":"app","id":"export"}`, 200},
+		{"goal from another site", "POST", "/api/goal", host, s.key, "http://evil.example", "application/json", `{"repo":"app","id":"export","done":true}`, 403},
+		{"goal without the key", "POST", "/api/goal", host, "", origin, "application/json", `{"repo":"app","id":"export","done":true}`, 401},
+		{"goal with no id", "POST", "/api/goal", host, s.key, origin, "application/json", `{"repo":"app","done":true}`, 400},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
@@ -296,7 +315,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"queue a-1 h1", "approve a-1 h1", "approve a-1 old", "queue a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "later a-1 h1", "later a-1 old"}
+	want := []string{"queue a-1 h1", "approve a-1 h1", "approve a-1 old", "queue a-1 old", "drop a-1 h1", "drop a-1", "drop a-1 old", "drop a-1 h1", "answer a-1 2 B ", "replan a-1 h1 [{B } { no}] small", "replan a-1 old [] ", "take back a-1", "later a-1 h1", "later a-1 old", "goal export done=true", "goal export done=false"}
 	if strings.Join(f.moves, "|") != strings.Join(want, "|") {
 		t.Errorf("moves %q, want %q: a refused call reached the repo", f.moves, want)
 	}
@@ -552,18 +571,21 @@ func newServer(t *testing.T, repos ...Repo) *Server {
 	return s
 }
 
-// Each repo carries its brief's goals, the focus first, read once per board
+// Each repo carries its brief's goals, the focus first, and the ones idle
+// enough to ask about, read once per board
 // read; a repo with no brief carries an empty list.
 func TestBoardGoals(t *testing.T) {
 	briefed := &fakeRepo{name: "briefed", brief: contract.Brief{Purpose: "p", Goals: []contract.Goal{
 		{ID: "faster-builds", Goal: "Builds take under a minute.", Done: "CI says so."},
-		{ID: "fewer-flakes", Goal: "No flaky tests.", Done: "A week green."}}}}
+		{ID: "fewer-flakes", Goal: "No flaky tests.", Done: "A week green."}}},
+		idle: []contract.Goal{{ID: "fewer-flakes"}}}
 	bare := &fakeRepo{name: "bare"}
 	s := newServer(t, briefed, bare)
 	var v struct {
 		Repos []struct {
 			Name  string            `json:"name"`
 			Goals []json.RawMessage `json:"goals"`
+			Idle  []string          `json:"idle"`
 		} `json:"repos"`
 	}
 	if err := json.Unmarshal(getBoard(t, s), &v); err != nil {
@@ -579,6 +601,9 @@ func TestBoardGoals(t *testing.T) {
 	}
 	if v.Repos[1].Name != "bare" || v.Repos[1].Goals == nil || len(v.Repos[1].Goals) != 0 {
 		t.Errorf("bare goals = %v, want an empty list", v.Repos[1].Goals)
+	}
+	if !slices.Equal(v.Repos[0].Idle, []string{"fewer-flakes"}) || v.Repos[1].Idle == nil || len(v.Repos[1].Idle) != 0 {
+		t.Errorf("idle goals = %q, %q; want [fewer-flakes] and an empty list", v.Repos[0].Idle, v.Repos[1].Idle)
 	}
 	briefed.mu.Lock()
 	bare.mu.Lock()
@@ -793,6 +818,7 @@ func TestMoveAnswersWithTheVersionThatShowsIt(t *testing.T) {
 		{"/api/replan", `{"repo":"app","id":"a-1","seen":"h1"}`, 200},
 		{"/api/takeback", `{"repo":"app","id":"a-1"}`, 200},
 		{"/api/later", `{"repo":"app","id":"a-1","seen":"h1"}`, 200},
+		{"/api/goal", `{"repo":"app","id":"export","done":true}`, 200},
 	} {
 		t.Run(tt.path+" "+strconv.Itoa(tt.code), func(t *testing.T) {
 			want++
