@@ -70,7 +70,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 	cmd := strings.Fields(text + " ")[0]
 	switch cmd {
 	case "/status":
-		reply(Status(ctx, d.Global, d.Control, d.Repos, d.Now()))
+		reply(Status(ctx, d.Global(), d.Control, d.Repos, d.Now()))
 		return
 	case "/pause":
 		reply(Pause(d.Control, d.Repos, true))
@@ -428,7 +428,7 @@ func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) stri
 	if len(limits) > 0 {
 		state += "; " + strings.Join(limits, ", ")
 	}
-	return fmt.Sprintf("factory: %s, cap %d, auto-merge %v\n", state, c.Cap, g.AutoMerge)
+	return fmt.Sprintf("factory: %s, cap %d, auto-merge %v\n", state, g.Cap, g.AutoMerge)
 }
 
 // status writes the repo's beads in the pipeline to w and returns what

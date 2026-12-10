@@ -64,7 +64,7 @@ const (
 // is RetroEvery old. The newest retro marker on the retro's beads says when
 // that was.
 func (d *Dispatcher) maybeRetro(ctx context.Context) {
-	if d.Global.RetroIssues == "" {
+	if d.Global().RetroIssues == "" {
 		return
 	}
 	s := &d.retro
@@ -127,11 +127,11 @@ func (d *Dispatcher) retroTarget(ctx context.Context) (*Repo, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s slug: %w", r.Name, err)
 		}
-		if strings.EqualFold(slug, d.Global.RetroIssues) {
+		if strings.EqualFold(slug, d.Global().RetroIssues) {
 			return r, nil
 		}
 	}
-	return nil, fmt.Errorf("no registered repo is %s, retro_issues", d.Global.RetroIssues)
+	return nil, fmt.Errorf("no registered repo is %s, retro_issues", d.Global().RetroIssues)
 }
 
 func (d *Dispatcher) retroBacklog(target *Repo) RetroBacklog {
@@ -187,7 +187,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	// window still gives context but only what came since is new.
 	since := now.Add(-pipeline.RetroWindow)
 	var repos []pipeline.RetroRepo
-	model := target.Cfg.Models.Plan.First()
+	model := target.Config().Models.Plan.First()
 	for _, r := range d.Repos {
 		evs, err := events.Read(events.Path(r.Path))
 		if err != nil {
@@ -218,7 +218,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	acts, dropped, err := pipeline.PlanRetro(answer, items, rbs, d.Global.RetroIssues, now)
+	acts, dropped, err := pipeline.PlanRetro(answer, items, rbs, d.Global().RetroIssues, now)
 	if err != nil {
 		return time.Time{}, err
 	}

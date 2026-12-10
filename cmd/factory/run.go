@@ -62,8 +62,8 @@ func run(ctx context.Context) error {
 	}
 	ws.Logf = func(format string, a ...any) { fmt.Printf("factory: "+format+"\n", a...) }
 	d.Workspace = ws
-	c, _ := config.LoadControl()
-	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
+	d.ConfigFile = config.GlobalPath()
+	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), g.Cap, g.AutoMerge)
 	return d.Run(ctx)
 }
 
@@ -75,7 +75,11 @@ func signedIn(ctx context.Context, ws *dispatch.DockerWorkspace, c config.Contai
 	if len(providers) == 0 {
 		return nil
 	}
-	image, err := ws.Image(ctx, repos[0])
+	err := repos[0].LoadRules(ctx) // the image is built from the default branch
+	var image string
+	if err == nil {
+		image, err = ws.Image(ctx, repos[0])
+	}
 	if err != nil {
 		// Runs would fail on the same build, and say so; the sign-ins
 		// can wait for an image that builds.

@@ -357,7 +357,7 @@ func adopt(ctx context.Context, r *Repo, branch, id, title, description, accepta
 	}
 	body := fmt.Sprintf("Bead: %s — %s\n\n%s\n\n## Acceptance criteria (inferred from the branch)\n%s", id, title,
 		strings.TrimSpace(description), acceptance)
-	return r.GH.CreatePR(ctx, branch, r.Cfg.Repo.DefaultBranch, title, body)
+	return r.GH.CreatePR(ctx, branch, r.Branch(), title, body)
 }
 
 // ReadyBeads lists the ready Backlog beads not yet queued, with the risks

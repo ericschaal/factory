@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/gitx"
@@ -33,7 +32,7 @@ func (g *headGitHub) Checks(context.Context, string) (*github.Commit, error) {
 func TestMainChecksAgeFromFirstSeen(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	gh := &headGitHub{head: github.Commit{Oid: "a", CommittedAt: now.Add(-3 * time.Hour)}}
-	r := &Repo{Name: "demo", Cfg: config.DefaultRepo(), GH: gh}
+	r := testRepo(&Repo{Name: "demo", GH: gh}, defaultRepo())
 	age := func(at time.Time) time.Duration {
 		t.Helper()
 		_, _, a, err := r.mainChecks(context.Background(), at)
@@ -65,8 +64,8 @@ func TestMainChecksAgeFromFirstSeen(t *testing.T) {
 // whose CI failed, and skips them when CI passed.
 func TestObserveSetsBaseAheadOnFailedCI(t *testing.T) {
 	dir, _, _, gh := repoBehindMain(t, "t-1")
-	cfg := config.DefaultRepo()
-	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
+	cfg := defaultRepo()
+	r := testRepo(&Repo{Name: "demo", Path: dir, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, cfg)
 
 	for _, c := range []struct {
 		name      string

@@ -27,11 +27,8 @@ type ImplementInput struct {
 	Failed []CIFailed `json:"failed,omitempty"`
 	Merge  string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
 	Answer string     `json:"answer,omitempty"`
-	Test   string     `json:"test"`  // the repo's test command
-	Setup  string     `json:"setup"` // the repo's setup command
-	// NewClone: the clone was made for this run, so the run runs Setup first.
-	NewClone bool   `json:"new_clone,omitempty"`
-	Rules    string `json:"rules,omitempty"`
+	Test   string     `json:"test"` // the repo's test command
+	Rules  string     `json:"rules,omitempty"`
 	// HandUp: the run may hand the bead up to the advanced models.
 	HandUp bool `json:"hand_up,omitempty"`
 	// HandedUp is why the run before handed the bead up to this run's models.
@@ -376,12 +373,6 @@ func (in ImplementInput) briefSetting(b *strings.Builder) {
 	}
 	if l := limitLine(in.Limit, "A run that reaches it is stopped, and the next run continues from what you left in the worktree."); l != "" {
 		b.WriteString("- " + l)
-	}
-	switch {
-	case in.Setup != "" && in.NewClone:
-		fmt.Fprintf(b, "- Setup: this clone is new and not set up. Run `%s` in it first, before anything else. Like every command of yours it runs in your container; if it fails there, say so in your result rather than work around it.\n", in.Setup)
-	case in.Setup != "":
-		fmt.Fprintf(b, "- Setup: an earlier run ran `%s` in this clone. Run it again only if the build or the tests miss something it installs.\n", in.Setup)
 	}
 }
 

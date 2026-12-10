@@ -91,8 +91,8 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	n := pipeline.RefineNow{
 		Fetched:  fetched,
-		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
-		FreeSlot: d.hasFreeSlot(r, ctrl),
+		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		FreeSlot: d.hasFreeSlot(r),
 		Forced:   slices.Contains(ctrl.Refine, r.Name),
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
@@ -110,7 +110,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		d.logf("%s: refinement: %v", r.Name, err)
 		return nil
 	}
-	slots := min(ctrl.Cap, d.Global.RepoCap)
+	slots := min(d.Global().Cap, d.Global().RepoCap)
 	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots, briefPrint(brief)), pipeline.QueueRoom(all, slots)
 	if !pipeline.RefineDue(n) {
 		return nil
@@ -122,7 +122,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 // tick's starts. took is who took a slot the round and a new build both
 // wanted: a build's turn is recorded, so the round goes next, even across a
 // restart.
-func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, due *dueRound, took pipeline.SlotTurn) {
+func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, took pipeline.SlotTurn) {
 	if due == nil {
 		return
 	}
@@ -130,7 +130,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.noteRefine(r, events.Event{Event: events.RefineWaited})
 		return
 	}
-	if d.planningCount(r) > 0 || !d.hasFreeSlot(r, ctrl) {
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) {
 		return
 	}
 	// Refinement judges beads against the code, so it reads origin's default
@@ -185,7 +185,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	d.noteRefine(r, ev)
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
-		d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
+		d.pauseForLimit(r.Config().Models.Plan.First(), limit)
 	}
 	if failure != "" {
 		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
@@ -212,7 +212,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
-	model := r.Cfg.Models.Plan.First()
+	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {

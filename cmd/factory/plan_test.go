@@ -152,8 +152,8 @@ func TestPlanSessionRunsInAFreshCloneOfOrigin(t *testing.T) {
 	before := git(lead, "show-ref", "--heads") + "\n" + git(lead, "rev-parse", "HEAD") + "\n" + git(lead, "status", "--porcelain")
 
 	cfg := &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:m"}}}
-	cfg.Repo.DefaultBranch = "main"
 	r := dispatch.NewRepo(lead, cfg)
+	r.SetFacts(dispatch.Facts{Branch: "main"})
 	be := &recordingBackend{}
 	backends := map[string]agent.Backend{"claude": be}
 	var during string

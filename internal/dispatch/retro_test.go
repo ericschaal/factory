@@ -107,7 +107,7 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeBacklog, *askBacke
 			t.Fatal(err)
 		}
 		tr.slugs[path] = "o/" + name
-		r := &Repo{Name: name, Path: path, Cfg: config.DefaultRepo(), Log: events.Open(path, name)}
+		r := testRepo(&Repo{Name: name, Path: path, Log: events.Open(path, name)}, defaultRepo())
 		if err := r.Log.Add(events.Event{Time: now.Add(-2 * time.Hour), Bead: name + "-1", Title: name + " secret title", Event: events.Escalated, Detail: "why it asked"}); err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +204,7 @@ func TestRetro(t *testing.T) {
 
 func TestRetroOff(t *testing.T) {
 	d, _, _, _ := retroRig(t, "")
-	d.Global.RetroIssues = ""
+	d.Global().RetroIssues = ""
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
 	if d.Tracker.(*fakeTracker).reads != 0 {
@@ -215,7 +215,7 @@ func TestRetroOff(t *testing.T) {
 // A retro_issues no registered repo matches files nothing and waits.
 func TestRetroNoTarget(t *testing.T) {
 	d, bl, be, clock := retroRig(t, `{"findings":[]}`)
-	d.Global.RetroIssues = "o/elsewhere"
+	d.Global().RetroIssues = "o/elsewhere"
 	d.maybeRetro(context.Background())
 	d.retro.wg.Wait()
 	if len(be.prompts) != 0 || len(bl.specs) != 0 || !d.retro.next.Equal(clock.Now().Add(retroRetry)) {

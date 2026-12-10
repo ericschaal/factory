@@ -332,7 +332,7 @@ func (w *DockerWorkspace) Image(ctx context.Context, r *Repo) (string, error) { 
 // the same repo and head wait for one build; a failed build is tried again
 // by the next caller.
 func (w *DockerWorkspace) image(ctx context.Context, r *Repo) (string, error) {
-	head, err := r.Git.Head(ctx, "refs/remotes/origin/"+r.Cfg.Repo.DefaultBranch)
+	head, err := r.Git.Head(ctx, "refs/remotes/origin/"+r.Branch())
 	if err != nil {
 		return "", err
 	}

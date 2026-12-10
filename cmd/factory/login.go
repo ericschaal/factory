@@ -37,6 +37,9 @@ func (c loginCmd) Run(ctx context.Context) error {
 		return fmt.Errorf("pinning the docker context: %w", err)
 	}
 	ws := dispatch.NewDockerWorkspace(g.Containers)
+	if err := repos[0].LoadRules(ctx); err != nil {
+		return fmt.Errorf("reading %s's default branch from GitHub, to build the image the login runs in: %w", repos[0].Name, err)
+	}
 	image, err := ws.Image(ctx, repos[0])
 	if err != nil {
 		return fmt.Errorf("building the image the login runs in: %w", err)
@@ -230,7 +233,7 @@ func isTerminal(f *os.File) bool {
 func repoConfigs(repos []*dispatch.Repo) []*config.Repo {
 	cfgs := make([]*config.Repo, 0, len(repos))
 	for _, r := range repos {
-		cfgs = append(cfgs, r.Cfg)
+		cfgs = append(cfgs, r.Config())
 	}
 	return slices.Clip(cfgs)
 }

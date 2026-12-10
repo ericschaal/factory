@@ -24,9 +24,9 @@ func load(withPlugin bool) (*config.Global, []*dispatch.Repo, error) {
 	}
 	var repos []*dispatch.Repo
 	for _, e := range g.Repos {
-		cfg, err := config.LoadRepo(e.Path)
+		cfg, err := g.Repo(e.Path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", e.Path, err)
+			return nil, nil, err
 		}
 		r := dispatch.NewRepo(e.Path, cfg)
 		r.Mirror = filepath.Join(g.Containers.Mirrors, r.Name)
@@ -119,20 +119,33 @@ func contains(r *dispatch.Repo, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// cwdRepo is the repo of the current directory and its factory config.
-func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
+// cwdRepo is the registered repo of the current directory, with what
+// GitHub says of it.
+func cwdRepo(ctx context.Context) (*dispatch.Repo, error) {
 	wd, err := os.Getwd()
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	out, err := exec.CommandContext(ctx, "git", "-C", wd, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		return "", nil, fmt.Errorf("not in a git checkout")
+		return nil, fmt.Errorf("not in a git checkout")
 	}
-	repo := strings.TrimSpace(string(out))
-	cfg, err := config.LoadRepo(repo)
+	return repoAt(ctx, strings.TrimSpace(string(out)))
+}
+
+// repoAt is the registered repo at path, with what GitHub says of it.
+func repoAt(ctx context.Context, path string) (*dispatch.Repo, error) {
+	g, err := config.LoadGlobal()
 	if err != nil {
-		return "", nil, fmt.Errorf("%s has no usable .factory/config.toml (run factory init): %w", repo, err)
+		return nil, err
 	}
-	return repo, cfg, nil
+	cfg, err := g.Repo(path)
+	if err != nil {
+		return nil, err
+	}
+	r := dispatch.NewRepo(path, cfg)
+	if err := r.LoadRules(ctx); err != nil {
+		return nil, fmt.Errorf("reading %s's default branch and its rules from GitHub: %w", r.Name, err)
+	}
+	return r, nil
 }

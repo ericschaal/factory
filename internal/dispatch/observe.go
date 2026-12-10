@@ -19,7 +19,7 @@ import (
 // leaves State empty, so red PRs wait; the lead hears of it once a day per
 // error. It returns main's checks and the age of its head.
 func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.Duration) {
-	branch := r.Cfg.Repo.DefaultBranch
+	branch := r.Branch()
 	ci, head, age, err := r.mainChecks(ctx, d.Now())
 	if err != nil {
 		d.logf("%s: checks on %s: %v", r.Name, branch, err)
@@ -60,7 +60,7 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 // mainChecks reads the default branch's head, judges its checks and gives
 // the head's age at now (pipeline.MainHeadAge).
 func (r *Repo) mainChecks(ctx context.Context, now time.Time) (github.CI, *github.Commit, time.Duration, error) {
-	c, err := r.GH.Checks(ctx, r.Cfg.Repo.DefaultBranch)
+	c, err := r.GH.Checks(ctx, r.Branch())
 	if err != nil {
 		return github.CI{}, nil, 0, err
 	}
@@ -68,7 +68,7 @@ func (r *Repo) mainChecks(ctx context.Context, now time.Time) (github.CI, *githu
 	age, seen := pipeline.MainHeadAge(r.mainHead, c.Oid, c.CommittedAt, now)
 	r.mainHead = seen
 	r.mainMu.Unlock()
-	return github.Evaluate(c.Checks, r.Cfg.Repo.RequiredChecks), c, age, nil
+	return github.Evaluate(c.Checks, r.RequiredChecks()), c, age, nil
 }
 
 // observe gathers one bead's View: its state, and for beads past
@@ -95,11 +95,11 @@ func (r *Repo) observe(ctx context.Context, b *beads.Bead, withPR bool) (pipelin
 	if err != nil || v.PR == nil {
 		return v, err
 	}
-	v.CI = github.Evaluate(v.PR.Checks, r.Cfg.Repo.RequiredChecks)
+	v.CI = github.Evaluate(v.PR.Checks, r.RequiredChecks())
 	if v.PR.State != github.PROpen {
 		return v, nil
 	}
-	base := "origin/" + r.Cfg.Repo.DefaultBranch
+	base := "origin/" + r.Branch()
 	head := v.PR.HeadRefOid
 	if !r.Git.Exists(ctx, head) {
 		return v, fmt.Errorf("PR head %s: %w", head, pipeline.ErrHeadNotFetched)

@@ -59,21 +59,6 @@ func setPaused(paused bool) error {
 	return nil
 }
 
-type capCmd struct {
-	N int `arg:"" help:"Maximum concurrent runs (0 or more)."`
-}
-
-func (c capCmd) Run() error {
-	if c.N < 0 {
-		return fmt.Errorf("cap must be a whole number ≥ 0")
-	}
-	if _, err := config.UpdateControl(func(ct *config.Control) { ct.Cap = c.N }); err != nil {
-		return err
-	}
-	fmt.Printf("Global cap set to %d.\n", c.N)
-	return nil
-}
-
 type answerCmd struct {
 	ID   string `arg:"" help:"Bead id."`
 	Text string `arg:"" help:"Your answer."`

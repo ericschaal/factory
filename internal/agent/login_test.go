@@ -103,9 +103,7 @@ func TestTokenLine(t *testing.T) {
 
 func TestUsed(t *testing.T) {
 	repo := func(implement ...string) *config.Repo {
-		c := config.DefaultRepo()
-		c.Models = config.Models{Implement: implement}
-		return c
+		return &config.Repo{Models: config.Models{Implement: implement}}
 	}
 	got := Used(repo("codex:gpt-6.2-sol"), repo("claude:claude-opus-5-5", "codex:x"))
 	if want := []string{"claude", "codex"}; !slices.Equal(got, want) {

@@ -314,16 +314,6 @@ func TestChecksAtMissingRef(t *testing.T) {
 	}
 }
 
-func TestRecentCheckNames(t *testing.T) {
-	gh, _ := newFake(t, map[string]string{"'pr list --state merged --limit 5 --json statusCheckRollup'": `[
-	  {"statusCheckRollup":[{"__typename":"CheckRun","name":"go"},{"__typename":"StatusContext","context":"ci/legacy"}]},
-	  {"statusCheckRollup":[{"__typename":"CheckRun","name":"go"}]}]`})
-	names, err := gh.RecentCheckNames(ctx)
-	if err != nil || !reflect.DeepEqual(names, []string{"ci/legacy", "go"}) {
-		t.Fatalf("got %v %v", names, err)
-	}
-}
-
 // BranchRules reads the REST API through go-gh: route answers each GET by
 // path, and gh itself only names the repo.
 type route func(path string) (int, string)
