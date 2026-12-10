@@ -34,29 +34,37 @@ func TestFindRepo(t *testing.T) {
 	repos := []*dispatch.Repo{a, b, c}
 	errLocked := errors.New("database is locked")
 	errGone := errors.New("bd: executable file not found")
+	bead := sought{"bead", "B-123", ""}
+	goal := sought{"goal", "G-1", "'s brief"}
+	several := "is in several registered repos (a, b); run it inside the one you mean"
 	tests := []struct {
 		name   string
+		what   sought
 		wd     string
 		has    []*dispatch.Repo
 		failed map[*dispatch.Repo]error // repos whose lookup errs
 		want   *dispatch.Repo
-		err    string
+		err    string // the whole message
 	}{
-		{"cwd repo has the bead", "/src/a/sub", []*dispatch.Repo{a, b}, nil, a, ""},
-		{"cwd repo lacks it, another has it", "/src/a", []*dispatch.Repo{b}, nil, b, ""},
-		{"no repo has it", "/src/a", nil, nil, nil, "no registered repo has bead B-123"},
-		{"cwd outside every repo", "/elsewhere", []*dispatch.Repo{c}, nil, c, ""},
-		{"sibling directory sharing a prefix is outside", "/src/a..x", []*dispatch.Repo{a, b}, nil, nil, "a, b"},
-		{"subdirectory named like .. is inside", "/src/a/..x", []*dispatch.Repo{a, b}, nil, a, ""},
-		{"two other repos have it", "/elsewhere", []*dispatch.Repo{a, b}, nil, nil, "a, b"},
-		{"cwd repo's bd fails, no other has it", "/src/a", nil, map[*dispatch.Repo]error{a: errLocked}, nil, "repo a: database is locked"},
-		{"first failure wins", "/src/b", nil, map[*dispatch.Repo]error{a: errGone, b: errLocked}, nil, "repo b: database is locked"},
-		{"cwd repo's bd fails, another has it", "/src/a", []*dispatch.Repo{b}, map[*dispatch.Repo]error{a: errLocked}, b, ""},
-		{"another repo's bd fails, cwd repo has it", "/src/a", []*dispatch.Repo{a}, map[*dispatch.Repo]error{b: errLocked}, a, ""},
+		{"cwd repo has the bead", bead, "/src/a/sub", []*dispatch.Repo{a, b}, nil, a, ""},
+		{"cwd repo lacks it, another has it", bead, "/src/a", []*dispatch.Repo{b}, nil, b, ""},
+		{"no repo has it", bead, "/src/a", nil, nil, nil, "no registered repo has bead B-123"},
+		{"cwd outside every repo", bead, "/elsewhere", []*dispatch.Repo{c}, nil, c, ""},
+		{"sibling directory sharing a prefix is outside", bead, "/src/a..x", []*dispatch.Repo{a, b}, nil, nil, "bead B-123 " + several},
+		{"subdirectory named like .. is inside", bead, "/src/a/..x", []*dispatch.Repo{a, b}, nil, a, ""},
+		{"two other repos have it", bead, "/elsewhere", []*dispatch.Repo{a, b}, nil, nil, "bead B-123 " + several},
+		{"cwd repo's bd fails, no other has it", bead, "/src/a", nil, map[*dispatch.Repo]error{a: errLocked}, nil, "looking for bead B-123 in repo a: database is locked"},
+		{"first failure wins", bead, "/src/b", nil, map[*dispatch.Repo]error{a: errGone, b: errLocked}, nil, "looking for bead B-123 in repo b: database is locked"},
+		{"cwd repo's bd fails, another has it", bead, "/src/a", []*dispatch.Repo{b}, map[*dispatch.Repo]error{a: errLocked}, b, ""},
+		{"another repo's bd fails, cwd repo has it", bead, "/src/a", []*dispatch.Repo{a}, map[*dispatch.Repo]error{b: errLocked}, a, ""},
+		{"no repo's brief has the goal", goal, "/src/a", nil, nil, nil, "no registered repo's brief has goal G-1"},
+		{"a repo's brief fails to load", goal, "/src/a", nil, map[*dispatch.Repo]error{a: errLocked}, nil, "looking for goal G-1 in repo a: database is locked"},
+		{"two repos' briefs have the goal", goal, "/elsewhere", []*dispatch.Repo{a, b}, nil, nil, "goal G-1 " + several},
+		{"another repo's brief has the goal", goal, "/src/a", []*dispatch.Repo{b}, nil, b, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := findRepo(tt.wd, repos, "B-123", func(r *dispatch.Repo) (bool, error) {
+			got, err := findRepo(tt.wd, repos, tt.what, func(r *dispatch.Repo) (bool, error) {
 				if err := tt.failed[r]; err != nil {
 					return false, err
 				}
@@ -65,8 +73,8 @@ func TestFindRepo(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("findRepo = %v, want %v", got, tt.want)
 			}
-			if (err != nil) != (tt.err != "") || err != nil && !strings.Contains(err.Error(), tt.err) {
-				t.Errorf("findRepo error = %v, want one containing %q", err, tt.err)
+			if (err != nil) != (tt.err != "") || err != nil && err.Error() != tt.err {
+				t.Errorf("findRepo error = %v, want %q", err, tt.err)
 			}
 		})
 	}

@@ -83,6 +83,7 @@ const (
 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
 	AuditStarted    = "audit.started"  // a code audit started
 	AuditEnded      = "audit.ended"    // it ended; Detail is the commit it read, or why it failed
+	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
 )
 
 // Event is one line of the log.

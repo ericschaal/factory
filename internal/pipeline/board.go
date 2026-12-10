@@ -653,6 +653,7 @@ var said = map[string]string{
 	events.RefineMove: "Refined", events.RefineEnded: "Refinement ended", events.RefineNotes: "Refinement notes",
 	events.ReplanAsked: "Sent to the planner", events.ReplanStarted: "The planner started", events.BeadParked: "Not now",
 	events.ReplanEnded: "The planner ended", events.RunProblem: "The run reported a problem",
+	events.BugEscaped: "Traced to a merged PR",
 }
 
 // History is a bead's events, in the lead's words, and its comments, newest
