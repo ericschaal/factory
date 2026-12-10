@@ -105,7 +105,8 @@ The brief says why the bead is back:
   says so. The dispatcher reruns the failed jobs first and
   files a bead for the flake only if the rerun passes; if it fails again,
   the bead comes back to you, unless every check that failed is in
-  `on_base`: then the PR waits for the base branch to move. When the base branch had moved on, the brief
+  `on_base`: then the PR waits for the base branch to move, as it does
+  when those checks cannot be rerun. When the base branch had moved on, the brief
   also says the dispatcher merged it in: run the tests first, since a
   failure the base has fixed is gone, and return `done` rather than
   `flaky`, so CI runs on the merged head. Never ask the lead to update the

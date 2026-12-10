@@ -264,7 +264,7 @@ func rerunJobs(v View) View {
 }
 
 // A PR-only check the author showed fails the same on the untouched base
-// fails again after the rerun: the PR waits at CI instead of going back to
+// fails again after the rerun, or cannot be rerun: the PR waits at CI instead of going back to
 // an author who could only say so again. A failure outside that claim, or a
 // base that moved on green, still goes the usual way.
 func TestOnBaseFailsAgain(t *testing.T) {
@@ -273,6 +273,7 @@ func TestOnBaseFailsAgain(t *testing.T) {
 	lint.Name = "lint"
 	both := func(v View) View { v.CI.Failed = append(v.CI.Failed, lint); return v }
 	behind := func(v View) View { v.BaseAhead = true; return v }
+	external := func(v View) View { v.CI.Failed[0].DetailsURL = "https://ci.example.com/build/1"; return v }
 	cases := []struct {
 		name string
 		v    View
@@ -282,6 +283,9 @@ func TestOnBaseFailsAgain(t *testing.T) {
 		{"not on the base, failed again: author", rerunJobs(ciView("FAILURE", authorRec("h1", "flaky: "+macos), flakyRerun())), "Move:stage:changes"},
 		{"on the base, before the rerun: rerun", ciView("FAILURE", onBase), "Rerun:flaky"},
 		{"another check failed too: author", both(rerunJobs(ciView("FAILURE", authorRec("h1", "flaky: "+macos+" | lint", "on_base: "+macos), flakyRerun()))), "Move:stage:changes"},
+		{"external status on the base, no Actions run: waits at CI", external(ciView("FAILURE", onBase)), "Wait"},
+		{"external status not on the base: author", external(ciView("FAILURE", authorRec("h1", "flaky: "+macos))), "Move:stage:changes"},
+		{"external status on the base, base moved on green: update", behind(external(ciView("FAILURE", onBase))), "UpdateBranch"},
 		{"on the base, base moved on green: update", behind(rerunJobs(ciView("FAILURE", onBase, flakyRerun()))), "UpdateBranch"},
 	}
 	for _, c := range cases {
