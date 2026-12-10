@@ -138,11 +138,13 @@ const (
 	droppedPrefix     = "Dropped: "
 	mergedPrefix      = "Merged in "
 	alreadyDonePrefix = "Already done: "
+	cannotReproPrefix = "Cannot reproduce: "
 )
 
 // The bead.closed details of a bead an implement run closed.
 const (
-	ClosedAlreadyDone = "already done"
+	ClosedAlreadyDone     = "already done"
+	ClosedCannotReproduce = "cannot reproduce"
 )
 
 // DroppedReason is the close reason of a bead dropped for why.
@@ -152,6 +154,12 @@ func DroppedReason(why string) string { return droppedPrefix + why }
 // the base branch, citing evidence.
 func AlreadyDoneReason(evidence string) string {
 	return alreadyDonePrefix + strings.TrimSpace(evidence)
+}
+
+// CannotReproduceReason is the close reason of a bug an implement run could
+// not reproduce, saying what it tried.
+func CannotReproduceReason(tried string) string {
+	return cannotReproPrefix + strings.TrimSpace(tried)
 }
 
 // MergedReason is the close reason of a bead whose PR url merged as sha

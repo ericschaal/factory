@@ -39,6 +39,7 @@ type ReviewInput struct {
 type Bead struct {
 	ID          string `json:"id"`
 	Title       string `json:"title"`
+	Type        string `json:"type,omitempty"` // bug, task, feature, chore, epic
 	Description string `json:"description"`
 	Design      string `json:"design"`
 }
@@ -347,6 +348,9 @@ func (in ReviewInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
 	fmt.Fprintf(&b, "- Round %d of %d.\n", in.Round, in.MaxRounds)
+	if in.Bead.Type != "" {
+		fmt.Fprintf(&b, "- Bead type: %s.\n", in.Bead.Type)
+	}
 	fmt.Fprintf(&b, "- PR #%d %q: %s\n", in.PR.Number, in.PR.Title, in.PR.URL)
 	fmt.Fprintf(&b, "- Head under review: %s, on base %s. It is checked out in the working directory %s, on a branch of its own.\n", in.PR.Head, in.PR.Base, in.Worktree)
 	fmt.Fprintf(&b, "- CI: every required check passed at the head (%s).\n", strings.Join(in.Checks, ", "))

@@ -45,14 +45,16 @@ type ImplementInput struct {
 
 // Implement outcomes. OutcomeAdvanced hands a bead up to the advanced models.
 // OutcomeReshape sends a stale spec back to refinement. OutcomeAlreadyDone
-// closes a bead whose work is already on the base branch.
+// closes a bead whose work is already on the base branch, and
+// OutcomeCannotReproduce a bug the run could not reproduce.
 const (
-	OutcomeDone        = "done"
-	OutcomeFlaky       = "flaky"
-	OutcomeEscalate    = "escalate"
-	OutcomeAdvanced    = "advanced"
-	OutcomeReshape     = "reshape"
-	OutcomeAlreadyDone = "already-done"
+	OutcomeDone            = "done"
+	OutcomeFlaky           = "flaky"
+	OutcomeEscalate        = "escalate"
+	OutcomeAdvanced        = "advanced"
+	OutcomeReshape         = "reshape"
+	OutcomeAlreadyDone     = "already-done"
+	OutcomeCannotReproduce = "cannot-reproduce"
 )
 
 // CIFailed is one failed check at the PR head.
@@ -64,21 +66,22 @@ type CIFailed struct {
 
 // Implement is an implement run's result.
 type Implement struct {
-	Outcome     string         `json:"outcome" enum:"done,flaky,escalate,advanced,reshape,already-done" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required). reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement (reshape required). already-done: before a PR is open, the base branch already does what the bead asks (already_done required)."`
-	Title       string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
-	Summary     string         `json:"summary" desc:"Two or three lines: what changed and why."`
-	Criteria    []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
-	Derived     []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
-	Choices     []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
-	Answers     []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
-	Tested      string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
-	Flaky       *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
-	Question    *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
-	Advanced    string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
-	Reshape     string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
-	AlreadyDone string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
-	Discovered  []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
-	Notes       string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
+	Outcome         string         `json:"outcome" enum:"done,flaky,escalate,advanced,reshape,already-done,cannot-reproduce" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required). reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement (reshape required). already-done: before a PR is open, the base branch already does what the bead asks (already_done required). cannot-reproduce: before a PR is open, a bug bead whose bug you could not reproduce (cannot_reproduce required)."`
+	Title           string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
+	Summary         string         `json:"summary" desc:"Two or three lines: what changed and why."`
+	Criteria        []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
+	Derived         []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
+	Choices         []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
+	Answers         []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
+	Tested          string         `json:"tested" desc:"The full sha of the commit at which the test command passed, in this run. Empty unless done."`
+	Flaky           *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
+	Question        *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
+	Advanced        string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
+	Reshape         string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
+	AlreadyDone     string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
+	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Only with outcome cannot-reproduce: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there."`
+	Discovered      []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
+	Notes           string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
 	Problem
 }
 
@@ -139,6 +142,9 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	if (r.Outcome == OutcomeAlreadyDone) != (strings.TrimSpace(r.AlreadyDone) != "") {
 		addf(&errs, "/already_done: give the evidence (a commit, or a file and line) with outcome already-done, and only then")
 	}
+	if (r.Outcome == OutcomeCannotReproduce) != (strings.TrimSpace(r.CannotReproduce) != "") {
+		addf(&errs, "/cannot_reproduce: say what you tried with outcome cannot-reproduce, and only then")
+	}
 	switch r.Outcome {
 	case OutcomeDone:
 		r.checkDone(in, wt, &errs)
@@ -156,6 +162,13 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	case OutcomeAlreadyDone:
 		if in.PR != nil {
 			addf(&errs, "/outcome: already-done is only before a PR is open; PR #%d is open, so escalate with then: close if it should be closed", in.PR.Number)
+		}
+	case OutcomeCannotReproduce:
+		if in.Bead.Type != "bug" {
+			addf(&errs, "/outcome: cannot-reproduce is only for a bead of type bug, not %q; finish it, or escalate", in.Bead.Type)
+		}
+		if in.PR != nil {
+			addf(&errs, "/outcome: cannot-reproduce is only before a PR is open; PR #%d is open, so escalate with then: close if it should be closed", in.PR.Number)
 		}
 	case OutcomeFlaky:
 		r.checkFlaky(in, wt, &errs)
@@ -333,6 +346,9 @@ func (in ImplementInput) Brief() string {
 // briefSetting is the brief's list of where and how the run works.
 func (in ImplementInput) briefSetting(b *strings.Builder) {
 	fmt.Fprintf(b, "- Mode: %s.\n", in.Mode)
+	if in.Bead.Type != "" {
+		fmt.Fprintf(b, "- Bead type: %s.\n", in.Bead.Type)
+	}
 	fmt.Fprintf(b, "- Worktree: %s, your own clone of the repository, on branch %s (base %s), at %s. Work only there, and commit there: the dispatcher takes the branch from it.\n", in.Worktree, in.Branch, in.Base, in.Start)
 	if m := oneLine(in.StoppedModel); m != "" {
 		fmt.Fprintf(b, "- A run on %s was stopped before it finished; its commits and uncommitted edits are in the worktree. Check them (`git status`, `git log`) rather than starting over.\n", m)

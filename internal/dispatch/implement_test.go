@@ -326,3 +326,33 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyImplementCannotReproduce(t *testing.T) {
+	const tried = "ran the steps on main at a86ccf8: the list paginates at 20"
+	d, r, ws, _, logFile := applyEnv(t, "exit 0")
+	if err := ws.Make(context.Background(), beadWS(r, "b-4")); err != nil {
+		t.Fatal(err)
+	}
+	lr := &liveRun{id: "factory-r5", repo: r,
+		bead:    &beads.Bead{ID: "b-4", Title: "List ignores --limit", Type: "bug", Labels: []string{beads.StageImplement}},
+		start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
+		started: d.Now().Add(-time.Minute)}
+	j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-4", Type: "bug"}},
+		out: contract.Implement{Outcome: contract.OutcomeCannotReproduce, CannotReproduce: tried}}
+	if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), "close b-4 --reason Cannot reproduce: "+tried) {
+		t.Errorf("bd calls lack close with what was tried:\n%s", calls)
+	}
+	if ws.exists(beadWS(r, "b-4")) {
+		t.Errorf("workspace not removed on cannot-reproduce")
+	}
+	if !r.Log.Seen("b-4", events.BeadClosed, pipeline.ClosedCannotReproduce) {
+		t.Errorf("no bead.closed (cannot reproduce) event logged")
+	}
+}
