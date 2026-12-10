@@ -51,7 +51,7 @@ func TestE2EBoardAnswersAQuestion(t *testing.T) {
 	t.Run("an option", func(t *testing.T) {
 		id := h.bead("Option", "a.txt", "a\n")
 		qid := ask(id, pipeline.State{})
-		d, err := board.Bead(h.ctx, id)
+		d, err := board.Bead(h.ctx, id, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestE2EBoardAnswersAQuestion(t *testing.T) {
 		if b.Status != "open" || b.Has(beads.NeedsHuman) || !strings.Contains(st.Answer, "Drop v1") {
 			t.Errorf("after B: status %s, labels %v, answer %q", b.Status, b.Labels, st.Answer)
 		}
-		if d, _ := board.Bead(h.ctx, id); d.Question != nil {
+		if d, _ := board.Bead(h.ctx, id, nil); d.Question != nil {
 			t.Errorf("an answered question is still shown: %+v", d.Question)
 		}
 	})
@@ -147,19 +147,66 @@ esac
 		t.Errorf("b-2 = %+v", b2)
 	}
 
-	d1, err := board.Bead(t.Context(), "b-1")
+	d1, err := board.Bead(t.Context(), "b-1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(d1.WaitsOn) != 0 || !slices.Equal(d1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
 		t.Errorf("detail b-1 links = waitsOn:%+v unlocks:%+v", d1.WaitsOn, d1.Unlocks)
 	}
-	d2, err := board.Bead(t.Context(), "b-2")
+	d2, err := board.Bead(t.Context(), "b-2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(d2.WaitsOn, []pipeline.Ref{{ID: "b-1", Title: "First"}}) || len(d2.Unlocks) != 0 {
 		t.Errorf("detail b-2 links = waitsOn:%+v unlocks:%+v", d2.WaitsOn, d2.Unlocks)
+	}
+}
+
+// A panel for a bead the board has read takes its links and its epic's title
+// from that read, and lists no beads.
+func TestBoardBeadFromBoardReadWithFakeBD(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	calls := filepath.Join(dir, "calls")
+	t.Setenv("CALLS", calls)
+	script := `#!/bin/sh
+echo "$*" >> "$CALLS"
+call=$1
+case " $* " in *" --parent "*) call=children ;; esac
+case "$call" in
+  show) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+  comments|children) echo '[]' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+	seen := &pipeline.BoardBead{
+		ID: "b-2", Epic: "The epic",
+		WaitsOn: []pipeline.Ref{{ID: "b-1", Title: "First"}},
+		Unlocks: []pipeline.Ref{{ID: "b-3", Title: "Third"}},
+	}
+	d, err := board.Bead(t.Context(), "b-2", seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.WaitsOn, seen.WaitsOn) || !slices.Equal(d.Unlocks, seen.Unlocks) {
+		t.Errorf("links = waitsOn:%+v unlocks:%+v; want the board's", d.WaitsOn, d.Unlocks)
+	}
+	if d.Parent == nil || *d.Parent != (pipeline.Ref{ID: "b-epic", Title: "The epic"}) {
+		t.Errorf("parent = %+v; want b-epic titled from the board", d.Parent)
+	}
+	out, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if strings.HasPrefix(c, "list") && !strings.Contains(c, "--parent") || strings.HasPrefix(c, "show b-epic") {
+			t.Errorf("bd %s; want no listing and no read of the parent", c)
+		}
 	}
 }
 
@@ -198,7 +245,7 @@ func TestE2EBoardDeps(t *testing.T) {
 	if b := byID[second]; !slices.Equal(b.WaitsOn, []pipeline.Ref{{ID: first, Title: "First"}}) || len(b.Unlocks) != 0 {
 		t.Errorf("second = %+v", b)
 	}
-	d, err := board.Bead(h.ctx, second)
+	d, err := board.Bead(h.ctx, second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,7 +844,7 @@ esac
 
 	t.Run("all read", func(t *testing.T) {
 		t.Setenv("FAIL", "")
-		d, err := board.Bead(t.Context(), "b-1")
+		d, err := board.Bead(t.Context(), "b-1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -808,7 +855,7 @@ esac
 	for _, call := range []string{"show", "list", "children", "comments"} {
 		t.Run(call+" fails", func(t *testing.T) {
 			t.Setenv("FAIL", call)
-			if _, err := board.Bead(t.Context(), "b-1"); err == nil {
+			if _, err := board.Bead(t.Context(), "b-1", nil); err == nil {
 				t.Errorf("no error when bd %s fails", call)
 			}
 		})
@@ -917,41 +964,62 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 		{"epic with a closed child", epic, "", []string{shipped, open}, 0, 0, 0},
 		{"closed epic", doneEpic, "", []string{doneChild}, 0, 0, 0},
 	}
+	// The panel reads the same with the board's read of the bead as without.
+	onBoard, err := readBeads(h.ctx, board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := func(id string) *pipeline.BoardBead {
+		for i := range onBoard {
+			if onBoard[i].ID == id {
+				return &onBoard[i]
+			}
+		}
+		return nil
+	}
+	if seen(open) == nil || seen(waiter) == nil || seen(doneChild) == nil {
+		t.Fatalf("board %+v lacks a bead", onBoard)
+	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := board.Bead(h.ctx, c.id)
-			if err != nil {
-				t.Fatal(err)
+		for src, s := range map[string]*pipeline.BoardBead{"no board read": nil, "board read": seen(c.id)} {
+			if src == "board read" && s == nil {
+				continue
 			}
-			want := full(c.id)
-			if got.Parent == nil && c.parent != "" || got.Parent != nil && got.Parent.Title != c.parent {
-				t.Errorf("parent = %+v; want title %q", got.Parent, c.parent)
-			}
-			if fmt.Sprint(got.Parent) != fmt.Sprint(want.Parent) {
-				t.Errorf("parent = %+v; full read %+v", got.Parent, want.Parent)
-			}
-			var kids []string
-			for _, r := range got.Children {
-				kids = append(kids, r.ID)
-			}
-			slices.Sort(kids)
-			slices.Sort(c.children)
-			if !slices.Equal(kids, c.children) {
-				t.Errorf("children = %v; want %v", kids, c.children)
-			}
-			if !slices.Equal(refs(got.Children), refs(want.Children)) {
-				t.Errorf("children = %+v; full read %+v", got.Children, want.Children)
-			}
-			if len(got.WaitsOn) != c.waitsOn || len(got.Unlocks) != c.unlocks {
-				t.Errorf("waits on %+v, unlocks %+v; want %d and %d", got.WaitsOn, got.Unlocks, c.waitsOn, c.unlocks)
-			}
-			if !slices.Equal(got.WaitsOn, want.WaitsOn) || !slices.Equal(got.Unlocks, want.Unlocks) {
-				t.Errorf("waits on %+v, unlocks %+v; full read %+v, %+v", got.WaitsOn, got.Unlocks, want.WaitsOn, want.Unlocks)
-			}
-			if len(got.History) != c.history || !slices.Equal(got.History, want.History) {
-				t.Errorf("history = %+v; full read %+v, want %d entries", got.History, want.History, c.history)
-			}
-		})
+			t.Run(c.name+"/"+src, func(t *testing.T) {
+				got, err := board.Bead(h.ctx, c.id, s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := full(c.id)
+				if got.Parent == nil && c.parent != "" || got.Parent != nil && got.Parent.Title != c.parent {
+					t.Errorf("parent = %+v; want title %q", got.Parent, c.parent)
+				}
+				if fmt.Sprint(got.Parent) != fmt.Sprint(want.Parent) {
+					t.Errorf("parent = %+v; full read %+v", got.Parent, want.Parent)
+				}
+				var kids []string
+				for _, r := range got.Children {
+					kids = append(kids, r.ID)
+				}
+				slices.Sort(kids)
+				slices.Sort(c.children)
+				if !slices.Equal(kids, c.children) {
+					t.Errorf("children = %v; want %v", kids, c.children)
+				}
+				if !slices.Equal(refs(got.Children), refs(want.Children)) {
+					t.Errorf("children = %+v; full read %+v", got.Children, want.Children)
+				}
+				if len(got.WaitsOn) != c.waitsOn || len(got.Unlocks) != c.unlocks {
+					t.Errorf("waits on %+v, unlocks %+v; want %d and %d", got.WaitsOn, got.Unlocks, c.waitsOn, c.unlocks)
+				}
+				if !slices.Equal(got.WaitsOn, want.WaitsOn) || !slices.Equal(got.Unlocks, want.Unlocks) {
+					t.Errorf("waits on %+v, unlocks %+v; full read %+v, %+v", got.WaitsOn, got.Unlocks, want.WaitsOn, want.Unlocks)
+				}
+				if len(got.History) != c.history || !slices.Equal(got.History, want.History) {
+					t.Errorf("history = %+v; full read %+v, want %d entries", got.History, want.History, c.history)
+				}
+			})
+		}
 	}
 }
 
@@ -977,7 +1045,7 @@ func TestE2EBoardBeadChildrenIgnoreListLimit(t *testing.T) {
 	open := file("Open child", "task", epic)
 	run(t, h.repo, "bd", "config", "set", "list.limit", "1")
 
-	got, err := BoardRepo(h.r).Bead(h.ctx, epic)
+	got, err := BoardRepo(h.r).Bead(h.ctx, epic, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1090,11 +1158,20 @@ func BenchmarkBoardRead(b *testing.B) {
 	}
 }
 
-// BenchmarkBoardBead reads one bead's panel in an embedded-mode repo.
+// BenchmarkBoardBead reads one bead's panel in an embedded-mode repo, with
+// the board's read of it, as the board opens a panel.
 func BenchmarkBoardBead(b *testing.B) {
 	r, id := embeddedBoard(b)
+	bs, err := readBeads(b.Context(), r)
+	if err != nil {
+		b.Fatal(err)
+	}
+	i := slices.IndexFunc(bs, func(x pipeline.BoardBead) bool { return x.ID == id })
+	if i < 0 {
+		b.Fatalf("%s is not on the board", id)
+	}
 	for b.Loop() {
-		if _, err := r.Bead(b.Context(), id); err != nil {
+		if _, err := r.Bead(b.Context(), id, &bs[i]); err != nil {
 			b.Fatal(err)
 		}
 	}

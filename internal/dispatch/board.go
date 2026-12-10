@@ -101,11 +101,13 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 }
 
 // Bead is one bead in full, with its history: its events and comments,
-// newest first. It reads the non-closed beads, which hold every link
-// BeadLinks draws, and only this bead's children and events, not the
-// closed beads or the rest of the log. Its bd calls run one after another,
-// like Read's (BenchmarkBoardBead), while the log is read beside them.
-func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
+// newest first. It reads only this bead, its children and its events, not
+// the closed beads or the rest of the log. Its links and its epic's title
+// come from seen, the board's last read of it; without one, it reads the
+// non-closed beads, which hold every link BeadLinks draws. Its bd calls run
+// one after another, like Read's (BenchmarkBoardBead), while the log is read
+// beside them.
+func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error) {
 	var (
 		evs   []events.Event
 		evErr error
@@ -113,7 +115,13 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	)
 	wg.Go(func() { evs, evErr = events.ReadBead(events.Path(b.Path), id) })
 	x, s, readErr := b.read(ctx, id)
-	open, listErr := b.BD.List(ctx, "open,in_progress,blocked,deferred", "")
+	var (
+		open    []beads.Bead
+		listErr error
+	)
+	if seen == nil {
+		open, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred", "")
+	}
 	kids, kidErr := b.BD.Children(ctx, id)
 	notes, noteErr := b.BD.Comments(ctx, id)
 	wg.Wait()
@@ -125,9 +133,13 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	builtin := strings.Split(beads.StatusAll, ",")
 	parent := ""
 	if x.Parent != "" {
-		if i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == x.Parent }); i >= 0 {
+		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == x.Parent })
+		switch {
+		case seen != nil && seen.Epic != "":
+			parent = seen.Epic
+		case i >= 0:
 			parent = open[i].Title
-		} else {
+		default:
 			switch p, err := b.BD.Show(ctx, x.Parent); {
 			case err == nil && slices.Contains(builtin, p.Status):
 				parent = p.Title
@@ -150,7 +162,11 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 		col = pipeline.ColDone
 	}
 	d := pipeline.Detail(x, col, s, now, func(string) string { return parent })
-	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, open)
+	if seen != nil {
+		d.WaitsOn, d.Unlocks = seen.WaitsOn, seen.Unlocks
+	} else {
+		d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, open)
+	}
 	d.Children = children
 	if dropFailed {
 		d.DropFailed = true

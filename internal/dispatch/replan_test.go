@@ -44,7 +44,7 @@ func TestE2EReplan(t *testing.T) {
 		t.Fatalf("filed: %q, labels %v", b.Description, b.Labels)
 	}
 	board := BoardRepo(h.r)
-	d, err := board.Bead(h.ctx, export)
+	d, err := board.Bead(h.ctx, export, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestE2EReplan(t *testing.T) {
 	}
 
 	t.Run("a replan that fails", func(t *testing.T) {
-		d, _ := board.Bead(h.ctx, imp)
+		d, _ := board.Bead(h.ctx, imp, nil)
 		if _, err := RequestReplan(h.ctx, h.r, imp, d.Hash, []pipeline.LeadAnswer{{Choice: "ok"}}, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +139,7 @@ func TestE2EReplan(t *testing.T) {
 		if b.Has(beads.Replan) || s.ReplanFailed == "" || !strings.Contains(s.Answer, "OK, as you recommend: CSV") || len(s.Planning) != 1 {
 			t.Errorf("failed: labels %v, state %+v", b.Labels, s)
 		}
-		d, _ = board.Bead(h.ctx, imp)
+		d, _ = board.Bead(h.ctx, imp, nil)
 		if d.ReplanFailed == "" || d.NotReplannable != "" {
 			t.Errorf("panel after the failure: %+v", d.BoardBead)
 		}
@@ -174,7 +174,7 @@ func TestE2EReplan(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := ids["Archive old runs"]
-		d, _ := board.Bead(h.ctx, id)
+		d, _ := board.Bead(h.ctx, id, nil)
 		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "B"}}, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +218,7 @@ func TestE2EReplan(t *testing.T) {
 		if !strings.HasPrefix(brief, "# Plan "+id) {
 			t.Errorf("brief:\n%s", brief)
 		}
-		d, _ = board.Bead(h.ctx, id)
+		d, _ = board.Bead(h.ctx, id, nil)
 		if !d.MeetsBar || d.Owner != pipeline.OwnerReady {
 			t.Fatalf("planned from Later: %+v", d.BoardBead)
 		}
@@ -241,7 +241,7 @@ func TestE2EReplan(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := ids["Retry flaky checks"]
-		d, _ := board.Bead(h.ctx, id)
+		d, _ := board.Bead(h.ctx, id, nil)
 		if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "ok"}}, ""); err != nil {
 			t.Fatal(err)
 		}
