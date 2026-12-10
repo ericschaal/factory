@@ -267,12 +267,12 @@ func TriageCI(v View, from string, p Policy) Action {
 				Pick: "A", Why: "the code was not the cause."}}
 	}
 	claim := v.State.FlakyAt(head)
-	// The author showed the base fails them all too: when they cannot be
+	// The author showed the base fails every failed check too: when they cannot be
 	// rerun, or failed again after the rerun, another round would only say
 	// so again, so the PR waits for the base to move.
-	onBase := claim != nil && covers(claim.OnBase, code)
+	onBase := claim != nil && covers(claim.OnBase, v.CI.Failed)
 	if onBase && !rerunnable {
-		return waitOnBase(code, p)
+		return waitOnBase(v.CI.Failed, p)
 	}
 	if claim == nil || !covers(claim.Checks, code) || !rerunnable {
 		return toChanges(from, runrec.ModeCI, ciHandoff(v.CI), "")
@@ -280,7 +280,7 @@ func TriageCI(v View, from string, p Policy) Action {
 	reruns := v.State.RerunsAt(head)
 	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
 		if onBase {
-			return waitOnBase(code, p)
+			return waitOnBase(v.CI.Failed, p)
 		}
 		return toChanges(from, runrec.ModeCI,
 			ciHandoff(v.CI)+" It failed again after the rerun you asked for as flaky, so it may not be a flake.", "")
@@ -301,10 +301,10 @@ func TriageCI(v View, from string, p Policy) Action {
 			Pick: "A", Why: "the checks were never rerun, so nothing says they are not flaky."}}
 }
 
-// waitOnBase holds a PR whose failed code checks the author showed fail the
+// waitOnBase holds a PR whose failed checks the author all showed fail the
 // same on the base branch.
-func waitOnBase(code []ghtype.Check, p Policy) Action {
-	return Wait{Reason: strings.Join(checkNames(code), ", ") + " fail on " + p.DefaultBranch + " too, as the author showed; waiting for " + p.DefaultBranch + " to move"}
+func waitOnBase(failed []ghtype.Check, p Policy) Action {
+	return Wait{Reason: strings.Join(checkNames(failed), ", ") + " fail on " + p.DefaultBranch + " too, as the author showed; waiting for " + p.DefaultBranch + " to move"}
 }
 
 // neverRan reports whether the flaky rerun r did not run: every check failed

@@ -285,6 +285,13 @@ func TestOnBaseFailsAgain(t *testing.T) {
 		{"another check failed too: author", both(rerunJobs(ciView("FAILURE", authorRec("h1", "flaky: "+macos+" | lint", "on_base: "+macos), flakyRerun()))), "Move:stage:changes"},
 		{"external status on the base, no Actions run: waits at CI", external(ciView("FAILURE", onBase)), "Wait"},
 		{"external status not on the base: author", external(ciView("FAILURE", authorRec("h1", "flaky: "+macos))), "Move:stage:changes"},
+		{"claimed code failure beside an unclaimed cancelled external check: author", func() View {
+			v := ciView("FAILURE", onBase)
+			c := failed("CANCELLED")
+			c.Name, c.DetailsURL = "deploy-preview", "https://ci.example.com/build/2"
+			v.CI.Failed = append(v.CI.Failed, c)
+			return v
+		}(), "Move:stage:changes"},
 		{"external status on the base, base moved on green: update", behind(external(ciView("FAILURE", onBase))), "UpdateBranch"},
 		{"on the base, base moved on green: update", behind(rerunJobs(ciView("FAILURE", onBase, flakyRerun()))), "UpdateBranch"},
 	}
