@@ -145,8 +145,7 @@ func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, args...))
 }
 
-// Children returns bead id's children, closed ones included: `bd children`
-// lists every status.
+// Children returns an epic's children.
 func (c *Client) Children(ctx context.Context, id string) ([]Bead, error) {
 	return decode[[]Bead](c.bd(ctx, "children", id, "--json"))
 }
