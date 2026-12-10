@@ -34,7 +34,7 @@ func TestActionUpdate(t *testing.T) {
 		{
 			name: "reshape",
 			act:  pipeline.Reshape{Stage: beads.StageImplement, Reason: "spec is stale"},
-			want: beads.Update{Status: "open", Remove: append([]string{beads.StageImplement, pipeline.Refined}, approvals()...)},
+			want: beads.Update{Status: "open", Remove: append([]string{beads.StageImplement, pipeline.Refined}, beads.Settled()...)},
 		},
 		{
 			name: "wait",

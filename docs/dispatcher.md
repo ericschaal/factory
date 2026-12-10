@@ -213,3 +213,16 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.PlanRetro`](../internal/pipeline/retro.go)). Refinement may
   close a retro bead as the factory's own. Only the factory repo's own
   beads are named; other repos show as counts.
+- **It audits its own code as it grows.** After enough merges on a repo's
+  default branch, an audit run reads what merged since the last commit it
+  audited and files at most three proposals as unready beads labelled
+  `audit`, which refinement shapes and rates like any found work
+  ([internal/dispatch/audit.go](../internal/dispatch/audit.go),
+  [audit skill](../skills/audit/SKILL.md)). It must not chase its own tail:
+  merges of its own beads do not count, and it waits while one of them is
+  open, unless the lead set it aside
+  ([`pipeline.AuditDue`](../internal/pipeline/audit.go)). It is a planning
+  round, so it takes a free run slot only after refinement, and never beside
+  one. The event log is its only state: `audit.started`, and `audit.ended`
+  with the commit it read or why it failed; the merges it counts are the
+  `pr.merged` since the last run that read one started, and a failed run waits an hour.

@@ -9,7 +9,8 @@ import (
 // Every bead joins the queue through refinement: a bead is shaped once
 // refinement made it ready (Refined), and a shaped bead that names no risk
 // joins the queue by itself, in fair-share order (Turns), while the queue
-// has room. One that names a risk waits for the lead's yes (Approve). The queue
+// has room. One that names a risk its goal does not cover (beadtype.Unapproved)
+// waits for the lead's yes (Approve). The queue
 // holds at most one bead that could start per run slot, so a spec is never
 // written long before it is built.
 

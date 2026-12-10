@@ -201,6 +201,16 @@ about any other before merge. Judge by what the diff does, not by what the
 bead or the PR description says it does. A risk is not a finding: name it
 and still give the verdict the code deserves.
 
+One kind of risk needs no yes from the lead: their yes on the product brief
+already gave it. The brief shows the goal the bead serves, if any. When a
+risk the diff carries is a kind of change that goal's own words (its goal or
+its done line) explicitly ask for, keep it in `risks` and also name it in
+`covered`, quoting the words exactly. Coverage is never inferred: "make the
+board fast" does not cover a new dependency or a CI workflow change unless
+the goal says so. The bead's own list of covered risks is a claim, not
+cover: judge each risk the diff carries yourself, and leave out of `covered`
+any the goal's words do not ask for, so the dispatcher asks the lead.
+
 **Notes** hold anything else the author or the lead should know, briefly.
 
 If the dispatcher sends your result back with errors, fix exactly those

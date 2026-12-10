@@ -94,6 +94,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
 	d.maybeReplan(ctx, r, ctrl)
 	d.maybeRefine(ctx, r, ctrl, due, took)
+	d.maybeAudit(ctx, r, ctrl, fetched)
 }
 
 // observeAndDecide observes the repo's default branch and queued beads, acts

@@ -31,6 +31,11 @@ type ReviewInput struct {
 	Rules        string   `json:"rules,omitempty"`  // AGENTS.md on the base branch; CLAUDE.md loads by itself
 	// Allowed are the risks the lead allowed the bead (beadtype.Risks names).
 	Allowed []string `json:"allowed,omitempty"`
+	// Goal is the product brief goal the bead serves, nil for none, and
+	// Covered the risks the bead was shaped with as covered by it. The
+	// review claims cover itself, from the diff and the goal's words.
+	Goal    *Goal     `json:"goal,omitempty"`
+	Covered []Covered `json:"covered,omitempty"`
 	// Limit is the run's time limit; 0 for none.
 	Limit time.Duration `json:"limit,omitempty"`
 }
@@ -77,7 +82,8 @@ type Review struct {
 	Followups []Followup       `json:"followups" desc:"Only in a merge verdict: bugs this PR leaves in place, and at most 2 improvements worth a bead. Nits go in notes."`
 	Question  *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
 	Notes     string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
-	Risks     []string         `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"Every risk the change at the head carries, whether or not the bead allows it: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Empty for none."`
+	Risks     Risks            `json:"risks" desc:"Every risk the change at the head carries, whether or not the bead allows it, judged from the diff. Empty for none."`
+	Covered   CoveredRisks     `json:"covered"`
 	Problem
 }
 
@@ -148,6 +154,12 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		addf(&errs, "/followups: only a merge verdict names follow-ups; leave them empty and put anything worth saying in notes")
 	}
 	checkFollowups(r.Followups, &errs)
+	errs = append(errs, CheckCovered(in.Goal, nil, r.Covered)...)
+	for i, c := range r.Covered {
+		if !slices.Contains(r.Risks, string(c.Risk)) {
+			addf(&errs, "/covered/%d/risk: %s is not in risks; covered names only risks the change carries", i, c.Risk)
+		}
+	}
 	return joinErrs(errs)
 }
 
@@ -242,6 +254,9 @@ type ReviewRecord struct {
 	// them the bead was not allowed, which went to the lead.
 	Risks    []string `json:"risks,omitempty"`
 	NewRisks []string `json:"new_risks,omitempty"`
+	// Covered are the risks of Risks the bead's goal covers, with the goal's
+	// words the reviewer quoted.
+	Covered []Covered `json:"covered,omitempty"`
 }
 
 // Reviewed reports whether the record holds a verdict.
@@ -318,6 +333,9 @@ func (rr ReviewRecord) Body(in ReviewInput, marker string) string {
 	}
 	if len(rr.Risks) > 0 {
 		fmt.Fprintf(&b, "\n## Risks\n%s\n", strings.Join(rr.Risks, ", "))
+		for _, l := range CoveredLines(rr.Covered) {
+			fmt.Fprintf(&b, "- %s\n", l)
+		}
 	}
 	if rr.Question != nil {
 		fmt.Fprintf(&b, "\n## Question for the lead\n```\n%s\n```\n", rr.Question.Text())
@@ -394,6 +412,18 @@ func (in ReviewInput) Brief() string {
 		fmt.Fprintf(&b, "\n## The lead's answer\n\n%s\n", a)
 	}
 	fmt.Fprintf(&b, "\n## Risks the lead allowed\n\n%s\n", list(in.Allowed))
+	b.WriteString("\n## Product brief goal the bead serves\n\n")
+	if g := in.Goal; g != nil {
+		fmt.Fprintf(&b, "`%s`: %s Done when: %s\n", g.ID, strings.TrimSpace(g.Goal), strings.TrimSpace(g.Done))
+	} else {
+		b.WriteString("none\n")
+	}
+	if len(in.Covered) > 0 {
+		b.WriteString("\nThe bead was shaped with these risks as covered by it; judge the diff, not this claim:\n")
+		for _, l := range CoveredLines(in.Covered) {
+			fmt.Fprintf(&b, "- %s\n", l)
+		}
+	}
 	if r := strings.TrimSpace(in.Rules); r != "" {
 		fmt.Fprintf(&b, "\n## AGENTS.md on %s\n\n%s\n", in.PR.Base, r)
 	}

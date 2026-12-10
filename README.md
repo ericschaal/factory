@@ -11,6 +11,9 @@ the queue and all state.
 - [refine-backlog](skills/refine-backlog/SKILL.md) is the product owner's
   backlog refinement, run headless by the dispatcher when the backlog or the
   brief changes (or now, with `factory refine`).
+- [audit](skills/audit/SKILL.md) reads what merged on a repo's default
+  branch after enough merges, and files at most three proposals for
+  refinement to shape.
 - [implement-bead](skills/implement-bead/SKILL.md) and
   [review-pr](skills/review-pr/SKILL.md) run headless, under the dispatcher
   only.
