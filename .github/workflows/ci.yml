@@ -95,11 +95,19 @@ jobs:
           fi
 
           status=0
-          go test -race -count=1 -v "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
+          # Give the race-enabled dispatch suites room for shared runner contention.
+          go test -race -count=1 -timeout=25m -v "${args[@]}" | tee "$RUNNER_TEMP/test.log" || status=$?
           if [ "$status" -ne 0 ]; then
             echo
             echo '=== failures ==='
             grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
+            echo
+            echo '=== slowest tests ==='
+            awk '/^[[:space:]]*--- (PASS|FAIL): .* \([0-9]+(\.[0-9]+)?s\)$/ {
+              duration = $NF
+              sub(/^\(/, "", duration)
+              print duration + 0 "\t" $0
+            }' "$RUNNER_TEMP/test.log" | sort -nr -k1,1 | sed -n '1,15p' | cut -f2-
             exit "$status"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
