@@ -494,4 +494,22 @@ func TestClaudeAskErrors(t *testing.T) {
 			}
 		}
 	})
+	for _, c := range []struct {
+		name, body string
+	}{
+		{"usage limit", "echo 'Claude AI usage limit reached|1765305000'\n"},
+		{"usage limit, non-zero exit", "echo 'Claude AI usage limit reached|1765305000'\nexit 1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, cl := writeFake(t, c.body)
+			_, err := cl.Ask(t.Context(), dir, "m", "hi", "")
+			limit, ok := errors.AsType[*agentrun.LimitError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *agentrun.LimitError", err)
+			}
+			if !limit.Reset.Equal(time.Unix(1765305000, 0)) {
+				t.Errorf("reset %v, want the one in the message", limit.Reset)
+			}
+		})
+	}
 }

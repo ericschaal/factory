@@ -291,12 +291,15 @@ func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (st
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("claude helper: %w: %w", ctx.Err(), shErr)
 		}
+		if limit := askLimit(string(out), time.Now()); limit != nil {
+			return "", fmt.Errorf("claude helper: %w: %w", limit, shErr)
+		}
 		return "", shErr
 	}
-	s := strings.TrimSpace(string(out))
-	if isLimit(s) && len(s) < 300 {
-		return "", fmt.Errorf("claude helper: %s", s)
+	if limit := askLimit(string(out), time.Now()); limit != nil {
+		return "", fmt.Errorf("claude helper: %w", limit)
 	}
+	s := strings.TrimSpace(string(out))
 	if schema == "" {
 		return s, nil
 	}
@@ -563,6 +566,16 @@ func (l *claudeLog) limit(final *resultLine, lines []string, now time.Time) *age
 		reset = limitReset(final.Result, now)
 	}
 	return &agentrun.LimitError{Line: final.Result, Reset: reset}
+}
+
+// askLimit is the usage limit a helper's output out reports, nil when it
+// reports none. Only a short output counts: a long answer may mention a limit.
+func askLimit(out string, now time.Time) *agentrun.LimitError {
+	s := strings.TrimSpace(out)
+	if !isLimit(s) || len(s) >= 300 {
+		return nil
+	}
+	return &agentrun.LimitError{Line: s, Reset: limitReset(s, now)}
 }
 
 // noConversation reports whether an error line of Claude Code says the
