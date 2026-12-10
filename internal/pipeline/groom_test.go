@@ -138,3 +138,23 @@ func TestRespec(t *testing.T) {
 		})
 	}
 }
+
+// A plan that makes a bead ready takes it out of Later, unless the lead set
+// it aside.
+func TestGroomLeavesSetAsideInLater(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		want   string
+	}{
+		{"deferred by refinement", nil, beadtype.StatusOpen},
+		{"set aside by the lead", []string{beadtype.SetAside}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cur := beadtype.Bead{Status: beadtype.StatusDeferred, Labels: tc.labels}
+			if status, _, _ := Groom(&cur, &cur, true, []string{beadtype.Ready}); status != tc.want {
+				t.Errorf("status = %q, want %q", status, tc.want)
+			}
+		})
+	}
+}

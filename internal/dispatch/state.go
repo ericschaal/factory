@@ -19,6 +19,17 @@ func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
 	return s, err
 }
 
+// lifecycleMove is the update that makes move a on bead b, with state s,
+// and the state after it, as the move table decides them (pipeline.Apply);
+// the caller adds its guards, and its own step of the state.
+func lifecycleMove(b *beads.Bead, s pipeline.State, a pipeline.LifecycleAction) (beads.Update, pipeline.State, error) {
+	m, err := pipeline.Apply(pipeline.LifecycleInput{Bead: *b, State: s}, a)
+	if err != nil {
+		return beads.Update{}, s, err
+	}
+	return beads.Update{Status: m.Status, Add: m.Add, Remove: m.Remove}, m.State, nil
+}
+
 // lockBacklog takes repo r's lock on rewriting a Backlog bead's spec and
 // checks, which the planner (factory beads apply, its own process) and
 // refinement each hold from reading a bead to their guarded write: bd's

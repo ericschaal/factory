@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -236,20 +237,23 @@ func Queue(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("%s cannot be queued: %w", id, err)
 	case m.Request:
-		return requestQueue(ctx, r, b, m.Clear)
+		return requestQueue(ctx, r, b, s)
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"select-", time.Now()), Skill: runrec.SkillPlan, Mode: "select", Model: "none",
 		Started: time.Now(), Ended: time.Now(), Outcome: m.Stage, Handoff: "the lead queued it"}
-	return giveStage(ctx, r, b, s, m.Stage, w, events.BeadSelected)
+	return giveStage(ctx, r, b, s, pipeline.MoveLeadQueue, m.Stage, w, events.BeadSelected)
 }
 
-// requestQueue is the lead's Queue it on bead b that refinement must shape
-// first: it goes to Shaping with the lead's request on it and the labels in
-// remove taken off, and the dispatcher queues it once shaped
+// requestQueue is the lead's Queue it on bead b, with state s, that
+// refinement must shape first: it goes to Shaping with the lead's request on
+// it (pipeline.MoveQueueRequest), and the dispatcher queues it once shaped
 // (pipeline.Requested).
-func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, remove []string) (string, error) {
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen,
-		Add: []string{pipeline.QueueRequest}, Remove: remove}
+func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) (string, error) {
+	u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveQueueRequest})
+	if err != nil {
+		return "", fmt.Errorf("%s cannot be queued: %w", b.ID, err)
+	}
+	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", b.ID)
 	} else if err != nil {
@@ -290,11 +294,16 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if _, err := pipeline.QueueStage(b); err != nil {
 		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
 	}
-	var add []string
-	for _, risk := range risks {
-		add = append(add, beadtype.ApprovedLabel(risk))
+	s, err := r.state(ctx, b)
+	if err != nil {
+		return "", err
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: b.Status /* bd guards only a field update */, Add: add}); errors.Is(err, beads.ErrGuard) {
+	u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveApprove})
+	if err != nil {
+		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
+	}
+	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while it was being approved; nothing was written, try again", id)
 	} else if err != nil {
 		return "", err
@@ -331,17 +340,23 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff s
 	}
 	w := runrec.Write{Run: newID(runrec.RunPrefix+"queue-", now), Skill: runrec.SkillDispatch, Mode: "queue", Model: "none",
 		Started: now, Ended: now, Outcome: stage, Handoff: handoff}
-	return giveStage(ctx, r, b, s, stage, w, events.BeadQueued)
+	return giveStage(ctx, r, b, s, pipeline.MoveQueue, stage, w, events.BeadQueued)
 }
 
-// giveStage gives Backlog bead b, with state s, its stage in one write
-// guarded on its status and on nobody holding it, recorded as w and logged
-// as ev; a bead that adopts a branch has the branch's PR found or opened
-// first.
-func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, stage string, w runrec.Write, ev string) (string, error) {
+// giveStage gives Backlog bead b, with state s, its stage by move kind
+// (pipeline.MoveLeadQueue or pipeline.MoveQueue) in one write guarded on its
+// status and on nobody holding it, recorded as w and logged as ev; a bead
+// that adopts a branch has the branch's PR found or opened first.
+func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, kind pipeline.MoveKind, stage string, w runrec.Write, ev string) (string, error) {
 	id := b.ID
-	// Open, as bd ready skips a deferred bead.
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen, Add: []string{stage}, Remove: []string{beads.Ready, beads.SetAside, pipeline.QueueRequest}}
+	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: kind})
+	if err != nil {
+		return "", fmt.Errorf("%s cannot be queued: %w", id, err)
+	}
+	if !slices.Contains(u.Add, stage) {
+		return "", fmt.Errorf("%s cannot be queued: the move gives it %v, not %s", id, u.Add, stage)
+	}
+	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
 	if branch := b.Adopts(); branch != "" {
 		pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
 		if errors.Is(err, errPRNotOpen) {
@@ -349,7 +364,6 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, st
 		} else if err != nil {
 			return "", err
 		}
-		u.Remove = append(u.Remove, beads.AdoptLabel(branch))
 		w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
 		w.Handoff = "the lead queued it; adopted branch " + branch
 	}

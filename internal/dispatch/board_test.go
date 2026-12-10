@@ -1199,3 +1199,45 @@ func BenchmarkBoardBead(b *testing.B) {
 		}
 	}
 }
+
+// The board's Not now on a Backlog bead that waits for the lead's answer
+// parks it: deferred, set aside, with the hold taken off.
+func TestE2EBoardLaterOnHeldBacklogBead(t *testing.T) {
+	h := newHarness(t, 0, false)
+	board := BoardRepo(h.r)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusBlocked, Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	find := func() pipeline.BoardBead {
+		t.Helper()
+		bs, err := readBeads(h.ctx, board)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range bs {
+			if b.ID == id {
+				return b
+			}
+		}
+		t.Fatalf("%s not on the board", id)
+		return pipeline.BoardBead{}
+	}
+	shown := find()
+	if !shown.CanLater {
+		t.Fatalf("held in the Backlog: %+v; want Not now offered", shown)
+	}
+	msg, err := board.Later(h.ctx, id, shown.Seen)
+	if err != nil || !strings.Contains(msg, "is set for later") {
+		t.Fatalf("Not now: %q, %v; want the move confirmed", msg, err)
+	}
+	if b := h.show(id); b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || b.Has(beads.NeedsHuman) {
+		t.Errorf("parked: %s %v; want deferred and set aside, without the hold", b.Status, b.Labels)
+	}
+	if b := find(); b.Column != pipeline.ColLater {
+		t.Errorf("after Not now: column %q, want %q", b.Column, pipeline.ColLater)
+	}
+}

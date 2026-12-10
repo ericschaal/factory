@@ -71,10 +71,20 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 	if step == pipeline.DropClosed {
 		return b, step, nil
 	}
-	u := beads.Update{Add: []string{beads.DropRequested}}
+	s, _, _ := pipeline.LoadState(b) // a bead whose state cannot be read is dropped all the same
+	u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveDropRequest})
+	if err != nil {
+		return b, 0, fmt.Errorf("%s: %w", id, err)
+	}
 	if seen != "" {
-		// bd's guards need a field to write: the status, unchanged.
-		u.IfAssignee, u.IfStatus, u.Status = beads.Ptr(b.Assignee), b.Status, b.Status
+		// bd's guards need a field to write: the move's status, unchanged.
+		u.IfAssignee, u.IfStatus = beads.Ptr(b.Assignee), b.Status
+	} else {
+		// Unguarded, a status write could undo a claim made since the read.
+		u.Status = ""
+		if len(u.Add) == 0 {
+			return b, step, nil // requested already
+		}
 	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
 		if seen != "" && errors.Is(err, beads.ErrGuard) {

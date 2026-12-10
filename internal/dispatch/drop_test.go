@@ -2,10 +2,12 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"html"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1310,5 +1312,63 @@ func TestE2EFailedDropCleanupWaitsForNextTick(t *testing.T) {
 	}
 	if out := run(t, h.repo, "git", "branch", "--list", "bead/"+id); out != "" {
 		t.Errorf("the dropped bead's branch is still there: %s", out)
+	}
+}
+
+// A drop request with no seen value has no guard, so it writes no status: a
+// status read before a worker claimed the bead would undo the claim. A
+// second request has nothing left to write.
+func TestRequestDropUnguardedWritesNoStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		seen   bool
+		want   []string // the update's flags, nil for no update
+	}{
+		{"first request", nil, false, []string{"--add-label"}},
+		{"repeated request", []string{beads.DropRequested}, false, nil},
+		{"first request, seen", nil, true, []string{"--if-assignee", "--if-status", "--status", "--add-label"}},
+		{"repeated request, seen", []string{beads.DropRequested}, true, []string{"--if-assignee", "--if-status", "--status"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			argsFile := filepath.Join(dir, "update.args")
+			b := beads.Bead{ID: "b-1", Title: "Claimed meanwhile", Type: "task", Status: beads.StatusOpen, Labels: tc.labels}
+			raw, err := json.Marshal([]beads.Bead{b})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(dir, "bd")
+			script := "#!/bin/sh\n" +
+				"case \"$1\" in\n" +
+				"  show) cat <<'EOF'\n" + string(raw) + "\nEOF\n;;\n" +
+				"  update) printf '%s\\n' \"$@\" > " + strconv.Quote(argsFile) + " ;;\n" +
+				"  *) echo \"unexpected bd command: $*\" >&2; exit 1 ;;\n" +
+				"esac\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r := &Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "demo")}
+			seen := ""
+			if tc.seen {
+				seen = pipeline.Hash(&b)
+			}
+			if _, _, err := requestDrop(t.Context(), r, b.ID, seen, func(*beads.Bead) bool { return false }); err != nil {
+				t.Fatal(err)
+			}
+			var flags []string
+			if got, err := os.ReadFile(argsFile); err == nil {
+				for _, a := range strings.Split(strings.TrimSpace(string(got)), "\n") {
+					if strings.HasPrefix(a, "--") {
+						flags = append(flags, a)
+					}
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if !slices.Equal(flags, tc.want) {
+				t.Errorf("update flags = %v, want %v", flags, tc.want)
+			}
+		})
 	}
 }

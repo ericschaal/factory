@@ -10,7 +10,8 @@ import (
 )
 
 // LifecycleState names the phase and the next actor. Closed is terminal.
-// Later uses the deferred status alone so bd's ready query also skips it.
+// Later is always the deferred status, so bd's ready query also skips it;
+// set-aside on top marks the lead's own Not now, which refinement leaves.
 type LifecycleState string
 
 const (
@@ -31,6 +32,14 @@ const (
 type LifecycleInput struct {
 	Bead  beadtype.Bead
 	State State
+	// cleared are the labels a move takes off, on the bead or not.
+	cleared []string
+}
+
+// change takes the labels remove off the bead and puts add on it.
+func (in *LifecycleInput) change(remove []string, add ...string) {
+	in.cleared = append(in.cleared, remove...)
+	changeLifecycleLabels(&in.Bead, remove, add...)
 }
 
 // Lifecycle classifies a snapshot, returning a reason for illegal combinations.
@@ -54,8 +63,14 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 		}
 		return LifecycleClosed, nil
 	case beadtype.StatusDeferred:
-		if replan || sent || queue || hold || stage != "" || failed || questions {
-			return illegalLifecycle("deferred beads carry no active work")
+		// Refinement's writes leave a deferred bead its queue request and
+		// send one to the planner as it is, and a replan that fails or asks
+		// leaves it deferred, so those are not refused.
+		if hold || stage != "" {
+			return illegalLifecycle("deferred beads are neither staged nor held")
+		}
+		if replan && refined {
+			return illegalLifecycle("a replan cannot carry refinement's check")
 		}
 	case beadtype.StatusOpen, beadtype.StatusBlocked, beadtype.StatusInProgress:
 		if err := validateActiveLifecycle(&b, s); err != nil {
@@ -69,20 +84,28 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	case drop:
 		return LifecycleDropping, nil
 	case hold:
+		// Also with the planner: a replan asked for before the table kept
+		// the bead's hold, which the lead may still answer.
 		return LifecycleHeld, nil
+	case replan && stage == "":
+		// Also a blocked Backlog bead: a replan asked for before the table
+		// kept its status.
+		return LifecycleReplanning, nil
 	case b.Status == beadtype.StatusBlocked:
 		return LifecycleTakenOver, nil
 	case stage != "":
 		return LifecycleStaged, nil
-	case b.Status == beadtype.StatusDeferred:
-		return LifecycleLater, nil
 	case replan:
 		return LifecycleReplanning, nil
 	case failed || questions:
 		return LifecyclePlanning, nil
-	case refined:
+	case b.Status == beadtype.StatusDeferred:
+		return LifecycleLater, nil
+	case refined && ready:
 		return LifecycleShaped, nil
 	default:
+		// Also refined without ready: a groom that only takes ready off
+		// keeps refinement's check.
 		return LifecycleShaping, nil
 	}
 }
@@ -92,8 +115,8 @@ func illegalLifecycle(reason string) (LifecycleState, error) {
 }
 
 func validateLifecycleLabels(b *beadtype.Bead) error {
-	if b.Has(beadtype.SetAside) {
-		return fmt.Errorf("illegal lifecycle: Later uses deferred status")
+	if b.Has(beadtype.SetAside) && b.Status != beadtype.StatusDeferred {
+		return fmt.Errorf("illegal lifecycle: set-aside requires deferred status")
 	}
 	stages := 0
 	for _, label := range b.Labels {
@@ -117,29 +140,32 @@ func validateLifecycleLabels(b *beadtype.Bead) error {
 func validateActiveLifecycle(b *beadtype.Bead, s State) error {
 	stage, hold := b.Stage(), b.Has(beadtype.NeedsHuman)
 	ready, refined := b.Has(beadtype.Ready), b.Has(Refined)
-	replan, sent := b.Has(beadtype.Replan), b.Has(RefineSent)
+	replan := b.Has(beadtype.Replan)
 	failed, questions := s.ReplanFailed != "", len(s.Planning) != 0
 	switch {
 	case hold && b.Status != beadtype.StatusBlocked:
 		return fmt.Errorf("illegal lifecycle: needs-human requires blocked status")
-	case b.Status == beadtype.StatusBlocked && !hold && stage == "":
-		return fmt.Errorf("illegal lifecycle: blocked without needs-human requires a stage")
 	case b.Status == beadtype.StatusInProgress && stage == "":
 		return fmt.Errorf("illegal lifecycle: in-progress status requires a stage")
 	case stage != "":
-		if !refined || len(beadtype.Unapproved(b.Labels)) != 0 || ready || replan || b.Has(QueueRequest) || sent || failed || questions {
-			return fmt.Errorf("illegal lifecycle: a stage requires a refined, settled bead outside planning and queueing")
+		// Refined, settled risks and refine-sent are not asked of a staged
+		// bead: one that adopted a branch was never shaped, and beads queued
+		// before the table carry the others; queueLifecycle asks them of a
+		// bead as it enters.
+		if ready || replan || b.Has(QueueRequest) || failed || questions {
+			return fmt.Errorf("illegal lifecycle: a staged bead is outside planning and queueing")
 		}
 	case replan:
-		if refined || ready || hold || failed {
-			return fmt.Errorf("illegal lifecycle: a replan cannot carry readiness, a hold or a failure")
+		// Ready and a hold are not refused: a replan the lead asked for
+		// before the table kept them.
+		if refined || failed {
+			return fmt.Errorf("illegal lifecycle: a replan cannot carry refinement's check or a failure")
 		}
 	case failed || questions:
-		if refined || ready || hold {
-			return fmt.Errorf("illegal lifecycle: planning needs the lead before readiness or a hold")
+		// A hold is not refused: a held bead's replan may fail or ask.
+		if refined && ready {
+			return fmt.Errorf("illegal lifecycle: planning needs the lead before a shaped spec")
 		}
-	case (refined || sent) && !ready:
-		return fmt.Errorf("illegal lifecycle: refined or previously sent beads outside planning must be ready")
 	}
 	return nil
 }
@@ -156,11 +182,12 @@ const (
 	MoveRefineClose   MoveKind = "refine-close"   // Close an eligible factory-owned bead.
 	MoveApprove       MoveKind = "approve"        // Approve the risks on the checked spec.
 	MoveQueue         MoveKind = "queue"          // Give a checked, settled bead its initial stage.
+	MoveLeadQueue     MoveKind = "lead-queue"     // The lead's Queue it: their yes to its risks, and its initial stage.
 	MoveQueueRequest  MoveKind = "queue-request"  // Ask for queueing after refinement.
-	MoveLater         MoveKind = "later"          // Set work aside.
+	MoveLater         MoveKind = "later"          // Set work aside for the lead.
 	MoveReplanRequest MoveKind = "replan-request" // Send work to the planner on the lead's behalf.
 	MoveReplanFail    MoveKind = "replan-fail"    // Return a failed replan to the lead.
-	MoveReplanCancel  MoveKind = "replan-cancel"  // Take work back from the planner into Later.
+	MoveReplanCancel  MoveKind = "replan-cancel"  // Take work back from the planner, set aside for the lead.
 	MoveAnswer        MoveKind = "answer"         // Release a hold after the lead answers.
 	MoveTakeOver      MoveKind = "take-over"      // Leave the stage blocked in the lead's hands.
 	MoveRelease       MoveKind = "release"        // Return a stage the lead took over to the pipeline.
@@ -186,6 +213,9 @@ type LifecycleAction struct {
 }
 
 // LifecycleUpdate gives the resulting status, label delta and metadata.
+// Remove names every label the move takes off, also one the bead did not
+// carry when read: a write guarded on status and assignee alone then takes
+// off what another writer put on since.
 type LifecycleUpdate struct {
 	Status      string
 	Add, Remove []string
@@ -206,28 +236,34 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveRefineClose:   {[]LifecycleState{LifecycleShaping, LifecycleLater}, closeRefinement},
 	MoveApprove:       {[]LifecycleState{LifecycleShaped}, approveLifecycle},
 	MoveQueue:         {[]LifecycleState{LifecycleShaped, LifecycleLater}, queueLifecycle},
+	MoveLeadQueue:     {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater}, queueLeadLifecycle},
 	MoveQueueRequest:  {[]LifecycleState{LifecycleShaping, LifecycleLater}, requestLifecycleQueue},
-	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecyclePlanning}, deferLifecycle},
-	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning}, requestLifecycleReplan},
+	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, setAsideLifecycle},
+	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, requestLifecycleReplan},
 	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning}, failLifecycleReplan},
-	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning}, deferLifecycle},
+	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
 	MoveRelease:       {[]LifecycleState{LifecycleTakenOver}, releaseLifecycle},
 	MoveHold:          {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleStaged}, holdLifecycle},
-	MoveDropRequest:   {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning, LifecycleStaged, LifecycleHeld, LifecycleTakenOver}, requestLifecycleDrop},
+	MoveDropRequest:   {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning, LifecycleStaged, LifecycleHeld, LifecycleTakenOver, LifecycleDropping}, requestLifecycleDrop},
 	MoveDrop:          {[]LifecycleState{LifecycleDropping}, closeLifecycle},
 }
 
 // Apply returns the guarded lifecycle move's status and label delta. It is
 // pure so callers can make the decision before attempting a guarded write.
+//
+// A drop request is the lead's way out of any state, so it alone is allowed
+// on a snapshot that is not closed and that Lifecycle calls illegal.
 func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
-	phase, err := Lifecycle(in)
-	if err != nil {
-		return LifecycleUpdate{}, err
+	phase, illegal := Lifecycle(in)
+	wayOut := illegal != nil && action.Kind == MoveDropRequest &&
+		in.Bead.Status != "" && in.Bead.Status != beadtype.StatusClosed
+	if illegal != nil && !wayOut {
+		return LifecycleUpdate{}, illegal
 	}
 	rule, ok := lifecycleRules[action.Kind]
-	if !ok || !slices.Contains(rule.from, phase) {
+	if !ok || !wayOut && !slices.Contains(rule.from, phase) {
 		return LifecycleUpdate{}, fmt.Errorf("cannot %s from %s", action.Kind, phase)
 	}
 	next := in
@@ -235,7 +271,7 @@ func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
 	if err := rule.apply(&next, action); err != nil {
 		return LifecycleUpdate{}, err
 	}
-	if _, err := Lifecycle(next); err != nil {
+	if _, err := Lifecycle(next); err != nil && !wayOut {
 		return LifecycleUpdate{}, fmt.Errorf("cannot %s: %w", action.Kind, err)
 	}
 	out := LifecycleUpdate{Status: next.Bead.Status, State: next.State}
@@ -244,8 +280,8 @@ func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
 			out.Add = append(out.Add, l)
 		}
 	}
-	for _, l := range in.Bead.Labels {
-		if !next.Bead.Has(l) {
+	for _, l := range next.cleared {
+		if l != "" && !next.Bead.Has(l) && !slices.Contains(out.Remove, l) {
 			out.Remove = append(out.Remove, l)
 		}
 	}
@@ -298,28 +334,37 @@ func writeLifecycleSpec(in *LifecycleInput, spec *beadtype.Bead, remove []string
 			return fmt.Errorf("spec cannot set %s", label)
 		}
 	}
-	changeLifecycleLabels(b, remove, spec.Labels...)
+	in.change(remove, spec.Labels...)
 	b.Title, b.Description = spec.Title, spec.Description
 	b.Design, b.AcceptanceCriteria = spec.Design, spec.AcceptanceCriteria
 	return nil
 }
 
+// errSetAside refuses refinement a bead the lead set aside.
+var errSetAside = fmt.Errorf("the lead set it aside")
+
 func shapeLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	if in.Bead.Has(beadtype.SetAside) {
+		return errSetAside
+	}
 	if a.Spec != nil {
 		if err := writeLifecycleSpec(in, a.Spec, Respec(&in.Bead, a.Spec)); err != nil {
 			return err
 		}
 	}
 	in.Bead.Status = beadtype.StatusOpen
-	changeLifecycleLabels(&in.Bead, nil, beadtype.Ready, Refined)
+	in.change(nil, beadtype.Ready, Refined)
 	return nil
 }
 
 func sendRefinement(in *LifecycleInput, a LifecycleAction) error {
+	if in.Bead.Has(beadtype.SetAside) {
+		return errSetAside
+	}
 	if err := requestLifecycleReplan(in, a); err != nil {
 		return err
 	}
-	changeLifecycleLabels(&in.Bead, nil, RefineSent)
+	in.change(nil, RefineSent)
 	return nil
 }
 
@@ -330,13 +375,37 @@ var lifecycleMarkers = []string{
 
 func deferLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	in.Bead.Status, in.State = beadtype.StatusDeferred, Later(in.State)
-	changeLifecycleLabels(&in.Bead, []string{beadtype.Replan, RefineSent, QueueRequest, beadtype.SetAside})
+	in.change([]string{beadtype.Replan, RefineSent, QueueRequest})
 	return nil
+}
+
+// setAsideLifecycle is the one encoding of the lead's Later: deferred, with
+// set-aside on it.
+//
+// A Backlog bead that is held, or that the lead took over, is parked with
+// its hold taken off; a staged or claimed one is not the lead's to park.
+func setAsideLifecycle(in *LifecycleInput, _ LifecycleAction) error {
+	if err := blockedBacklog(&in.Bead); err != nil {
+		return err
+	}
+	in.Bead.Status, in.State = beadtype.StatusDeferred, Later(in.State)
+	in.change(append(SetAsideRemoves(&in.Bead), beadtype.NeedsHuman), beadtype.SetAside)
+	return nil
+}
+
+func cancelLifecycleReplan(in *LifecycleInput, a LifecycleAction) error {
+	if !in.Bead.Has(beadtype.Replan) {
+		return fmt.Errorf("it is not with the planner")
+	}
+	return setAsideLifecycle(in, a)
 }
 
 func closeRefinement(in *LifecycleInput, a LifecycleAction) error {
 	if !a.EligibleToClose {
 		return fmt.Errorf("refinement can only close eligible factory-owned beads")
+	}
+	if in.Bead.Has(beadtype.SetAside) {
+		return errSetAside
 	}
 	return closeLifecycle(in, a)
 }
@@ -347,36 +416,83 @@ func approveLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 		return fmt.Errorf("no risk left to approve")
 	}
 	for _, risk := range risks {
-		changeLifecycleLabels(&in.Bead, nil, beadtype.ApprovedLabel(risk))
+		in.change(nil, beadtype.ApprovedLabel(risk))
 	}
 	return nil
 }
 
-func queueLifecycle(in *LifecycleInput, _ LifecycleAction) error {
+func queueLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	if !in.Bead.Has(Refined) {
+		return fmt.Errorf("refinement has not checked it")
+	}
+	if risks := beadtype.Unapproved(in.Bead.Labels); len(risks) != 0 {
+		return fmt.Errorf("the lead has not approved its risks: %s", strings.Join(risks, ", "))
+	}
+	return stageLifecycle(in, a)
+}
+
+// queueLeadLifecycle is the lead's Queue it (DecideQueue's Stage): their yes
+// stands for the approval of each risk the bead names, and for refinement's
+// check of a bead that adopts a branch, which is never shaped.
+func queueLeadLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	b := &in.Bead
+	if !b.Has(Refined) && b.Adopts() == "" {
+		return fmt.Errorf("refinement has not checked it")
+	}
+	for _, risk := range beadtype.Unapproved(b.Labels) {
+		in.change(nil, beadtype.ApprovedLabel(risk))
+	}
+	return stageLifecycle(in, a)
+}
+
+func stageLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	b := &in.Bead
 	stage, err := QueueStage(b)
 	if err != nil {
 		return err
 	}
-	remove := []string{beadtype.Ready, RefineSent, QueueRequest}
+	remove := []string{beadtype.Ready, RefineSent, QueueRequest, beadtype.SetAside}
 	if branch := b.Adopts(); branch != "" {
 		remove = append(remove, beadtype.AdoptLabel(branch))
 	}
 	b.Status = beadtype.StatusOpen
-	changeLifecycleLabels(b, remove, stage)
+	in.change(remove, stage)
 	return nil
 }
 
 func requestLifecycleQueue(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status = beadtype.StatusOpen
-	changeLifecycleLabels(&in.Bead, append([]string{Refined, RefineSent}, beadtype.Settled()...), QueueRequest)
+	b := &in.Bead
+	remove := append([]string{beadtype.SetAside, Refined, RefineSent}, beadtype.Settled()...)
+	if _, err := QueueStage(b); err != nil {
+		// Below the bar: it is no longer ready, so refinement shapes it whole.
+		remove = append(remove, beadtype.Ready)
+	}
+	b.Status = beadtype.StatusOpen
+	in.change(remove, QueueRequest)
+	return nil
+}
+
+// blockedBacklog refuses a blocked bead that is not in the Backlog: one the
+// lead took over at a stage, or a held one that is staged or claimed.
+func blockedBacklog(b *beadtype.Bead) error {
+	switch {
+	case b.Status != beadtype.StatusBlocked:
+		return nil
+	case b.Stage() != "":
+		return fmt.Errorf("it is queued or being built; only dropping it is left")
+	case b.Assignee != "":
+		return fmt.Errorf("%s holds it", b.Assignee)
+	}
 	return nil
 }
 
 func requestLifecycleReplan(in *LifecycleInput, _ LifecycleAction) error {
+	if err := blockedBacklog(&in.Bead); err != nil {
+		return err
+	}
 	in.Bead.Status = beadtype.StatusOpen
 	in.State.ReplanFailed = ""
-	changeLifecycleLabels(&in.Bead, append([]string{beadtype.Ready, Refined, RefineSent}, beadtype.Settled()...), beadtype.Replan)
+	in.change(append([]string{beadtype.Ready, Refined, RefineSent, beadtype.SetAside, beadtype.NeedsHuman}, beadtype.Settled()...), beadtype.Replan)
 	return nil
 }
 
@@ -385,7 +501,7 @@ func failLifecycleReplan(in *LifecycleInput, a LifecycleAction) error {
 		return fmt.Errorf("replan failure requires a reason")
 	}
 	in.State.ReplanFailed = a.Failure
-	changeLifecycleLabels(&in.Bead, []string{beadtype.Replan})
+	in.change([]string{beadtype.Replan})
 	return nil
 }
 
@@ -404,15 +520,12 @@ func answerLifecycle(in *LifecycleInput, a LifecycleAction) error {
 		}
 	}
 	b.Status = beadtype.StatusOpen
-	changeLifecycleLabels(b, remove, add...)
+	in.change(remove, add...)
 	return nil
 }
 
 func takeOverLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	if in.Bead.Stage() == "" {
-		return fmt.Errorf("taking over requires a stage to return to")
-	}
-	changeLifecycleLabels(&in.Bead, []string{beadtype.NeedsHuman})
+	in.change([]string{beadtype.NeedsHuman})
 	return nil
 }
 
@@ -423,18 +536,39 @@ func releaseLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 
 func holdLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	in.Bead.Status = beadtype.StatusBlocked
-	changeLifecycleLabels(&in.Bead, nil, beadtype.NeedsHuman)
+	in.change(nil, beadtype.NeedsHuman)
 	return nil
 }
 
 func requestLifecycleDrop(in *LifecycleInput, _ LifecycleAction) error {
-	changeLifecycleLabels(&in.Bead, nil, beadtype.DropRequested)
+	in.change(nil, beadtype.DropRequested)
 	return nil
 }
 
 func closeLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	in.Bead.Status, in.State = beadtype.StatusClosed, Later(in.State)
 	remove := append(slices.Clone(lifecycleMarkers), in.Bead.Stage())
-	changeLifecycleLabels(&in.Bead, remove)
+	in.change(remove)
 	return nil
+}
+
+// LegacyLater says whether bead b, with state s, carries the Later encoding
+// taking a bead back from the planner used to write, set-aside without the
+// deferred status, and the update that rewrites it to the one encoding
+// (setAsideLifecycle). The planner's questions it was taken back with go, as
+// Not now takes them, and so does the failure of a replan that was running
+// when it was taken back, and the hold of a bead taken back while it waited
+// for the lead's answer. A bead that is somewhere else by now (staged or held
+// by someone) only loses the label, so it stays where it is.
+func LegacyLater(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
+	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred || b.Status == beadtype.StatusClosed {
+		return LifecycleUpdate{}, false
+	}
+	// Blocked: taken back from a replan asked for on a bead that was blocked,
+	// which kept its status and its hold.
+	backlog := b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusBlocked
+	if !backlog || b.Stage() != "" || b.Assignee != "" {
+		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, true
+	}
+	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: append(SetAsideRemoves(b), beadtype.NeedsHuman), State: Later(s)}, true
 }
