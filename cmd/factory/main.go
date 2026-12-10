@@ -13,6 +13,7 @@
 //	factory approve <id>...   approve the risks shaped beads name; each joins the queue on its turn
 //	factory queue <id>...     Queue it: put ready beads in the queue now; others in Later join once shaped
 //	factory later <id>        Not now: a bead waits in Later until you queue it
+//	factory goal done|not-yet <id>  answer whether a goal with no open work for a week is done
 //	factory board             serve the board on this machine: every bead by state; act on one from it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
@@ -47,6 +48,7 @@ type cli struct {
 	Approve approveCmd `cmd:"" help:"Approve the risks shaped beads name; each then joins the queue on its turn."`
 	Queue   queueCmd   `cmd:"" help:"Queue it: put ready beads in the queue now, past their turn, allowing the risks they name; one in Later not shaped yet joins once refinement shapes it."`
 	Later   laterCmd   `cmd:"" help:"Not now: a bead waits in Later until you queue it or send it to the planner."`
+	Goal    goalCmd    `cmd:"" help:"Answer whether a goal whose work has all closed, none for a week, is done."`
 	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by state, live; act on one from it."`
 	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads   beadsCmd   `cmd:"" help:"The product owner's door to bd."`

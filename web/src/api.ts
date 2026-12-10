@@ -76,8 +76,9 @@ export type Detail = Omit<Bead, "parent"> & {
 export type LeadAnswer = { choice: string; text: string };
 
 export type Goal = { id: string; goal: string };
-// goals are the repo's brief's, the focus first.
-export type RepoBeads = { name: string; goals: Goal[]; beads: Bead[]; error?: string };
+// goals are the repo's brief's, the focus first; idle are the ids of those whose
+// work has all closed, none for a week, which the lead is asked about.
+export type RepoBeads = { name: string; goals: Goal[]; idle: string[]; beads: Bead[]; error?: string };
 // version orders the boards: a later read never has a lower one.
 export type View = { version: number; columns: string[]; repos: RepoBeads[] };
 export type DropTarget = { repo: string; id: string; seen: string };
@@ -130,3 +131,5 @@ export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: str
   move("/api/replan", { repo, id: d.id, seen: d.hash, answers, note });
 export const takeBack = (repo: string, id: string) => move("/api/takeback", { repo, id });
 export const later = (repo: string, id: string, seen: string) => move("/api/later", { repo, id, seen });
+// Done removes an idle goal from the brief; Not yet asks again in a week.
+export const answerGoal = (repo: string, id: string, done: boolean) => move("/api/goal", { repo, id, done });
