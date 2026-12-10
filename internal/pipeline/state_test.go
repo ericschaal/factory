@@ -213,7 +213,7 @@ func TestStepReview(t *testing.T) {
 	if a := ReviewApproval(s, "p1"); a.Reviewed != "" || !a.Since.Equal(t0.Add(3*time.Minute)) {
 		t.Errorf("sent back after approval: %+v", a)
 	}
-	if len(s.Followups) != 1 || len(MergeFollowups(s, "b", "p1")) != 1 {
+	if len(s.Followups) != 1 || len(MergeFollowups(s, "b", "p1", nil)) != 1 {
 		t.Errorf("followups %+v", s.Followups)
 	}
 	s = Step(s, rev(8, "p1", "h4", "merge"))
