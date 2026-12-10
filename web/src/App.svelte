@@ -98,10 +98,14 @@
     const route = parse(location.hash);
     const previous = opened;
     opened = route.bead ?? null;
-    picked = route.stage ?? null;
-    requestedRepo = route.repo;
     droppingStale = false;
-    if (previous && !opened) restoreFocus(previous);
+    if (previous && !opened) {
+      writeRoute();
+      restoreFocus(previous);
+    } else {
+      picked = route.stage ?? null;
+      requestedRepo = route.repo;
+    }
   }
 
   async function restoreFocus(previous: NonNullable<typeof opened>) {
