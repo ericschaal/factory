@@ -23,7 +23,6 @@ import (
 
 type httpBeads struct {
 	*beads.Client
-	actor   string
 	address string
 	client  *http.Client
 }
@@ -33,6 +32,7 @@ func startBDServer(t *testing.T, repo string) *httpBeads {
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, "bd", "serve", "--addr", "127.0.0.1:0")
 	cmd.Dir = repo
+	cmd.Env = append(cmd.Environ(), "BEADS_SERVE_TOKEN_FILE=")
 	log := &lockedBuffer{}
 	cmd.Stderr = log
 	output, err := cmd.StdoutPipe()
@@ -85,25 +85,7 @@ func startBDServer(t *testing.T, repo string) *httpBeads {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out starting bd serve\n%s", log.String())
 	}
-	server.actor = fixtureBDActor(t.Context(), repo)
 	return server
-}
-
-func fixtureBDActor(ctx context.Context, repo string) string {
-	for _, key := range []string{"BEADS_ACTOR", "BD_ACTOR"} {
-		if actor := os.Getenv(key); actor != "" {
-			return actor
-		}
-	}
-	cmd := exec.CommandContext(ctx, "git", "config", "user.name")
-	cmd.Dir = repo
-	if out, err := cmd.Output(); err == nil && strings.TrimSpace(string(out)) != "" {
-		return strings.TrimSpace(string(out))
-	}
-	if actor := os.Getenv("USER"); actor != "" {
-		return actor
-	}
-	return "unknown"
 }
 
 func (s *httpBeads) request(ctx context.Context, method, path string, body, result any) error {
@@ -154,9 +136,9 @@ func issuePath(id string) string {
 	return "/v0/beads/issues/" + url.PathEscape(id)
 }
 
-func (s *httpBeads) actorName(actor string) string {
+func fixtureWriteActor(actor string) string {
 	if actor == "" {
-		return s.actor
+		return fixtureActor
 	}
 	return actor
 }
@@ -216,7 +198,7 @@ func (s *httpBeads) Comments(ctx context.Context, id string) ([]beads.Note, erro
 
 func (s *httpBeads) Comment(ctx context.Context, id, actor, text string) error {
 	return s.request(ctx, http.MethodPost, issuePath(id)+"/comments",
-		map[string]string{"author": s.actorName(actor), "text": text}, nil)
+		map[string]string{"author": fixtureWriteActor(actor), "text": text}, nil)
 }
 
 func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update) error {
@@ -226,12 +208,6 @@ func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update
 	}
 	if u.Assignee != nil {
 		patch["assignee"] = *u.Assignee
-	}
-	if len(u.Add) > 0 {
-		patch["add_labels"] = u.Add
-	}
-	if len(u.Remove) > 0 {
-		patch["remove_labels"] = u.Remove
 	}
 	if u.Text != nil {
 		patch["title"] = u.Text.Title
@@ -246,6 +222,16 @@ func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update
 	if u.State != nil {
 		patch["metadata"] = map[string]any{"merge": map[string]any{beads.MetaKey: u.State}}
 	}
+	// The CLI rejects guards on label-only edits before testing the guard.
+	if len(patch) == 0 && (u.IfStatus != "" || u.IfAssignee != nil) {
+		return s.Client.Update(ctx, id, actor, u)
+	}
+	if len(u.Add) > 0 {
+		patch["add_labels"] = u.Add
+	}
+	if len(u.Remove) > 0 {
+		patch["remove_labels"] = u.Remove
+	}
 	if len(patch) == 0 {
 		return s.Client.Update(ctx, id, actor, u)
 	}
@@ -255,7 +241,7 @@ func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update
 		Patch            map[string]any `json:"patch"`
 		ExpectedStatus   string         `json:"expected_status,omitempty"`
 		ExpectedAssignee *string        `json:"expected_assignee,omitempty"`
-	}{s.actorName(actor), patch, u.IfStatus, u.IfAssignee}
+	}{fixtureWriteActor(actor), patch, u.IfStatus, u.IfAssignee}
 	return s.request(ctx, http.MethodPatch, issuePath(id), body, nil)
 }
 
@@ -300,7 +286,7 @@ func (s *httpBeads) create(ctx context.Context, actor string, spec beads.Spec, p
 		InheritLabels bool         `json:"inherit_labels_from_parent,omitempty"`
 		Dependencies  []dependency `json:"dependencies,omitempty"`
 	}{
-		Actor: s.actorName(actor), Title: spec.Title, Type: spec.Type,
+		Actor: fixtureWriteActor(actor), Title: spec.Title, Type: spec.Type,
 		Description: spec.Description, Design: spec.Design, Acceptance: spec.Acceptance,
 		Status: spec.Status, Priority: priority, Labels: spec.Labels, Parent: spec.Parent,
 		InheritLabels: spec.Parent != "", Dependencies: deps,
@@ -317,14 +303,9 @@ func (s *httpBeads) create(ctx context.Context, actor string, spec beads.Spec, p
 	return issue.ID, nil
 }
 
-func (s *httpBeads) Close(ctx context.Context, id, actor, reason string) error {
-	return s.request(ctx, http.MethodPost, issuePath(id)+":close",
-		map[string]string{"actor": s.actorName(actor), "reason": reason}, nil)
-}
-
 func (s *httpBeads) Claim(ctx context.Context, id, actor string) error {
 	return s.request(ctx, http.MethodPost, issuePath(id)+":claim",
-		map[string]string{"actor": s.actorName(actor)}, nil)
+		map[string]string{"actor": fixtureWriteActor(actor)}, nil)
 }
 
 func (s *httpBeads) Ready(ctx context.Context, anyLabel []string) ([]beads.Bead, error) {
@@ -338,18 +319,11 @@ func (s *httpBeads) Children(ctx context.Context, id string) ([]beads.Bead, erro
 }
 
 func (s *httpBeads) Deps(ctx context.Context, id string) ([]beads.Dep, error) {
-	query := url.Values{"issue_id": {id}}
-	var edges struct {
-		Items   []beads.Dep `json:"items"`
-		Missing []string    `json:"missing"`
+	var related struct {
+		Items []beads.Dep `json:"items"`
 	}
-	if err := s.request(ctx, http.MethodGet, "/v0/beads/dependencies?"+query.Encode(), nil, &edges); err != nil {
-		return nil, err
-	}
-	if len(edges.Missing) != 0 {
-		return nil, beads.ErrNotFound
-	}
-	return edges.Items, nil
+	err := s.request(ctx, http.MethodGet, issuePath(id)+"/related?direction=out", nil, &related)
+	return related.Items, err
 }
 
 func (s *httpBeads) Blocks(ctx context.Context, id string) ([]beads.Bead, error) {
@@ -362,9 +336,7 @@ func (s *httpBeads) Blocks(ctx context.Context, id string) ([]beads.Bead, error)
 }
 
 func (h *harness) useBDWrapper(path string) {
-	cli := &beads.Client{Dir: h.repo, Bin: path}
-	h.bd = cli
-	h.r.BD = cli
+	h.r.BD = &beads.Client{Dir: h.repo, Bin: path}
 }
 
 func TestBDReadServerMatchesCLI(t *testing.T) {
@@ -411,7 +383,18 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 	assertBDReadMatch(t, got, want)
 
 	t.Run("guarded update", func(t *testing.T) {
-		stale := beads.Update{IfStatus: beads.StatusOpen, Add: []string{"stale"}}
+		labelsOnly := beads.Update{IfStatus: beads.StatusBlocked, Add: []string{"rejected"}}
+		for _, update := range []func(context.Context, string, string, beads.Update) error{cli.Update, server.Update} {
+			err := update(t.Context(), first, "eric", labelsOnly)
+			if err == nil || errors.Is(err, beads.ErrGuard) || !strings.Contains(err.Error(), "require at least one field update") {
+				t.Fatalf("matching guard with only a label edit: %v", err)
+			}
+		}
+
+		stale := beads.Update{IfStatus: beads.StatusOpen, Status: beads.StatusBlocked, Add: []string{"stale"}}
+		if err := cli.Update(t.Context(), first, "eric", stale); !errors.Is(err, beads.ErrGuard) {
+			t.Fatalf("stale CLI update: %v", err)
+		}
 		if err := server.Update(t.Context(), first, "eric", stale); !errors.Is(err, beads.ErrGuard) {
 			t.Fatalf("stale HTTP update: %v", err)
 		}
@@ -466,6 +449,8 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 			created.AcceptanceCriteria != "- [ ] complete" {
 			t.Fatalf("CLI read after HTTP create: %+v", created)
 		}
+		const external = "external:review:target"
+		run(t, repo, "bd", "--actor", "eric", "dep", "add", child, external, "--type", "blocks")
 		gotDeps, err := server.Deps(t.Context(), child)
 		if err != nil {
 			t.Fatal(err)
@@ -475,6 +460,11 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertBDReadMatch(t, gotDeps, wantDeps)
+		if len(wantDeps) == 0 || slices.ContainsFunc(wantDeps, func(dep beads.Dep) bool {
+			return dep.DependsOn == external
+		}) {
+			t.Fatalf("want resolved neighbors with the external edge omitted, got %+v", wantDeps)
+		}
 		blocked, err := server.Blocks(t.Context(), first)
 		if err != nil || len(blocked) != 1 || blocked[0].ID != child {
 			t.Fatalf("HTTP blocking dependents = %+v, %v", blocked, err)
@@ -515,6 +505,13 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 		if err := server.Update(t.Context(), id, "different-worker", beads.Update{Assignee: beads.Ptr("different-worker")}); err == nil {
 			t.Fatal("unguarded HTTP update stole the claim")
 		}
+		if err := server.Close(t.Context(), id, "different-worker", "foreign close"); err == nil {
+			t.Fatal("close by an actor who does not own the claim succeeded")
+		}
+		stillClaimed, err := cli.Show(t.Context(), id)
+		if err != nil || stillClaimed.Assignee != claimed.Assignee || stillClaimed.Status != claimed.Status {
+			t.Fatalf("CLI read after refused close = %+v, %v", stillClaimed, err)
+		}
 		if err := server.Close(t.Context(), id, claimed.Assignee, "first close"); err != nil {
 			t.Fatal(err)
 		}
@@ -523,12 +520,12 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 		}
 		closed, err := cli.Show(t.Context(), id)
 		if err != nil || closed.Status != beads.StatusClosed || closed.CloseReason != "first close" {
-			t.Fatalf("CLI read after HTTP close = %+v, %v", closed, err)
+			t.Fatalf("CLI read after close = %+v, %v", closed, err)
 		}
 	})
 
 	t.Run("comments", func(t *testing.T) {
-		if err := cli.Comment(t.Context(), first, "cli-author", "from CLI\nsecond line"); err != nil {
+		if err := cli.Comment(t.Context(), first, "", "from CLI\nsecond line"); err != nil {
 			t.Fatal(err)
 		}
 		if err := server.Comment(t.Context(), first, "", "from HTTP\nsecond line"); err != nil {
@@ -543,8 +540,10 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertBDReadMatch(t, got, want)
-		if len(want) != 2 || !slices.ContainsFunc(want, func(n beads.Note) bool {
-			return n.Author == server.actor && n.Text == "from HTTP\nsecond line"
+		if len(want) != 2 || slices.ContainsFunc(want, func(n beads.Note) bool {
+			return n.Author != fixtureActor
+		}) || !slices.ContainsFunc(want, func(n beads.Note) bool {
+			return n.Text == "from HTTP\nsecond line"
 		}) {
 			t.Fatalf("CLI read after HTTP comment: %+v", want)
 		}

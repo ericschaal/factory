@@ -35,11 +35,6 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-type harnessBeads interface {
-	beadStore
-	Create(ctx context.Context, actor, title, typ, priority, description string, deps []string) (string, error)
-}
-
 type harness struct {
 	t     *testing.T
 	ctx   context.Context
@@ -50,7 +45,7 @@ type harness struct {
 	ws    *fakeWorkspace
 	d     *Dispatcher
 	r     *Repo
-	bd    harnessBeads
+	bd    *httpBeads
 	files map[string][2]string // bead → file name, content
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
@@ -162,19 +157,12 @@ func (h *harness) beadOf(typ, title, name, content string, labels ...string) str
 		Labels:     append([]string{beads.StageImplement, "size:s"}, labels...),
 		Acceptance: "- [ ] " + name + " holds the new content\n- [ ] nothing else changes",
 	}
-	id, err := h.createFixture(spec)
+	id, err := h.bd.createFixture(h.ctx, spec)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	h.files[id] = [2]string{name, content}
 	return id
-}
-
-func (h *harness) createFixture(spec beads.Spec) (string, error) {
-	if server, ok := h.bd.(*httpBeads); ok {
-		return server.createFixture(h.ctx, spec)
-	}
-	return h.bd.File(h.ctx, "eric", spec)
 }
 
 func (h *harness) show(id string) *beads.Bead {
