@@ -59,11 +59,10 @@ func QueueStage(b *beadtype.Bead) (stage string, err error) {
 
 // QueueMove is what the lead's Queue it does to a Backlog bead (DecideQueue):
 // it takes Stage now, or, with Request, it waits in Shaping with
-// QueueRequest on it, Clear taken off, until refinement shapes it.
+// QueueRequest on it until refinement shapes it.
 type QueueMove struct {
 	Stage   string
 	Request bool
-	Clear   []string
 }
 
 // DecideQueue is what the lead's Queue it on Backlog bead b, with state s,
@@ -90,12 +89,7 @@ func DecideQueue(b *beadtype.Bead, s State) (QueueMove, error) {
 	if why := unrequestable(b, s); why != nil {
 		return QueueMove{}, why
 	}
-	remove := append([]string{beadtype.SetAside, Refined, RefineSent}, beadtype.Settled()...)
-	if err != nil {
-		// Below the bar: it is no longer ready, so refinement shapes it whole.
-		remove = append(remove, beadtype.Ready)
-	}
-	return QueueMove{Request: true, Clear: remove}, nil
+	return QueueMove{Request: true}, nil
 }
 
 // unrequestable says why the lead's Queue it on bead b, with state s, cannot

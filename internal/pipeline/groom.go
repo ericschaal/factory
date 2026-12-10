@@ -24,8 +24,9 @@ func StaleLabels(cur *beadtype.Bead, labels []string) []string {
 // labels add: the status it moves to ("" for none), the labels it takes off,
 // and of those the ones it takes off because the spec changed (Respec).
 func Groom(cur, next *beadtype.Bead, ready bool, add []string) (status string, remove, respec []string) {
-	// A bead set for later that the plan makes ready leaves Later.
-	if ready && cur.Status == beadtype.StatusDeferred {
+	// A bead set for later that the plan makes ready leaves Later, unless
+	// the lead set it aside: that one waits for them.
+	if ready && cur.Status == beadtype.StatusDeferred && !cur.Has(beadtype.SetAside) {
 		status = beadtype.StatusOpen
 	}
 	// A groom ends a replan: checkPlan let only the replan's own plan

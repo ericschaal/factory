@@ -147,8 +147,19 @@ func TestDecideQueue(t *testing.T) {
 			if m.Stage != tt.stage {
 				t.Errorf("stage = %q, want %q", m.Stage, tt.stage)
 			}
-			if m.Request != (tt.request != nil) || !slices.Equal(m.Clear, tt.request) {
-				t.Errorf("request %v clearing %v, want %v", m.Request, m.Clear, tt.request)
+			if m.Request != (tt.request != nil) {
+				t.Errorf("request %v, want %v", m.Request, tt.request != nil)
+			}
+			if m.Request {
+				in := LifecycleInput{Bead: tt.b, State: tt.s}
+				u, err := Apply(in, LifecycleAction{Kind: MoveQueueRequest})
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := replayLifecycle(in, u).Bead
+				if next.Status != beadtype.StatusOpen || !next.Has(QueueRequest) || slices.ContainsFunc(tt.request, next.Has) {
+					t.Errorf("after the request: %s %v, want open with queue-request and without %v", next.Status, next.Labels, tt.request)
+				}
 			}
 			if (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
 				t.Errorf("err = %v, want one saying %q", err, tt.err)

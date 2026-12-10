@@ -351,3 +351,65 @@ func TestE2EQueueAfterRefinementDefers(t *testing.T) {
 		t.Errorf("a second Queue it in Shaping: %v; want the duplicate refused", err)
 	}
 }
+
+// Not now and taking a bead back from the planner leave it in Later the
+// same way: the same status and the same labels.
+func TestE2ELaterHasOneEncoding(t *testing.T) {
+	h := newHarness(t, 0, false)
+	file := func(title string) string {
+		t.Helper()
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: title, Type: "task", Description: "why", Priority: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	notNow, takenBack := file("Not now"), file("Taken back")
+	if _, err := Later(h.ctx, h.r, notNow, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, takenBack, pipeline.Hash(h.show(takenBack)), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CancelReplan(h.ctx, h.r, takenBack); err != nil {
+		t.Fatal(err)
+	}
+	a, b := h.show(notNow), h.show(takenBack)
+	slices.Sort(a.Labels)
+	slices.Sort(b.Labels)
+	if a.Status != beads.StatusDeferred || !a.Has(beads.SetAside) || b.Status != a.Status || !slices.Equal(a.Labels, b.Labels) {
+		t.Errorf("Not now: %s %v; taken back: %s %v; want both deferred and set aside, with the same labels", a.Status, a.Labels, b.Status, b.Labels)
+	}
+}
+
+// A bead taken back before Later had one encoding (set-aside, still open)
+// is rewritten when the dispatcher starts, once.
+func TestE2EMigrateLater(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken back long ago", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.SetAside, pipeline.QueueRequest}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := migrateLater(h.ctx, h.r); err != nil || n != 1 {
+		t.Fatalf("first start rewrote %d beads (%v), want 1", n, err)
+	}
+	b := h.show(id)
+	if b.Status != beads.StatusDeferred || !b.Has(beads.SetAside) || b.Has(pipeline.QueueRequest) {
+		t.Errorf("migrated: %s %v; want deferred and set aside, without the request", b.Status, b.Labels)
+	}
+	if _, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b}); err != nil {
+		t.Errorf("migrated: %v", err)
+	}
+	if n, err := migrateLater(h.ctx, h.r); err != nil || n != 0 {
+		t.Errorf("second start rewrote %d beads (%v), want none", n, err)
+	}
+	if after := h.show(id); pipeline.Hash(after) != pipeline.Hash(b) {
+		t.Errorf("second start changed it: %s %v", after.Status, after.Labels)
+	}
+}

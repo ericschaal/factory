@@ -152,7 +152,11 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		}
 		return c.Step, "noted; it waits for you.", nil
 	case pipeline.ChoiceHold:
-		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked, Remove: []string{beads.NeedsHuman}}
+		u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveTakeOver})
+		if err != nil {
+			return 0, "", err
+		}
+		u.IfStatus = beads.StatusBlocked
 		if err := chosen(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
@@ -270,12 +274,11 @@ func answer(ctx context.Context, r *Repo, id, text string, grants []string, to s
 	if err != nil {
 		return "", err
 	}
-	u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen, Remove: []string{beads.NeedsHuman},
-		State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})}
-	u.Add = grants
-	if to != "" && b.Stage() != "" && b.Stage() != to {
-		u.Remove, u.Add = append(u.Remove, b.Stage()), append(slices.Clone(grants), to)
+	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveAnswer, Grants: grants, To: to})
+	if err != nil {
+		return "", err
 	}
+	u.IfStatus, u.State = beads.StatusBlocked, pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {
 			return "", fmt.Errorf("not waiting on you any more: answered already?")

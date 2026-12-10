@@ -27,9 +27,9 @@ func TestLifecycleMatrix(t *testing.T) {
 	// This is the expected action matrix, independent of the production table.
 	allowed := map[LifecycleState][]MoveKind{
 		LifecycleNew:        {MoveFile},
-		LifecycleShaping:    {MoveGroom, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleShaped:     {MoveGroom, MoveApprove, MoveQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleLater:      {MoveGroom, MoveQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveReplanRequest, MoveDropRequest},
+		LifecycleShaping:    {MoveGroom, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleShaped:     {MoveGroom, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleLater:      {MoveGroom, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleReplanning: {MoveGroom, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleStaged:     {MoveHold, MoveDropRequest},
@@ -82,15 +82,20 @@ func TestLifecycleMatrix(t *testing.T) {
 						switch kind {
 						case MoveApprove:
 							wantSuccess = false // The matrix fixtures name no risks.
-						case MoveQueue:
+						case MoveQueue, MoveLeadQueue:
 							wantSuccess = wantSuccess && b.Has(Refined) && b.Has(beadtype.Ready)
+						case MoveRefineShape, MoveRefineSend, MoveRefineClose:
+							wantSuccess = wantSuccess && !b.Has(beadtype.SetAside)
+						case MoveDropRequest:
+							// The way out of an illegal state too.
+							wantSuccess = wantSuccess || invalid != nil && status != "" && status != beadtype.StatusClosed && !b.Has(beadtype.DropRequested)
 						case MoveTakeOver:
 							wantSuccess = wantSuccess && b.Stage() != ""
 						}
 						if (err == nil) != wantSuccess {
 							t.Errorf("%s from %s with %v: got %v, want success %t", kind, phase, b.Labels, err, wantSuccess)
 						}
-						if err != nil {
+						if err != nil || invalid != nil {
 							continue
 						}
 						next := replayLifecycle(in, u)
@@ -124,6 +129,8 @@ func TestLifecycleMoves(t *testing.T) {
 		want   LifecycleState
 		keep   []string
 		remove []string
+		// illegal: the move succeeds on a snapshot Lifecycle refuses.
+		illegal bool
 	}{
 		{name: "stage-requires-refined", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready), action: LifecycleAction{Kind: MoveQueue}},
 		{name: "stage-requires-settled-risk", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk), action: LifecycleAction{Kind: MoveQueue}},
@@ -131,10 +138,22 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "covered-risk-can-enter-stage", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, covered), action: LifecycleAction{Kind: MoveQueue}, want: LifecycleStaged, keep: []string{covered}},
 		{name: "approve-checked-risk", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk), action: LifecycleAction{Kind: MoveApprove}, want: LifecycleShaped, keep: []string{risk, approved}},
 		{name: "defer-clears-request", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest), action: LifecycleAction{Kind: MoveRefineDefer}, want: LifecycleLater, remove: []string{QueueRequest, beadtype.SetAside}},
-		{name: "cancel-replan-defers", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest, beadtype.Replan, RefineSent), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, remove: []string{QueueRequest, beadtype.Replan, RefineSent, beadtype.SetAside}},
+		{name: "cancel-replan-defers", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest, beadtype.Replan, RefineSent), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{QueueRequest, beadtype.Replan, RefineSent}},
 		{name: "hold-sets-needs-human", bead: shaped, action: LifecycleAction{Kind: MoveHold}, want: LifecycleHeld, keep: []string{beadtype.NeedsHuman}},
 		{name: "answer-releases-hold", bead: lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveAnswer}, want: LifecycleStaged, keep: []string{Refined, beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
-		{name: "later-keeps-readiness-and-settlements", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved, covered, QueueRequest, RefineSent), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.Ready, Refined, risk, approved, covered}, remove: []string{QueueRequest, RefineSent, beadtype.SetAside}},
+		{name: "later-keeps-readiness-and-settlements", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved, covered, QueueRequest, RefineSent), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.Ready, Refined, risk, approved, covered, beadtype.SetAside}, remove: []string{QueueRequest, RefineSent}},
+		{name: "later-on-a-deferred-bead-sets-it-aside", bead: lifecycleFixture(beadtype.StatusDeferred, QueueRequest), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{QueueRequest}},
+		{name: "later-unshapes-a-request-with-an-unseen-risk", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, QueueRequest), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.SetAside, risk}, remove: []string{QueueRequest, Refined}},
+		{name: "refinement-leaves-a-set-aside-bead", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.SetAside), action: LifecycleAction{Kind: MoveRefineShape}},
+		{name: "lead-queue-approves-its-risks", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk), action: LifecycleAction{Kind: MoveLeadQueue}, want: LifecycleStaged, keep: []string{Refined, risk, approved, beadtype.StageImplement}, remove: []string{beadtype.Ready}},
+		{name: "lead-queue-from-set-aside", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, Refined, beadtype.SetAside), action: LifecycleAction{Kind: MoveLeadQueue}, want: LifecycleStaged, keep: []string{beadtype.StageImplement}, remove: []string{beadtype.Ready, beadtype.SetAside}},
+		{name: "lead-queue-adopts-an-unshaped-branch", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, beadtype.AdoptLabel("feat/x")), action: LifecycleAction{Kind: MoveLeadQueue}, want: LifecycleStaged, keep: []string{beadtype.StageCI}, remove: []string{beadtype.Ready, beadtype.AdoptLabel("feat/x")}},
+		{name: "lead-queue-requires-refined", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready), action: LifecycleAction{Kind: MoveLeadQueue}},
+		{name: "queue-request-from-set-aside", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, Refined, risk, approved, beadtype.SetAside), action: LifecycleAction{Kind: MoveQueueRequest}, want: LifecycleShaping, keep: []string{QueueRequest, beadtype.Ready}, remove: []string{beadtype.SetAside, Refined, approved}},
+		{name: "queue-request-below-the-bar-is-unready", bead: beadtype.Bead{Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready}}, action: LifecycleAction{Kind: MoveQueueRequest}, want: LifecycleShaping, keep: []string{QueueRequest}, remove: []string{beadtype.Ready}},
+		{name: "replan-request-from-set-aside", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.SetAside), action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{beadtype.SetAside}},
+		{name: "cancel-a-replan-refinement-sent-from-later", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Replan, RefineSent), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{beadtype.Replan, RefineSent}},
+		{name: "drop-request-is-the-way-out-of-an-illegal-state", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), action: LifecycleAction{Kind: MoveDropRequest}, illegal: true, keep: []string{beadtype.DropRequested}},
 		{name: "queue-approved-work-from-later", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, Refined, risk, approved), action: LifecycleAction{Kind: MoveQueue}, want: LifecycleStaged, keep: []string{Refined, approved, beadtype.StageImplement}, remove: []string{beadtype.Ready}},
 		{name: "later-still-requires-refined-to-queue", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready), action: LifecycleAction{Kind: MoveQueue}},
 		{name: "take-over-keeps-stage-blocked", bead: heldStage, action: LifecycleAction{Kind: MoveTakeOver}, want: LifecycleTakenOver, keep: []string{Refined, beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
@@ -148,7 +167,7 @@ func TestLifecycleMoves(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := LifecycleInput{Bead: tc.bead, State: tc.state}
 			u, err := Apply(in, tc.action)
-			if tc.want == "" {
+			if tc.want == "" && !tc.illegal {
 				if err == nil {
 					t.Fatalf("expected refusal, got %+v", u)
 				}
@@ -161,7 +180,7 @@ func TestLifecycleMoves(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := replayLifecycle(in, u)
-			if phase, err := Lifecycle(next); err != nil || phase != tc.want {
+			if phase, err := Lifecycle(next); (err != nil) != tc.illegal || phase != tc.want {
 				t.Fatalf("got %s (%v), want %s", phase, err, tc.want)
 			}
 			for _, l := range tc.keep {
@@ -218,11 +237,11 @@ func TestLifecycleIllegal(t *testing.T) {
 	}{
 		{"unknown-status", "unknown", nil},
 		{"legacy-later", beadtype.StatusOpen, []string{beadtype.SetAside}},
-		{"deferred-queue-request", beadtype.StatusDeferred, []string{QueueRequest}},
+		{"deferred-hold", beadtype.StatusDeferred, []string{beadtype.NeedsHuman}},
+		{"deferred-stage", beadtype.StatusDeferred, []string{Refined, beadtype.StageImplement}},
 		{"multiple-stages", beadtype.StatusOpen, []string{Refined, beadtype.StageImplement, beadtype.StageCI}},
 		{"unknown-stage", beadtype.StatusOpen, []string{Refined, "stage:unknown"}},
-		{"unrefined-stage", beadtype.StatusOpen, []string{beadtype.StageImplement}},
-		{"unapproved-stage", beadtype.StatusOpen, []string{Refined, beadtype.StageImplement, beadtype.RiskLabel(r)}},
+		{"ready-stage", beadtype.StatusOpen, []string{Refined, beadtype.Ready, beadtype.StageImplement}},
 		{"approval-without-risk", beadtype.StatusOpen, []string{beadtype.ApprovedLabel(r)}},
 		{"coverage-without-risk", beadtype.StatusOpen, []string{beadtype.CoveredLabel(r)}},
 		{"blocked-without-hold-or-stage", beadtype.StatusBlocked, nil},
@@ -232,6 +251,53 @@ func TestLifecycleIllegal(t *testing.T) {
 			in := LifecycleInput{Bead: lifecycleFixture(tc.status, tc.labels...)}
 			if phase, err := Lifecycle(in); err == nil || phase != "" || !strings.HasPrefix(err.Error(), "illegal lifecycle: ") {
 				t.Fatalf("got %q, %v, want an illegal lifecycle reason", phase, err)
+			}
+		})
+	}
+}
+
+func TestLegacyLater(t *testing.T) {
+	asks := State{Planning: []contract.Question{{}}}
+	for _, tc := range []struct {
+		name   string
+		bead   beadtype.Bead
+		state  State
+		old    bool
+		status string
+		remove []string
+	}{
+		{name: "not-set-aside", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready)},
+		{name: "the-one-encoding", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.SetAside)},
+		{name: "closed", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.SetAside)},
+		{name: "taken-back", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), old: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-keeps-its-shape", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Ready, Refined), old: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-with-leftovers", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Replan, RefineSent, QueueRequest), old: true, status: beadtype.StatusDeferred, remove: []string{beadtype.Replan, RefineSent, QueueRequest, Refined}},
+		{name: "questions-wait-for-the-lead", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: asks, old: true, status: beadtype.StatusOpen, remove: []string{beadtype.SetAside}},
+		{name: "failed-replan-waits-for-the-lead", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{ReplanFailed: "no"}, old: true, status: beadtype.StatusOpen, remove: []string{beadtype.SetAside}},
+		{name: "staged", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.SetAside, Refined, beadtype.StageImplement), old: true, status: beadtype.StatusInProgress, remove: []string{beadtype.SetAside}},
+		{name: "held", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman), old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := LifecycleInput{Bead: tc.bead, State: tc.state}
+			u, old := LegacyLater(&tc.bead, tc.state)
+			if old != tc.old {
+				t.Fatalf("old = %v, want %v", old, tc.old)
+			}
+			if !old {
+				return
+			}
+			next := replayLifecycle(in, u)
+			if next.Bead.Status != tc.status {
+				t.Errorf("status = %s, want %s", next.Bead.Status, tc.status)
+			}
+			if slices.ContainsFunc(tc.remove, next.Bead.Has) || len(u.Add) != 0 {
+				t.Errorf("labels %v (added %v), want none of %v and nothing added", next.Bead.Labels, u.Add, tc.remove)
+			}
+			if _, err := Lifecycle(next); err != nil {
+				t.Errorf("migrated to an illegal state: %v", err)
+			}
+			if _, again := LegacyLater(&next.Bead, next.State); again {
+				t.Error("the migrated bead still reads as the old encoding")
 			}
 		})
 	}

@@ -61,10 +61,12 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
 	}
 	text := send.Answer
-	// The planner's new spec is shaped again, and its risks settled again.
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Add: []string{beads.Replan},
-		Remove: append([]string{beads.SetAside, pipeline.RefineSent, pipeline.Refined}, beads.Settled()...),
-		State:  pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})}
+	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveReplanRequest})
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", id, err)
+	}
+	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	u.State = pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while sending; nothing was sent, look again", id)
 	} else if err != nil {
@@ -247,12 +249,15 @@ func listed(o beads.Bead) string {
 	return o.ID + " — " + o.Title
 }
 
-// setAside sets Backlog bead b, with state s, aside for the lead: deferred,
-// with the planner's questions taken off, and left alone by refinement
-// until the lead sends it to the planner again. why goes on the bead.
+// setAside sets Backlog bead b, with state s, aside for the lead
+// (pipeline.MoveLater): refinement leaves it until the lead sends it to the
+// planner again. why goes on the bead.
 func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why string) (string, error) {
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusDeferred, Add: []string{beads.SetAside},
-		Remove: pipeline.SetAsideRemoves(b), State: pipeline.Later(s)}
+	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveLater})
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", b.ID, err)
+	}
+	u.IfAssignee, u.IfStatus, u.State = beads.Ptr(""), b.Status, s
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", b.ID)
 	} else if err != nil {
@@ -261,6 +266,60 @@ func setAside(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, why
 	_ = r.BD.Comment(ctx, b.ID, "", why)
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadParked, Detail: oneLine(why, 120)})
 	return b.ID + " is set for later: nothing works on it until you queue it or send it to the planner.", nil
+}
+
+// migrateLater rewrites every bead of every repo that carries the Later
+// encoding taking a bead back used to write (pipeline.LegacyLater) to the one
+// encoding, each in a write guarded on the status and assignee it was read
+// with: a bead that moved meanwhile is left to the next start. It runs when
+// the dispatcher starts; a repo it cannot read is logged and left as it is.
+func (d *Dispatcher) migrateLater(ctx context.Context) {
+	for _, r := range d.Repos {
+		n, err := migrateLater(ctx, r)
+		if err != nil {
+			d.logf("%s: rewriting beads set for later: %v", r.Name, err)
+		}
+		if n > 0 {
+			d.logf("%s: rewrote %d beads set for later to deferred", r.Name, n)
+		}
+	}
+}
+
+// migrateLater is Dispatcher.migrateLater for repo r: it returns how many
+// beads it rewrote.
+func migrateLater(ctx context.Context, r *Repo) (int, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded writes
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	bs, err := r.BD.List(ctx, beads.StatusAll, beads.SetAside)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for i := range bs {
+		b := &bs[i]
+		s, err := r.state(ctx, b)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
+			continue
+		}
+		m, old := pipeline.LegacyLater(b, s)
+		if !old {
+			continue
+		}
+		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Add: m.Add, Remove: m.Remove, State: m.State}
+		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
+			continue
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
 }
 
 // Later is the lead's Not now on bead id, for the bead as they saw it (seen;
@@ -284,9 +343,9 @@ func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	return setAside(ctx, r, b, s, "The lead said not now.")
 }
 
-// CancelReplan takes bead id back from the planner, and refinement leaves
-// it until the lead sends it again. A replan already running still files
-// its plan.
+// CancelReplan takes bead id back from the planner into Later, as Not now
+// leaves a bead (pipeline.MoveReplanCancel). A replan already running still
+// files its plan.
 func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -295,7 +354,18 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if !b.Has(beads.Replan) {
 		return "", fmt.Errorf("%s is not with the planner", id)
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan, pipeline.RefineSent, pipeline.QueueRequest}, Add: []string{beads.SetAside}}); err != nil {
+	s, err := r.state(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveReplanCancel})
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", id, err)
+	}
+	u.IfStatus, u.State = b.Status, s
+	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
+		return "", fmt.Errorf("%s changed meanwhile; nothing was done, look again", id)
+	} else if err != nil {
 		return "", err
 	}
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})

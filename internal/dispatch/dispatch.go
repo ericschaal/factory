@@ -320,6 +320,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	if err := d.awaitFacts(ctx); err != nil {
 		return nil // stopped while waiting
 	}
+	d.migrateLater(ctx)
 	replies := d.Notifier.Replies(ctx)
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()
