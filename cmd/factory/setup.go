@@ -10,6 +10,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/container"
+	"github.com/ericschaal/factory/internal/dispatch"
 	"github.com/ericschaal/factory/internal/initrepo"
 )
 
@@ -50,6 +51,14 @@ func (c doctorCmd) Run(ctx context.Context) error {
 	}
 	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stdout) {
 		return errors.New("doctor: a check failed")
+	}
+	g, repos, err := load(true)
+	if err != nil {
+		fmt.Printf("sign-ins not checked: %v\n", err)
+		return nil
+	}
+	if err := signedIn(ctx, dispatch.NewDockerWorkspace(g.Containers), g.Containers, repos); err != nil {
+		return fmt.Errorf("doctor: %w", err)
 	}
 	return nil
 }

@@ -401,7 +401,7 @@ func TestStartRefuses(t *testing.T) {
 			ran: []string{"volume inspect --format {{.Name}} run-missing-r1"}},
 		"no sign-in volume": {be: &Agy{}, edit: func(c *Container) { c.AgyAuth = "missing-auth" }, err: "missing-auth does not exist",
 			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
-		"no codex sign-in volume": {be: &Codex{}, edit: func(c *Container) { c.CodexAuth = "missing-auth" }, err: "sign in to Codex in it with `docker run --rm -it --mount type=volume,src=missing-auth,dst=/home/agent/.codex factory-default codex login --device-auth`",
+		"no codex sign-in volume": {be: &Codex{}, edit: func(c *Container) { c.CodexAuth = "missing-auth" }, err: "codex sign-in volume missing-auth does not exist: sign in with `factory login codex`",
 			ran: []string{"volume inspect --format {{.Name}} run-r1", "volume inspect --format {{.Name}} missing-auth"}},
 		"codex sign-in volume unnamed": {be: &Codex{}, edit: func(*Container) {}, err: "needs the sign-in volume",
 			ran: []string{"volume inspect --format {{.Name}} run-r1"}},
@@ -837,7 +837,7 @@ func TestContainerRun(t *testing.T) {
 		}
 
 		_, err := (&Codex{}).Start(ctx, Spec{Model: "m", Prompt: "go", Container: ctr, LogPath: filepath.Join(t.TempDir(), "run.log")})
-		if err == nil || !strings.Contains(err.Error(), "has no auth.json") || !strings.Contains(err.Error(), "codex login --device-auth") {
+		if err == nil || !strings.Contains(err.Error(), "has no auth.json") || !strings.Contains(err.Error(), "factory login codex") {
 			t.Fatalf("Start with an empty sign-in volume: %v", err)
 		}
 		// A sign-in as one made in another image leaves it: of another
