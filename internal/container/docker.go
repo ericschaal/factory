@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/ericschaal/factory/internal/sh"
 )
@@ -203,6 +204,22 @@ func (d Docker) Build(ctx context.Context, tag, dockerfile, contextDir string, b
 func (d Docker) ImageExists(ctx context.Context, image string) bool {
 	_, err := d.Output(ctx, "image", "inspect", "--format", "{{.Id}}", image)
 	return err == nil
+}
+
+// PruneBuildCache removes the build cache no build has used for keep, so
+// what recent builds used stays and the next build is not cold. It is bounded
+// by ctx only.
+func (d Docker) PruneBuildCache(ctx context.Context, keep time.Duration) error {
+	if keep <= 0 {
+		return fmt.Errorf("build cache keep %s: want a positive age", keep)
+	}
+	return d.Run(ctx, "builder", "prune", "--force", "--filter", "until="+keep.String())
+}
+
+// PruneDanglingImages removes the untagged images no container uses: those a
+// rebuild took the tag from. Tagged images stay. It is bounded by ctx only.
+func (d Docker) PruneDanglingImages(ctx context.Context) error {
+	return d.Run(ctx, "image", "prune", "--force")
 }
 
 // VolumeExists reports whether the named volume exists. A container that

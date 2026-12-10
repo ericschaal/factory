@@ -63,7 +63,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	d := dispatch.New(g, repos, agent.Backends(), n, os.Stdout)
-	d.Workspace = dispatch.NewDockerWorkspace(g.Containers)
+	ws := dispatch.NewDockerWorkspace(g.Containers)
+	ws.Logf = func(format string, a ...any) { fmt.Printf("factory: "+format+"\n", a...) }
+	d.Workspace = ws
 	c, _ := config.LoadControl()
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
 	return d.Run(ctx)
