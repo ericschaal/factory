@@ -236,7 +236,7 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveLeadQueue:     {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater}, queueLeadLifecycle},
 	MoveQueueRequest:  {[]LifecycleState{LifecycleShaping, LifecycleLater}, requestLifecycleQueue},
 	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, setAsideLifecycle},
-	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleTakenOver}, requestLifecycleReplan},
+	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, requestLifecycleReplan},
 	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning}, failLifecycleReplan},
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning}, setAsideLifecycle},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
@@ -482,7 +482,7 @@ func requestLifecycleReplan(in *LifecycleInput, _ LifecycleAction) error {
 	}
 	in.Bead.Status = beadtype.StatusOpen
 	in.State.ReplanFailed = ""
-	in.change(append([]string{beadtype.Ready, Refined, RefineSent, beadtype.SetAside}, beadtype.Settled()...), beadtype.Replan)
+	in.change(append([]string{beadtype.Ready, Refined, RefineSent, beadtype.SetAside, beadtype.NeedsHuman}, beadtype.Settled()...), beadtype.Replan)
 	return nil
 }
 

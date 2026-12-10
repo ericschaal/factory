@@ -512,3 +512,27 @@ func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
 		t.Errorf("column = %q, want %q", col, pipeline.ColLater)
 	}
 }
+
+// Request replan on a Backlog bead that waits for the lead's answer sends it
+// straight to the planner: open, with the hold taken off.
+func TestE2ERequestReplanOnHeldBacklogBead(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: beads.StatusBlocked, Add: []string{beads.NeedsHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	b := h.show(id)
+	if err := pipeline.Replannable(b); err != nil {
+		t.Fatalf("held in the Backlog: %v; want Request replan offered", err)
+	}
+	msg, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(b), nil, "")
+	if err != nil || !strings.Contains(msg, "went to the planner") {
+		t.Fatalf("Request replan: %q, %v; want it sent", msg, err)
+	}
+	if b := h.show(id); b.Status != beads.StatusOpen || !b.Has(beads.Replan) || b.Has(beads.NeedsHuman) {
+		t.Errorf("sent: %s %v; want open with the planner, without the hold", b.Status, b.Labels)
+	}
+}
