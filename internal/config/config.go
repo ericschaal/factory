@@ -32,13 +32,6 @@ func Home() string {
 	return filepath.Join(d, ".factory")
 }
 
-// LegacyClaudeTokenFile is where Claude's token was kept before it moved
-// into its sign-in volume: factory moves one it finds there.
-func LegacyClaudeTokenFile() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "factory", "claude-oauth-token")
-}
-
 // Global is ~/.factory/config.toml, the factory's only config. What a repo's
 // GitHub settings say (default branch, merge methods, required checks) is
 // read from GitHub, not kept here.
