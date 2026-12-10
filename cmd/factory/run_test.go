@@ -30,7 +30,6 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("HOME", dir) // no old token file to move
 	ok := config.Containers{ClaudeAuthVolume: "claude", AgyAuthVolume: "agy", CodexAuthVolume: "codex"}
 	for name, c := range map[string]struct {
 		cfg       config.Containers
