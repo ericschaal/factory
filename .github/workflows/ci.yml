@@ -84,7 +84,6 @@ jobs:
             packages=$(go list ./... | grep -Fxv "$dispatch")
             mapfile -t args <<< "$packages"
           else
-            export FACTORY_TEST_BD_SERVE=1
             # Alternating sorted names balanced the historical runtimes and
             # assigns newly added tests without a list to maintain.
             tests=$(go test -race -list '^(Test|Example|Fuzz)' ./internal/dispatch)
@@ -102,9 +101,6 @@ jobs:
             echo '=== failures ==='
             grep -E -- '^\s*--- FAIL:|^panic:|WARNING: DATA RACE|^FAIL\s' "$RUNNER_TEMP/test.log" || echo 'no failure markers in the log'
             exit "$status"
-          fi
-          if [[ "$SUITE" == dispatch-* ]]; then
-            grep -qE 'bd serve reads: [1-9][0-9]*' "$RUNNER_TEMP/test.log"
           fi
           ! grep -- 'bd not installed' "$RUNNER_TEMP/test.log"
 

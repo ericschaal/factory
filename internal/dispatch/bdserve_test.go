@@ -2,15 +2,16 @@ package dispatch
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +21,6 @@ import (
 type bdReadServer struct {
 	address string
 	client  *http.Client
-	reads   atomic.Int64
 }
 
 func startBDReadServer(t *testing.T, repo string) *bdReadServer {
@@ -46,7 +46,6 @@ func startBDReadServer(t *testing.T, repo string) *bdReadServer {
 	t.Cleanup(func() {
 		defer cancel()
 		server.client.CloseIdleConnections()
-		t.Logf("bd serve reads: %d", server.reads.Load())
 		_ = cmd.Process.Signal(os.Interrupt)
 		wait := make(chan error, 1)
 		go func() { wait <- cmd.Wait() }()
@@ -102,7 +101,6 @@ func (s *bdReadServer) get(ctx context.Context, path string, result any) error {
 	if err := json.NewDecoder(res.Body).Decode(result); err != nil {
 		return err
 	}
-	s.reads.Add(1)
 	return nil
 }
 
@@ -141,7 +139,92 @@ func (s *bdReadServer) list(ctx context.Context, status, label string, brief boo
 		return nil, err
 	}
 	if page.HasMore {
-		return nil, fmt.Errorf("bd serve returned a partial page for an unlimited list")
+		return nil, errors.New("bd serve returned a partial page for an unlimited list")
 	}
 	return page.Items, nil
+}
+
+func (h *harness) useBDWrapper(path string) {
+	h.bd.Bin = path
+	h.bd.Reader = nil
+}
+
+func TestBDReadServerMatchesCLI(t *testing.T) {
+	for _, tool := range []string{"git", "bd", "dolt"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not installed")
+		}
+	}
+	t.Parallel()
+	repo := t.TempDir()
+	run(t, repo, "git", "init", "-q")
+	initBeads(t, repo)
+	server := startBDReadServer(t, repo)
+	cli := &beads.Client{Dir: repo}
+
+	first, err := cli.File(t.Context(), "eric", beads.Spec{
+		Title: "First", Description: "Full planning text", Type: "task", Labels: []string{"parity"}, Priority: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := cli.File(t.Context(), "eric", beads.Spec{Title: "Second", Type: "task", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Update(t.Context(), first, "eric", beads.Update{
+		IfStatus: beads.StatusOpen, IfAssignee: beads.Ptr(""),
+		Status: beads.StatusBlocked, State: map[string]string{"parity": "guarded CLI write"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Close(t.Context(), second, "eric", "parity probe"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := server.Show(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := cli.Show(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBDReadMatch(t, got, want)
+
+	for _, tc := range []struct {
+		name, status, label string
+		server, cli         func(context.Context, string, string) ([]beads.Bead, error)
+	}{
+		{"brief default", "", "", server.List, cli.List},
+		{"full filtered", "open,blocked", "parity", server.ListFull, cli.ListFull},
+		{"full all", beads.StatusAll, "", server.ListFull, cli.ListFull},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.server(t.Context(), tc.status, tc.label)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := tc.cli(t.Context(), tc.status, tc.label)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertBDReadMatch(t, got, want)
+		})
+	}
+}
+
+func assertBDReadMatch(t *testing.T, got, want any) {
+	t.Helper()
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("HTTP: %s\n CLI: %s", gotJSON, wantJSON)
+	}
 }

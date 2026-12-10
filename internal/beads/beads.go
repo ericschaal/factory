@@ -58,16 +58,16 @@ func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }
 // and nothing was written.
 var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
 
-// Client runs bd in one repo.
 type IssueReader interface {
 	Show(ctx context.Context, id string) (*Bead, error)
 	List(ctx context.Context, status, label string) ([]Bead, error)
 	ListFull(ctx context.Context, status, label string) ([]Bead, error)
 }
 
+// Client runs bd in one repo.
 type Client struct {
 	Dir    string
-	Bin    string // default "bd"; an explicit binary also handles reads
+	Bin    string // default "bd"
 	Reader IssueReader
 }
 
@@ -102,7 +102,7 @@ var ErrNotFound = errors.New("no such bead")
 
 // Show returns one bead.
 func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
-	if c.Reader != nil && c.Bin == "" {
+	if c.Reader != nil {
 		return c.Reader.Show(ctx, id)
 	}
 	out, err := c.bd(ctx, "show", id, "--json")
@@ -131,7 +131,7 @@ func showNotFound(out []byte) bool {
 // List returns beads by status (comma-separated, "" for bd's default of not
 // closed) and label.
 func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error) {
-	if c.Reader != nil && c.Bin == "" {
+	if c.Reader != nil {
 		return c.Reader.List(ctx, status, label)
 	}
 	args := []string{"list", "--json", "--brief", "-n", "0"}
@@ -146,7 +146,7 @@ func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error)
 
 // ListFull is List with every bead's text: description, design and criteria.
 func (c *Client) ListFull(ctx context.Context, status, label string) ([]Bead, error) {
-	if c.Reader != nil && c.Bin == "" {
+	if c.Reader != nil {
 		return c.Reader.ListFull(ctx, status, label)
 	}
 	args := []string{"list", "--json", "-n", "0", "--status", status}

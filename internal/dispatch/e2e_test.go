@@ -111,10 +111,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h := &harness{t: t, ctx: context.Background(), repo: repo, files: map[string][2]string{}}
 	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	h.n = &fakeNotifier{}
-	h.bd = &beads.Client{Dir: repo}
-	if os.Getenv("FACTORY_TEST_BD_SERVE") == "1" {
-		h.bd.Reader = startBDReadServer(t, repo)
-	}
+	h.bd = &beads.Client{Dir: repo, Reader: startBDReadServer(t, repo)}
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
 		if s.JSONSchema == reviewSchema {
 			return h.review
@@ -2616,7 +2613,7 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 	for i := 0; i < 2; i++ {
 		h.tick()
 	}
@@ -2649,7 +2646,7 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 	want := "t " + id + ": follow-ups: list beads: "
 	logged := func() bool {
 		for _, l := range strings.Split(h.out.String(), "\n") {

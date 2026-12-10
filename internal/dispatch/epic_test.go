@@ -43,7 +43,7 @@ func TestE2EEpicClosedAfterFailedClose(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.bd.Bin = wrapper
+	h.useBDWrapper(wrapper)
 
 	h.until("child merged", 30, h.closed(id))
 	h.tick()
