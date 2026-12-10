@@ -175,19 +175,57 @@ func TestWithoutGoal(t *testing.T) {
 }
 
 func TestRerateLabels(t *testing.T) {
-	b := &beadtype.Bead{Labels: []string{SeverityNone, "goal:sound-code", "risk:design", "covered:design", "risk:dependency"}}
+	labels := []string{SeverityNone, "goal:sound-code", "risk:design", "covered:design", "risk:dependency"}
 	for _, c := range []struct {
-		name, goal  string
-		add, remove []string
+		name, stage, goal string
+		add, remove       []string
 	}{
-		{"same goal keeps the cover", "sound-code", nil, nil},
-		{"another goal ends it", "speed", []string{"goal:speed"}, []string{"goal:sound-code", "covered:design"}},
-		{"no goal ends it", "", nil, []string{"goal:sound-code", "covered:design"}},
+		{"same goal keeps the cover", "", "sound-code", nil, nil},
+		{"another goal ends it", "", "speed", []string{"goal:speed"}, []string{"goal:sound-code", "covered:design"}},
+		{"no goal ends it", "", "", nil, []string{"goal:sound-code", "covered:design"}},
+		{"queued, another goal: the mark stays", beadtype.StageImplement, "speed", []string{"goal:speed"}, []string{"goal:sound-code"}},
+		{"in review, no goal: the mark stays", beadtype.StageReview, "", nil, []string{"goal:sound-code"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			b := &beadtype.Bead{Labels: slices.Clone(labels)}
+			if c.stage != "" {
+				b.Labels = append(b.Labels, c.stage)
+			}
 			add, remove := RerateLabels(b, "none", c.goal)
 			if !slices.Equal(add, c.add) || !slices.Equal(remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", add, remove, c.add, c.remove)
+			}
+		})
+	}
+}
+
+// A bead that joined the queue with a risk its goal covered, and was then
+// rated under another goal or none, was never allowed that risk by the
+// lead: a review that finds it asks them, unless it quotes the new goal.
+func TestReratedInFlightBeadRiskGoesToTheLead(t *testing.T) {
+	speed := &contract.Goal{ID: "speed", Goal: "Make the board fast.", Done: "It loads in a second."}
+	for _, c := range []struct {
+		name string
+		goal string
+		in   *contract.Goal
+		want string
+	}{
+		{"rated under no goal", "", nil, "Escalate"},
+		{"rated under a goal that does not ask for it", "speed", speed, "Escalate"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := &beadtype.Bead{Labels: []string{SeverityNone, "goal:sound-code", "risk:design", "covered:design", "risk:dependency", beadtype.StageReview}}
+			add, remove := RerateLabels(b, "none", c.goal)
+			b.Labels = append(slices.DeleteFunc(b.Labels, func(l string) bool { return slices.Contains(remove, l) }), add...)
+			allowed := beadtype.LeadAllowed(b.Labels)
+			if !slices.Equal(allowed, []string{"dependency"}) {
+				t.Fatalf("lead allowed %v, want only dependency", allowed)
+			}
+			in := contract.ReviewInput{Round: 1, MaxRounds: 3, Allowed: allowed, Goal: c.in}
+			rr, act := DecideReview(in, contract.Review{Verdict: "merge", Risks: []string{"design", "dependency"},
+				Covered: contract.CoveredRisks{{Risk: "design", Quote: "restructure code that fights its model"}}})
+			if got := describe(act); !strings.HasPrefix(got, c.want) || !slices.Equal(rr.NewRisks, []string{"design"}) {
+				t.Errorf("got %s with new risks %v, want %s for design", got, rr.NewRisks, c.want)
 			}
 		})
 	}

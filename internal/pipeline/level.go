@@ -152,10 +152,15 @@ func RatingLabels(b *beadtype.Bead, severity, goal string) (add, remove []string
 
 // RerateLabels is RatingLabels for a rating that leaves b's spec as it is.
 // A risk is covered by the goal the bead served when it was shaped: rated
-// under another goal, or none, it is the lead's to allow.
+// under another goal, or none, it is the lead's to allow. A Backlog bead
+// loses the mark, so the risk waits for the lead's Approve. A bead with a
+// stage keeps it: nothing asks for an Approve there, and the mark is what
+// tells the review the lead never allowed the risk (beadtype.LeadAllowed),
+// so it is allowed only if the review quotes the new goal, and goes to the
+// lead otherwise.
 func RerateLabels(b *beadtype.Bead, severity, goal string) (add, remove []string) {
 	add, remove = RatingLabels(b, severity, goal)
-	if GoalOf(b) != goal {
+	if GoalOf(b) != goal && b.Stage() == "" {
 		for _, r := range beadtype.GoalCovered(b.Labels) {
 			remove = append(remove, beadtype.CoveredLabel(r))
 		}
