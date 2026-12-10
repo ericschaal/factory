@@ -76,8 +76,7 @@ main.board.narrow { margin-inline-end: 440px; }
 .rail-head .back { font-size: 13px; }
 h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--soft); margin: 0 0 4px; padding: 0 2px; display: flex; align-items: baseline; gap: 6px; }
 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.hint { color: var(--muted); font-size: 13px; margin: 2px; }
-.calm { color: var(--muted); font-size: 14px; margin: 6px 2px; line-height: 1.5; }
+.empty-state { color: var(--muted); font-size: 13px; margin: 2px; }
 .inline-link { background: none; border: none; color: var(--ink); font-weight: 500; padding: 0; min-height: 0; display: inline; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .inline-link:hover:not(:disabled) { color: var(--accent); text-decoration-color: var(--accent); filter: none; }
 
@@ -209,10 +208,11 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel .danger { border-top: 1px solid var(--line); padding-top: 10px; margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 .panel .danger p { margin: 0; }
 .panel .danger > button.is-quiet { align-self: flex-start; padding-inline: 0; }
+.panel .read-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
 .panel .skeleton { border-radius: 6px; }
-.panel .skeleton.line { height: 16px; width: 60%; }
+.panel .skeleton.line { height: 1.45em; width: 80px; }
 .panel .skeleton.line.wide { height: 22px; width: 85%; }
-.panel .skeleton.block { height: 140px; }
+.panel .skeleton.block { height: 140px; border-radius: 8px; }
 .spin { width: 12px; height: 12px; border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead, .wait-fold { transition: none; } }

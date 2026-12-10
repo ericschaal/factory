@@ -40,6 +40,7 @@
 
   let view = $state<View | null>(null);
   let failed = $state("");
+  let reading = $state(false);
   let live = $state(false);
   let repo = $state("all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
@@ -108,6 +109,8 @@
   let reads = 0;
   async function load() {
     const n = ++reads;
+    reading = true;
+    if (!view) failed = "";
     try {
       const v = await board();
       if (view && v.version < view.version) return;
@@ -116,6 +119,8 @@
       if (n === reads) failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
+    } finally {
+      if (n === reads) reading = false;
     }
   }
 
@@ -299,7 +304,7 @@
       {/if}
     </div>
   {/each}
-  {#if !items.length}<p class="hint">Nothing filed. Plan work with factory plan.</p>{/if}
+  {#if !items.length}<p class="empty-state">Nothing filed. Plan work with factory plan.</p>{/if}
 {/snippet}
 
 <header>
@@ -335,9 +340,17 @@
 {#if !key}
   <p class="empty">Open the link that <code>factory board</code> printed in your terminal: it carries the board's key.</p>
 {:else if failed && !view}
-  <p class="empty bad">Could not read the board: {failed}</p>
+  <div class="banner bad">
+    <span role="alert">Could not read the board: {failed}</span>
+    <button class="is-secondary" type="button" onclick={load}>Retry</button>
+  </div>
 {:else}
-  {#if failed}<p class="banner bad" role="alert">Could not read the board again: {failed}</p>{/if}
+  {#if failed}
+    <div class="banner bad">
+      <span role="alert">Could not read the board again: {failed}</span>
+      <button class="is-secondary" type="button" disabled={reading} onclick={load}>Retry</button>
+    </div>
+  {/if}
   {#each shown.filter((r) => r.error) as r (r.name)}
     <p class="banner bad">{r.name}: {r.error}</p>
   {/each}
@@ -405,7 +418,7 @@
           </div>
         {/each}
       {:else}
-        <p class="calm">
+        <p class="empty-state">
           Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
         </p>
       {/if}
@@ -429,12 +442,12 @@
         <div class="band">
           <h2>Building <span class="count">{building.length}</span></h2>
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="hint">Nothing being built</p>{/if}
+          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
         </div>
         <div class="band">
           <h2>Up next <span class="count">{queued.length}</span></h2>
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="hint">Nothing queued</p>{/if}
+          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
         </div>
         <div class="band">
           <h2>Shaping <span class="count">{shaping.length}</span></h2>
@@ -450,15 +463,15 @@
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="hint">Nothing being built</p>{/if}
+          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
         {:else if picked === "queued"}
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="hint">Nothing queued</p>{/if}
+          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
         {:else if picked === "shaping"}
           {@render shapingList(shaping)}
         {:else if picked === "done"}
           {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !done.length}<p class="hint">Nothing finished in the last 7 days</p>{/if}
+          {#if !done.length}<p class="empty-state">Nothing finished in the last 7 days</p>{/if}
         {:else if picked === "later"}
           {@const ordered = orderLater(later)}
           {@const n = ordered.stale.length}
@@ -476,7 +489,7 @@
             </div>
           {/if}
           {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !later.length}<p class="hint">Nothing set aside</p>{/if}
+          {#if !later.length}<p class="empty-state">Nothing set aside</p>{/if}
         {/if}
       {/if}
     </section>
