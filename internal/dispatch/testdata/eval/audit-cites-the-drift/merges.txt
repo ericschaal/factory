@@ -1,0 +1,16 @@
+$ git log --first-parent --stat 1a2b3c4..9f8e7d6   (50 merges; the ones that touched code)
+
+9f8e7d6 Merge: feat(report): show the bead title in the summary (app-k9)
+ cli/report.go | 31 +++++++++++++++++++++++++++++++
+
+7c6b5a4 Merge: feat(cli): rename --json to --format=json (app-k4)
+ cli/flags.go  | 12 ++++++------
+ cli/format.go |  9 +++------
+
+5e4d3c2 Merge: refactor(cli): print through printRow (app-k2)
+ cli/format.go | 22 +++++++++++-----------
+
+3b2a190 Merge: feat(errors): quote names in error messages (app-j7)
+ cli/errors.go | 18 ++++++++++++++++++
+
+(46 other merges touched only tests and testdata.)

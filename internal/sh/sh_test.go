@@ -3,6 +3,7 @@ package sh
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRun(t *testing.T) {
@@ -132,11 +134,18 @@ func TestCode(t *testing.T) {
 }
 
 func TestError(t *testing.T) {
+	var b strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&b, "#%d [stage %d/30] RUN step %d\n#%d DONE 0.1s\n", i, i, i, i)
+	}
+	b.WriteString("ERROR: failed to solve: process \"/bin/sh -c exit 1\" did not complete successfully: exit code: 1\n")
+	buildLog := strings.TrimSpace(b.String())
 	exitErr := errors.New("exit status 1")
 	cases := []struct {
 		name string
 		err  *Error
 		want string
+		keep string // a line the error must keep
 	}{
 		{
 			name: "stderr present",
@@ -154,15 +163,40 @@ func TestError(t *testing.T) {
 			want: "gh pr close 42: exit status 1",
 		},
 		{
+			name: "stderr exactly 600 bytes",
+			err:  &Error{Cmd: "x", Err: exitErr, Stderr: strings.Repeat("z", 600)},
+			want: strings.Repeat("z", 600) + " (x: exit status 1)",
+		},
+		{
 			name: "stderr over 600 bytes",
-			err:  &Error{Cmd: "x", Err: exitErr, Stderr: strings.Repeat("z", 700)},
-			want: strings.Repeat("z", 600) + "… (x: exit status 1)",
+			err:  &Error{Cmd: "x", Err: exitErr, Stderr: strings.Repeat("a", 300) + strings.Repeat("z", 700)},
+			want: strings.Repeat("a", 200) + "\n…\n" + strings.Repeat("z", 400) + " (x: exit status 1)",
+		},
+		{
+			name: "docker build keeps its reason",
+			err:  &Error{Cmd: "docker build", Err: exitErr, Stderr: buildLog},
+			want: buildLog[:200] + "\n…\n" + buildLog[len(buildLog)-400:] + " (docker build: exit status 1)",
+			keep: "ERROR: failed to solve: process \"/bin/sh -c exit 1\" did not complete successfully: exit code: 1",
+		},
+		{
+			// "é" is two bytes: the head ends and the tail starts on rune
+			// boundaries, so the error stays valid UTF-8.
+			name: "cut on rune boundaries",
+			err:  &Error{Cmd: "x", Err: exitErr, Stderr: "a" + strings.Repeat("é", 400) + "b"},
+			want: "a" + strings.Repeat("é", 99) + "\n…\n" + strings.Repeat("é", 199) + "b (x: exit status 1)",
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.err.Error(); got != c.want {
+			got := c.err.Error()
+			if got != c.want {
 				t.Errorf("Error() = %q, want %q", got, c.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("Error() = %q, not valid UTF-8", got)
+			}
+			if !strings.Contains(got, c.keep) {
+				t.Errorf("Error() = %q, want it to keep %q", got, c.keep)
 			}
 			if !errors.Is(c.err, exitErr) {
 				t.Errorf("errors.Is(%v, %v) = false", c.err, exitErr)
