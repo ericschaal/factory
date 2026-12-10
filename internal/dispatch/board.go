@@ -119,7 +119,7 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 		wg                               sync.WaitGroup
 	)
 	wg.Go(func() { x, s, readErr = b.read(ctx, id) })
-	wg.Go(func() { all, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "") })
+	wg.Go(func() { all, listErr = b.BD.List(ctx, beads.StatusAll, "") })
 	wg.Go(func() { notes, noteErr = b.BD.Comments(ctx, id) })
 	wg.Go(func() { evs, evErr = events.Read(events.Path(b.Path)) })
 	wg.Wait()

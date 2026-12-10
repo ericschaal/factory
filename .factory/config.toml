@@ -6,7 +6,7 @@ default_branch = "main"
 # Read from the branch rules by factory init; the dispatcher re-reads them
 # if GitHub refuses a merge.
 merge_methods = ["squash", "merge", "rebase"]
-required_checks = []
+required_checks = ["go"]
 
 [commands]
 setup = ""
@@ -18,10 +18,10 @@ max_rounds = 3
 [models]
 backend = "claude"
 plan = "claude:claude-opus-5-5"
-# Runs spread over both providers, so one usage limit slows the factory
+# Runs spread over three providers, so one usage limit slows the factory
 # instead of stopping it.
-implement = ["claude:claude-opus-5-5", "agy:gemini-4-neon-high"]
-implement_advanced = ["claude:claude-fable-5-2"]
+implement = ["claude:claude-opus-5-5", "agy:gemini-4-neon-high", "codex:gpt-6.2-sol"]
+implement_advanced = ["claude:claude-fable-5-2", "codex:gpt-6.2-astra"]
 # Reviews in a fresh session, preferring a model that did not write the code.
-review = ["claude:claude-opus-5-5", "agy:gemini-4-neon-high"]
+review = ["claude:claude-opus-5-5", "agy:gemini-4-neon-high", "codex:gpt-6.2-sol"]
 helper = "claude:claude-haiku-5-5"

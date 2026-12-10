@@ -18,6 +18,8 @@ const (
 	StatusBlocked    = "blocked"
 	StatusDeferred   = "deferred"
 	StatusClosed     = "closed"
+	// StatusAll is every status, as a bd --status filter.
+	StatusAll = StatusOpen + "," + StatusInProgress + "," + StatusBlocked + "," + StatusDeferred + "," + StatusClosed
 )
 
 // Stage labels.

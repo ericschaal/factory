@@ -2,6 +2,8 @@ package beadtype
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -168,5 +170,13 @@ func TestDepMarshal(t *testing.T) {
 	}
 	if want := `{"depends_on_id":"t-a","type":"blocks"}`; string(out) != want {
 		t.Errorf("Marshal = %s, want %s", out, want)
+	}
+}
+
+func TestStatusAll(t *testing.T) {
+	got := strings.Split(StatusAll, ",")
+	want := []string{StatusOpen, StatusInProgress, StatusBlocked, StatusDeferred, StatusClosed}
+	if !slices.Equal(got, want) {
+		t.Errorf("StatusAll = %q, want each status once: %q", StatusAll, want)
 	}
 }

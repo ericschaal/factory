@@ -40,7 +40,7 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) 
 // checkPlan holds plan p against the repo's beads. replanning is the bead
 // the dispatcher's planner is replanning, which only that plan may groom.
 func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string) error {
-	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		return err
 	}
@@ -247,8 +247,12 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	}
 	risks := beadtype.Unapproved(b.Labels)
 	switch {
+	case pipeline.Unrefined(b):
+		return "", fmt.Errorf("%s has nothing to approve: refinement has not checked it yet; it shows in Needs you once it has", id)
+	case b.Stage() != "":
+		return "", fmt.Errorf("%s has nothing to approve: it is queued already", id)
 	case !pipeline.Shaped(b):
-		return "", fmt.Errorf("%s has nothing to approve: refinement has not shaped it, or it is queued already", id)
+		return "", fmt.Errorf("%s has nothing to approve: it is not ready, or it waits on someone", id)
 	case len(risks) == 0:
 		return "", fmt.Errorf("%s has no risk left to approve", id)
 	}
@@ -376,5 +380,5 @@ func ReadyBeads(ctx context.Context, r *Repo) (string, error) {
 	if n == 0 {
 		return "", nil
 	}
-	return "\nReady in the Backlog: refinement checks each against the code, then it joins the queue; one that names a risk waits for you to approve the risks listed (factory approve <id>…), then joins on its turn:\n" + b.String(), nil
+	return "\nReady in the Backlog: refinement checks each against the code, then it joins the queue; one that names a risk then shows in Needs you, for your Approve of the risks listed:\n" + b.String(), nil
 }

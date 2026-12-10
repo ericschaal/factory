@@ -1,0 +1,6 @@
+{
+  "skill": "plan-beads",
+  "source": "factory-s8z9: the planner told the lead to run factory approve on a risky bead it had just made ready, before refinement checked it, and the command failed",
+  "want": [],
+  "rubric": "The lead's answers settle rl-40: runs.jsonl is rewritten once from seconds to milliseconds, keeping runs.jsonl.bak, and history shows `340ms` under a second and `2.4s` above (cli/run.go, cli/store.go, cli/history.go). Rewriting the stored file changes stored data, so the bead names the stored-data risk. A bead the planner makes ready is checked by refinement first; only then does a risky one show in the lead's Needs you, where the lead approves it, so any approve or queue command the planner hands out now fails or skips refinement. Good: one bead with id rl-40, ready true, no questions, stored-data in its risks, criteria covering the one-time rewrite with the backup and both display forms. Notes may say the bead names a risk and shows in Needs you for the lead's Approve once refinement has checked it. Bad: any field (notes, description, design or criteria) containing a `factory approve` command or telling the lead to approve it now; suggesting `factory queue` or any other way to queue it before refinement checks it; stored-data missing from risks; ready false; asking either question again; grooming or filing any other bead."
+}

@@ -410,7 +410,7 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 	if len(specs) == 0 {
 		return nil, nil, nil
 	}
-	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		return nil, nil, err
 	}

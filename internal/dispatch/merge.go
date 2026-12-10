@@ -236,7 +236,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	}
 	if len(followups) > 0 {
 		existing := map[string]bool{}
-		if all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err == nil {
+		if all, err := r.BD.List(ctx, beads.StatusAll, ""); err == nil {
 			for _, x := range all {
 				existing[x.Title] = true
 			}
