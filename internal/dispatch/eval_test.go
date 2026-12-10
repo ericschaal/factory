@@ -44,12 +44,12 @@ type evalSkill struct {
 // before the brief's path, as the dispatcher runs it. plan-beads runs
 // unattended only to replan a bead.
 var evalSkills = map[string]evalSkill{
-	"implement-bead": {implementSchema, "outcome", config.DefaultRepo().Models.Implement.First(), ""},
-	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First(), ""},
-	"refine-backlog": {RefineSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
-	"plan-beads":     {PlanSchema, "", config.DefaultRepo().Models.Plan.First(), "replan "},
-	"retro":          {pipeline.RetroSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
-	"audit":          {pipeline.AuditSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
+	"implement-bead": {implementSchema, "outcome", config.DefaultModels().Implement.First(), ""},
+	"review-pr":      {reviewSchema, "verdict", config.DefaultModels().Review.First(), ""},
+	"refine-backlog": {RefineSchema, "", config.DefaultModels().Plan.First(), ""},
+	"plan-beads":     {PlanSchema, "", config.DefaultModels().Plan.First(), "replan "},
+	"retro":          {pipeline.RetroSchema, "", config.DefaultModels().Plan.First(), ""},
+	"audit":          {pipeline.AuditSchema, "", config.DefaultModels().Plan.First(), ""},
 }
 
 // evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs

@@ -1,12 +1,10 @@
 // Command factory runs the dispatcher and its controls.
 //
 //	factory init              onboard the current repo
-//	factory add <path>        register a repo that already has .factory/config.toml
 //	factory run               run the dispatcher in the foreground
 //	factory status            live runs, the merge line, what waits on you
 //	factory log [-f] [--bead id] [--event name] [-n N]
 //	factory pause | resume    stop or restart new runs
-//	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory drop <id>         ask the dispatcher to drop a bead (Deny, on a risk)
 //	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
@@ -35,13 +33,11 @@ import (
 // cli is the command line: one struct per command, each with its own --help.
 type cli struct {
 	Init    initCmd    `cmd:"" help:"Onboard the current repo."`
-	Add     addCmd     `cmd:"" help:"Register a repo that already has .factory/config.toml."`
 	Run     runCmd     `cmd:"" help:"Run the dispatcher in the foreground."`
 	Status  statusCmd  `cmd:"" help:"Live runs, the merge line, what waits on you."`
 	Log     logCmd     `cmd:"" help:"The event log of every registered repo."`
 	Pause   pauseCmd   `cmd:"" help:"Stop new runs (running agents finish)."`
 	Resume  resumeCmd  `cmd:"" help:"Restart new runs."`
-	Cap     capCmd     `cmd:"" help:"Global cap on concurrent runs."`
 	Answer  answerCmd  `cmd:"" help:"Answer an escalation; the bead goes back to work."`
 	Drop    dropCmd    `cmd:"" help:"Ask the dispatcher to drop a bead."`
 	Plan    planCmd    `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`

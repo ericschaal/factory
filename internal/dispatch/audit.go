@@ -31,8 +31,8 @@ const auditStatuses = "open,in_progress,blocked,deferred,closed"
 func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
 	n := pipeline.AuditNow{
 		Fetched:  fetched,
-		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
-		FreeSlot: d.hasFreeSlot(r, ctrl),
+		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		FreeSlot: d.hasFreeSlot(r),
 		Planning: d.planningCount(r) > 0,
 		Now:      d.Now(),
 	}
@@ -57,7 +57,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	if !pipeline.AuditDue(n, own) {
 		return
 	}
-	head, err := r.Git.Head(ctx, "origin/"+r.Cfg.Repo.DefaultBranch)
+	head, err := r.Git.Head(ctx, "origin/"+r.Branch())
 	if err != nil {
 		d.logf("%s: audit: %v", r.Name, err)
 		return
@@ -79,7 +79,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		_ = r.Log.Add(ev)
 		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
-			d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
+			d.pauseForLimit(r.Config().Models.Plan.First(), limit)
 		}
 	})
 }
@@ -100,7 +100,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id string, last pipelin
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
 		return agentrun.Result{}, err
 	}
-	model := r.Cfg.Models.Plan.First()
+	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "audit", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: pipeline.AuditSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
@@ -150,10 +150,10 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 	fmt.Fprintf(&b, "# Audit %s\n\n", r.Name)
 	if last.Commit != "" {
 		fmt.Fprintf(&b, "Read what merged on %s from %s to %s: `git log --first-parent %s..%s`.\n",
-			r.Cfg.Repo.DefaultBranch, last.Commit, head, last.Commit, head)
+			r.Branch(), last.Commit, head, last.Commit, head)
 	} else {
 		fmt.Fprintf(&b, "This is the first audit. Read the last %d merges on %s, up to %s: `git log --first-parent -%d %s`.\n",
-			pipeline.AuditMerges, r.Cfg.Repo.DefaultBranch, head, pipeline.AuditMerges, head)
+			pipeline.AuditMerges, r.Branch(), head, pipeline.AuditMerges, head)
 	}
 	fmt.Fprintf(&b, "\nReturn at most %d findings.\n", pipeline.AuditMax)
 	if len(own) > 0 {

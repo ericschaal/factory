@@ -25,9 +25,9 @@ case "$*" in *missing*) echo "Error response from daemon: get x: no such volume"
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	repo := func(review ...string) *dispatch.Repo {
-		cfg := config.DefaultRepo()
+		cfg := &config.Repo{Models: config.DefaultModels()}
 		cfg.Models.Review = review
-		return &dispatch.Repo{Cfg: cfg}
+		return testRepo(&dispatch.Repo{}, cfg)
 	}
 	claude, codex := repo("claude:claude-opus-5-5"), repo("claude:claude-opus-5-5", "codex:gpt-5.5-codex")
 	for name, c := range map[string]struct {

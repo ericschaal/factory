@@ -56,7 +56,7 @@ func doRestart(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Restart
 func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) {
 	b := v.Bead
 	what := "update branch"
-	failHandoff := "updating the branch from " + r.Cfg.Repo.DefaultBranch
+	failHandoff := "updating the branch from " + r.Branch()
 	if a.Method == pipeline.RestartEmptyCommit {
 		what = "empty commit"
 		failHandoff = "adding an empty commit"
@@ -90,7 +90,7 @@ func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a 
 		}
 	}
 	detail := "update at " + from
-	handoff := "no check running at " + from + "; merged " + r.Cfg.Repo.DefaultBranch + " into the branch to start CI"
+	handoff := "no check running at " + from + "; merged " + r.Branch() + " into the branch to start CI"
 	if a.Method == pipeline.RestartEmptyCommit {
 		detail = "empty commit at " + from
 		handoff = "no check running at " + from + "; added an empty commit to start CI"
@@ -114,7 +114,7 @@ func (d *Dispatcher) recordRestart(ctx context.Context, r *Repo, v pipeline.View
 // updateConflicts sends the bead to its author: GitHub could not merge the
 // base into the branch.
 func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.View) {
-	base := r.Cfg.Repo.DefaultBranch
+	base := r.Branch()
 	d.act(ctx, r, v, pipeline.Move{From: v.Bead.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
 		Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
 }

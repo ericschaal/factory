@@ -25,7 +25,7 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 		Repos: []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}}}
 	d.SetNow(func() time.Time { return now })
 
-	snapshot := &config.Control{Cap: 1, Limits: map[string]config.Limit{
+	snapshot := &config.Control{Limits: map[string]config.Limit{
 		"claude": {Until: now.Add(-time.Minute)}, "other": {Until: now.Add(-time.Minute)}}}
 	// After the snapshot, a run hit claude's limit again.
 	if _, err := d.Control.Update(func(c *config.Control) {
@@ -189,11 +189,12 @@ func TestTickGoesOnWhileProbeHangs(t *testing.T) {
 	out := &lockedBuffer{}
 	// bd is missing, so tickRepo logs that it skips the repo: proof it ran.
 	bd := &beads.Client{Dir: repo, Bin: filepath.Join(t.TempDir(), "no-bd")}
-	d := &Dispatcher{Global: &config.Global{}, Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")),
+	d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")),
 		Out:      out,
 		Repos:    []*Repo{{Name: "r", Path: repo, BD: bd, Log: events.Open(repo, "r")}},
 		Backends: map[string]agent.Backend{"claude": fb}, Workspace: newFakeWorkspace(t.TempDir()),
 		probedAt: map[string]time.Time{}}
+	d.SetGlobal(&config.Global{})
 	clock := newFakeClock(now)
 	d.SetNow(clock.Now)
 	t.Cleanup(d.stopProbes)
@@ -323,7 +324,7 @@ func TestResumeLiftsLimits(t *testing.T) {
 // model it covers.
 func TestProbeAfterRestart(t *testing.T) {
 	now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
-	cfg := config.DefaultRepo()
+	cfg := defaultRepo()
 	cfg.Models.Implement = config.ModelList{"agy:gemini-4-neon-low", "agy:claude-opus-5-5-high"}
 	opus := &agentrun.LimitError{Quotas: []agentrun.Quota{{Name: "Claude and GPT models", Models: []string{"claude-opus-5-5"}}}, Reset: now.Add(time.Hour)}
 	for _, c := range []struct {
@@ -344,7 +345,7 @@ func TestProbeAfterRestart(t *testing.T) {
 			ws := newFakeWorkspace(t.TempDir())
 			dispatcher := func(fb *fakeBackend) *Dispatcher {
 				d := &Dispatcher{Control: ctrl, Out: io.Discard,
-					Repos:    []*Repo{{Name: "r", Path: repo, Cfg: cfg, Log: events.Open(repo, "r")}},
+					Repos:    []*Repo{testRepo(&Repo{Name: "r", Path: repo, Log: events.Open(repo, "r")}, cfg)},
 					Backends: map[string]agent.Backend{"agy": fb}, Workspace: ws, probedAt: map[string]time.Time{}}
 				d.SetNow(func() time.Time { return now })
 				return d

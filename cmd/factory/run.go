@@ -66,15 +66,15 @@ func run(ctx context.Context) error {
 	ws := dispatch.NewDockerWorkspace(g.Containers)
 	ws.Logf = func(format string, a ...any) { fmt.Printf("factory: "+format+"\n", a...) }
 	d.Workspace = ws
-	c, _ := config.LoadControl()
-	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
+	d.ConfigFile = config.GlobalPath()
+	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), g.Cap, g.AutoMerge)
 	return d.Run(ctx)
 }
 
 // codexSignedIn refuses a start that would run codex in containers with no
 // sign-in volume to seed them from. Repos that name no codex model need none.
 func codexSignedIn(ctx context.Context, d container.Docker, volume string, repos []*dispatch.Repo) error {
-	if !slices.ContainsFunc(repos, func(r *dispatch.Repo) bool { return r.Cfg.Models.Uses("codex") }) {
+	if !slices.ContainsFunc(repos, func(r *dispatch.Repo) bool { return r.Config().Models.Uses("codex") }) {
 		return nil
 	}
 	ok, err := d.VolumeExists(ctx, volume)

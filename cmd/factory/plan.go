@@ -58,11 +58,11 @@ func (c refineCmd) Run() error {
 // session runs as a child with the terminal and files beads into the
 // Backlog; when it ends, the ready beads waiting for the lead are listed.
 func plan(ctx context.Context, goal string) error {
-	repo, cfg, err := cwdRepo(ctx)
+	r, err := cwdRepo(ctx)
 	if err != nil {
 		return err
 	}
-	r := dispatch.NewRepo(repo, cfg)
+	repo := r.Path
 	// Its own copy: rewriting the dispatcher's while it runs would pull the
 	// skills out from under a live run.
 	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
@@ -88,14 +88,14 @@ func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agen
 	run func(*exec.Cmd) (bool, error)) error {
 	clone, remove, err := dispatch.PlanClone(ctx, r)
 	if err != nil {
-		return fmt.Errorf("cloning origin's %s for the planner: %w", r.Cfg.Repo.DefaultBranch, err)
+		return fmt.Errorf("cloning origin's %s for the planner: %w", r.Branch(), err)
 	}
 	defer func() {
 		if err := remove(); err != nil {
 			fmt.Fprintf(os.Stderr, "factory: removing the planner's clone %s: %v\n", clone, err)
 		}
 	}()
-	id := r.Cfg.Models.Plan.First()
+	id := r.Config().Models.Plan.First()
 	door := []string{self, "mcp", "--repo", r.Path}
 	cmd, err := ownerCommand(backends, id, func(model string) agent.Spec {
 		return dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)

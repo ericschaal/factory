@@ -43,8 +43,7 @@ func (j *implementJob) inputs() []string         { return []string{"brief.md"} }
 // cleanup keeps the workspace: the bead keeps it until it closes.
 func (j *implementJob) cleanup(*Dispatcher, *Repo) {}
 
-// prepareImplement readies the bead's workspace on its branch, short of the
-// repo's setup command (the run runs that itself, in its container: the
+// prepareImplement readies the bead's workspace on its branch (the
 // dispatcher runs none of the repo's code), and gathers what the run needs:
 // the bead, and in changes mode why it is back (the review's items, the
 // failed checks with their logs, or an update from the base, which the
@@ -71,7 +70,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err := r.syncMirror(ctx); err != nil {
 		return nil, nil, err
 	}
-	base := r.Cfg.Repo.DefaultBranch
+	base := r.Branch()
 	baseAt, err := r.Git.Head(ctx, "refs/remotes/origin/"+base)
 	if err != nil {
 		return nil, nil, err
@@ -102,8 +101,8 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.Workspace.RepoDir(beadWS(r, b.ID)),
-		Answer: s.Answer, Test: r.Cfg.Commands.Test, Setup: r.Cfg.Commands.Setup, Rules: rules,
-		HandUp: pipeline.CanHandUp(b, r.Cfg.Models, lr.start.Model), HandedUp: s.HandedUp,
+		Answer: s.Answer, Test: r.Config().Test, Rules: rules,
+		HandUp: pipeline.CanHandUp(b, r.Config().Models, lr.start.Model), HandedUp: s.HandedUp,
 		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
 	}
 	if pr != nil && pr.State == github.PROpen {
@@ -114,7 +113,6 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 			return nil, nil, err
 		}
 	}
-	in.NewClone = isNew
 	return &implementJob{In: in}, map[string]string{"brief.md": in.Brief()}, nil
 }
 
@@ -125,11 +123,11 @@ func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr
 	switch s.Changes {
 	case pipeline.ChangesReview:
 		if pr != nil {
-			in.Items = pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds).Earlier
+			in.Items = pipeline.Reviews(s, pr.URL, d.reviewRounds).Earlier
 		}
 	case pipeline.ChangesCI:
 		if pr != nil {
-			for _, c := range github.Evaluate(pr.Checks, r.Cfg.Repo.RequiredChecks).Failed {
+			for _, c := range github.Evaluate(pr.Checks, r.RequiredChecks()).Failed {
 				f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
 				if id := c.RunID(); id != 0 {
 					f.Log, _ = r.GH.FailedLog(ctx, id, 150)
