@@ -7,9 +7,50 @@ export const relationLabels = {
 
 export type Relation = "" | keyof typeof relationLabels;
 
-export function waitsOnText(refs: Ref[] | undefined): { lead: string; more: number } {
+export const columnLabels = {
+  "needs-you": "Needs you",
+  shaping: "Shaping",
+  queued: "Queued",
+  building: "Building",
+  done: "Done",
+  later: "Later",
+};
+
+export type BeadLookup = ReadonlyMap<string, Bead>;
+
+export function depState(ref: Ref, beads: BeadLookup | undefined): string {
+  const bead = beads?.get(ref.id);
+  if (!bead) return "";
+  if (bead.column === "building") {
+    const stage = buildStages[stageIndex(bead.stage)];
+    return stage ? `in ${stage.key === "ci" ? stage.label : stage.label.toLowerCase()}` : columnLabels.building.toLowerCase();
+  }
+  if (bead.column === "queued" && bead.place && bead.place > 0) {
+    return `${columnLabels.queued.toLowerCase()} #${bead.place}`;
+  }
+  return (Object.entries(columnLabels).find(([key]) => key === bead.column)?.[1] ?? "").toLowerCase();
+}
+
+export function dependencyText(ref: Ref, beads: BeadLookup | undefined): string {
+  const title = ref.title || ref.id;
+  const state = depState(ref, beads);
+  return state ? `${title} · ${state}` : title;
+}
+
+export function waitsOnText(refs: Ref[] | undefined, beads: BeadLookup | undefined): { lead: string; more: number } {
   if (!refs?.length) return { lead: "", more: 0 };
-  return { lead: `Waits on ${refs[0].title || refs[0].id}`, more: refs.length - 1 };
+  return { lead: `Waits on ${dependencyText(refs[0], beads)}`, more: refs.length - 1 };
+}
+
+export function waitSentence(refs: Ref[] | undefined, beads: BeadLookup | undefined): string {
+  if (!refs?.length) return "";
+  const names = refs.map((ref) => {
+    const title = ref.title || ref.id;
+    const state = depState(ref, beads);
+    return state ? `${title} (${state})` : title;
+  });
+  const start = refs.length === 1 ? "1 bead merges" : `${refs.length} beads merge`;
+  return `Starts once ${start}: ${names.join(", ")}`;
 }
 
 // Within a state, what waits on the lead first (an answer, then
