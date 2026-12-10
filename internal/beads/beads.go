@@ -30,6 +30,7 @@ const (
 	StatusBlocked    = beadtype.StatusBlocked
 	StatusDeferred   = beadtype.StatusDeferred
 	StatusClosed     = beadtype.StatusClosed
+	StatusAll        = beadtype.StatusAll
 	StageImplement   = beadtype.StageImplement
 	StageCI          = beadtype.StageCI
 	StageReview      = beadtype.StageReview
