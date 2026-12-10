@@ -771,7 +771,8 @@ func TestBoardBeadReadsConcurrently(t *testing.T) {
 sleep 0.4
 [ "$1" = "$FAIL" ] && exit 1
 case "$1" in
-  list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"},{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  children) echo '[{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
   comments) echo '[{"id":1,"issue_id":"b-1","author":"eric","text":"hello","created_at":"2026-12-08T08:00:00Z"}]' ;;
   *) exit 1 ;;
@@ -797,7 +798,7 @@ esac
 			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
 		}
 	})
-	for _, call := range []string{"show", "list", "comments"} {
+	for _, call := range []string{"show", "list", "children", "comments"} {
 		t.Run(call+" fails", func(t *testing.T) {
 			t.Setenv("FAIL", call)
 			if _, err := board.Bead(t.Context(), "b-1"); err == nil {
@@ -807,9 +808,9 @@ esac
 	}
 }
 
-// A bead's panel reads only its own events, and shows the same links,
-// children, parent and history as one read from every bead and the whole
-// log.
+// A bead's panel reads only non-closed beads, its own children and its own
+// events, and shows the same links, children, parent and history as one read
+// from every bead and the whole log.
 func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 	h := newHarness(t, 1, false)
 	board := BoardRepo(h.r)
