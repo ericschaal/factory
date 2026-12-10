@@ -8,7 +8,7 @@ import (
 )
 
 func TestStaleLabels(t *testing.T) {
-	risks := beadtype.RiskLabels()
+	risks := append(beadtype.RiskLabels(), coveredLabels()...)
 	cases := []struct {
 		name   string
 		labels []string
@@ -21,11 +21,15 @@ func TestStaleLabels(t *testing.T) {
 			slices.DeleteFunc(append([]string{"size:m", beadtype.TierAdvanced}, risks...), func(l string) bool {
 				return l == beadtype.RiskLabel("design") || l == beadtype.AllowWorkflows
 			})},
+		{"covered kept", []string{"size:s", "goal:sound-code", beadtype.RiskLabel("design"), beadtype.CoveredLabel("design")},
+			slices.DeleteFunc(append([]string{"size:m", beadtype.TierAdvanced}, risks...), func(l string) bool {
+				return l == beadtype.RiskLabel("design") || l == beadtype.CoveredLabel("design")
+			})},
 		{"other labels ignored", []string{"area:cli", beadtype.Ready, "size:s"}, append([]string{"size:m", beadtype.TierAdvanced}, risks...)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := StaleLabels(c.labels); !slices.Equal(got, c.want) {
+			if got := StaleLabels(&beadtype.Bead{}, c.labels); !slices.Equal(got, c.want) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -104,7 +105,7 @@ func IdleGoals(ctx context.Context, r *Repo, now time.Time) ([]contract.Goal, er
 	if err != nil || len(brief.Goals) == 0 {
 		return nil, err
 	}
-	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		return nil, err
 	}

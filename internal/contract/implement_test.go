@@ -3,6 +3,8 @@ package contract
 import (
 	"strings"
 	"testing"
+
+	"github.com/ericschaal/factory/internal/schema"
 )
 
 func implementInput(mode string) ImplementInput {
@@ -324,42 +326,6 @@ func TestPRBodyAndReply(t *testing.T) {
 	}
 }
 
-// The brief hands the repo's setup command to the run: it runs it first in a
-// new clone, and is told an earlier run did in a kept one.
-func TestImplementBriefSetup(t *testing.T) {
-	cases := []struct {
-		name     string
-		setup    string
-		newClone bool
-		want     string // part of the setup line; "": no such line
-	}{
-		{"no setup command", "", true, ""},
-		{"new clone", "make deps", true, "this clone is new and not set up. Run `make deps` in it first"},
-		{"kept clone", "make deps", false, "an earlier run ran `make deps` in this clone"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			in := implementInput("new")
-			in.Setup, in.NewClone = c.setup, c.newClone
-			var lines []string
-			for _, ln := range strings.Split(in.Brief(), "\n") {
-				if strings.HasPrefix(ln, "- Setup") {
-					lines = append(lines, ln)
-				}
-			}
-			if c.want == "" {
-				if len(lines) != 0 {
-					t.Errorf("brief has a setup line: %q", lines)
-				}
-				return
-			}
-			if len(lines) != 1 || !strings.Contains(lines[0], c.want) {
-				t.Errorf("setup lines = %q, want one with %q", lines, c.want)
-			}
-		})
-	}
-}
-
 func TestImplementBriefUpdateFromBase(t *testing.T) {
 	const head = "## Update from main"
 	cases := []struct {
@@ -407,6 +373,32 @@ func TestBriefBeadType(t *testing.T) {
 			}
 			if b := brief(Bead{ID: "b-1"}); strings.Contains(b, "Bead type") {
 				t.Errorf("no type, but the brief names one:\n%s", b)
+			}
+		})
+	}
+}
+
+// The commit that introduced a bug is optional on a discovered bead and on
+// a review's follow-up, and is a sha when given.
+func TestCommitOptional(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		ok          bool
+	}{
+		{"left out", ``, true},
+		{"empty", `,"commit":""`, true},
+		{"short sha", `,"commit":"abcdef1"`, true},
+		{"full sha", `,"commit":"0123456789abcdef0123456789abcdef01234567"`, true},
+		{"not a sha", `,"commit":"HEAD~1"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := `{"title":"T","type":"bug","priority":2,"description":"D","criteria":[],"design":""` + tc.field + `}`
+			if _, err := schema.Decode[BeadSpec]([]byte(spec)); (err == nil) != tc.ok {
+				t.Errorf("BeadSpec: err %v, want ok %v", err, tc.ok)
+			}
+			f := `{"title":"T","type":"bug","priority":2,"why":"W"` + tc.field + `}`
+			if _, err := schema.Decode[Followup]([]byte(f)); (err == nil) != tc.ok {
+				t.Errorf("Followup: err %v, want ok %v", err, tc.ok)
 			}
 		})
 	}

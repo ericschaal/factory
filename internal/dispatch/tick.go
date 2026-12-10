@@ -46,7 +46,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	d.noticeNewBeads(r, notClosed)
 
 	d.relevel(ctx, r, notClosed)
-	d.autoQueue(ctx, r, ctrl, notClosed)
+	d.autoQueue(ctx, r, notClosed)
 
 	// Recovery, drops and places may have moved beads since: list the ones
 	// the steps below work on again.
@@ -93,7 +93,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	d.closeDoneEpics(ctx, r, queued)
 	d.cleanLeftovers(ctx, r, slices.Concat(inProgress, dropping, blocked, open))
 	d.maybeReplan(ctx, r, ctrl)
-	d.maybeRefine(ctx, r, ctrl, due, took)
+	d.maybeRefine(ctx, r, due, took)
+	d.maybeAudit(ctx, r, ctrl, fetched)
 }
 
 // observeAndDecide observes the repo's default branch and queued beads, acts
@@ -321,7 +322,7 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 			ok = append(ok, c)
 		}
 	}
-	slots := d.freeSlots(r, ctrl)
+	slots := d.freeSlots(r)
 	p := d.policy(r)
 	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), min(slots.Global, slots.Repo), refineDue, d.lastRefine(r).Turn)
 	for _, c := range picks {
@@ -390,7 +391,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	case pipeline.UpdateBranch:
 		detail := a.Reason
 		if detail == "" {
-			detail = "merged " + r.Cfg.Repo.DefaultBranch + " into the branch; CI reruns, review holds"
+			detail = "merged " + r.Branch() + " into the branch; CI reruns, review holds"
 		}
 		d.updateBranch(ctx, r, v, detail)
 	case pipeline.RestartChecks:
@@ -658,7 +659,7 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 // read in full to check it). A failed join ends this tick's turns, so its
 // level is not charged for it. Without the turns, nothing joins this tick;
 // starts do not need them.
-func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Control, notClosed []beads.Bead) {
+func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.Bead) {
 	var cands []beads.Bead
 	for i := range notClosed {
 		b := &notClosed[i]
@@ -699,7 +700,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, ctrl *config.Contro
 		return
 	}
 	taken := turns
-	for _, t := range pipeline.AutoQueue(cands, min(ctrl.Cap, d.Global.RepoCap), turns) {
+	for _, t := range pipeline.AutoQueue(cands, min(d.Global().Cap, d.Global().RepoCap), turns) {
 		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, t.ID, err)

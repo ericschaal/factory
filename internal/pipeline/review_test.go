@@ -170,25 +170,30 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
 
 func TestMergeFollowups(t *testing.T) {
 	fs := []contract.Followup{
-		{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "no lines: index out of range"},
-		{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call"},
+		{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "no lines: index out of range", Commit: "abcdef1"},
+		{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call", Commit: "abcdef1"},
 	}
+	ms := []Merged{{Commit: "abcdef1234", PR: "pr/1"}}
 	cases := []struct {
 		name string
 		h    []Event
-		want []string // title:type:status
+		want []string // title:type:status:escaped-from
 	}{
 		{"no merge review", hist(reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1})), nil},
 		{"bug open, improvement deferred", hist(
 			reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1}),
 			reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "merge", Round: 2, Followups: fs}),
-		), []string{"Empty input panics:bug:", "Cache the thing:task:deferred"}},
+		), []string{"Empty input panics:bug::pr/1", "Cache the thing:task:deferred:"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var got []string
-			for _, s := range MergeFollowups(fold(c.h...), "f-1", prURL) {
-				got = append(got, s.Title+":"+s.Type+":"+s.Status)
+			for _, f := range MergeFollowups(fold(c.h...), "f-1", prURL, ms) {
+				s, from := f.Spec, ""
+				if f.Escape != nil {
+					from = f.Escape.PR
+				}
+				got = append(got, s.Title+":"+s.Type+":"+s.Status+":"+from)
 				if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
 					t.Errorf("spec %+v", s)
 				}
@@ -224,6 +229,45 @@ func TestDecideReviewNewRisks(t *testing.T) {
 			}
 			if c.new != nil && (rr.Question == nil || act.(Escalate).Question != rr.Question) {
 				t.Errorf("no risk question: %+v", rr.Question)
+			}
+		})
+	}
+}
+
+// A risk the reviewer finds in the diff needs no yes from the lead when the
+// goal the bead serves says the words the reviewer quotes; any other risk
+// still asks the lead.
+func TestDecideReviewCoveredRisks(t *testing.T) {
+	sound := &contract.Goal{ID: "sound-code", Goal: "Restructure code that fights its model.", Done: "No workaround is left."}
+	quote := contract.CoveredRisks{{Risk: "design", Quote: "restructure code that fights its model"}}
+	for _, c := range []struct {
+		name    string
+		goal    *contract.Goal
+		risks   []string
+		covered contract.CoveredRisks
+		want    string
+		new     []string
+	}{
+		{"covered by the goal's words", sound, []string{"design"}, quote, "Move:stage:merge", nil},
+		{"covered and allowed", sound, []string{"design", "dependency"}, quote, "Move:stage:merge", nil},
+		{"an uncovered risk beside it", sound, []string{"design", "ci-workflows"}, quote, "Escalate", []string{"ci-workflows"}},
+		{"the bead serves a goal, the risk is not claimed", sound, []string{"design"}, nil, "Escalate", []string{"design"}},
+		{"no goal", nil, []string{"design"}, quote, "Escalate", []string{"design"}},
+		{"words the goal does not say", sound, []string{"ci-workflows"}, contract.CoveredRisks{{Risk: "ci-workflows", Quote: "change CI freely"}}, "Escalate", []string{"ci-workflows"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := contract.ReviewInput{Round: 1, MaxRounds: 3, Allowed: []string{"dependency"}, Goal: c.goal,
+				// What the bead was shaped with is no cover: the review claims it.
+				Covered: []contract.Covered{{Risk: "ci-workflows", Goal: "sound-code", Quote: "restructure code"}}}
+			rr, act := DecideReview(in, contract.Review{Verdict: "merge", Risks: c.risks, Covered: c.covered})
+			if got := describe(act); !strings.HasPrefix(got, c.want) {
+				t.Fatalf("got %s, want %s", got, c.want)
+			}
+			if !slices.Equal(rr.NewRisks, c.new) {
+				t.Errorf("new risks %v, want %v", rr.NewRisks, c.new)
+			}
+			if c.goal != nil && len(c.covered) > 0 && (len(rr.Covered) != 1 || rr.Covered[0].Goal != c.goal.ID) {
+				t.Errorf("recorded cover %+v, want it under goal %s", rr.Covered, c.goal.ID)
 			}
 		})
 	}

@@ -529,3 +529,40 @@ func TestVolumesAndSweep(t *testing.T) {
 		t.Error("RemoveLabeled took an option as its label")
 	}
 }
+
+// TestPrune runs the prunes against a stand-in for docker that records their
+// arguments: build cache past its age and dangling images only, never
+// volumes or tagged images.
+func TestPrune(t *testing.T) {
+	dir := t.TempDir()
+	log, bin := filepath.Join(dir, "log"), filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, ctx := Docker{Bin: bin}, context.Background()
+	if err := d.PruneBuildCache(ctx, 168*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PruneDanglingImages(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PruneBuildCache(ctx, 0); err == nil {
+		t.Error("PruneBuildCache kept no cache, want an error")
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(b)), "\n")
+	want := []string{"builder prune --force --filter until=168h0m0s", "image prune --force"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("docker ran %q, want %q", got, want)
+	}
+	for _, cmd := range got {
+		for _, arg := range strings.Fields(cmd) {
+			if arg == "volume" || arg == "--all" || arg == "-a" {
+				t.Errorf("%q has %s", cmd, arg)
+			}
+		}
+	}
+}

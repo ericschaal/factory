@@ -83,7 +83,7 @@ func PlanClone(ctx context.Context, r *Repo) (dir string, remove func() error, e
 		_ = remove()
 		return "", nil, err
 	}
-	if err := r.Git.CheckoutDetached(ctx, dir, "origin/"+r.Cfg.Repo.DefaultBranch); err != nil {
+	if err := r.Git.CheckoutDetached(ctx, dir, "origin/"+r.Branch()); err != nil {
 		_ = remove()
 		return "", nil, err
 	}
@@ -130,5 +130,5 @@ func (b doorBacklog) File(ctx context.Context, plan []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the plan was rejected; nothing was written. Fix every error and file it again:\n%w", err)
 	}
-	return ApplyPlan(ctx, b.Repo, p, b.Cfg.Models.Plan.First(), "interactive")
+	return ApplyPlan(ctx, b.Repo, p, b.Config().Models.Plan.First(), "interactive")
 }

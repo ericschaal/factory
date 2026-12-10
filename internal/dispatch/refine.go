@@ -91,8 +91,8 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	n := pipeline.RefineNow{
 		Fetched:  fetched,
-		Paused:   d.paused(ctrl, r.Cfg.Models.Plan.First()) != "",
-		FreeSlot: d.hasFreeSlot(r, ctrl),
+		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		FreeSlot: d.hasFreeSlot(r),
 		Forced:   slices.Contains(ctrl.Refine, r.Name),
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
@@ -110,7 +110,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		d.logf("%s: refinement: %v", r.Name, err)
 		return nil
 	}
-	slots := min(ctrl.Cap, d.Global.RepoCap)
+	slots := min(d.Global().Cap, d.Global().RepoCap)
 	n.Fingerprint, n.Room = pipeline.Fingerprint(all, slots, briefPrint(brief)), pipeline.QueueRoom(all, slots)
 	if !pipeline.RefineDue(n) {
 		return nil
@@ -122,7 +122,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 // tick's starts. took is who took a slot the round and a new build both
 // wanted: a build's turn is recorded, so the round goes next, even across a
 // restart.
-func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Control, due *dueRound, took pipeline.SlotTurn) {
+func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, took pipeline.SlotTurn) {
 	if due == nil {
 		return
 	}
@@ -130,7 +130,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, ctrl *config.Cont
 		d.noteRefine(r, events.Event{Event: events.RefineWaited})
 		return
 	}
-	if d.planningCount(r) > 0 || !d.hasFreeSlot(r, ctrl) {
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) {
 		return
 	}
 	// Refinement judges beads against the code, so it reads origin's default
@@ -185,7 +185,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	d.noteRefine(r, ev)
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
-		d.pauseForLimit(r.Cfg.Models.Plan.First(), limit)
+		d.pauseForLimit(r.Config().Models.Plan.First(), limit)
 	}
 	if failure != "" {
 		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
@@ -212,7 +212,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
 	}
-	model := r.Cfg.Models.Plan.First()
+	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
@@ -274,6 +274,9 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		u := refineUpdate(cur, m)
 		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
 			Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
+		if m.Spec != nil {
+			w.Covered = contract.Recorded(m.Spec.Goal, m.Spec.Covered)
+		}
 		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
@@ -325,7 +328,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err != nil || cur.Status == beads.StatusClosed {
 		return false
 	}
-	add, remove := pipeline.RatingLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	add, remove := pipeline.RerateLabels(cur, m.Rating.Severity, m.Rating.Goal)
 	if len(add)+len(remove) == 0 {
 		return true
 	}
@@ -367,13 +370,18 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		// The spec names every risk the change needs: one it no longer names
 		// is off.
 		// So is the lead's approval of it.
+		// A risk the spec no longer has as covered by its goal is the lead's
+		// to allow.
 		risks := s.RiskLabels()
 		for _, r := range beadtype.Risks {
-			if l := beadtype.RiskLabel(r.Name); cur.Has(l) && !slices.Contains(risks, l) {
-				u.Remove = append(u.Remove, l)
-				if a := beadtype.ApprovedLabel(r.Name); cur.Has(a) {
-					u.Remove = append(u.Remove, a)
+			named := slices.Contains(risks, beadtype.RiskLabel(r.Name))
+			for _, l := range []string{beadtype.RiskLabel(r.Name), beadtype.CoveredLabel(r.Name)} {
+				if cur.Has(l) && !slices.Contains(risks, l) && !slices.Contains(u.Remove, l) {
+					u.Remove = append(u.Remove, l)
 				}
+			}
+			if a := beadtype.ApprovedLabel(r.Name); !named && cur.Has(a) {
+				u.Remove = append(u.Remove, a)
 			}
 		}
 		u.Add = append(u.Add, risks...)

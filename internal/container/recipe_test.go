@@ -67,6 +67,14 @@ func TestLoadRecipe(t *testing.T) {
 			},
 			want: want{dockerfile: "docker/dev.Dockerfile", context: "."},
 		},
+		"features": {
+			files: map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "features": {"ghcr.io/devcontainers/features/node:1": {}}}`},
+			want:  want{err: "features are not supported: install the tools in the recipe's Dockerfile"},
+		},
+		"no features": {
+			files: map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "features": {}}`},
+			want:  want{image: "x"},
+		},
 		"context outside the repo": {
 			files: map[string]string{
 				".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "context": "../.."}}`,
@@ -164,5 +172,21 @@ func TestLoadRecipe(t *testing.T) {
 				t.Errorf("Default() = %v", got.Default())
 			}
 		})
+	}
+}
+
+// The factory builds this repo's own recipe for every run here, so it must
+// load as a Dockerfile recipe.
+func TestLoadRecipeOfThisRepo(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadRecipe(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Dockerfile == "" || r.Image != "" {
+		t.Fatalf("recipe = %+v, want a Dockerfile", r)
 	}
 }

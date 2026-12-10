@@ -388,7 +388,7 @@ func TestCheckPlanParentDep(t *testing.T) {
 	listed := `[{"id":"e-1","title":"An epic","status":"open","issue_type":"epic"},` +
 		`{"id":"b-1","title":"Child bead","status":"open","issue_type":"task","parent":"e-1"},` +
 		`{"id":"b-2","title":"Other bead","status":"open","issue_type":"task"}]`
-	script := "#!/bin/sh\ncat <<'EOF'\n" + listed + "\nEOF\n"
+	script := "#!/bin/sh\nif [ \"$1\" = kv ]; then echo '{\"found\":false}'; exit; fi\ncat <<'EOF'\n" + listed + "\nEOF\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestQueueRequestQueueClearsStaleLabels(t *testing.T) {
 			after.Labels = slices.DeleteFunc(after.Labels, func(l string) bool { return l == args[i] })
 		}
 	}
-	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, approvals()...) {
+	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, beads.Settled()...) {
 		if !slices.Contains(removed, want) {
 			t.Errorf("removed = %v; missing %q", removed, want)
 		}
@@ -526,5 +526,36 @@ func TestQueueRequestQueueClearsStaleLabels(t *testing.T) {
 	backlog := pipeline.Backlog([]beads.Bead{after})
 	if len(backlog) != 1 || backlog[0].ID != after.ID {
 		t.Errorf("backlog = %+v; want %s touchable by refinement", backlog, after.ID)
+	}
+}
+
+// The lead's Approve on a bead with nothing to approve says why: one
+// refinement has not checked yet shows in Needs you once it has, and a
+// queued one is past approving.
+func TestE2EApproveNothingYet(t *testing.T) {
+	h := newHarness(t, 0, true)
+	risk := beadtype.RiskLabel("security")
+	for _, c := range []struct {
+		name           string
+		remove, labels []string
+		want           string
+	}{
+		{"ready, not refined yet", []string{beads.StageImplement}, []string{beads.Ready, risk},
+			"refinement has not checked it yet; it shows in Needs you once it has"},
+		{"queued", nil, []string{risk}, "it is queued already"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id := h.bead(c.name, "x.txt", "x\n")
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: c.remove, Add: c.labels}); err != nil {
+				t.Fatal(err)
+			}
+			msg, err := Approve(h.ctx, h.r, id, "")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Approve: %q, %v; want an error saying %q", msg, err, c.want)
+			}
+			if b := h.show(id); b.Has(beadtype.ApprovedLabel("security")) {
+				t.Errorf("approved: %v", b.Labels)
+			}
+		})
 	}
 }

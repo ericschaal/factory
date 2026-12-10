@@ -185,10 +185,16 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   skipped if the bead changed since the brief
   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
   bead as it was.
-- **The factory looks back at itself, if asked.** With `retro_issues` set in
-  the global config to the GitHub repo of a registered repo, a daily retro
+- **Judge the factory by its escapes.** An escape is a bug an agent filed
+  and traced to a commit the factory itself merged; an agent's guess counts
+  only when the factory's own merge records confirm it
+  ([`pipeline.Trace`](../internal/pipeline/escape.go)), and the digest lists
+  each with the PR it came from, so the lead can see whether the factory can
+  be trusted with more and pick the escapes worth an eval case.
+- **The factory looks back at itself, if asked.** With `retro = true` in
+  the config and the factory's own checkout registered, a daily retro
   reads every repo's event log for friction that recurs and files it as
-  beads in that repo's backlog, labelled `retro` and not ready, so
+  beads in the factory's backlog, labelled `retro` and not ready, so
   refinement shapes, rates and queues them like any other bead
   ([internal/dispatch/retro.go](../internal/dispatch/retro.go)). The
   [retro skill](../skills/retro/SKILL.md) is a process engineer's kaizen: it
@@ -207,3 +213,16 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`pipeline.PlanRetro`](../internal/pipeline/retro.go)). Refinement may
   close a retro bead as the factory's own. Only the factory repo's own
   beads are named; other repos show as counts.
+- **It audits its own code as it grows.** After enough merges on a repo's
+  default branch, an audit run reads what merged since the last commit it
+  audited and files at most three proposals as unready beads labelled
+  `audit`, which refinement shapes and rates like any found work
+  ([internal/dispatch/audit.go](../internal/dispatch/audit.go),
+  [audit skill](../skills/audit/SKILL.md)). It must not chase its own tail:
+  merges of its own beads do not count, and it waits while one of them is
+  open, unless the lead set it aside
+  ([`pipeline.AuditDue`](../internal/pipeline/audit.go)). It is a planning
+  round, so it takes a free run slot only after refinement, and never beside
+  one. The event log is its only state: `audit.started`, and `audit.ended`
+  with the commit it read or why it failed; the merges it counts are the
+  `pr.merged` since the last run that read one started, and a failed run waits an hour.

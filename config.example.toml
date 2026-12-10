@@ -1,34 +1,30 @@
-# Factory settings for one repository. Copy to .factory/config.toml in the
-# repo. The skills hold no project facts: everything repo-specific lives here
-# or in the repo's CLAUDE.md / AGENTS.md.
+# The factory's config, ~/.factory/config.toml ($FACTORY_HOME/config.toml).
+# `factory init` writes it on first use and registers each repo in it. The
+# dispatcher reads it again when it changes: caps, auto_merge, models and test
+# commands apply at once; repos, containers and telegram at its next start.
+# What a repo's GitHub settings say (default branch, merge methods, required
+# checks) is read from GitHub, not kept here.
 
-[repo]
-# Branch PRs target and the dispatcher merges into.
-default_branch = "main"
-# Written by `factory init` (step 2), not by hand: the merge methods the default
-# branch actually accepts, read from rulesets and branch protection as well as
-# the repo settings. The dispatcher merges with one of these.
-merge_methods = []
-# Check names that must pass before review and merge. Empty: every check on the PR.
-required_checks = []
+# Concurrent runs over every repo; 0 starts none.
+cap = 3
+# Concurrent runs in one repo.
+repo_cap = 2
+# Merge on a merge verdict. Off: the bead waits as "ready to merge" until you
+# merge the PR yourself.
+auto_merge = false
+# Local time for the daily digest. Empty turns it off.
+digest_at = "18:00"
+# The daily retro: friction in the factory's own work, filed as beads in the
+# factory's repo. It needs the factory's own checkout registered.
+retro = false
 
-[commands]
-# Run once in a fresh worktree (install dependencies, generate code). Empty: nothing.
-setup = ""
-# The local check implement-bead runs until green, for example "make test".
-test = ""
-
-[review]
-# Review rounds on one PR before the bead goes to the team lead.
-max_rounds = 3
-
-# Read by the dispatcher (step 2), never by the skills. Each model is pinned
-# as <provider>:<exact model id>; the provider picks the agent backend:
-# claude (Claude Code) or agy (Antigravity, for Gemini models), as in
+# Read by the dispatcher, never by the skills. Each model is pinned as
+# <provider>:<exact model id>; the provider picks the agent backend:
+# claude (Claude Code), agy (Antigravity, for Gemini models) or codex, as in
 # "agy:gemini-4-neon-high". Each key takes one id or a list of them.
 # implement, implement_advanced and review spread their runs over the list
 # and skip a provider at its usage limit; the review prefers a model that did
-# not write the code. plan and helper run the first.
+# not write the code. plan and helper run the first. Every repo runs on them.
 [models]
 plan = "claude:claude-opus-5-5"
 implement = "claude:claude-opus-5-5"
@@ -39,3 +35,26 @@ implement_advanced = "claude:claude-fable-5-2"
 review = "claude:claude-opus-5-5"
 # Cheap helpers, such as CI log summaries.
 helper = "claude:claude-haiku-5-5"
+
+[containers]
+# Agent runs run in containers (docs/containers.md). These are the defaults.
+# mirrors = "~/.factory/mirrors"   # absolute path; the only host folder runs see
+# claude_auth_volume = "factory-claude-auth"   # docker volume with Claude's token (factory login claude)
+# agy_auth_volume = "factory-agy-gemini"   # docker volume with a signed-in ~/.gemini
+# codex_auth_volume = "factory-codex-auth"   # docker volume with a signed-in Codex's auth.json
+# cpus = 4
+# memory = "8g"
+# pids = 4096
+
+[telegram]
+# Your own chat id. The bot token lives in the keychain:
+#   security add-generic-password -s factory-telegram -a bot -w <token>
+chat_id = 0
+
+# One entry for each repo, added by `factory init` with the test command it
+# detected or asked for. Edit it here; init again keeps what you wrote.
+[[repo]]
+path = "/path/to/repo"
+# The full local check implement-bead runs until green. The repo's own setup
+# (installing dependencies) is the agent's to do, as its docs say.
+test = "make check"

@@ -7,8 +7,8 @@ argument-hint: "<brief path>"
 # implement-bead
 
 You make one bead's change. The dispatcher has done the mechanics: the
-worktree is ready on the bead's branch (the brief says whether you run the
-repo's setup command first), the brief named in your prompt holds the bead,
+worktree is ready on the bead's branch (installing the repo's dependencies,
+if its tests need them, is yours), the brief named in your prompt holds the bead,
 its numbered criteria and, in changes mode, why it came back. When you finish, it checks your result against the
 worktree, pushes, opens the PR or answers the review on it, files what you
 discovered and moves the bead to CI. So your job is the change itself, and
@@ -83,7 +83,9 @@ If you cannot reproduce the bug, do not guess a fix: return
   `../../shared/source-of-truth.md` (relative to this skill's base
   directory): code is the one source of truth, so prose that restates it or
   assumes what it could check misleads the next agent.
-- Something wrong outside the bead: put it in `discovered` and go on.
+- Something wrong outside the bead: put it in `discovered` and go on. For a
+  bug you traced to the base branch commit that introduced it
+  (`git blame --first-parent`), name that commit; never guess one.
 - Commit in the repo's commit style, mentioning the bead id. Several small
   commits are fine. Leave the worktree clean.
 

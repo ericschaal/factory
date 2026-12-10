@@ -34,7 +34,7 @@ var Severities = []string{"broken", "blocker", "workaround", "none"}
 
 // GoalPrefix labels the product brief goal a rated bead serves, by the
 // goal's id; a rated bead with none serves no goal.
-const GoalPrefix = "goal:"
+const GoalPrefix = beadtype.GoalPrefix
 
 // PriorityPinned keeps the priority a person set: code does not compute it.
 const PriorityPinned = "priority:pinned"
@@ -60,6 +60,19 @@ func GoalOf(b *beadtype.Bead) string {
 		}
 	}
 	return ""
+}
+
+// CoveredRisks are the risks of b, with state s, that the goal it serves
+// covers, each with the goal's words quoted: those its latest spec recorded
+// that its labels still mark covered, under the goal it still serves.
+func CoveredRisks(b *beadtype.Bead, s State) []contract.Covered {
+	var out []contract.Covered
+	for _, c := range s.Covered {
+		if c.Goal == GoalOf(b) && b.Has(beadtype.CoveredLabel(string(c.Risk))) && b.Has(beadtype.RiskLabel(string(c.Risk))) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // GoalIdleFor is how long a goal's work must have all been closed, or since
@@ -132,6 +145,24 @@ func RatingLabels(b *beadtype.Bead, severity, goal string) (add, remove []string
 	for _, l := range want {
 		if !b.Has(l) {
 			add = append(add, l)
+		}
+	}
+	return add, remove
+}
+
+// RerateLabels is RatingLabels for a rating that leaves b's spec as it is.
+// A risk is covered by the goal the bead served when it was shaped: rated
+// under another goal, or none, it is the lead's to allow. A Backlog bead
+// loses the mark, so the risk waits for the lead's Approve. A bead with a
+// stage keeps it: nothing asks for an Approve there, and the mark is what
+// tells the review the lead never allowed the risk (beadtype.LeadAllowed),
+// so it is allowed only if the review quotes the new goal, and goes to the
+// lead otherwise.
+func RerateLabels(b *beadtype.Bead, severity, goal string) (add, remove []string) {
+	add, remove = RatingLabels(b, severity, goal)
+	if GoalOf(b) != goal && b.Stage() == "" {
+		for _, r := range beadtype.GoalCovered(b.Labels) {
+			remove = append(remove, beadtype.CoveredLabel(r))
 		}
 	}
 	return add, remove

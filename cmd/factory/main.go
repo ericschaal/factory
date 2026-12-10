@@ -1,12 +1,10 @@
 // Command factory runs the dispatcher and its controls.
 //
 //	factory init              onboard the current repo
-//	factory add <path>        register a repo that already has .factory/config.toml
 //	factory run               run the dispatcher in the foreground
 //	factory status            live runs, the merge line, what waits on you
 //	factory log [-f] [--bead id] [--event name] [-n N]
 //	factory pause | resume    stop or restart new runs
-//	factory cap N             global concurrency cap
 //	factory answer <id> "…"   answer an escalation and put the bead back to work
 //	factory drop <id>         ask the dispatcher to drop a bead (Deny, on a risk)
 //	factory plan [goal]       talk with the product owner in this repo; it files beads into the Backlog
@@ -17,7 +15,8 @@
 //	factory board             serve the board on this machine: every bead by state; act on one from it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
-//	factory doctor            check that docker keeps agent runs off the host and the LAN
+//	factory doctor            check that docker keeps agent runs off the host and the LAN, and the sign-ins
+//	factory login claude|agy|codex  sign a provider's CLI in for agent runs (--status: only check)
 //	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
 package main
 
@@ -35,13 +34,11 @@ import (
 // cli is the command line: one struct per command, each with its own --help.
 type cli struct {
 	Init    initCmd    `cmd:"" help:"Onboard the current repo."`
-	Add     addCmd     `cmd:"" help:"Register a repo that already has .factory/config.toml."`
 	Run     runCmd     `cmd:"" help:"Run the dispatcher in the foreground."`
 	Status  statusCmd  `cmd:"" help:"Live runs, the merge line, what waits on you."`
 	Log     logCmd     `cmd:"" help:"The event log of every registered repo."`
 	Pause   pauseCmd   `cmd:"" help:"Stop new runs (running agents finish)."`
 	Resume  resumeCmd  `cmd:"" help:"Restart new runs."`
-	Cap     capCmd     `cmd:"" help:"Global cap on concurrent runs."`
 	Answer  answerCmd  `cmd:"" help:"Answer an escalation; the bead goes back to work."`
 	Drop    dropCmd    `cmd:"" help:"Ask the dispatcher to drop a bead."`
 	Plan    planCmd    `cmd:"" help:"Talk with the product owner (plan-beads) in this repo; it files beads into the Backlog."`
@@ -52,7 +49,8 @@ type cli struct {
 	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by state, live; act on one from it."`
 	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads   beadsCmd   `cmd:"" help:"The product owner's door to bd."`
-	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here."`
+	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here, and that the providers you use are signed in."`
+	Login   loginCmd   `cmd:"" help:"Sign a provider's CLI in for agent runs: claude, agy or codex. Ctrl-C cancels."`
 	Hook    hookCmd    `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
 	MCP     mcpCmd     `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`
 }

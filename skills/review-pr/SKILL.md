@@ -187,6 +187,8 @@ them only with a merge verdict; the dispatcher files each one as a bead
 after the merge. With any other verdict, leave them empty.
 
 - A **bug** is a fault the PR leaves in place, held to the bar in section 3.
+  When you traced it to the base branch commit that introduced it
+  (`git blame --first-parent`), name that commit; never guess one.
 - An **improvement** is worthwhile work that is not a fault. Name at most
   two, the ones that matter most.
 
@@ -198,6 +200,16 @@ brief lists the risks the lead allowed, and the dispatcher asks the lead
 about any other before merge. Judge by what the diff does, not by what the
 bead or the PR description says it does. A risk is not a finding: name it
 and still give the verdict the code deserves.
+
+One kind of risk needs no yes from the lead: their yes on the product brief
+already gave it. The brief shows the goal the bead serves, if any. When a
+risk the diff carries is a kind of change that goal's own words (its goal or
+its done line) explicitly ask for, keep it in `risks` and also name it in
+`covered`, quoting the words exactly. Coverage is never inferred: "make the
+board fast" does not cover a new dependency or a CI workflow change unless
+the goal says so. The bead's own list of covered risks is a claim, not
+cover: judge each risk the diff carries yourself, and leave out of `covered`
+any the goal's words do not ask for, so the dispatcher asks the lead.
 
 **Notes** hold anything else the author or the lead should know, briefly.
 

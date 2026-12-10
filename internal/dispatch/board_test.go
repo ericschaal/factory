@@ -23,6 +23,12 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
+// readBeads is r's beads on the board, as one board read finds them.
+func readBeads(ctx context.Context, r board.Repo) ([]pipeline.BoardBead, error) {
+	snap := r.Read(ctx)
+	return snap.Beads, snap.BeadsErr
+}
+
 // The board shows a waiting bead's question with its options, and answers
 // it with an option or the lead's words, refusing an answer to an older
 // question.
@@ -123,7 +129,7 @@ esac
 	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}}
 	board := BoardRepo(repo)
 
-	got, err := board.Beads(t.Context())
+	got, err := readBeads(t.Context(), board)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +182,7 @@ func TestE2EBoardDeps(t *testing.T) {
 	first := file("First", 2, done)
 	second := file("Second", 1, first)
 
-	bs, err := board.Beads(h.ctx)
+	bs, err := readBeads(h.ctx, board)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +275,7 @@ esac
 	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
 	board := BoardRepo(repo)
 
-	got, err := board.Beads(t.Context())
+	got, err := readBeads(t.Context(), board)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +386,7 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 	}
 	find := func() pipeline.BoardBead {
 		t.Helper()
-		bs, err := board.Beads(h.ctx)
+		bs, err := readBeads(h.ctx, board)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +427,7 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 
 	// The board read: every bead and the brief, each repo once, and what the
 	// idle goals are read from.
-	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead, []board.Goal) {
+	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead, board.RepoBeads) {
 		t.Helper()
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "bd")
@@ -451,7 +457,7 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 		closed := fmt.Sprintf(`[
   {"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"},
   {"id":"b-done","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","updated_at":"%s"},
-  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"updated_at":"%s"}
+  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal"],"updated_at":"%s"}
 ]`, oldAt, recentAt, oldAt)
 		if err := os.WriteFile(closedJSON, []byte(closed), 0o644); err != nil {
 			t.Fatal(err)
@@ -462,7 +468,7 @@ printf '%%s\n' "$*" >> %q
 case "$1" in
   list)
     case " $* " in
-      *" --status closed "*|*" --status open,in_progress,blocked,deferred,closed "*)
+      *" --status closed "*)
         cat %q
         ;;
       *" --brief "*)
@@ -476,7 +482,7 @@ case "$1" in
     ;;
   kv)
     [ "$3" = factory.brief ] || { echo '{"found":false}'; exit 0; }
-    echo '{"found":true,"value":"{\\"purpose\\":\\"p\\",\\"goals\\":[{\\"id\\":\\"faster-builds\\",\\"goal\\":\\"Fast.\\",\\"done\\":\\"d\\"}]}"}'
+    echo '{"found":true,"value":"{\\"purpose\\":\\"p\\",\\"goals\\":[{\\"id\\":\\"faster-builds\\",\\"goal\\":\\"Fast.\\",\\"done\\":\\"d\\"},{\\"id\\":\\"old-goal\\",\\"goal\\":\\"Old.\\",\\"done\\":\\"d\\"}]}"}'
     ;;
   *)
     echo "unexpected bd call: $*" >&2
@@ -526,22 +532,20 @@ esac
 		for _, b := range v.Repos[0].Beads {
 			byID[b.ID] = b
 		}
-		return calls, byID, v.Repos[0].Goals
+		return calls, byID, v.Repos[0]
 	}
 
 	wantCalls := []string{
 		"kv get factory.brief --json",
-		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 		"list --json --brief -n 0 --status closed",
-		"list --json --brief -n 0 --status open,in_progress,blocked,deferred,closed",
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
 	}
 	var callsOne, callsFive []string
 	t.Run("1 ready bead", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
-		var goals []board.Goal
-		callsOne, byID, goals = runRead(t, 1)
+		var rb board.RepoBeads
+		callsOne, byID, rb = runRead(t, 1)
 		if !slices.Equal(callsOne, wantCalls) {
 			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
 		}
@@ -566,8 +570,12 @@ esac
 		if b := byID["b-waits"]; b.Seen == "" || b.Question == nil || b.Question.ID != "1" || len(b.Question.Options) != 2 {
 			t.Errorf("b-waits = %+v, want its seen stamp and question", b)
 		}
-		if want := []board.Goal{{ID: "faster-builds", Goal: "Fast."}}; !slices.Equal(goals, want) {
-			t.Errorf("goals = %+v, want %+v", goals, want)
+		if want := []board.Goal{{ID: "faster-builds", Goal: "Fast."}, {ID: "old-goal", Goal: "Old."}}; !slices.Equal(rb.Goals, want) {
+			t.Errorf("goals = %+v, want %+v", rb.Goals, want)
+		}
+		// faster-builds has open work; old-goal's last bead closed ten days ago.
+		if want := []string{"old-goal"}; !slices.Equal(rb.Idle, want) {
+			t.Errorf("idle goals = %q, want %q", rb.Idle, want)
 		}
 	})
 	t.Run("5 ready beads", func(t *testing.T) {
@@ -648,7 +656,7 @@ esac
 	}
 
 	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
-	got, err := BoardRepo(repo).Beads(t.Context())
+	got, err := readBeads(t.Context(), BoardRepo(repo))
 	if err != nil {
 		t.Fatal(err)
 	}

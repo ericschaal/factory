@@ -44,8 +44,8 @@ func TestFollowupFailureStillActs(t *testing.T) {
 				t.Fatal(err)
 			}
 			var recs []runrec.Doc
-			r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "demo"),
-				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) }}
+			r := testRepo(&Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "demo"),
+				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) }}, &config.Repo{})
 			var out bytes.Buffer
 			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &out)
 			d.SetNow(func() time.Time { return time.Unix(0, 0) })
@@ -260,22 +260,20 @@ exit 1
 			}
 
 			cfg := &config.Repo{Models: config.Models{Implement: config.ModelList{"claude:sonnet"}}}
-			cfg.Repo.DefaultBranch = "main"
-			r := &Repo{
+			r := testRepo(&Repo{
 				Name: "demo",
 				Path: dir,
-				Cfg:  cfg,
 				BD:   &beads.Client{Dir: dir, Bin: bin},
 				GH:   &fakeGitHub{mainErr: "unused"},
 				Git:  &gitx.Repo{Dir: dir},
 				Log:  events.Open(dir, "demo"),
-			}
+			}, cfg)
 			var out bytes.Buffer
-			d := New(&config.Global{RepoCap: 2}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &out)
+			d := New(&config.Global{Cap: 2, RepoCap: 2}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &out)
 			d.Workspace = newFakeWorkspace(t.TempDir())
 			d.SetNow(func() time.Time { return time.Unix(0, 0) })
 
-			d.tickRepo(context.Background(), r, &config.Control{Cap: 2})
+			d.tickRepo(context.Background(), r, &config.Control{})
 
 			raw, err := os.ReadFile(callsPath)
 			if err != nil {
@@ -435,7 +433,7 @@ func TestNoticeNewBeadsLogsOnceAcrossLabelChanges(t *testing.T) {
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	log := events.Open(dir, "demo")
 	log.First = now.Add(-time.Hour)
-	r := &Repo{Name: "demo", Path: dir, Cfg: &config.Repo{}, Log: log}
+	r := testRepo(&Repo{Name: "demo", Path: dir, Log: log}, &config.Repo{})
 	d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 
 	// First tick: t-1 is new; t-2 already has drop-requested before it was ever noticed.
@@ -594,13 +592,13 @@ exit 1
 				t.Fatal(err)
 			}
 
-			cfg := config.DefaultRepo()
-			r := &Repo{Name: "demo", Path: dir, Cfg: cfg, BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
-			d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
+			cfg := defaultRepo()
+			r := testRepo(&Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, cfg)
+			d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
 			d.Workspace = newFakeWorkspace(t.TempDir())
 			d.SetNow(func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) })
 
-			d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
+			d.tickRepo(context.Background(), r, &config.Control{})
 
 			gh.mu.Lock()
 			updates := gh.updates
@@ -652,9 +650,9 @@ exit 1
 func TestMergeLineUpdateBranchDetailUnchanged(t *testing.T) {
 	dir, _, prHead, gh := repoBehindMain(t, "t-1")
 	gh.ci = func(string, int) string { return "pass" }
-	cfg := config.DefaultRepo()
-	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
-	d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+	cfg := defaultRepo()
+	r := testRepo(&Repo{Name: "demo", Path: dir, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, cfg)
+	d := New(&config.Global{Cap: 1, RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	d.SetNow(func() time.Time { return now })
 
@@ -735,10 +733,10 @@ func TestNoticeOnce(t *testing.T) {
 func TestObserveAndDecide(t *testing.T) {
 	dir, _, _, gh := repoBehindMain(t, "t-merge")
 	gh.ci = func(string, int) string { return "pass" }
-	cfg := config.DefaultRepo()
+	cfg := defaultRepo()
 	cfg.Models.Implement = config.ModelList{"claude:sonnet"}
-	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
-	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
+	r := testRepo(&Repo{Name: "demo", Path: dir, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, cfg)
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, &fakeNotifier{}, &bytes.Buffer{})
 	d.SetNow(func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) })
 
 	queued := []beads.Bead{
@@ -747,7 +745,7 @@ func TestObserveAndDecide(t *testing.T) {
 		{ID: "t-bad", Title: "Unreadable merge bead", Status: "open", Labels: []string{beads.StageMerge},
 			Metadata: map[string]json.RawMessage{beads.MetaKey: json.RawMessage(`"bad"`)}},
 	}
-	obs := d.observeAndDecide(context.Background(), r, &config.Control{Cap: 1}, queued, true, d.policy(r))
+	obs := d.observeAndDecide(context.Background(), r, &config.Control{}, queued, true, d.policy(r))
 
 	if len(obs.cands) != 1 || obs.cands[0].Bead.ID != "t-impl" {
 		t.Fatalf("cands = %+v, want [t-impl]", obs.cands)
@@ -769,7 +767,7 @@ func TestObserveAndDecide(t *testing.T) {
 	}
 
 	// Next pass without the unreadable merge bead clears unobservedLast.
-	obs = d.observeAndDecide(context.Background(), r, &config.Control{Cap: 1}, queued[:2], true, d.policy(r))
+	obs = d.observeAndDecide(context.Background(), r, &config.Control{}, queued[:2], true, d.policy(r))
 	if len(obs.unobserved) != 0 || len(d.unobservedLast[r.Name]) != 0 {
 		t.Errorf("after clearing unreadable bead: obs.unobserved=%v unobservedLast=%v, want empty", obs.unobserved, d.unobservedLast[r.Name])
 	}
@@ -830,12 +828,12 @@ exit 1
 		t.Fatal(err)
 	}
 
-	r := &Repo{Name: "demo", Path: dir, Cfg: config.DefaultRepo(), BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
-	d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
+	r := testRepo(&Repo{Name: "demo", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}, defaultRepo())
+	d := New(&config.Global{Cap: 1, RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 	d.Workspace = newFakeWorkspace(t.TempDir())
 	d.SetNow(func() time.Time { return now })
 
-	d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
+	d.tickRepo(context.Background(), r, &config.Control{})
 
 	gh.mu.Lock()
 	updates := gh.updates
@@ -948,17 +946,17 @@ exit 1
 
 			var recs []runrec.Doc
 			n := &fakeNotifier{}
-			r := &Repo{
-				Name: "demo", Path: dir, Cfg: config.DefaultRepo(),
+			r := testRepo(&Repo{
+				Name: "demo", Path: dir,
 				BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir},
 				Log:      events.Open(dir, "demo"),
 				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
-			}
-			d := New(&config.Global{RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, n, &bytes.Buffer{})
+			}, defaultRepo())
+			d := New(&config.Global{Cap: 1, RepoCap: 1, AutoMerge: true}, []*Repo{r}, nil, n, &bytes.Buffer{})
 			d.Workspace = newFakeWorkspace(t.TempDir())
 			d.SetNow(func() time.Time { return now })
 
-			d.tickRepo(context.Background(), r, &config.Control{Cap: 1})
+			d.tickRepo(context.Background(), r, &config.Control{})
 
 			gh.mu.Lock()
 			empties, updates := gh.emptyCommits, gh.updates
@@ -1043,12 +1041,12 @@ func TestRestartChecksEmptyCommitErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			var recs []runrec.Doc
-			r := &Repo{
-				Name: "demo", Path: dir, Cfg: config.DefaultRepo(),
+			r := testRepo(&Repo{
+				Name: "demo", Path: dir,
 				BD: &beads.Client{Dir: dir, Bin: bin}, GH: gh, Git: &gitx.Repo{Dir: dir},
 				Log:      events.Open(dir, "demo"),
 				onRecord: func(_ string, d runrec.Doc) { recs = append(recs, d) },
-			}
+			}, defaultRepo())
 			d := New(&config.Global{}, []*Repo{r}, nil, &fakeNotifier{}, &bytes.Buffer{})
 			d.SetNow(func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) })
 			v := pipeline.View{

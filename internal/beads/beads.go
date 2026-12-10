@@ -30,6 +30,7 @@ const (
 	StatusBlocked    = beadtype.StatusBlocked
 	StatusDeferred   = beadtype.StatusDeferred
 	StatusClosed     = beadtype.StatusClosed
+	StatusAll        = beadtype.StatusAll
 	StageImplement   = beadtype.StageImplement
 	StageCI          = beadtype.StageCI
 	StageReview      = beadtype.StageReview
@@ -46,6 +47,9 @@ const (
 
 // Stages is beadtype.Stages.
 var Stages = beadtype.Stages
+
+// Settled is beadtype.Settled.
+func Settled() []string { return beadtype.Settled() }
 
 // AdoptLabel is beadtype.AdoptLabel.
 func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }

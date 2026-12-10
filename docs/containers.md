@@ -12,8 +12,9 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   result with its own credentials.
 - **The container is the boundary, so the agent has no rules.** Claude
   Code, agy and Codex run with every permission and no allow or deny lists.
-  The model's sign-in is the one secret that enters (Claude's by env file,
-  agy's and Codex's as a copy of a signed-in volume), and the agent's
+  The model's sign-in is the one secret that enters, each from a docker
+  volume (Claude's long-lived token mounted read-only, since it never
+  refreshes; agy's and Codex's as a copy), and the agent's
   session state lives in the run volume so a later run resumes it
   ([internal/agent/container.go](../internal/agent/container.go)). Confined
   runs, whose allowed commands use the lead's credentials, stay on the host.
@@ -23,6 +24,16 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   writes it back ([`CodexSaveArgs`](../internal/container/args.go)); the
   later refresh of two always wins. Two runs that refresh at once leave one
   failing to sign in, which the retry of a failed run covers.
+- **One way to sign in, whatever the CLI keeps.** `factory login <provider>`
+  runs that CLI's own sign-in in the repo's image and keeps the result
+  where runs read it; `factory run`, `factory doctor` and
+  `factory login --status` ask each CLI a repo uses whether it finds a
+  sign-in, the way a run reads it
+  ([`agent.SignInFor`](../internal/agent/login.go)): present, not proven,
+  since claude's says yes to a revoked token.
+  Ctrl-C cancels a login: the CLI runs under `--init`, and on a terminal
+  Ctrl-C is docker's detach key, since a CLI drawing its own screen reads
+  the key as input.
 - **A run's result leaves as a stream, never as files.** A container with
   no network and the run volume read-only prints a git bundle on stdout; the
   host writes it to a file it made and fetches that as hostile input
@@ -41,7 +52,10 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   container is labelled with the factory home that made it, and a
   dispatcher's sweeps touch only its own home's
   ([`pipeline.OwnWorkspaces`](../internal/pipeline/workspace.go)): one
-  docker may serve several homes. The workspaces of a repo that is no
+  docker may serve several homes. The exception is what a rebuild brings
+  back: at start, the dispatcher prunes docker's old build cache and
+  dangling images, whoever made them
+  ([`DockerWorkspace.Sweep`](../internal/dispatch/docker.go)). The workspaces of a repo that is no
   longer registered are logged at start and kept, since it may come back
   ([`pipeline.UnregisteredWorkspaces`](../internal/pipeline/workspace.go)).
 - **The runtime's failures are interruptions, up to a point.** A run
@@ -62,13 +76,12 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
   `.devcontainer/devcontainer.json` names an image or a Dockerfile; the
   runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).
   Repos without one use the default image ([container/Dockerfile](../container/Dockerfile)).
-  A recipe Dockerfile builds on `factory-base`, the Dockerfile's `base`
-  stage, which the factory builds first: `FROM factory-base` gives it the
-  agents and their plugin. A recipe's image gets them copied in from
-  `factory-base` ([container/layer.Dockerfile](../container/layer.Dockerfile)),
-  which needs a Debian or Ubuntu image: any other fails to build, saying
-  so, and wants a Dockerfile recipe instead. The recipe is read from the
-  base branch, never from a run's branch.
+  A recipe is a normal Debian or Ubuntu image or Dockerfile, naming nothing
+  of the factory's: the factory adds the agents and their plugin on top
+  ([container/layer.Dockerfile](../container/layer.Dockerfile)), since they
+  need glibc and apt-get. Runs are uid 1000 with `HOME=/home/agent`, so a
+  recipe installs its tools system-wide or as uid 1000. The recipe is read
+  from the base branch, never from a run's branch.
 - **The firewall lives below docker.** Runs share a bridge network with no
   traffic between containers, and iptables rules on the docker host
   ([container/firewall.sh](../container/firewall.sh)) keep every container,

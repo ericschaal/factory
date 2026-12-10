@@ -11,11 +11,14 @@ import (
 	"github.com/ericschaal/factory/internal/github"
 )
 
-// rulesGitHub answers BranchRules with err; nothing else is called.
+// rulesGitHub answers DefaultBranch with main and BranchRules with err;
+// nothing else is called.
 type rulesGitHub struct {
 	dispatch.GitHub
 	err error
 }
+
+func (rulesGitHub) DefaultBranch(context.Context) (string, error) { return "main", nil }
 
 func (g rulesGitHub) BranchRules(context.Context, string) (*github.Rules, error) {
 	if g.err != nil {
@@ -34,7 +37,7 @@ func TestLoadRulesWarnsWhenUnreadable(t *testing.T) {
 		{"unreadable", errors.New("HTTP 404"), "app: could not read branch rules, shown as strict: HTTP 404\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := &dispatch.Repo{Name: "app", Cfg: &config.Repo{}, GH: rulesGitHub{err: c.err}}
+			r := testRepo(&dispatch.Repo{Name: "app", GH: rulesGitHub{err: c.err}}, &config.Repo{})
 			var w strings.Builder
 			loadRules(context.Background(), []*dispatch.Repo{r}, &w)
 			if w.String() != c.want {

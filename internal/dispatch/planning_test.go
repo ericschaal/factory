@@ -88,18 +88,17 @@ func TestFreeSlotsAndHasFreeSlot(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := New(&config.Global{RepoCap: tc.repoCap}, []*Repo{rA, rB}, nil, nil, nil)
+			d := New(&config.Global{Cap: tc.globalCap, RepoCap: tc.repoCap}, []*Repo{rA, rB}, nil, nil, nil)
 			if tc.runs != nil {
 				d.runs = tc.runs
 			}
 			if tc.planning != nil {
 				d.planning = tc.planning
 			}
-			ctrl := &config.Control{Cap: tc.globalCap}
-			if got := d.freeSlots(rA, ctrl); got != tc.want {
+			if got := d.freeSlots(rA); got != tc.want {
 				t.Errorf("freeSlots = %+v, want %+v", got, tc.want)
 			}
-			if got := d.hasFreeSlot(rA, ctrl); got != tc.wantFree {
+			if got := d.hasFreeSlot(rA); got != tc.wantFree {
 				t.Errorf("hasFreeSlot = %v, want %v", got, tc.wantFree)
 			}
 		})
@@ -206,7 +205,7 @@ func TestPlanningTurns(t *testing.T) {
 					return tc.results[i]
 				}
 			}
-			d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
+			d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
 			d.planning[r.Name] = &planningRun{}
 
 			acceptCalls := 0
@@ -262,7 +261,7 @@ func TestStartAndStopPlanning(t *testing.T) {
 			return agentrun.Result{Killed: true}
 		}
 	}}
-	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
 
 	var gotEnd planningEnd
 	d.startPlanning(r, func(ctx context.Context) {
@@ -313,15 +312,13 @@ func TestPreparePlanningWS(t *testing.T) {
 
 	ws := newFakeWorkspace(t.TempDir())
 	cfg := &config.Repo{}
-	cfg.Repo.DefaultBranch = "main"
-	r := &Repo{
+	r := testRepo(&Repo{
 		Name:   "demo",
 		Path:   repoDir,
 		Mirror: mirror,
-		Cfg:    cfg,
 		Git:    &gitx.Repo{Dir: repoDir},
-	}
-	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+	}, cfg)
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
 	d.Workspace = ws
 
 	// Leave a stale file in the planning workspace to verify it is replaced cleanly.
@@ -361,16 +358,15 @@ func TestReplanFailedUsesDispatcherNow(t *testing.T) {
 	}
 	fixed := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
 	var recorded runrec.Doc
-	r := &Repo{
+	r := testRepo(&Repo{
 		Name: "demo",
 		Path: dir,
-		Cfg:  &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:sonnet"}}},
 		BD:   &beads.Client{Dir: dir, Bin: bin},
 		onRecord: func(_ string, doc runrec.Doc) {
 			recorded = doc
 		},
-	}
-	d := New(&config.Global{RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+	}, &config.Repo{Models: config.Models{Plan: config.ModelList{"claude:sonnet"}}})
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
 	d.SetNow(func() time.Time { return fixed })
 
 	if err := d.replanFailed(context.Background(), r, "t-1", "run-replan-1", "plan did not hold"); err != nil {

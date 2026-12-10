@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/config"
@@ -56,32 +55,36 @@ func run(ctx context.Context) error {
 	if !container.Doctor(ctx, container.Docker{}, runtime.GOOS, os.Stdout) {
 		return errors.New("docker can't run agents safely here: fix what `factory doctor` failed")
 	}
-	if _, err := os.Stat(g.Containers.ClaudeEnvFile); err != nil {
-		return fmt.Errorf("claude runs need its token in %s, a line CLAUDE_CODE_OAUTH_TOKEN=<token from `claude setup-token`>: %w", g.Containers.ClaudeEnvFile, err)
-	}
-	if err := codexSignedIn(ctx, container.Docker{}, g.Containers.CodexAuthVolume, repos); err != nil {
+	d := dispatch.New(g, repos, agent.Backends(), n, os.Stdout)
+	ws := dispatch.NewDockerWorkspace(g.Containers)
+	if err := signedIn(ctx, ws, g.Containers, repos); err != nil {
 		return err
 	}
-	d := dispatch.New(g, repos, agent.Backends(), n, os.Stdout)
-	d.Workspace = dispatch.NewDockerWorkspace(g.Containers)
-	c, _ := config.LoadControl()
-	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), c.Cap, g.AutoMerge)
+	ws.Logf = func(format string, a ...any) { fmt.Printf("factory: "+format+"\n", a...) }
+	d.Workspace = ws
+	d.ConfigFile = config.GlobalPath()
+	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), g.Cap, g.AutoMerge)
 	return d.Run(ctx)
 }
 
-// codexSignedIn refuses a start that would run codex in containers with no
-// sign-in volume to seed them from. Repos that name no codex model need none.
-func codexSignedIn(ctx context.Context, d container.Docker, volume string, repos []*dispatch.Repo) error {
-	if !slices.ContainsFunc(repos, func(r *dispatch.Repo) bool { return r.Cfg.Models.Uses("codex") }) {
+// signedIn checks, in the image runs use, that every provider the repos
+// name a model of is signed in, so a missing or lapsed sign-in stops the
+// start rather than a run.
+func signedIn(ctx context.Context, ws *dispatch.DockerWorkspace, c config.Containers, repos []*dispatch.Repo) error {
+	providers := agent.Used(repoConfigs(repos)...)
+	if len(providers) == 0 {
 		return nil
 	}
-	ok, err := d.VolumeExists(ctx, volume)
+	err := repos[0].LoadRules(ctx) // the image is built from the default branch
+	var image string
+	if err == nil {
+		image, err = ws.Image(ctx, repos[0])
+	}
 	if err != nil {
-		return fmt.Errorf("looking for the codex sign-in volume %s: %w", volume, err)
+		// Runs would fail on the same build, and say so; the sign-ins
+		// can wait for an image that builds.
+		fmt.Printf("factory: sign-ins not checked: building the image to check them in: %v\n", err)
+		return nil
 	}
-	if !ok {
-		return fmt.Errorf("codex runs need the sign-in volume %s, which does not exist: %s", volume,
-			agent.CodexSignIn(volume, "<an image the factory built: docker image ls 'factory-*'>"))
-	}
-	return nil
+	return checkSignIns(ctx, c, image, providers, os.Stdout)
 }

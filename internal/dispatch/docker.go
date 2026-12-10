@@ -24,14 +24,16 @@ import (
 // (docs/containers.md). Its image is built per repo, from the repo's recipe
 // at the head of its default branch as the host repo has it.
 type DockerWorkspace struct {
-	Docker        container.Docker
-	Limits        container.Limits
-	ClaudeEnvFile string // Claude's sign-in, KEY=value lines
-	AgyAuth       string // docker volume with agy's signed-in ~/.gemini
-	CodexAuth     string // docker volume with Codex's signed-in auth.json
+	Docker     container.Docker
+	Limits     container.Limits
+	ClaudeAuth string // docker volume with Claude's token
+	AgyAuth    string // docker volume with agy's signed-in ~/.gemini
+	CodexAuth  string // docker volume with Codex's signed-in auth.json
 	// Home is the factory home that labels the volumes and containers this
 	// dispatcher makes: List and Sweep see only those.
 	Home string
+	// Logf logs what Sweep does not fail on; nil logs to stderr.
+	Logf func(format string, a ...any)
 
 	mu     sync.Mutex
 	images map[string]*imageBuild // by repo and default-branch head
@@ -50,7 +52,7 @@ type imageBuild struct {
 // NewDockerWorkspace is a DockerWorkspace with the settings c.
 func NewDockerWorkspace(c config.Containers) *DockerWorkspace {
 	return &DockerWorkspace{Limits: container.Limits{CPUs: c.CPUs, Memory: c.Memory, PIDs: c.PIDs},
-		ClaudeEnvFile: c.ClaudeEnvFile, AgyAuth: c.AgyAuthVolume, CodexAuth: c.CodexAuthVolume, Home: config.Home()}
+		ClaudeAuth: c.ClaudeAuthVolume, AgyAuth: c.AgyAuthVolume, CodexAuth: c.CodexAuthVolume, Home: config.Home()}
 }
 
 // Step deadlines. Clone and bundle grow with the repo; the rest are small.
@@ -62,6 +64,11 @@ const (
 	// buildDeadline bounds a repo's image build; a cold build of the
 	// default image takes minutes.
 	buildDeadline = 30 * time.Minute
+	// pruneDeadline bounds Sweep's prunes of build cache and images.
+	pruneDeadline = 10 * time.Minute
+	// buildCacheKeep is how long build cache no build used is kept: a week
+	// covers a recipe that changes rarely.
+	buildCacheKeep = 7 * 24 * time.Hour
 )
 
 // infra marks err, from a docker command that runs nothing of a run's or a
@@ -183,7 +190,7 @@ func (w *DockerWorkspace) Prepare(ctx context.Context, r *Repo, id, provider str
 func (w *DockerWorkspace) signIn(c *agent.Container, provider string) {
 	switch provider {
 	case "claude":
-		c.EnvFile = w.ClaudeEnvFile
+		c.ClaudeAuth = w.ClaudeAuth
 	case "agy":
 		c.AgyAuth = w.AgyAuth
 	case "codex":
@@ -269,8 +276,9 @@ func (w *DockerWorkspace) Homes(ctx context.Context) (map[string]string, error) 
 	return homes, nil
 }
 
-// Sweep removes every container this home's runs and steps left and makes
-// sure the runs' network is there.
+// Sweep removes every container this home's runs and steps left, makes
+// sure the runs' network is there, and frees what a rebuild brings back: old
+// build cache and dangling images. A failed prune is logged, not returned.
 func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 	if w.Home == "" {
 		return errors.New("the workspaces have no factory home to tell theirs by")
@@ -278,17 +286,44 @@ func (w *DockerWorkspace) Sweep(ctx context.Context) error {
 	if _, err := w.Docker.RemoveLabeled(ctx, container.HomeLabel+"="+w.Home); err != nil {
 		return infra("removing leftover agent containers", err)
 	}
-	return infra("network "+container.Network, w.Docker.NetworkEnsure(ctx, container.Network))
+	if err := w.Docker.NetworkEnsure(ctx, container.Network); err != nil {
+		return infra("network "+container.Network, err)
+	}
+	pctx, cancel := context.WithTimeout(ctx, pruneDeadline)
+	defer cancel()
+	if err := w.Docker.PruneBuildCache(pctx, buildCacheKeep); err != nil {
+		w.logf("pruning the docker build cache: %v", err)
+	}
+	if err := w.Docker.PruneDanglingImages(pctx); err != nil {
+		w.logf("pruning dangling docker images: %v", err)
+	}
+	return nil
 }
 
-// Image tags. A repo's recipe Dockerfile builds FROM BaseImage, which carries
-// the agent CLIs and the repo's factory plugin; a recipe's image gets them
-// copied in from it (factory.LayerDockerfile).
+func (w *DockerWorkspace) logf(format string, a ...any) {
+	if w.Logf == nil {
+		fmt.Fprintf(os.Stderr, format+"\n", a...)
+		return
+	}
+	w.Logf(format, a...)
+}
+
+// Image tags. BaseImage carries the agent CLIs and the repo's factory
+// plugin; a recipe's image gets them copied in from it
+// (factory.LayerDockerfile), whether the recipe names an image or a
+// Dockerfile, which is built first as recipeImage.
 const BaseImage = "factory-base"
 
-func repoImage(r *Repo) string {
-	return "factory-repo-" + strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
+func repoImage(r *Repo) string { return "factory-repo-" + imageName(r) }
+
+func recipeImage(r *Repo) string { return "factory-recipe-" + imageName(r) }
+
+func imageName(r *Repo) string {
+	return strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
 }
+
+// Image is the image r's runs use, built if it is not yet (image).
+func (w *DockerWorkspace) Image(ctx context.Context, r *Repo) (string, error) { return w.image(ctx, r) }
 
 // image is the image r's runs use, built (docker's layer cache makes a
 // rebuild cheap) once per head of r's default branch: from the repo's recipe
@@ -297,7 +332,7 @@ func repoImage(r *Repo) string {
 // the same repo and head wait for one build; a failed build is tried again
 // by the next caller.
 func (w *DockerWorkspace) image(ctx context.Context, r *Repo) (string, error) {
-	head, err := r.Git.Head(ctx, "refs/remotes/origin/"+r.Cfg.Repo.DefaultBranch)
+	head, err := r.Git.Head(ctx, "refs/remotes/origin/"+r.Branch())
 	if err != nil {
 		return "", err
 	}
@@ -372,14 +407,27 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
 		return "", w.stepInfra(ctx, "building "+BaseImage, err)
 	}
-	if recipe.Image != "" {
-		layer := filepath.Join(factoryCtx, "layer.Dockerfile")
-		if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
-			return "", err
+	from := recipe.Image
+	if recipe.Dockerfile != "" {
+		from = recipeImage(r)
+		if err := w.Docker.Build(ctx, from, recipe.Dockerfile, recipe.Context, recipe.Args, ""); err != nil {
+			return "", w.stepInfra(ctx, "building the repo's recipe Dockerfile", err)
 		}
-		args := map[string]string{"RECIPE_IMAGE": recipe.Image, "BASE": BaseImage}
-		what := "adding the agents to the recipe's image " + recipe.Image + " (it must be Debian or Ubuntu, else use a recipe Dockerfile FROM " + BaseImage + ")"
-		return repoImage(r), w.stepInfra(ctx, what, w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
 	}
-	return repoImage(r), w.stepInfra(ctx, "building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
+	layer := filepath.Join(factoryCtx, "layer.Dockerfile")
+	if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
+		return "", err
+	}
+	args := map[string]string{"RECIPE_IMAGE": from, "BASE": BaseImage}
+	return repoImage(r), w.stepInfra(ctx, layerFailure(from), w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
+}
+
+// layerFailure says what adding the agents to the recipe's image from needs,
+// for when that fails: the error keeps only the start of docker's output,
+// and the layer's own message is near its end.
+func layerFailure(from string) string {
+	return "adding the agents to the recipe's image " + from +
+		": its final image must be Debian or Ubuntu, with glibc and apt-get (for an Alpine one, use the Debian variant" +
+		" of the same image, such as node:26-bookworm-slim for node:26-alpine), and user agent (uid 1000, HOME=/home/agent)" +
+		" must be able to run git and the agent CLIs: install tools system-wide or as uid 1000, not for root alone"
 }

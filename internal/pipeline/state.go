@@ -80,6 +80,10 @@ type State struct {
 	// Planning are the questions the planner asks the lead before the bead
 	// can be ready, from its latest plan record.
 	Planning []contract.Question `json:"planning,omitempty"`
+	// Covered are the risks the bead's latest spec has as covered by its
+	// goal, with the goal's words quoted; the bead's labels say which still
+	// hold (CoveredRisks).
+	Covered []contract.Covered `json:"covered,omitempty"`
 	// PlanRounds counts the times the lead sent the planner answers, and
 	// ReplanFailed is why the latest replan failed, "" when it did not.
 	PlanRounds   int    `json:"plan_rounds,omitempty"`
@@ -254,6 +258,9 @@ func stepRecord(s State, d *runrec.Doc, at time.Time) State {
 	}
 	if d.Skill == runrec.SkillPlan {
 		s.Planning, s.ReplanFailed = d.Planning, ""
+	}
+	if d.WritesSpec() {
+		s.Covered = d.Covered
 	}
 	if len(d.Discovered) > 0 {
 		m := maps.Clone(s.Discovered)

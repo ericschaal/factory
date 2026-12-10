@@ -56,7 +56,7 @@ func doRestart(ctx context.Context, r *Repo, v pipeline.View, a pipeline.Restart
 func (d *Dispatcher) restartChecks(ctx context.Context, r *Repo, v pipeline.View, a pipeline.RestartChecks) {
 	b := v.Bead
 	what := "update branch"
-	failHandoff := "updating the branch from " + r.Cfg.Repo.DefaultBranch
+	failHandoff := "updating the branch from " + r.Branch()
 	if a.Method == pipeline.RestartEmptyCommit {
 		what = "empty commit"
 		failHandoff = "adding an empty commit"
@@ -90,7 +90,7 @@ func (d *Dispatcher) restarted(ctx context.Context, r *Repo, v pipeline.View, a 
 		}
 	}
 	detail := "update at " + from
-	handoff := "no check running at " + from + "; merged " + r.Cfg.Repo.DefaultBranch + " into the branch to start CI"
+	handoff := "no check running at " + from + "; merged " + r.Branch() + " into the branch to start CI"
 	if a.Method == pipeline.RestartEmptyCommit {
 		detail = "empty commit at " + from
 		handoff = "no check running at " + from + "; added an empty commit to start CI"
@@ -114,9 +114,19 @@ func (d *Dispatcher) recordRestart(ctx context.Context, r *Repo, v pipeline.View
 // updateConflicts sends the bead to its author: GitHub could not merge the
 // base into the branch.
 func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.View) {
-	base := r.Cfg.Repo.DefaultBranch
+	base := r.Branch()
 	d.act(ctx, r, v, pipeline.Move{From: v.Bead.Stage(), To: beads.StageChanges, Mode: runrec.ModeUpdate,
 		Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
+}
+
+// mergedPRs are the factory's merge records in r, for pipeline.Trace; none
+// when the event log cannot be read, so no bug counts as an escape.
+func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
+	evs, err := events.Read(events.Path(r.Path))
+	if err != nil {
+		d.logf("%s: merge records: %v", r.Name, err)
+	}
+	return pipeline.MergedPRs(evs)
 }
 
 func isConflict(err error) bool {
@@ -208,7 +218,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		sha = pr.MergeCommit.Oid
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
-	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
+	var followups []pipeline.ToFile
+	if len(v.State.Followups) > 0 {
+		followups = pipeline.MergeFollowups(v.State, b.ID, pr.URL, d.mergedPRs(r))
+	}
 	n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
 	if k := len(followups); k == 1 {
 		n.Line = "1 follow-up filed."
@@ -223,7 +236,7 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 	}
 	if len(followups) > 0 {
 		existing := map[string]bool{}
-		if all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", ""); err == nil {
+		if all, err := r.BD.List(ctx, beads.StatusAll, ""); err == nil {
 			for _, x := range all {
 				existing[x.Title] = true
 			}
@@ -233,15 +246,18 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 			return
 		}
 		for _, f := range followups {
-			if existing[f.Title] {
+			if existing[f.Spec.Title] {
 				continue
 			}
-			id, err := r.BD.File(ctx, actorDispatcher, f)
+			id, err := r.BD.File(ctx, actorDispatcher, f.Spec)
 			if err != nil {
-				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Title, err)
+				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Spec.Title, err)
 				return
 			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: f.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
+			_ = r.Log.Add(events.Event{Bead: id, Title: f.Spec.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
+			if f.Escape != nil {
+				_ = r.Log.Add(pipeline.EscapeEvent(id, f.Spec.Title, *f.Escape))
+			}
 		}
 	}
 

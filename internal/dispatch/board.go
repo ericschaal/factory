@@ -12,7 +12,6 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/board"
-	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -24,34 +23,47 @@ type boardRepo struct{ *Repo }
 
 func (b boardRepo) Name() string { return b.Repo.Name }
 
-// Beads are r's beads by state. Non-closed beads are read in full so the
-// board checks the whole bar and hashes the same content Queue, Approve and
-// guarded Drop compare; closed beads are read in brief for recent Done, epic
-// titles and links.
-func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
-	open, err := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
-	if err != nil {
-		return nil, err
-	}
-	closed, err := b.BD.List(ctx, beads.StatusClosed, "")
-	if err != nil {
-		return nil, err
+// Read is r's beads on the board, its brief and its idle goals, from one
+// listing of its beads and one read of the brief and of the lead's Not yet
+// answers, all at once. Non-closed beads are read in full so the board
+// checks the whole bar and hashes the same content Queue, Approve and
+// guarded Drop compare; closed beads are read in brief for recent Done,
+// epic titles, links and idle goals.
+func (b boardRepo) Read(ctx context.Context) board.Snapshot {
+	var (
+		snap                      board.Snapshot
+		open, closed              []beads.Bead
+		notYet                    map[string]time.Time
+		openErr, closedErr, nyErr error
+		wg                        sync.WaitGroup
+	)
+	wg.Go(func() { open, openErr = b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "") })
+	wg.Go(func() { closed, closedErr = b.BD.List(ctx, beads.StatusClosed, "") })
+	wg.Go(func() { snap.Brief, snap.BriefErr = LoadBrief(ctx, b.Repo) })
+	wg.Go(func() { notYet, nyErr = loadNotYet(ctx, b.Repo) })
+	wg.Wait()
+	snap.IdleErr = nyErr
+	if snap.BeadsErr = errors.Join(openErr, closedErr); snap.BeadsErr != nil {
+		return snap
 	}
 	all := make([]beads.Bead, 0, len(open)+len(closed))
 	seen := make(map[string]bool, len(open))
-	for _, x := range open {
-		if !seen[x.ID] {
-			seen[x.ID] = true
-			all = append(all, x)
-		}
-	}
-	for _, x := range closed {
+	for _, x := range slices.Concat(open, closed) {
 		if !seen[x.ID] {
 			seen[x.ID] = true
 			all = append(all, x)
 		}
 	}
 	now := time.Now()
+	snap.Beads = b.boardBeads(all, now)
+	if snap.BriefErr == nil && nyErr == nil {
+		snap.Idle = pipeline.IdleGoals(all, snap.Brief, notYet, now)
+	}
+	return snap
+}
+
+// boardBeads are the beads of all on the board at now.
+func (b boardRepo) boardBeads(all []beads.Bead, now time.Time) []pipeline.BoardBead {
 	titles := map[string]string{}
 	for _, x := range all {
 		titles[x.ID] = x.Title
@@ -76,15 +88,7 @@ func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
-	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all), all), nil
-}
-
-func (b boardRepo) Brief(ctx context.Context) (contract.Brief, error) {
-	return LoadBrief(ctx, b.Repo)
-}
-
-func (b boardRepo) IdleGoals(ctx context.Context) ([]contract.Goal, error) {
-	return IdleGoals(ctx, b.Repo, time.Now())
+	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all), all)
 }
 
 func (b boardRepo) AnswerGoal(ctx context.Context, id string, done bool) (string, error) {
@@ -141,7 +145,7 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	var children []pipeline.Ref
 	for _, o := range kids {
 		// The panel lists children in bd's built-in statuses only.
-		if !slices.Contains([]string{"open", "in_progress", "blocked", "deferred", "closed"}, o.Status) {
+		if !slices.Contains(strings.Split(beads.StatusAll, ","), o.Status) {
 			continue
 		}
 		children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})

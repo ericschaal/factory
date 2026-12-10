@@ -116,7 +116,52 @@ func TestLayerDockerfile(t *testing.T) {
 		if err == nil {
 			t.Fatal("layering alpine:3.22 succeeded, want a refusal")
 		}
-		if !strings.Contains(out, "has no apt-get") {
+		for _, want := range []string{"has no apt-get", "Debian or Ubuntu", "node:26-bookworm-slim"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the refusal does not say %q:\n%s", want, out)
+			}
+		}
+	})
+	// A recipe FROM factory-base is an image already layered.
+	t.Run("layered twice", func(t *testing.T) {
+		img := tag(t, "recipe")
+		file := filepath.Join(t.TempDir(), "Dockerfile")
+		if err := os.WriteFile(file, []byte("FROM ubuntu:24.04\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := docker(t, "build", "--quiet", "--tag", img, "--file", file, dir); err != nil {
+			t.Fatalf("building the recipe image: %v\n%s", err, out)
+		}
+		once, out, err := layer(t, img)
+		if err != nil {
+			t.Fatalf("layering it: %v\n%s", err, out)
+		}
+		twice, out, err := layer(t, once)
+		if err != nil {
+			t.Fatalf("layering it again: %v\n%s", err, out)
+		}
+		got, err := docker(t, "run", "--rm", twice, "sh", "-c", "id -un; id -u; claude --version")
+		if err != nil {
+			t.Fatalf("running the twice layered image: %v\n%s", err, got)
+		}
+		if want := "agent\n1000\n9.9.9\n"; got != want {
+			t.Errorf("twice layered image says %q, want %q", got, want)
+		}
+	})
+	t.Run("tool for root alone", func(t *testing.T) {
+		img := tag(t, "recipe")
+		file := filepath.Join(t.TempDir(), "Dockerfile")
+		if err := os.WriteFile(file, []byte("FROM ubuntu:24.04\nRUN chmod 0700 /usr/bin/timeout\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := docker(t, "build", "--quiet", "--tag", img, "--file", file, dir); err != nil {
+			t.Fatalf("building the recipe image: %v\n%s", err, out)
+		}
+		_, out, err := layer(t, img)
+		if err == nil {
+			t.Fatal("layering an image where agent cannot run timeout succeeded, want a refusal")
+		}
+		if !strings.Contains(out, "fails as user agent (uid 1000, HOME=/home/agent)") {
 			t.Errorf("the refusal does not say why:\n%s", out)
 		}
 	})

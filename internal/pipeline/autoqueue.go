@@ -9,7 +9,8 @@ import (
 // Every bead joins the queue through refinement: a bead is shaped once
 // refinement made it ready (Refined), and a shaped bead that names no risk
 // joins the queue by itself, in fair-share order (Turns), while the queue
-// has room. One that names a risk waits for the lead's yes (Approve). The queue
+// has room. One that names a risk its goal does not cover (beadtype.Unapproved)
+// waits for the lead's yes (Approve). The queue
 // holds at most one bead that could start per run slot, so a spec is never
 // written long before it is built.
 
@@ -42,8 +43,20 @@ func Requested(all []beadtype.Bead) []string {
 // Shaped reports whether refinement made b ready and nothing has queued it:
 // ready, with no stage, open, and neither set aside nor waiting on anyone.
 func Shaped(b *beadtype.Bead) bool {
+	return waitsInBacklog(b) && b.Has(Refined)
+}
+
+// Unrefined reports whether b is ready in the Backlog, as Shaped, but
+// refinement has not checked it yet.
+func Unrefined(b *beadtype.Bead) bool {
+	return waitsInBacklog(b) && !b.Has(Refined)
+}
+
+// waitsInBacklog reports whether b is ready and nothing has queued it: open,
+// with no stage, and neither set aside nor waiting on anyone.
+func waitsInBacklog(b *beadtype.Bead) bool {
 	return b.Status == beadtype.StatusOpen && b.Type != "epic" && b.Stage() == "" && b.Assignee == "" &&
-		b.Has(beadtype.Ready) && b.Has(Refined) &&
+		b.Has(beadtype.Ready) &&
 		!b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !b.Has(beadtype.Replan)
 }
 

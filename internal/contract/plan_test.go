@@ -1,7 +1,6 @@
 package contract
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -176,19 +175,6 @@ func TestPlanGate(t *testing.T) {
 				t.Errorf("Gate = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-// The plan's risk enum is the factory's list of risks, so every risk the
-// planner may name has the lead's words.
-func TestPlanRisksMatchTheList(t *testing.T) {
-	f, _ := reflect.TypeOf(PlannedBead{}).FieldByName("Risks")
-	var names []string
-	for _, r := range beadtype.Risks {
-		names = append(names, r.Name)
-	}
-	if got := f.Tag.Get("enum"); got != strings.Join(names, ",") {
-		t.Errorf("risks enum %q, want %q", got, strings.Join(names, ","))
 	}
 }
 

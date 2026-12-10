@@ -241,11 +241,17 @@ func refineResult(r contract.Refine) agentrun.Result {
 		r.Ideas = []contract.Idea{}
 	}
 	for i, m := range r.Moves {
-		if m.Spec != nil && m.Spec.Risks == nil {
-			s := *m.Spec
-			s.Risks = []string{}
-			r.Moves[i].Spec = &s
+		if m.Spec == nil {
+			continue
 		}
+		s := *m.Spec
+		if s.Risks == nil {
+			s.Risks = contract.Risks{}
+		}
+		if s.Covered == nil {
+			s.Covered = contract.CoveredRisks{}
+		}
+		r.Moves[i].Spec = &s
 	}
 	return result(r)
 }
@@ -343,6 +349,34 @@ func TestRefineUpdateRisks(t *testing.T) {
 	}
 }
 
+// A risk the spec has as covered by its goal is marked covered; one it now
+// leaves to the lead loses the mark, and one it drops loses the approval too.
+func TestRefineUpdateCovered(t *testing.T) {
+	design := contract.CoveredRisks{{Risk: "design", Quote: "restructure code"}}
+	for _, c := range []struct {
+		name        string
+		labels      []string
+		risks       []string
+		covered     contract.CoveredRisks
+		add, remove []string
+	}{
+		{"covered", nil, nil, design, []string{"size:s", "risk:design", "covered:design"}, nil},
+		{"beside one for the lead", nil, []string{"dependency"}, design, []string{"size:s", "risk:dependency", "risk:design", "covered:design"}, nil},
+		{"no longer covered: the lead's to allow", []string{"risk:design", "covered:design"}, []string{"design"}, nil, []string{"size:s", "risk:design"}, []string{"covered:design"}},
+		{"no longer named", []string{"risk:design", "covered:design"}, nil, nil, []string{"size:s"}, []string{"risk:design", "covered:design"}},
+		{"approved, now covered: the approval stays", []string{"risk:design", "approved:design"}, nil, design, []string{"size:s", "risk:design", "covered:design"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.SeverityNone, "goal:sound-code"}, c.labels...)}
+			sp := &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: c.risks, Covered: c.covered, Rating: contract.Rating{Severity: "none", Goal: "sound-code"}}
+			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: sp})
+			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
+				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
+			}
+		})
+	}
+}
+
 // Applying an update move writes risk labels to bd, and removes the ones the
 // spec no longer names.
 func TestApplyRefineRisks(t *testing.T) {
@@ -387,6 +421,29 @@ func TestApplyRefineRisks(t *testing.T) {
 	}
 	if b := h.show(secBead); !b.Has(beadtype.RiskLabel("security")) || b.Stage() != "" {
 		t.Errorf("security bead: labels %v stage %q, want risk:security and no stage", b.Labels, b.Stage())
+	}
+	// A risk the bead's goal covers is marked so, with the goal's words in
+	// the bead's state, and waits for no Approve.
+	in.Product = contract.Brief{Goals: []contract.Goal{{ID: "sound-code", Goal: "Restructure code that fights its model.", Done: "d"}}}
+	covered := contract.Refine{Moves: []contract.Move{{ID: secBead, Action: "ready", Reason: "the goal asks for it", Spec: &contract.Respec{
+		Title: "Rotate signing keys", Description: "desc", Criteria: []string{"c"}, Design: "Out of scope: x", Size: "s",
+		Rating: contract.Rating{Severity: "none", Goal: "sound-code"}, Covered: contract.CoveredRisks{{Risk: "design", Quote: "restructure code"}}}}}}
+	all, err = h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Backlog = pipeline.Backlog(all)
+	if err := covered.Check(in); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	h.d.applyRefine(h.ctx, h.r, h.d.Now, "r-covered", in, covered, "claude:sonnet", "s-1")
+	b := h.show(secBead)
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pipeline.CoveredRisks(b, s); b.Has(beadtype.RiskLabel("security")) || !pipeline.Queueable(b) || len(got) != 1 || got[0].Goal != "sound-code" || got[0].Quote != "restructure code" {
+		t.Errorf("covered bead: labels %v, covered %+v, want design covered by sound-code, security off and nothing to approve", b.Labels, got)
 	}
 	if b := h.show(keepBead); b.Title != "Already risky, updated" || b.Has(beadtype.AllowWorkflows) || !b.Has(beadtype.RiskLabel("security")) {
 		t.Errorf("keep bead: title %q labels %v, want updated title, risk:security kept and %s off", b.Title, b.Labels, beadtype.AllowWorkflows)

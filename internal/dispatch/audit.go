@@ -1,0 +1,163 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
+)
+
+// The code audit: a headless audit run that reads what merged on a repo's
+// default branch since the last commit it audited, and files at most
+// pipeline.AuditMax proposals in the repo's backlog. It is a planning round,
+// so it never runs beside refinement or a replan in the same repo. Its
+// event-log entries are its only record: audit.started, and audit.ended
+// with the commit it read or why it failed.
+
+// maybeAudit starts an audit when one is due (pipeline.AuditDue), after
+// the tick's starts and refinement, so it takes a slot only nothing else
+// wanted.
+func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
+	n := pipeline.AuditNow{
+		Fetched:  fetched,
+		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		FreeSlot: d.hasFreeSlot(r),
+		Planning: d.planningCount(r) > 0,
+		Now:      d.Now(),
+	}
+	// The event log is read only when nothing else rules the audit out.
+	if !n.Possible() {
+		return
+	}
+	evs, err := events.Read(events.Path(r.Path))
+	if err != nil {
+		d.logf("%s: audit: %v", r.Name, err)
+		return
+	}
+	n.Last = pipeline.ReadLastAudit(evs)
+	if !n.Possible() || len(n.Last.Merged) < pipeline.AuditMerges {
+		return
+	}
+	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
+	if err != nil {
+		d.logf("%s: audit: bd list: %v", r.Name, err)
+		return
+	}
+	if !pipeline.AuditDue(n, own) {
+		return
+	}
+	head, err := r.Git.Head(ctx, "origin/"+r.Branch())
+	if err != nil {
+		d.logf("%s: audit: %v", r.Name, err)
+		return
+	}
+	id := newID(runrec.RunPrefix+"audit-", d.Now())
+	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Time: n.Now})
+	clock := d.Now
+	d.startPlanning(r, func(ctx context.Context) {
+		res, err := d.audit(ctx, r, id, n.Last, head, own)
+		detail := head
+		if err != nil {
+			detail = pipeline.AuditFailedDetail(oneLine(err.Error(), 400))
+			d.logf("%s: audit %s: %v", r.Name, id, err)
+		}
+		ev := events.Event{Event: events.AuditEnded, Run: id, Detail: detail, Time: clock()}
+		if res.Usage != (agentrun.Usage{}) {
+			ev.Usage = &res.Usage
+		}
+		_ = r.Log.Add(ev)
+		var limit *agentrun.LimitError
+		if errors.As(res.Err, &limit) {
+			d.pauseForLimit(r.Config().Models.Plan.First(), limit)
+		}
+	})
+}
+
+// audit runs the audit on head in a fresh planning workspace and files what
+// it proposes. It returns the run's last result, and an error when it
+// filed nothing it was meant to.
+func (d *Dispatcher) audit(ctx context.Context, r *Repo, id string, last pipeline.LastAudit, head string, own []beads.Bead) (agentrun.Result, error) {
+	ws, err := d.preparePlanningWS(ctx, r)
+	if err != nil {
+		return agentrun.Result{}, err
+	}
+	defer func() {
+		if err := d.Workspace.Remove(context.WithoutCancel(ctx), ws); err != nil {
+			d.logf("%s: removing the audit's workspace: %v", r.Name, err)
+		}
+	}()
+	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
+		return agentrun.Result{}, err
+	}
+	model := r.Config().Models.Plan.First()
+	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "audit", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
+		JSONSchema: pipeline.AuditSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
+	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
+		return agentrun.Result{}, err
+	}
+	var problem string
+	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, _ string) (bool, error) {
+		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
+		specs, dropped, err := pipeline.PlanAudit(raw, last.Commit, head)
+		if err != nil {
+			return false, err
+		}
+		for _, why := range dropped {
+			d.logf("%s: audit %s: dropped %s", r.Name, id, why)
+		}
+		return true, d.fileAudit(ctx, r, specs)
+	})
+	switch end {
+	case planningApplied:
+		return res, nil
+	case planningLimit:
+		return res, res.Err
+	case planningKilled:
+		return res, errors.New("it ran past the timeout, or the dispatcher stopped")
+	case planningStartErr:
+		return res, fmt.Errorf("could not start: %w", err)
+	}
+	return res, err
+}
+
+// fileAudit files the proposals, until one fails.
+func (d *Dispatcher) fileAudit(ctx context.Context, r *Repo, specs []beads.Spec) error {
+	for _, s := range specs {
+		bid, err := r.BD.File(ctx, pipeline.ActorAudit, s)
+		if err != nil {
+			return fmt.Errorf("bead %q: %w", s.Title, err)
+		}
+		_ = r.Log.Add(events.Event{Bead: bid, Title: s.Title, Event: events.BeadFiled, Detail: "audit"})
+	}
+	return nil
+}
+
+// auditBrief is the audit's brief: the range to read and what it filed
+// before, so it does not propose the same again.
+func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Audit %s\n\n", r.Name)
+	if last.Commit != "" {
+		fmt.Fprintf(&b, "Read what merged on %s from %s to %s: `git log --first-parent %s..%s`.\n",
+			r.Branch(), last.Commit, head, last.Commit, head)
+	} else {
+		fmt.Fprintf(&b, "This is the first audit. Read the last %d merges on %s, up to %s: `git log --first-parent -%d %s`.\n",
+			pipeline.AuditMerges, r.Branch(), head, pipeline.AuditMerges, head)
+	}
+	fmt.Fprintf(&b, "\nReturn at most %d findings.\n", pipeline.AuditMax)
+	if len(own) > 0 {
+		b.WriteString("\n## Proposals filed before\n\nDo not propose these again unless the code shows they came back.\n\n")
+		for _, o := range own {
+			fmt.Fprintf(&b, "- %s (%s): %s\n", o.ID, o.Status, o.Title)
+		}
+	}
+	return b.String()
+}

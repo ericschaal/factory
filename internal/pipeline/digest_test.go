@@ -139,6 +139,37 @@ func TestDigestCannotReproduce(t *testing.T) {
 	}
 }
 
+func TestDigestEscapes(t *testing.T) {
+	today := digestNow.Local()
+	escaped := func(at time.Time, id, pr string) events.Event {
+		e := EscapeEvent(id, "Title "+id, Merged{Commit: "abcdef1", PR: pr})
+		e.Time = at
+		return e
+	}
+	for _, tc := range []struct {
+		name  string
+		evs   []events.Event
+		want  []Escape
+		lines string
+	}{
+		{"none", []events.Event{{Time: today, Event: events.BeadFiled, Bead: "a-1"}}, nil, "- Bugs traced to merged PRs: 0\n- Runs"},
+		{"two", []events.Event{escaped(today, "a-1", "pr/1"), escaped(today, "a-2", "pr/2")},
+			[]Escape{{"a-1", "Title a-1", "pr/1"}, {"a-2", "Title a-2", "pr/2"}},
+			"- Bugs traced to merged PRs: 2\n  - a-1 \"Title a-1\", from pr/1\n  - a-2 \"Title a-2\", from pr/2\n- Runs"},
+		{"another day", []events.Event{escaped(today.Add(-24*time.Hour), "a-1", "pr/1")}, nil, "- Bugs traced to merged PRs: 0\n- Runs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BuildDigest(nil, tc.evs, today, digestNow)
+			if !reflect.DeepEqual(d.Escapes, tc.want) {
+				t.Errorf("Escapes = %v, want %v", d.Escapes, tc.want)
+			}
+			if numbers := d.NumbersMarkdown(); !strings.Contains(numbers, tc.lines) {
+				t.Errorf("Numbers lacks %q:\n%s", tc.lines, numbers)
+			}
+		})
+	}
+}
+
 func TestDigestEmpty(t *testing.T) {
 	md := BuildDigest(nil, nil, digestNow, digestNow).Markdown("", digestNow)
 	if strings.Count(md, "None.") != 4 {
@@ -160,7 +191,7 @@ func TestDigestBeadsError(t *testing.T) {
 			digest:      Digest{Closed: 2, Runs: 3, HandUps: 1},
 			wantWaiting: "None.",
 			wantStuck:   "None.",
-			wantNumbers: "- Beads closed: 2\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 0)\n- Token cost: none reported",
+			wantNumbers: "- Beads closed: 2\n- Bugs traced to merged PRs: 0\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 0)\n- Token cost: none reported",
 		},
 		{
 			name: "no error with waiting and stuck",
@@ -173,21 +204,21 @@ func TestDigestBeadsError(t *testing.T) {
 			},
 			wantWaiting: `- w-1 "Ask" (stage:review), waiting 5h: OK?`,
 			wantStuck:   `- s-1 "Hung" (stage:ci), no record for 30h: CI has not finished`,
-			wantNumbers: "- Beads closed: 1\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 2)\n- Token cost: none reported",
+			wantNumbers: "- Beads closed: 1\n- Bugs traced to merged PRs: 0\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 2)\n- Token cost: none reported",
 		},
 		{
 			name:        "beads error",
 			digest:      Digest{BeadsErr: "bd: exit 1", Closed: 2, Runs: 3, HandUps: 1},
 			wantWaiting: "Could not read the beads: bd: exit 1",
 			wantStuck:   "Could not read the beads: bd: exit 1",
-			wantNumbers: "- Beads closed: 2\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: unknown)\n- Token cost: none reported",
+			wantNumbers: "- Beads closed: 2\n- Bugs traced to merged PRs: 0\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: unknown)\n- Token cost: none reported",
 		},
 		{
 			name:        "multiline beads error",
 			digest:      Digest{BeadsErr: "bd list failed\ndatabase locked"},
 			wantWaiting: "Could not read the beads: bd list failed database locked",
 			wantStuck:   "Could not read the beads: bd list failed database locked",
-			wantNumbers: "- Beads closed: 0\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 0 (open beads on them: unknown)\n- Token cost: none reported",
+			wantNumbers: "- Beads closed: 0\n- Bugs traced to merged PRs: 0\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 0 (open beads on them: unknown)\n- Token cost: none reported",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

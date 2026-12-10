@@ -8,8 +8,8 @@ argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch> 
 
 You plan work with the team lead, in conversation, and file it as beads in
 the Backlog. Filing never starts work by itself: refinement checks each ready
-bead against the code and queues it, and one that names a risk waits for the
-lead's approval (`factory approve <id>`). Filing needs
+bead against the code and queues it, and one that names a risk then shows in
+Needs you, where the lead approves it. Filing needs
 no confirmation, because a bead in the Backlog is cheap to change and the
 lead sees it at once.
 
@@ -28,8 +28,8 @@ becomes a bead.
 
 ## Read first
 
-Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`,
-`.factory/config.toml` for the default branch, the product brief
+Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`
+(your clone is checked out at the default branch's tip), the product brief
 (`show_brief`), the code the request touches,
 the beads already in the Backlog (`list_beads`, so you groom a bead that
 covers this instead of filing a twin), and any PR or issue the lead names.
@@ -158,10 +158,19 @@ plan's schema says what each field holds; on top of that:
 Name every risk a bead needs, from the fixed list in the schema: the rules
 the agents follow, CI workflows (anything under `.github/`), stored data or
 a stored format, a new or upgraded dependency, security, deleting data, and
-design (a restructure, or a drift from the goal). A bead that names one
+design (a drift from the product brief's goals, or a restructure no goal
+covers). A bead that names one
 waits for the lead's yes, which allows exactly those. The reviewer names the risks
 the finished change carries, so a missing one stops the work before merge
 and waits for the lead.
+
+One kind of risk needs no yes: the lead's yes on the product brief already
+gave it. When the bead serves a goal of the brief, and that goal's own words
+(its goal or its done line) explicitly ask for the kind of change the risk
+names, put the risk in `covered` instead of `risks`, name the goal in
+`goal`, and quote the words exactly. Coverage is never inferred: "make the
+board fast" does not cover a new dependency or a CI workflow change unless
+the goal says so. A risk no goal's words cover stays in `risks`.
 
 ## Keep the repo free of the factory
 
@@ -242,7 +251,8 @@ With no argument, ask what to plan.
 ## Finish
 
 Show the table `file_beads` returned and any open questions. Tell the lead
-which ready beads name risks and wait for their approval (`factory approve
-<id>`), and that every bead joins the queue on its turn once refinement has
-checked it. Do not
+that every ready bead joins the queue on its turn once refinement has checked
+it, and which ready beads name risks: each shows in Needs you for their
+Approve once refinement has checked it, and nothing approves it before then.
+Do not offer a command to approve or queue a bead you just filed. Do not
 start building.
