@@ -146,6 +146,48 @@ func PlanSlots(all []beadtype.Bead, slots int) int {
 // limit, a stop) ends with: it matches no backlog.
 const NotApplied = "not applied"
 
+// Outdated is the fingerprint a round ends with when it skipped a move
+// because the bead changed since its brief: it matches no backlog, so the
+// next round sees that change.
+const Outdated = "outdated"
+
+// RequestedMeanwhile reports whether the backlog after a round holds a bead
+// the lead asked to queue (QueueRequest), not shaped (Refined), whose request
+// the round's brief (before) did not show: the request is new, or the bead
+// is not as the brief showed it and the round did not write it (wrote). The
+// round never saw that request, so it is outdated.
+func RequestedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bool {
+	seen := map[string]*beadtype.Bead{}
+	for i := range before {
+		seen[before[i].ID] = &before[i]
+	}
+	for i := range after {
+		b := &after[i]
+		if !b.Has(QueueRequest) || b.Has(Refined) {
+			continue
+		}
+		was := seen[b.ID]
+		if was == nil || !was.Has(QueueRequest) || !wrote[b.ID] && Hash(was) != Hash(b) {
+			return true
+		}
+	}
+	return false
+}
+
+// EndFingerprint is the fingerprint a round ends with, given whether it
+// applied its result, whether it skipped a move on a bead changed since its
+// brief, and the backlog's fingerprint now (now), so that its own writes
+// start no other round.
+func EndFingerprint(applied, outdated bool, now string) string {
+	switch {
+	case !applied:
+		return NotApplied
+	case outdated:
+		return Outdated
+	}
+	return now
+}
+
 // LastRefine is the last refinement round, as the event log shows it.
 type LastRefine struct {
 	Run         string

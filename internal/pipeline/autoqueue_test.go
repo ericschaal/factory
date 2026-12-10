@@ -1,12 +1,12 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
-	"github.com/ericschaal/factory/internal/contract"
 )
 
 func TestAutoQueue(t *testing.T) {
@@ -134,34 +134,22 @@ func TestRequested(t *testing.T) {
 	}
 }
 
-func TestRequestable(t *testing.T) {
-	later := func(f func(*beadtype.Bead, *State)) (*beadtype.Bead, State) {
-		b := &beadtype.Bead{ID: "a", Type: "task", Status: beadtype.StatusDeferred, Labels: []string{beadtype.SetAside}}
-		var s State
-		if f != nil {
-			f(b, &s)
-		}
-		return b, s
-	}
+func TestSetAsideRemoves(t *testing.T) {
+	base := []string{beadtype.Replan, RefineSent, QueueRequest}
 	for _, c := range []struct {
-		name string
-		f    func(*beadtype.Bead, *State)
-		want bool
+		name   string
+		labels []string
+		want   []string
 	}{
-		{"not now", nil, true},
-		{"set aside, open", func(b *beadtype.Bead, _ *State) { b.Status = beadtype.StatusOpen }, true},
-		{"deferred only", func(b *beadtype.Bead, _ *State) { b.Labels = nil }, true},
-		{"not in Later", func(b *beadtype.Bead, _ *State) { b.Status, b.Labels = beadtype.StatusOpen, nil }, false},
-		{"an epic", func(b *beadtype.Bead, _ *State) { b.Type = "epic" }, false},
-		{"held", func(b *beadtype.Bead, _ *State) { b.Assignee = "run" }, false},
-		{"with the planner", func(b *beadtype.Bead, _ *State) { b.Labels = append(b.Labels, beadtype.Replan) }, false},
-		{"waits for an answer", func(b *beadtype.Bead, _ *State) { b.Labels = append(b.Labels, beadtype.NeedsHuman) }, false},
-		{"being dropped", func(b *beadtype.Bead, _ *State) { b.Labels = append(b.Labels, beadtype.DropRequested) }, false},
-		{"the planner's questions", func(_ *beadtype.Bead, s *State) { s.Planning = make([]contract.Question, 1) }, false},
-		{"a failed replan", func(_ *beadtype.Bead, s *State) { s.ReplanFailed = "no" }, false},
+		{"not requested", []string{beadtype.Ready, Refined, "risk:security"}, base},
+		{"requested, not shaped: refinement may shape it before the write", []string{beadtype.Ready, QueueRequest, "risk:security"}, append(slices.Clone(base), Refined)},
+		{"requested, shaped, no risk", []string{beadtype.Ready, Refined, QueueRequest}, base},
+		{"requested, shaped, risk approved", []string{beadtype.Ready, Refined, QueueRequest, "risk:security", "approved:security"}, base},
+		{"requested, shaped with a risk to approve", []string{beadtype.Ready, Refined, QueueRequest, "risk:security"}, append(slices.Clone(base), Refined)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := Requestable(later(c.f)); got != c.want {
+			b := beadtype.Bead{ID: "a", Labels: c.labels}
+			if got := SetAsideRemoves(&b); !slices.Equal(got, c.want) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})

@@ -225,3 +225,53 @@ func TestRefineDue(t *testing.T) {
 		})
 	}
 }
+
+func TestEndFingerprint(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		applied, outdated bool
+		want              string
+	}{
+		{"applied", true, false, "now"},
+		{"applied, a move skipped on a changed bead", true, true, Outdated},
+		{"applied nothing", false, false, NotApplied},
+		{"applied nothing, outdated", false, true, NotApplied},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EndFingerprint(tt.applied, tt.outdated, "now"); got != tt.want {
+				t.Errorf("EndFingerprint = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequestedMeanwhile(t *testing.T) {
+	bead := func(labels ...string) beadtype.Bead {
+		return beadtype.Bead{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: append([]string{beadtype.Ready}, labels...)}
+	}
+	plain, requested := bead(), bead(QueueRequest)
+	other := requested
+	other.ID = "b"
+	for _, c := range []struct {
+		name          string
+		before, after []beadtype.Bead
+		wrote         map[string]bool
+		want          bool
+	}{
+		{"nothing changed", []beadtype.Bead{plain}, []beadtype.Bead{plain}, nil, false},
+		{"a request the brief showed", []beadtype.Bead{requested}, []beadtype.Bead{requested}, nil, false},
+		{"queued during the round", []beadtype.Bead{plain}, []beadtype.Bead{requested}, nil, true},
+		{"filed and queued during the round", nil, []beadtype.Bead{other}, nil, true},
+		{"queued during the round, and the round rated it", []beadtype.Bead{plain}, []beadtype.Bead{requested}, map[string]bool{"a": true}, true},
+		{"a request the brief showed, the round's own move on it", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, map[string]bool{"a": true}, false},
+		{"a request the brief showed, edited meanwhile", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, nil, true},
+		{"queued, and shaped by the round", []beadtype.Bead{plain}, []beadtype.Bead{bead(QueueRequest, Refined)}, map[string]bool{"a": true}, false},
+		{"another edit, no request", []beadtype.Bead{plain}, []beadtype.Bead{bead("size:s")}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := RequestedMeanwhile(c.before, c.after, c.wrote); got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
