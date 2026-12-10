@@ -140,6 +140,10 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	}
 	var children []pipeline.Ref
 	for _, o := range kids {
+		// The panel lists children in bd's built-in statuses only.
+		if !slices.Contains([]string{"open", "in_progress", "blocked", "deferred", "closed"}, o.Status) {
+			continue
+		}
 		children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
 	}
 	now := time.Now()
