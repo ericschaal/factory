@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Question } from "./api.ts";
-import { cardAct, intro, type CardAct } from "./card.ts";
+import { cardAct, intro, prLabel, type CardAct } from "./card.ts";
 
 const bead = (over: Partial<Bead> = {}): Bead => ({
   id: "b-1",
@@ -56,5 +56,17 @@ test("intro", async (t) => {
   ];
   for (const [name, d, want] of cases) {
     await t.test(name, () => assert.deepEqual(intro(d), want));
+  }
+});
+
+test("prLabel", async (t) => {
+  const cases: [string, string, string | undefined][] = [
+    ["PR URL", "https://github.com/acme/factory/pull/352", "#352"],
+    ["URL with a fragment", "https://github.com/acme/factory/pull/352#discussion", "#352"],
+    ["issue URL", "https://github.com/acme/factory/issues/352", undefined],
+    ["invalid URL", "/pull/352", undefined],
+  ];
+  for (const [name, url, want] of cases) {
+    await t.test(name, () => assert.equal(prLabel(url), want));
   }
 });
