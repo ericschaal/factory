@@ -295,7 +295,7 @@ func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
 	if !b.Has(beads.Replan) {
 		return "", fmt.Errorf("%s is not with the planner", id)
 	}
-	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan, pipeline.RefineSent}, Add: []string{beads.SetAside}}); err != nil {
+	if err := r.BD.Update(ctx, id, "", beads.Update{Remove: []string{beads.Replan, pipeline.RefineSent, pipeline.QueueRequest}, Add: []string{beads.SetAside}}); err != nil {
 		return "", err
 	}
 	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.ReplanEnded, Detail: "taken back"})

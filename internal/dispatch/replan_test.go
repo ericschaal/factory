@@ -294,3 +294,32 @@ func TestFamily(t *testing.T) {
 		})
 	}
 }
+
+// Taking back from the planner a bead the lead had queued before it was
+// shaped sets it aside without the request, so Queue it from Later asks
+// for it again rather than saying it was asked already.
+func TestE2ECancelReplanDropsQueueRequest(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Unready", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); !b.Has(beads.SetAside) || b.Has(pipeline.QueueRequest) {
+		t.Fatalf("taken back: %v; want set aside, without the request", b.Labels)
+	}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatalf("Queue it from Later after taking it back: %v", err)
+	}
+	if b := h.show(id); b.Has(beads.SetAside) || !b.Has(pipeline.QueueRequest) || b.Stage() != "" {
+		t.Errorf("queued again: %v; want the request, out of Later", b.Labels)
+	}
+}
