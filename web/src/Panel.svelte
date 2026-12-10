@@ -4,6 +4,7 @@
   import { intro } from "./card";
   import { depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
+  import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { onMount, untrack } from "svelte";
@@ -168,14 +169,9 @@
   let closer = $state<HTMLButtonElement>();
   onMount(() => closer?.focus());
 
-  const textual = (t: EventTarget | null) =>
-    t instanceof HTMLTextAreaElement ||
-    (t instanceof HTMLInputElement && !["radio", "checkbox", "button", "submit", "reset"].includes(t.type)) ||
-    (t instanceof HTMLElement && t.isContentEditable);
-
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
-    const what = escapeKey(textual(e.target), busy, e.repeat);
+    const what = escapeKey(inTextField(e.target), busy, e.repeat);
     if (what === "blur") (e.target as HTMLElement).blur();
     else if (what === "close") onclose();
   }

@@ -24,6 +24,7 @@
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
   import { boardTitle, connectionLabel } from "./board-status";
+  import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
@@ -53,6 +54,40 @@
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let expanded = $state<string[]>([]);
+  let search = $state("");
+  let searchEl = $state<HTMLInputElement>();
+  const searching = $derived(search.trim() !== "");
+  // Set when `/` closes the panel that covers the search box, so the box
+  // takes focus once the panel has gone.
+  let searchAfterClose = false;
+
+  // A new search shows other beads, so an open bulk-drop confirmation closes.
+  function setSearch(text: string) {
+    search = text;
+    droppingStale = false;
+  }
+
+  function covered(el: HTMLElement): boolean {
+    const r = el.getBoundingClientRect();
+    const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !at || !el.contains(at);
+  }
+
+  function windowKey(e: KeyboardEvent) {
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || inTextField(e.target) || !searchEl) return;
+    e.preventDefault();
+    if (opened && covered(searchEl)) {
+      searchAfterClose = true;
+      close();
+    } else searchEl.focus();
+  }
+
+  function searchKey(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    setSearch("");
+    boardEl?.focus();
+  }
   // The lead's moves on the board, by markKey, until the board shows them.
   let marks = $state<Marks>({});
 
@@ -112,6 +147,11 @@
     const back = opener ?? { el: null, key: markKey(previous.repo, previous.id) };
     opener = null;
     await tick();
+    if (searchAfterClose && searchEl) {
+      searchAfterClose = false;
+      searchEl.focus();
+      return;
+    }
     const el = back?.el;
     const card = back && document.querySelector(`[data-key="${CSS.escape(back.key)}"]`);
     const to = el instanceof HTMLElement && el !== document.body && el.isConnected ? el : card instanceof HTMLElement ? card : boardEl;
@@ -188,22 +228,35 @@
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
+  const found = $derived(
+    searching
+      ? shown.map((r) => ({
+          ...r,
+          beads: r.beads.filter((b) => matches(b, search)),
+          goals: r.goals.filter((g) => matches({ id: g.id, title: g.goal }, search)),
+        }))
+      : shown,
+  );
   const many = $derived((view?.repos.length ?? 0) > 1);
   const showRepo = $derived(shown.length > 1);
   const goals = $derived(view ? selectedGoals(view.repos, repo) : []);
-  const counts = $derived(stripCounts(shown.flatMap((r) => r.beads)));
+  const counts = $derived(stripCounts(found.flatMap((r) => r.beads)));
 
   function itemsOf(col: string): Item[] {
-    return shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
+    return found.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
   }
 
   const needsYou = $derived(itemsOf("needs-you").sort((a, b) => compareBeads(a.bead, b.bead)));
-  const idleGoals = $derived(
-    shown.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
-  );
+  const idleGoalsOf = (repos: typeof shown) =>
+    repos.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal })));
+  const idleGoals = $derived(idleGoalsOf(found));
   const needsYouCount = $derived(needsYou.length + idleGoals.length);
+  // The tab counts everything that needs the lead, whatever the search hides.
+  const allNeedsYouCount = $derived(
+    shown.reduce((n, r) => n + r.beads.filter((b) => b.column === "needs-you").length, 0) + idleGoalsOf(shown).length,
+  );
   $effect(() => {
-    document.title = boardTitle(needsYouCount);
+    document.title = boardTitle(allNeedsYouCount);
   });
   // The goals answered from the board, by repo and id, until the board drops them.
   let answeringGoal = $state<Record<string, boolean>>({});
@@ -347,8 +400,12 @@
   </div>
 {/snippet}
 
+{#snippet empty(hint: string)}
+  <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+{/snippet}
+
 {#snippet shapingList(items: Item[])}
-  {@const grouped = groupShaping(items)}
+  {@const grouped = searching ? { beads: items, groups: [] } : groupShaping(items)}
   {#each grouped.beads as it (it.repo + it.bead.id)}{@render card(it)}{/each}
   {#each grouped.groups as g (g.key)}
     {@const isOpen = expanded.includes(g.key)}
@@ -380,8 +437,10 @@
       {/if}
     </div>
   {/each}
-  {#if !items.length}<p class="empty-state">Nothing filed. Plan work with factory plan.</p>{/if}
+  {#if !items.length}{@render empty("Nothing filed. Plan work with factory plan.")}{/if}
 {/snippet}
+
+<svelte:window onkeydown={windowKey} />
 
 <header>
   <h1>Factory board</h1>
@@ -400,6 +459,18 @@
     </ul>
   {/if}
   <div class="header-right">
+    {#if key}
+      <input
+        class="search"
+        type="search"
+        placeholder="Filter by title or id  /"
+        aria-label="Filter cards by title or id"
+        aria-keyshortcuts="/"
+        bind:value={() => search, setSearch}
+        bind:this={searchEl}
+        onkeydown={searchKey}
+      />
+    {/if}
     {#if view && many}
       <label>
         Repo
@@ -493,6 +564,8 @@
             </div>
           </div>
         {/each}
+      {:else if searching}
+        {@render empty("")}
       {:else}
         <p class="empty-state">
           Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
@@ -518,12 +591,12 @@
         <div class="band">
           <h2>Building <span class="count">{building.length}</span></h2>
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
+          {#if !building.length}{@render empty("Nothing being built")}{/if}
         </div>
         <div class="band">
           <h2>Up next <span class="count">{queued.length}</span></h2>
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
+          {#if !queued.length}{@render empty("Nothing queued")}{/if}
         </div>
         <div class="band">
           <h2>Shaping <span class="count">{shaping.length}</span></h2>
@@ -539,15 +612,15 @@
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
+          {#if !building.length}{@render empty("Nothing being built")}{/if}
         {:else if picked === "queued"}
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
+          {#if !queued.length}{@render empty("Nothing queued")}{/if}
         {:else if picked === "shaping"}
           {@render shapingList(shaping)}
         {:else if picked === "done"}
           {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !done.length}<p class="empty-state">Nothing finished in the last 7 days</p>{/if}
+          {#if !done.length}{@render empty("Nothing finished in the last 7 days")}{/if}
         {:else if picked === "later"}
           {@const ordered = orderLater(later)}
           {@const n = ordered.stale.length}
@@ -565,7 +638,7 @@
             </div>
           {/if}
           {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !later.length}<p class="empty-state">Nothing set aside</p>{/if}
+          {#if !later.length}{@render empty("Nothing set aside")}{/if}
         {/if}
       {/if}
     </section>
