@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -492,14 +491,4 @@ func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string
 	if st.Unplanned > 0 {
 		fmt.Fprintf(w, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
 	}
-}
-
-// approvals are the labels of the lead's approval of every risk: a bead
-// shaped again is approved again.
-func approvals() []string {
-	var out []string
-	for _, r := range beadtype.Risks {
-		out = append(out, beadtype.ApprovedLabel(r.Name))
-	}
-	return out
 }

@@ -317,6 +317,34 @@ func TestRefineUpdateRisks(t *testing.T) {
 	}
 }
 
+// A risk the spec has as covered by its goal is marked covered; one it now
+// leaves to the lead loses the mark, and one it drops loses the approval too.
+func TestRefineUpdateCovered(t *testing.T) {
+	design := contract.CoveredRisks{{Risk: "design", Quote: "restructure code"}}
+	for _, c := range []struct {
+		name        string
+		labels      []string
+		risks       []string
+		covered     contract.CoveredRisks
+		add, remove []string
+	}{
+		{"covered", nil, nil, design, []string{"size:s", "risk:design", "covered:design"}, nil},
+		{"beside one for the lead", nil, []string{"dependency"}, design, []string{"size:s", "risk:dependency", "risk:design", "covered:design"}, nil},
+		{"no longer covered: the lead's to allow", []string{"risk:design", "covered:design"}, []string{"design"}, nil, []string{"size:s", "risk:design"}, []string{"covered:design"}},
+		{"no longer named", []string{"risk:design", "covered:design"}, nil, nil, []string{"size:s"}, []string{"risk:design", "covered:design"}},
+		{"approved, now covered: the approval stays", []string{"risk:design", "approved:design"}, nil, design, []string{"size:s", "risk:design", "covered:design"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.SeverityNone, "goal:sound-code"}, c.labels...)}
+			sp := &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: c.risks, Covered: c.covered, Rating: contract.Rating{Severity: "none", Goal: "sound-code"}}
+			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: sp})
+			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
+				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
+			}
+		})
+	}
+}
+
 // Applying an update move writes risk labels to bd, and removes the ones the
 // spec no longer names.
 func TestApplyRefineRisks(t *testing.T) {

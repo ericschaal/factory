@@ -228,3 +228,42 @@ func TestDecideReviewNewRisks(t *testing.T) {
 		})
 	}
 }
+
+// A risk the reviewer finds in the diff needs no yes from the lead when the
+// goal the bead serves says the words the reviewer quotes; any other risk
+// still asks the lead.
+func TestDecideReviewCoveredRisks(t *testing.T) {
+	sound := &contract.Goal{ID: "sound-code", Goal: "Restructure code that fights its model.", Done: "No workaround is left."}
+	quote := contract.CoveredRisks{{Risk: "design", Quote: "restructure code that fights its model"}}
+	for _, c := range []struct {
+		name    string
+		goal    *contract.Goal
+		risks   []string
+		covered contract.CoveredRisks
+		want    string
+		new     []string
+	}{
+		{"covered by the goal's words", sound, []string{"design"}, quote, "Move:stage:merge", nil},
+		{"covered and allowed", sound, []string{"design", "dependency"}, quote, "Move:stage:merge", nil},
+		{"an uncovered risk beside it", sound, []string{"design", "ci-workflows"}, quote, "Escalate", []string{"ci-workflows"}},
+		{"the bead serves a goal, the risk is not claimed", sound, []string{"design"}, nil, "Escalate", []string{"design"}},
+		{"no goal", nil, []string{"design"}, quote, "Escalate", []string{"design"}},
+		{"words the goal does not say", sound, []string{"ci-workflows"}, contract.CoveredRisks{{Risk: "ci-workflows", Quote: "change CI freely"}}, "Escalate", []string{"ci-workflows"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := contract.ReviewInput{Round: 1, MaxRounds: 3, Allowed: []string{"dependency"}, Goal: c.goal,
+				// What the bead was shaped with is no cover: the review claims it.
+				Covered: []contract.Covered{{Risk: "ci-workflows", Goal: "sound-code", Quote: "restructure code"}}}
+			rr, act := DecideReview(in, contract.Review{Verdict: "merge", Risks: c.risks, Covered: c.covered})
+			if got := describe(act); !strings.HasPrefix(got, c.want) {
+				t.Fatalf("got %s, want %s", got, c.want)
+			}
+			if !slices.Equal(rr.NewRisks, c.new) {
+				t.Errorf("new risks %v, want %v", rr.NewRisks, c.new)
+			}
+			if c.goal != nil && len(c.covered) > 0 && (len(rr.Covered) != 1 || rr.Covered[0].Goal != c.goal.ID) {
+				t.Errorf("recorded cover %+v, want it under goal %s", rr.Covered, c.goal.ID)
+			}
+		})
+	}
+}

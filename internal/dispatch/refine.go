@@ -274,6 +274,9 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		u := refineUpdate(cur, m)
 		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
 			Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
+		if m.Spec != nil {
+			w.Covered = contract.Recorded(m.Spec.Goal, m.Spec.Covered)
+		}
 		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
@@ -325,7 +328,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err != nil || cur.Status == beads.StatusClosed {
 		return false
 	}
-	add, remove := pipeline.RatingLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	add, remove := pipeline.RerateLabels(cur, m.Rating.Severity, m.Rating.Goal)
 	if len(add)+len(remove) == 0 {
 		return true
 	}
@@ -364,13 +367,18 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		// The spec names every risk the change needs: one it no longer names
 		// is off.
 		// So is the lead's approval of it.
+		// A risk the spec no longer has as covered by its goal is the lead's
+		// to allow.
 		risks := s.RiskLabels()
 		for _, r := range beadtype.Risks {
-			if l := beadtype.RiskLabel(r.Name); cur.Has(l) && !slices.Contains(risks, l) {
-				u.Remove = append(u.Remove, l)
-				if a := beadtype.ApprovedLabel(r.Name); cur.Has(a) {
-					u.Remove = append(u.Remove, a)
+			named := slices.Contains(risks, beadtype.RiskLabel(r.Name))
+			for _, l := range []string{beadtype.RiskLabel(r.Name), beadtype.CoveredLabel(r.Name)} {
+				if cur.Has(l) && !slices.Contains(risks, l) && !slices.Contains(u.Remove, l) {
+					u.Remove = append(u.Remove, l)
 				}
+			}
+			if a := beadtype.ApprovedLabel(r.Name); !named && cur.Has(a) {
+				u.Remove = append(u.Remove, a)
 			}
 		}
 		u.Add = append(u.Add, risks...)

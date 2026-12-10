@@ -15,7 +15,9 @@
 //	desc:"..."     description shown to the agent
 //	schema:"-"     field is kept in JSON, omitted from the agent schema
 //
-// An embedded struct adds its fields to the object, as in encoding/json.
+// An embedded struct adds its fields to the object, as in encoding/json. A
+// type that implements Typed gives its own schema, so values and words many
+// fields share are defined once; a field's tags still constrain it.
 package schema
 
 import (
@@ -38,7 +40,15 @@ func For[T any]() string {
 	return string(b)
 }
 
+// Typed is a type that gives its own JSON Schema, from its zero value.
+type Typed interface{ JSONSchema() map[string]any }
+
+var typed = reflect.TypeFor[Typed]()
+
 func build(t reflect.Type) map[string]any {
+	if t.Implements(typed) {
+		return reflect.Zero(t).Interface().(Typed).JSONSchema()
+	}
 	switch t.Kind() {
 	case reflect.Pointer:
 		return build(t.Elem())

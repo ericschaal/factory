@@ -85,6 +85,14 @@ func joins(b *beadtype.Bead) bool {
 // it (Seen).
 var ErrStale = errors.New("it changed since you saw it")
 
+// BoardCovered is a risk a bead's goal covers, as the board shows it: the
+// lead's words for the risk, the goal's id and the goal's words quoted.
+type BoardCovered struct {
+	Risk  string `json:"risk"`
+	Goal  string `json:"goal"`
+	Quote string `json:"quote"`
+}
+
 // BoardBead is a bead as the board shows it.
 type BoardBead struct {
 	ID       string   `json:"id"`
@@ -97,8 +105,10 @@ type BoardBead struct {
 	// ToApprove are the lead's words for the risks it names that they have
 	// not approved yet.
 	ToApprove []string `json:"toApprove,omitempty"`
-	Waiting   bool     `json:"waiting,omitempty"`  // it waits for the lead's answer
-	Dropping  bool     `json:"dropping,omitempty"` // the lead asked to drop it
+	// Covered are the risks it names that need no yes: its goal covers them.
+	Covered  []BoardCovered `json:"covered,omitempty"`
+	Waiting  bool           `json:"waiting,omitempty"`  // it waits for the lead's answer
+	Dropping bool           `json:"dropping,omitempty"` // the lead asked to drop it
 	// DropFailed: a drop of it failed, and it is still being dropped.
 	DropFailed bool   `json:"dropFailed,omitempty"`
 	Holder     string `json:"holder,omitempty"` // the run or person holding it
@@ -264,6 +274,10 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b)}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
+	for _, c := range CoveredRisks(b, s) {
+		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))
+		v.Covered = append(v.Covered, BoardCovered{Risk: strings.Join(words, ""), Goal: c.Goal, Quote: c.Quote})
+	}
 	for _, l := range b.Labels {
 		if size, ok := strings.CutPrefix(l, "size:"); ok {
 			v.Size = size

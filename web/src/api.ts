@@ -22,6 +22,8 @@ export type Bead = {
   setAside?: boolean;
   meetsBar?: boolean;
   toApprove?: string[];
+  // Risks it names that need no yes: its goal's own words ask for them.
+  covered?: { risk: string; goal: string; quote: string }[];
   // The lead may Queue it now, or say Not now.
   canQueue?: boolean;
   canLater?: boolean;

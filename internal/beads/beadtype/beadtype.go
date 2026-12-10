@@ -37,19 +37,23 @@ const (
 )
 
 // Risks are what a change may need the lead to allow, each with the words
-// the lead reads: the planner and refinement name them on a bead, queueing
-// the bead allows them, and the reviewer names those the change at the PR's
-// head carries. The factory writes the words, not the agents, so a risk
-// cannot be softened in the telling.
-var Risks = []struct{ Name, Words string }{
-	{"factory-rules", "changes the rules the agents follow"},
-	{"ci-workflows", "changes CI workflows, which run with the repository's secrets"},
-	{"stored-data", "changes or migrates stored data"},
-	{"dependency", "adds or upgrades a dependency"},
-	{"security", "touches security: auth, secrets or permissions"},
-	{"deletes-data", "deletes data"},
-	{"design", "restructures code, or drifts from the goal"},
+// the lead reads and what it means to the agents that name it: the planner
+// and refinement name them on a bead, queueing the bead allows them, and the
+// reviewer names those the change at the PR's head carries. The factory
+// writes the words, not the agents, so a risk cannot be softened in the
+// telling.
+var Risks = []struct{ Name, Words, Means string }{
+	{"factory-rules", "changes the rules the agents follow", "changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them"},
+	{"ci-workflows", "changes CI workflows, which run with the repository's secrets", "edits .github/"},
+	{"stored-data", "changes or migrates stored data", "changes or migrates stored data or a stored format"},
+	{"dependency", "adds or upgrades a dependency", "adds or upgrades one"},
+	{"security", "touches security: auth, secrets or permissions", "auth, secrets, permissions"},
+	{"deletes-data", "deletes data", "removes something that cannot come back"},
+	{"design", "drifts from the product brief's goals, or restructures code in a way no goal covers", "drifts from the product brief's goals, or restructures code in a way no goal covers"},
 }
+
+// GoalPrefix labels the product brief goal a bead serves, by the goal's id.
+const GoalPrefix = "goal:"
 
 // AllowWorkflows is the bead label that lets a run's change touch .github/:
 // the ci-workflows risk.
@@ -66,10 +70,42 @@ func RiskLabel(risk string) string {
 // ApprovedLabel marks risk as approved by the lead, on a bead that names it.
 func ApprovedLabel(risk string) string { return "approved:" + risk }
 
-// Unapproved are the names of the risks a bead's labels carry that the lead
-// has not approved.
+// CoveredLabel marks risk as one the bead's product brief goal asks for in
+// its own words, on a bead that names it: the lead's yes on the brief stands
+// for their yes on the risk.
+func CoveredLabel(risk string) string { return "covered:" + risk }
+
+// Unapproved are the names of the risks a bead's labels carry that wait for
+// the lead's yes: neither approved by the lead nor covered by the bead's
+// goal.
 func Unapproved(labels []string) []string {
-	return slices.DeleteFunc(RiskNames(labels), func(r string) bool { return slices.Contains(labels, ApprovedLabel(r)) })
+	return slices.DeleteFunc(RiskNames(labels), func(r string) bool {
+		return slices.Contains(labels, ApprovedLabel(r)) || slices.Contains(labels, CoveredLabel(r))
+	})
+}
+
+// GoalCovered are the names of the risks a bead's labels carry that its goal
+// covers.
+func GoalCovered(labels []string) []string {
+	return slices.DeleteFunc(RiskNames(labels), func(r string) bool { return !slices.Contains(labels, CoveredLabel(r)) })
+}
+
+// LeadAllowed are the names of the risks a queued bead's labels carry that
+// the lead allowed by queueing or approving it: all but those its goal
+// covers.
+func LeadAllowed(labels []string) []string {
+	return slices.DeleteFunc(RiskNames(labels), func(r string) bool { return slices.Contains(labels, CoveredLabel(r)) })
+}
+
+// Settled are the labels that settle a bead's risks without asking again:
+// the lead's approval of each, and its goal's cover of each. A bead sent
+// back to be shaped loses them.
+func Settled() []string {
+	var out []string
+	for _, r := range Risks {
+		out = append(out, ApprovedLabel(r.Name), CoveredLabel(r.Name))
+	}
+	return out
 }
 
 // RiskLabels are the labels of every risk.

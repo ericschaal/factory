@@ -2,9 +2,14 @@ package pipeline
 
 import (
 	"maps"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 func TestLevel(t *testing.T) {
@@ -104,5 +109,81 @@ func TestRelevel(t *testing.T) {
 	// The lead makes docs the focus: both move at once.
 	if got := Relevel(all, Goals{"docs", "export"}, false); !maps.Equal(got, map[string]int{"same": 3}) {
 		t.Errorf("%v", got)
+	}
+}
+
+func TestRerateLabels(t *testing.T) {
+	b := &beadtype.Bead{Labels: []string{SeverityNone, "goal:sound-code", "risk:design", "covered:design", "risk:dependency"}}
+	for _, c := range []struct {
+		name, goal  string
+		add, remove []string
+	}{
+		{"same goal keeps the cover", "sound-code", nil, nil},
+		{"another goal ends it", "speed", []string{"goal:speed"}, []string{"goal:sound-code", "covered:design"}},
+		{"no goal ends it", "", nil, []string{"goal:sound-code", "covered:design"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			add, remove := RerateLabels(b, "none", c.goal)
+			if !slices.Equal(add, c.add) || !slices.Equal(remove, c.remove) {
+				t.Errorf("add %v remove %v, want add %v remove %v", add, remove, c.add, c.remove)
+			}
+		})
+	}
+}
+
+func TestCoveredRisks(t *testing.T) {
+	s := State{Covered: []contract.Covered{{Risk: "design", Goal: "sound-code", Quote: "restructure code"}}}
+	for _, c := range []struct {
+		name   string
+		labels []string
+		want   int
+	}{
+		{"covered under its goal", []string{"goal:sound-code", "risk:design", "covered:design"}, 1},
+		{"rated under another goal", []string{"goal:speed", "risk:design", "covered:design"}, 0},
+		{"no longer marked covered", []string{"goal:sound-code", "risk:design"}, 0},
+		{"no longer named", []string{"goal:sound-code", "covered:design"}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := &beadtype.Bead{Labels: c.labels}
+			if got := CoveredRisks(b, s); len(got) != c.want {
+				t.Errorf("covered %v, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// A shaped bead whose only risk its goal covers joins the queue by itself,
+// and the board shows the cover instead of asking for an Approve.
+func TestCoveredRiskNeedsNoApprove(t *testing.T) {
+	labels := []string{beadtype.Ready, Refined, "size:s", "goal:sound-code", "risk:design", "covered:design"}
+	b := &beadtype.Bead{ID: "f-1", Title: "t", Type: "task", Status: beadtype.StatusOpen, Labels: labels,
+		Description: "d", Design: "Out of scope: x", AcceptanceCriteria: "- [ ] c"}
+	if !Queueable(b) {
+		t.Fatal("a bead whose risk its goal covers does not join the queue")
+	}
+	s := State{Covered: []contract.Covered{{Risk: "design", Goal: "sound-code", Quote: "restructure code"}}}
+	v := boardWith(b, ColQueued, s, true, time.Time{})
+	if len(v.ToApprove) != 0 || len(v.Covered) != 1 || v.Covered[0].Goal != "sound-code" || v.Covered[0].Quote != "restructure code" || !strings.Contains(v.Covered[0].Risk, "restructures code") {
+		t.Errorf("board %+v, want nothing to approve and the cover with its goal and words", v)
+	}
+	b.Labels = append(b.Labels, "risk:dependency")
+	if Queueable(b) || !slices.Equal(beadtype.Unapproved(b.Labels), []string{"dependency"}) {
+		t.Errorf("a risk no goal covers must wait for the lead: unapproved %v", beadtype.Unapproved(b.Labels))
+	}
+}
+
+// A plan or refinement record that writes the spec sets the risks its goal
+// covers; any other record leaves them.
+func TestStepCovered(t *testing.T) {
+	cov := []contract.Covered{{Risk: "design", Goal: "sound-code", Quote: "restructure code"}}
+	s := Step(State{}, Event{Record: &runrec.Doc{Skill: runrec.SkillRefine, Mode: "ready", Covered: cov}})
+	if len(s.Covered) != 1 {
+		t.Fatalf("covered %v after a ready record", s.Covered)
+	}
+	if s = Step(s, Event{Record: &runrec.Doc{Skill: runrec.SkillPlan, Mode: "select"}}); len(s.Covered) != 1 {
+		t.Errorf("the lead's Queue it dropped the cover")
+	}
+	if s = Step(s, Event{Record: &runrec.Doc{Skill: runrec.SkillRefine, Mode: "update"}}); len(s.Covered) != 0 {
+		t.Errorf("covered %v after a spec that covers none", s.Covered)
 	}
 }

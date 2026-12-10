@@ -79,7 +79,7 @@ type Refine struct {
 // Move is one change to a backlog bead.
 type Move struct {
 	ID     string  `json:"id" min:"1" desc:"A bead in the brief's backlog."`
-	Action string  `json:"action" enum:"ready,update,rate,plan,defer,close" desc:"ready: spec it fully and queue it; it joins the queue by itself, or waits for the lead's yes when it names a risk. update: rewrite its spec, rating or risks, leave it waiting. rate: change only its rating; the one move allowed on a queued or in-flight bead, for when the product brief's goals changed. plan: send it to the planner, who asks the lead what only they can say; for a bead worth doing next whose goal or scope is unclear. defer: set it aside. close: only a closable bead."`
+	Action string  `json:"action" enum:"ready,update,rate,plan,defer,close" desc:"ready: spec it fully and queue it; it joins the queue by itself, or waits for the lead's yes when it names a risk its goal does not cover. update: rewrite its spec, rating or risks, leave it waiting. rate: change only its rating; the one move allowed on a queued or in-flight bead, for when the product brief's goals changed. plan: send it to the planner, who asks the lead what only they can say; for a bead worth doing next whose goal or scope is unclear. defer: set it aside. close: only a closable bead."`
 	Reason string  `json:"reason" min:"1" desc:"Why, in one line the lead reads in the report."`
 	Spec   *Respec `json:"spec,omitempty" desc:"The bead as it should be: required for ready and update, absent otherwise."`
 	Rating *Rating `json:"rating,omitempty" desc:"The bead's new rating: required for rate, absent otherwise."`
@@ -94,7 +94,8 @@ type Respec struct {
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Rating
-	Risks []string `json:"risks" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Queueing the bead allows exactly these; empty for none."`
+	Risks   Risks        `json:"risks" desc:"What the change needs the lead to allow. Queueing the bead allows exactly these; empty for none."`
+	Covered CoveredRisks `json:"covered"`
 }
 
 // Idea is a new bead refinement files, deferred, within the product brief.
@@ -186,6 +187,9 @@ func (c *refineCheck) checkFields(at string, m Move) {
 	}
 	if m.Spec != nil {
 		c.checkGoal(at+"/spec", m.Spec.Goal)
+		for _, e := range CheckCovered(c.in.Product.Goal(m.Spec.Goal), m.Spec.Risks, m.Spec.Covered) {
+			c.errs = append(c.errs, at+"/spec"+e)
+		}
 	}
 	if m.Rating != nil {
 		c.checkGoal(at+"/rating", m.Rating.Goal)
@@ -270,7 +274,8 @@ func (s Respec) Acceptance() string {
 	return PlannedBead{Criteria: s.Criteria}.Acceptance()
 }
 
-// RiskLabels are the bead labels for the risks s names.
+// RiskLabels are the bead labels for the risks s names: those for the lead
+// to allow, and those its goal covers, marked covered.
 func (s Respec) RiskLabels() []string {
 	var out []string
 	for _, r := range s.Risks {
@@ -278,7 +283,7 @@ func (s Respec) RiskLabels() []string {
 			out = append(out, l)
 		}
 	}
-	return out
+	return append(out, CoveredLabels(s.Covered)...)
 }
 
 // Brief renders the input as the refinement run reads it.

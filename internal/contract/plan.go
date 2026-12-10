@@ -21,22 +21,24 @@ type Plan struct {
 
 // PlannedBead is one bead in a plan.
 type PlannedBead struct {
-	Key         string     `json:"key" pattern:"^[a-z0-9][a-z0-9-]*$" desc:"A short name for this bead within the plan; deps and parent refer to it."`
-	ID          string     `json:"id" desc:"An existing bead to groom instead of filing a new one; empty to file a new bead."`
-	Title       string     `json:"title" min:"1" desc:"Says the change, not the area."`
-	Type        string     `json:"type" enum:"task,bug,feature,chore,epic"`
-	Description string     `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
-	Criteria    []string   `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
-	Design      string     `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
-	Size        string     `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
-	Advanced    bool       `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
-	Priority    int        `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 main or the factory is broken; 1 blocks work people rely on now, with no way around it; 2 serves the product brief's focus goal; 3 serves another goal, or costs something now with a way around it; 4 the rest."`
-	Risks       []string   `json:"risks,omitempty" enum:"factory-rules,ci-workflows,stored-data,dependency,security,deletes-data,design" desc:"What the change needs the lead to allow: factory-rules (changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them), ci-workflows (edits .github/), stored-data (changes or migrates stored data or a stored format), dependency (adds or upgrades one), security (auth, secrets, permissions), deletes-data (removes something that cannot come back), design (restructures code, or drifts from the goal). Queueing the bead allows exactly these; empty for none."`
-	Area        string     `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
-	Deps        []string   `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
-	Parent      string     `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
-	Ready       bool       `json:"ready" desc:"It meets the whole bar, so the lead may queue it. False files it for more planning."`
-	Questions   []Question `json:"questions,omitempty" max:"5" desc:"Only on a bead that is not ready, and then at least one: what the lead must decide for it to be ready, each with your recommendation and two or three options. Ask them here, never in the description."`
+	Key         string       `json:"key" pattern:"^[a-z0-9][a-z0-9-]*$" desc:"A short name for this bead within the plan; deps and parent refer to it."`
+	ID          string       `json:"id" desc:"An existing bead to groom instead of filing a new one; empty to file a new bead."`
+	Title       string       `json:"title" min:"1" desc:"Says the change, not the area."`
+	Type        string       `json:"type" enum:"task,bug,feature,chore,epic"`
+	Description string       `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
+	Criteria    []string     `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
+	Design      string       `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
+	Size        string       `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
+	Advanced    bool         `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
+	Priority    int          `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 main or the factory is broken; 1 blocks work people rely on now, with no way around it; 2 serves the product brief's focus goal; 3 serves another goal, or costs something now with a way around it; 4 the rest."`
+	Risks       Risks        `json:"risks,omitempty" desc:"What the change needs the lead to allow. Queueing the bead allows exactly these; empty for none."`
+	Goal        string       `json:"goal,omitempty" pattern:"^([a-z0-9][a-z0-9-]*)?$" desc:"The id of the product brief goal the bead serves, when its covered risks quote that goal; empty otherwise. Refinement rates the bead."`
+	Covered     CoveredRisks `json:"covered,omitempty"`
+	Area        string       `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
+	Deps        []string     `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
+	Parent      string       `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
+	Ready       bool         `json:"ready" desc:"It meets the whole bar, so the lead may queue it. False files it for more planning."`
+	Questions   []Question   `json:"questions,omitempty" max:"5" desc:"Only on a bead that is not ready, and then at least one: what the lead must decide for it to be ready, each with your recommendation and two or three options. Ask them here, never in the description."`
 }
 
 // MaxQuestions is how many questions one bead may ask the lead at a time.
@@ -402,7 +404,27 @@ func (b PlannedBead) Labels() []string {
 	for _, r := range b.Risks {
 		out = append(out, beadtype.RiskLabel(r))
 	}
+	if len(b.Covered) > 0 {
+		out = append(append(out, beadtype.GoalPrefix+b.Goal), CoveredLabels(b.Covered)...)
+	}
 	return out
+}
+
+// CheckCovered holds every bead's covered risks to the product brief: the
+// bead names one of its goals, and that goal says the words quoted.
+func (p Plan) CheckCovered(brief Brief) error {
+	var errs []string
+	for i, b := range p.Beads {
+		at := fmt.Sprintf("/beads/%d", i)
+		g := brief.Goal(b.Goal)
+		if b.Goal != "" && g == nil {
+			addf(&errs, "%s/goal: %q is not a goal of the product brief (%s); leave it empty for none", at, b.Goal, strings.Join(brief.GoalIDs(), ", "))
+		}
+		for _, e := range CheckCovered(g, b.Risks, b.Covered) {
+			errs = append(errs, at+e)
+		}
+	}
+	return joinErrs(errs)
 }
 
 // Gate are the labels that mark a bead the lead may queue: Ready, and the
