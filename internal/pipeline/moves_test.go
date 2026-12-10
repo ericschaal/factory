@@ -34,7 +34,7 @@ func TestLifecycleMatrix(t *testing.T) {
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleStaged:     {MoveHold, MoveDropRequest},
 		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveDropRequest},
-		LifecycleTakenOver:  {MoveRelease, MoveDropRequest},
+		LifecycleTakenOver:  {MoveRelease, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleDropping:   {MoveDrop, MoveDropRequest},
 		LifecycleClosed:     {},
 	}
@@ -86,8 +86,8 @@ func TestLifecycleMatrix(t *testing.T) {
 							wantSuccess = wantSuccess && b.Has(Refined) && b.Has(beadtype.Ready)
 						case MoveRefineShape, MoveRefineSend, MoveRefineClose:
 							wantSuccess = wantSuccess && !b.Has(beadtype.SetAside)
-						case MoveLater:
-							wantSuccess = wantSuccess && (phase != LifecycleHeld || b.Stage() == "")
+						case MoveLater, MoveReplanRequest:
+							wantSuccess = wantSuccess && (status != beadtype.StatusBlocked || b.Stage() == "")
 						case MoveDropRequest:
 							// The way out of an illegal state too.
 							wantSuccess = wantSuccess || invalid != nil && status != "" && status != beadtype.StatusClosed
@@ -156,6 +156,10 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "later-parks-a-held-backlog-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{beadtype.NeedsHuman}},
 		{name: "later-leaves-a-held-staged-bead", bead: heldStage, action: LifecycleAction{Kind: MoveLater}},
 		{name: "later-leaves-a-held-claimed-bead", bead: beadtype.Bead{Status: beadtype.StatusBlocked, Assignee: "run-1", Labels: []string{beadtype.NeedsHuman}}, action: LifecycleAction{Kind: MoveLater}},
+		{name: "later-parks-a-taken-over-backlog-bead", bead: lifecycleFixture(beadtype.StatusBlocked), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.SetAside}},
+		{name: "later-leaves-a-taken-over-stage", bead: takenOverStage, action: LifecycleAction{Kind: MoveLater}},
+		{name: "replan-a-taken-over-backlog-bead", bead: lifecycleFixture(beadtype.StatusBlocked), action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}},
+		{name: "replan-leaves-a-taken-over-stage", bead: takenOverStage, action: LifecycleAction{Kind: MoveReplanRequest}},
 		{name: "take-over-without-a-stage", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveTakeOver}, want: LifecycleTakenOver, remove: []string{beadtype.NeedsHuman}},
 		{name: "cancel-a-ready-replan-sent-from-later", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, beadtype.Replan), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside, beadtype.Ready}, remove: []string{beadtype.Replan}},
 		{name: "retry-a-replan-that-failed-in-later", bead: lifecycleFixture(beadtype.StatusDeferred, RefineSent), state: State{ReplanFailed: "failed"}, action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{RefineSent}},

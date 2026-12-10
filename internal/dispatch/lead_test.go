@@ -409,3 +409,52 @@ func TestE2ETakeOverWithoutStage(t *testing.T) {
 		t.Errorf("taken over: %s %v; want blocked, without needs-human", b.Status, b.Labels)
 	}
 }
+
+// A Backlog bead the lead took over (blocked, no stage, no hold) still takes
+// their Not now and their Request replan.
+func TestE2ETakenOverBacklogBeadLaterAndReplan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		move func(h *harness, id string) (string, error)
+		ok   func(b *beads.Bead) bool
+		want string
+	}{
+		{"not now", func(h *harness, id string) (string, error) {
+			return BoardRepo(h.r).Later(h.ctx, id, pipeline.Hash(h.show(id)))
+		}, func(b *beads.Bead) bool { return b.Status == beads.StatusDeferred && b.Has(beads.SetAside) }, "is set for later"},
+		{"request replan", func(h *harness, id string) (string, error) {
+			return RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, "")
+		}, func(b *beads.Bead) bool { return b.Has(beads.Replan) && !b.Has(beads.SetAside) }, "went to the planner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 0, false)
+			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken over in the Backlog", Type: "task", Description: "why", Priority: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := contract.Question{ID: "q1", Proposal: "I'll go on.", Ask: "Go on?", Pick: "A", Why: "it is close",
+				Options: []contract.Option{{Choice: "Go on", Consequence: "it goes on"}, {Choice: "Take it over", Consequence: "it is yours", Lead: contract.LeadTakes}}}
+			held := beads.Update{Status: beads.StatusBlocked, Add: []string{beads.NeedsHuman}, State: pipeline.State{V: pipeline.StateVersion, Question: &q}}
+			if err := h.bd.Update(h.ctx, id, "eric", held); err != nil {
+				t.Fatal(err)
+			}
+			s, err := h.r.state(h.ctx, h.show(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Choose(h.ctx, h.r, id, s.QuestionID(), "B"); err != nil {
+				t.Fatal(err)
+			}
+			if b := h.show(id); b.Status != beads.StatusBlocked || b.Has(beads.NeedsHuman) || b.Stage() != "" {
+				t.Fatalf("taken over: %s %v; want blocked, no hold, no stage", b.Status, b.Labels)
+			}
+			msg, err := tc.move(h, id)
+			if err != nil || !strings.Contains(msg, tc.want) {
+				t.Fatalf("%q, %v; want the move confirmed with %q", msg, err, tc.want)
+			}
+			if b := h.show(id); !tc.ok(b) {
+				t.Errorf("after the move: %s %v", b.Status, b.Labels)
+			}
+		})
+	}
+}

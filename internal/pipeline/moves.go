@@ -85,6 +85,10 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 		return LifecycleDropping, nil
 	case hold:
 		return LifecycleHeld, nil
+	case replan && stage == "":
+		// Also a blocked Backlog bead: a replan asked for before the table
+		// kept its status.
+		return LifecycleReplanning, nil
 	case b.Status == beadtype.StatusBlocked:
 		return LifecycleTakenOver, nil
 	case stage != "":
@@ -231,8 +235,8 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveQueue:         {[]LifecycleState{LifecycleShaped, LifecycleLater}, queueLifecycle},
 	MoveLeadQueue:     {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater}, queueLeadLifecycle},
 	MoveQueueRequest:  {[]LifecycleState{LifecycleShaping, LifecycleLater}, requestLifecycleQueue},
-	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld}, setAsideLifecycle},
-	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning}, requestLifecycleReplan},
+	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, setAsideLifecycle},
+	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleTakenOver}, requestLifecycleReplan},
 	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning}, failLifecycleReplan},
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning}, setAsideLifecycle},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
@@ -375,10 +379,10 @@ func deferLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 // setAsideLifecycle is the one encoding of the lead's Later: deferred, with
 // set-aside on it.
 //
-// A held Backlog bead is parked with its hold taken off; a staged or claimed
-// one is not the lead's to park.
+// A Backlog bead that is held, or that the lead took over, is parked with
+// its hold taken off; a staged or claimed one is not the lead's to park.
 func setAsideLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	if err := Replannable(&in.Bead); err != nil && in.Bead.Has(beadtype.NeedsHuman) {
+	if err := blockedBacklog(&in.Bead); err != nil {
 		return err
 	}
 	in.Bead.Status, in.State = beadtype.StatusDeferred, Later(in.State)
@@ -458,7 +462,24 @@ func requestLifecycleQueue(in *LifecycleInput, _ LifecycleAction) error {
 	return nil
 }
 
+// blockedBacklog refuses a blocked bead that is not in the Backlog: one the
+// lead took over at a stage, or a held one that is staged or claimed.
+func blockedBacklog(b *beadtype.Bead) error {
+	switch {
+	case b.Status != beadtype.StatusBlocked:
+		return nil
+	case b.Stage() != "":
+		return fmt.Errorf("it is queued or being built; only dropping it is left")
+	case b.Assignee != "":
+		return fmt.Errorf("%s holds it", b.Assignee)
+	}
+	return nil
+}
+
 func requestLifecycleReplan(in *LifecycleInput, _ LifecycleAction) error {
+	if err := blockedBacklog(&in.Bead); err != nil {
+		return err
+	}
 	in.Bead.Status = beadtype.StatusOpen
 	in.State.ReplanFailed = ""
 	in.change(append([]string{beadtype.Ready, Refined, RefineSent, beadtype.SetAside}, beadtype.Settled()...), beadtype.Replan)
