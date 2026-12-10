@@ -163,7 +163,7 @@
 
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
-    const what = escapeKey(textual(e.target), busy);
+    const what = escapeKey(textual(e.target), busy, e.repeat);
     if (what === "blur") (e.target as HTMLElement).blur();
     else if (what === "close") onclose();
   }

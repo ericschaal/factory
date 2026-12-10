@@ -56,13 +56,15 @@ test("shown", async (t) => {
 });
 
 test("escapeKey", async (t) => {
-  const cases: [string, boolean, boolean, Escape][] = [
-    ["elsewhere", false, false, "close"],
-    ["elsewhere, a move out", false, true, "stay"],
-    ["in a text box", true, false, "blur"],
-    ["in a text box, a move out", true, true, "blur"],
+  const cases: [string, boolean, boolean, boolean, Escape][] = [
+    ["elsewhere", false, false, false, "close"],
+    ["elsewhere, a move out", false, true, false, "stay"],
+    ["in a text box", true, false, false, "blur"],
+    ["in a text box, a move out", true, true, false, "blur"],
+    ["held down, after leaving a text box", false, false, true, "stay"],
+    ["held down, in a text box", true, false, true, "stay"],
   ];
-  for (const [name, inTextField, busy, want] of cases) {
-    await t.test(name, () => assert.equal(escapeKey(inTextField, busy), want));
+  for (const [name, inTextField, busy, repeat, want] of cases) {
+    await t.test(name, () => assert.equal(escapeKey(inTextField, busy, repeat), want));
   }
 });
