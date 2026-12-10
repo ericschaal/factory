@@ -35,6 +35,11 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
+type harnessBeads interface {
+	beadStore
+	Create(ctx context.Context, actor, title, typ, priority, description string, deps []string) (string, error)
+}
+
 type harness struct {
 	t     *testing.T
 	ctx   context.Context
@@ -45,7 +50,7 @@ type harness struct {
 	ws    *fakeWorkspace
 	d     *Dispatcher
 	r     *Repo
-	bd    *beads.Client
+	bd    harnessBeads
 	files map[string][2]string // bead → file name, content
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
@@ -111,7 +116,7 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	h := &harness{t: t, ctx: context.Background(), repo: repo, files: map[string][2]string{}}
 	h.gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	h.n = &fakeNotifier{}
-	h.bd = &beads.Client{Dir: repo, Reader: startBDReadServer(t, repo)}
+	h.bd = startBDServer(t, repo)
 	h.be = &fakeBackend{script: func(s agent.Spec) script {
 		if s.JSONSchema == reviewSchema {
 			return h.review
