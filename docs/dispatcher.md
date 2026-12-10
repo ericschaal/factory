@@ -65,6 +65,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **A failed check goes to the author first; a runner that did not come is
   rerun before anyone is asked**
   ([`pipeline.TriageCI`](../internal/pipeline/ci.go)).
+- **A check a Claude usage limit stopped waits for the reset, not the
+  author.** TestEval prints one fixed line with the reset; a failed check
+  whose log has it stays red, outside the merge line, until the reset, and
+  is then rerun, a bounded number of times before the lead is asked
+  ([`limitWait`](../internal/pipeline/ci.go)).
 - **A check red on main is main's, not the author's.** A PR whose failed
   checks fail on the default branch's head too waits, outside the merge line
   so a fix for main can still merge, and the lead hears once per red main

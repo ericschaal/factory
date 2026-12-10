@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,7 +95,7 @@ const (
 	// evalLimitWait is how long after a usage limit with no reset time
 	// the limit line says to rerun.
 	evalLimitWait = time.Hour
-	evalPrompt      = "This run replays a recorded situation to evaluate your judgment. " +
+	evalPrompt    = "This run replays a recorded situation to evaluate your judgment. " +
 		"Only the brief and the files next to it are here, and you have only Read, Grep and Glob: " +
 		"the worktree, git, the test command, GitHub and other skills are not available, so do not try them. " +
 		"Take the brief's head as the worktree's head, and assume its test command passes there " +
