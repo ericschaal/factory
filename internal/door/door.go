@@ -96,7 +96,7 @@ func Server(b Backlog, gh GitHub, planSchema, briefSchema string) (*mcp.Server, 
 			case "closed":
 				status = beads.StatusClosed
 			case "all":
-				status = "open,in_progress,blocked,deferred,closed"
+				status = beads.StatusAll
 			default:
 				return nil, nil, fmt.Errorf("status is open, closed or all, not %q", in.Status)
 			}

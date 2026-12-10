@@ -40,7 +40,7 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) 
 // checkPlan holds plan p against the repo's beads. replanning is the bead
 // the dispatcher's planner is replanning, which only that plan may groom.
 func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string) error {
-	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		return err
 	}
