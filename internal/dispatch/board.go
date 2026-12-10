@@ -28,7 +28,7 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 // guarded Drop compare; closed beads are read in brief for recent Done, epic
 // titles and links.
 func (b boardRepo) Beads(ctx context.Context) ([]pipeline.BoardBead, error) {
-	open, err := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
+	open, err := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		return nil, err
 	}

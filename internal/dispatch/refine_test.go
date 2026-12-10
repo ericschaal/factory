@@ -162,7 +162,7 @@ func TestE2ERefine(t *testing.T) {
 	if n := h.show(next); !n.Has(beads.Replan) || !n.Has(pipeline.RefineSent) || n.Status != "open" {
 		t.Errorf("sent to the planner: status %s, labels %v", n.Status, n.Labels)
 	}
-	ideas, _ := h.bd.ListFull(h.ctx, "deferred")
+	ideas, _ := h.bd.ListFull(h.ctx, "deferred", "")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
 		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
 	}) {
@@ -336,7 +336,7 @@ func TestApplyRefineRisks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred")
+	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		t.Fatal(err)
 	}

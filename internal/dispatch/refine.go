@@ -99,7 +99,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	if d.planningCount(r) > 0 || !n.Possible() {
 		return nil
 	}
-	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
+	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
 		return nil
@@ -174,7 +174,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	fp := pipeline.NotApplied
 	if applied {
 		fp = "unread"
-		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
+		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
 			fp = pipeline.Fingerprint(now, slots, briefPrint(brief))
 		}
 	}

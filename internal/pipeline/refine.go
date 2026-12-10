@@ -29,7 +29,8 @@ const RefineEvery = time.Hour
 
 // Backlog picks the beads refinement may touch from every open and deferred
 // bead, and says which the factory filed itself (own): a follow-up (it
-// carries a discovered-from dep) or an earlier round's idea. Only an own
+// carries a discovered-from dep), an earlier round's idea or a retro
+// finding. Only an own
 // bead may be closed, and only while no open bead depends on it or is under
 // it. A bead the planner made ready that refinement has not shaped yet is
 // in; shaped, queued and in-flight work, beads a planning conversation holds
@@ -46,7 +47,7 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 		if !touchable(&b) {
 			continue
 		}
-		own := b.CreatedBy == ActorRefine || slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool { return d.Type == "discovered-from" })
+		own := b.CreatedBy == ActorRefine || b.CreatedBy == ActorRetro || slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool { return d.Type == "discovered-from" })
 		out = append(out, contract.BacklogBead{ID: b.ID, Title: b.Title, Type: b.Type, Status: b.Status, Priority: b.Priority,
 			Labels: b.Labels, Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
 			Own: own, Closable: own && b.DependentCount == 0 && !parents[b.ID], Hash: Hash(&b)})

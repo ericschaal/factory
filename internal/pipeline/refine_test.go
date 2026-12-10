@@ -24,7 +24,8 @@ func TestBacklog(t *testing.T) {
 		{ID: "f-3", Status: "open", Dependencies: followUp},                    // a parent
 		{ID: "c-1", Status: "open", Parent: "f-3"},
 		{ID: "i-1", Status: "deferred", CreatedBy: ActorRefine},
-		{ID: "h-1", Status: "open"}, // the lead's own
+		{ID: "t-1", Status: "open", CreatedBy: ActorRetro, Labels: []string{RetroLabel}}, // a retro finding
+		{ID: "h-1", Status: "open"},                                                      // the lead's own
 		{ID: "q-1", Status: "open", Labels: []string{beadtype.StageImplement}},
 		{ID: "w-1", Status: "in_progress", Assignee: "run-1"},
 		{ID: "e-1", Status: "open", Type: "epic"},
@@ -50,7 +51,7 @@ func TestBacklog(t *testing.T) {
 			t.Errorf("%s: own=%v, want %v", id, o, want)
 		}
 	}
-	want := map[string]bool{"f-1": true, "f-2": false, "f-3": false, "c-1": false, "i-1": true, "h-1": false, "r-1": false, "r-2": false}
+	want := map[string]bool{"f-1": true, "f-2": false, "f-3": false, "c-1": false, "i-1": true, "t-1": true, "h-1": false, "r-1": false, "r-2": false}
 	if len(got) != len(want) {
 		t.Fatalf("backlog %v, want %v", got, want)
 	}

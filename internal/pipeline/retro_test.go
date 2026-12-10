@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
-	"github.com/ericschaal/factory/internal/github/ghtype"
 )
 
 var retroNow = time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
@@ -89,89 +89,151 @@ func TestRetroItems(t *testing.T) {
 	}
 }
 
-func issue(n int, state, author string, body string, comments ...ghtype.IssueComment) ghtype.Issue {
-	return ghtype.Issue{Number: n, Title: "Issue", State: state, Author: ghtype.Login{Login: author}, Body: body, Comments: comments,
-		URL: "https://github.com/o/f/issues/" + string(rune('0'+n))}
+func retroBead(id, status, desc string) beadtype.Bead {
+	return beadtype.Bead{ID: id, Title: "Bead " + id, Status: status, Description: desc, Labels: []string{RetroLabel}}
 }
 
-func TestRetroIssues(t *testing.T) {
+func TestRetroBeads(t *testing.T) {
 	day1, day2, day3 := retroNow.Add(-72*time.Hour), retroNow.Add(-48*time.Hour), retroNow.Add(-24*time.Hour)
-	list := []ghtype.Issue{
-		issue(1, "OPEN", "me", "body\nItems: f-1, f-2\n"+marker("review-loops", day1),
-			ghtype.IssueComment{Author: ghtype.Login{Login: "me"}, Body: "more\n" + marker("review-loops", day2)},
-			ghtype.IssueComment{Author: ghtype.Login{Login: "someone"}, Body: marker("review-loops", retroNow)}),
-		issue(2, "CLOSED", "me", marker("red-ci", day3)),
-		issue(3, "OPEN", "me", "labelled by hand"),
+	list := []beadtype.Bead{
+		retroBead("f-r1", "open", "body\nItems: f-1, f-2\n"+marker("review-loops", day1)),
+		retroBead("f-r2", "closed", marker("red-ci", day3)),
+		retroBead("f-r3", "open", "labelled by hand"),
 	}
-	got, last := RetroIssues(list)
+	comments := map[string][]beadtype.Note{"f-r1": {
+		{Author: ActorRetro, Text: "more\n" + marker("review-loops", day2)},
+		{Author: "someone", Text: marker("review-loops", retroNow)},
+	}}
+	got, last := RetroBeads(list, comments)
 	if len(got) != 2 || got[0].Key != "review-loops" || !got[0].Last.Equal(day2) || got[1].Open || !got[0].Cited["f-2"] || got[0].Cited["f-3"] {
-		t.Errorf("issues %+v", got)
+		t.Errorf("beads %+v", got)
 	}
 	if !last.Equal(day3) {
-		t.Errorf("last = %v, want %v: another account's marker does not count", last, day3)
+		t.Errorf("last = %v, want %v: another author's marker does not count", last, day3)
 	}
 	if RetroDue(last, retroNow.Add(-time.Hour)) || !RetroDue(last, retroNow) || !RetroDue(time.Time{}, retroNow) {
 		t.Error("RetroDue")
 	}
-	if s := RetroSince(got, day1); len(s) != 2 || s[0].Number != 2 {
-		t.Errorf("RetroSince %+v", s)
+}
+
+func TestRetroComments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		b    beadtype.Bead
+		want bool
+	}{
+		{"open", beadtype.Bead{Status: "open"}, true},
+		{"closed within the window", beadtype.Bead{Status: "closed", ClosedAt: retroNow.Add(-RetroWindow + time.Hour)}, true},
+		{"closed before the window", beadtype.Bead{Status: "closed", ClosedAt: retroNow.Add(-RetroWindow)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RetroComments(tc.b, retroNow); got != tc.want {
+				t.Errorf("RetroComments = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRetroBeadsSummary(t *testing.T) {
+	rbs := []RetroBead{
+		{ID: "f-r1", Key: "loops", Open: true, Title: "Loops", Description: "## Problem\nx\n" + marker("loops", retroNow)},
+		{ID: "f-r2", Key: "red-ci", Title: "Red", ClosedAt: retroNow.Add(-48 * time.Hour)},
+		{ID: "f-r3", Key: "old", Title: "Old", ClosedAt: retroNow.Add(-RetroWindow)},
+	}
+	got := RetroBeadsSummary(rbs, retroNow)
+	if !strings.Contains(got, "- f-r1 open key=loops \"Loops\"\n    ## Problem\nx") || strings.Contains(got, "factory-retro key") ||
+		!strings.Contains(got, "- f-r2 closed 2026-") || strings.Contains(got, "f-r3") {
+		t.Errorf("summary:\n%s", got)
+	}
+	if RetroBeadsSummary(nil, retroNow) != "(none)\n" {
+		t.Error("an empty summary")
+	}
+}
+
+func TestRetroActionSpec(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		a        RetroAction
+		wantDeps []string
+	}{
+		{"new pattern", RetroAction{Key: "k", Title: "T", Body: "b"}, nil},
+		{"after a closed bead", RetroAction{Key: "k", Title: "T", Body: "b", Related: "f-r2"}, []string{"related:f-r2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.a.Spec()
+			if s.Title != "T" || s.Description != "b" || s.Type != "task" || s.Priority != 3 || s.Status != "" ||
+				!slices.Equal(s.Labels, []string{RetroLabel}) || !slices.Equal(s.Deps, tc.wantDeps) || s.Design != "" || s.Acceptance != "" {
+				t.Errorf("spec %+v", s)
+			}
+		})
 	}
 }
 
 func TestPlanRetro(t *testing.T) {
-	items := []RetroItem{{ID: "f-1", New: true, Versions: []string{"0123abcd+dirty", "unknown"}}, {ID: "f-2"}, {ID: "f-3", New: true}, {ID: "f:main.red", New: true, Repowide: true}}
-	issues := []RetroIssue{
-		{Number: 7, Key: "review-loops", Open: true, Title: "Review loops", URL: "u7", Cited: map[string]bool{"f-1": true, "f:main.red": true}},
-		{Number: 8, Key: "red-ci", ClosedAt: retroNow.Add(-48 * time.Hour)},
-		{Number: 9, Key: "old-thing", ClosedAt: retroNow.Add(-30 * 24 * time.Hour)},
+	items := []RetroItem{
+		{ID: "f-1", New: true, Last: retroNow.Add(-2 * time.Hour), Versions: []string{"0123abcd+dirty", "unknown"}},
+		{ID: "f-2", Last: retroNow.Add(-100 * time.Hour)},
+		{ID: "f-3", New: true, Last: retroNow.Add(-10 * time.Hour)},
+		{ID: "f-4", New: true, Last: retroNow.Add(-30 * time.Hour)},
+		{ID: "f:main.red", New: true, Repowide: true, Last: retroNow.Add(-time.Hour)},
+	}
+	rbs := []RetroBead{
+		{ID: "f-r7", Key: "review-loops", Open: true, Title: "Review loops", Cited: map[string]bool{"f-1": true, "f:main.red": true}},
+		{ID: "f-r8", Key: "red-ci", ClosedAt: retroNow.Add(-24 * time.Hour)},
+		{ID: "f-r9", Key: "old-thing", ClosedAt: retroNow.Add(-30 * 24 * time.Hour)},
 	}
 	for _, tc := range []struct {
 		name, answer string
-		want         []string // "#N" for a comment, "new <key>" for an issue
+		want         []string // "+<id>" for a comment, "new <key>" for a bead, "new <key> related <id>" for one after a closed bead
 		dropped      int
 		err          bool
 	}{
-		{"new issue", `{"findings":[{"key":"slow-ci","title":"CI is slow","problem":"p","check":"k","items":["f-1","f-2"]}]}`, []string{"new slow-ci"}, 0, false},
+		{"new bead", `{"findings":[{"key":"slow-ci","title":"CI is slow","problem":"p","check":"k","items":["f-1","f-2"]}]}`, []string{"new slow-ci"}, 0, false},
 		{"none", `{"findings":[]}`, nil, 0, false},
 		{"prose", `Here is what I found`, nil, 0, true},
-		{"comment", `{"findings":[{"key":"x-y-z","issue":7,"title":"ignored","items":["f-3"]}]}`, []string{"#7"}, 0, false},
-		{"known key becomes a comment", `{"findings":[{"key":"review-loops","title":"t","problem":"p","check":"k","items":["f-1","f-3"]}]}`, []string{"#7"}, 0, false},
-		{"nothing the issue does not name", `{"findings":[{"key":"review-loops","issue":7,"items":["f-1","f-2"]}]}`, nil, 1, false},
-		{"a repo-wide item recurs", `{"findings":[{"key":"review-loops","issue":7,"items":["f:main.red"]}]}`, []string{"#7"}, 0, false},
-		{"closed lately", `{"findings":[{"key":"red-ci","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
-		{"closed long ago is filed again", `{"findings":[{"key":"old-thing","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, []string{"new old-thing"}, 0, false},
-		{"made-up issue", `{"findings":[{"key":"abc","issue":42,"problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
-		{"closed issue", `{"findings":[{"key":"abc","issue":8,"problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"comment", `{"findings":[{"key":"x-y-z","bead":"f-r7","title":"ignored","items":["f-3"]}]}`, []string{"+f-r7"}, 0, false},
+		{"known key becomes a comment", `{"findings":[{"key":"review-loops","title":"t","problem":"p","check":"k","items":["f-1","f-3"]}]}`, []string{"+f-r7"}, 0, false},
+		{"nothing the bead does not name", `{"findings":[{"key":"review-loops","bead":"f-r7","items":["f-1","f-2"]}]}`, nil, 1, false},
+		{"a repo-wide item recurs", `{"findings":[{"key":"review-loops","bead":"f-r7","items":["f:main.red"]}]}`, []string{"+f-r7"}, 0, false},
+		{"closed after all its friction", `{"findings":[{"key":"red-ci","title":"t","problem":"p","check":"k","items":["f-4","f-2"]}]}`, nil, 1, false},
+		{"friction after the close is filed again", `{"findings":[{"key":"red-ci","title":"t","problem":"p","check":"k","items":["f-4","f-3"]}]}`, []string{"new red-ci related f-r8"}, 0, false},
+		{"closed long ago is filed again", `{"findings":[{"key":"old-thing","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, []string{"new old-thing related f-r9"}, 0, false},
+		{"made-up bead", `{"findings":[{"key":"abc","bead":"f-r42","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
+		{"closed bead", `{"findings":[{"key":"abc","bead":"f-r8","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
 		{"only old items", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["f-2"]}]}`, nil, 1, false},
 		{"unknown items", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["zz"]}]}`, nil, 1, false},
 		{"bad key", `{"findings":[{"key":"Bad Key","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 0, true},
 		{"no check", `{"findings":[{"key":"abc","title":"t","problem":"p","items":["f-1"]}]}`, nil, 1, false},
 		{"no title", `{"findings":[{"key":"abc","problem":"p","check":"k","items":["f-1"]}]}`, nil, 1, false},
 		{"same pattern twice", `{"findings":[{"key":"abc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"abc","title":"t","problem":"p","check":"k","items":["f-3"]}]}`, []string{"new abc"}, 1, false},
-		{"at most three", `{"findings":[{"key":"aaa","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"bbb","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ccc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ddd","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 0, true},
+		{"three", `{"findings":[{"key":"aaa","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"bbb","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ccc","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, []string{"new aaa", "new bbb", "new ccc"}, 0, false},
+		{"more than three files none", `{"findings":[{"key":"aaa","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"bbb","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ccc","title":"t","problem":"p","check":"k","items":["f-1"]},{"key":"ddd","title":"t","problem":"p","check":"k","items":["f-1"]}]}`, nil, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			acts, dropped, err := PlanRetro(tc.answer, items, issues, "o/f", retroNow)
+			acts, dropped, err := PlanRetro(tc.answer, items, rbs, "o/f", retroNow)
 			if (err != nil) != tc.err {
 				t.Fatalf("err = %v", err)
 			}
 			var got []string
 			for _, a := range acts {
-				if a.Issue != 0 {
-					got = append(got, "#"+strings.TrimPrefix(a.IssueURL, "u"))
-				} else {
+				switch {
+				case a.Bead != "":
+					got = append(got, "+"+a.Bead)
+				case a.Related != "":
+					got = append(got, "new "+a.Key+" related "+a.Related)
+				default:
 					got = append(got, "new "+a.Key)
 				}
 				if slices.Contains(a.Items, "f-1") && !strings.Contains(a.Body, "Factory commits: [0123abcd+dirty](https://github.com/o/f/tree/0123abcd), unknown\n") {
 					t.Errorf("body does not name the versions: %q", a.Body)
 				}
-				if a.Issue == 0 && (!strings.Contains(a.Body, "## Problem\np\n\n## Evidence\n- f-") || !strings.Contains(a.Body, "## Check\nk")) {
-					t.Errorf("issue body is not the A3: %q", a.Body)
+				if a.Bead == "" && (!strings.Contains(a.Body, "## Problem\np\n\n## Evidence\n- f-") || !strings.Contains(a.Body, "## Check\nk")) {
+					t.Errorf("bead description is not the A3: %q", a.Body)
 				}
 				if !strings.HasSuffix(a.Body, marker(a.Key, retroNow)) {
 					t.Errorf("body has no marker: %q", a.Body)
 				}
-				if a.Issue != 0 && (strings.Contains(a.Body, "again\"") || strings.Contains(a.Body, "f-1") || !strings.Contains(a.Body, "- f-3") && !strings.Contains(a.Body, "- f:main.red")) {
+				if a.Bead != "" && (strings.Contains(a.Body, "again\"") || strings.Contains(a.Body, "f-1") || !strings.Contains(a.Body, "- f-3") && !strings.Contains(a.Body, "- f:main.red")) {
 					t.Errorf("a comment is not the new items alone: %q", a.Body)
 				}
 			}
@@ -484,7 +546,7 @@ func TestRepoRetroItems(t *testing.T) {
 	}
 }
 
-func TestRetroIssueScanText(t *testing.T) {
+func TestRetroBeadScanText(t *testing.T) {
 	day1, day2 := retroNow.Add(-48*time.Hour), retroNow.Add(-24*time.Hour)
 	for _, tc := range []struct {
 		name      string
@@ -514,7 +576,7 @@ func TestRetroIssueScanText(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var ri RetroIssue
+			var ri RetroBead
 			for _, s := range tc.texts {
 				ri.scanText(s)
 			}
@@ -530,11 +592,12 @@ func TestRetroIssueScanText(t *testing.T) {
 	}
 }
 
-func TestParseRetroIssue(t *testing.T) {
+func TestParseRetroBead(t *testing.T) {
 	day1, day2 := retroNow.Add(-48*time.Hour), retroNow.Add(-24*time.Hour)
 	for _, tc := range []struct {
 		name      string
-		issue     ghtype.Issue
+		bead      beadtype.Bead
+		notes     []beadtype.Note
 		wantOK    bool
 		wantOpen  bool
 		wantLast  time.Time
@@ -543,15 +606,16 @@ func TestParseRetroIssue(t *testing.T) {
 	}{
 		{
 			name:   "hand-labelled without marker is excluded",
-			issue:  issue(1, "OPEN", "me", "no marker here"),
+			bead:   retroBead("f-1", "open", "no marker here"),
 			wantOK: false,
 		},
 		{
-			name: "only author comments are scanned",
-			issue: issue(2, "OPEN", "bot", "Items: f-1\n"+marker("loops", day1),
-				ghtype.IssueComment{Author: ghtype.Login{Login: "bot"}, Body: "Items: f-2\n" + marker("loops", day2)},
-				ghtype.IssueComment{Author: ghtype.Login{Login: "other"}, Body: "Items: f-3\n" + marker("loops", retroNow)},
-			),
+			name: "only the retro's comments are scanned",
+			bead: retroBead("f-2", "open", "Items: f-1\n"+marker("loops", day1)),
+			notes: []beadtype.Note{
+				{Author: ActorRetro, Text: "Items: f-2\n" + marker("loops", day2)},
+				{Author: "other", Text: "Items: f-3\n" + marker("loops", retroNow)},
+			},
 			wantOK:    true,
 			wantOpen:  true,
 			wantLast:  day2,
@@ -559,69 +623,61 @@ func TestParseRetroIssue(t *testing.T) {
 			skipCited: "f-3",
 		},
 		{
-			name:     "closed issue sets Open false",
-			issue:    issue(3, "CLOSED", "me", marker("red-ci", day1)),
+			name:     "closed bead sets Open false",
+			bead:     retroBead("f-3", "closed", marker("red-ci", day1)),
 			wantOK:   true,
 			wantOpen: false,
 			wantLast: day1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ri, ok := parseRetroIssue(tc.issue)
+			rb, ok := parseRetroBead(tc.bead, tc.notes)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
 			}
 			if !ok {
 				return
 			}
-			if ri.Open != tc.wantOpen || !ri.Last.Equal(tc.wantLast) {
-				t.Errorf("got Open=%v Last=%v, want Open=%v Last=%v", ri.Open, ri.Last, tc.wantOpen, tc.wantLast)
+			if rb.Open != tc.wantOpen || !rb.Last.Equal(tc.wantLast) {
+				t.Errorf("got Open=%v Last=%v, want Open=%v Last=%v", rb.Open, rb.Last, tc.wantOpen, tc.wantLast)
 			}
-			if tc.wantCited != "" && !ri.Cited[tc.wantCited] {
-				t.Errorf("expected cited %q in %v", tc.wantCited, ri.Cited)
+			if tc.wantCited != "" && !rb.Cited[tc.wantCited] {
+				t.Errorf("expected cited %q in %v", tc.wantCited, rb.Cited)
 			}
-			if tc.skipCited != "" && ri.Cited[tc.skipCited] {
-				t.Errorf("unexpected cited %q in %v", tc.skipCited, ri.Cited)
+			if tc.skipCited != "" && rb.Cited[tc.skipCited] {
+				t.Errorf("unexpected cited %q in %v", tc.skipCited, rb.Cited)
 			}
 		})
 	}
 }
 
 func TestNewRetroPlanIndex(t *testing.T) {
+	early, late := retroNow.Add(-48*time.Hour), retroNow.Add(-24*time.Hour)
 	for _, tc := range []struct {
-		name       string
-		issues     []RetroIssue
-		wantNumber int
+		name   string
+		rbs    []RetroBead
+		wantID string
 	}{
 		{
-			name: "open replaces earlier closed with same key",
-			issues: []RetroIssue{
-				{Number: 1, Key: "k", Open: false},
-				{Number: 2, Key: "k", Open: true},
-			},
-			wantNumber: 2,
+			name:   "open replaces earlier closed with same key",
+			rbs:    []RetroBead{{ID: "b-1", Key: "k", ClosedAt: late}, {ID: "b-2", Key: "k", Open: true}},
+			wantID: "b-2",
 		},
 		{
-			name: "closed does not replace earlier open with same key",
-			issues: []RetroIssue{
-				{Number: 1, Key: "k", Open: true},
-				{Number: 2, Key: "k", Open: false},
-			},
-			wantNumber: 1,
+			name:   "closed does not replace earlier open with same key",
+			rbs:    []RetroBead{{ID: "b-1", Key: "k", Open: true}, {ID: "b-2", Key: "k", ClosedAt: late}},
+			wantID: "b-1",
 		},
 		{
-			name: "first wins when state matches",
-			issues: []RetroIssue{
-				{Number: 1, Key: "k", Open: false},
-				{Number: 2, Key: "k", Open: false},
-			},
-			wantNumber: 1,
+			name:   "the one closed last wins among closed",
+			rbs:    []RetroBead{{ID: "b-1", Key: "k", ClosedAt: late}, {ID: "b-2", Key: "k", ClosedAt: early}, {ID: "b-3", Key: "k", ClosedAt: early}},
+			wantID: "b-1",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			idx := newRetroPlanIndex(nil, tc.issues)
-			if got := idx.byKey["k"].Number; got != tc.wantNumber {
-				t.Errorf("byKey[k].Number = %d, want %d", got, tc.wantNumber)
+			idx := newRetroPlanIndex(nil, tc.rbs)
+			if got := idx.byKey["k"].ID; got != tc.wantID {
+				t.Errorf("byKey[k].ID = %q, want %q", got, tc.wantID)
 			}
 		})
 	}
@@ -655,49 +711,54 @@ func TestCitedRetroItems(t *testing.T) {
 	}
 }
 
-func TestMatchRetroIssue(t *testing.T) {
-	byKey := map[string]RetroIssue{
-		"open-key":   {Number: 7, Key: "open-key", Open: true},
-		"recent-key": {Number: 8, Key: "recent-key", ClosedAt: retroNow.Add(-RetroKeepClosed + time.Hour)},
-		"stale-key":  {Number: 9, Key: "stale-key", ClosedAt: retroNow.Add(-RetroKeepClosed)},
+func TestMatchRetroBead(t *testing.T) {
+	closed := retroNow.Add(-24 * time.Hour)
+	byKey := map[string]RetroBead{
+		"open-key":   {ID: "b-7", Key: "open-key", Open: true},
+		"closed-key": {ID: "b-8", Key: "closed-key", ClosedAt: closed},
 	}
+	before := RetroItem{ID: "f-1", New: true, Last: closed.Add(-time.Hour)}
+	after := RetroItem{ID: "f-2", New: true, Last: closed.Add(time.Hour)}
+	oldAfter := RetroItem{ID: "f-3", Last: closed.Add(time.Hour)} // not new: no news
 	for _, tc := range []struct {
-		name      string
-		finding   RetroFinding
-		wantIssue int
-		wantDrop  string
+		name        string
+		finding     RetroFinding
+		cited       []RetroItem
+		wantTarget  string
+		wantRelated string
+		wantDrop    string
 	}{
-		{"explicit issue preserved", RetroFinding{Key: "recent-key", Issue: 42}, 42, ""},
-		{"unknown key stays new issue", RetroFinding{Key: "brand-new"}, 0, ""},
-		{"open key reroutes to issue", RetroFinding{Key: "open-key"}, 7, ""},
-		{"closed within RetroKeepClosed drops", RetroFinding{Key: "recent-key"}, 0, "#8 tracked it and was closed lately"},
-		{"closed at RetroKeepClosed boundary files anew", RetroFinding{Key: "stale-key"}, 0, ""},
+		{"explicit bead preserved", RetroFinding{Key: "closed-key", Bead: "b-42"}, []RetroItem{before}, "b-42", "", ""},
+		{"unknown key stays a new bead", RetroFinding{Key: "brand-new"}, []RetroItem{before}, "", "", ""},
+		{"open key reroutes to its bead", RetroFinding{Key: "open-key"}, []RetroItem{before}, "b-7", "", ""},
+		{"closed after the friction drops", RetroFinding{Key: "closed-key"}, []RetroItem{before, oldAfter}, "", "", "b-8 tracked it and was closed after this friction"},
+		{"friction after the close is new and related", RetroFinding{Key: "closed-key"}, []RetroItem{before, after}, "", "b-8", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gotIssue, gotDrop := matchRetroIssue(tc.finding, byKey, retroNow)
-			if gotIssue != tc.wantIssue || gotDrop != tc.wantDrop {
-				t.Errorf("got (%d, %q), want (%d, %q)", gotIssue, gotDrop, tc.wantIssue, tc.wantDrop)
+			target, related, why := matchRetroBead(tc.finding, byKey, tc.cited)
+			if target != tc.wantTarget || related != tc.wantRelated || why != tc.wantDrop {
+				t.Errorf("got (%q, %q, %q), want (%q, %q, %q)", target, related, why, tc.wantTarget, tc.wantRelated, tc.wantDrop)
 			}
 		})
 	}
 }
 
 func TestPlanCommentAction(t *testing.T) {
-	byNumber := map[int]RetroIssue{
-		7: {Number: 7, Key: "loops", Open: true, Title: "Loops", URL: "u7", Cited: map[string]bool{"f-1": true, "r:main.red": true}},
-		8: {Number: 8, Key: "closed", Open: false},
+	byID := map[string]RetroBead{
+		"b-7": {ID: "b-7", Key: "loops", Open: true, Title: "Loops", Cited: map[string]bool{"f-1": true, "r:main.red": true}},
+		"b-8": {ID: "b-8", Key: "closed", Open: false},
 	}
 	for _, tc := range []struct {
 		name     string
-		issueNum int
+		id       string
 		cited    []RetroItem
 		wantIDs  []string
 		wantDrop string
 	}{
-		{"unknown issue", 99, []RetroItem{{ID: "f-2", New: true}}, nil, "#99 is not an open retro issue"},
-		{"closed issue", 8, []RetroItem{{ID: "f-2", New: true}}, nil, "#8 is not an open retro issue"},
-		{"only old or already cited bead drops", 7, []RetroItem{{ID: "f-1", New: true}, {ID: "f-2", New: false}}, nil, "nothing #7 does not already name"},
-		{"keeps uncited new bead and recurring repowide item", 7, []RetroItem{
+		{"unknown bead", "b-99", []RetroItem{{ID: "f-2", New: true}}, nil, "b-99 is not an open retro bead"},
+		{"closed bead", "b-8", []RetroItem{{ID: "f-2", New: true}}, nil, "b-8 is not an open retro bead"},
+		{"only old or already cited bead drops", "b-7", []RetroItem{{ID: "f-1", New: true}, {ID: "f-2", New: false}}, nil, "nothing b-7 does not already name"},
+		{"keeps uncited new bead and recurring repowide item", "b-7", []RetroItem{
 			{ID: "f-1", New: true},
 			{ID: "f-2", New: false},
 			{ID: "f-3", New: true},
@@ -705,7 +766,7 @@ func TestPlanCommentAction(t *testing.T) {
 		}, []string{"f-3", "r:main.red"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			act, kept, drop := planCommentAction(tc.issueNum, byNumber, tc.cited)
+			act, kept, drop := planCommentAction(tc.id, byID, tc.cited)
 			if drop != tc.wantDrop {
 				t.Fatalf("drop = %q, want %q", drop, tc.wantDrop)
 			}
@@ -716,14 +777,14 @@ func TestPlanCommentAction(t *testing.T) {
 			if !slices.Equal(ids, tc.wantIDs) {
 				t.Errorf("kept = %v, want %v", ids, tc.wantIDs)
 			}
-			if drop == "" && (act.Issue != 7 || act.Key != "loops" || act.IssueTitle != "Loops" || act.IssueURL != "u7") {
+			if drop == "" && (act.Bead != "b-7" || act.Key != "loops" || act.Title != "Loops") {
 				t.Errorf("action = %+v", act)
 			}
 		})
 	}
 }
 
-func TestPlanNewIssueAction(t *testing.T) {
+func TestPlanNewBeadAction(t *testing.T) {
 	longTitle := "@user " + strings.Repeat("a", 120)
 	for _, tc := range []struct {
 		name      string
@@ -737,7 +798,7 @@ func TestPlanNewIssueAction(t *testing.T) {
 		{"valid title defanged and clipped", RetroFinding{Key: "k", Title: longTitle, Problem: "p", Check: "c"}, clip(Defang(longTitle), 100), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			act, drop := planNewIssueAction(tc.finding)
+			act, drop := planNewBeadAction(tc.finding)
 			if drop != tc.wantDrop {
 				t.Fatalf("drop = %q, want %q", drop, tc.wantDrop)
 			}
@@ -751,7 +812,7 @@ func TestPlanNewIssueAction(t *testing.T) {
 func TestPlanRetroFinding(t *testing.T) {
 	idx := newRetroPlanIndex(
 		[]RetroItem{{ID: "f-1", New: true}, {ID: "f-2", New: true}},
-		[]RetroIssue{{Number: 7, Key: "canonical-key", Open: true, Title: "Canonical", URL: "u7"}},
+		[]RetroBead{{ID: "b-7", Key: "canonical-key", Open: true, Title: "Canonical"}},
 	)
 	for _, tc := range []struct {
 		name     string
@@ -763,7 +824,7 @@ func TestPlanRetroFinding(t *testing.T) {
 		{
 			name:     "duplicate checked on canonical issue key",
 			doneInit: map[string]bool{"canonical-key": true},
-			finding:  RetroFinding{Key: "alias-key", Issue: 7, Items: []string{"f-1"}},
+			finding:  RetroFinding{Key: "alias-key", Bead: "b-7", Items: []string{"f-1"}},
 			wantDrop: "a second finding on the same pattern",
 			wantDone: true,
 		},
@@ -777,7 +838,7 @@ func TestPlanRetroFinding(t *testing.T) {
 		{
 			name:     "accepted comment marks canonical issue key done",
 			doneInit: map[string]bool{},
-			finding:  RetroFinding{Key: "alias-key", Issue: 7, Items: []string{"f-2"}},
+			finding:  RetroFinding{Key: "alias-key", Bead: "b-7", Items: []string{"f-2"}},
 			wantDrop: "",
 			wantDone: true,
 		},
@@ -794,7 +855,7 @@ func TestPlanRetroFinding(t *testing.T) {
 			key := tc.finding.Key
 			if a.Key != "" {
 				key = a.Key
-			} else if tc.finding.Issue == 7 {
+			} else if tc.finding.Bead == "b-7" {
 				key = "canonical-key"
 			}
 			if done[key] != tc.wantDone {
@@ -815,7 +876,7 @@ func TestFormatRetroAction(t *testing.T) {
 		wantItems  []string
 	}{
 		{
-			name:       "new issue without versions omits commits line",
+			name:       "new bead without versions omits commits line",
 			action:     RetroAction{Key: "slow-ci", Title: "Slow"},
 			finding:    RetroFinding{Key: "slow-ci", Problem: "prob", Check: "chk"},
 			cited:      []RetroItem{{ID: "f-1", New: true}},
@@ -825,7 +886,7 @@ func TestFormatRetroAction(t *testing.T) {
 		},
 		{
 			name:   "comment deduplicates and sorts versions",
-			action: RetroAction{Issue: 7, Key: "loops"},
+			action: RetroAction{Bead: "b-7", Key: "loops"},
 			cited: []RetroItem{
 				{ID: "f-1", New: true, Versions: []string{"unknown", "0123abcd"}},
 				{ID: "f-2", New: true, Versions: []string{"0123abcd"}},
