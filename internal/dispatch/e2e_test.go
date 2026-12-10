@@ -50,6 +50,8 @@ type harness struct {
 	// claimFlaky: in changes mode after a CI failure, the author judges the
 	// failed check flaky instead of changing code.
 	claimFlaky bool
+	// flakyOnBase: the flaky check fails the same on the base branch.
+	flakyOnBase bool
 	// alreadyFixed: a changes run for review items commits nothing.
 	alreadyFixed bool
 	// tweak changes an implement result before it is returned.
@@ -312,6 +314,9 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 	case h.claimFlaky && len(in.Failed) > 0:
 		out.Outcome = "flaky"
 		out.Flaky = &contract.Flaky{Checks: []string{in.Failed[0].Check}, Evidence: "fails on main too"}
+		if h.flakyOnBase {
+			out.Flaky.OnBase = out.Flaky.Checks
+		}
 		return result(out)
 	case in.Merge == "conflicts":
 		git("checkout", "--ours", ".")
@@ -2081,6 +2086,26 @@ func TestE2ECITriage(t *testing.T) {
 				h.t.Errorf("filed again after it was closed: %d beads", n)
 			}
 			h.stateIsRecords(id)
+		}},
+		{"author shows it fails the same on the base", true, func(a int) string {
+			if a == 0 {
+				return "fail"
+			}
+			return "pass"
+		}, func(h *harness, id string) {
+			h.t.Helper()
+			h.flakyOnBase = true
+			h.until("reviewed", 20, func() bool { return h.show(id).Stage() == beads.StageMerge })
+			all, _ := h.bd.List(h.ctx, "open,closed", "")
+			if n := count(all, func(b beads.Bead) bool { return strings.HasPrefix(b.Title, "Fix flaky CI check") }); n != 0 {
+				h.t.Errorf("filed %d flaky beads for a check the base fails too", n)
+			}
+			h.gh.mu.Lock()
+			body := h.gh.find("bead/" + id).body
+			h.gh.mu.Unlock()
+			if c := contract.Section(body, "Checks"); !strings.Contains(c, "fail only the way they fail on main: fails on main too") {
+				h.t.Errorf("PR body's checks: %q\n%s", c, body)
+			}
 		}},
 		{"cancelled again and again goes to the lead", false, func(int) string { return "cancelled" }, func(h *harness, id string) {
 			h.t.Helper()

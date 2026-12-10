@@ -118,6 +118,30 @@ func TestMainRedNotice(t *testing.T) {
 	}
 }
 
+// An implement brief names a check main failed by its code even while
+// another still runs there; the notice and the levels wait for it to settle.
+func TestMainFailed(t *testing.T) {
+	named := func(n, conclusion string) ghtype.Check { c := failed(conclusion); c.Name = n; return c }
+	cases := []struct {
+		name string
+		main ghtype.CI
+		want []string
+	}{
+		{"not read", ghtype.CI{}, nil},
+		{"pass", ghtype.CI{State: "pass"}, nil},
+		{"a failure while another runs", ghtype.CI{State: "pending", Failed: []ghtype.Check{named("go", "FAILURE")}}, []string{"go"}},
+		{"only cancelled or timed out", ghtype.CI{State: "fail", Failed: []ghtype.Check{named("go", "CANCELLED"), named("e2e", "TIMED_OUT")}}, nil},
+		{"failed by code", ghtype.CI{State: "fail", Failed: []ghtype.Check{named("go", "FAILURE"), named("e2e", "CANCELLED")}}, []string{"go"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := MainFailed(c.main); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestMainStalledNotice(t *testing.T) {
 	stuck := running(View{}).Main
 	cases := []struct {
@@ -310,6 +334,7 @@ func TestFlakyBeadOnlyAfterRerunPasses(t *testing.T) {
 		{"flaky rerun at another head: no bead", passView(beadtype.StageCI, authorRec("h2", "flaky: "+macos), flakyRerun()), "Move:stage:review"},
 		{"beads already found: none again", passView(beadtype.StageCI, claim, flakyRerun(), found("h1")), "Move:stage:review"},
 		{"found at another head: bead", passView(beadtype.StageCI, claim, flakyRerun(), found("h0")), "Followups+Move:stage:review"},
+		{"rerun of a check the base fails too passed: no bead", passView(beadtype.StageCI, authorRec("h1", "flaky: "+macos, "on_base: "+macos), flakyRerun()), "Move:stage:review"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

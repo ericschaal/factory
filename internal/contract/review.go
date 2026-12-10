@@ -475,6 +475,33 @@ func listItem(t string) (string, bool) {
 	return "", false
 }
 
+// ReplaceSection returns md with the body of its "## title" section (as
+// Section reads it) replaced by body, or the section added at the end when
+// md has none.
+func ReplaceSection(md, title, body string) string {
+	lines := strings.Split(md, "\n")
+	start, end := -1, len(lines)
+	for i, ln := range lines {
+		if h, ok := strings.CutPrefix(strings.TrimSpace(ln), "## "); ok {
+			if start >= 0 {
+				end = i
+				break
+			}
+			if strings.EqualFold(strings.TrimSpace(h), title) {
+				start = i
+			}
+		}
+	}
+	if start < 0 {
+		return strings.TrimRight(md, "\n") + "\n\n## " + title + "\n" + body + "\n"
+	}
+	out := append(slices.Clone(lines[:start+1]), body)
+	if end == len(lines) {
+		return strings.Join(out, "\n") + "\n"
+	}
+	return strings.Join(append(append(out, ""), lines[end:]...), "\n")
+}
+
 // Section returns the body of a markdown "## title" section, "" if absent.
 func Section(md, title string) string {
 	var out []string

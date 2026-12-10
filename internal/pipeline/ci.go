@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,6 +105,10 @@ func MainRedNotice(main ghtype.CI) []string {
 	}
 	return checkNames(mainRed(main))
 }
+
+// MainFailed is the checks that have failed by their code at the default
+// branch's head, whether or not others still run there.
+func MainFailed(main ghtype.CI) []string { return checkNames(mainRed(main)) }
 
 // mainRed is the checks that fail at the default branch's head by their
 // code: a job cancelled or timed out on main does not make main red.
@@ -320,12 +325,12 @@ func flakyFollowups(v View) []runrec.Bead {
 	}
 	claimed := map[string]bool{}
 	for _, c := range claim.Checks {
-		claimed[c] = true
+		claimed[c] = !slices.Contains(claim.OnBase, c) // the base fails it too: its owner is not a flake
 	}
 	var bs []runrec.Bead
 	for i, c := range r.Checks {
 		if !claimed[c] {
-			continue // failed with it, but the author did not call it flaky
+			continue // failed with it, but the author did not call it flaky, or showed the base fails it too
 		}
 		job := ""
 		if i < len(r.Links) && r.Links[i] != "" {

@@ -103,7 +103,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		return nil, nil, err
 	}
 	d.mu.Lock()
-	mainRed := slices.Clone(d.mainRed[r.Name])
+	mainRed := slices.Clone(d.mainFailed[r.Name])
 	d.mu.Unlock()
 	in := contract.ImplementInput{
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
@@ -314,8 +314,8 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question
 	}
-	if _, moves := act.(pipeline.Move); out.Outcome == contract.OutcomeDone && moves {
-		if prURL, err = j.publish(ctx, lr, filed); err != nil {
+	if _, moves := act.(pipeline.Move); moves {
+		if prURL, err = j.handOver(ctx, lr, filed, prURL); err != nil {
 			return err
 		}
 	}
@@ -361,6 +361,22 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 	}
 	d.ended(ctx, lr, w, "")
 	return nil
+}
+
+// handOver updates the PR, at prURL so far, for a result that moves the
+// bead on: a done result is published, and a flaky one whose checks fail
+// the same on the base says so in the PR body, which the reviewer reads and
+// the author cannot edit. It returns the PR's URL.
+func (j *implementJob) handOver(ctx context.Context, lr *liveRun, filed []string, prURL string) (string, error) {
+	if j.out.Outcome == contract.OutcomeDone {
+		return j.publish(ctx, lr, filed)
+	}
+	if body := j.out.FlakyBody(j.In); body != "" {
+		if err := lr.repo.GH.EditBody(ctx, j.In.PR.Number, body); err != nil {
+			return "", err
+		}
+	}
+	return prURL, nil
 }
 
 // publish pushes the done result's checked commit, records it as the

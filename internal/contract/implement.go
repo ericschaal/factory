@@ -38,8 +38,8 @@ type ImplementInput struct {
 	StoppedModel string `json:"stopped_model,omitempty"`
 	// Limit is the run's time limit; 0 for none.
 	Limit time.Duration `json:"limit,omitempty"`
-	// MainRed is the checks that were red at the base branch's head when
-	// the dispatcher last read them; Known the open beads rated broken or
+	// MainRed is the checks that had failed at the base branch's head when
+	// the dispatcher last read them (pipeline.MainFailed); Known the open beads rated broken or
 	// blocker. With them the run tells a failure the factory already knows
 	// from one its change made.
 	MainRed []string       `json:"main_red,omitempty"`
@@ -104,8 +104,11 @@ type Derived struct {
 
 // Flaky is the author's judgement that failed checks are flaky and unrelated.
 type Flaky struct {
-	Checks   []string `json:"checks" min:"1" desc:"The failed checks, by the names in the brief."`
-	Evidence string   `json:"evidence" min:"1" desc:"Why: it fails the same way on the untouched base branch (name the listed bead that owns it, if one does), or it tests code the diff does not touch and the failure is a timeout or race."`
+	Checks []string `json:"checks" min:"1" desc:"The failed checks, by the names in the brief."`
+	// OnBase are the checks the base branch fails too: no bead is filed
+	// for them as flaky, and the PR body says they fail only as it does.
+	OnBase   []string `json:"on_base,omitempty" desc:"The checks among them whose failure you reproduced the same way on the untouched base branch. Leave out a timeout or race you did not reproduce there."`
+	Evidence string   `json:"evidence" min:"1" desc:"Why: it fails the same way on the untouched base branch (name the listed bead that owns it, or the one you put in discovered), or it tests code the diff does not touch and the failure is a timeout or race."`
 }
 
 // BeadSpec is a bead to file.
@@ -259,6 +262,22 @@ func (r Implement) checkFlaky(in ImplementInput, wt Worktree, errs *[]string) {
 			addf(errs, "/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
 		}
 	}
+	for i, c := range r.Flaky.OnBase {
+		if !slices.Contains(r.Flaky.Checks, c) {
+			addf(errs, "/flaky/on_base/%d: %q is not in checks", i, c)
+		}
+	}
+}
+
+// FlakyBody is the open PR's body with its Checks section saying which
+// failed checks fail only the way the base branch's do, from a flaky
+// result; "" when the result names none.
+func (r Implement) FlakyBody(in ImplementInput) string {
+	if in.PR == nil || r.Flaky == nil || len(r.Flaky.OnBase) == 0 {
+		return ""
+	}
+	checks := fmt.Sprintf("CI at %s: %s fail only the way they fail on %s: %s", short(in.Start), strings.Join(r.Flaky.OnBase, ", "), in.Base, oneLine(r.Flaky.Evidence))
+	return ReplaceSection(in.PR.Body, "Checks", checks)
 }
 
 // PRBody renders the PR body from a done result: a new run opens the PR with

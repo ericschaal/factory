@@ -35,7 +35,8 @@ func (d *Dispatcher) observeMain(ctx context.Context, r *Repo) (github.CI, time.
 	}
 	names := pipeline.MainRedNotice(ci)
 	d.mu.Lock()
-	d.mainRed[r.Name] = names
+	d.mainRed[r.Name] = len(names) > 0
+	d.mainFailed[r.Name] = pipeline.MainFailed(ci)
 	d.mu.Unlock()
 	sha := head.Oid
 	at := sha[:min(12, len(sha))]

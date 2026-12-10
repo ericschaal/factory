@@ -100,7 +100,9 @@ The brief says why the bead is back:
   the untouched base branch, or it tests code your diff does not touch and
   the failure is a timeout or race), change nothing and return `flaky` with
   the checks and your evidence, naming the bead in the brief's "Known
-  failures" that owns it. The dispatcher reruns the failed jobs first and
+  failures" that owns it. List in `on_base` the checks you saw fail the
+  same way on the base: no flaky bead is filed for them, and the PR body
+  says so. The dispatcher reruns the failed jobs first and
   files a bead for the flake only if the rerun passes; if it fails again,
   the bead comes back to you. When the base branch had moved on, the brief
   also says the dispatcher merged it in: run the tests first, since a

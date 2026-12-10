@@ -87,6 +87,11 @@ func TestImplementCheck(t *testing.T) {
 			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"},
 				Evidence: "TestLogin fails the same way on the untouched base branch; b-7 owns it"}}
 		}, ""},
+		{"flaky on the base, a check it did not name", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
+			in.Items, r.Answers = nil, nil
+			in.Failed = []CIFailed{{Check: "test"}, {Check: "lint"}}
+			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, OnBase: []string{"lint"}, Evidence: "e"}}
+		}, `/flaky/on_base/0: "lint" is not in checks`},
 		{"done, failing only as the base branch does", "new", moved, func(_ *ImplementInput, r *Implement) {
 			r.BaseFails = "TestLogin fails the same on main at s0; b-7 owns it"
 		}, ""},
@@ -371,6 +376,51 @@ func TestImplementBriefKnownFailures(t *testing.T) {
 				if !strings.Contains(brief, w) {
 					t.Errorf("brief lacks %q:\n%s", w, brief)
 				}
+			}
+		})
+	}
+}
+
+// A changes run that shows a failed check fails the same on the base hands
+// over with no commit: the PR body it opened with said the tests passed, and
+// now says what fails and who owns it.
+func TestFlakyBody(t *testing.T) {
+	in := implementInput("changes")
+	in.Items = nil
+	in.Failed = []CIFailed{{Check: "go / test"}, {Check: "e2e"}}
+	in.PR.Body = done(implementInput("new"), "s0").PRBody(implementInput("new"), []string{"b-9"})
+	if !strings.Contains(in.PR.Body, "passed locally") {
+		t.Fatalf("the starting body does not say the tests passed:\n%s", in.PR.Body)
+	}
+	r := Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"go / test", "e2e"}, OnBase: []string{"go / test"},
+		Evidence: "TestLogin fails the same on main at s0; b-7 owns it"}}
+	body := r.FlakyBody(in)
+	want := "CI at s0: go / test fail only the way they fail on main: TestLogin fails the same on main at s0; b-7 owns it"
+	if got := Section(body, "Checks"); got != want {
+		t.Errorf("checks section %q, want %q\n%s", got, want, body)
+	}
+	if strings.Contains(body, "passed locally") || Section(body, "Filed") != "b-9" || !strings.HasPrefix(body, "Bead: b-1") {
+		t.Errorf("body lost its other sections or kept the pass:\n%s", body)
+	}
+	if again := (Implement{Outcome: "flaky", Flaky: r.Flaky}).FlakyBody(ImplementInput{PR: &PR{Body: body}, Base: "main", Start: "s0"}); again != body {
+		t.Errorf("not stable on a second apply:\n%s\n---\n%s", body, again)
+	}
+	r.Flaky.OnBase = nil
+	if got := r.FlakyBody(in); got != "" {
+		t.Errorf("a flake not on the base rewrote the body:\n%s", got)
+	}
+}
+
+func TestReplaceSection(t *testing.T) {
+	cases := []struct{ name, md, want string }{
+		{"middle", "a\n\n## Checks\nold\n\n## Notes\nn\n", "a\n\n## Checks\nnew\n\n## Notes\nn\n"},
+		{"last", "a\n\n## Checks\nold\n", "a\n\n## Checks\nnew\n"},
+		{"absent", "a\n", "a\n\n## Checks\nnew\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ReplaceSection(c.md, "Checks", "new"); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
 	}
