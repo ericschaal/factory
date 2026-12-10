@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,9 +150,20 @@ func (s *httpBeads) request(ctx context.Context, method, path string, body, resu
 	return fmt.Errorf("bd serve %s %s: %s: %s", method, path, res.Status, data)
 }
 
+func issuePath(id string) string {
+	return "/v0/beads/issues/" + url.PathEscape(id)
+}
+
+func (s *httpBeads) actorName(actor string) string {
+	if actor == "" {
+		return s.actor
+	}
+	return actor
+}
+
 func (s *httpBeads) Show(ctx context.Context, id string) (*beads.Bead, error) {
 	var bead beads.Bead
-	if err := s.request(ctx, http.MethodGet, "/v0/beads/issues/"+url.PathEscape(id), nil, &bead); err != nil {
+	if err := s.request(ctx, http.MethodGet, issuePath(id), nil, &bead); err != nil {
 		return nil, err
 	}
 	return &bead, nil
@@ -176,11 +188,15 @@ func (s *httpBeads) list(ctx context.Context, status, label string, brief bool) 
 	if brief {
 		query.Set("brief", "true")
 	}
+	return s.issuePage(ctx, "/v0/beads/issues", query)
+}
+
+func (s *httpBeads) issuePage(ctx context.Context, path string, query url.Values) ([]beads.Bead, error) {
 	var page struct {
 		Items   []beads.Bead `json:"items"`
 		HasMore bool         `json:"has_more"`
 	}
-	if err := s.request(ctx, http.MethodGet, "/v0/beads/issues?"+query.Encode(), nil, &page); err != nil {
+	if err := s.request(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &page); err != nil {
 		return nil, err
 	}
 	if page.HasMore {
@@ -193,23 +209,17 @@ func (s *httpBeads) Comments(ctx context.Context, id string) ([]beads.Note, erro
 	var issue struct {
 		Comments []beads.Note `json:"comments"`
 	}
-	path := "/v0/beads/issues/" + url.PathEscape(id) + "?include_comments=true"
+	path := issuePath(id) + "?include_comments=true"
 	err := s.request(ctx, http.MethodGet, path, nil, &issue)
 	return issue.Comments, err
 }
 
 func (s *httpBeads) Comment(ctx context.Context, id, actor, text string) error {
-	if actor == "" {
-		actor = s.actor
-	}
-	return s.request(ctx, http.MethodPost, "/v0/beads/issues/"+url.PathEscape(id)+"/comments",
-		map[string]string{"author": actor, "text": text}, nil)
+	return s.request(ctx, http.MethodPost, issuePath(id)+"/comments",
+		map[string]string{"author": s.actorName(actor), "text": text}, nil)
 }
 
 func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update) error {
-	if u.IfStatus == "" && u.IfAssignee == nil {
-		return s.Client.Update(ctx, id, actor, u)
-	}
 	patch := make(map[string]any)
 	if u.Status != "" {
 		patch["status"] = u.Status
@@ -240,16 +250,113 @@ func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update
 		return s.Client.Update(ctx, id, actor, u)
 	}
 
-	if actor == "" {
-		actor = s.actor
-	}
 	body := struct {
 		Actor            string         `json:"actor"`
 		Patch            map[string]any `json:"patch"`
 		ExpectedStatus   string         `json:"expected_status,omitempty"`
 		ExpectedAssignee *string        `json:"expected_assignee,omitempty"`
-	}{actor, patch, u.IfStatus, u.IfAssignee}
-	return s.request(ctx, http.MethodPatch, "/v0/beads/issues/"+url.PathEscape(id), body, nil)
+	}{s.actorName(actor), patch, u.IfStatus, u.IfAssignee}
+	return s.request(ctx, http.MethodPatch, issuePath(id), body, nil)
+}
+
+func (s *httpBeads) Create(ctx context.Context, actor, title, typ, priority, description string, deps []string) (string, error) {
+	var explicitPriority *int
+	if p, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(priority), "P")); err == nil {
+		explicitPriority = &p
+	}
+	return s.create(ctx, actor, beads.Spec{Title: title, Type: typ, Description: description, Deps: deps}, explicitPriority)
+}
+
+func (s *httpBeads) File(ctx context.Context, actor string, spec beads.Spec) (string, error) {
+	return s.create(ctx, actor, spec, &spec.Priority)
+}
+
+func (s *httpBeads) create(ctx context.Context, actor string, spec beads.Spec, priority *int) (string, error) {
+	type dependency struct {
+		Target string `json:"target_id"`
+		Type   string `json:"type"`
+	}
+	var deps []dependency
+	for _, value := range spec.Deps {
+		typ, target, typed := strings.Cut(value, ":")
+		if !typed || typ == "external" {
+			typ, target = "blocks", value
+		}
+		deps = append(deps, dependency{Target: target, Type: typ})
+	}
+	body := struct {
+		Actor         string       `json:"actor"`
+		Title         string       `json:"title"`
+		Type          string       `json:"issue_type,omitempty"`
+		Description   string       `json:"description,omitempty"`
+		Design        string       `json:"design,omitempty"`
+		Acceptance    string       `json:"acceptance_criteria,omitempty"`
+		Status        string       `json:"status,omitempty"`
+		Priority      *int         `json:"priority,omitempty"`
+		Labels        []string     `json:"labels,omitempty"`
+		Parent        string       `json:"parent_id,omitempty"`
+		InheritLabels bool         `json:"inherit_labels_from_parent,omitempty"`
+		Dependencies  []dependency `json:"dependencies,omitempty"`
+	}{
+		Actor: s.actorName(actor), Title: spec.Title, Type: spec.Type,
+		Description: spec.Description, Design: spec.Design, Acceptance: spec.Acceptance,
+		Status: spec.Status, Priority: priority, Labels: spec.Labels, Parent: spec.Parent,
+		InheritLabels: spec.Parent != "", Dependencies: deps,
+	}
+	var issue struct {
+		ID string `json:"id"`
+	}
+	if err := s.request(ctx, http.MethodPost, "/v0/beads/issues", body, &issue); err != nil {
+		return "", err
+	}
+	if issue.ID == "" {
+		return "", errors.New("bd serve returned an issue without an ID")
+	}
+	return issue.ID, nil
+}
+
+func (s *httpBeads) Close(ctx context.Context, id, actor, reason string) error {
+	return s.request(ctx, http.MethodPost, issuePath(id)+":close",
+		map[string]string{"actor": s.actorName(actor), "reason": reason}, nil)
+}
+
+func (s *httpBeads) Claim(ctx context.Context, id, actor string) error {
+	return s.request(ctx, http.MethodPost, issuePath(id)+":claim",
+		map[string]string{"actor": s.actorName(actor)}, nil)
+}
+
+func (s *httpBeads) Ready(ctx context.Context, anyLabel []string) ([]beads.Bead, error) {
+	return s.issuePage(ctx, "/v0/beads/ready",
+		url.Values{"limit": {"0"}, "sort": {"priority"}, "brief": {"true"}, "label_any": anyLabel})
+}
+
+func (s *httpBeads) Children(ctx context.Context, id string) ([]beads.Bead, error) {
+	return s.issuePage(ctx, "/v0/beads/issues",
+		url.Values{"limit": {"0"}, "sort": {"priority"}, "brief": {"true"}, "parent": {id}, "all": {"true"}})
+}
+
+func (s *httpBeads) Deps(ctx context.Context, id string) ([]beads.Dep, error) {
+	query := url.Values{"issue_id": {id}}
+	var edges struct {
+		Items   []beads.Dep `json:"items"`
+		Missing []string    `json:"missing"`
+	}
+	if err := s.request(ctx, http.MethodGet, "/v0/beads/dependencies?"+query.Encode(), nil, &edges); err != nil {
+		return nil, err
+	}
+	if len(edges.Missing) != 0 {
+		return nil, beads.ErrNotFound
+	}
+	return edges.Items, nil
+}
+
+func (s *httpBeads) Blocks(ctx context.Context, id string) ([]beads.Bead, error) {
+	query := url.Values{"direction": {"in"}, "type": {"blocks"}}
+	var related struct {
+		Items []beads.Bead `json:"items"`
+	}
+	err := s.request(ctx, http.MethodGet, issuePath(id)+"/related?"+query.Encode(), nil, &related)
+	return related.Items, err
 }
 
 func (h *harness) useBDWrapper(path string) {
@@ -333,6 +440,88 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 			!changed.Has("applied") || changed.Has("parity") ||
 			!bytes.Contains(changed.Metadata[beads.MetaKey], []byte("guarded HTTP write")) {
 			t.Fatalf("CLI read after HTTP update: %+v", changed)
+		}
+	})
+
+	t.Run("creation and dependencies", func(t *testing.T) {
+		parent, err := server.File(t.Context(), "eric", beads.Spec{Title: "Parent", Type: "epic", Priority: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child, err := server.File(t.Context(), "eric", beads.Spec{
+			Title: "Child", Type: "task", Parent: parent, Priority: 0,
+			Labels: []string{"fixture"}, Acceptance: "- [ ] complete",
+			Deps: []string{first, "discovered-from:" + second},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := cli.Show(t.Context(), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created.Parent != parent || created.Priority != 0 || !created.Has("fixture") ||
+			created.AcceptanceCriteria != "- [ ] complete" {
+			t.Fatalf("CLI read after HTTP create: %+v", created)
+		}
+		gotDeps, err := server.Deps(t.Context(), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDeps, err := cli.Deps(t.Context(), child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertBDReadMatch(t, gotDeps, wantDeps)
+		blocked, err := server.Blocks(t.Context(), first)
+		if err != nil || len(blocked) != 1 || blocked[0].ID != child {
+			t.Fatalf("HTTP blocking dependents = %+v, %v", blocked, err)
+		}
+		children, err := server.Children(t.Context(), parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantChildren, err := cli.Children(t.Context(), parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertBDReadMatch(t, children, wantChildren)
+	})
+
+	t.Run("claims and close", func(t *testing.T) {
+		id, err := server.File(t.Context(), "eric", beads.Spec{
+			Title: "Available", Type: "task", Priority: 2, Labels: []string{"claim-parity"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready, err := server.Ready(t.Context(), []string{"claim-parity"})
+		if err != nil || len(ready) != 1 || ready[0].ID != id {
+			t.Fatalf("HTTP ready = %+v, %v", ready, err)
+		}
+		results := make(chan error, 2)
+		for _, actor := range []string{"worker-a", "worker-b"} {
+			go func() { results <- server.Claim(t.Context(), id, actor) }()
+		}
+		if a, b := <-results, <-results; (a == nil) == (b == nil) {
+			t.Fatalf("expected one successful claim, got %v and %v", a, b)
+		}
+		claimed, err := cli.Show(t.Context(), id)
+		if err != nil || claimed.Assignee == "" || claimed.Status != beads.StatusInProgress {
+			t.Fatalf("CLI read after HTTP claim = %+v, %v", claimed, err)
+		}
+		if err := server.Update(t.Context(), id, "different-worker", beads.Update{Assignee: beads.Ptr("different-worker")}); err == nil {
+			t.Fatal("unguarded HTTP update stole the claim")
+		}
+		if err := server.Close(t.Context(), id, claimed.Assignee, "first close"); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Close(t.Context(), id, claimed.Assignee, "second close"); err != nil {
+			t.Fatal(err)
+		}
+		closed, err := cli.Show(t.Context(), id)
+		if err != nil || closed.Status != beads.StatusClosed || closed.CloseReason != "first close" {
+			t.Fatalf("CLI read after HTTP close = %+v, %v", closed, err)
 		}
 	})
 

@@ -157,14 +157,14 @@ func (h *harness) bead(title, name, content string, labels ...string) string {
 // beadOf is bead with the bead's type.
 func (h *harness) beadOf(typ, title, name, content string, labels ...string) string {
 	h.t.Helper()
-	id, err := h.bd.Create(h.ctx, "eric", title, typ, "2", "test bead", nil)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Title: title, Type: typ, Priority: 2, Description: "test bead",
+		Labels:     append([]string{beads.StageImplement, "size:s"}, labels...),
+		Acceptance: "- [ ] " + name + " holds the new content\n- [ ] nothing else changes",
+	})
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: append([]string{beads.StageImplement, "size:s"}, labels...)}); err != nil {
-		h.t.Fatal(err)
-	}
-	run(h.t, h.repo, "bd", "update", id, "--acceptance", "- [ ] "+name+" holds the new content\n- [ ] nothing else changes")
 	h.files[id] = [2]string{name, content}
 	return id
 }
