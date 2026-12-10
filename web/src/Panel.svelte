@@ -2,9 +2,9 @@
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
   import { markdown } from "./markdown";
-  import { queueCopy, rereads, shown } from "./panel";
+  import { escapeKey, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   let {
     repo,
@@ -151,9 +151,25 @@
   const minutes = (t: string) => Math.max(1, Math.round((now - new Date(t).getTime()) / 60_000));
   const when = (t: string) => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+  // The panel is keyed by its bead, so it mounts again for each one opened.
+  let closer: HTMLButtonElement;
+  onMount(() => closer.focus());
+
+  const textual = (t: EventTarget | null) =>
+    t instanceof HTMLTextAreaElement ||
+    (t instanceof HTMLInputElement && !["radio", "checkbox", "button", "submit", "reset"].includes(t.type)) ||
+    (t instanceof HTMLElement && t.isContentEditable);
+
+  function keydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    const what = escapeKey(textual(e.target), busy, e.repeat);
+    if (what === "blur") (e.target as HTMLElement).blur();
+    else if (what === "close") onclose();
+  }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && !busy && onclose()} />
+<svelte:window onkeydown={keydown} />
 
 {#snippet refs(label: string, list: Ref[])}
   <div class="refs">
@@ -218,7 +234,7 @@
     <span class="meta">
       {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
     </span>
-    <button class="quiet close" onclick={onclose} aria-label="Close">✕</button>
+    <button class="quiet close" bind:this={closer} onclick={onclose} aria-label="Close">✕</button>
   </div>
 
   {#if !view.acts && view.bead}

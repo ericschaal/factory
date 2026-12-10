@@ -70,6 +70,7 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 
 /* The board: Needs you as the main column, and the pipeline rail beside it. */
 main.board { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr); grid-template-rows: minmax(0, 1fr); gap: 20px; padding: 14px 20px; overflow-x: auto; align-items: start; }
+main.board:focus { outline: none; }
 main.board.narrow { margin-inline-end: 440px; }
 .col { border-radius: 8px; padding: 4px 4px 14px; max-height: 100%; overflow-y: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; }
 .col.you h2 { color: var(--alarm); }
