@@ -452,7 +452,7 @@ func TestCodexSeedScript(t *testing.T) {
 		"same":                     {run: signIn("r", then), volume: signIn("v", then), want: signIn("v", then)},
 		"the run refreshed":        {run: signIn("r", later), volume: signIn("v", then), want: signIn("r", later)},
 		"the run's is no sign-in":  {run: "{}", volume: signIn("v", then), want: signIn("v", then)},
-		"no sign-in in the volume": {run: signIn("r", later), err: "sign in to codex"},
+		"no sign-in in the volume": {run: signIn("r", later), err: "sign in with factory login codex"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			auth, home := t.TempDir(), filepath.Join(t.TempDir(), "codex-home")

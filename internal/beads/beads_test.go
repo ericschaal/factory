@@ -85,7 +85,28 @@ func TestShowNotFound(t *testing.T) {
 	}
 }
 
-// TestShowNotFoundRealBD checks the recorded output still matches the
+// TestShowDeps runs Show on a stand-in bd that replays recorded output.
+// testdata/show-dep.json is the stdout of `bd show <id> --json` at bd v1.3.4
+// for a bead that blocks on t-z4r.
+func TestShowDeps(t *testing.T) {
+	rec, err := filepath.Abs("testdata/show-dep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "bd")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat '"+rec+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := (&Client{Bin: bin}).Show(t.Context(), "t-zir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Dep{{DependsOn: "t-z4r", Type: "blocks"}}; !slices.Equal(b.Dependencies, want) {
+		t.Errorf("Show dependencies = %+v, want %+v", b.Dependencies, want)
+	}
+}
+
+// TestShowNotFoundRealBD checks the recorded outputs still match the
 // installed bd.
 func TestShowNotFoundRealBD(t *testing.T) {
 	for _, tool := range []string{"git", "bd"} {
@@ -119,6 +140,17 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	}
 	if ns, err := c.Comments(t.Context(), id); err != nil || len(ns) != 1 || ns[0].Text != "line one\nline two" || ns[0].Author != "eric" {
 		t.Errorf("Comments = %+v, %v", ns, err)
+	}
+	dep, err := c.Create(t.Context(), "eric", "Blocked bead", "task", "2", "why", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.Show(t.Context(), dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Dep{{DependsOn: id, Type: "blocks"}}; !slices.Equal(b.Dependencies, want) {
+		t.Errorf("Show dependencies = %+v, want %+v", b.Dependencies, want)
 	}
 }
 
