@@ -22,34 +22,36 @@
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
 
-  type StripCol = "shaping" | "queued" | "building" | "done" | "later";
+  import { format, parse, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
 
-  const titles: Record<StripCol, string> = {
+  const titles: Record<Stage, string> = {
     shaping: "Shaping",
     queued: "Queued",
     building: "Building",
     done: "Done",
     later: "Later",
   };
-  const flowCols: { col: Exclude<StripCol, "later">; label: string; sub?: string }[] = [
+  const flowCols: { col: Exclude<Stage, "later">; label: string; sub?: string }[] = [
     { col: "shaping", label: "Shaping" },
     { col: "queued", label: "Queued" },
     { col: "building", label: "Building" },
     { col: "done", label: "Done", sub: "last 7 days" },
   ];
 
+  const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
   let failed = $state("");
   let reading = $state(false);
   let live = $state(false);
-  let repo = $state("all");
+  let requestedRepo = $state(initialRoute.repo);
+  const repo = $derived(view?.repos.find((r) => r.name === requestedRepo)?.name ?? "all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
   let noteTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
-  let opened = $state<{ repo: string; id: string } | null>(null);
+  let opened = $state<{ repo: string; id: string } | null>(initialRoute.bead ?? null);
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
-  let picked = $state<StripCol | null>(null);
+  let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let expanded = $state<string[]>([]);
   // The lead's moves on the board, by markKey, until the board shows them.
   let marks = $state<Marks>({});
@@ -58,15 +60,57 @@
   // board, or that bead's card when it was drawn again since, or the board.
   let opener: { el: Element | null; key: string } | null = null;
   let boardEl = $state<HTMLElement>();
+  let closing = false;
 
-  function open(r: string, id: string) {
-    opener = { el: document.activeElement, key: markKey(r, id) };
-    opened = { repo: r, id };
+  function writeRoute(push = false) {
+    const hash = format({
+      key,
+      bead: opened ?? undefined,
+      stage: picked ?? undefined,
+      repo: view ? repo : requestedRepo,
+    });
+    if (push) history.pushState({ boardPanel: true }, "", hash);
+    else history.replaceState(history.state, "", hash);
   }
 
-  async function close() {
-    const back = opener;
-    opened = opener = null;
+  function open(r: string, id: string) {
+    const push = !opened;
+    if (push) opener = { el: document.activeElement, key: markKey(r, id) };
+    opened = { repo: r, id };
+    writeRoute(push);
+  }
+
+  function close() {
+    if (closing) return;
+    if (history.state?.boardPanel) {
+      closing = true;
+      history.back();
+    } else {
+      const previous = opened;
+      opened = null;
+      writeRoute();
+      if (previous) restoreFocus(previous);
+    }
+  }
+
+  function readRoute() {
+    closing = false;
+    const route = parse(location.hash);
+    const previous = opened;
+    opened = route.bead ?? null;
+    droppingStale = false;
+    if (previous && !opened) {
+      writeRoute();
+      restoreFocus(previous);
+    } else {
+      picked = route.stage ?? null;
+      requestedRepo = route.repo;
+    }
+  }
+
+  async function restoreFocus(previous: NonNullable<typeof opened>) {
+    const back = opener ?? { el: null, key: markKey(previous.repo, previous.id) };
+    opener = null;
     await tick();
     const el = back?.el;
     const card = back && document.querySelector(`[data-key="${CSS.escape(back.key)}"]`);
@@ -133,7 +177,11 @@
     es.onopen = () => (live = true);
     es.onerror = () => (live = false);
     es.onmessage = load;
-    return () => es.close();
+    window.addEventListener("popstate", readRoute);
+    return () => {
+      es.close();
+      window.removeEventListener("popstate", readRoute);
+    };
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
@@ -201,9 +249,20 @@
     };
   }
 
-  function pick(col: StripCol) {
-    picked = picked === col ? null : col;
+  function pick(col: Stage) {
+    setStage(picked === col ? null : col);
+  }
+
+  function setStage(stage: Stage | null) {
+    picked = stage;
     droppingStale = false;
+    writeRoute();
+  }
+
+  function setRepo(name: string) {
+    requestedRepo = name === "all" ? undefined : name;
+    droppingStale = false;
+    writeRoute();
   }
 
   function toggleWait(key: string) {
@@ -335,7 +394,7 @@
     {#if view && many}
       <label>
         Repo
-        <select bind:value={repo} onchange={() => (droppingStale = false)}>
+        <select value={repo} onchange={(e) => setRepo(e.currentTarget.value)}>
           <option value="all">All</option>
           {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
         </select>
@@ -467,7 +526,7 @@
             {titles[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
             <span class="count">{counts[picked]}</span>
           </h2>
-          <Button variant="quiet" class="back" onclick={() => (picked = null)}>Overview</Button>
+          <Button variant="quiet" class="back" onclick={() => setStage(null)}>Overview</Button>
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
@@ -510,7 +569,7 @@
         repo={o.repo}
         id={o.id}
         onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
-        onopen={(id) => (opened = { repo: o.repo, id })}
+        onopen={(id) => open(o.repo, id)}
         onclose={close}
         onsaid={say}
         onmove={(s) => moved(o.repo, o.id, s)}

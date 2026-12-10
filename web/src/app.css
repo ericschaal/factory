@@ -117,6 +117,10 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .bead .step.now .bar { background: var(--accent); }
 .bead .step-label { font-size: 11px; line-height: 1.1; color: var(--muted); }
 .bead .step.now .step-label { color: var(--ink); font-weight: 600; }
+.bead .round-dots { display: inline-flex; flex-wrap: wrap; gap: 3px; vertical-align: middle; }
+.bead .round-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.bead .round-dot.changes { background: var(--ask); }
+.bead .rework { margin-top: 4px; color: var(--ask); font-size: 11px; }
 
 .skeleton { background: linear-gradient(90deg, var(--panel), var(--raise), var(--panel)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; border-color: transparent; }
 .bead.skeleton { height: 46px; cursor: default; }
