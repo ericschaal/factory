@@ -125,7 +125,7 @@ func TestE2EEpicOpenWhileChildInCustomStatus(t *testing.T) {
 	}
 	// The panel lists children in bd's built-in statuses only, as it did
 	// when it read them from a list of those statuses.
-	d, err := BoardRepo(h.r).Bead(h.ctx, epic)
+	d, err := BoardRepo(h.r).Bead(h.ctx, epic, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestE2EBoardBeadParentInCustomStatus(t *testing.T) {
 	h.child(kid, epic)
 	run(t, h.repo, "bd", "update", epic, "--status", "in_review")
 
-	d, err := BoardRepo(h.r).Bead(h.ctx, kid)
+	d, err := BoardRepo(h.r).Bead(h.ctx, kid, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

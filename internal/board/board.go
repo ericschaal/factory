@@ -38,8 +38,10 @@ type Repo interface {
 	// Approve is the lead's yes to the risks a shaped bead names, as they
 	// saw it (seen): it then joins the queue on its turn.
 	Approve(ctx context.Context, id, seen string) (string, error)
-	// Bead is one bead in full.
-	Bead(ctx context.Context, id string) (pipeline.BeadDetail, error)
+	// Bead is one bead in full. seen is the bead as the board last read it,
+	// nil when the board holds no read of it: its links and its epic's
+	// title may come from there rather than from a fresh read.
+	Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error)
 	// Answer answers question qid of a bead waiting on the lead: with an
 	// option (choice is its letter or "ok"), or else with text.
 	Answer(ctx context.Context, id, qid, choice, text string) (string, error)
@@ -360,6 +362,26 @@ func (s *Server) refresh(ctx context.Context) {
 	s.mu.Unlock()
 }
 
+// seen is bead id of repo as the snapshot holds it, nil when it holds none.
+func (s *Server) seen(repo, id string) *pipeline.BoardBead {
+	snap, _ := s.current()
+	if snap == nil {
+		return nil
+	}
+	for _, r := range snap.repos {
+		if r.Name != repo {
+			continue
+		}
+		for i := range r.Beads {
+			if r.Beads[i].ID == id {
+				b := r.Beads[i]
+				return &b
+			}
+		}
+	}
+	return nil
+}
+
 // current is the snapshot, nil before the first, and a channel closed when
 // the next one is stored.
 func (s *Server) current() (*snapshot, <-chan struct{}) {
@@ -616,7 +638,7 @@ func (s *Server) bead(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", id, r.URL.Query().Get("repo"))})
 		return
 	}
-	d, err := repo.Bead(r.Context(), id)
+	d, err := repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
 	if err != nil {
 		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
 		return
