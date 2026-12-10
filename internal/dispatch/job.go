@@ -270,7 +270,7 @@ func actionUpdate(act pipeline.Action) beads.Update {
 	case pipeline.HandUp:
 		u.Add = []string{beads.TierAdvanced}
 	case pipeline.Reshape:
-		u.Remove = append([]string{a.Stage, pipeline.Refined}, approvals()...)
+		u.Remove = append([]string{a.Stage, pipeline.Refined}, beads.Settled()...)
 	}
 	return u
 }

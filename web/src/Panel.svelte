@@ -164,6 +164,15 @@
   </div>
 {/snippet}
 
+{#snippet covered(b: Pick<Bead, "covered">)}
+  {#if b.covered?.length}
+    <p class="lede">Its goal already asks for these, so they need no yes:</p>
+    <ul class="risks">
+      {#each b.covered as c (c.risk)}<li>it {c.risk}: goal <code>{c.goal}</code> says “{c.quote}”</li>{/each}
+    </ul>
+  {/if}
+{/snippet}
+
 {#snippet sendButton(label: string, disabled: boolean, onclick: () => void, quiet = false)}
   <button class:secondary={quiet} disabled={busy || disabled} {onclick}>
     {#if busy}<span class="spin" aria-hidden="true"></span>Sending…{:else}{label}{/if}
@@ -222,6 +231,7 @@
         {#each b.risks as r (r)}<li>{r}</li>{/each}
       </ul>
     {/if}
+    {@render covered(b)}
     {#if b.parent}{@render refs("Epic", [{ id: b.parent, title: b.epic ?? "" }])}{/if}
     {#if b.waitsOn?.length}{@render refs("Waits on", b.waitsOn)}{/if}
     {#if b.unlocks?.length}{@render refs("Unlocks", b.unlocks)}{/if}
@@ -347,6 +357,7 @@
         <ul class="risks">
           {#each d.toApprove as r (r)}<li>{r}</li>{/each}
         </ul>
+        {@render covered(d)}
         <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
@@ -365,6 +376,7 @@
             {#each d.risks as r (r)}<li>{r}</li>{/each}
           </ul>
         {/if}
+        {@render covered(d)}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
           {@render sendButton("Queue it", false, () => d && act("queue", () => queue(repo, id, d!.hash ?? "")), !d.needs)}

@@ -388,7 +388,7 @@ func TestCheckPlanParentDep(t *testing.T) {
 	listed := `[{"id":"e-1","title":"An epic","status":"open","issue_type":"epic"},` +
 		`{"id":"b-1","title":"Child bead","status":"open","issue_type":"task","parent":"e-1"},` +
 		`{"id":"b-2","title":"Other bead","status":"open","issue_type":"task"}]`
-	script := "#!/bin/sh\ncat <<'EOF'\n" + listed + "\nEOF\n"
+	script := "#!/bin/sh\nif [ \"$1\" = kv ]; then echo '{\"found\":false}'; exit; fi\ncat <<'EOF'\n" + listed + "\nEOF\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestQueueRequestQueueClearsStaleLabels(t *testing.T) {
 			after.Labels = slices.DeleteFunc(after.Labels, func(l string) bool { return l == args[i] })
 		}
 	}
-	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, approvals()...) {
+	for _, want := range append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, beads.Settled()...) {
 		if !slices.Contains(removed, want) {
 			t.Errorf("removed = %v; missing %q", removed, want)
 		}

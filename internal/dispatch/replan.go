@@ -61,9 +61,9 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 		return setAside(ctx, r, b, s, "The lead set it for later: "+send.Why)
 	}
 	text := send.Answer
-	// The planner's new spec is shaped again, and its risks approved again.
+	// The planner's new spec is shaped again, and its risks settled again.
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Add: []string{beads.Replan},
-		Remove: append([]string{beads.SetAside, pipeline.RefineSent, pipeline.Refined}, approvals()...),
+		Remove: append([]string{beads.SetAside, pipeline.RefineSent, pipeline.Refined}, beads.Settled()...),
 		State:  pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text, Replan: true})}
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while sending; nothing was sent, look again", id)

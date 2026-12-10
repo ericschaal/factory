@@ -53,7 +53,11 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 			byTitle[strings.ToLower(strings.TrimSpace(b.Title))] = e
 		}
 	}
-	return p.Check(byID, byTitle)
+	brief, err := LoadBrief(ctx, r)
+	if err != nil {
+		return err
+	}
+	return errors.Join(p.Check(byID, byTitle), p.CheckCovered(brief))
 }
 
 // ApplyPlan files and grooms a checked plan's beads into the Backlog,
@@ -142,7 +146,8 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	}
 	a.ids[pb.Key] = id
 	w := runrec.Write{Run: a.run, Skill: runrec.SkillPlan, Mode: mode, Model: a.model, Session: a.session,
-		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions}
+		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions,
+		Covered: contract.Recorded(pb.Goal, pb.Covered)}
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 		warnings = append(warnings, id+": a run holds it or its status changed; whether it is ready and the plan's record were not written")
 	} else if err != nil {
@@ -167,7 +172,7 @@ func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec bea
 	if cur.Stage() != "" {
 		return pipeline.State{}, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
 	}
-	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, pipeline.StaleLabels(spec.Labels)); err != nil {
+	if err := r.BD.Edit(ctx, actorDispatcher, pb.ID, spec, pipeline.StaleLabels(cur, spec.Labels)); err != nil {
 		return pipeline.State{}, err
 	}
 	s, err := r.state(ctx, cur)
@@ -218,7 +223,7 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead) (string, error) {
 	// it again.
 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status, Status: beads.StatusOpen,
 		Add:    []string{pipeline.QueueRequest},
-		Remove: append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, approvals()...)}
+		Remove: append([]string{beads.SetAside, beads.Ready, pipeline.Refined, pipeline.RefineSent}, beads.Settled()...)}
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", b.ID)
 	} else if err != nil {

@@ -86,6 +86,10 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err != nil {
 		return nil, nil, err
 	}
+	brief, err := LoadBrief(ctx, r)
+	if err != nil {
+		return nil, nil, err
+	}
 	rh := pipeline.Reviews(s, pr.URL, r.Cfg.Review.MaxRounds)
 	in := contract.ReviewInput{
 		Bead:      contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
@@ -99,7 +103,9 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		NextItem:  rh.NextItem,
 		Answer:    s.Answer,
 		Rules:     rules,
-		Allowed:   beadtype.RiskNames(b.Labels),
+		Allowed:   beadtype.LeadAllowed(b.Labels),
+		Goal:      brief.Goal(pipeline.GoalOf(b)),
+		Covered:   pipeline.CoveredRisks(b, s),
 		Limit:     d.Timeout,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)

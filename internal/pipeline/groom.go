@@ -2,14 +2,19 @@ package pipeline
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
-// StaleLabels are the labels a groom takes off: the ones a plan sets that
-// this plan's labels do not have.
-func StaleLabels(labels []string) []string {
-	replaced := append([]string{"size:s", "size:m", beadtype.TierAdvanced}, beadtype.RiskLabels()...)
+// StaleLabels are the labels a groom of cur takes off: the ones a plan sets
+// that this plan's labels do not have, and the goal cur served when the plan
+// names another.
+func StaleLabels(cur *beadtype.Bead, labels []string) []string {
+	replaced := append(append([]string{"size:s", "size:m", beadtype.TierAdvanced}, beadtype.RiskLabels()...), coveredLabels()...)
+	if GoalOf(cur) != "" && slices.ContainsFunc(labels, func(l string) bool { return strings.HasPrefix(l, GoalPrefix) }) {
+		replaced = append(replaced, GoalPrefix+GoalOf(cur))
+	}
 	return slices.DeleteFunc(replaced, func(l string) bool { return slices.Contains(labels, l) })
 }
 
@@ -33,4 +38,13 @@ func Groom(cur *beadtype.Bead, ready bool, add []string) (status string, remove 
 		}
 	}
 	return status, remove
+}
+
+// coveredLabels are the labels that mark each risk covered by a goal.
+func coveredLabels() []string {
+	var out []string
+	for _, r := range beadtype.Risks {
+		out = append(out, beadtype.CoveredLabel(r.Name))
+	}
+	return out
 }
