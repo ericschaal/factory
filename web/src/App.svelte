@@ -3,9 +3,11 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
+    columnLabels,
     compareBeads,
     compareBuilding,
     compareQueued,
+    dependencyText,
     groupShaping,
     nextToLand,
     orderLater,
@@ -21,29 +23,28 @@
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
+  import { boardTitle, connectionLabel } from "./board-status";
+  import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
 
-  const titles: Record<Stage, string> = {
-    shaping: "Shaping",
-    queued: "Queued",
-    building: "Building",
-    done: "Done",
-    later: "Later",
-  };
-  const flowCols: { col: Exclude<Stage, "later">; label: string; sub?: string }[] = [
-    { col: "shaping", label: "Shaping" },
-    { col: "queued", label: "Queued" },
-    { col: "building", label: "Building" },
-    { col: "done", label: "Done", sub: "last 7 days" },
+  const flowCols: { col: Exclude<Stage, "later">; sub?: string }[] = [
+    { col: "shaping" },
+    { col: "queued" },
+    { col: "building" },
+    { col: "done", sub: "last 7 days" },
   ];
 
   const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
+  const repoBeads = $derived(new Map(view?.repos.map((r) =>
+    [r.name, new Map(r.beads.map((b) => [b.id, b]))],
+  )));
   let failed = $state("");
   let reading = $state(false);
   let live = $state(false);
+  let connected = $state(false);
   let requestedRepo = $state(initialRoute.repo);
   const repo = $derived(view?.repos.find((r) => r.name === requestedRepo)?.name ?? "all");
   let note = $state<{ text: string; bad: boolean } | null>(null);
@@ -53,6 +54,40 @@
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let expanded = $state<string[]>([]);
+  let search = $state("");
+  let searchEl = $state<HTMLInputElement>();
+  const searching = $derived(search.trim() !== "");
+  // Set when `/` closes the panel that covers the search box, so the box
+  // takes focus once the panel has gone.
+  let searchAfterClose = false;
+
+  // A new search shows other beads, so an open bulk-drop confirmation closes.
+  function setSearch(text: string) {
+    search = text;
+    droppingStale = false;
+  }
+
+  function covered(el: HTMLElement): boolean {
+    const r = el.getBoundingClientRect();
+    const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !at || !el.contains(at);
+  }
+
+  function windowKey(e: KeyboardEvent) {
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || inTextField(e.target) || !searchEl) return;
+    e.preventDefault();
+    if (opened && covered(searchEl)) {
+      searchAfterClose = true;
+      close();
+    } else searchEl.focus();
+  }
+
+  function searchKey(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    setSearch("");
+    boardEl?.focus();
+  }
   // The lead's moves on the board, by markKey, until the board shows them.
   let marks = $state<Marks>({});
 
@@ -112,6 +147,11 @@
     const back = opener ?? { el: null, key: markKey(previous.repo, previous.id) };
     opener = null;
     await tick();
+    if (searchAfterClose && searchEl) {
+      searchAfterClose = false;
+      searchEl.focus();
+      return;
+    }
     const el = back?.el;
     const card = back && document.querySelector(`[data-key="${CSS.escape(back.key)}"]`);
     const to = el instanceof HTMLElement && el !== document.body && el.isConnected ? el : card instanceof HTMLElement ? card : boardEl;
@@ -174,7 +214,10 @@
     load();
     // The server says changed once a new board is ready to read.
     const es = new EventSource("/api/events");
-    es.onopen = () => (live = true);
+    es.onopen = () => {
+      live = true;
+      connected = true;
+    };
     es.onerror = () => (live = false);
     es.onmessage = load;
     window.addEventListener("popstate", readRoute);
@@ -185,19 +228,36 @@
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
+  const found = $derived(
+    searching
+      ? shown.map((r) => ({
+          ...r,
+          beads: r.beads.filter((b) => matches(b, search)),
+          goals: r.goals.filter((g) => matches({ id: g.id, title: g.goal }, search)),
+        }))
+      : shown,
+  );
   const many = $derived((view?.repos.length ?? 0) > 1);
   const showRepo = $derived(shown.length > 1);
   const goals = $derived(view ? selectedGoals(view.repos, repo) : []);
-  const counts = $derived(stripCounts(shown.flatMap((r) => r.beads)));
+  const counts = $derived(stripCounts(found.flatMap((r) => r.beads)));
 
   function itemsOf(col: string): Item[] {
-    return shown.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
+    return found.flatMap((r) => r.beads.filter((b) => b.column === col).map((b) => ({ repo: r.name, bead: b })));
   }
 
   const needsYou = $derived(itemsOf("needs-you").sort((a, b) => compareBeads(a.bead, b.bead)));
-  const idleGoals = $derived(
-    shown.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
+  const idleGoalsOf = (repos: typeof shown) =>
+    repos.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal })));
+  const idleGoals = $derived(idleGoalsOf(found));
+  const needsYouCount = $derived(needsYou.length + idleGoals.length);
+  // The tab counts everything that needs the lead, whatever the search hides.
+  const allNeedsYouCount = $derived(
+    shown.reduce((n, r) => n + r.beads.filter((b) => b.column === "needs-you").length, 0) + idleGoalsOf(shown).length,
   );
+  $effect(() => {
+    document.title = boardTitle(allNeedsYouCount);
+  });
   // The goals answered from the board, by repo and id, until the board drops them.
   let answeringGoal = $state<Record<string, boolean>>({});
 
@@ -315,6 +375,7 @@
 {#snippet card({ repo: r, bead }: Item)}
   <BeadCard
     {bead}
+    beads={repoBeads.get(r)}
     repo={showRepo ? r : ""}
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
@@ -339,23 +400,28 @@
   </div>
 {/snippet}
 
+{#snippet empty(hint: string)}
+  <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+{/snippet}
+
 {#snippet shapingList(items: Item[])}
-  {@const grouped = groupShaping(items)}
+  {@const grouped = searching ? { beads: items, groups: [] } : groupShaping(items)}
   {#each grouped.beads as it (it.repo + it.bead.id)}{@render card(it)}{/each}
   {#each grouped.groups as g (g.key)}
     {@const isOpen = expanded.includes(g.key)}
     {@const rel = waitGroupRelation(g, active)}
+    {@const caption = `${g.items.length} wait on ${dependencyText(g.blocker, repoBeads.get(g.repo))}`}
     <div class="wait-group">
       <div class="fold wait-fold" use:trackHover={{ repo: g.repo, id: g.blocker.id }}>
         <Button
           variant="quiet" class="name"
           aria-expanded={isOpen}
-          title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
+          title={caption}
           onclick={() => toggleWait(g.key)}
         >
           <span class="chev" class:shut={!isOpen}>▾</span>
           {#if showRepo}<span class="repo">{g.repo}</span>{/if}
-          <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
+          <span class="trunc">{caption}</span>
           {#if rel}<span class="relation-tag">{relationLabels[rel]}</span>{/if}
         </Button>
         <Button
@@ -371,8 +437,10 @@
       {/if}
     </div>
   {/each}
-  {#if !items.length}<p class="empty-state">Nothing filed. Plan work with factory plan.</p>{/if}
+  {#if !items.length}{@render empty("Nothing filed. Plan work with factory plan.")}{/if}
 {/snippet}
+
+<svelte:window onkeydown={windowKey} />
 
 <header>
   <h1>Factory board</h1>
@@ -391,6 +459,18 @@
     </ul>
   {/if}
   <div class="header-right">
+    {#if key}
+      <input
+        class="search"
+        type="search"
+        placeholder="Filter by title or id  /"
+        aria-label="Filter cards by title or id"
+        aria-keyshortcuts="/"
+        bind:value={() => search, setSearch}
+        bind:this={searchEl}
+        onkeydown={searchKey}
+      />
+    {/if}
     {#if view && many}
       <label>
         Repo
@@ -400,7 +480,7 @@
         </select>
       </label>
     {/if}
-    <span class="live" class:on={live}><span class="dot"></span>{live ? "Live" : "Reconnecting…"}</span>
+    <span class="live" class:on={live}><span class="dot"></span>{connectionLabel(live, connected)}</span>
   </div>
 </header>
 
@@ -438,7 +518,7 @@
           disabled={!view}
           onclick={() => pick(s.col)}
         >
-          <span class="stage-name">{s.label}{#if s.sub} <span class="stage-sub">{s.sub}</span>{/if}</span>
+          <span class="stage-name">{columnLabels[s.col]}{#if s.sub} <span class="stage-sub">{s.sub}</span>{/if}</span>
           {#if view}
             <span class="stage-count">{counts[s.col]}</span>
           {:else}
@@ -463,8 +543,8 @@
   </nav>
 
   <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-    <section class="col you" aria-label="Needs you">
-      <h2>Needs you {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
+    <section class="col you" aria-label={columnLabels["needs-you"]}>
+      <h2>{columnLabels["needs-you"]} {#if view}<span class="count">{needsYouCount}</span>{/if}</h2>
       {#if !view}
         {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
       {:else if needsYou.length || idleGoals.length}
@@ -484,6 +564,8 @@
             </div>
           </div>
         {/each}
+      {:else if searching}
+        {@render empty("")}
       {:else}
         <p class="empty-state">
           Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
@@ -491,7 +573,7 @@
       {/if}
     </section>
 
-    <section class="col rail" aria-label={picked ? titles[picked] : "Pipeline"}>
+    <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"}>
       {#if !view}
         <div class="band">
           <h2>Building</h2>
@@ -509,12 +591,12 @@
         <div class="band">
           <h2>Building <span class="count">{building.length}</span></h2>
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
+          {#if !building.length}{@render empty("Nothing being built")}{/if}
         </div>
         <div class="band">
           <h2>Up next <span class="count">{queued.length}</span></h2>
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
+          {#if !queued.length}{@render empty("Nothing queued")}{/if}
         </div>
         <div class="band">
           <h2>Shaping <span class="count">{shaping.length}</span></h2>
@@ -523,22 +605,22 @@
       {:else}
         <div class="rail-head">
           <h2>
-            {titles[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
+            {columnLabels[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
             <span class="count">{counts[picked]}</span>
           </h2>
           <Button variant="quiet" class="back" onclick={() => setStage(null)}>Overview</Button>
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !building.length}<p class="empty-state">Nothing being built</p>{/if}
+          {#if !building.length}{@render empty("Nothing being built")}{/if}
         {:else if picked === "queued"}
           {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !queued.length}<p class="empty-state">Nothing queued</p>{/if}
+          {#if !queued.length}{@render empty("Nothing queued")}{/if}
         {:else if picked === "shaping"}
           {@render shapingList(shaping)}
         {:else if picked === "done"}
           {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !done.length}<p class="empty-state">Nothing finished in the last 7 days</p>{/if}
+          {#if !done.length}{@render empty("Nothing finished in the last 7 days")}{/if}
         {:else if picked === "later"}
           {@const ordered = orderLater(later)}
           {@const n = ordered.stale.length}
@@ -556,7 +638,7 @@
             </div>
           {/if}
           {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-          {#if !later.length}<p class="empty-state">Nothing set aside</p>{/if}
+          {#if !later.length}{@render empty("Nothing set aside")}{/if}
         {/if}
       {/if}
     </section>
@@ -568,7 +650,8 @@
       <Panel
         repo={o.repo}
         id={o.id}
-        onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
+        onBoard={repoBeads.get(o.repo)?.get(o.id)}
+        beads={repoBeads.get(o.repo)}
         onopen={(id) => open(o.repo, id)}
         onclose={close}
         onsaid={say}

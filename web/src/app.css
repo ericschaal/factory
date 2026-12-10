@@ -22,8 +22,10 @@ code { font-size: 13px; }
 
 header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
 h1 { font-size: 16px; margin: 0; white-space: nowrap; }
-.header-right { margin-inline-start: auto; display: flex; align-items: center; gap: 16px; }
+.header-right { margin-inline-start: auto; max-width: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 16px; }
 label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+input.search { font: inherit; width: 220px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; background: var(--panel); color: var(--ink); }
+input.search::placeholder { color: var(--muted); }
 .live { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .live.on .dot { background: var(--accent); }
@@ -77,7 +79,7 @@ main.board.narrow { margin-inline-end: 440px; }
 h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--soft); margin: 0 0 4px; padding: 0 2px; display: flex; align-items: baseline; gap: 6px; }
 .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .empty-state { color: var(--muted); font-size: 13px; margin: 2px; }
-.inline-link { background: none; border: none; color: var(--ink); font-weight: 500; padding: 0; min-height: 0; display: inline; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.inline-link { overflow-wrap: anywhere; text-align: start; background: none; border: none; color: var(--ink); font-weight: 500; padding: 0; min-height: 0; display: inline; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .inline-link:hover:not(:disabled) { color: var(--accent); text-decoration-color: var(--accent); filter: none; }
 
 /* A tile: the title, priority and goal, one signal, its build bar or dependency cues.
@@ -176,9 +178,11 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 .panel .intro dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .panel .pr { margin: 0; }
 .panel a { color: var(--accent); overflow-wrap: anywhere; }
+.panel .dependency-summary { margin: 0; overflow-wrap: anywhere; }
 .panel .refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .panel .label { color: var(--muted); font-size: 13px; min-width: 58px; }
 .panel .chip { font: inherit; cursor: pointer; background: none; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; min-height: 26px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.panel .chip.with-state { display: inline-flex; align-items: center; gap: 6px; }
 .panel .chip:hover { border-color: var(--accent); color: var(--ink); filter: none; }
 .panel details summary { cursor: pointer; color: var(--soft); }
 .panel .fold { border-top: 1px solid var(--line); padding-top: 10px; display: block; }
@@ -213,6 +217,11 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead { transition: none; } }
 @media (max-width: 900px) { main.board.narrow, .strip.narrow { margin-inline-end: 0; } .panel { width: 100%; } }
+/* Narrow windows: Needs you stacks above the rail, and the board scrolls as one column. */
+@media (max-width: 720px) {
+  main.board { grid-template-columns: 1fr; grid-template-rows: none; overflow-x: hidden; overflow-y: auto; }
+  .col { min-width: 0; max-height: none; overflow: visible; overflow-wrap: anywhere; }
+}
 
 /* A Needs you card's act, joined under its tile. */
 .you-item { display: flex; flex-direction: column; }

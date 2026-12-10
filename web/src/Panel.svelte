@@ -2,7 +2,9 @@
   import Button from "./Button.svelte";
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
+  import { depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
+  import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { onMount, untrack } from "svelte";
@@ -11,6 +13,7 @@
     repo,
     id,
     onBoard,
+    beads,
     onopen,
     onclose,
     onsaid,
@@ -21,6 +24,7 @@
     // The bead as the board last read it, absent when the board does not
     // show it.
     onBoard: Bead | undefined;
+    beads: BeadLookup | undefined;
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did.
@@ -165,14 +169,9 @@
   let closer = $state<HTMLButtonElement>();
   onMount(() => closer?.focus());
 
-  const textual = (t: EventTarget | null) =>
-    t instanceof HTMLTextAreaElement ||
-    (t instanceof HTMLInputElement && !["radio", "checkbox", "button", "submit", "reset"].includes(t.type)) ||
-    (t instanceof HTMLElement && t.isContentEditable);
-
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
-    const what = escapeKey(textual(e.target), busy, e.repeat);
+    const what = escapeKey(inTextField(e.target), busy, e.repeat);
     if (what === "blur") (e.target as HTMLElement).blur();
     else if (what === "close") onclose();
   }
@@ -180,13 +179,24 @@
 
 <svelte:window onkeydown={keydown} />
 
-{#snippet refs(label: string, list: Ref[])}
+{#snippet refs(label: string, list: Ref[], showState = false)}
   <div class="refs">
     <span class="label">{label}</span>
     {#each list as r (r.id)}
-      <button class="chip" onclick={() => onopen(r.id)} title={r.id}>{r.title || r.id}</button>
+      {@const state = showState ? depState(r, beads) : ""}
+      <button class="chip" class:with-state={state} onclick={() => onopen(r.id)} title={r.id}>
+        <span class="trunc">{r.title || r.id}</span>{#if state} <span class="relation-tag">{state}</span>{/if}
+      </button>
     {/each}
   </div>
+{/snippet}
+
+{#snippet dependencies({ waitsOn, unlocks }: Pick<Bead, "waitsOn" | "unlocks">)}
+  {#if waitsOn?.length}
+    <p class="lede dependency-summary">{waitSentence(waitsOn, beads)}</p>
+    {@render refs("Waits on", waitsOn, true)}
+  {/if}
+  {#if unlocks?.length}{@render refs("Unlocks", unlocks, true)}{/if}
 {/snippet}
 
 {#snippet covered(b: Pick<Bead, "covered">)}
@@ -273,8 +283,7 @@
     {/if}
     {@render covered(b)}
     {#if b.parent}{@render refs("Epic", [{ id: b.parent, title: b.epic ?? "" }])}{/if}
-    {#if b.waitsOn?.length}{@render refs("Waits on", b.waitsOn)}{/if}
-    {#if b.unlocks?.length}{@render refs("Unlocks", b.unlocks)}{/if}
+    {@render dependencies(b)}
   {/if}
   {#if failed}
     <div class="read-error bad">
@@ -419,8 +428,7 @@
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {#if d.waitsOn?.length}{@render refs("Waits on", d.waitsOn)}{/if}
-    {#if d.unlocks?.length}{@render refs("Unlocks", d.unlocks)}{/if}
+    {@render dependencies(d)}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}
