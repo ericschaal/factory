@@ -56,6 +56,11 @@ the change suggests. Section 3 decides which findings you keep.
   truly cannot close it and the closer proof holds, the stated gap is the
   evidence and the criterion is met. When it could have been closed, it is
   a `criterion` change whose fix says how to close it.
+- A PR whose checks say a test fails only the way it fails on the base
+  branch, naming the bead that owns it, is judged by "Don't ask: a failure
+  outside the bead" in the same file. Check that the base really fails the
+  same way: then the stated gap is no finding, and the failure is not this
+  bead's to fix. A failure the base does not share is a `bug` change.
 - A criterion exists to serve the bead's purpose. If the PR meets its
   wording in a way that defeats that purpose, that is a finding.
 - When the brief says the criteria were derived in the PR, the bead had

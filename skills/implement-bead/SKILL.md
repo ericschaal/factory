@@ -96,10 +96,11 @@ The brief says why the bead is back:
 - **Review items**, numbered: fix each, or say why not, and answer every one
   by its number in `answers`.
 - **CI failed**, with the end of each failed job's log: fix it. If a check
-  failed for a reason unrelated to your change and looks flaky (it fails on
-  the base branch too, or it tests code your diff does not touch, and the
-  failure is a timeout or race), change nothing and return `flaky` with the
-  checks and your evidence. The dispatcher reruns the failed jobs first and
+  failed for a reason unrelated to your change (it fails the same way on
+  the untouched base branch, or it tests code your diff does not touch and
+  the failure is a timeout or race), change nothing and return `flaky` with
+  the checks and your evidence, naming the bead in the brief's "Known
+  failures" that owns it. The dispatcher reruns the failed jobs first and
   files a bead for the flake only if the rerun passes; if it fails again,
   the bead comes back to you. When the base branch had moved on, the brief
   also says the dispatcher merged it in: run the tests first, since a
@@ -115,9 +116,16 @@ The brief says why the bead is back:
 Run the brief's test command, all of it, until it passes at the head you hand
 over, and give that head's full sha in `tested`. The dispatcher compares it
 with the worktree, so a check you did not run cannot pass as one. Escalate
-instead when the same failure survives a real fix attempt, when it passes
-only with a weakened test, or when it fails for a reason outside the bead
-(a broken base branch); say which.
+instead when the same failure survives a real fix attempt, or when it passes
+only with a weakened test; say which.
+
+A test that fails for a reason outside the bead (the base branch is red, or
+another bead's bug) is never a reason to escalate: read "Don't ask: a failure
+outside the bead" in `../../shared/team-lead.md` (relative to this skill's
+base directory) and do what it says. Hand over the head where the command
+failed only that way, with the gap in `base_fails`; in changes mode, with
+nothing of yours left to commit, return `flaky` for a failed check the base
+shares, or `done` when only review items brought the bead back.
 
 A check or a criterion your container cannot run as it stands is not a
 reason to escalate: read "Don't ask: a check your container cannot run" in
@@ -126,7 +134,8 @@ do what it says.
 
 ## Return the result
 
-- **done**: committed, clean, tests green at `tested`. Give the PR `title`
+- **done**: committed, clean, tests green at `tested` (or failing only the
+  way the base branch does, given in `base_fails`). Give the PR `title`
   when there is no PR yet, a two or three line `summary`, evidence for every
   numbered criterion (or the `derived` ones), and your reversible `choices`.
 - **flaky**: as above; nothing committed.
