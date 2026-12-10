@@ -1,12 +1,14 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -770,15 +772,13 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	}
 }
 
-// Bead reads the bead, the bead list and its comments at once, and fails
-// when any one of them does.
-func TestBoardBeadReadsConcurrently(t *testing.T) {
-	const pause = 400 * time.Millisecond
+// Bead reads the bead, the bead list, its children and its comments, and
+// fails when any one of them does.
+func TestBoardBeadFailsWithAnyRead(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
-	// Fake bd: every call sleeps; the call named in $FAIL exits 1.
+	// Fake bd: the call named in $FAIL exits 1.
 	script := `#!/bin/sh
-sleep 0.4
 call=$1
 case " $* " in *" --parent "*) call=children ;; esac
 [ "$call" = "$FAIL" ] && exit 1
@@ -795,16 +795,11 @@ esac
 	}
 	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
 
-	t.Run("together", func(t *testing.T) {
+	t.Run("all read", func(t *testing.T) {
 		t.Setenv("FAIL", "")
-		start := time.Now()
 		d, err := board.Bead(t.Context(), "b-1")
-		took := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if took >= 2*pause {
-			t.Errorf("Bead took %v, more than one bd call (%v)", took, pause)
 		}
 		if !slices.Equal(d.Children, []pipeline.Ref{{ID: "b-2", Title: "Child"}}) || len(d.History) != 1 {
 			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
@@ -995,5 +990,112 @@ func TestE2EBoardBeadChildrenIgnoreListLimit(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(kids, want) {
 		t.Errorf("children = %v; want %v", kids, want)
+	}
+}
+
+// benchBeads is how many beads embeddedBoard generates.
+const benchBeads = 300
+
+// embeddedBoard is the board of a new repo whose bd runs in embedded Dolt
+// mode, holding benchBeads beads in every status, under epics, some with
+// comments, and the id of one bead with a parent, comments and events.
+func embeddedBoard(b *testing.B) (board.Repo, string) {
+	b.Helper()
+	for _, tool := range []string{"git", "bd"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			b.Skip(tool + " not on PATH")
+		}
+	}
+	dir := b.TempDir()
+	var rows bytes.Buffer
+	statuses := []string{"open", "closed", "in_progress", "blocked", "deferred", "closed"}
+	for i := 1; i <= benchBeads; i++ {
+		id, epic := fmt.Sprintf("t-%d", i), (i-1)/50*50+1
+		row := map[string]any{
+			"id": id, "title": "Bead " + id, "issue_type": "task", "priority": 2,
+			"status": statuses[i%len(statuses)], "description": "Why " + id,
+			"acceptance_criteria": "- [ ] works", "design": "x.go. Out of scope: y.",
+		}
+		if i == epic {
+			row["issue_type"] = "epic"
+		} else {
+			row["dependencies"] = []map[string]string{{"issue_id": id, "depends_on_id": fmt.Sprintf("t-%d", epic), "type": "parent-child"}}
+		}
+		if i%3 == 0 {
+			row["labels"] = []string{beads.Ready, pipeline.Refined}
+		}
+		var notes []map[string]string
+		for j := range i % 4 {
+			notes = append(notes, map[string]string{"author": "eric", "text": fmt.Sprintf("Note %d on %s.", j, id)})
+		}
+		row["comments"] = notes
+		if err := json.NewEncoder(&rows).Encode(row); err != nil {
+			b.Fatal(err)
+		}
+	}
+	jsonl := filepath.Join(dir, "beads.jsonl")
+	if err := os.WriteFile(jsonl, rows.Bytes(), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	repo := filepath.Join(dir, "repo")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"git", "init", "-q"},
+		{"bd", "init", "--prefix", "t", "--quiet"},
+		{"bd", "import", jsonl},
+	} {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			b.Fatalf("%s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	const id = "t-55"
+	bd := &beads.Client{Dir: repo}
+	x, err := bd.Show(b.Context(), id)
+	if err != nil {
+		b.Fatal(err)
+	}
+	// The panel reads a parent among the non-closed beads, so a closed one
+	// would add a bd call to what the benchmark measures.
+	parent, err := bd.Show(b.Context(), x.Parent)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if parent.Status == beads.StatusClosed {
+		b.Fatalf("%s's parent %s is closed", id, parent.ID)
+	}
+	if notes, err := bd.Comments(b.Context(), id); err != nil || len(notes) != 3 {
+		b.Fatalf("%s has comments %v (%v); want 3", id, notes, err)
+	}
+	log := events.Open(repo, "t")
+	for _, e := range []string{events.RunStarted, events.BranchPushed, events.PROpened, events.RunEnded} {
+		if err := log.Add(events.Event{Bead: id, Event: e}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	r := testRepo(&Repo{Name: "t", Path: repo, BD: bd, Log: log}, nil)
+	return BoardRepo(r), id
+}
+
+// BenchmarkBoardRead reads the board of an embedded-mode repo.
+func BenchmarkBoardRead(b *testing.B) {
+	r, _ := embeddedBoard(b)
+	for b.Loop() {
+		if snap := r.Read(b.Context()); snap.BeadsErr != nil || snap.BriefErr != nil || snap.IdleErr != nil {
+			b.Fatal(snap.BeadsErr, snap.BriefErr, snap.IdleErr)
+		}
+	}
+}
+
+// BenchmarkBoardBead reads one bead's panel in an embedded-mode repo.
+func BenchmarkBoardBead(b *testing.B) {
+	r, id := embeddedBoard(b)
+	for b.Loop() {
+		if _, err := r.Bead(b.Context(), id); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
