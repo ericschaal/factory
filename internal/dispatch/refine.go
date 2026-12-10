@@ -99,7 +99,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	if d.planningCount(r) > 0 || !n.Possible() {
 		return nil
 	}
-	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred")
+	all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
 	if err != nil {
 		d.logf("%s: refinement: bd list: %v", r.Name, err)
 		return nil
@@ -174,7 +174,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	fp := pipeline.NotApplied
 	if applied {
 		fp = "unread"
-		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred"); err == nil {
+		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
 			fp = pipeline.Fingerprint(now, slots, briefPrint(brief))
 		}
 	}
@@ -349,6 +349,9 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 	if s := m.Spec; s != nil {
 		// The priority stays until the next tick computes it from the rating.
 		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: cur.Priority}
+		if cur.Has(pipeline.RetroLabel) {
+			u.Text.Description = pipeline.KeepRetroTrail(cur.Description, s.Description)
+		}
 		add, remove := pipeline.RatingLabels(cur, s.Severity, s.Goal)
 		u.Add, u.Remove = append(u.Add, add...), append(u.Remove, remove...)
 		size := "size:" + s.Size

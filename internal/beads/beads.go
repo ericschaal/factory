@@ -10,7 +10,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/sh"
@@ -22,6 +21,7 @@ type (
 	Bead = beadtype.Bead
 	Dep  = beadtype.Dep
 	Spec = beadtype.Spec
+	Note = beadtype.Note
 )
 
 const (
@@ -131,8 +131,12 @@ func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error)
 }
 
 // ListFull is List with every bead's text: description, design and criteria.
-func (c *Client) ListFull(ctx context.Context, status string) ([]Bead, error) {
-	return decode[[]Bead](c.bd(ctx, "list", "--json", "-n", "0", "--status", status))
+func (c *Client) ListFull(ctx context.Context, status, label string) ([]Bead, error) {
+	args := []string{"list", "--json", "-n", "0", "--status", status}
+	if label != "" {
+		args = append(args, "--label", label)
+	}
+	return decode[[]Bead](c.bd(ctx, args...))
 }
 
 // Ready returns unblocked open beads carrying any of the labels, by priority.
@@ -190,13 +194,6 @@ func (c *Client) Claim(ctx context.Context, id, actor string) error {
 func (c *Client) Heartbeat(ctx context.Context, id, actor string) error {
 	_, err := c.bd(ctx, "--actor", actor, "heartbeat", id, "--quiet")
 	return err
-}
-
-// Note is one comment on a bead, as bd shows it.
-type Note struct {
-	Author    string    `json:"author"`
-	Text      string    `json:"text"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // Comments returns a bead's comments, oldest first.

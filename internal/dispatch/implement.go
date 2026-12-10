@@ -418,6 +418,7 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 	for _, b := range all {
 		have[strings.ToLower(b.Title)] = b.ID
 	}
+	ms := d.mergedPRs(r)
 	var ids []string
 	var filed []runrec.Filed
 	for _, s := range specs {
@@ -434,8 +435,10 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 		for _, c := range s.Criteria {
 			fmt.Fprintf(&acc, "- [ ] %s\n", c)
 		}
-		id, err := r.BD.File(ctx, actorDispatcher, beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
-			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}})
+		sp := beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
+			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}}
+		escape := pipeline.Trace(&sp, s.Commit, ms)
+		id, err := r.BD.File(ctx, actorDispatcher, sp)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -443,6 +446,9 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 		filed = append(filed, runrec.Filed{Title: s.Title, ID: id})
 		have[key] = id
 		_ = r.Log.Add(eventFiled(id, s.Title, from))
+		if escape != nil {
+			_ = r.Log.Add(pipeline.EscapeEvent(id, s.Title, *escape))
+		}
 	}
 	return ids, filed, nil
 }
