@@ -223,3 +223,22 @@ func TestRefineDue(t *testing.T) {
 		})
 	}
 }
+
+func TestEndFingerprint(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		applied, outdated bool
+		want              string
+	}{
+		{"applied", true, false, "now"},
+		{"applied, a move skipped on a changed bead", true, true, Outdated},
+		{"applied nothing", false, false, NotApplied},
+		{"applied nothing, outdated", false, true, NotApplied},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EndFingerprint(tt.applied, tt.outdated, "now"); got != tt.want {
+				t.Errorf("EndFingerprint = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

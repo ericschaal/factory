@@ -164,21 +164,17 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 // start another) and the brief as the round read it (so a change made while
 // it ran starts the next), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
-	notice, failure, res, applied := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
+	notice, failure, res, applied, outdated := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
-	// A round that applied nothing (a failure, a limit, a stop) ends without
-	// a fingerprint: the next one starts after the hour even if the backlog
-	// did not change.
-	fp := pipeline.NotApplied
-	if applied {
-		fp = "unread"
-		if now, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
-			fp = pipeline.Fingerprint(now, slots, briefPrint(brief))
+	now := "unread"
+	if applied && !outdated {
+		if all, err := r.BD.ListFull(ctx, "open,in_progress,blocked,deferred", ""); err == nil {
+			now = pipeline.Fingerprint(all, slots, briefPrint(brief))
 		}
 	}
-	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: fp, Time: clock()}
+	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, outdated, now), Time: clock()}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
 	}
@@ -199,26 +195,28 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 // refineRound briefs and runs the agent, repairs a rejected result in the
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
-// last result, and whether a result was applied.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool) {
+// last result, whether a result was applied, and whether a move was skipped
+// on a bead changed since the brief.
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool, bool) {
 	in := contract.RefineInput{Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.QueueRoom(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
-		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false
+		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false, false
 	}
 	for _, b := range append(all, closed...) {
 		in.Titles = append(in.Titles, strings.ToLower(strings.TrimSpace(b.Title)))
 	}
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": in.Brief()}); err != nil {
-		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false
+		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false, false
 	}
 	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
-		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
+		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false, false
 	}
 	var notice *notify.Notice
+	var outdated bool
 	var problem string
 	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
 		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
@@ -229,34 +227,35 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 		if err := out.Check(in); err != nil {
 			return false, err
 		}
-		notice = d.applyRefine(ctx, r, clock, id, in, out, model, session)
+		notice, outdated = d.applyRefine(ctx, r, clock, id, in, out, model, session)
 		return true, nil
 	})
 	switch end {
 	case planningApplied:
-		return notice, "", res, true
+		return notice, "", res, true, outdated
 	case planningLimit:
-		return nil, "", res, false
+		return nil, "", res, false, false
 	case planningStartErr:
-		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false
+		return nil, "Backlog refinement could not start: " + err.Error(), agentrun.Result{}, false, false
 	case planningKilled:
-		return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false
+		return nil, "Backlog refinement stopped: it ran past the timeout, or the dispatcher stopped.", res, false, false
 	default:
-		return nil, "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false
+		return nil, "Backlog refinement failed: " + oneLine(err.Error(), 400) + "\nLog: " + spec.LogPath, res, false, false
 	}
 }
 
 // applyRefine applies a checked result: each move in one guarded write that
 // holds only while the bead is as the brief showed it, then the ideas. It
-// returns the lead's message.
-func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time.Time, id string, in contract.RefineInput, out contract.Refine, model, session string) *notify.Notice {
+// returns the lead's message, and whether a move was skipped because its
+// bead changed since the brief.
+func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time.Time, id string, in contract.RefineInput, out contract.Refine, model, session string) (*notify.Notice, bool) {
 	brief := map[string]contract.BacklogBead{}
 	for _, b := range in.Backlog {
 		brief[b.ID] = b
 	}
 	done := map[string]int{}
 	var ready []string // the beads made ready, for the lead
-	skipped := 0
+	skipped, outdated := 0, false
 	for _, m := range out.Moves {
 		if m.Action == "rate" {
 			if d.rate(ctx, r, id, m) {
@@ -268,6 +267,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		}
 		cur, s, err := r.read(ctx, m.ID)
 		if err != nil || pipeline.Hash(cur) != brief[m.ID].Hash {
+			outdated = outdated || err == nil
 			skipped++
 			continue
 		}
@@ -281,6 +281,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
 			}
+			outdated = outdated || errors.Is(err, beads.ErrGuard)
 			skipped++
 			continue
 		}
@@ -312,7 +313,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 	if skipped > 0 {
 		d.logf("%s: refinement %s skipped %d moves: changed since the brief, or could not be written", r.Name, id, skipped)
 	}
-	return refineMessage(done, ready)
+	return refineMessage(done, ready), outdated
 }
 
 // ideaLabels are a new idea's rating labels.
