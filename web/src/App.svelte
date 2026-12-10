@@ -3,9 +3,11 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
+    columnLabels,
     compareBeads,
     compareBuilding,
     compareQueued,
+    dependencyText,
     groupShaping,
     nextToLand,
     orderLater,
@@ -25,22 +27,18 @@
   import { format, parse, type Stage } from "./route";
   type Item = { repo: string; bead: Bead };
 
-  const titles: Record<Stage, string> = {
-    shaping: "Shaping",
-    queued: "Queued",
-    building: "Building",
-    done: "Done",
-    later: "Later",
-  };
-  const flowCols: { col: Exclude<Stage, "later">; label: string; sub?: string }[] = [
-    { col: "shaping", label: "Shaping" },
-    { col: "queued", label: "Queued" },
-    { col: "building", label: "Building" },
-    { col: "done", label: "Done", sub: "last 7 days" },
+  const flowCols: { col: Exclude<Stage, "later">; sub?: string }[] = [
+    { col: "shaping" },
+    { col: "queued" },
+    { col: "building" },
+    { col: "done", sub: "last 7 days" },
   ];
 
   const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
+  const repoBeads = $derived(new Map(view?.repos.map((r) =>
+    [r.name, new Map(r.beads.map((b) => [b.id, b]))],
+  )));
   let failed = $state("");
   let reading = $state(false);
   let live = $state(false);
@@ -315,6 +313,7 @@
 {#snippet card({ repo: r, bead }: Item)}
   <BeadCard
     {bead}
+    beads={repoBeads.get(r)}
     repo={showRepo ? r : ""}
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
@@ -345,17 +344,18 @@
   {#each grouped.groups as g (g.key)}
     {@const isOpen = expanded.includes(g.key)}
     {@const rel = waitGroupRelation(g, active)}
+    {@const caption = `${g.items.length} wait on ${dependencyText(g.blocker, repoBeads.get(g.repo))}`}
     <div class="wait-group">
       <div class="fold wait-fold" use:trackHover={{ repo: g.repo, id: g.blocker.id }}>
         <Button
           variant="quiet" class="name"
           aria-expanded={isOpen}
-          title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
+          title={caption}
           onclick={() => toggleWait(g.key)}
         >
           <span class="chev" class:shut={!isOpen}>▾</span>
           {#if showRepo}<span class="repo">{g.repo}</span>{/if}
-          <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
+          <span class="trunc">{caption}</span>
           {#if rel}<span class="relation-tag">{relationLabels[rel]}</span>{/if}
         </Button>
         <Button
@@ -438,7 +438,7 @@
           disabled={!view}
           onclick={() => pick(s.col)}
         >
-          <span class="stage-name">{s.label}{#if s.sub} <span class="stage-sub">{s.sub}</span>{/if}</span>
+          <span class="stage-name">{columnLabels[s.col]}{#if s.sub} <span class="stage-sub">{s.sub}</span>{/if}</span>
           {#if view}
             <span class="stage-count">{counts[s.col]}</span>
           {:else}
@@ -463,8 +463,8 @@
   </nav>
 
   <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-    <section class="col you" aria-label="Needs you">
-      <h2>Needs you {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
+    <section class="col you" aria-label={columnLabels["needs-you"]}>
+      <h2>{columnLabels["needs-you"]} {#if view}<span class="count">{needsYou.length + idleGoals.length}</span>{/if}</h2>
       {#if !view}
         {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
       {:else if needsYou.length || idleGoals.length}
@@ -491,7 +491,7 @@
       {/if}
     </section>
 
-    <section class="col rail" aria-label={picked ? titles[picked] : "Pipeline"}>
+    <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"}>
       {#if !view}
         <div class="band">
           <h2>Building</h2>
@@ -523,7 +523,7 @@
       {:else}
         <div class="rail-head">
           <h2>
-            {titles[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
+            {columnLabels[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
             <span class="count">{counts[picked]}</span>
           </h2>
           <Button variant="quiet" class="back" onclick={() => setStage(null)}>Overview</Button>
@@ -568,7 +568,8 @@
       <Panel
         repo={o.repo}
         id={o.id}
-        onBoard={view?.repos.find((r) => r.name === o.repo)?.beads.find((b) => b.id === o.id)}
+        onBoard={repoBeads.get(o.repo)?.get(o.id)}
+        beads={repoBeads.get(o.repo)}
         onopen={(id) => open(o.repo, id)}
         onclose={close}
         onsaid={say}

@@ -5,6 +5,7 @@ import {
   compareBeads,
   compareBuilding,
   compareQueued,
+  depState,
   groupShaping,
   nextToLand,
   orderLater,
@@ -14,6 +15,7 @@ import {
   stageIndex,
   stripCounts,
   waitGroupRelation,
+  waitSentence,
   waitsOnText,
 } from "./graph.ts";
 
@@ -27,19 +29,55 @@ const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   ...over,
 });
 
-test("waitsOnText", () => {
-  assert.deepEqual(waitsOnText(undefined), { lead: "", more: 0 });
-  assert.deepEqual(waitsOnText([]), { lead: "", more: 0 });
-  assert.deepEqual(waitsOnText([{ id: "a", title: "Schema" }]), { lead: "Waits on Schema", more: 0 });
-  assert.deepEqual(
-    waitsOnText([
-      { id: "a", title: "Schema" },
-      { id: "b", title: "API" },
-      { id: "c", title: "Auth" },
-    ]),
-    { lead: "Waits on Schema", more: 2 },
+const schema = { id: "a", title: "Schema" };
+const auth = { id: "b", title: "Auth fix" };
+const missing = { id: "c", title: "API" };
+const deps = new Map([
+  [schema.id, bead(schema.id, { column: "building", stage: "review" })],
+  [auth.id, bead(auth.id, { column: "queued", place: 3 })],
+]);
+
+test("depState looks up the current board state by id", async (t) => {
+  const cases: [string, Partial<Bead> | null, string][] = [
+    ["build", { column: "building", stage: "build" }, "in build"],
+    ["CI", { column: "building", stage: "ci" }, "in CI"],
+    ["review", { column: "building", stage: "review" }, "in review"],
+    ["merge", { column: "building", stage: "merge" }, "in merge"],
+    ["building without a stage", { column: "building" }, "building"],
+    ["queued", { column: "queued", place: 3 }, "queued #3"],
+    ["queued without a place", { column: "queued" }, "queued"],
+    ["shaping", { column: "shaping" }, "shaping"],
+    ["needs you", { column: "needs-you" }, "needs you"],
+    ["later", { column: "later" }, "later"],
+    ["done", { column: "done" }, "done"],
+    ["missing", null, ""],
+  ];
+  for (const [name, fields, expected] of cases) {
+    await t.test(name, () => {
+      const beads = new Map(deps);
+      if (fields) beads.set(missing.id, bead(missing.id, fields));
+      assert.equal(depState(missing, beads), expected);
+    });
+  }
+});
+
+test("waitsOnText names the first blocker and counts the rest", () => {
+  assert.deepEqual(waitsOnText(undefined, deps), { lead: "", more: 0 });
+  assert.deepEqual(waitsOnText([], deps), { lead: "", more: 0 });
+  assert.deepEqual(waitsOnText([schema], deps), { lead: "Waits on Schema · in review", more: 0 });
+  assert.deepEqual(waitsOnText([schema, auth, missing], deps), { lead: "Waits on Schema · in review", more: 2 });
+  assert.deepEqual(waitsOnText([missing, schema], deps), { lead: "Waits on API", more: 1 });
+  assert.deepEqual(waitsOnText([{ id: "x", title: "" }], undefined), { lead: "Waits on x", more: 0 });
+});
+
+test("waitSentence describes one or several blockers and omits missing states", () => {
+  assert.equal(waitSentence(undefined, deps), "");
+  assert.equal(waitSentence([], deps), "");
+  assert.equal(waitSentence([schema], deps), "Starts once 1 bead merges: Schema (in review)");
+  assert.equal(
+    waitSentence([schema, auth, missing], deps),
+    "Starts once 3 beads merge: Schema (in review), Auth fix (queued #3), API",
   );
-  assert.deepEqual(waitsOnText([{ id: "a", title: "" }]), { lead: "Waits on a", more: 0 });
 });
 
 test("compareBeads puts what needs the lead first, then priority, then title", () => {
