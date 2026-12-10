@@ -21,9 +21,8 @@ import (
 	"github.com/ericschaal/factory/internal/schema"
 )
 
-// Backlog refinement: the product owner's second job. When the backlog
-// changes (at most hourly), or when the lead runs `factory refine`, a
-// headless refine-backlog run reads the beads nobody has queued and returns
+// Backlog refinement: the product owner's second job. A headless
+// refine-backlog run reads the beads nobody has queued and returns
 // moves: make one ready, rewrite, defer, close a follow-up, file an idea.
 // The dispatcher checks them whole, then applies each with a guard, skipping
 // a bead that changed since the brief. Its event-log entries are the only
@@ -162,15 +161,13 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 // refine runs one round in the workspace ws, applies it, ends it in the event
 // log with the backlog's fingerprint as it is now (so its own writes do not
 // start another) and the brief as the round read it (so a change made while
-// it ran starts the next), and sends the lead one short message.
+// it ran can trigger another round), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
 	notice, failure, res, applied := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
-	// A round that applied nothing (a failure, a limit, a stop) ends without
-	// a fingerprint: the next one starts after the hour even if the backlog
-	// did not change.
+	// Leave the backlog eligible for a retry when a round applied nothing.
 	fp := pipeline.NotApplied
 	if applied {
 		fp = "unread"
@@ -435,9 +432,8 @@ func refineMessage(done map[string]int, ready []string) *notify.Notice {
 	return n
 }
 
-// RequestRefine asks the dispatcher for a refinement round in r now, skipping
-// the backlog-changed and hourly checks. The round still waits for a free
-// slot, and for a pause or usage limit to end.
+// RequestRefine asks the dispatcher for a manual refinement round in r,
+// even when the backlog is unchanged or the queue is full.
 func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
 	if _, err := ctrl.Update(func(c *config.Control) {
 		if !slices.Contains(c.Refine, r.Name) {
