@@ -28,6 +28,13 @@ func TestReadLastAudit(t *testing.T) {
 		{"after a success: only later merges", []events.Event{
 			merged(1, "a"), {Time: at(2), Event: events.AuditStarted}, {Time: at(3), Event: events.AuditEnded, Detail: "abc123"}, merged(4, "b"),
 		}, "abc123", true, []string{"b"}},
+		{"a merge during the run counts toward the next", []events.Event{
+			merged(1, "a"), {Time: at(2), Event: events.AuditStarted}, merged(3, "b"), {Time: at(4), Event: events.AuditEnded, Detail: "abc123"}, merged(5, "c"),
+		}, "abc123", true, []string{"b", "c"}},
+		{"a merge during a failed run, then a success", []events.Event{
+			merged(1, "a"), {Time: at(2), Event: events.AuditStarted}, merged(3, "b"), {Time: at(4), Event: events.AuditEnded, Detail: AuditFailedDetail("x")},
+			{Time: at(65), Event: events.AuditStarted}, merged(66, "c"), {Time: at(67), Event: events.AuditEnded, Detail: "def456"},
+		}, "def456", true, []string{"c"}},
 		{"a failure keeps the count and the commit", []events.Event{
 			{Time: at(2), Event: events.AuditStarted}, {Time: at(3), Event: events.AuditEnded, Detail: "abc123"}, merged(4, "b"),
 			{Time: at(5), Event: events.AuditStarted}, {Time: at(6), Event: events.AuditEnded, Detail: AuditFailedDetail("no result")}, merged(7, "c"),

@@ -225,4 +225,4 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   round, so it takes a free run slot only after refinement, and never beside
   one. The event log is its only state: `audit.started`, and `audit.ended`
   with the commit it read or why it failed; the merges it counts are the
-  `pr.merged` after the last one it read, and a failed run waits an hour.
+  `pr.merged` since the last run that read one started, and a failed run waits an hour.

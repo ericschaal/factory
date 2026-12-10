@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,26 +36,28 @@ const (
 type LastAudit struct {
 	// Started is when the newest audit started, ended or not.
 	Started time.Time
-	// Commit is the commit the newest successful audit read; Since is when
-	// that audit started, so merges after it count toward the next one.
+	// Commit is the commit the newest successful audit read.
 	Commit string
-	Since  time.Time
 	// OK says the newest audit ended having read its commit. One that
 	// failed, or never ended (a restart), is not OK.
 	OK bool
 	// Merged are the beads merged since the newest successful audit
-	// started, in order.
+	// started, in order: a merge during its run is past the commit it read.
 	Merged []string
+	// atStart is how many of Merged had merged when the newest audit
+	// started.
+	atStart int
 }
 
 // Next is l after e, the next event in the log.
 func (l LastAudit) Next(e events.Event) LastAudit {
 	switch e.Event {
 	case events.AuditStarted:
-		l.Started, l.OK = e.Time, false
+		l.Started, l.OK, l.atStart = e.Time, false, len(l.Merged)
 	case events.AuditEnded:
 		if !strings.HasPrefix(e.Detail, auditFailed) && e.Detail != "" {
-			l.Commit, l.Since, l.OK, l.Merged = e.Detail, l.Started, true, nil
+			l.Commit, l.OK, l.Merged = e.Detail, true, slices.Clone(l.Merged[l.atStart:])
+			l.atStart = 0
 		}
 	case events.PRMerged:
 		if e.Bead != "" {
