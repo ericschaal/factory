@@ -23,9 +23,9 @@ const RefineSent = "refine-sent"
 // ActorRefine files refinement's own ideas, so a later round may close them.
 const ActorRefine = "factory-refine"
 
-// RefineEvery is the least time between two refinement rounds a backlog
-// change starts.
-const RefineEvery = time.Hour
+// RefineRetry is the minimum time from the start of a round that applied
+// nothing to the start of an automatic retry.
+const RefineRetry = time.Hour
 
 // Backlog picks the beads refinement may touch from every open and deferred
 // bead, and says which the factory filed itself (own): a follow-up (it
@@ -207,21 +207,17 @@ func (r RefineNow) Possible() bool {
 	return r.Fetched && !r.Paused && r.FreeSlot && !r.Last.Live(r.Now, r.Timeout)
 }
 
-// RefineDue says whether a round starts now. On a tick whose fetch failed (origin would be stale), paused or with no free slot,
-// never; with one already going, never. Asked for by the
-// lead, yes. Otherwise only when the backlog changed since the last round
-// ended: right away when the round may make work ready, so free slots are
-// filled, else at most once every RefineEvery. After a round that applied
-// nothing, the next waits RefineEvery whatever changed, so a usage limit or
-// a bad answer cannot start a round every tick.
+// RefineDue reports whether a refinement round should start now.
+// Automatic rounds need room in the queue. A round that applied nothing
+// backs off so a usage limit or a bad answer cannot trigger a run every tick.
 func RefineDue(r RefineNow) bool {
 	switch {
 	case !r.Possible():
 		return false
 	case r.Forced:
 		return true
-	case r.Last.Failed():
-		return r.Now.Sub(r.Last.Started) >= RefineEvery
+	case r.Last.Failed() && r.Now.Sub(r.Last.Started) < RefineRetry:
+		return false
 	}
-	return r.Fingerprint != r.Last.Fingerprint && (r.Room > 0 || r.Now.Sub(r.Last.Started) >= RefineEvery)
+	return r.Room > 0 && r.Fingerprint != r.Last.Fingerprint
 }

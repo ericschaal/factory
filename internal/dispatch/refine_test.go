@@ -224,7 +224,6 @@ func TestE2ERefine(t *testing.T) {
 	// frees room; finishing makes sure of it.)
 	h.until("no runs", 20, func() bool { return len(h.d.liveRuns()) == 0 })
 	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
-	// Within the hour: a slot to fill does not wait for it.
 	h.until("a round after the refined bead finished", 5, func() bool { return len(h.refineEvents(events.RefineStarted)) == 3 })
 	h.waitRefine()
 	if !strings.Contains(briefs[len(briefs)-1], "up to 2 beads ready") {

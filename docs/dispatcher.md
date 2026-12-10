@@ -172,10 +172,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   run slot, less those queued or shaped, so a spec is written against main
   as it is when the bead is built
   ([`pipeline.QueueRoom`](../internal/pipeline/autoqueue.go),
-  [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs in a free
-  run slot when the backlog or the brief changed: right away when the queue
-  has room, else at most hourly. `factory refine` starts one now
-  ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). When a due round
+  [`contract.Refine.Check`](../internal/contract/refine.go)). With a full queue, even
+  when a run slot is free, duplicate closes, planner sends, and re-rating
+  queued beads after goal changes wait until a queued bead starts or the
+  lead runs `factory refine` ([`pipeline.RefineDue`](../internal/pipeline/refine.go)). When a due round
   and a new build both want the last free slot they take turns, so at a low
   cap neither starves the other; reviews and changes go before both
   ([`pipeline.TakeTurns`](../internal/pipeline/turn.go)). Each move is one guarded write,
