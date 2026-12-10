@@ -555,3 +555,36 @@ func TestE2ECancelReplanOfHeldBacklogBead(t *testing.T) {
 		t.Errorf("taken back: %s %v; want deferred and set aside, off the planner, without the hold", b.Status, b.Labels)
 	}
 }
+
+// A groom that only takes ready off keeps refinement's check: Not now and
+// Request replan still take the bead.
+func TestE2ERefinedWithoutReadyLaterAndReplan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		move func(h *harness, id, seen string) (string, error)
+		ok   func(b *beads.Bead) bool
+	}{
+		{"not now", func(h *harness, id, seen string) (string, error) { return Later(h.ctx, h.r, id, seen) },
+			func(b *beads.Bead) bool { return b.Status == beads.StatusDeferred && b.Has(beads.SetAside) }},
+		{"request replan", func(h *harness, id, seen string) (string, error) {
+			return RequestReplan(h.ctx, h.r, id, seen, nil, "")
+		}, func(b *beads.Bead) bool { return b.Has(beads.Replan) && !b.Has(pipeline.Refined) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 0, false)
+			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "No longer ready", Type: "task", Description: "why", Priority: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.Refined}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tc.move(h, id, pipeline.Hash(h.show(id))); err != nil {
+				t.Fatal(err)
+			}
+			if b := h.show(id); !tc.ok(b) {
+				t.Errorf("after the move: %s %v", b.Status, b.Labels)
+			}
+		})
+	}
+}
