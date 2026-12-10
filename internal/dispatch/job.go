@@ -284,7 +284,7 @@ func outcome(act pipeline.Action) string {
 		return a.Stage
 	case pipeline.Reshape:
 		return pipeline.ColShaping
-	case pipeline.AlreadyDone:
+	case pipeline.Close:
 		return beads.StatusClosed
 	}
 	return beads.NeedsHuman

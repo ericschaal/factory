@@ -1,6 +1,6 @@
 ---
 name: implement-bead
-description: Implement one factory bead, or rework it after a review, a CI failure or a conflict with the base branch, and return a typed result (done, flaky, reshape, already-done, escalate or advanced). Started by the dispatcher with the path of an implement brief; it runs headless in the bead's worktree, commits there and runs the tests. The dispatcher pushes and opens or updates the PR.
+description: Implement one factory bead, or rework it after a review, a CI failure or a conflict with the base branch, and return a typed result (done, flaky, reshape, already-done, cannot-reproduce, escalate or advanced). Started by the dispatcher with the path of an implement brief; it runs headless in the bead's worktree, commits there and runs the tests. The dispatcher pushes and opens or updates the PR.
 argument-hint: "<brief path>"
 ---
 
@@ -34,6 +34,22 @@ the dispatcher does those from your result, after checking it.
   them that belong to another orchestrator (claiming, closing, syncing,
   pushing) are not yours to follow.
 - **The lead's answer**, when the brief has one, overrides your own reading.
+
+## A bug
+
+When the brief says the bead type is bug, show the bug before you fix it:
+
+1. Follow the bead's `## Steps to Reproduce` on the base branch, before
+   changing anything.
+2. Write a test that reproduces it, and run it: it fails on the base branch,
+   for the reason the bead describes.
+3. Fix the bug at its cause, and run the test again: it passes.
+4. Give both runs in `reproduced` (the test's name and the end of each run's
+   output); the PR body shows them. When no test can show the bug, say why
+   there instead.
+
+If you cannot reproduce the bug, do not guess a fix: return
+`cannot-reproduce` (below), with nothing committed.
 
 ## Change the code
 
@@ -121,6 +137,13 @@ only with a weakened test, or when it fails for a reason outside the bead
   commit SHA, or the file and line, on the base branch that proves it. Do
   not use `already-done` when the base branch only solved a related problem
   a different way, or when only part of the work is done.
+- **cannot-reproduce**: only before a PR is open, for a bug you could not
+  reproduce by following its steps and trying the variations the bead
+  suggests. Give `cannot_reproduce`: what you tried, at which commit, and
+  what happened instead of the bug, so a later report can start from there.
+  The dispatcher closes the bead with it; a later report with new evidence
+  becomes a new bead. Do not use it for a bug you reproduced but could not
+  fix (use `escalate`).
 - **escalate**: only for a goal, scope or risk decision, including when the
   bead's approach turns out not to work or the bead tells you to stop and
   ask the lead; how to build it is yours, recorded in `choices`. If nothing

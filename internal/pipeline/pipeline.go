@@ -130,10 +130,12 @@ type Reshape struct {
 	Reason string
 }
 
-// AlreadyDone: the base branch already does what the bead asks; close the
-// bead with Evidence in its close reason, without opening a PR.
-type AlreadyDone struct {
-	Evidence string
+// Close: close the bead with Reason, without opening a PR, and log
+// bead.closed with Detail: the base branch already does what it asks, or its
+// bug cannot be reproduced.
+type Close struct {
+	Reason string
+	Detail string
 }
 
 // PostMerge: the PR merged; close the bead and clean up.
@@ -170,7 +172,7 @@ func (Move) action()         {}
 func (Escalate) action()     {}
 func (HandUp) action()       {}
 func (Reshape) action()      {}
-func (AlreadyDone) action()  {}
+func (Close) action()        {}
 func (PostMerge) action()    {}
 func (Drop) action()         {}
 func (UpdateBranch) action() {}

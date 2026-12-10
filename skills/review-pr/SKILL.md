@@ -102,6 +102,12 @@ flag". If the restructure does not fit in this PR, escalate.
   fix) has a test that fails when the behaviour breaks. One good test is
   enough; do not ask for coverage. No test was weakened, skipped or deleted
   to get CI green.
+- **A bug PR** (the brief says the bead type is bug) needs a test that fails
+  without the fix and passes with it, and the PR body's Reproduction
+  section shows both runs. Check it: the test must exercise the bug the bead
+  describes, not only the new code. With no such test, ask for one as a
+  `tests` change, unless the PR body says why no test can show this bug and
+  the reason holds.
 - **Rules**: what the repo's written rules require of code, tests, commits,
   the PR body and generated files. For docs and comments, read
   `../../shared/source-of-truth.md` (relative to this skill's base

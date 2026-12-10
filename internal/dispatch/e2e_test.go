@@ -152,7 +152,13 @@ func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 // file creates a bead at stage:implement that writes name with content.
 func (h *harness) bead(title, name, content string, labels ...string) string {
 	h.t.Helper()
-	id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "test bead", nil)
+	return h.beadOf("task", title, name, content, labels...)
+}
+
+// beadOf is bead with the bead's type.
+func (h *harness) beadOf(typ, title, name, content string, labels ...string) string {
+	h.t.Helper()
+	id, err := h.bd.Create(h.ctx, "eric", title, typ, "2", "test bead", nil)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -3286,9 +3292,41 @@ func TestE2EAlreadyDoneClosesWithoutPR(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := count(evs, func(e events.Event) bool {
-		return e.Event == events.BeadClosed && e.Bead == id && e.Detail == "already done"
+		return e.Event == events.BeadClosed && e.Bead == id && e.Detail == pipeline.ClosedAlreadyDone
 	}); n != 1 {
 		t.Errorf("%d bead.closed (already done) events, want 1", n)
+	}
+	h.stateIsRecords(id)
+}
+
+// On cannot-reproduce the dispatcher closes the bug with what was tried in
+// its close reason and opens no PR.
+func TestE2ECannotReproduceClosesWithoutPR(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.beadOf("bug", "List ignores --limit", "a.txt", "a\n")
+	const tried = "ran the steps on main: list --limit 5 prints 5 rows"
+	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		out.Outcome, out.CannotReproduce, out.Tested = contract.OutcomeCannotReproduce, tried, ""
+	}
+	h.until("closed as cannot reproduce", 20, h.closed(id))
+	b := h.show(id)
+	if b.CloseReason != pipeline.CannotReproduceReason(tried) {
+		t.Errorf("CloseReason = %q, want %q", b.CloseReason, pipeline.CannotReproduceReason(tried))
+	}
+	if len(h.gh.prs) != 0 {
+		t.Errorf("opened %d PRs on cannot-reproduce, want 0", len(h.gh.prs))
+	}
+	if h.ws.exists(beadWS(h.r, id)) {
+		t.Errorf("workspace kept after cannot-reproduce, want removed")
+	}
+	evs, err := events.Read(events.Path(h.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(evs, func(e events.Event) bool {
+		return e.Event == events.BeadClosed && e.Bead == id && e.Detail == pipeline.ClosedCannotReproduce
+	}); n != 1 {
+		t.Errorf("%d bead.closed (cannot reproduce) events, want 1", n)
 	}
 	h.stateIsRecords(id)
 }

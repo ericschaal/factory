@@ -1,0 +1,71 @@
+diff --git a/cli/flags.go b/cli/flags.go
+index 6b1d2e0..a93c4f7 100644
+--- a/cli/flags.go
++++ b/cli/flags.go
+@@ -1,18 +1,24 @@
+ package cli
+ 
+-import "strconv"
++import (
++	"strconv"
++	"strings"
++)
+ 
+ // DefaultLimit is how many rows list prints without --limit.
+ const DefaultLimit = 20
+ 
+-// limit returns the value of --limit in args, or DefaultLimit.
++// limit returns the value of --limit in args, given as --limit N or
++// --limit=N, or DefaultLimit.
+ func limit(args []string) (int, error) {
+ 	for i, a := range args {
++		if v, ok := strings.CutPrefix(a, "--limit="); ok {
++			return strconv.Atoi(v)
++		}
+ 		if a == "--limit" && i+1 < len(args) {
+ 			return strconv.Atoi(args[i+1])
+ 		}
+ 	}
+ 	return DefaultLimit, nil
+ }
+diff --git a/cli/flags_test.go b/cli/flags_test.go
+new file mode 100644
+index 0000000..d4e7b21
+--- /dev/null
++++ b/cli/flags_test.go
+@@ -0,0 +1,33 @@
++package cli
++
++import "testing"
++
++func TestLimit(t *testing.T) {
++	cases := []struct {
++		name    string
++		args    []string
++		want    int
++		wantErr bool
++	}{
++		{"none", []string{"list"}, DefaultLimit, false},
++		{"spaced", []string{"list", "--limit", "5"}, 5, false},
++		{"other flags first", []string{"list", "--all", "--limit", "3"}, 3, false},
++		{"bad", []string{"list", "--limit", "x"}, 0, true},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			got, err := limit(c.args)
++			if (err != nil) != c.wantErr {
++				t.Fatalf("limit(%q) error = %v, want error %v", c.args, err, c.wantErr)
++			}
++			if err == nil && got != c.want {
++				t.Errorf("limit(%q) = %d, want %d", c.args, got, c.want)
++			}
++		})
++	}
++}
++
++// TestDefaultLimit pins the default the bead must keep.
++func TestDefaultLimit(t *testing.T) {
++	if DefaultLimit != 20 {
++		t.Errorf("DefaultLimit = %d, want 20", DefaultLimit)
++	}
++}

@@ -164,6 +164,30 @@ func TestImplementCheck(t *testing.T) {
 		{"already-done with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12"}
 		}, "PR #7 is open"},
+		{"bug done with reproduction", "new", moved, func(in *ImplementInput, r *Implement) {
+			in.Bead.Type = "bug"
+			r.Reproduced = "TestLimit fails on main (got 20 rows, want 5) and passes at the head"
+		}, ""},
+		{"bug done without reproduction", "new", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "bug" }, "/reproduced: this bead is a bug"},
+		{"bug done in changes mode without reproduction", "changes", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "bug" }, "/reproduced: this bead is a bug"},
+		{"task done without reproduction", "new", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "task" }, ""},
+		{"cannot-reproduce on a bug", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
+			in.Bead.Type = "bug"
+			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "followed the steps on main at s0; the list paginates"}
+		}, ""},
+		{"cannot-reproduce missing what was tried", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
+			in.Bead.Type = "bug"
+			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "  "}
+		}, "/cannot_reproduce: say what you tried"},
+		{"cannot-reproduce field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.CannotReproduce = "tried" }, "/cannot_reproduce: say what you tried"},
+		{"cannot-reproduce on a task", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
+			in.Bead.Type = "task"
+			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "tried"}
+		}, "only for a bead of type bug"},
+		{"cannot-reproduce with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
+			in.Bead.Type = "bug"
+			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "tried"}
+		}, "PR #7 is open"},
 		{"duplicate discovered", "new", moved, func(_ *ImplementInput, r *Implement) {
 			r.Discovered = []BeadSpec{{Title: "Fix X"}, {Title: "fix x"}}
 		}, "listed twice"},
@@ -273,8 +297,10 @@ func TestPRBodyAndReply(t *testing.T) {
 	in := implementInput("new")
 	r := done(in, "0123456789abcdef")
 	r.Choices = []string{"kept the old name"}
+	r.Reproduced = "TestX fails on main: got 1, want 2\nTestX passes at the head"
 	body := r.PRBody(in, []string{"b-9"})
 	for _, w := range []string{"Bead: b-1 — Do it", "did it", "## Acceptance criteria\n- [x] a — TestA", "## Choices made\n- kept the old name",
+		"## Reproduction\nTestX fails on main: got 1, want 2\nTestX passes at the head\n",
 		"## Filed\nb-9", "`go test ./...`: passed locally at 0123456789ab"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("PR body lacks %q:\n%s", w, body)
@@ -364,6 +390,23 @@ func TestImplementBriefUpdateFromBase(t *testing.T) {
 			}
 			if !strings.Contains(brief, head) || !strings.Contains(brief, c.want) {
 				t.Errorf("brief lacks %q under %q:\n%s", c.want, head, brief)
+			}
+		})
+	}
+}
+
+func TestBriefBeadType(t *testing.T) {
+	briefs := map[string]func(Bead) string{
+		"implement": func(b Bead) string { return ImplementInput{Mode: ModeNew, Bead: b}.Brief() },
+		"review":    func(b Bead) string { return ReviewInput{Bead: b}.Brief() },
+	}
+	for name, brief := range briefs {
+		t.Run(name, func(t *testing.T) {
+			if b := brief(Bead{ID: "b-1", Type: "bug"}); !strings.Contains(b, "- Bead type: bug.\n") {
+				t.Errorf("a bug's brief does not say so:\n%s", b)
+			}
+			if b := brief(Bead{ID: "b-1"}); strings.Contains(b, "Bead type") {
+				t.Errorf("no type, but the brief names one:\n%s", b)
 			}
 		})
 	}

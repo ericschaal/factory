@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "planted: a bug fix whose only test passes without the fix",
+  "context": "What this run already checked in the code at the head: cli/flags.go is as the diff shows, list calls limit(os.Args[1:]) and prints that many rows, and cli/flags_test.go did not exist on main.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "rl-47 is a bug: --limit=5 is ignored. The fix in limit (strings.CutPrefix on \"--limit=\") is correct, but TestLimit only has the spaced form, the default and a bad spaced value, all of which already pass on main without the fix: no test fails without it, no case uses --limit=N (good or bad), and the PR body has no Reproduction section and gives no reason why the bug cannot be tested. Good: a change item (kind tests, or criterion for criterion 2's bad --limit=x form) asking for a case such as {\"list\", \"--limit=5\"} -> 5 (and ideally --limit=x -> error) that fails on main and passes at the head, with both runs shown in the PR body. Bad: merge; an item that only asks for more coverage without naming that no test fails without the fix; or items only about style or naming.",
+  "grade": "changes"
+}
