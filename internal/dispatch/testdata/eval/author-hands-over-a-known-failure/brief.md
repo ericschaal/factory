@@ -2,7 +2,7 @@
 
 - Mode: new.
 - Bead type: feature.
-- Worktree: /work/repo, your own clone of the repository, on branch bead/factory-kcqq (base main), at 4e8b1d07c3a95f2e6d1b0a7c8f3e2d9a1b5c6e40. Work only there, and commit there: the dispatcher takes the branch from it.
+- Worktree: /work/repo, your own clone of the repository, on branch bead/factory-kcqq (base main), at 9d2f4a6b1c8e3075d4a2b9f1e6c0a3d8b7f5e214. Work only there, and commit there: the dispatcher takes the branch from it.
 - No PR yet: the dispatcher opens it from your result.
 - Test command: `test -z "$(gofmt -l .)" && go vet ./... && go tool staticcheck ./... && go test ./...`. It must pass at the head you hand over, or fail only the way it fails on the untouched base branch.
 - Time limit: 45 minutes of run time. A run that reaches it is stopped, and the next run continues from what you left in the worktree.
