@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +129,28 @@ func TestRequested(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := strings.Join(Requested(c.all), ","); got != c.want {
 				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestSetAsideRemoves(t *testing.T) {
+	base := []string{beadtype.Replan, RefineSent, QueueRequest}
+	for _, c := range []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{"not requested", []string{beadtype.Ready, Refined, "risk:security"}, base},
+		{"requested, not shaped", []string{beadtype.Ready, QueueRequest, "risk:security"}, base},
+		{"requested, shaped, no risk", []string{beadtype.Ready, Refined, QueueRequest}, base},
+		{"requested, shaped, risk approved", []string{beadtype.Ready, Refined, QueueRequest, "risk:security", "approved:security"}, base},
+		{"requested, shaped with a risk to approve", []string{beadtype.Ready, Refined, QueueRequest, "risk:security"}, append(slices.Clone(base), Refined)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := beadtype.Bead{ID: "a", Labels: c.labels}
+			if got := SetAsideRemoves(&b); !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
 	}
