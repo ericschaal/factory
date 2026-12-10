@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -102,32 +103,44 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 }
 
 // Bead is one bead in full, with its history: its events and comments,
-// newest first.
+// newest first. It reads the non-closed beads, which hold every link
+// BeadLinks draws, and only this bead's children and events, not the
+// closed beads or the rest of the log.
 func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, error) {
 	var (
-		x                                *beads.Bead
-		s                                pipeline.State
-		all                              []beads.Bead
-		notes                            []beads.Note
-		evs                              []events.Event
-		readErr, listErr, noteErr, evErr error
-		wg                               sync.WaitGroup
+		x                                        *beads.Bead
+		s                                        pipeline.State
+		open, kids                               []beads.Bead
+		notes                                    []beads.Note
+		evs                                      []events.Event
+		readErr, listErr, kidErr, noteErr, evErr error
+		wg                                       sync.WaitGroup
 	)
 	wg.Go(func() { x, s, readErr = b.read(ctx, id) })
-	wg.Go(func() { all, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "") })
+	wg.Go(func() { open, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred", "") })
+	wg.Go(func() { kids, kidErr = b.BD.Children(ctx, id) })
 	wg.Go(func() { notes, noteErr = b.BD.Comments(ctx, id) })
-	wg.Go(func() { evs, evErr = events.Read(events.Path(b.Path)) })
+	wg.Go(func() { evs, evErr = events.ReadBead(events.Path(b.Path), id) })
 	wg.Wait()
-	if err := errors.Join(readErr, listErr, noteErr, evErr); err != nil {
+	if err := errors.Join(readErr, listErr, kidErr, noteErr, evErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
-	titles := map[string]string{}
-	var children []pipeline.Ref
-	for _, o := range all {
-		titles[o.ID] = o.Title
-		if o.Parent == id {
-			children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
+	parent := ""
+	if x.Parent != "" {
+		if i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == x.Parent }); i >= 0 {
+			parent = open[i].Title
+		} else {
+			switch p, err := b.BD.Show(ctx, x.Parent); {
+			case err == nil:
+				parent = p.Title
+			case !errors.Is(err, beads.ErrNotFound):
+				return pipeline.BeadDetail{}, err
+			}
 		}
+	}
+	var children []pipeline.Ref
+	for _, o := range kids {
+		children = append(children, pipeline.Ref{ID: o.ID, Title: o.Title})
 	}
 	now := time.Now()
 	dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(id, events.DropFailed)
@@ -135,8 +148,8 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	if col == "" {
 		col = pipeline.ColDone
 	}
-	d := pipeline.Detail(x, col, s, now, func(id string) string { return titles[id] })
-	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, all)
+	d := pipeline.Detail(x, col, s, now, func(string) string { return parent })
+	d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, open)
 	d.Children = children
 	if dropFailed {
 		d.DropFailed = true
@@ -144,9 +157,7 @@ func (b boardRepo) Bead(ctx context.Context, id string) (pipeline.BeadDetail, er
 	}
 	var es []pipeline.Entry
 	for _, e := range evs {
-		if e.Bead == id {
-			es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
-		}
+		es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
 	}
 	var cs []pipeline.Entry
 	for _, n := range notes {

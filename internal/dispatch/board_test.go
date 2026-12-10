@@ -771,7 +771,8 @@ func TestBoardBeadReadsConcurrently(t *testing.T) {
 sleep 0.4
 [ "$1" = "$FAIL" ] && exit 1
 case "$1" in
-  list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"},{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
+  children) echo '[{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
   comments) echo '[{"id":1,"issue_id":"b-1","author":"eric","text":"hello","created_at":"2026-12-08T08:00:00Z"}]' ;;
   *) exit 1 ;;
@@ -797,11 +798,151 @@ esac
 			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
 		}
 	})
-	for _, call := range []string{"show", "list", "comments"} {
+	for _, call := range []string{"show", "list", "children", "comments"} {
 		t.Run(call+" fails", func(t *testing.T) {
 			t.Setenv("FAIL", call)
 			if _, err := board.Bead(t.Context(), "b-1"); err == nil {
 				t.Errorf("no error when bd %s fails", call)
+			}
+		})
+	}
+}
+
+// A bead's panel reads only non-closed beads, its own children and its own
+// events, and shows the same links, children, parent and history as one read
+// from every bead and the whole log.
+func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
+	h := newHarness(t, 1, false)
+	board := BoardRepo(h.r)
+	file := func(title, typ, parent string, deps ...string) string {
+		t.Helper()
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+			Title: title, Type: typ, Description: "why", Acceptance: "- [ ] ok",
+			Design: "x.go. Out of scope: y.", Priority: 2, Parent: parent, Deps: deps,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	closeBead := func(id string) {
+		t.Helper()
+		if err := h.bd.Close(h.ctx, id, "eric", "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epic := file("Epic", "epic", "")
+	shipped := file("Shipped child", "task", epic)
+	closeBead(shipped)
+	open := file("Open child", "task", epic)
+	waiter := file("Waiter", "task", "", open)
+	doneEpic := file("Done epic", "epic", "")
+	doneChild := file("Done child", "task", doneEpic)
+	closeBead(doneChild)
+	closeBead(doneEpic)
+	for _, e := range []events.Event{
+		{Bead: open, Event: events.CIFailed},
+		{Bead: waiter, Event: events.BeadUnreadied, Detail: open},
+		{Bead: doneChild, Event: events.BeadClosed},
+	} {
+		if err := h.r.Log.Add(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.bd.Comment(h.ctx, open, "eric", "a note"); err != nil {
+		t.Fatal(err)
+	}
+
+	// full is the panel as read from every bead and the whole log.
+	full := func(id string) pipeline.BeadDetail {
+		t.Helper()
+		all, err := h.bd.List(h.ctx, "open,in_progress,blocked,deferred,closed", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := events.Read(events.Path(h.repo))
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes, err := h.bd.Comments(h.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d pipeline.BeadDetail
+		for _, o := range all {
+			if o.ID == id && o.Parent != "" {
+				d.Parent = &pipeline.Ref{ID: o.Parent}
+			}
+			if o.Parent == id {
+				d.Children = append(d.Children, pipeline.Ref{ID: o.ID, Title: o.Title})
+			}
+		}
+		for _, o := range all {
+			if d.Parent != nil && o.ID == d.Parent.ID {
+				d.Parent.Title = o.Title
+			}
+		}
+		d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, all)
+		var es, cs []pipeline.Entry
+		for _, e := range evs {
+			if e.Bead == id {
+				es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
+			}
+		}
+		for _, n := range notes {
+			cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
+		}
+		d.History = pipeline.History(es, cs)
+		return d
+	}
+	refs := func(rs []pipeline.Ref) []pipeline.Ref {
+		return slices.SortedFunc(slices.Values(rs), func(a, b pipeline.Ref) int { return strings.Compare(a.ID, b.ID) })
+	}
+	cases := []struct {
+		name, id, parent string
+		children         []string
+		waitsOn, unlocks int
+		history          int
+	}{
+		{"open bead", open, "Epic", nil, 0, 1, 2},
+		{"bead that waits", waiter, "", nil, 1, 0, 1},
+		{"closed bead under a closed epic", doneChild, "Done epic", nil, 0, 0, 1},
+		{"epic with a closed child", epic, "", []string{shipped, open}, 0, 0, 0},
+		{"closed epic", doneEpic, "", []string{doneChild}, 0, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := board.Bead(h.ctx, c.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := full(c.id)
+			if got.Parent == nil && c.parent != "" || got.Parent != nil && got.Parent.Title != c.parent {
+				t.Errorf("parent = %+v; want title %q", got.Parent, c.parent)
+			}
+			if fmt.Sprint(got.Parent) != fmt.Sprint(want.Parent) {
+				t.Errorf("parent = %+v; full read %+v", got.Parent, want.Parent)
+			}
+			var kids []string
+			for _, r := range got.Children {
+				kids = append(kids, r.ID)
+			}
+			slices.Sort(kids)
+			slices.Sort(c.children)
+			if !slices.Equal(kids, c.children) {
+				t.Errorf("children = %v; want %v", kids, c.children)
+			}
+			if !slices.Equal(refs(got.Children), refs(want.Children)) {
+				t.Errorf("children = %+v; full read %+v", got.Children, want.Children)
+			}
+			if len(got.WaitsOn) != c.waitsOn || len(got.Unlocks) != c.unlocks {
+				t.Errorf("waits on %+v, unlocks %+v; want %d and %d", got.WaitsOn, got.Unlocks, c.waitsOn, c.unlocks)
+			}
+			if !slices.Equal(got.WaitsOn, want.WaitsOn) || !slices.Equal(got.Unlocks, want.Unlocks) {
+				t.Errorf("waits on %+v, unlocks %+v; full read %+v, %+v", got.WaitsOn, got.Unlocks, want.WaitsOn, want.Unlocks)
+			}
+			if len(got.History) != c.history || !slices.Equal(got.History, want.History) {
+				t.Errorf("history = %+v; full read %+v, want %d entries", got.History, want.History, c.history)
 			}
 		})
 	}
