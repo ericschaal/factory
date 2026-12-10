@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "./Button.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
@@ -139,18 +140,18 @@
     shown.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal }))),
   );
   // The goals answered from the board, by repo and id, until the board drops them.
-  let answeringGoal = $state<string[]>([]);
+  let answeringGoal = $state<Record<string, boolean>>({});
 
   async function goalAnswer(r: string, g: Goal, done: boolean) {
     const k = r + "/" + g.id;
-    answeringGoal = [...answeringGoal, k];
+    answeringGoal[k] = done;
     let res: Result;
     try {
       res = await answerGoal(r, g.id, done);
     } catch (e) {
       res = { error: String(e) };
     }
-    answeringGoal = answeringGoal.filter((x) => x !== k);
+    delete answeringGoal[k];
     say(res.message ?? res.error ?? "", !!res.error);
     if (!res.error) load();
   }
@@ -247,8 +248,8 @@
         class:related-unlocks={rel === "unlocks"}
         class:dim={rel === "dim"}
       >
-        <button
-          class="quiet name"
+        <Button
+          variant="quiet" class="name"
           aria-expanded={isOpen}
           title={`${g.items.length} wait on ${g.blocker.title || g.blocker.id}`}
           onclick={() => toggleWait(g.key)}
@@ -260,12 +261,12 @@
           <span class="chev" class:shut={!isOpen}>▾</span>
           {#if showRepo}<span class="repo">{g.repo}</span>{/if}
           <span class="trunc">{g.items.length} wait on {g.blocker.title || g.blocker.id}</span>
-        </button>
-        <button
-          class="quiet"
+        </Button>
+        <Button
+          variant="quiet"
           aria-label="Open {g.blocker.title || g.blocker.id}"
           onclick={() => open(g.repo, g.blocker.id)}
-        >Open</button>
+        >Open</Button>
       </div>
       {#if isOpen}
         <div class="wait-items">
@@ -319,7 +320,7 @@
   {#if note}
     <p class="banner" class:bad={note.bad} role="status">
       <span>{note.text}</span>
-      <button class="quiet" onclick={() => (note = null)} aria-label="Dismiss">✕</button>
+      <Button variant="quiet" onclick={() => (note = null)} aria-label="Dismiss">✕</Button>
     </p>
   {/if}
 
@@ -327,9 +328,8 @@
     <div class="flow">
       {#each flowCols as s, i (s.col)}
         {#if i > 0}<span class="arrow" aria-hidden="true">→</span>{/if}
-        <button
-          class="stage-btn"
-          class:active={picked === s.col}
+        <Button
+          class={["stage-btn", { active: picked === s.col }]}
           aria-pressed={picked === s.col}
           disabled={!view}
           onclick={() => pick(s.col)}
@@ -340,12 +340,11 @@
           {:else}
             <span class="skeleton num-skel" aria-hidden="true"></span>
           {/if}
-        </button>
+        </Button>
       {/each}
     </div>
-    <button
-      class="stage-btn later-btn"
-      class:active={picked === "later"}
+    <Button
+      class={["stage-btn later-btn", { active: picked === "later" }]}
       aria-pressed={picked === "later"}
       disabled={!view}
       onclick={() => pick("later")}
@@ -356,7 +355,7 @@
       {:else}
         <span class="skeleton num-skel" aria-hidden="true"></span>
       {/if}
-    </button>
+    </Button>
   </nav>
 
   <main class="board" class:narrow={opened} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
@@ -367,7 +366,7 @@
       {:else if needsYou.length || idleGoals.length}
         {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
         {#each idleGoals as it (it.repo + "/" + it.goal.id)}
-          {@const busy = answeringGoal.includes(it.repo + "/" + it.goal.id)}
+          {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
           <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
             <p class="head-row">
               {#if showRepo}<span class="repo">{it.repo}</span>{/if}
@@ -376,14 +375,14 @@
             <p class="title">{it.goal.goal}</p>
             <p class="why">Its work has all closed, and none was filed for a week.</p>
             <div class="actions">
-              <button disabled={busy} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</button>
-              <button class="quiet" disabled={busy} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</button>
+              <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
+              <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
             </div>
           </div>
         {/each}
       {:else}
         <p class="calm">
-          Nothing needs you{#if next} — next to {next.kind}: <button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</button>{:else}.{/if}
+          Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
         </p>
       {/if}
     </section>
@@ -423,7 +422,7 @@
             {titles[picked]}{#if picked === "done"} <span class="sub">last 7 days</span>{/if}
             <span class="count">{counts[picked]}</span>
           </h2>
-          <button class="quiet back" onclick={() => (picked = null)}>Overview</button>
+          <Button variant="quiet" class="back" onclick={() => (picked = null)}>Overview</Button>
         </div>
         {#if picked === "building"}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
@@ -444,11 +443,11 @@
               {#if droppingStale}
                 <p>Close {n} {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
                 <div class="actions">
-                  <button class="warn" disabled={busyStale} onclick={() => dropStale(ordered.stale)}>{busyStale ? "Sending…" : `Drop ${n}`}</button>
-                  <button class="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</button>
+                  <Button variant="danger" loading={busyStale} onclick={() => dropStale(ordered.stale)}>Drop {n}</Button>
+                  <Button variant="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</Button>
                 </div>
               {:else}
-                <button class="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</button>
+                <Button variant="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</Button>
               {/if}
             </div>
           {/if}

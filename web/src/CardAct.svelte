@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "./Button.svelte";
   import { answer, approve, drop, later, queue, type Bead, type Result } from "./api";
   import { cardAct } from "./card";
   import { markdown } from "./markdown";
@@ -16,7 +17,7 @@
     // A move on it is out or answered: the card shows the mark instead.
     moving: boolean;
     // Makes the move and marks the card while it goes.
-    onact: (what: Act, call: () => Promise<Result>) => void;
+    onact: (what: Act, call: () => Promise<Result>) => Promise<void>;
     onopen: () => void;
   } = $props();
 
@@ -26,15 +27,26 @@
   // picks another for that same question.
   let picked = $state<{ id: string; letter: string } | null>(null);
   let denying = $state(false);
+  let pending = $state<Act | null>(null);
+
+  async function move(what: Act, call: () => Promise<Result>) {
+    pending = what;
+    try {
+      await onact(what, call);
+    } finally {
+      if (what === "deny") denying = false;
+      pending = null;
+    }
+  }
 </script>
 
-{#if act.kind !== "none" && !moving}
+{#if act.kind !== "none" && (!moving || pending !== null)}
   <div class="card-act" role="group" aria-label="Act on {bead.title}">
     {#if act.kind === "answer"}
       {@const q = act.question}
       {@const pick = picked?.id === q.id ? picked.letter : q.pick}
       <p class="ask">{@html markdown(q.ask, true)}</p>
-      <fieldset>
+      <fieldset disabled={pending !== null}>
         <legend class="sr">Your answer</legend>
         {#each q.options as o (o.letter)}
           <label class="option" class:on={pick === o.letter}>
@@ -45,15 +57,15 @@
         {/each}
       </fieldset>
       <div class="actions">
-        <button onclick={() => onact("send", () => answer(repo, bead.id, q.id, pick))}>Send</button>
-        <button class="quiet" onclick={onopen}>Something else…</button>
+        <Button loading={pending === "send"} disabled={pending !== null} onclick={() => move("send", () => answer(repo, bead.id, q.id, pick))}>Send</Button>
+        <Button variant="quiet" disabled={pending !== null} onclick={onopen}>Something else…</Button>
       </div>
     {:else if act.kind === "approve"}
       {#if denying}
         <p>Deny drops “{bead.title}” and stops all work on it.</p>
         <div class="actions">
-          <button class="warn" onclick={() => ((denying = false), onact("deny", () => drop(repo, bead)))}>Deny</button>
-          <button class="quiet" onclick={() => (denying = false)}>Keep it</button>
+          <Button variant="danger" loading={pending === "deny"} disabled={pending !== null} onclick={() => move("deny", () => drop(repo, bead))}>Deny</Button>
+          <Button variant="quiet" disabled={pending !== null} onclick={() => (denying = false)}>Keep it</Button>
         </div>
       {:else}
         <p>Approving lets it:</p>
@@ -61,17 +73,17 @@
           {#each act.risks as r (r)}<li>{r}</li>{/each}
         </ul>
         <div class="actions">
-          <button onclick={() => onact("approve", () => approve(repo, bead.id, seen))}>Approve</button>
-          <button class="quiet" onclick={() => (denying = true)}>Deny</button>
+          <Button loading={pending === "approve"} disabled={pending !== null} onclick={() => move("approve", () => approve(repo, bead.id, seen))}>Approve</Button>
+          <Button variant="quiet" disabled={pending !== null} onclick={() => (denying = true)}>Deny</Button>
         </div>
       {/if}
     {:else if act.kind === "queue"}
       <div class="actions">
-        <button onclick={() => onact("queue", () => queue(repo, bead.id, seen))}>Queue it</button>
-        {#if act.later}<button class="quiet" onclick={() => onact("later", () => later(repo, bead.id, seen))}>Not now</button>{/if}
+        <Button loading={pending === "queue"} disabled={pending !== null} onclick={() => move("queue", () => queue(repo, bead.id, seen))}>Queue it</Button>
+        {#if act.later}<Button variant="quiet" loading={pending === "later"} disabled={pending !== null} onclick={() => move("later", () => later(repo, bead.id, seen))}>Not now</Button>{/if}
       </div>
     {:else}
-      <div class="actions"><button class="secondary" onclick={onopen}>{act.label}</button></div>
+      <div class="actions"><Button variant="secondary" disabled={pending !== null} onclick={onopen}>{act.label}</Button></div>
     {/if}
   </div>
 {/if}
