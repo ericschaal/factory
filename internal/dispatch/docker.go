@@ -322,6 +322,9 @@ func imageName(r *Repo) string {
 	return strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
 }
 
+// Image is the image r's runs use, built if it is not yet (image).
+func (w *DockerWorkspace) Image(ctx context.Context, r *Repo) (string, error) { return w.image(ctx, r) }
+
 // image is the image r's runs use, built (docker's layer cache makes a
 // rebuild cheap) once per head of r's default branch: from the repo's recipe
 // there, or the factory's default image. The recipe and its build context

@@ -15,7 +15,8 @@
 //	factory board             serve the board on this machine: every bead by state; act on one from it
 //	factory refine [repo]     a backlog refinement round now
 //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
-//	factory doctor            check that docker keeps agent runs off the host and the LAN
+//	factory doctor            check that docker keeps agent runs off the host and the LAN, and the sign-ins
+//	factory login claude|agy|codex  sign a provider's CLI in for agent runs (--status: only check)
 //	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
 package main
 
@@ -48,7 +49,8 @@ type cli struct {
 	Board   boardCmd   `cmd:"" help:"Serve the board on this machine until you stop it: every bead by state, live; act on one from it."`
 	Refine  refineCmd  `cmd:"" help:"Ask for a backlog refinement round now."`
 	Beads   beadsCmd   `cmd:"" help:"The product owner's door to bd."`
-	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here."`
+	Doctor  doctorCmd  `cmd:"" help:"Check that docker can run agents safely here, and that the providers you use are signed in."`
+	Login   loginCmd   `cmd:"" help:"Sign a provider's CLI in for agent runs: claude, agy or codex. Ctrl-C cancels."`
 	Hook    hookCmd    `cmd:"" hidden:"" help:"Hooks the agent CLIs run."`
 	MCP     mcpCmd     `cmd:"" name:"mcp" hidden:"" help:"The planner's door to one repo's beads and GitHub, as an MCP server on stdio."`
 }

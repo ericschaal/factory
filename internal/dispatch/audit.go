@@ -22,9 +22,6 @@ import (
 // event-log entries are its only record: audit.started, and audit.ended
 // with the commit it read or why it failed.
 
-// auditStatuses is every status an audit bead may be in.
-const auditStatuses = "open,in_progress,blocked,deferred,closed"
-
 // maybeAudit starts an audit when one is due (pipeline.AuditDue), after
 // the tick's starts and refinement, so it takes a slot only nothing else
 // wanted.
@@ -49,7 +46,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	if !n.Possible() || len(n.Last.Merged) < pipeline.AuditMerges {
 		return
 	}
-	own, err := r.BD.ListFull(ctx, auditStatuses, pipeline.AuditLabel)
+	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
 	if err != nil {
 		d.logf("%s: audit: bd list: %v", r.Name, err)
 		return

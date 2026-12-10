@@ -214,7 +214,7 @@ func replanInput(ctx context.Context, r *Repo, id string) (contract.ReplanInput,
 		Labels:      slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return l == beads.Replan }),
 		Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
 		Questions: s.Planning, Answer: s.Answer, Round: s.PlanRounds}
-	all, err := r.BD.List(ctx, "open,in_progress,blocked,deferred,closed", "")
+	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		return in, err
 	}

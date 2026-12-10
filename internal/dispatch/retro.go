@@ -37,9 +37,6 @@ type RetroBacklog interface {
 	Comment(ctx context.Context, id, actor, text string) error
 }
 
-// retroStatuses is every status a retro bead may be in.
-const retroStatuses = "open,in_progress,blocked,deferred,closed"
-
 // retroState is the retro's in-memory pacing: whether one is going, and when
 // to look again. It is only a cache of what GitHub says (the newest marker),
 // so a restart costs one read.
@@ -147,7 +144,7 @@ func (d *Dispatcher) retroBacklog(target *Repo) RetroBacklog {
 // readRetroBeads reads the retro's beads in the target's backlog, with the
 // comments that may hold its markers.
 func (d *Dispatcher) readRetroBeads(ctx context.Context, bl RetroBacklog, now time.Time) ([]pipeline.RetroBead, time.Time, error) {
-	list, err := bl.ListFull(ctx, retroStatuses, pipeline.RetroLabel)
+	list, err := bl.ListFull(ctx, beads.StatusAll, pipeline.RetroLabel)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("retro beads: %w", err)
 	}
