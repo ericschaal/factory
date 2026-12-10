@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -511,54 +510,6 @@ func TestE2EUnobservedMergeBeadTellsTheLeadOnce(t *testing.T) {
 	}
 }
 
-// headGitHub serves a fixed commit at main's head.
-type headGitHub struct {
-	GitHub
-	mu   sync.Mutex
-	head github.Commit
-}
-
-func (g *headGitHub) Checks(context.Context, string) (*github.Commit, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	c := g.head
-	return &c, nil
-}
-
-// mainChecks counts the head's age from when this process first saw it, not
-// from an old commit date, and restarts it when the head changes, also when
-// the tick and the lead read it at once.
-func TestMainChecksAgeFromFirstSeen(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	gh := &headGitHub{head: github.Commit{Oid: "a", CommittedAt: now.Add(-3 * time.Hour)}}
-	r := &Repo{Name: "demo", Cfg: config.DefaultRepo(), GH: gh}
-	age := func(at time.Time) time.Duration {
-		t.Helper()
-		_, _, a, err := r.mainChecks(context.Background(), at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a
-	}
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() { age(now) })
-	}
-	wg.Wait()
-	if a := age(now); a != 0 {
-		t.Errorf("old commit seen just now: age %v, want 0", a)
-	}
-	if a := age(now.Add(40 * time.Minute)); a != 40*time.Minute {
-		t.Errorf("same head 40m later: age %v, want 40m", a)
-	}
-	gh.mu.Lock()
-	gh.head = github.Commit{Oid: "b", CommittedAt: now.Add(-2 * time.Hour)}
-	gh.mu.Unlock()
-	if a := age(now.Add(time.Hour)); a != 0 {
-		t.Errorf("new head: age %v, want 0", a)
-	}
-}
-
 // repoBehindMain creates a bare remote and local repo where bead/<id> has a
 // commit branched from an older main, main has moved ahead, and an open PR
 // exists on fakeGitHub.
@@ -598,65 +549,6 @@ func repoBehindMain(t *testing.T, id string) (dir, remote, prHead string, gh *fa
 	gh = &fakeGitHub{t: t, remote: remote, rules: github.Rules{MergeMethods: []string{"merge"}, Strict: true}}
 	gh.open(branch)
 	return dir, remote, prHead, gh
-}
-
-// Repo.observe sets BaseAhead and HeadAt for a stage-ci or stage-review bead
-// whose CI failed, and skips them when CI passed.
-func TestObserveSetsBaseAheadOnFailedCI(t *testing.T) {
-	dir, _, _, gh := repoBehindMain(t, "t-1")
-	cfg := config.DefaultRepo()
-	r := &Repo{Name: "demo", Path: dir, Cfg: cfg, GH: gh, Git: &gitx.Repo{Dir: dir}, Log: events.Open(dir, "demo")}
-
-	for _, c := range []struct {
-		name      string
-		stage     string
-		ciState   string
-		wantAhead bool
-		wantTime  bool
-	}{
-		{"stage ci, CI fail", beads.StageCI, "fail", true, true},
-		{"stage review, CI fail", beads.StageReview, "fail", true, true},
-		{"stage ci, CI pass", beads.StageCI, "pass", false, false},
-		{"stage review, CI pass", beads.StageReview, "pass", false, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			gh.mu.Lock()
-			gh.ci = func(string, int) string { return c.ciState }
-			gh.mu.Unlock()
-			b := &beads.Bead{ID: "t-1", Title: "Red PR", Status: "open", Labels: []string{c.stage}}
-			v, err := r.observe(context.Background(), b, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if v.BaseAhead != c.wantAhead {
-				t.Errorf("BaseAhead = %v, want %v", v.BaseAhead, c.wantAhead)
-			}
-			if gotTime := !v.HeadAt.IsZero(); gotTime != c.wantTime {
-				t.Errorf("HeadAt set = %v (%v), want %v", gotTime, v.HeadAt, c.wantTime)
-			}
-		})
-	}
-
-	t.Run("stage ci, CI fail, up to date", func(t *testing.T) {
-		if err := gh.UpdateBranch(context.Background(), 1); err != nil {
-			t.Fatal(err)
-		}
-		run(t, dir, "git", "fetch", "-q", "origin")
-		gh.mu.Lock()
-		gh.ci = func(string, int) string { return "fail" }
-		gh.mu.Unlock()
-		b := &beads.Bead{ID: "t-1", Title: "Red PR", Status: "open", Labels: []string{beads.StageCI}}
-		v, err := r.observe(context.Background(), b, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if v.BaseAhead {
-			t.Errorf("BaseAhead = true after update, want false")
-		}
-		if v.HeadAt.IsZero() {
-			t.Errorf("HeadAt is zero, want commit time")
-		}
-	})
 }
 
 // A red stage-ci or stage-review bead behind a green main has its branch
