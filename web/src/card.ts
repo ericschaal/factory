@@ -35,3 +35,8 @@ export function intro(description: string): { get?: string; watch?: string; lead
   const lead = text.split(/\n\s*\n/)[0].trim();
   return lead ? { lead } : {};
 }
+
+export function prLabel(url: string): string | undefined {
+  const number = /^https?:\/\/[^/?#]+\/[^/?#]+\/[^/?#]+\/pull\/(\d+)\/?(?:[?#].*)?$/.exec(url)?.[1];
+  return number ? `#${number}` : undefined;
+}

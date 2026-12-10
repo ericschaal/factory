@@ -614,3 +614,32 @@ func TestBoardPlaces(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardPR(t *testing.T) {
+	const pr = "https://github.com/acme/factory/pull/352"
+	b := beadtype.Bead{Labels: []string{beadtype.StageCI}}
+	for _, tt := range []struct {
+		name, column, pr string
+		readable, want   bool
+	}{
+		{"building with PR", ColBuilding, pr, true, true},
+		{"building without PR", ColBuilding, "", true, false},
+		{"unreadable state", ColBuilding, pr, false, false},
+		{"outside building", ColDone, pr, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := json.Marshal(boardWith(&b, tt.column, State{PR: tt.pr}, tt.readable, time.Time{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := fields["pr"]
+			if ok != tt.want || ok && string(got) != `"`+tt.pr+`"` {
+				t.Errorf("pr field = %s (present: %t), want URL %q (present: %t)", got, ok, tt.pr, tt.want)
+			}
+		})
+	}
+}
