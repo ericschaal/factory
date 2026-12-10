@@ -17,6 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/plugin"
 )
 
@@ -25,7 +26,7 @@ import (
 // under testdata/eval holds case.json and the files the run had next to its
 // brief.
 type evalCase struct {
-	Skill   string   `json:"skill"`   // implement-bead, review-pr, refine-backlog or plan-beads
+	Skill   string   `json:"skill"`   // a key of evalSkills
 	Source  string   `json:"source"`  // the bead and run it was recorded from
 	Context string   `json:"context"` // what the run had already found, if the replay starts midway
 	Want    []string `json:"want"`    // the outcomes (author) or verdicts (reviewer) that pass; empty for a skill with no decision field
@@ -47,6 +48,7 @@ var evalSkills = map[string]evalSkill{
 	"review-pr":      {reviewSchema, "verdict", config.DefaultRepo().Models.Review.First(), ""},
 	"refine-backlog": {RefineSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
 	"plan-beads":     {PlanSchema, "", config.DefaultRepo().Models.Plan.First(), "replan "},
+	"retro":          {pipeline.RetroSchema, "", config.DefaultRepo().Models.Plan.First(), ""},
 }
 
 // evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs
@@ -368,17 +370,18 @@ func TestEvalModels(t *testing.T) {
 	implement := evalSkills["implement-bead"].model
 	refine := evalSkills["refine-backlog"].model
 	plan := evalSkills["plan-beads"].model
+	retro := evalSkills["retro"].model
 	for _, tt := range []struct {
 		name, env string
 		want      map[string]string // nil for an error
 	}{
-		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review, "refine-backlog": refine, "plan-beads": plan}},
+		{"unset", "", map[string]string{"implement-bead": implement, "review-pr": review, "refine-backlog": refine, "plan-beads": plan, "retro": retro}},
 		{"one skill", "review-pr=claude:claude-sonnet-5-5",
-			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine, "plan-beads": plan}},
+			map[string]string{"implement-bead": implement, "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine, "plan-beads": plan, "retro": retro}},
 		{"both skills, spaced", " review-pr=claude:claude-sonnet-5-5 , implement-bead=claude:claude-haiku-5-5 ",
-			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine, "plan-beads": plan}},
+			map[string]string{"implement-bead": "claude:claude-haiku-5-5", "review-pr": "claude:claude-sonnet-5-5", "refine-backlog": refine, "plan-beads": plan, "retro": retro}},
 		{"agy", "review-pr=agy:gemini-4-neon-xhigh",
-			map[string]string{"implement-bead": implement, "review-pr": "agy:gemini-4-neon-xhigh", "refine-backlog": refine, "plan-beads": plan}},
+			map[string]string{"implement-bead": implement, "review-pr": "agy:gemini-4-neon-xhigh", "refine-backlog": refine, "plan-beads": plan, "retro": retro}},
 		{"provider with no backend", "review-pr=nosuch:some-model", nil},
 		{"no provider", "review-pr=claude-sonnet-5-5", nil},
 		{"no model", "review-pr=claude:", nil},

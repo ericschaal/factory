@@ -192,18 +192,24 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   each with the PR it came from, so the lead can see whether the factory can
   be trusted with more and pick the escapes worth an eval case.
 - **The factory looks back at itself, if asked.** With `retro_issues` set in
-  the global config, a daily retro reads every repo's event log for friction
-  that recurs and files it as issues on that repo, which the digest links
+  the global config to the GitHub repo of a registered repo, a daily retro
+  reads every repo's event log for friction that recurs and files it as
+  beads in that repo's backlog, labelled `retro` and not ready, so
+  refinement shapes, rates and queues them like any other bead
   ([internal/dispatch/retro.go](../internal/dispatch/retro.go)). The
   [retro skill](../skills/retro/SKILL.md) is a process engineer's kaizen: it
-  ranks the friction, keeps what recurs and says how to check a fix held. It
-  sees the logs, not the source, so it names no cause; each event carries
-  the factory commit that wrote it, and each issue links the commits its
-  friction happened on. It keeps no state: the markers on its own issues say
-  when it last ran, which pattern each tracks and which beads it named. Code
+  ranks the friction, keeps what recurs and says how to check it is gone.
+  It sees the logs, not the source, so it reports what happened and names
+  no cause or fix; each event carries the factory commit that wrote it, and
+  each bead lists the commits its friction happened on, for refinement to
+  read the code at. It keeps no state: the markers on its own beads say when
+  it last ran, which pattern each tracks and which beads it named. Code
   turns the log into a short summary, skips the model when nothing went
-  wrong since the last retro, drops any finding that cites nothing new,
-  names an issue it was not given or repeats a pattern the lead closed, and
-  writes the evidence and every comment itself
-  ([`pipeline.PlanRetro`](../internal/pipeline/retro.go)). Only the factory
-  repo's own beads are named; other repos show as counts.
+  wrong since the last retro, drops any finding that cites nothing new or
+  names a bead it was not given, adds to the open bead that tracks a
+  pattern, files a pattern whose bead was closed again only on friction
+  newer than the close (related to the old bead), and writes the evidence
+  and every comment itself
+  ([`pipeline.PlanRetro`](../internal/pipeline/retro.go)). Refinement may
+  close a retro bead as the factory's own. Only the factory repo's own
+  beads are named; other repos show as counts.
