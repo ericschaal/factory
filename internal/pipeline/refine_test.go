@@ -262,7 +262,9 @@ func TestRequestedMeanwhile(t *testing.T) {
 		{"a request the brief showed", []beadtype.Bead{requested}, []beadtype.Bead{requested}, nil, false},
 		{"queued during the round", []beadtype.Bead{plain}, []beadtype.Bead{requested}, nil, true},
 		{"filed and queued during the round", nil, []beadtype.Bead{other}, nil, true},
-		{"the round's own move on it", []beadtype.Bead{plain}, []beadtype.Bead{requested}, map[string]bool{"a": true}, false},
+		{"queued during the round, and the round rated it", []beadtype.Bead{plain}, []beadtype.Bead{requested}, map[string]bool{"a": true}, true},
+		{"a request the brief showed, the round's own move on it", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, map[string]bool{"a": true}, false},
+		{"a request the brief showed, edited meanwhile", []beadtype.Bead{requested}, []beadtype.Bead{bead(QueueRequest, "size:s")}, nil, true},
 		{"queued, and shaped by the round", []beadtype.Bead{plain}, []beadtype.Bead{bead(QueueRequest, Refined)}, map[string]bool{"a": true}, false},
 		{"another edit, no request", []beadtype.Bead{plain}, []beadtype.Bead{bead("size:s")}, nil, false},
 	} {

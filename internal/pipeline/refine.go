@@ -152,17 +152,22 @@ const NotApplied = "not applied"
 const Outdated = "outdated"
 
 // RequestedMeanwhile reports whether the backlog after a round holds a bead
-// the lead asked to queue (QueueRequest), not shaped (Refined), that is not
-// as the round's brief showed it (before) and that the round did not write
-// (wrote): the round never saw that request, so it is outdated.
+// the lead asked to queue (QueueRequest), not shaped (Refined), whose request
+// the round's brief (before) did not show: the request is new, or the bead
+// is not as the brief showed it and the round did not write it (wrote). The
+// round never saw that request, so it is outdated.
 func RequestedMeanwhile(before, after []beadtype.Bead, wrote map[string]bool) bool {
-	seen := map[string]string{}
+	seen := map[string]*beadtype.Bead{}
 	for i := range before {
-		seen[before[i].ID] = Hash(&before[i])
+		seen[before[i].ID] = &before[i]
 	}
 	for i := range after {
 		b := &after[i]
-		if b.Has(QueueRequest) && !b.Has(Refined) && !wrote[b.ID] && seen[b.ID] != Hash(b) {
+		if !b.Has(QueueRequest) || b.Has(Refined) {
+			continue
+		}
+		was := seen[b.ID]
+		if was == nil || !was.Has(QueueRequest) || !wrote[b.ID] && Hash(was) != Hash(b) {
 			return true
 		}
 	}
