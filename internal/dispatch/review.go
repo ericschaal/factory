@@ -209,20 +209,28 @@ func (j *reviewJob) check(ctx context.Context, _ *Dispatcher, r *Repo, raw []byt
 	if err != nil {
 		return err
 	}
-	if err := rev.Check(j.In, atHead(ctx, r, j.In.PR.Head)); err != nil {
-		return err
+	var readErr error
+	checkErr := rev.Check(j.In, func(path string) bool {
+		if readErr != nil || strings.Contains(path, "..") {
+			return false
+		}
+		var found bool
+		found, readErr = r.Git.PathExists(ctx, j.In.PR.Head, path)
+		return found
+	})
+	if readErr != nil {
+		return reviewTreeErr{readErr}
+	}
+	if checkErr != nil {
+		return checkErr
 	}
 	j.rev = rev
 	return nil
 }
 
-// atHead reports whether a repo-relative path exists at head, in the host
-// repo.
-func atHead(ctx context.Context, r *Repo, head string) func(string) bool {
-	return func(f string) bool {
-		return !strings.Contains(f, "..") && r.Git.HasPath(ctx, head, f)
-	}
-}
+type reviewTreeErr struct{ error }
+
+func (e reviewTreeErr) Unwrap() error { return e.error }
 
 // apply posts the GitHub review (marked with the run id, so it is posted
 // once), writes the record, and releases the bead.

@@ -66,7 +66,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	clock := d.Now
-	d.startPlanning(r, func(ctx context.Context) {
+	d.startPlanning(ctx, r, func(ctx context.Context) {
 		res, err := d.audit(ctx, r, id, model, n.Last, head, own)
 		detail := head
 		if err != nil {
@@ -95,11 +95,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 	if err != nil {
 		return agentrun.Result{}, err
 	}
-	defer func() {
-		if err := d.Workspace.Remove(context.WithoutCancel(ctx), ws); err != nil {
-			d.logf("%s: removing the audit's workspace: %v", r.Name, err)
-		}
-	}()
+	defer d.removePlanningWS(ctx, r, ws)
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
 		return agentrun.Result{}, err
 	}
@@ -109,7 +105,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 		return agentrun.Result{}, err
 	}
 	var problem string
-	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, _ string) (bool, error) {
+	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, _ string) (bool, error) {
 		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		specs, dropped, err := pipeline.PlanAudit(raw, last.Commit, head)
 		if err != nil {

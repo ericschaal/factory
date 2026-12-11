@@ -161,8 +161,9 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		reportProblem(r, lr.event(), e.Result.Structured, &lr.problem)
 		err = lr.job.check(ctx, d, r, e.Result.Structured)
 	}
-	var herr harvestErr
-	if errors.As(err, &herr) && pipeline.RetryHarvest(err) {
+	_, readFailed := errors.AsType[reviewTreeErr](err)
+	_, harvestFailed := errors.AsType[harvestErr](err)
+	if readFailed || (harvestFailed && pipeline.RetryHarvest(err)) {
 		d.retryApply(lr, e.Result, err)
 		return
 	}

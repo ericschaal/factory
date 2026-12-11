@@ -229,6 +229,9 @@ func ReadGlobal(p string) (*Global, error) {
 	if g.RepoCap < 1 {
 		g.RepoCap = 1
 	}
+	if err := validateRepoPaths(g.Repos); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
 	g.Containers.defaults()
 	return g, nil
 }
@@ -237,14 +240,17 @@ func ReadGlobal(p string) (*Global, error) {
 // the file so comments and hand edits survive. It does nothing if the path is
 // registered.
 func AddRepo(path, test string) (bool, error) {
+	lock, err := filelock.Lock(GlobalPath() + ".lock")
+	if err != nil {
+		return false, fmt.Errorf("lock repo registration: %w", err)
+	}
+	defer lock.Close()
 	g, err := LoadGlobal()
 	if err != nil {
 		return false, err
 	}
-	for _, r := range g.Repos {
-		if filepath.Clean(r.Path) == filepath.Clean(path) {
-			return false, nil
-		}
+	if registered, err := g.CheckRepoPath(path); registered || err != nil {
+		return false, err
 	}
 	f, err := os.OpenFile(GlobalPath(), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {

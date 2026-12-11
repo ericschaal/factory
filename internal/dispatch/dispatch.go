@@ -219,7 +219,6 @@ type Dispatcher struct {
 	// each repo's last refinement round.
 	planning   map[string]*planningRun
 	refineLast map[string]pipeline.LastRefine
-	planningWG sync.WaitGroup
 	// Usage-limit probes, by scope: when each was last probed (or paused),
 	// and the probes going.
 	probedAt map[string]time.Time
