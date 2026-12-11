@@ -32,6 +32,8 @@ func Owner(b *beadtype.Bead, s State) string {
 	switch {
 	case b.Status == beadtype.StatusClosed, b.Type == "epic", b.Stage() != "", b.Assignee != "":
 		return OwnerNone
+	case s.PlanEdit != nil, b.Has(PlanEditPending):
+		return OwnerNone
 	case b.Has(beadtype.Replan):
 		return OwnerPlanner
 	case b.Has(beadtype.Ready):

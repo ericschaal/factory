@@ -93,7 +93,11 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
-	if err != nil || len(waiting) == 0 {
+	if err != nil {
+		return
+	}
+	waiting = slices.DeleteFunc(waiting, func(b beads.Bead) bool { return b.Has(pipeline.PlanEditPending) })
+	if len(waiting) == 0 {
 		return
 	}
 	b := pipeline.NextReplan(waiting)
@@ -151,7 +155,7 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, model, 
 	if err != nil {
 		return err
 	}
-	if !b.Has(beads.Replan) {
+	if !b.Has(beads.Replan) || s.PlanEdit != nil {
 		return nil
 	}
 	now := d.Now()

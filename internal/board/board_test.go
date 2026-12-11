@@ -31,18 +31,19 @@ type fakeRepo struct {
 	onBeads  func()
 	// beadsFn, when set, answers the nth read of the beads, counted from 1
 	// as each begins.
-	beadsFn  func(ctx context.Context, n int) ([]pipeline.BoardBead, error)
-	begun    int
-	dropErrs map[string]error
-	mu       sync.Mutex
-	moves    []string
-	reads    int
-	stamp    string
-	brief    contract.Brief
-	briefErr error
-	briefs   int
-	idle     []contract.Goal
-	line     *pipeline.LineSnapshot
+	beadsFn     func(ctx context.Context, n int) ([]pipeline.BoardBead, error)
+	begun       int
+	commentsErr error
+	dropErrs    map[string]error
+	mu          sync.Mutex
+	moves       []string
+	reads       int
+	stamp       string
+	brief       contract.Brief
+	briefErr    error
+	briefs      int
+	idle        []contract.Goal
+	line        *pipeline.LineSnapshot
 	// goalsFn, when set, runs before the nth read of the goals answers,
 	// counted from 1.
 	goalsFn func(ctx context.Context, n int)
@@ -155,6 +156,13 @@ func (f *fakeRepo) Bead(_ context.Context, id string, seen *pipeline.BoardBead) 
 	return pipeline.BeadDetail{BoardBead: pipeline.BoardBead{ID: id}, Description: "Why"}, nil
 }
 
+func (f *fakeRepo) Comments(_ context.Context, id string) ([]pipeline.Entry, error) {
+	if f.commentsErr != nil {
+		return nil, f.commentsErr
+	}
+	return []pipeline.Entry{{What: "comment", Detail: "Comment on " + id}}, nil
+}
+
 func (f *fakeRepo) Answer(_ context.Context, id, qid, choice, text string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -240,6 +248,35 @@ func serve(t *testing.T) (*Server, *fakeRepo, http.Handler, string) {
 	}
 	run(t, s)
 	return s, f, s.Handler(), "http://" + s.host
+}
+
+func TestBeadComments(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		key        bool
+		err        error
+		status     int
+		contains   string
+	}{
+		{"requires key", "/api/bead/comments", false, nil, http.StatusUnauthorized, "no key"},
+		{"returns history", "/api/bead/comments", true, nil, http.StatusOK, "Comment on a-1"},
+		{"reports failure", "/api/bead/comments", true, errors.New("comments unavailable"), http.StatusUnprocessableEntity, "comments unavailable"},
+		{"details survive", "/api/bead", true, errors.New("comments unavailable"), http.StatusOK, "Why"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, handler, host := serve(t)
+			f.commentsErr = tc.err
+			req := httptest.NewRequest(http.MethodGet, host+tc.path+"?repo=app&id=a-1", nil)
+			if tc.key {
+				req.Header.Set(KeyHeader, s.key)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.contains) {
+				t.Errorf("response = %d %s, want %d containing %q", w.Code, w.Body, tc.status, tc.contains)
+			}
+		})
+	}
 }
 
 // run keeps s's snapshot fresh until the test ends, and then waits for the
