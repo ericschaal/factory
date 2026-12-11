@@ -91,8 +91,10 @@ func (h *harness) workspace(id string) {
 
 func newHarness(t *testing.T, capN int, autoMerge bool) *harness {
 	t.Helper()
-	if _, err := exec.LookPath("bd"); err != nil {
-		t.Skip("bd not installed")
+	for _, tool := range []string{"bd", "git", "dolt"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed", tool)
+		}
 	}
 	t.Parallel()
 	root := t.TempDir()
