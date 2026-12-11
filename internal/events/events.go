@@ -32,6 +32,7 @@ const (
 	BriefUpdated   = "brief.updated"  // the product owner changed the product brief, or the lead said a goal is done; Detail is the new one
 	GoalNotYet     = "goal.notyet"    // the lead said a goal with no open work is not done yet; Detail is its id
 	BriefMigrated  = "brief.migrated" // .factory/charter.md became the product brief's purpose
+	PathOverlap    = "schedule.path_overlap"
 	RunStarted     = "run.started"
 	RunEnded       = "run.ended"
 	BranchPushed   = "branch.pushed"
