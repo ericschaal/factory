@@ -209,7 +209,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	since := now.Add(-pipeline.RetroWindow)
 	var repos []pipeline.RetroRepo
 	for _, r := range d.Repos {
-		evs, err := events.Read(events.Path(r.Path))
+		evs, err := r.Log.Read()
 		if err != nil {
 			return time.Time{}, fmt.Errorf("%s events: %w", r.Name, err)
 		}

@@ -45,7 +45,7 @@ func (d *Dispatcher) lastRefine(r *Repo) pipeline.LastRefine {
 }
 
 func readLastRefine(r *Repo) pipeline.LastRefine {
-	evs, _ := events.Read(events.Path(r.Path))
+	evs, _ := r.Log.Read()
 	var l pipeline.LastRefine
 	for _, e := range evs {
 		l = l.Next(e)

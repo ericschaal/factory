@@ -535,7 +535,7 @@ func (r *Repo) answers(id string, s pipeline.State) ([]contract.LeadAnswer, erro
 	if s.LeadAnswers != nil {
 		return s.LeadAnswers, nil
 	}
-	evs, err := events.ReadBead(events.Path(r.Path), id)
+	evs, err := r.Log.ReadBead(id)
 	if err != nil {
 		return nil, err
 	}
