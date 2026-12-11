@@ -467,10 +467,12 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
 // without one leaves as it is.
 func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
 	s, _ := r.state(ctx, b)
+	qid := s.QuestionID()
 	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
-		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
+		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, qid, "stop")}}}
 	if q != nil {
+		qid = q.ID
 		n.Line = q.Proposal + " OK?"
 		n.Options = []notify.Option{
 			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
@@ -478,8 +480,11 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind
 			{Label: "Tell me more", Data: answerData(r.Name, b.ID, q.ID, "more")},
 		}
 	}
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(n.Line, 160), Link: pr})
-	d.send(ctx, n.Message())
+	now := d.Now()
+	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Time: now,
+		Detail: oneLine(n.Line, 160), Link: pr, NoticeID: newID("escalation-", now)}
+	d.queueNotice(ctx, r, pendingNotice{Event: ev, Message: n.Message(),
+		Question: &pendingQuestion{Stage: b.Stage(), ID: qid, Asked: q != nil}})
 }
 
 // noticeNewBeads logs bead.filed once per bead in listed created since the
