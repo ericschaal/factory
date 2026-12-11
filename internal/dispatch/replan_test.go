@@ -13,6 +13,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -472,7 +473,7 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Status: beads.StatusDeferred, Add: []string{beads.Replan, pipeline.RefineSent}, State: kept}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); err != nil {
+	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", h.r.Config().Models.Plan.First(), "the planner crashed"); err != nil {
 		t.Fatal(err)
 	}
 	b := h.show(id)
@@ -485,6 +486,64 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 	b = h.show(id)
 	if s, err := h.r.state(h.ctx, b); err != nil || !b.Has(beads.Replan) || s.ReplanFailed != "" || s.Answer != kept.Answer {
 		t.Errorf("retried: %s %v, failure %q, answer %q (%v); want it with the planner, with the kept answer", b.Status, b.Labels, s.ReplanFailed, s.Answer, err)
+	}
+}
+
+// A replan runs on a model of plan's list not at a usage limit, logs its
+// start on that model, and a limit it hits pauses that model.
+func TestE2EReplanModels(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	cfg := defaultRepo()
+	cfg.Models.Plan = config.ModelList{"codex:gpt-5.5-codex", "claude:claude-opus-5-5"}
+	h.r.SetConfig(cfg)
+	if _, err := h.d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"codex": {Until: clock.Now().Add(24 * time.Hour)}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{asking("x", "Export run history")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Export run history"]
+	d, err := BoardRepo(h.r).Bead(h.ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "B"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var models []string
+	h.be.script = func(s agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			models = append(models, s.Model)
+			return agentrun.Result{Err: &agentrun.LimitError{Reset: clock.Now().Add(24 * time.Hour)}}
+		}
+	}
+	h.tick()
+	h.waitRefine()
+	if !slices.Equal(models, []string{"claude-opus-5-5"}) {
+		t.Fatalf("replan ran on %q, want claude-opus-5-5", models)
+	}
+	evs, _ := events.Read(events.Path(h.repo))
+	for _, e := range evs {
+		if e.Event == events.ReplanStarted && e.Model != "claude:claude-opus-5-5" {
+			t.Errorf("replan.started on %q, want claude:claude-opus-5-5", e.Model)
+		}
+	}
+	c, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipeline.PausedBy(pipeline.InForce(c.Limits, clock.Now()), "claude:claude-opus-5-5") == "" {
+		t.Errorf("limits %+v: the replan's limit did not pause its model", c.Limits)
+	}
+	h.tick()
+	h.waitRefine()
+	if len(models) != 1 {
+		t.Errorf("%d replans with every model of plan's list paused", len(models))
 	}
 }
 
@@ -502,7 +561,7 @@ func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
 	if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); err != nil {
+	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", h.r.Config().Models.Plan.First(), "the planner crashed"); err != nil {
 		t.Fatal(err)
 	}
 	b := h.show(id)
@@ -637,7 +696,7 @@ func TestE2EReplanFailedIsGuarded(t *testing.T) {
 				}
 			}})
 			defer h.setBD(h.bd)
-			if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); !errors.Is(err, beads.ErrGuard) {
+			if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", h.r.Config().Models.Plan.First(), "the planner crashed"); !errors.Is(err, beads.ErrGuard) {
 				t.Fatalf("replanFailed = %v, want the guard to refuse", err)
 			}
 			b := h.show(id)

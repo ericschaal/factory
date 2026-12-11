@@ -292,12 +292,18 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []bea
 	}
 }
 
-// lastStarts is when each model last started a run, in any repo's event log:
-// a provider's usage is shared by every repo.
+// lastStarts is when each model last started a build or review run:
+// lastStartsOf(events.RunStarted).
 func (d *Dispatcher) lastStarts() map[string]time.Time {
+	return d.lastStartsOf(events.RunStarted)
+}
+
+// lastStartsOf is when each model last logged the start event start, in any
+// repo's event log: a provider's usage is shared by every repo.
+func (d *Dispatcher) lastStartsOf(start string) map[string]time.Time {
 	out := map[string]time.Time{}
 	for _, r := range d.Repos {
-		for m, t := range r.Log.LastStarts() {
+		for m, t := range r.Log.LastStarts(start) {
 			if t.After(out[m]) {
 				out[m] = t
 			}

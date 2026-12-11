@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/dispatch"
+	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/plugin"
 )
 
@@ -73,7 +75,15 @@ func plan(ctx context.Context, goal string) error {
 	if err != nil {
 		return err
 	}
-	if err := planSession(ctx, r, agent.Backends(), dir, self, goal, runOwner); err != nil {
+	// The limits only steer the choice of model: an unreadable control
+	// state is no reason not to plan.
+	ctrl, err := config.LoadControl()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "factory: control state: %v\n", err)
+		ctrl = &config.Control{}
+	}
+	paused := pipeline.InForce(ctrl.Limits, time.Now())
+	if err := planSession(ctx, r, agent.Backends(), paused, dir, self, goal, runOwner); err != nil {
 		return err
 	}
 	ready, err := dispatch.ReadyBeads(ctx, r)
@@ -84,7 +94,7 @@ func plan(ctx context.Context, goal string) error {
 // planSession runs the planner on the terminal with run, in a clone of
 // origin's default branch made for it (dispatch.PlanClone) and removed when
 // it ends; its door, self's MCP server, reads and files r's beads.
-func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, pluginDir, self, goal string,
+func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agent.Backend, paused map[string]config.Limit, pluginDir, self, goal string,
 	run func(*exec.Cmd) (bool, error)) error {
 	clone, remove, err := dispatch.PlanClone(ctx, r)
 	if err != nil {
@@ -95,9 +105,8 @@ func planSession(ctx context.Context, r *dispatch.Repo, backends map[string]agen
 			fmt.Fprintf(os.Stderr, "factory: removing the planner's clone %s: %v\n", clone, err)
 		}
 	}()
-	id := r.Config().Models.Plan.First()
-	door := []string{self, "mcp", "--repo", r.Path}
-	cmd, err := ownerCommand(backends, id, func(model string) agent.Spec {
+	cmd, id, err := ownerCommand(backends, r.Config().Models.Plan, paused, func(id, model string) agent.Spec {
+		door := []string{self, "mcp", "--repo", r.Path, "--model", id}
 		return dispatch.OwnerSession(clone, model, pluginDir, planPrompt(goal), door)
 	})
 	if err != nil {
@@ -143,22 +152,31 @@ func runOwner(cmd *exec.Cmd) (terminated bool, err error) {
 	}
 }
 
-// ownerCommand is the interactive session for models.plan, the pinned id id,
-// from its provider's backend, with s the session for the provider's own
-// model id.
-func ownerCommand(backends map[string]agent.Backend, id string, s func(model string) agent.Spec) (*exec.Cmd, error) {
-	provider, model := agentrun.Split(id)
-	be, ok := backends[provider]
-	if !ok {
-		return nil, fmt.Errorf("models.plan is %q, and this build has no %q provider", id, provider)
+// ownerCommand is the interactive session on the first model of list, the
+// pinned ids of models.plan, that no limit in paused stops and whose
+// provider has one, with s the session for the pinned id and the provider's
+// own model id. It returns the pinned id it picked.
+func ownerCommand(backends map[string]agent.Backend, list []string, paused map[string]config.Limit, s func(id, model string) agent.Spec) (*exec.Cmd, string, error) {
+	var skipped []string
+	for _, id := range list {
+		if scope := pipeline.PausedBy(paused, id); scope != "" {
+			skipped = append(skipped, fmt.Sprintf("%s is at the %s usage limit", id, scope))
+			continue
+		}
+		provider, model := agentrun.Split(id)
+		be, ok := backends[provider]
+		if !ok {
+			skipped = append(skipped, fmt.Sprintf("this build has no %q provider for %s", provider, id))
+			continue
+		}
+		cmd, err := be.Interactive(s(id, model))
+		if errors.Is(err, errors.ErrUnsupported) {
+			skipped = append(skipped, provider+" has no interactive session")
+			continue
+		}
+		return cmd, id, err
 	}
-	spec := s(model)
-	spec.Effort = agentrun.Effort(id)
-	cmd, err := be.Interactive(spec)
-	if errors.Is(err, errors.ErrUnsupported) {
-		return nil, fmt.Errorf("models.plan is %q, and %s has no interactive session for factory plan; set models.plan to a model of a provider that has one", id, provider)
-	}
-	return cmd, err
+	return nil, "", fmt.Errorf("models.plan has no model factory plan can start now: %s", strings.Join(skipped, "; "))
 }
 
 // planPrompt is plan-beads' arguments: plan the goal, or no mode so it asks

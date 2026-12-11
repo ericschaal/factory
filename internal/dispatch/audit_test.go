@@ -11,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -180,4 +181,54 @@ func TestE2EAuditRetry(t *testing.T) {
 	}
 	clock.Add(time.Minute)
 	h.until("an audit an hour after the failure", 5, func() bool { h.waitRefine(); return runs == 2 })
+}
+
+// The audit picks from its own list: with its first model at a usage limit
+// it runs on the next, a limit it hits pauses that model, and with every
+// model of its list paused it does not start.
+func TestE2EAuditModels(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	cfg := defaultRepo()
+	cfg.Models.Audit = config.ModelList{"codex:gpt-5.5-codex", "claude:claude-opus-5-5"}
+	h.r.SetConfig(cfg)
+	if _, err := h.d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"codex": {Until: clock.Now().Add(24 * time.Hour)}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	var briefs []string
+	h.auditScript(&runs, &briefs, func() agentrun.Result {
+		return agentrun.Result{Err: &agentrun.LimitError{Reset: clock.Now().Add(24 * time.Hour)}}
+	})
+	h.merged(pipeline.AuditMerges, "m", clock.Now())
+	h.until("an audit", 5, func() bool { h.waitRefine(); return runs == 1 })
+	var started []events.Event
+	evs, _ := events.Read(events.Path(h.repo))
+	for _, e := range evs {
+		if e.Event == events.AuditStarted {
+			started = append(started, e)
+		}
+	}
+	if len(started) != 1 || started[0].Model != "claude:claude-opus-5-5" {
+		t.Fatalf("audit.started %+v, want one on claude:claude-opus-5-5", started)
+	}
+	c, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipeline.PausedBy(pipeline.InForce(c.Limits, clock.Now()), "claude:claude-opus-5-5") == "" {
+		t.Errorf("limits %+v: the audit's limit did not pause its model", c.Limits)
+	}
+
+	clock.Add(pipeline.AuditRetry + time.Minute)
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 1 {
+		t.Errorf("%d audits with every model of its list paused", runs)
+	}
 }

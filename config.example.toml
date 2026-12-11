@@ -24,9 +24,11 @@ retro = false
 # "agy:gemini-4-neon-high". An "@" after the id sets the reasoning effort
 # for claude and codex, as in "codex:gpt-6.2-sol@high"; without it the
 # provider's default applies. Each key takes one id or a list of them.
-# implement, implement_advanced and review spread their runs over the list
-# and skip a provider at its usage limit; the review prefers a model that did
-# not write the code. plan and helper run the first. Every repo runs on them.
+# Every role skips a model at its usage limit. implement, implement_advanced
+# and review spread their runs over the list; the review prefers a model that
+# did not write the code. plan runs replans the same way, and factory plan on
+# its first model with an interactive session. helper runs its first. Every
+# repo runs on them.
 [models]
 plan = "claude:claude-opus-5-5"
 implement = "claude:claude-opus-5-5"
@@ -37,6 +39,11 @@ implement_advanced = "claude:claude-fable-5-2"
 review = "claude:claude-opus-5-5@high"
 # Cheap helpers, such as CI log summaries.
 helper = "claude:claude-haiku-5-5"
+# Backlog refinement, the code audit and the daily retro spread over their
+# list like review; each one left out takes plan's list.
+# refine = "claude:claude-opus-5-5"
+# audit = "claude:claude-opus-5-5"
+# retro = "claude:claude-opus-5-5"
 
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.

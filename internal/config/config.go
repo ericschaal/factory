@@ -156,10 +156,11 @@ retro = false
 # agent backend: claude (Claude Code), agy (Antigravity, for Gemini models)
 # or codex. An "@" after the id sets the reasoning effort for claude and
 # codex, as in "codex:gpt-6.2-sol@high"; without it the provider's default
-# applies. Each key takes one id or a list of them. implement,
-# implement_advanced and review spread their runs over the list and skip a
-# provider at its usage limit; the review prefers a model that did not write
-# the code. plan and helper run the first. These are the defaults.
+# applies. Each key takes one id or a list of them. Every role skips a model
+# at its usage limit. implement, implement_advanced and review spread their
+# runs over the list; the review prefers a model that did not write the code.
+# plan runs replans the same way, and factory plan on its first model with an
+# interactive session. helper runs its first. These are the defaults.
 # plan = "claude:claude-opus-5-5"
 # implement = "claude:claude-opus-5-5"
 # For beads labelled tier:advanced: the planner marks a bead it judges hard,
@@ -168,6 +169,11 @@ retro = false
 # review = "claude:claude-opus-5-5@high"
 # Cheap helpers, such as CI log summaries.
 # helper = "claude:claude-haiku-5-5"
+# Backlog refinement, the code audit and the daily retro spread over their
+# list like review; each one left out takes plan's list.
+# refine = "claude:claude-opus-5-5"
+# audit = "claude:claude-opus-5-5"
+# retro = "claude:claude-opus-5-5"
 
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.
@@ -209,10 +215,11 @@ func LoadGlobal() (*Global, error) {
 
 // ReadGlobal reads the config at p over the defaults and checks it.
 func ReadGlobal(p string) (*Global, error) {
-	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: DefaultModels()}
+	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: baseModels()}
 	if err := decodeFile(p, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
+	g.Models.planFollowers()
 	if err := g.Models.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
@@ -259,6 +266,11 @@ type Models struct {
 	ImplementAdvanced ModelList `toml:"implement_advanced"`
 	Review            ModelList `toml:"review"`
 	Helper            ModelList `toml:"helper"`
+	// Refine, Audit and Retro take plan's list when the config leaves them
+	// out (planFollowers).
+	Refine ModelList `toml:"refine"`
+	Audit  ModelList `toml:"audit"`
+	Retro  ModelList `toml:"retro"`
 }
 
 // roles are the models keys with their field, for the defaults and the checks.
@@ -272,6 +284,17 @@ func (m *Models) roles() []struct {
 	}{
 		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_advanced", &m.ImplementAdvanced},
 		{"review", &m.Review}, {"helper", &m.Helper},
+		{"refine", &m.Refine}, {"audit", &m.Audit}, {"retro", &m.Retro},
+	}
+}
+
+// planFollowers fills each of refine, audit and retro the config left out
+// with plan's list.
+func (m *Models) planFollowers() {
+	for _, l := range []*ModelList{&m.Refine, &m.Audit, &m.Retro} {
+		if *l == nil {
+			*l = m.Plan
+		}
 	}
 }
 
@@ -378,6 +401,14 @@ const (
 
 // DefaultModels are the models of a config with no [models] table.
 func DefaultModels() Models {
+	m := baseModels()
+	m.planFollowers()
+	return m
+}
+
+// baseModels are the defaults a config is read over: without the keys that
+// follow plan, so they follow the config's plan.
+func baseModels() Models {
 	return Models{
 		Backend:           "claude",
 		Plan:              ModelList{Opus},

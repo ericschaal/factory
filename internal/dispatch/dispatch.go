@@ -613,6 +613,16 @@ func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
 	return ""
 }
 
+// pickModel picks the model a run of a role other than build or review
+// starts on from list, as builds pick theirs but over that role's own starts
+// (with none, the first model not at a limit), and reports
+// whether every model of list is at a usage limit.
+func (d *Dispatcher) pickModel(c *config.Control, list []string, starts map[string]time.Time) (model string, limited bool) {
+	paused := pipeline.InForce(c.Limits, d.Now())
+	model, _ = pipeline.PickModel(list, paused, starts, nil)
+	return model, pipeline.AllPaused(list, paused)
+}
+
 // paused reports why new runs of model, a pinned id, may not start, "" if
 // they may.
 func (d *Dispatcher) paused(c *config.Control, model string) string {

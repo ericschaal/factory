@@ -12,6 +12,7 @@ import (
 
 	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -207,7 +208,6 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	// window still gives context but only what came since is new.
 	since := now.Add(-pipeline.RetroWindow)
 	var repos []pipeline.RetroRepo
-	model := target.Config().Models.Plan.First()
 	for _, r := range d.Repos {
 		evs, err := events.Read(events.Path(r.Path))
 		if err != nil {
@@ -221,6 +221,17 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 		d.logf("retro: no new friction")
 		return next, nil
 	}
+	// The limits only steer the choice of model, so an unreadable control
+	// state is no reason to skip the retro, as it is none to skip a tick.
+	ctrl, err := d.Control.Load()
+	if err != nil {
+		d.logf("retro: control state: %v", err)
+		ctrl = &config.Control{}
+	}
+	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastStartsOf(events.RetroStarted))
+	if limited {
+		return time.Time{}, errors.New("every retro model is at a usage limit")
+	}
 	be, id, err := d.backend(model)
 	if err != nil {
 		return time.Time{}, err
@@ -233,6 +244,11 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	prompt, err := retroPrompt(items, rbs, now)
 	if err != nil {
 		return time.Time{}, err
+	}
+	// The start spreads the next retros over the list; failing to log it
+	// is no reason to skip this one.
+	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
+		d.logf("retro: logging its start: %v", err)
 	}
 	answer, err := be.Ask(ctx, dir, id, prompt, pipeline.RetroSchema)
 	if err != nil {

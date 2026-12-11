@@ -90,13 +90,18 @@ func PlanClone(ctx context.Context, r *Repo) (dir string, remove func() error, e
 	return dir, remove, nil
 }
 
-// Door is the planner's door for repo r (door.Server); gh reads its GitHub.
-func Door(r *Repo, gh door.GitHub) (*mcp.Server, error) {
-	return door.Server(doorBacklog{r}, gh, PlanSchema, BriefSchema)
+// Door is the planner's door for repo r (door.Server), for a session on
+// model, a pinned id; gh reads its GitHub.
+func Door(r *Repo, model string, gh door.GitHub) (*mcp.Server, error) {
+	return door.Server(doorBacklog{r, model}, gh, PlanSchema, BriefSchema)
 }
 
-// doorBacklog is a repo's beads as the door reads and files them.
-type doorBacklog struct{ *Repo }
+// doorBacklog is a repo's beads as the door reads and files them, for a
+// session on model.
+type doorBacklog struct {
+	*Repo
+	model string
+}
 
 func (b doorBacklog) List(ctx context.Context, status, label string) ([]beads.Bead, error) {
 	return b.BD.List(ctx, status, label)
@@ -130,5 +135,5 @@ func (b doorBacklog) File(ctx context.Context, plan []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the plan was rejected; nothing was written. Fix every error and file it again:\n%w", err)
 	}
-	return ApplyPlan(ctx, b.Repo, p, b.Config().Models.Plan.First(), "interactive")
+	return ApplyPlan(ctx, b.Repo, p, b.model, "interactive")
 }
