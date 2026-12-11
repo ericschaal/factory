@@ -59,7 +59,7 @@ type Repo interface {
 	// AnswerGoal is the lead's answer on an idle goal: done removes it from
 	// the brief, and otherwise it is asked about again in a week.
 	AnswerGoal(ctx context.Context, id string, done bool) (string, error)
-	// Stamp changes whenever the repo's event log does.
+	// Stamp changes whenever the repo's event log or merge line does.
 	Stamp() string
 }
 
@@ -211,17 +211,20 @@ type Snapshot struct {
 	BriefErr error
 	Idle     []contract.Goal
 	IdleErr  error
+	// Line is the merge line as the dispatcher last saved it; nil: none.
+	Line *pipeline.LineSnapshot
 }
 
 // RepoBeads are one repo's beads and its brief's goals, the focus first, or
 // why they could not be read. Idle are the ids of the goals the lead is
 // asked whether they are done (Snapshot.Idle).
 type RepoBeads struct {
-	Name  string               `json:"name"`
-	Goals []Goal               `json:"goals"`
-	Idle  []string             `json:"idle"`
-	Beads []pipeline.BoardBead `json:"beads"`
-	Error string               `json:"error,omitempty"`
+	Name  string                 `json:"name"`
+	Goals []Goal                 `json:"goals"`
+	Idle  []string               `json:"idle"`
+	Beads []pipeline.BoardBead   `json:"beads"`
+	Line  *pipeline.LineSnapshot `json:"line,omitempty"`
+	Error string                 `json:"error,omitempty"`
 }
 
 // Goal is one goal of a repo's brief, as the board names it.
@@ -234,7 +237,7 @@ type Goal struct {
 // last, the repo as it was last read, and says why.
 func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
 	snap := r.Read(ctx)
-	rb := RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads}
+	rb := RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads, Line: snap.Line}
 	beadsErr, briefErr, idleErr := snap.BeadsErr, snap.BriefErr, snap.IdleErr
 	if err := errors.Join(beadsErr, briefErr, idleErr); err != nil {
 		rb.Error = err.Error()

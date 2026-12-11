@@ -75,7 +75,11 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	queued, waiting := pipeline.Undropped(open), pipeline.Undropped(blocked)
 	p := d.policy(r)
 	obs := d.observeAndDecide(ctx, r, ctrl, queued, fetched, p)
-	for id, a := range pipeline.MergeLine(obs.merge, obs.unobserved, p, d.Now()) {
+	acts := pipeline.MergeLine(obs.merge, obs.unobserved, p, d.Now())
+	if err := saveLine(r.Path, pipeline.SnapshotLine(obs.merge, obs.unobserved, acts, p, d.Now())); err != nil {
+		d.logf("%s: save the merge line: %v", r.Name, err)
+	}
+	for id, a := range acts {
 		if v, ok := obs.views[id]; ok {
 			d.act(ctx, r, v, a)
 		}
