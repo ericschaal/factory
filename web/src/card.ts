@@ -8,6 +8,7 @@ import type { Bead, Detail, Question } from "./api";
 export type CardAct =
   | { kind: "none" }
   | { kind: "answer"; question: Question }
+  | { kind: "replan"; question: NonNullable<Bead["planQuestion"]> }
   | { kind: "approve"; risks: string[] }
   | { kind: "queue"; later: boolean }
   | { kind: "open"; label: string };
@@ -17,6 +18,7 @@ export function cardAct(b: Bead): CardAct {
   if (b.waiting) return b.question ? { kind: "answer", question: b.question } : { kind: "open", label: "Answer" };
   if (b.replanning) return { kind: "none" };
   if (b.replanFailed) return { kind: "open", label: "See why" };
+  if (b.planQuestion) return { kind: "replan", question: b.planQuestion };
   if (b.questions) return { kind: "open", label: b.questions === 1 ? "Answer it" : `Answer ${b.questions}` };
   if (!b.seen) return { kind: "open", label: "Open" };
   if (b.meetsBar && b.toApprove?.length) return { kind: "approve", risks: b.toApprove };

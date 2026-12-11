@@ -37,6 +37,7 @@ export type Bead = {
   parent?: string;
   epic?: string;
   questions?: number;
+  planQuestion?: Omit<Question, "id">;
   replanning?: boolean;
   replanFailed?: string;
   // One word or two on where it stands, and whether the lead must act.
@@ -56,7 +57,7 @@ export type Bead = {
   place?: number;
   // A Building bead's stage.
   stage?: "build" | "ci" | "review" | "merge";
-  // At stage:merge, in the merge line; stage shows merge for an approved bead back in CI or review too.
+  // In the merge line.
   atMerge?: boolean;
   rework?: string;
   rounds?: number;
@@ -162,7 +163,7 @@ export const drop = (repo: string, b: Bead | Detail) => move("/api/drop", { repo
 export const dropMany = (beads: DropTarget[]) => move("/api/drop-many", { beads });
 export const answer = (repo: string, id: string, question: string, choice: string, text = "") =>
   move("/api/answer", { repo, id, question, choice, text });
-export const replan = (repo: string, d: Detail, answers: LeadAnswer[], note: string) =>
+export const replan = (repo: string, d: Pick<Detail, "id" | "hash">, answers: LeadAnswer[], note: string) =>
   move("/api/replan", { repo, id: d.id, seen: d.hash, answers, note });
 export const takeBack = (repo: string, id: string) => move("/api/takeback", { repo, id });
 export const later = (repo: string, id: string, seen: string) => move("/api/later", { repo, id, seen });
