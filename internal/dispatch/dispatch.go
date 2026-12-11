@@ -168,7 +168,7 @@ const (
 	DefaultInterval = 45 * time.Second
 	DefaultTimeout  = 45 * time.Minute
 	StuckAfter      = 24 * time.Hour
-	MaxReviewRounds = 3               // review rounds on one PR before the bead goes to the lead
+	MaxReviewRounds = 6               // review rounds on one PR before the bead goes to the lead
 	LimitProbe      = time.Hour       // retry after a usage limit with no reset time
 	LimitCheck      = 5 * time.Minute // probe a provider at its usage limit for an early reset
 	actorDispatcher = pipeline.ActorDispatcher

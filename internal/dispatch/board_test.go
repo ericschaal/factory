@@ -862,7 +862,7 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	}
 }
 
-func TestBoardBeadFailsWithAnyRead(t *testing.T) {
+func TestBoardBeadReadFailures(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	// Fake bd: the call named in $FAIL exits 1.
@@ -874,7 +874,7 @@ case "$call" in
   list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   children) echo '[{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
-  comments) exec sleep 60 ;;
+  comments) if [ "$FAIL" = "block comments" ]; then exec sleep 60; fi; echo '[]' ;;
   *) exit 1 ;;
 esac
 `
@@ -885,7 +885,7 @@ esac
 	r := BoardRepo(repo)
 
 	t.Run("panel responds with comments blocked", func(t *testing.T) {
-		t.Setenv("FAIL", "")
+		t.Setenv("FAIL", "block comments")
 		if err := repo.Log.Add(events.Event{Bead: "b-1", Event: events.CIFailed}); err != nil {
 			t.Fatal(err)
 		}
@@ -927,6 +927,28 @@ esac
 			}
 		})
 	}
+	t.Run("panel responds with journal unreadable", func(t *testing.T) {
+		t.Setenv("FAIL", "")
+		journalDir := t.TempDir()
+		if err := os.MkdirAll(events.Path(journalDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		r := BoardRepo(&Repo{Path: journalDir, BD: repo.BD, Log: events.Open(journalDir, "app")})
+		if _, err := r.Comments(t.Context(), "b-1"); err == nil {
+			t.Error("comments succeeded with unreadable journal")
+		}
+		d, err := r.Bead(t.Context(), "b-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Column != pipeline.ColShaping || d.Title != "First" || !d.CanQueue {
+			t.Errorf("detail = %+v", d)
+		}
+		if len(d.History) != 0 || !d.PlannerSince.IsZero() {
+			t.Errorf("history = %v, planner since = %v", d.History, d.PlannerSince)
+		}
+	})
 }
 
 func TestE2EBoardBeadMatchesFullRead(t *testing.T) {

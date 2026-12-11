@@ -2390,6 +2390,9 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		if in.MaxRounds != 6 {
+			t.Errorf("round %d: review budget = %d, want 6", in.Round, in.MaxRounds)
+		}
 		if (in.Round == 1 && in.From == "") || s.Review != in.From {
 			t.Errorf("round %d: built-in review from %q, brief says %q", in.Round, s.Review, in.From)
 		}

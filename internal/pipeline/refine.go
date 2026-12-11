@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -127,7 +129,7 @@ func Hash(b *beadtype.Bead) string {
 // stored). A round starts when it differs from the one the last round ended
 // with, so the factory's own writes to queued and in-flight beads never
 // start one, but a queued bead starting does: the queue has room again.
-func Fingerprint(all []beadtype.Bead, slots int, brief string) string {
+func Fingerprint(all []beadtype.Bead, q QueuePolicy, brief string) string {
 	backlog := Backlog(all)
 	keys := make([]string, 0, len(backlog)+4)
 	for _, b := range backlog {
@@ -135,9 +137,9 @@ func Fingerprint(all []beadtype.Bead, slots int, brief string) string {
 	}
 	slices.Sort(keys)
 	keys = append(keys,
-		fmt.Sprintf("queue-room=%d", QueueRoom(all, slots)),
-		fmt.Sprintf("approval-room=%d", ApprovalRoom(all, slots)),
-		fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)),
+		fmt.Sprintf("queue-room=%d", QueueRoom(all, q)),
+		fmt.Sprintf("approval-room=%d", ApprovalRoom(all, q.Slots)),
+		fmt.Sprintf("plan-slots=%d", PlanSlots(all, q.Slots)),
 		"brief="+brief,
 	)
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
@@ -192,6 +194,7 @@ const Outdated = "outdated"
 type RoundWrite struct {
 	ID          string
 	Text        *beadtype.Spec
+	WritePaths  []string
 	Status      string
 	Add, Remove []string
 	Filed       bool
@@ -202,7 +205,7 @@ type RoundWrite struct {
 // Whatever someone else filed or changed while it ran, even on a bead the
 // round wrote, stays out or as before, so the next round sees it. The room
 // and plan slots its own moves took are included so they start no other round.
-func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, brief string) string {
+func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, q QueuePolicy, brief string) string {
 	own := slices.Clone(before)
 	at := map[string]int{}
 	for i, b := range own {
@@ -224,6 +227,9 @@ func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, br
 		b := &own[i]
 		if t := w.Text; t != nil {
 			b.Title, b.Description, b.Design, b.AcceptanceCriteria = t.Title, t.Description, t.Design, t.Acceptance
+			if q.PathScheduling {
+				replayWritePaths(b, w.WritePaths)
+			}
 		}
 		b.Status = cmp.Or(w.Status, b.Status)
 		labels := slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return slices.Contains(w.Remove, l) })
@@ -234,7 +240,24 @@ func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, br
 		}
 		b.Labels = labels
 	}
-	return Fingerprint(own, slots, brief)
+	return Fingerprint(own, q, brief)
+}
+
+func replayWritePaths(b *beadtype.Bead, paths []string) {
+	s, _, err := LoadState(b)
+	if err != nil {
+		return
+	}
+	s.V, s.WritePaths = StateVersion, paths
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return
+	}
+	b.Metadata = maps.Clone(b.Metadata)
+	if b.Metadata == nil {
+		b.Metadata = map[string]json.RawMessage{}
+	}
+	b.Metadata[beadtype.MetaKey] = raw
 }
 
 // EndFingerprint is the fingerprint a round ends with, given whether it
