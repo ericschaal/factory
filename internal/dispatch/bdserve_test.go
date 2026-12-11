@@ -202,6 +202,9 @@ func (s *httpBeads) Comment(ctx context.Context, id, actor, text string) error {
 }
 
 func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update) error {
+	if u.Reason != "" { // the client's own guarded close
+		return s.Client.Update(ctx, id, actor, u)
+	}
 	patch := make(map[string]any)
 	if u.Status != "" {
 		patch["status"] = u.Status
