@@ -296,6 +296,10 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 }
 
 // boardWith is Board with b's state s; readable says s could be read.
+func (s State) lastPlanRound() bool {
+	return s.PlanRounds >= contract.MaxPlanRounds
+}
+
 func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
@@ -330,7 +334,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	}
 	if unstaged(b, col) {
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
-		if v.Questions == 1 && !v.Replanning {
+		if v.Questions == 1 && !v.Replanning && !s.lastPlanRound() {
 			q := boardQuestion(s.Planning[0])
 			v.PlanQuestion = &q
 		}
@@ -538,7 +542,7 @@ func Detail(b *beadtype.Bead, col string, s State, now time.Time, title func(id 
 		for _, q := range s.Planning {
 			d.Planning = append(d.Planning, boardQuestion(q))
 		}
-		d.Answers, d.Hash, d.LastRound = s.Answer, Hash(b), len(s.Planning) > 0 && s.PlanRounds >= contract.MaxPlanRounds
+		d.Answers, d.Hash, d.LastRound = s.Answer, Hash(b), len(s.Planning) > 0 && s.lastPlanRound()
 		if err := Replannable(b); err != nil {
 			d.NotReplannable = err.Error()
 		}
