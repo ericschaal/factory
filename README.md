@@ -7,34 +7,23 @@ the queue and all state.
 
 ## Motto
 
-Six rules. Everything else is detail.
-
-**Sound.** Idempotent, safe to retry, only legal state changes, assumptions
-checked in code, not in comments. Agents crash, retry and race each other.
-Most of the bugs our reviews found late were two writers at once, an old
-stored state, or a restart. So the code has to survive all three.
-
-**Simple.** Few skills, no config nobody asked for, works on any repo. Start
-with the simplest thing that works and add complexity only when it pays.
-
-**Fast.** Work flows without a human. The human gets asked about risk or an
-unclear goal, and that's it. If a person approves every change, the person
-is the bottleneck.
-
-**Built-ins first.** Anthropic, OpenAI and Google tune their CLIs on far more
-evidence than we'll ever have. So we use what Claude Code, Codex and agy
-already do well, like their built-in code review, and add a thin adapter for
-what they can't know: the beads, the lead's answers and the risks. Where the
-built-ins agree with each other and disagree with us, we change.
-
-**Models judge, code enforces.** Models make the judgement calls. Code owns
-the workflow, the states and the rules. A reviewer model gives the verdict;
-a pure function with a table test decides what that verdict lets happen
-next.
-
-**Full power, boxed in.** No crippled agents and no permission prompts.
-Implement, review and refinement runs get full permissions inside a
-container, so an accident stays in the box.
+- **Sound:** runs are idempotent and safe to retry, state changes only
+  through legal moves, and assumptions are checked in code, not comments.
+  Agents crash, retry and run concurrently, so the code must handle all
+  three.
+- **Simple:** few skills, no config nobody asked for, nothing specific to
+  one repo. Each added part is something to maintain.
+- **Fast:** work moves without a human; the lead is asked only about risk or
+  an unclear goal. A human approving every step limits throughput.
+- **Built-ins first:** use what Claude Code, Codex and agy already do, such
+  as their code review, and add a thin adapter for what they can't know: the
+  beads, the lead's answers and the risks. Their vendors tune them on more
+  data than we have.
+- **Models judge, code enforces:** models make judgement calls; code owns
+  the workflow, the states and the rules. That keeps the workflow testable.
+- **Full power, in a container:** implement, review and refinement runs
+  have full permissions inside a container. Agents work without limits, and
+  mistakes stay inside the container.
 
 ## Skills
 
