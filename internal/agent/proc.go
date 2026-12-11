@@ -31,6 +31,19 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if err != nil {
 		return nil, err
 	}
+	var attempt *runAttempt
+	if s.PIDPath != "" {
+		st, err := logf.Stat()
+		if err != nil {
+			logf.Close()
+			return nil, fmt.Errorf("check run log before launch: %w", err)
+		}
+		attempt = &runAttempt{Start: st.Size()}
+		if err := attempt.save(s.LogPath); err != nil {
+			logf.Close()
+			return nil, fmt.Errorf("record run attempt before launch: %w", err)
+		}
+	}
 	// Kill stops the run, not a context: this one is never done.
 	cmd := sh.Command(context.Background(), bin, args...)
 	if ctr == "" {
@@ -45,7 +58,7 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if s.PIDPath != "" {
 		writePID(s.PIDPath, cmd.Process.Pid, bin, ctr)
 	}
-	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, ctr: ctr, done: make(chan struct{})}
+	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, ctr: ctr, attempt: attempt, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
@@ -65,12 +78,13 @@ func note(path, format string, args ...any) {
 }
 
 type proc struct {
-	cmd   *exec.Cmd
-	pgid  int // the run's process group: its leader is cmd
-	log   *os.File
-	spec  Spec
-	parse func(path string, r *agentrun.Result, now time.Time)
-	ctr   string // the run's container, or ""
+	cmd     *exec.Cmd
+	pgid    int // the run's process group: its leader is cmd
+	log     *os.File
+	spec    Spec
+	parse   func(path string, r *agentrun.Result, now time.Time)
+	ctr     string // the run's container, or ""
+	attempt *runAttempt
 	// removed: wait removed the container, or there was none. Read after
 	// done is closed.
 	removed bool
@@ -111,6 +125,12 @@ func (p *proc) wait() {
 	p.mu.Lock()
 	res.Killed = p.killed
 	p.mu.Unlock()
+	if p.attempt != nil {
+		p.attempt.Complete, p.attempt.Killed, p.attempt.ExitCode = true, res.Killed, res.ExitCode
+		if err := p.attempt.save(p.spec.LogPath); err != nil {
+			note(p.spec.LogPath, "recording run exit: %v", err)
+		}
+	}
 	p.res = res
 	close(p.done)
 }

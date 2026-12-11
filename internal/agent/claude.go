@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -478,22 +477,25 @@ type claudeLog struct {
 
 // parseLog reads a run's stream-json log and fills in the result fields.
 func parseLog(path string, r *agentrun.Result, now time.Time) {
-	f, err := os.Open(path)
+	f, offset, err := openRunLog(path)
 	if err != nil {
 		failedLog(r, err)
 		return
 	}
 	defer f.Close()
 	l := claudeLog{unreported: map[string]messageUsage{}}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		l.line(sc.Bytes(), r)
+	flushMessages := func() {
+		for _, m := range l.unreported {
+			r.Usage.Unpriced = true
+			addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
+		}
+		clear(l.unreported)
 	}
-	for _, m := range l.unreported {
-		r.Usage.Unpriced = true
-		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
-	}
+	err = scanRunLog(f, offset, func(line []byte) { l.line(line, r) }, func() {
+		flushMessages()
+		l.last, l.before, l.plain, l.open, l.rejectedUntil = nil, nil, nil, false, 0
+	})
+	flushMessages()
 	// A resumed turn that is still open has no final result of its own.
 	final := l.last
 	if l.open {
@@ -526,7 +528,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
-	failedLog(r, sc.Err())
+	failedLog(r, err)
 }
 
 // line reads one line of the log: a stream-json event, or stderr.

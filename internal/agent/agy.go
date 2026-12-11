@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -292,13 +291,13 @@ func (a *Agy) Parse(logPath string, _ time.Time) agentrun.Result {
 }
 
 func parseAgyFile(path string, r *agentrun.Result) {
-	f, err := os.Open(path)
+	f, offset, err := openRunLog(path)
 	if err != nil {
 		failedLog(r, err)
 		return
 	}
 	defer f.Close()
-	parseAgyLog(f, r)
+	parseAgyLogFrom(f, offset, r)
 }
 
 // exited reads a finished run's log and, when the run failed, agy's quota
@@ -388,12 +387,13 @@ type agyStep struct {
 // usage adds up the whole conversation, including turns of earlier runs
 // whose logs this is not. agy reports no cost, so usage is marked NoPrice.
 func parseAgyLog(in io.Reader, r *agentrun.Result) {
+	parseAgyLogFrom(in, 0, r)
+}
+
+func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 	var last *agyLine
 	steps := map[agyStep]agyTokens{}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		ln := sc.Bytes()
+	err := scanRunLog(in, offset, func(ln []byte) {
 		var l agyLine
 		if len(ln) > 0 && ln[0] == '{' && json.Unmarshal(ln, &l) == nil {
 			switch {
@@ -409,7 +409,7 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = *l.Step.Usage
 			}
 		}
-	}
+	}, func() { last = nil })
 	var u agentrun.Usage
 	for _, s := range steps {
 		u.Input += s.Input
@@ -436,7 +436,7 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 			r.Err = agentrun.ErrSessionNotFound
 		}
 	}
-	failedLog(r, sc.Err())
+	failedLog(r, err)
 }
 
 // agyUsage is agy usage --json: each quota group, the models in it, and

@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 
 	"github.com/ericschaal/factory/internal/agentrun"
 )
@@ -14,4 +17,36 @@ func failedLog(r *agentrun.Result, err error) {
 		r.Text, r.Structured, r.IsError = "", nil, true
 		r.Err = errors.Join(r.Err, fmt.Errorf("%w: %w", agentrun.ErrLogRead, err))
 	}
+}
+
+func openRunLog(path string) (*os.File, int64, error) {
+	attempt, err := readAttempt(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, 0, err
+	}
+	f, err := os.Open(path)
+	return f, attempt.Start, err
+}
+
+func scanRunLog(in io.Reader, offset int64, line func([]byte), reset func()) error {
+	if offset > 0 {
+		earlier := &io.LimitedReader{R: in, N: offset}
+		if err := scanLog(earlier, line); err != nil {
+			return err
+		}
+		if earlier.N != 0 {
+			return io.ErrUnexpectedEOF
+		}
+		reset()
+	}
+	return scanLog(in, line)
+}
+
+func scanLog(in io.Reader, line func([]byte)) error {
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		line(sc.Bytes())
+	}
+	return sc.Err()
 }
