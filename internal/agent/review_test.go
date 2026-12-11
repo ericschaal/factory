@@ -2,7 +2,6 @@ package agent
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -125,32 +124,44 @@ func TestNoReviewToResume(t *testing.T) {
 }
 
 // Codex's built-in review reports its usage only in its thread's rollout:
-// the factory adds a line for each thread the review wrote, and keeps the
-// review's exit code.
+// the factory adds a line for each thread the review began, and keeps the
+// review's exit code, unless the review was interrupted.
 func TestCodexReviewUsage(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not installed")
 	}
-	home := t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	old := filepath.Join(home, "sessions", "old", "rollout-old.jsonl")
-	writeFile(t, old, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":99}}}}`+"\n")
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(old, past, past); err != nil {
-		t.Fatal(err)
-	}
-	review := `mkdir -p "$CODEX_HOME/sessions/new" && printf '%s\n' ` +
+	const rollout = `mkdir -p "$CODEX_HOME/sessions/new" && printf '%s\n' ` +
 		`'{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5,"output_tokens":1}}}}' ` +
 		`'{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3},"last_token_usage":{"input_tokens":5}}}}' ` +
-		`> "$CODEX_HOME/sessions/new/rollout-new.jsonl"; echo reviewed; exit 3`
-	args := codexReviewUsage([]string{"sh", "-c", review})
-	out, err := exec.Command(args[0], args[1:]...).Output()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != 3 {
-		t.Fatalf("exit %v, want the review's 3", err)
-	}
-	want := "reviewed\n" + `{"type":"factory.review_usage","thread_id":"rollout-new.jsonl","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}` + "\n"
-	if string(out) != want {
-		t.Errorf("output\n%s\nwant\n%s", out, want)
+		`> "$CODEX_HOME/sessions/new/rollout-new.jsonl"; `
+	const usage = `{"type":"factory.review_usage","thread_id":"rollout-new.jsonl","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}` + "\n"
+	for name, c := range map[string]struct {
+		review string
+		code   int
+		want   string
+	}{
+		"counted":     {review: rollout + `echo reviewed > "$R"; echo reviewed; exit 3`, code: 3, want: "reviewed\n" + usage},
+		"interrupted": {review: rollout + `echo 'Review was interrupted. Please re-run /review.' > "$R"`, code: 1, want: usage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", home)
+			// A thread from before the review is not the review's.
+			writeFile(t, filepath.Join(home, "sessions", "old", "rollout-old.jsonl"),
+				`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":99}}}}`+"\n")
+			report := filepath.Join(t.TempDir(), "review-report")
+			t.Setenv("R", report)
+			args := codexReviewUsage(report, []string{"sh", "-c", c.review})
+			out, err := exec.Command(args[0], args[1:]...).Output()
+			code := 0
+			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+				code = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != c.code || string(out) != c.want {
+				t.Errorf("exit %d, output\n%s\nwant exit %d, output\n%s", code, out, c.code, c.want)
+			}
+		})
 	}
 }

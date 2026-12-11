@@ -155,7 +155,7 @@ func codexCmd(s Spec, prompt, schemaFile string) []string {
 	cmd = append(cmd, "--", prompt)
 	if reviews(s) {
 		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
-		cmd = container.AfterReview(codexReviewUsage(review), "", cmd...)
+		cmd = container.AfterReview(codexReviewUsage(container.ReviewReport, review), "", cmd...)
 	}
 	return cmd
 }
@@ -167,20 +167,34 @@ func codexCmd(s Spec, prompt, schemaFile string) []string {
 const reviewUsageEvent = "factory.review_usage"
 
 // codexReviewUsage is review, Codex's built-in review, followed by a
-// reviewUsageEvent line for each thread it wrote in CODEX_HOME, taken from
-// the thread's last token count; it ends as review did.
-func codexReviewUsage(review []string) []string {
-	script := `m=$(mktemp) || exit
+// reviewUsageEvent line for each thread it began in CODEX_HOME, taken from
+// the thread's last token count; it ends as review did. A review that
+// stopped before its assessment still writes a report, saying so, and exits
+// 0: that one fails.
+func codexReviewUsage(report string, review []string) []string {
+	script := `report=$1
+shift
+rollouts() { find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' 2>/dev/null; }
+before=$(mktemp) || exit
+rollouts > "$before"
 "$@"
 rc=$?
-for f in $(find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' -newer "$m" 2>/dev/null); do
+for f in $(rollouts | grep -vxF -f "$before"); do
   u=$(grep '"type":"token_count"' "$f" | tail -n 1 | sed -n 's/.*"total_token_usage":\({[^}]*}\).*/\1/p')
   [ -n "$u" ] && printf '{"type":"` + reviewUsageEvent + `","thread_id":"%s","usage":%s}\n' "${f##*/}" "$u"
 done
-rm -f "$m"
+rm -f "$before"
+if [ "$rc" -eq 0 ] && grep -qF '` + codexReviewInterrupted + `' "$report" 2>/dev/null; then
+  echo "factory: Codex's built-in review was interrupted" >&2
+  exit 1
+fi
 exit "$rc"`
-	return append([]string{"sh", "-c", script, "sh"}, review...)
+	return append([]string{"sh", "-c", script, "sh", report}, review...)
 }
+
+// codexReviewInterrupted is how Codex's review report begins when the review
+// stopped before its assessment.
+const codexReviewInterrupted = "Review was interrupted"
 
 // codexExec is codex exec as a container run starts it, before its
 // subcommand and prompt.

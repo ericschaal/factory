@@ -84,11 +84,14 @@ the factory's own part, which it could not do.
 
 ## Re-reviews
 
-When the brief names a last reviewed head, the built-in reviewed only the
-changes since then, and when the PR has not changed since, it did not run and
-there is no report. Answer each earlier item by its number, fixed or still
-open at this head; an author's reply on the PR can settle one. Open items
-keep their numbers, so do not repeat them as new changes.
+When the brief names a last reviewed head, the built-in reviewed from the
+commit the brief names: that head, or the PR's base after a force-push or a
+merge from the base. When the PR has not changed since, it did not run and
+there is no report. Files outside `since.diff` passed the earlier review: a
+finding there that is neither a bug nor an unmet criterion goes to notes.
+Answer each earlier item by its number, fixed or still open at this head; an
+author's reply on the PR can settle one. Open items keep their numbers, so do
+not repeat them as new changes.
 
 ## The result
 
