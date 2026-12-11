@@ -103,6 +103,11 @@ func TestDropLabels(t *testing.T) {
 	}{
 		{name: "none"},
 		{
+			name:   "all lifecycle markers",
+			labels: []string{beadtype.Ready, Refined, RefineSent, QueueRequest, beadtype.Replan, beadtype.SetAside, "area:ui", beadtype.NeedsHuman, beadtype.DropRequested},
+			want:   []string{beadtype.Ready, Refined, RefineSent, QueueRequest, beadtype.Replan, beadtype.SetAside, beadtype.NeedsHuman, beadtype.DropRequested},
+		},
+		{
 			name:   "stage and drop-requested",
 			labels: []string{"area:cli", beadtype.StageImplement, beadtype.DropRequested, "size:s"},
 			want:   []string{beadtype.StageImplement, beadtype.DropRequested},
@@ -119,7 +124,7 @@ func TestDropLabels(t *testing.T) {
 		},
 		{
 			name:   "non-pipeline labels kept",
-			labels: []string{"area:ui", "size:m", beadtype.TierAdvanced, Refined},
+			labels: []string{"area:ui", "size:m", beadtype.TierAdvanced, "custom"},
 		},
 	}
 	for _, c := range cases {
@@ -130,6 +135,18 @@ func TestDropLabels(t *testing.T) {
 			}
 		})
 	}
+	t.Run("closed lifecycle after stripping labels", func(t *testing.T) {
+		b := beadtype.Bead{
+			Status: beadtype.StatusDeferred,
+			Labels: []string{Refined, QueueRequest, beadtype.SetAside, beadtype.DropRequested, "area:ui"},
+		}
+		remove := DropLabels(&b)
+		b.Labels = slices.DeleteFunc(b.Labels, func(label string) bool { return slices.Contains(remove, label) })
+		b.Status = beadtype.StatusClosed
+		if got, err := Lifecycle(LifecycleInput{Bead: b}); err != nil || got != LifecycleClosed {
+			t.Errorf("Lifecycle after drop with labels %v = %q, %v, want closed", b.Labels, got, err)
+		}
+	})
 }
 
 func TestDropLabelsSplit(t *testing.T) {
@@ -141,8 +158,8 @@ func TestDropLabelsSplit(t *testing.T) {
 		{name: "none"},
 		{
 			name:   "stage and drop-requested",
-			labels: []string{"area:cli", beadtype.StageImplement, beadtype.DropRequested, "size:s"},
-			before: []string{beadtype.StageImplement},
+			labels: []string{"area:cli", beadtype.StageImplement, beadtype.DropRequested, "size:s", Refined},
+			before: []string{beadtype.StageImplement, Refined},
 			after:  []string{beadtype.DropRequested},
 		},
 		{
@@ -158,8 +175,8 @@ func TestDropLabelsSplit(t *testing.T) {
 		},
 		{
 			name:   "no request: stage kept until closed",
-			labels: []string{"area:cli", beadtype.StageCI},
-			after:  []string{beadtype.StageCI},
+			labels: []string{"area:cli", beadtype.StageCI, Refined},
+			after:  []string{beadtype.StageCI, Refined},
 		},
 		{
 			name:   "no request, waiting on the lead",

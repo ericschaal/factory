@@ -68,13 +68,11 @@ func DropRequests(bs []beadtype.Bead) []beadtype.Bead {
 	return slices.DeleteFunc(slices.Clone(bs), func(b beadtype.Bead) bool { return !b.Has(beadtype.DropRequested) })
 }
 
-// DropLabels are the pipeline labels on b to strip when it is dropped: any
-// stage: label, drop-requested, needs-human and ready. Other labels (area:, size:,
-// tier:, …) stay.
+// DropLabels returns the stage labels and lifecycle markers to strip from b on drop.
 func DropLabels(b *beadtype.Bead) []string {
 	var out []string
 	for _, l := range b.Labels {
-		if strings.HasPrefix(l, "stage:") || l == beadtype.DropRequested || l == beadtype.NeedsHuman || l == beadtype.Ready {
+		if strings.HasPrefix(l, "stage:") || slices.Contains(lifecycleMarkers, l) {
 			out = append(out, l)
 		}
 	}
