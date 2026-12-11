@@ -7,7 +7,7 @@ import (
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
-// StaleLabels are the labels a groom of cur takes off: the ones a plan sets
+// StaleLabels are the labels a change of cur takes off: the ones a plan sets
 // that this plan's labels do not have, and the goal cur served when the plan
 // names another.
 func StaleLabels(cur *beadtype.Bead, labels []string) []string {
@@ -18,19 +18,19 @@ func StaleLabels(cur *beadtype.Bead, labels []string) []string {
 	return slices.DeleteFunc(replaced, func(l string) bool { return slices.Contains(labels, l) })
 }
 
-// Groom is what the commit after a groom changes on existing bead cur, which
+// Change is what applying a plan's change commits on existing bead cur, which
 // the plan rewrites to next (its title, description, design, acceptance
 // criteria and the plan's labels), makes ready or not and gives the gate
 // labels add: the status it moves to ("" for none), the labels it takes off,
 // and of those the ones it takes off because the spec changed (Respec).
-func Groom(cur, next *beadtype.Bead, ready bool, add []string) (status string, remove, respec []string) {
+func Change(cur, next *beadtype.Bead, ready bool, add []string) (status string, remove, respec []string) {
 	// A bead set for later that the plan makes ready leaves Later, unless
 	// the lead set it aside: that one waits for them.
 	if ready && cur.Status == beadtype.StatusDeferred && !cur.Has(beadtype.SetAside) {
 		status = beadtype.StatusOpen
 	}
-	// A groom ends a replan: checkPlan let only the replan's own plan
-	// groom the bead.
+	// A change ends a replan: checkPlan let only the replan's own plan
+	// change the bead.
 	if cur.Has(beadtype.Replan) {
 		remove = append(remove, beadtype.Replan)
 	}
@@ -44,10 +44,10 @@ func Groom(cur, next *beadtype.Bead, ready bool, add []string) (status string, r
 	return status, append(remove, respec...), respec
 }
 
-// Respec are the labels a groom that rewrites cur to next takes off because
+// Respec are the labels a change that rewrites cur to next takes off because
 // the spec changed: refinement's check (Refined) and the lead's approvals,
 // which were given for the old content, so the bead goes back to Shaping and
-// any risk it names waits for the lead again. A groom that leaves the title,
+// any risk it names waits for the lead again. A change that leaves the title,
 // description, design, acceptance criteria, size and risks as they were
 // takes nothing off.
 func Respec(cur, next *beadtype.Bead) []string {
