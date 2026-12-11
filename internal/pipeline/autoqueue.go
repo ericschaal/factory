@@ -66,7 +66,7 @@ func Unrefined(b *beadtype.Bead) bool {
 // with no stage, and neither set aside nor waiting on anyone.
 func waitsInBacklog(b *beadtype.Bead) bool {
 	return b.Status == beadtype.StatusOpen && b.Type != "epic" && b.Stage() == "" && b.Assignee == "" &&
-		b.Has(beadtype.Ready) &&
+		b.Has(beadtype.Ready) && !b.Has(PlanEditPending) &&
 		!b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !b.Has(beadtype.Replan)
 }
 
@@ -81,7 +81,7 @@ func Queueable(b *beadtype.Bead) bool {
 // stage:implement, not taken, not waiting on anyone, and not waiting on an
 // open bead (open lists the beads not closed).
 func queued(b *beadtype.Bead, open map[string]bool) bool {
-	return b.Status == beadtype.StatusOpen && b.Stage() == beadtype.StageImplement && b.Assignee == "" &&
+	return b.Status == beadtype.StatusOpen && b.Stage() == beadtype.StageImplement && b.Assignee == "" && !b.Has(PlanEditPending) &&
 		!b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested) && !waitsOnOpen(b, open)
 }
 

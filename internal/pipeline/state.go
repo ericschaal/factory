@@ -89,6 +89,8 @@ type State struct {
 	// ReplanFailed is why the latest replan failed, "" when it did not.
 	PlanRounds   int    `json:"plan_rounds,omitempty"`
 	ReplanFailed string `json:"replan_failed,omitempty"`
+
+	PlanEdit *PlanEdit `json:"plan_edit,omitempty"`
 	// Updated is the time of the latest record.
 	Updated time.Time `json:"updated"`
 }
