@@ -167,3 +167,33 @@ func TestSnapshotLineOutside(t *testing.T) {
 		})
 	}
 }
+
+// A clean update of the approved head shows as updating only while its
+// checks run: once they finish, red or green, the branch holds main.
+func TestSnapshotLineUpdatedHead(t *testing.T) {
+	cases := []struct {
+		name string
+		ci   func(View) View
+		want string
+	}{
+		{"checks running", func(v View) View { v.CI = ghtype.CI{State: "pending"}; return v }, MainUpdating},
+		{"checks passed", func(v View) View { return v }, MainCurrent},
+		{"red as main is", func(v View) View {
+			v.CI = ghtype.CI{State: "fail", Failed: []ghtype.Check{failed("FAILURE")}}
+			return onMain(v, macos)
+		}, MainCurrent},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := policy()
+			p.AutoMerge = true
+			v := c.ci(line("a", "a2", "a1", t0, true)) // a2: a clean update of a1
+			views := []View{v}
+			s := SnapshotLine(views, nil, MergeLine(views, nil, p, t0), p, t0)
+			rows := append(s.Line, s.Outside...)
+			if len(rows) != 1 || rows[0].Main != c.want {
+				t.Errorf("rows = %+v, want main %s", rows, c.want)
+			}
+		})
+	}
+}

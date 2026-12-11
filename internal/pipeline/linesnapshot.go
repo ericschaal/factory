@@ -123,7 +123,7 @@ func lineRow(v View, ci, next string) LineRow {
 	switch {
 	case v.BaseAhead:
 		m = MainBehind
-	case v.Approval.Updating(v.PR) && v.CI.State != ghtype.CIPass:
+	case v.Approval.Updating(v.PR) && v.CI.State != ghtype.CIPass && v.CI.State != ghtype.CIFail:
 		m = MainUpdating
 	}
 	return LineRow{ID: v.Bead.ID, Title: v.Bead.Title, PR: v.PR.Number, URL: v.PR.URL,
