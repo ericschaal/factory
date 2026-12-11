@@ -65,7 +65,7 @@ func TestModelsRejected(t *testing.T) {
 		{"implement_advanced", "[models]\nimplement_advanced = \"claude-opus-5-5\"\n", "models.implement_advanced"},
 		{"implement_retry renamed", "[models]\nimplement_retry = \"claude:claude-opus-5-5\"\n", "unknown key models.implement_retry"},
 		{"empty list", "[models]\nimplement = []\n", "models.implement"},
-		{"an effort the provider does not take", "[models]\nreview = \"codex:gpt-6.2-sol@max\"\n", "codex takes the efforts"},
+		{"an effort the provider does not take", "[models]\nreview = \"codex:gpt-6.2-sol@minimal\"\n", "codex takes the efforts"},
 		{"an effort on a provider with none", "[models]\nimplement = \"agy:gemini-4-neon@high\"\n", "agy takes none"},
 		{"an empty effort", "[models]\nplan = \"claude:claude-opus-5-5@\"\n", "claude takes the efforts"},
 		{"another backend", "[models]\nbackend = \"codex\"\n", "models.backend"},

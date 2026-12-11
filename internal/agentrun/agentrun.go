@@ -34,7 +34,7 @@ func Effort(id string) string {
 // provider not listed takes none.
 var Efforts = map[string][]string{
 	"claude": {"low", "medium", "high", "xhigh", "max"},
-	"codex":  {"minimal", "low", "medium", "high", "xhigh"},
+	"codex":  {"low", "medium", "high", "xhigh", "max"},
 }
 
 // SameModel reports whether pinned ids a and b name the same model of the
