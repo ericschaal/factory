@@ -129,9 +129,9 @@ export async function board(): Promise<View> {
   return r.json();
 }
 
-export async function bead(repo: string, id: string): Promise<Detail> {
+export async function bead(repo: string, id: string, signal?: AbortSignal): Promise<Detail> {
   const q = new URLSearchParams({ repo, id });
-  const r = await fetch(`/api/bead?${q}`, { headers: { "X-Factory-Key": key } });
+  const r = await fetch(`/api/bead?${q}`, { headers: { "X-Factory-Key": key }, signal });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
     try {

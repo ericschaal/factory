@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { window } from "./dom.ts";
+import type { Bead, Detail } from "./api.ts";
+import type { Step } from "./pending.ts";
+
+const { flushSync, mount, tick, unmount } = await import("svelte");
+const { default: PanelHarness } = await import("./PanelHarness.svelte");
+
+const entry = (id: string, over: Partial<Bead> = {}): Bead => ({
+  id, title: `Bead ${id}`, type: "task", priority: 2, column: "later", updated: "2026-12-08T10:00:00Z", seen: "h1", ...over,
+});
+const detail = (id: string, over: Partial<Detail> = {}): Detail => ({ ...entry(id), hash: "h1", description: `About ${id}`, ...over });
+
+type Call = {
+  path: string;
+  method: string;
+  signal?: AbortSignal;
+  answer: (r: Response) => void;
+};
+
+// Fetch held open until the test answers it; an aborted read rejects as fetch does.
+function fakeFetch(t: TestContext) {
+  const calls: Call[] = [];
+  t.mock.method(globalThis, "fetch", (path: string, init: RequestInit = {}) =>
+    new Promise<Response>((resolve, reject) => {
+      const signal = init.signal ?? undefined;
+      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      calls.push({ path, method: init.method ?? "GET", signal, answer: resolve });
+    }),
+  );
+  const reads = () => calls.filter((c) => c.path.startsWith("/api/bead?"));
+  return { calls, reads };
+}
+
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await tick();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  flushSync();
+}
+
+function harness(t: TestContext) {
+  // The panel slides in without motion, so closing it mid-slide cancels no animation.
+  t.mock.method(window, "matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query }));
+  const said: [string, boolean][] = [];
+  const moves: Step[] = [];
+  const h = mount(PanelHarness, {
+    target: document.body,
+    props: { repo: "repo", onsaid: (text, bad) => said.push([text, bad]), onmove: (s) => moves.push(s) },
+  });
+  t.after(() => unmount(h));
+  return { h, said, moves };
+}
+
+const text = () => document.querySelector("aside")?.textContent ?? "";
+const alert = () => document.querySelector(".read-error [role=alert]")?.textContent ?? "";
+
+test("closing or switching away aborts the panel's read, and the next panel loads", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  assert.equal(reads().length, 1);
+  const first = reads()[0];
+  assert.equal(first.signal?.aborted, false);
+
+  h.open("b", entry("b"));
+  flushSync();
+  assert.equal(first.signal?.aborted, true);
+  assert.equal(reads().length, 2);
+  reads()[1].answer(Response.json(detail("b")));
+  await settle();
+  assert.match(text(), /About b/);
+  assert.equal(alert(), "");
+
+  h.open("c", entry("c"));
+  flushSync();
+  const third = reads()[2];
+  h.close();
+  flushSync();
+  assert.equal(third.signal?.aborted, true);
+  await settle();
+  assert.equal(document.querySelector("aside"), null);
+});
+
+test("a newer read aborts the old one, whose late answer changes nothing", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  // Snapshots of the same revision let the read finish.
+  h.refresh(entry("a", { signal: "Queued" }));
+  flushSync();
+  h.refresh(entry("a", { epic: "E" }));
+  flushSync();
+  assert.equal(reads().length, 1);
+  const old = reads()[0];
+  assert.equal(old.signal?.aborted, false);
+
+  // A new revision supersedes it.
+  h.refresh(entry("a", { updated: "2026-12-08T11:00:00Z", seen: "h2" }));
+  flushSync();
+  assert.equal(reads().length, 2);
+  assert.equal(old.signal?.aborted, true);
+  await settle();
+  // The old read's abort neither shows an error nor ends the newer read's loading.
+  assert.equal(alert(), "");
+  assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "true");
+
+  // An answer the old read got anyway is not shown.
+  old.answer(Response.json(detail("a", { description: "Stale words" })));
+  await settle();
+  assert.doesNotMatch(text(), /Stale words/);
+  assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "true");
+
+  reads()[1].answer(Response.json(detail("a", { hash: "h2", description: "Fresh words" })));
+  await settle();
+  assert.match(text(), /Fresh words/);
+  assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "false");
+});
+
+test("a genuine read error shows, and Retry recovers", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  reads()[0].answer(Response.json({ error: "bd is down" }, { status: 500 }));
+  await settle();
+  assert.equal(alert(), "Could not read a: Error: bd is down");
+
+  const retry = document.querySelector<HTMLButtonElement>(".read-error button")!;
+  retry.click();
+  flushSync();
+  assert.equal(reads().length, 2);
+  reads()[1].answer(Response.json(detail("a")));
+  await settle();
+  assert.equal(alert(), "");
+  assert.match(text(), /About a/);
+});
+
+test("a move sent before the panel closes still reports, without reading the closed bead", async (t) => {
+  const { calls, reads } = fakeFetch(t);
+  const { h, said, moves } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  reads()[0].answer(Response.json(detail("a", { canLater: true })));
+  await settle();
+
+  Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("Not now"))!.click();
+  flushSync();
+  const later = calls.find((c) => c.path === "/api/later")!;
+  assert.equal(later.signal, undefined);
+
+  h.close();
+  await settle();
+  later.answer(Response.json({ version: 7, message: "Set aside" }));
+  await settle();
+
+  assert.deepEqual(said, [["Set aside", false]]);
+  assert.deepEqual(moves, [{ act: "later" }, { answer: { version: 7, message: "Set aside" } }]);
+  assert.equal(reads().length, 1);
+});

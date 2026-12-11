@@ -8,9 +8,9 @@
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
-  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
+  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown } from "./panel";
   import type { Act, Step } from "./pending";
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
   let {
@@ -45,31 +45,46 @@
   const busy = $derived(pending !== null);
   let refused = $state("");
 
-  let reads = 0;
-  let shownRead = 0;
+  // The read the panel waits for, and the board revision it started at. A
+  // newer read, or closing the panel, aborts it.
+  let active: AbortController | null = null;
+  let activeFor = "";
+  let destroyed = false;
   async function read() {
-    const n = ++reads;
+    active?.abort();
+    const mine = new AbortController();
+    active = mine;
+    activeFor = revision(untrack(() => onBoard));
     reading = true;
     if (!d) failed = "";
     try {
-      const x = await bead(repo, id);
-      if (n < shownRead) return;
-      shownRead = n;
+      const x = await bead(repo, id, mine.signal);
+      if (active !== mine) return;
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
       failed = "";
     } catch (e) {
-      if (n === reads) failed = String(e);
+      if (active === mine) failed = String(e);
     } finally {
-      if (n === reads) reading = false;
+      if (active === mine) {
+        active = null;
+        reading = false;
+      }
     }
   }
+
+  onDestroy(() => {
+    destroyed = true;
+    const c = active;
+    active = null;
+    c?.abort();
+  });
 
   const view = $derived(shown(d, onBoard));
 
   $effect(() => {
-    if (rereads(untrack(() => d), onBoard)) untrack(read);
+    if (rereads(untrack(() => d), onBoard, active ? activeFor : null)) untrack(read);
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -119,11 +134,11 @@
     if (res.error) {
       refused = res.error;
       onsaid(refused, true);
-      if (res.stale) read();
+      if (res.stale && !destroyed) read();
     } else {
       onsaid(res.message ?? "", false);
       reset();
-      read();
+      if (!destroyed) read();
     }
     pending = null;
   }

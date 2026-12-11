@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Escape, type Shown } from "./panel.ts";
+import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown, type Escape, type Shown } from "./panel.ts";
 import { headerFacts } from "./card.ts";
 
 const base = {
@@ -16,8 +16,13 @@ const onBoard = (over: Partial<Bead> = {}): Bead => ({ ...base, ...over });
 const detail: Detail = { ...base, hash: "h1" };
 
 test("rereads", async (t) => {
-  const cases: [string, Detail | null, Bead | undefined, boolean][] = [
+  const cases: [string, Detail | null, Bead | undefined, boolean, string?][] = [
     ["nothing shown yet", null, onBoard(), true],
+    ["nothing shown, a read out at this revision", null, onBoard(), false, revision(onBoard())],
+    ["nothing shown, a read out at another revision", null, onBoard({ seen: "h2" }), true, revision(onBoard())],
+    ["nothing shown, off the board, a read out", null, undefined, false, revision(undefined)],
+    ["updated again, a read out at this revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), false, revision(onBoard({ updated: "2026-12-08T11:00:00Z" }))],
+    ["updated again, a read out at the old revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), true, revision(onBoard())],
     ["nothing shown, bead off the board", null, undefined, true],
     ["unchanged", detail, onBoard(), false],
     ["unchanged, with its hash", detail, onBoard({ seen: "h1" }), false],
@@ -26,8 +31,8 @@ test("rereads", async (t) => {
     ["another hash", detail, onBoard({ seen: "h2" }), true],
     ["off the board", detail, undefined, false],
   ];
-  for (const [name, d, b, want] of cases) {
-    await t.test(name, () => assert.equal(rereads(d, b), want));
+  for (const [name, d, b, want, pending] of cases) {
+    await t.test(name, () => assert.equal(rereads(d, b, pending ?? null), want));
   }
 });
 
