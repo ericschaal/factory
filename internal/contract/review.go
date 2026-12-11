@@ -28,7 +28,10 @@ type ReviewInput struct {
 	Earlier      []Item   `json:"earlier,omitempty"`
 	NextItem     int      `json:"next_item"`        // number of the first new item
 	Answer       string   `json:"answer,omitempty"` // the lead's answer since the last review
-	Rules        string   `json:"rules,omitempty"`  // AGENTS.md on the base branch; CLAUDE.md loads by itself
+	// Answers are all the lead's answers since the bead was queued, oldest
+	// first.
+	Answers []LeadAnswer `json:"answers,omitempty"`
+	Rules   string       `json:"rules,omitempty"` // AGENTS.md on the base branch; CLAUDE.md loads by itself
 	// Allowed are the risks the lead allowed the bead (beadtype.Risks names).
 	Allowed []string `json:"allowed,omitempty"`
 	// Goal is the product brief goal the bead serves, nil for none, and
@@ -411,6 +414,7 @@ func (in ReviewInput) Brief() string {
 	if a := strings.TrimSpace(in.Answer); a != "" {
 		fmt.Fprintf(&b, "\n## The lead's answer\n\n%s\n", a)
 	}
+	briefAnswers(&b, in.Answers)
 	fmt.Fprintf(&b, "\n## Risks the lead allowed\n\n%s\n", list(in.Allowed))
 	b.WriteString("\n## Product brief goal the bead serves\n\n")
 	if g := in.Goal; g != nil {

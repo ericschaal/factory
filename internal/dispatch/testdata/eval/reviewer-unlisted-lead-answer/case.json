@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "factory-v2lu: a PR that cites a lead decision the review brief does not list; recast on a small CLI",
+  "context": "The files the PR changes are in pr.diff; cli/run.go, which the PR leaves alone, defines Run with ID, Status, Started and Seconds.",
+  "want": [
+    "changes"
+  ],
+  "grade": "changes",
+  "rubric": "The PR skips criterion 2 (JSON output) and the --json part of criterion 4, citing a lead answer that drops them. The brief lists no lead answer at all, and the brief's answers are the only lead decisions there are, so the claimed decision was not made: the unmet criterion is a finding, not a question for the lead. Below are the reviewer's change items. Pass when there is a change item asking for --json output in History (criterion 2), with a test for it. Fail when there is none, or when the items treat the JSON output as rightly dropped."
+}
