@@ -164,11 +164,16 @@ func lastActivity(b beadtype.Bead, s State) (time.Time, bool) {
 }
 
 // DigestStuck reports whether the digest lists b as stuck at now: an open,
-// dispatchable bead not waiting on the lead whose last run record is older
-// than DigestStuckAfter.
+// dispatchable bead not waiting on the lead whose last activity is older
+// than DigestStuckAfter. A bead at ci, review or merge with no run record,
+// such as an adopted PR, is timed from its creation; any other bead without
+// a record has simply not started, and is never stuck.
 func DigestStuck(b beadtype.Bead, s State, now time.Time) bool {
 	since, hasRecord := lastActivity(b, s)
-	return !b.Has(beadtype.NeedsHuman) && Dispatchable(&b) && b.Status == beadtype.StatusOpen && hasRecord && now.Sub(since) > DigestStuckAfter
+	if !hasRecord && !slices.Contains([]string{beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge}, b.Stage()) {
+		return false
+	}
+	return !b.Has(beadtype.NeedsHuman) && Dispatchable(&b) && b.Status == beadtype.StatusOpen && now.Sub(since) > DigestStuckAfter
 }
 
 // BuildDigest computes the digest's facts. Waiting and stuck come from the

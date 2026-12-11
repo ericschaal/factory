@@ -148,6 +148,7 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 		withState(beadtype.Bead{ID: "ci-stuck-err", Title: "stuck err", Status: "open", Labels: []string{beadtype.StageCI}}, 30*time.Hour, "https://github.com/o/r/pull/11"),
 		withState(beadtype.Bead{ID: "ci-fresh", Title: "fresh", Status: "open", Labels: []string{beadtype.StageCI}}, 2*time.Hour, "https://github.com/o/r/pull/12"),
 		{ID: "ci-no-record", Title: "no record", Status: "open", Labels: []string{beadtype.StageCI}, CreatedAt: now.Add(-100 * time.Hour)},
+		{ID: "ci-no-record-fresh", Title: "no record fresh", Status: "open", Labels: []string{beadtype.StageCI}, CreatedAt: now.Add(-2 * time.Hour)},
 		withState(beadtype.Bead{ID: "ci-needs-human", Title: "needs human", Status: "open", Labels: []string{beadtype.StageCI, beadtype.NeedsHuman}}, 30*time.Hour, "https://github.com/o/r/pull/13"),
 		withState(beadtype.Bead{ID: "ci-blocked", Title: "blocked", Status: "blocked", Labels: []string{beadtype.StageCI}}, 30*time.Hour, "https://github.com/o/r/pull/14"),
 		withState(beadtype.Bead{ID: "rev-stuck", Title: "review stuck", Status: "open", Labels: []string{beadtype.StageReview}}, 30*time.Hour, "https://github.com/o/r/pull/15"),
@@ -171,6 +172,7 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 		prs: map[string]*github.PR{
 			"https://github.com/o/r/pull/10": {Number: 10, URL: "https://github.com/o/r/pull/10"},
 			"bead/ci-stuck-no-url":           {Number: 16, URL: "https://github.com/o/r/pull/16"},
+			"bead/ci-no-record":              {Number: 17, URL: "https://github.com/o/r/pull/17"},
 		},
 		errs: map[string]error{
 			"https://github.com/o/r/pull/11": errors.New("gh: boom"),
@@ -196,7 +198,7 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 	if !slices.Equal(gh.prCalls, wantPRCalls) {
 		t.Errorf("GH.PR calls = %v, want %v", gh.prCalls, wantPRCalls)
 	}
-	wantFindCalls := []string{"bead/ci-stuck-no-url"}
+	wantFindCalls := []string{"bead/ci-stuck-no-url", "bead/ci-no-record"}
 	if !slices.Equal(gh.findPRs, wantFindCalls) {
 		t.Errorf("GH.FindPR calls = %v, want %v", gh.findPRs, wantFindCalls)
 	}
@@ -214,7 +216,8 @@ func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
 		{"ci-stuck-no-url", 16, ""},
 		{"ci-stuck-err", 0, "gh: boom"},
 		{"ci-fresh", 0, ""},
-		{"ci-no-record", 0, ""},
+		{"ci-no-record", 17, ""},
+		{"ci-no-record-fresh", 0, ""},
 		{"ci-needs-human", 0, ""},
 		{"ci-blocked", 0, ""},
 		{"rev-stuck", 0, ""},
