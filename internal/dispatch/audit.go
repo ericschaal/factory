@@ -26,7 +26,7 @@ import (
 // the tick's starts and refinement, so it takes a slot only nothing else
 // wanted.
 func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
-	model, limited := d.pickModel(ctrl, r.Config().Models.Audit)
+	model, limited := d.pickModel(ctrl, r.Config().Models.Audit, d.lastStartsOf(events.AuditStarted))
 	n := pipeline.AuditNow{
 		Fetched:  fetched,
 		Paused:   ctrl.Paused || limited,

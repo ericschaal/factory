@@ -89,7 +89,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
 		last = d.lastRefine(r)
 	}
-	model, limited := d.pickModel(ctrl, r.Config().Models.Refine)
+	model, limited := d.pickModel(ctrl, r.Config().Models.Refine, d.lastStartsOf(events.RefineStarted))
 	n := pipeline.RefineNow{
 		Fetched:  fetched,
 		Paused:   ctrl.Paused || limited,

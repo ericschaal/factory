@@ -227,7 +227,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	model, limited := d.pickModel(ctrl, target.Config().Models.Retro)
+	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastRetroStarts())
 	if limited {
 		return time.Time{}, errors.New("every retro model is at a usage limit")
 	}
