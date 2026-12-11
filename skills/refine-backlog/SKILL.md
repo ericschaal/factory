@@ -128,10 +128,10 @@ queued or being built.
     broken before), never for size alone, with a design line starting
     `Advanced:` saying why.
 
-  Make no more ready than the brief allows: the queue holds one bead that
-  could start per run slot, so a spec is never written long before it is
-  built. That is an upper bound, not a target: make ready only what is
-  clearly worth doing next.
+  Fill the room the brief gives with the best beads that are worth doing
+  and clear enough to spec. Use the order above, including work that
+  serves no goal. Leave room empty only when no remaining bead is both
+  worth doing and clear enough to spec, and explain why in `notes`.
 
   A bead the planner made ready comes to you too. Check it against the code
   as it is now, then make it ready with its spec kept or corrected.
@@ -142,13 +142,16 @@ queued or being built.
   worth doing next, and no more than the brief allows. Give no spec: the
   planner writes it.
 - **update**: rewrite the spec, rating or `risks` of a bead and leave it
-  waiting. Use it when a bead is worth keeping but not next, or when two
-  beads describe related work: widen one bead's spec to cover both, and
-  close the other (if closable) as folded into it. The `risks` you give
-  replace the bead's, and so does `covered`: name every one the change
-  needs.
+  waiting. Use it when the bead is worth keeping but the work is not
+  worth doing now or has a prerequisite. When two beads describe related
+  work, fold them into one and close the other if closable. Make the
+  combined bead ready if it qualifies and there is room. The `risks` you
+  give replace the bead's, and so does `covered`: name every one the
+  change needs.
 - **rate**: change only a bead's rating, when the goals changed (see Rate).
-- **defer**: set aside an open bead that can wait.
+- **defer**: set aside an open bead when the work is not worth doing now
+  or is waiting on something. Use available room for qualifying beads
+  before setting any of them aside.
 - **close**: only beads marked `closable`: the factory's own beads with
   nothing depending on them. Close one when it is already fixed,
   no longer applies, or duplicates another bead. The lead's own beads are
