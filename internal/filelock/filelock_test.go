@@ -1,6 +1,7 @@
 package filelock
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -56,4 +57,27 @@ func TestLockWaits(t *testing.T) {
 	if err := <-got; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLockContextCancelsWhileContended(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	holder, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := LockContext(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("LockContext while held = %v, want deadline exceeded", err)
+	}
+	if !Held(path) {
+		t.Fatal("canceled waiter released the holder's lock")
+	}
+	holder.Close()
+	f, err := LockContext(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
 }

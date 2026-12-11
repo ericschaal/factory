@@ -3,6 +3,7 @@ package container
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -191,13 +192,22 @@ func (d Docker) OutputFile(ctx context.Context, file string, args ...string) err
 	return err
 }
 
-// Build builds an image (see BuildArgs).
-func (d Docker) Build(ctx context.Context, tag, dockerfile, contextDir string, buildArgs map[string]string, target string) error {
+// Build returns the image ID reported by the build. Reading the tag after
+// the build would risk getting an image another build tagged in the meantime.
+func (d Docker) Build(ctx context.Context, tag, dockerfile, contextDir string, buildArgs map[string]string, target string) (string, error) {
 	args, err := BuildArgs(tag, dockerfile, contextDir, buildArgs, target)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return d.Run(ctx, args...)
+	var out bytes.Buffer
+	if err := d.run(ctx, nil, &out, MaxOutput, args...); err != nil {
+		return "", err
+	}
+	id := strings.TrimPrefix(strings.TrimSpace(out.String()), "sha256:")
+	if _, err := hex.DecodeString(id); err != nil || len(id) != 64 {
+		return "", fmt.Errorf("docker build of %s did not return an image ID", tag)
+	}
+	return "sha256:" + id, nil
 }
 
 // ImageExists reports whether the image is present locally.

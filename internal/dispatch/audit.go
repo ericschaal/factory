@@ -41,7 +41,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	if !n.Possible() {
 		return
 	}
-	evs, err := events.Read(events.Path(r.Path))
+	evs, err := r.Log.Read()
 	if err != nil {
 		d.logf("%s: audit: %v", r.Name, err)
 		return
@@ -75,9 +75,12 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		}
 	}
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
-	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now})
+	if err := r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now}); err != nil {
+		d.logf("%s: record audit start: %v", r.Name, err)
+		return
+	}
 	clock := d.Now
-	d.startPlanning(r, func(ctx context.Context) {
+	d.startPlanning(ctx, r, func(ctx context.Context) {
 		res, err := d.audit(ctx, r, id, model, n.Last, head, own)
 		detail := head
 		if err != nil {
@@ -88,7 +91,9 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		if res.Usage != (agentrun.Usage{}) {
 			ev.Usage = &res.Usage
 		}
-		_ = r.Log.Add(ev)
+		if err := r.Log.Add(ev); err != nil {
+			d.logf("%s: record audit end %s: %v", r.Name, id, err)
+		}
 		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
 			d.pauseForLimit(model, limit)
@@ -104,11 +109,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 	if err != nil {
 		return agentrun.Result{}, err
 	}
-	defer func() {
-		if err := d.Workspace.Remove(context.WithoutCancel(ctx), ws); err != nil {
-			d.logf("%s: removing the audit's workspace: %v", r.Name, err)
-		}
-	}()
+	defer d.removePlanningWS(ctx, r, ws)
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
 		return agentrun.Result{}, err
 	}
@@ -118,7 +119,7 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last 
 		return agentrun.Result{}, err
 	}
 	var problem string
-	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, _ string) (bool, error) {
+	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, _ string) (bool, error) {
 		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		specs, dropped, err := pipeline.PlanAudit(raw, last.Commit, head)
 		if err != nil {

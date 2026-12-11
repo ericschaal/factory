@@ -26,7 +26,7 @@
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
-  import { boardTitle, connectionLabel } from "./board-status";
+  import { boardTitle, connectionLabel, outdated } from "./board-status";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
@@ -203,7 +203,7 @@
     if (!view) failed = "";
     try {
       const v = await board();
-      if (view && v.version < view.version) return;
+      if (view && outdated(v, view)) return;
       view = v;
       marks = shownMarks(marks, readVersions);
       if (n === reads) failed = "";
@@ -233,6 +233,7 @@
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
+  const loadingRepos = $derived(shown.filter((r) => r.read === 0 && !r.error));
   const found = $derived(
     searching
       ? shown.map((r) => ({
@@ -421,7 +422,9 @@
 {/snippet}
 
 {#snippet empty(hint: string)}
-  <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+  {#if !loadingRepos.length}
+    <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+  {/if}
 {/snippet}
 
 {#snippet shapingList(items: Item[])}
@@ -584,12 +587,15 @@
             </div>
           </div>
         {/each}
-      {:else if searching}
+      {:else if searching && !loadingRepos.length}
         {@render empty("")}
-      {:else}
+      {:else if !loadingRepos.length}
         <p class="empty-state">
           Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
         </p>
+      {/if}
+      {#if loadingRepos.length}
+        <p class="empty-state" role="status">Loading {loadingRepos.map((r) => r.name).join(", ")}…</p>
       {/if}
     </section>
 

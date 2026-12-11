@@ -522,6 +522,17 @@ func TestCodexTypedResultPassesTheDispatcherCheck(t *testing.T) {
 	}
 }
 
+func TestCodexTypedResultRejectsDuplicateProperties(t *testing.T) {
+	for _, input := range []string{
+		`{"label":"one","label":"two"}`,
+		`{"nested":{"label":"one","label":"two"},"optional":null}`,
+	} {
+		if got := typedResult(input); got != nil {
+			t.Errorf("typedResult(%s) = %s, want no result", input, got)
+		}
+	}
+}
+
 func TestCodexAsk(t *testing.T) {
 	dir := t.TempDir()
 	c := &Codex{Bin: fakeCodex(t)}

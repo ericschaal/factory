@@ -92,8 +92,8 @@ func TestParseLogLastTurn(t *testing.T) {
 		{"success-trailing-stderr.jsonl", false, done},
 		{"resumed-success.jsonl", false, done},
 		{"resumed-after-trailing-stderr-failed.jsonl", false, ""},
-		{"resumed-after-trailing-stderr-open.jsonl", false, done},
-		{"resumed-open-limit.jsonl", true, done},
+		{"resumed-after-trailing-stderr-open.jsonl", false, ""},
+		{"resumed-open-limit.jsonl", true, ""},
 		{"failed-stderr-limit.jsonl", true, ""},
 	} {
 		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {
@@ -453,7 +453,8 @@ func TestClaudeAskErrors(t *testing.T) {
 			t.Skip("sleep not on PATH")
 		}
 		ready := filepath.Join(t.TempDir(), "ready")
-		dir, c := writeFake(t, "echo 'canceled stderr' >&2\n: > '"+ready+"'\nsleep 5\n")
+		// The child signals readiness after it has joined the process group.
+		dir, c := writeFake(t, "(\necho 'canceled stderr' >&2\n: > '"+ready+"'\nexec sleep 5\n) &\nwait\n")
 		done := make(chan struct{})
 		defer func() { <-done }()
 		ctx, cancel := context.WithCancel(t.Context())

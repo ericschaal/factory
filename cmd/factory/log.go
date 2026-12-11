@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -31,8 +32,8 @@ func (c logCmd) Run(ctx context.Context) error {
 	var all []events.Event
 	for i, r := range g.Repos {
 		paths[i] = events.Path(r.Path)
-		var evs []events.Event
-		evs, offs[i], _ = events.ReadFrom(paths[i], 0)
+		evs, off := readLog(paths[i], 0)
+		offs[i] = off
 		all = append(all, evs...)
 	}
 	sortEvents(all)
@@ -60,8 +61,8 @@ func (c logCmd) Run(ctx context.Context) error {
 		case <-t.C:
 		}
 		for i, p := range paths {
-			var evs []events.Event
-			evs, offs[i], _ = events.ReadFrom(p, offs[i])
+			evs, off := readLog(p, offs[i])
+			offs[i] = off
 			for _, e := range evs {
 				if filter.Match(e) {
 					fmt.Println(events.Format(e))
@@ -73,4 +74,12 @@ func (c logCmd) Run(ctx context.Context) error {
 
 func sortEvents(evs []events.Event) {
 	slices.SortStableFunc(evs, func(a, b events.Event) int { return a.Time.Compare(b.Time) })
+}
+
+func readLog(path string, off int64) ([]events.Event, int64) {
+	evs, next, err := events.ReadFrom(path, off)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	return evs, next
 }

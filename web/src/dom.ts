@@ -21,7 +21,7 @@ registerHooks({
 });
 
 export const window = new Window();
-for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLTextAreaElement", "HTMLInputElement", "Text", "Comment", "Event", "customElements", "location"] as const) {
+for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLTextAreaElement", "HTMLInputElement", "Text", "Comment", "Event", "customElements", "MutationObserver", "location"] as const) {
   Object.defineProperty(globalThis, name, { configurable: true, value: name === "window" ? window : window[name] });
 }
 

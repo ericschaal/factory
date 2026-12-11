@@ -55,6 +55,8 @@ func TestColumn(t *testing.T) {
 		{"a drop failed", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI, beadtype.DropRequested}}, State{}, true, ColNeedsYou},
 		{"closed today", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-time.Hour)}, State{}, false, ColDone},
 		{"closed long ago", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-DoneFor - time.Hour)}, State{}, false, ""},
+		{"closed long ago, updated since", beadtype.Bead{Status: "closed", ClosedAt: now.Add(-DoneFor - time.Hour), UpdatedAt: now}, State{}, false, ""},
+		{"closed today, updated since", beadtype.Bead{Status: "closed", ClosedAt: now.Add(-time.Hour), UpdatedAt: now}, State{}, false, ColDone},
 		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, State{}, false, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -310,12 +312,23 @@ func TestHistory(t *testing.T) {
 		{Time: at.Add(-time.Hour), What: "answered", Detail: "Go with B: Never rerun."},
 		{Time: at.Add(time.Minute), What: "merged", Link: "https://x/pull/1"},
 	}
-	var got []string
-	for _, e := range History(events, comments) {
-		got = append(got, e.What+"@"+e.Time.Format("15:04"))
-	}
-	if want := []string{"merged@09:01", "comment@09:00", "You answered@08:00"}; !slices.Equal(got, want) {
-		t.Errorf("history %v, want %v", got, want)
+	for _, tc := range []struct {
+		name     string
+		comments []Entry
+		want     []string
+	}{
+		{"events only", nil, []string{"merged@09:01", "You answered@08:59", "You answered@08:00"}},
+		{"merged without repeated event", comments, []string{"merged@09:01", "comment@09:00", "You answered@08:00"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, e := range History(events, tc.comments) {
+				got = append(got, e.What+"@"+e.Time.Format("15:04"))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("history %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -35,6 +35,7 @@ type liveRun struct {
 	timedOut bool
 	dropped  bool // stopped for a drop request
 	done     chan agentrun.Result
+	pending  *pipeline.Exit // agent exited; the bead update is waiting to retry
 	job      job            // the run's input, and how its result is checked and applied
 	repairs  int            // repair turns so far
 	problem  string         // the problem its result reported, once logged
@@ -75,6 +76,9 @@ func (d *Dispatcher) superviseRuns(ctx context.Context) {
 	}
 	d.lastTick = now
 	for _, lr := range d.liveRuns() {
+		if d.reapRun(ctx, lr) {
+			continue
+		}
 		lr.active += delta
 		if !lr.timedOut && lr.active > d.Timeout {
 			lr.timedOut = true
@@ -82,17 +86,28 @@ func (d *Dispatcher) superviseRuns(ctx context.Context) {
 			go lr.run.Kill()
 		}
 	}
-	d.reapRuns(ctx)
 }
 
 // reapRuns ends the runs whose process has ended.
 func (d *Dispatcher) reapRuns(ctx context.Context) {
 	for _, lr := range d.liveRuns() {
-		select {
-		case res := <-lr.done:
-			d.endRun(ctx, lr, pipeline.Exit{Result: res, TimedOut: lr.timedOut})
-		default:
-		}
+		d.reapRun(ctx, lr)
+	}
+}
+
+func (d *Dispatcher) reapRun(ctx context.Context, lr *liveRun) bool {
+	if lr.pending != nil {
+		e := *lr.pending
+		lr.pending = nil
+		d.endRun(ctx, lr, e)
+		return true
+	}
+	select {
+	case res := <-lr.done:
+		d.endRun(ctx, lr, pipeline.Exit{Result: res, TimedOut: lr.timedOut && res.Killed})
+		return true
+	default:
+		return false
 	}
 }
 
@@ -192,7 +207,11 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		if !strings.HasPrefix(b.Assignee, runrec.RunPrefix) || live[b.Assignee] {
 			continue
 		}
-		killed := agent.KillStale(pidPath(r, b.Assignee))
+		killed, err := agent.CleanupStale(ctx, pidPath(r, b.Assignee))
+		if err != nil {
+			d.logf("%s %s: cannot confirm that leftover run %s stopped: %v", r.Name, b.ID, b.Assignee, err)
+			continue
+		}
 		if killed {
 			d.logf("%s %s: stopped leftover run %s", r.Name, b.ID, b.Assignee)
 		}
@@ -208,8 +227,11 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 			provider, _ := agentrun.Split(model)
 			if be, err := d.providerBackend(provider); err != nil {
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
-			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); killed || res.Structured == nil {
+			} else if res := agent.RecoverResult(be, logPath(r, b.Assignee), d.Now()); killed || res.Killed || res.Structured == nil {
 				e.Result = agentrun.Result{Usage: res.Usage, SessionID: res.SessionID}
+				if errors.Is(res.Err, agentrun.ErrLogRead) {
+					e.Result.Err = res.Err
+				}
 			} else {
 				e = pipeline.Exit{Result: res}
 			}
@@ -301,22 +323,27 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	after, s, err := r.read(ctx, lr.bead.ID)
 	if err != nil {
 		d.logf("%s %s: cannot read the bead after run %s, retrying: %v", r.Name, lr.bead.ID, lr.id, err)
-		if lr.done != nil {
-			ch := make(chan agentrun.Result, 1)
-			ch <- e.Result
-			lr.done = ch
-			d.mu.Lock()
-			d.runs[lr.id] = lr
-			d.mu.Unlock()
-		}
+		d.retryCompletion(lr, e)
 		return
 	}
+	if errors.Is(e.Result.Err, agentrun.ErrCleanup) {
+		if _, err := agent.CleanupStale(ctx, pidPath(r, lr.id)); err != nil {
+			d.logf("%s %s: waiting for run %s teardown: %v", r.Name, lr.bead.ID, lr.id, err)
+			d.retryCompletion(lr, e)
+			return
+		}
+		e.Lost = true
+	}
+
 	if after.Has(beads.DropRequested) {
 		d.finishDropped(ctx, lr)
 		return
 	}
 	var limit *agentrun.LimitError
 	isLimit := errors.As(e.Result.Err, &limit)
+	if errors.Is(e.Result.Err, agentrun.ErrLogRead) {
+		e.Lost = true
+	}
 	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
 	if lr.job != nil && after.Status == beads.StatusInProgress && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
@@ -329,6 +356,9 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	ev.Title = after.Title
 	switch o.Kind {
 	case pipeline.ResumeFailed:
+		if d.stopping {
+			return // recovery can settle the claim without starting a new process now
+		}
 		// The author's session is gone: start fresh from the record and branch,
 		// still holding the claim.
 		// Keep the failed attempt's log apart, so the fresh run's log is
@@ -360,6 +390,8 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		why := "the dispatcher stopped while it ran"
 		if isLimit {
 			why = "usage limit: " + limit.Line
+		} else if errors.Is(e.Result.Err, agentrun.ErrLogRead) || errors.Is(e.Result.Err, agentrun.ErrCleanup) {
+			why = oneLine(e.Result.Err.Error(), 300)
 		}
 		d.releaseRun(ctx, lr, s, beads.StatusOpen, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, false)
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why
@@ -423,8 +455,11 @@ func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
 // Otherwise the run failed: why says what the dispatcher was doing.
 func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit, why string, err error) {
 	r := lr.repo
-	defer d.cleanupRun(lr)
 	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
+	if errors.Is(err, agentrun.ErrCleanup) {
+		return // recovery can proceed when the runner's ownership record is cleared
+	}
+	defer d.cleanupRun(lr)
 	if pipeline.LaunchFailure(err) != pipeline.Interrupted {
 		d.finishFailed(ctx, lr, e, why+": "+err.Error())
 		return
@@ -521,12 +556,12 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question, Infra: infra}
-	var act pipeline.Action = pipeline.Wait{}
+	kind := pipeline.MoveRelease
 	if status == beads.StatusBlocked {
 		w.Outcome = beads.NeedsHuman
-		act = pipeline.Escalate{Question: question}
+		kind = pipeline.MoveEscalate
 	}
-	u, err := actionUpdate(lr.bead, s, act)
+	u, _, err := lifecycleMove(lr.bead, s, pipeline.LifecycleAction{Kind: kind})
 	if err != nil {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
 		return w.Question
@@ -589,14 +624,14 @@ func (d *Dispatcher) pauseForLimit(model string, limit *agentrun.LimitError) {
 // refinement rounds and usage-limit probes going are stopped too, and each
 // ends itself.
 func (d *Dispatcher) Shutdown() {
+	d.stopping = true
+	defer func() { d.stopping = false }()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	d.reapRuns(ctx)
 	for _, lr := range d.liveRuns() {
-		if len(lr.done) > 0 {
-			// Ended, but its result could not be applied (or it ended just
-			// now): the claim stays, and recover applies the log on the next
-			// start.
+		if lr.pending != nil {
+			// Apply failed. Keep the claim so recovery can retry after restart.
 			d.mu.Lock()
 			delete(d.runs, lr.id)
 			d.mu.Unlock()
@@ -604,12 +639,11 @@ func (d *Dispatcher) Shutdown() {
 		}
 		lr.run.Kill()
 		res := lr.run.Wait()
-		d.mu.Lock()
-		delete(d.runs, lr.id)
-		d.mu.Unlock()
-		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
+		d.endRun(ctx, lr, pipeline.Exit{Result: res, TimedOut: lr.timedOut && res.Killed, Lost: res.Killed && !lr.timedOut})
 	}
-	d.stopPlanning()
+	if err := d.stopPlanning(ctx); err != nil {
+		d.logf("waiting for planning rounds to stop: %v", err)
+	}
 	d.stopProbes()
 }
 

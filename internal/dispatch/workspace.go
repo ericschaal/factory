@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
@@ -71,16 +71,12 @@ type Workspace interface {
 // (pipeline.LeftoverWorkspaces); one per review and one shared by planning
 // rounds (refinement and replan), fresh each time. Each starts with the repo,
 // since docker volumes are shared by every repo, and goes on with its kind.
-var wsName = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
-
-func wsPrefix(r *Repo) string {
-	return strings.Trim(wsName.ReplaceAllString(r.Name, "-"), "-.") + "."
-}
+func wsPrefix(r *Repo) string              { return config.WorkspaceName(r.Name) + "." }
 func beadWS(r *Repo, bead string) string   { return wsPrefix(r) + pipeline.WorkspaceBead + bead }
 func reviewWS(r *Repo, bead string) string { return wsPrefix(r) + pipeline.WorkspaceReview + bead }
 func planningWS(r *Repo) string            { return wsPrefix(r) + pipeline.WorkspacePlanning }
 func probeWS(r *Repo, scope string) string {
-	return wsPrefix(r) + pipeline.WorkspaceProbe + strings.Trim(wsName.ReplaceAllString(scope, "-"), "-.")
+	return wsPrefix(r) + pipeline.WorkspaceProbe + config.WorkspaceName(scope)
 }
 
 // Host refs of a bead's workspace: headRef holds its branch's head as last

@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/schema"
@@ -102,7 +104,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
-	answers, err := r.answers(b.ID)
+	answers, err := r.answers(b.ID, s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -140,13 +142,7 @@ func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr
 		}
 	case pipeline.ChangesCI:
 		if pr != nil {
-			for _, c := range github.Evaluate(pr.Checks, r.RequiredChecks()).Failed {
-				f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
-				if id := c.RunID(); id != 0 {
-					f.Log, _ = r.GH.FailedLog(ctx, id, 150)
-				}
-				in.Failed = append(in.Failed, f)
-			}
+			in.Failed = d.failedChecks(ctx, r, pr)
 		}
 		// The checks may have failed on a base that has moved on, fixed
 		// since: the author works on the base as it is now, so it never
@@ -169,6 +165,41 @@ func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr
 		}
 	}
 	return nil
+}
+
+// failedChecks keeps the check names and links even when diagnostics time out.
+func (d *Dispatcher) failedChecks(ctx context.Context, r *Repo, pr *github.PR) []contract.CIFailed {
+	const (
+		diagnosticTime  = 15 * time.Second
+		diagnosticBytes = 128 << 10
+	)
+	ctx, cancel := context.WithTimeout(ctx, diagnosticTime)
+	defer cancel()
+	seen := make(map[int64]bool)
+	remaining := diagnosticBytes
+	var out []contract.CIFailed
+	for _, c := range github.Evaluate(pr.Checks, r.RequiredChecks()).Failed {
+		f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
+		if id := c.RunID(); id != 0 && !seen[id] && remaining > 0 && ctx.Err() == nil {
+			seen[id] = true
+			log, err := r.GH.FailedLog(ctx, id, 150)
+			switch {
+			case err != nil:
+				d.logf("%s: read failed workflow %d: %v", r.Name, id, err)
+			case len(log) <= remaining:
+				f.Log = log
+				remaining -= len(log)
+			default:
+				const omitted = "[additional CI log output omitted]"
+				if remaining >= len(omitted) {
+					f.Log = omitted
+				}
+				remaining = 0
+			}
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // mergeBase merges the base branch, at baseAt, into the bead's workspace,
@@ -314,9 +345,16 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		held = pipeline.GuardWorkflows(touched, lr.bead.Labels)
 	}
 	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), s, out, held)
-	if rs, ok := act.(pipeline.Reshape); ok {
-		if _, err := actionUpdate(b, s, rs); err != nil {
+	var u beads.Update
+	outcome := beads.StatusClosed
+	if _, closeBead := act.(pipeline.Close); !closeBead {
+		u, outcome, err = actionUpdate(b, s, act)
+		if rs, reshape := act.(pipeline.Reshape); reshape && err != nil {
 			act, handoff = pipeline.ReshapeRefused(rs.Reason, err)
+			u, outcome, err = actionUpdate(b, s, act)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	question := out.Outcome.Question
@@ -329,31 +367,12 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
-		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
+		Started: lr.started, Ended: d.Now(), Outcome: outcome, PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: question, Implement: &out, Discovered: discovered}
 	if c, ok := act.(pipeline.Close); ok {
-		// Guard on the run still holding the claim, keeping the claim until
-		// Close succeeds so a failed close retries on the next tick or after
-		// a restart.
-		u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
-		switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
-		case errors.Is(err, beads.ErrGuard):
-			d.ended(ctx, lr, w, "")
-			return nil
-		case err != nil:
-			return err
-		}
-		if err := r.BD.Close(ctx, lr.bead.ID, lr.id, c.Reason); err != nil {
-			return err
-		}
-		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
-			d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
-		}
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
-		d.ended(ctx, lr, w, "")
-		return nil
+		return d.closeAfterImplement(ctx, lr, s, c, w)
 	}
-	released, err := d.releaseTo(ctx, lr, b, s, act, &w)
+	released, err := d.releaseTo(ctx, lr, s, u, &w)
 	if err != nil {
 		return err
 	}
@@ -368,6 +387,30 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: oneLine(a.Reason, 300)})
 		}
 	}
+	d.ended(ctx, lr, w, "")
+	return nil
+}
+
+func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pipeline.State, c pipeline.Close, w runrec.Write) error {
+	r := lr.repo
+	// Guard on the run still holding the claim, keeping the claim until
+	// Close succeeds so a failed close retries on the next tick or after
+	// a restart.
+	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
+	switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
+	case errors.Is(err, beads.ErrGuard):
+		d.ended(ctx, lr, w, "")
+		return nil
+	case err != nil:
+		return err
+	}
+	if err := r.BD.Close(ctx, lr.bead.ID, lr.id, c.Reason); err != nil {
+		return err
+	}
+	if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
+		d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
+	}
+	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
 	d.ended(ctx, lr, w, "")
 	return nil
 }
@@ -396,7 +439,10 @@ func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string)
 	// The commit checked and guarded, not the ref: a later harvest may
 	// have moved that.
 	if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
-		return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+		if errors.Is(err, gitx.ErrNonFastForward) {
+			return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+		}
+		return "", fmt.Errorf("push %s: %w", in.Branch, err)
 	}
 	// The workspace has what it pushed: the next harvest bundles from there.
 	if err := r.Git.UpdateRef(ctx, baseRef(in.Bead.ID), j.wt.Head); err != nil {

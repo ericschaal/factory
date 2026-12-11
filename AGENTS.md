@@ -1,7 +1,7 @@
 # factory
 
 A Go dispatcher and CLI (`cmd/factory`, `internal/…`) plus the skills its
-agents run (`skills/`, `shared/`). How it fits together is in
+agents run (`plugin/skills/`, `plugin/shared/`). How it fits together is in
 [docs/dispatcher.md](docs/dispatcher.md).
 
 - Check: `gofmt -l .` prints nothing, `go vet ./...`,
@@ -25,18 +25,10 @@ agents run (`skills/`, `shared/`). How it fits together is in
 - Commits: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`), one
   logical change each.
 - Docs and comments follow
-  [shared/source-of-truth.md](shared/source-of-truth.md): code is the source
+  [plugin/shared/source-of-truth.md](plugin/shared/source-of-truth.md): code is the source
   of truth; never restate it in docs or assume in a comment what it could
   check.
-
-## Tests
-
-- Tests live next to the code as `<file>_test.go`, in the same package.
-- Case tables run each case with `t.Run(name, …)`, so a failure names its
-  case and `go test -run 'TestX/case'` runs just that one.
-- Helpers call `t.Helper()`; use `t.TempDir()` and `t.Setenv()` rather than
-  creating and cleaning up by hand.
-- Fixtures go in a `testdata/` directory.
-- Compare with the standard library; no third-party assertion packages.
-- A test that needs an external tool (`bd`, `git`) checks for it with
-  `exec.LookPath` and calls `t.Skip` when it is missing.
+- Go practice (style, naming, tests, errors, concurrency and more) follows the
+  Go skills in `.agents/skills`. A test that needs an external tool (`bd`,
+  `git`) checks for it with `exec.LookPath` and calls `t.Skip` when it is
+  missing.

@@ -24,6 +24,7 @@ package schema
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"reflect"
@@ -187,7 +188,9 @@ func constrain(s map[string]any, f field) {
 func Decode[T any](raw []byte) (T, error) {
 	var v T
 	var doc any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	// The validator and typed decoder must see the same object. In v1 a
+	// repeated field can replace a map value but merge into a struct field.
+	if err := jsonv2.Unmarshal(raw, &doc); err != nil {
 		return v, Errors{"/: not valid JSON: " + err.Error()}
 	}
 	var errs Errors

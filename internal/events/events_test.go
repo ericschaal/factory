@@ -1,9 +1,12 @@
 package events
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +51,119 @@ func TestOnceDeduplicatesAcrossReopen(t *testing.T) {
 	}
 	if len(evs) != 1 {
 		t.Errorf("log has %d events; want 1", len(evs))
+	}
+}
+
+func TestOnceRetriesAfterAppendFailure(t *testing.T) {
+	repo := t.TempDir()
+	l := Open(repo, "demo")
+	path := Path(repo)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := Event{Bead: "demo-1", Event: PRMerged, Detail: "example"}
+	if added, err := l.Once(e); added || err == nil {
+		t.Fatalf("Once while path is a directory = %v, %v; want false and an error", added, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := l.Once(e); !added || err != nil {
+		t.Fatalf("Once after append failure = %v, %v; want true, nil", added, err)
+	}
+}
+
+func TestOnceConcurrent(t *testing.T) {
+	repo := t.TempDir()
+	l := Open(repo, "demo")
+	e := Event{Bead: "demo-1", Event: PRMerged, Detail: "example"}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 32 {
+		wg.Go(func() {
+			<-start
+			if _, err := l.Once(e); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	evs, err := Read(Path(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 {
+		t.Errorf("log has %d events; want 1", len(evs))
+	}
+}
+
+func TestOnceRepairsUnterminatedTail(t *testing.T) {
+	for _, suffix := range []string{
+		`{"event":"pr.merged"`,
+		`{"event":"pr.merged","bead":"demo-2"}`,
+	} {
+		t.Run(suffix, func(t *testing.T) {
+			repo := t.TempDir()
+			path := Path(repo)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tailOne+suffix), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			l := Open(repo, "demo")
+			e := Event{Bead: "demo-2", Event: PRMerged, Detail: "example"}
+			if added, err := l.Once(e); !added || err != nil {
+				t.Fatalf("Once after interrupted append = %v, %v; want true, nil", added, err)
+			}
+			got, err := Read(path)
+			if err != nil || len(got) != 2 || got[0].Bead != "demo-1" || got[1].Detail != e.Detail {
+				t.Fatalf("historical replay got %d events, error %v; want old and new records", len(got), err)
+			}
+			follow, _, err := ReadFrom(path, int64(len(tailOne)))
+			if err != nil || len(follow) != 1 || follow[0].Detail != e.Detail {
+				t.Fatalf("following got %d events, error %v; want the newly appended record", len(follow), err)
+			}
+		})
+	}
+}
+
+func TestAppendRecordAtSizeLimitReplays(t *testing.T) {
+	repo := t.TempDir()
+	at := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
+	l := openAt(t, repo, at)
+	e := Event{Bead: "demo-1", Event: RunStarted, Time: at, Repo: l.repo, Version: Build, Detail: "x"}
+	oneByte, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Detail = strings.Repeat("x", maxRecordBytes-len(oneByte))
+	if err := l.Add(e); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Read(Path(repo))
+	if err != nil || len(rows) != 1 || len(rows[0].Detail) != len(e.Detail) {
+		t.Fatalf("boundary record: read %d events, error %v", len(rows), err)
+	}
+	e.Detail += "x"
+	if err := l.Add(e); err == nil {
+		t.Fatal("accepted a record one byte over the limit")
+	}
+}
+
+func TestAddRejectsOversizedRecord(t *testing.T) {
+	repo := t.TempDir()
+	l := Open(repo, "demo")
+	e := Event{Bead: "demo-1", Event: BriefUpdated, Detail: strings.Repeat("x", 1<<20)}
+	if err := l.Add(e); err == nil {
+		t.Fatal("Add accepted a record too large for replay")
+	}
+	if l.Seen(e.Bead, e.Event, e.Detail) {
+		t.Fatal("an oversized event was indexed")
+	}
+	if _, err := os.Stat(Path(repo)); !os.IsNotExist(err) {
+		t.Fatalf("oversized event created a log: %v", err)
 	}
 }
 
@@ -104,15 +220,14 @@ func TestReadMissingFile(t *testing.T) {
 	}
 }
 
-func TestDecodeSkipsBlankAndMalformedLines(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("testdata", "mixed.jsonl"))
+func TestReadSkipsBlankAndMalformedLines(t *testing.T) {
+	evs, err := Read(filepath.Join("testdata", "mixed.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	evs := Decode(b)
 	want := []string{"demo-1", "demo-2"}
 	if len(evs) != len(want) {
-		t.Fatalf("Decode kept %d events; want %d: %+v", len(evs), len(want), evs)
+		t.Fatalf("Read kept %d events; want %d: %+v", len(evs), len(want), evs)
 	}
 	for i, bead := range want {
 		if evs[i].Bead != bead {

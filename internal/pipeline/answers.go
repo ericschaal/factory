@@ -1,6 +1,9 @@
 package pipeline
 
 import (
+	"slices"
+	"time"
+
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 )
@@ -39,4 +42,15 @@ func AnswerHistory(evs []events.Event) []contract.LeadAnswer {
 		}
 	}
 	return out
+}
+
+// RecordLeadAnswer adds a committed answer to history already loaded into s.
+// It associates the question text with the first answer to that question.
+func RecordLeadAnswer(s State, text string, at time.Time) State {
+	answer := contract.LeadAnswer{At: at, Text: text, QuestionID: s.QuestionID()}
+	if s.Question != nil && (len(s.LeadAnswers) == 0 || s.LeadAnswers[len(s.LeadAnswers)-1].QuestionID != answer.QuestionID) {
+		answer.Question = s.Question.Proposal + " OK?"
+	}
+	s.LeadAnswers = append(slices.Clone(s.LeadAnswers), answer)
+	return s
 }
