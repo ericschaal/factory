@@ -1,0 +1,54 @@
+{
+  "skills": {
+    "golang-concurrency": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "c6c1829be72bba6eb7b2346561bb895605c65eacf35a2535bfca9828006a69e0",
+      "skillPath": "skills/golang-concurrency/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
+    "golang-context": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "b3d709c734ef05f0ad6a48719d64f2b942f1ae1ef11e5d77975201c95c2a06e0",
+      "skillPath": "skills/golang-context/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
+    "golang-dependency-injection": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "719b29808b887b6179aaeb088e19cfd2387e498e7db705b7e4f2e4f0b00f5b4d",
+      "skillPath": "skills/golang-dependency-injection/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
+    "golang-design-patterns": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "d3e4f4be5506709261b6fa43eee3d52f968c37ca5d83f4408c43a1d1f9c0da86",
+      "skillPath": "skills/golang-design-patterns/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
+    "golang-error-handling": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "81f5c3fcd0324c4ed9b8ee50d3375b0f3074b0308ee9b5c0778d6cbf32bedf9c",
+      "skillPath": "skills/golang-error-handling/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
+    "golang-safety": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "6e1aab5624f6a99e3384bfe6b7a8810d5063df9362f7633ce38812fcaf52eb17",
+      "skillPath": "skills/golang-safety/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
+    "golang-structs-interfaces": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "1620e9c6087f4dc3014c356a341f3458484d2f22783bb1ef4cf04d7b3c3484a0",
+      "skillPath": "skills/golang-structs-interfaces/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
