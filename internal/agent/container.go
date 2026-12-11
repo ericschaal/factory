@@ -179,17 +179,17 @@ const removeTimeout = 15 * time.Second
 
 // removeContainer stops and removes the agent container name, and reports
 // whether there was one: docker prints the name of a container it removed.
-// One that is gone, or that --rm is removing already, is not an error.
-func removeContainer(name string) (bool, error) {
+// An already absent container is not an error.
+func removeContainer(ctx context.Context, name string) (bool, error) {
 	if !container.IsAgentName(name) {
 		return false, fmt.Errorf("container %q: not a run's agent container", name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
 	defer cancel()
 	out, err := container.Docker{}.Output(ctx, "rm", "--force", name)
 	if err != nil {
 		msg := strings.ToLower(err.Error())
-		if strings.Contains(msg, "no such container") || strings.Contains(msg, "already in progress") {
+		if strings.Contains(msg, "no such container") {
 			return false, nil
 		}
 		return false, err

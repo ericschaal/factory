@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,10 +43,8 @@ func TestKillAfterWaitLeavesTheRunNotKilled(t *testing.T) {
 	}
 }
 
-// Kill on a run whose main process exited by itself and was reaped, while
-// wait is still parsing its log, kills what is left of its process group,
-// returns without waiting for the parse, and leaves the result not killed.
-func TestKillAfterExitKillsTheGroup(t *testing.T) {
+// A clean agent exit still owns the lifetime of its child processes.
+func TestWaitStopsDescendantsBeforeParsing(t *testing.T) {
 	if _, err := exec.LookPath("sleep"); err != nil {
 		t.Skip("no sleep binary")
 	}
@@ -63,7 +62,12 @@ func TestKillAfterExitKillsTheGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-parsing
+	defer close(release)
+	select {
+	case <-parsing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("process cleanup did not complete")
+	}
 	b, err := os.ReadFile(childPID)
 	if err != nil {
 		t.Fatal(err)
@@ -72,28 +76,34 @@ func TestKillAfterExitKillsTheGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
-	if err := syscall.Kill(child, 0); err != nil {
-		t.Fatalf("the child is gone before Kill: %v", err)
+	if err := syscall.Kill(child, 0); !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(child, syscall.SIGKILL)
+		t.Fatalf("child %d remained after normal agent exit: %v", child, err)
 	}
 
-	killed := make(chan struct{})
-	go func() { p.Kill(); close(killed) }()
+	done := make(chan struct{})
+	go func() { p.Kill(); close(done) }()
 	select {
-	case <-killed:
+	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Error("Kill on a reaped run waited for wait to finish parsing")
+		t.Error("Kill on a reaped run waited for log parsing")
 	}
-	// The killed child is reaped by init; give that time to show.
-	for deadline := time.Now().Add(2 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Errorf("child %d of the run's process group outlived Kill", child)
-			break
-		}
+}
+
+func TestStartRequiresAnOwnershipRecord(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not installed")
 	}
-	close(release)
-	if p.Wait().Killed {
-		t.Error("agentrun.Result.Killed is true for a run that exited by itself")
+	dir := t.TempDir()
+	launched := filepath.Join(dir, "started")
+	p, err := start(shell, []string{"-c", `touch "$1"`, "agent", launched}, Spec{LogPath: filepath.Join(dir, "run.log"), PIDPath: dir}, os.Environ(), func(string, *agentrun.Result, time.Time) {}, "")
+	if err == nil {
+		p.Wait()
+		t.Error("start succeeded even though the PID path was a directory")
+	}
+	if _, err := os.Stat(launched); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("agent ran before its PID record could be written: %v", err)
 	}
 }
 

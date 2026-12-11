@@ -7,12 +7,16 @@ export function announcedVersion(id: string): number | undefined {
   return /^\d+$/.test(id) ? Number(id) : undefined;
 }
 
+type Shown = { version: number; settled: boolean };
+
 // onAnnounce decides whether an announced version needs a read: none when
-// the shown board already has it, one after the read in flight returns when
-// there is one, and one now otherwise. An unknown version is always read.
-export function onAnnounce(announced: number | undefined, shown: number | undefined, reading: boolean): Announced {
+// the shown board is newer, or of that version and settled, one after the
+// read in flight returns when there is one, and one now otherwise. A version
+// is announced again once it settles, so an unsettled board of it is read
+// again. An unknown version is always read.
+export function onAnnounce(announced: number | undefined, shown: Shown | undefined, reading: boolean): Announced {
   if (announced === undefined) return "read";
-  if (shown !== undefined && shown >= announced) return "skip";
+  if (shown && (shown.version > announced || (shown.version === announced && shown.settled))) return "skip";
   return reading ? "after" : "read";
 }
 

@@ -26,7 +26,7 @@
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
-  import { boardTitle, connectionLabel } from "./board-status";
+  import { boardTitle, connectionLabel, outdated } from "./board-status";
   import { announcedVersion, onAnnounce, readTimeout } from "./reads";
   import { inTextField, matches } from "./search";
 
@@ -207,7 +207,7 @@
     if (!view) failed = "";
     try {
       const v = await board(AbortSignal.timeout(readTimeout));
-      if (view && v.version < view.version) return;
+      if (view && outdated(v, view)) return;
       view = v;
       marks = shownMarks(marks, readVersions);
       if (n === reads) failed = "";
@@ -218,14 +218,14 @@
         reading = false;
         const a = awaited;
         awaited = undefined;
-        if (a !== undefined && onAnnounce(a, view?.version, false) === "read") load();
+        if (a !== undefined && onAnnounce(a, view ?? undefined, false) === "read") load();
       }
     }
   }
 
   function announced(e: MessageEvent) {
     const v = announcedVersion(e.lastEventId);
-    switch (onAnnounce(v, view?.version, reading)) {
+    switch (onAnnounce(v, view ?? undefined, reading)) {
       case "read":
         load();
         break;

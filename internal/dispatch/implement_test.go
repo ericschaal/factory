@@ -168,7 +168,25 @@ func applyEnv(t *testing.T, bdScript string) (*Dispatcher, *Repo, *fakeWorkspace
 	run(t, dir, "git", "init", "-q", "-b", "main", dir)
 	bin := filepath.Join(t.TempDir(), "bd")
 	logFile := filepath.Join(t.TempDir(), "bd.calls")
-	body := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + logFile + "\n" + bdScript + "\n"
+	// Capture metadata before the command returns and the client removes
+	// the temporary payload.
+	body := `#!/bin/sh
+{
+  sep=""
+  prev=""
+  for arg do
+    if [ "$prev" = "--metadata" ]; then
+      case "$arg" in
+        @*) arg=$(cat "${arg#@}") ;;
+      esac
+    fi
+    printf '%s%s' "$sep" "$arg"
+    prev="$arg"
+    sep=" "
+  done
+  printf '\n'
+} >> "` + logFile + `"
+` + bdScript + "\n"
 	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
