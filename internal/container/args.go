@@ -737,3 +737,45 @@ func AgentArgs(a Agent) ([]string, error) {
 	args = append(args, "--workdir", RepoDir, a.Image)
 	return append(args, a.Cmd...), nil
 }
+
+// ReviewReport is where a review run's built-in code review leaves its
+// report, beside the run's other inputs.
+const ReviewReport = InputDir + "/review-report"
+
+// AfterReview is cmd, run once review, a provider's built-in code review,
+// has left its report in ReviewReport; review's own output goes to the run's
+// log ahead of cmd's. With last set, review prints JSON lines and its report
+// is the last line holding last; without, review writes ReviewReport
+// itself. A report already there, from an earlier start of the run, is
+// kept. A review that fails, or leaves no report, ends the run.
+func AfterReview(review []string, last string, cmd ...string) []string {
+	return afterReview(ReviewReport, review, last, cmd...)
+}
+
+func afterReview(report string, review []string, last string, cmd ...string) []string {
+	quoted := make([]string, len(review))
+	for i, a := range review {
+		quoted[i] = shQuote(a)
+	}
+	extract := ""
+	if last != "" {
+		extract = `grep -F ` + shQuote(last) + ` "$out" | tail -n 1 > "$f"` + "\n"
+	}
+	script := `f=` + shQuote(report) + `
+if [ ! -s "$f" ]; then
+  out="$f.log"
+  ` + strings.Join(quoted, " ") + ` > "$out"
+  rc=$?
+  cat "$out"
+  if [ "$rc" -ne 0 ]; then rm -f "$f"; exit "$rc"; fi
+  ` + extract + `  rm -f "$out"
+  if [ ! -s "$f" ]; then echo "factory: the built-in review left no report" >&2; exit 1; fi
+fi
+exec "$@"`
+	return append([]string{"sh", "-c", script, "sh"}, cmd...)
+}
+
+// shQuote is s as one shell word.
+func shQuote(s string) string {
+	return `'` + strings.ReplaceAll(s, `'`, `'"'"'`) + `'`
+}

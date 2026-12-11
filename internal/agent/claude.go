@@ -262,8 +262,21 @@ var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-c
 // image's plugin and every permission, since the container is the boundary.
 // Its credentials are the sign-in volume's token only.
 func claudeCmd(s Spec) []string {
-	args := claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)
-	return container.WithClaudeToken(append([]string{"claude"}, args...)...)
+	cmd := append([]string{"claude"}, claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)...)
+	if reviews(s) {
+		cmd = container.AfterReview(claudeReview(s), `"type":"result"`, cmd...)
+	}
+	return container.WithClaudeToken(cmd...)
+}
+
+// claudeReview is Claude Code's built-in review of s.Review to HEAD, at its
+// high level: its report is the result line of its stream-json log.
+func claudeReview(s Spec) []string {
+	cmd := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"}
+	if s.Effort != "" {
+		cmd = append(cmd, "--effort", s.Effort)
+	}
+	return append(cmd, "--", "/code-review high "+s.Review)
 }
 
 // claudeAuth mounts c's sign-in volume read-only where claudeCmd reads it.

@@ -139,16 +139,27 @@ func codexHome(c *Container) []container.SubpathMount {
 // permission, since the container is the boundary. resume <id> comes last,
 // as in Args.
 func codexCmd(s Spec, prompt, schemaFile string) []string {
-	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
-		"--skip-git-repo-check", "-C", container.RepoDir}
-	cmd = append(cmd, codexEffort(s)...)
+	cmd := codexExec(s)
 	if schemaFile != "" {
 		cmd = append(cmd, "--output-schema", schemaFile)
 	}
 	if s.Resume {
 		cmd = append(cmd, "resume", s.SessionID)
 	}
-	return append(cmd, "--", prompt)
+	cmd = append(cmd, "--", prompt)
+	if reviews(s) {
+		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
+		cmd = container.AfterReview(review, "", cmd...)
+	}
+	return cmd
+}
+
+// codexExec is codex exec as a container run starts it, before its
+// subcommand and prompt.
+func codexExec(s Spec) []string {
+	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check", "-C", container.RepoDir}
+	return append(cmd, codexEffort(s)...)
 }
 
 // inContainer is what a container run of s starts: its command, sent the
