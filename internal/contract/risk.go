@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
@@ -81,14 +82,16 @@ func (g Goal) Says(quote string) bool {
 
 // phrase is s as words, each without the commas and periods that end it in
 // a sentence, so a quote matches the goal's words where a sentence puts one
-// after them. Other punctuation stays part of the word, and a run of only
-// commas and periods, such as an ellipsis, stays as it is between the
-// words around it. n counts the words that are more than such a run.
+// after them. Other punctuation stays part of the word, and a token of
+// only punctuation, such as an ellipsis or a dash, stays as it is between
+// the words around it. n counts the tokens with a letter or a digit.
 func phrase(s string) (p string, n int) {
 	var out []string
 	for _, w := range strings.Fields(words(s)) {
 		if t := strings.TrimRight(w, ",."); t != "" {
 			w = t
+		}
+		if strings.IndexFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0 {
 			n++
 		}
 		out = append(out, w)
