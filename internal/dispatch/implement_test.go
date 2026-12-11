@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
@@ -354,5 +355,54 @@ func TestApplyImplementCannotReproduce(t *testing.T) {
 	}
 	if !r.Log.Seen("b-4", events.BeadClosed, pipeline.ClosedCannotReproduce) {
 		t.Errorf("no bead.closed (cannot reproduce) event logged")
+	}
+}
+
+// A run prepared while an answer is half written, after it reopened the
+// bead and before its comment and event, still finds the answer in the
+// bead's history: preparing waits for the answer to be written.
+func TestPrepareImplementWaitsForTheAnswer(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Ask first", "q.txt", "q\n")
+	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
+		out.Outcome, out.Tested = "escalate", ""
+		out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+			Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+	}
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	type prepared struct {
+		in  contract.ImplementInput
+		err error
+	}
+	done := make(chan prepared, 1)
+	h.r.onAnswerWritten = func(id string) {
+		go func() {
+			b, s, err := h.r.read(h.ctx, id)
+			if err != nil {
+				done <- prepared{err: err}
+				return
+			}
+			lr := &liveRun{id: "run-" + id, repo: h.r, bead: b,
+				start: pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "agy:gemini-4"}}
+			j, _, err := h.d.prepareImplement(h.ctx, lr, s)
+			if err != nil {
+				done <- prepared{err: err}
+				return
+			}
+			done <- prepared{in: j.In}
+		}()
+		// Give a preparation that does not wait the time to finish first.
+		time.Sleep(300 * time.Millisecond)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Go with A: drop criterion 1."); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if len(got.in.Answers) != 1 || got.in.Answers[0].Text != "Go with A: drop criterion 1." {
+		t.Errorf("the run prepared after the bead reopened has answers %+v", got.in.Answers)
 	}
 }

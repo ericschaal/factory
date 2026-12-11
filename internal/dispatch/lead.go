@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -148,7 +150,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		return c.Step, "noted already.", nil
 	case pipeline.ChoiceNote:
 		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked, State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
-		if err := chosen(ctx, r, b, u, c.Text); err != nil {
+		if err := answered(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, "noted; it waits for you.", nil
@@ -158,7 +160,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 			return 0, "", err
 		}
 		u.IfStatus = beads.StatusBlocked
-		if err := chosen(ctx, r, b, u, c.Text); err != nil {
+		if err := answered(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
@@ -172,14 +174,25 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 	return c.Step, msg, err
 }
 
-// chosen writes u, the lead's choice text that does not reopen bead b, in a
-// write guarded on b still being blocked, then leaves the choice as a comment.
-func chosen(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
+// answered writes u, the lead's answer text on bead b, in a write guarded
+// on b still being blocked, then leaves the answer as a comment and an
+// answered event. It holds the repo's answers lock throughout, so a run
+// prepared from the state u writes reads the answer in the bead's history
+// (Repo.answers).
+func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
+	unlock, err := r.lockAnswers()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := r.BD.Update(ctx, b.ID, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {
 			return errors.New("not waiting on you any more: answered already?")
 		}
 		return err
+	}
+	if r.onAnswerWritten != nil {
+		r.onAnswerWritten(b.ID)
 	}
 	_ = r.BD.Comment(ctx, b.ID, "", text)
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
@@ -280,14 +293,9 @@ func answer(ctx context.Context, r *Repo, id, text string, grants []string, to s
 		return "", err
 	}
 	u.IfStatus, u.State = beads.StatusBlocked, pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})
-	if err := r.BD.Update(ctx, id, "", u); err != nil {
-		if errors.Is(err, beads.ErrGuard) {
-			return "", fmt.Errorf("not waiting on you any more: answered already?")
-		}
+	if err := answered(ctx, r, b, u, text); err != nil {
 		return "", err
 	}
-	_ = r.BD.Comment(ctx, id, "", text)
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
 	return notify.Tag(r.Name, id) + " answered; back to work.", nil
 }
 
@@ -506,6 +514,11 @@ func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string
 // answers are the lead's answers on bead id since it was last queued,
 // oldest first, from its event log and comments (pipeline.AnswerHistory).
 func (r *Repo) answers(ctx context.Context, id string) ([]contract.LeadAnswer, error) {
+	unlock, err := r.lockAnswers()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	evs, err := events.ReadBead(events.Path(r.Path), id)
 	if err != nil {
 		return nil, err
@@ -515,4 +528,16 @@ func (r *Repo) answers(ctx context.Context, id string) ([]contract.LeadAnswer, e
 		return nil, err
 	}
 	return pipeline.AnswerHistory(evs, notes), nil
+}
+
+// lockAnswers takes repo r's lock on the lead's answers, which answered
+// holds from reopening a bead until its answer is in the bead's history, and
+// Repo.answers while it reads that history: `factory answer` writes
+// answers from a process of its own. Release it with unlock.
+func (r *Repo) lockAnswers() (unlock func(), err error) {
+	f, err := filelock.Lock(filepath.Join(runsDir(r), "answers.lock"))
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
