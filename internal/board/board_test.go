@@ -1304,6 +1304,7 @@ func TestBoardPublishesEachRepoRead(t *testing.T) {
 			t.Fatalf("partial revision %d after %d", v.Revision, revision)
 		}
 		revision = v.Revision
+		partial, _ := s.current()
 		r := v.Repos[0]
 		if v.Version != version || v.Repos[1].Read != version || v.Repos[1].Beads[0].ID != fmt.Sprint(version) {
 			t.Fatalf("partial board %+v", v)
@@ -1326,6 +1327,10 @@ func TestBoardPublishesEachRepoRead(t *testing.T) {
 			t.Fatalf("complete event %d, want %d", id, version)
 		}
 		v = awaitSettled(t, s, version)
+		settled, _ := s.current()
+		if &partial.encoded[1][0] != &settled.encoded[1][0] {
+			t.Fatal("the unchanged fast repo was encoded again")
+		}
 		if v.Revision <= revision {
 			t.Fatalf("complete revision %d after %d", v.Revision, revision)
 		}
@@ -1346,5 +1351,40 @@ func TestRefreshReportsMarshalFailureOnEveryRepo(t *testing.T) {
 		if !strings.Contains(r.Error, "the board could not be written") {
 			t.Fatalf("repo %+v", r)
 		}
+	}
+}
+
+func TestFailedEncodingKeepsPublishedPartialRead(t *testing.T) {
+	release := make(chan struct{})
+	fast := &fakeRepo{name: "fast", beadsFn: func(_ context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 1 {
+			return []pipeline.BoardBead{{ID: "fast-1"}}, nil
+		}
+		return nil, errors.New("read failed")
+	}}
+	slow := &fakeRepo{name: "slow", beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 1 {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []pipeline.BoardBead{{Updated: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}, nil
+		}
+		return nil, nil
+	}}
+	s := newServer(t, fast, slow)
+	if r := awaitVersion(t, s, 1).Repos[0]; r.Read != 1 || len(r.Beads) != 1 {
+		t.Fatalf("first publication: %+v", r)
+	}
+	close(release)
+	for _, r := range awaitSettled(t, s, 1).Repos {
+		if !strings.Contains(r.Error, "the board could not be written") {
+			t.Fatalf("encoding failure: %+v", r)
+		}
+	}
+	r := awaitSettled(t, s, s.changed()).Repos[0]
+	if r.Error != "read failed" || r.Read != 1 || len(r.Beads) != 1 || r.Beads[0].ID != "fast-1" {
+		t.Fatalf("failed reread: %+v", r)
 	}
 }

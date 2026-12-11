@@ -422,7 +422,9 @@
 {/snippet}
 
 {#snippet empty(hint: string)}
-  <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+  {#if !loadingRepos.length}
+    <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+  {/if}
 {/snippet}
 
 {#snippet shapingList(items: Item[])}

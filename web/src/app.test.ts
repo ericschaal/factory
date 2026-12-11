@@ -40,6 +40,20 @@ test("partial boards show loaded cards and the repos still loading, even with ov
   assert.match(document.body.textContent!, /Loading slow/);
   assert.doesNotMatch(document.body.textContent!, /Nothing needs you/);
 
+  assert.doesNotMatch(document.body.textContent!, /Nothing queued|Nothing filed|Nothing being built/);
+  location.hash = "#key=test&repo=slow&stage=queued";
+  window.dispatchEvent(new Event("popstate"));
+  flushSync();
+  assert.doesNotMatch(document.body.textContent!, /Nothing queued/);
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  search.value = "missing";
+  search.dispatchEvent(new Event("input"));
+  flushSync();
+  assert.doesNotMatch(document.body.textContent!, /No card matches/);
+  search.value = "";
+  search.dispatchEvent(new Event("input"));
+  flushSync();
+
   stream!.onmessage();
   stream!.onmessage();
   await answer(2, 2, 1);
