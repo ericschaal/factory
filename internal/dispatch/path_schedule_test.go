@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -10,6 +11,9 @@ import (
 )
 
 func TestE2EPathScheduling(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
 	for _, tc := range []struct {
 		name    string
 		enforce bool
@@ -64,4 +68,48 @@ func TestE2EPathScheduling(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestE2EPathHoldsLeaveRoomForAutoQueue(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	h := newHarness(t, 1, false)
+	g := *h.global
+	g.PathScheduling = true
+	h.d.SetGlobal(&g)
+
+	lead := h.bead("Needs a lead decision", "shared.txt", "old", "area:first")
+	queued := h.bead("Already queued for the same file", "shared.txt", "next", "area:second")
+	backlog := h.bead("Backlog work for the same file", "shared.txt", "later", "area:third")
+	independent := h.bead("Backlog work on another file", "other.txt", "other", "area:fourth")
+	held := pipeline.State{V: pipeline.StateVersion, WritePaths: []string{"shared.txt"}}
+	separate := pipeline.State{V: pipeline.StateVersion, WritePaths: []string{"other.txt"}}
+	updates := map[string]beads.Update{
+		lead:        {Status: beads.StatusBlocked, Remove: []string{beads.StageImplement}, Add: []string{beads.StageReview, beads.NeedsHuman}, State: held},
+		queued:      {State: held},
+		backlog:     {Remove: []string{beads.StageImplement}, Add: []string{beads.Ready, pipeline.Refined}, State: held},
+		independent: {Remove: []string{beads.StageImplement}, Add: []string{beads.Ready, pipeline.Refined}, State: separate},
+	}
+	for id, u := range updates {
+		if id == backlog || id == independent {
+			run(t, h.repo, "bd", "update", id, "--design", "One file. Out of scope: everything else.")
+		}
+		if err := h.bd.Update(h.ctx, id, "eric", u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.until("disjoint backlog bead queues and builds while the lead is deciding", 10, func() bool {
+		return len(h.beadEvents(independent, events.BeadQueued)) == 1 && h.show(independent).Stage() != beads.StageImplement
+	})
+	if h.show(queued).Stage() != beads.StageImplement || h.show(backlog).Stage() != "" {
+		t.Fatal("overlapping work advanced while the lead was deciding")
+	}
+	if err := h.bd.Close(h.ctx, lead, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	h.until("original queued bead builds after the hold is released", 10, func() bool {
+		return h.show(queued).Stage() != beads.StageImplement
+	})
 }

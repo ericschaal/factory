@@ -800,6 +800,11 @@ func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) 
 	return remove, nil
 }
 
+func (d *Dispatcher) queuePolicy() pipeline.QueuePolicy {
+	g := d.Global()
+	return pipeline.QueuePolicy{Slots: min(g.Cap, g.RepoCap), PathScheduling: g.PathScheduling}
+}
+
 // autoQueue puts the shaped beads that may join the queue by themselves in
 // it: first those the lead asked to queue (pipeline.Requested), at once and
 // with no turn taken; then, on a tick that queued none of those, the rest
@@ -850,7 +855,7 @@ func (d *Dispatcher) autoQueue(ctx context.Context, r *Repo, notClosed []beads.B
 		return
 	}
 	taken := turns
-	for _, t := range pipeline.AutoQueue(cands, min(d.Global().Cap, d.Global().RepoCap), turns) {
+	for _, t := range pipeline.AutoQueue(cands, d.queuePolicy(), turns) {
 		out, err := queueBead(ctx, r, t.ID, d.Now(), "shaped, with no risk: it joined the queue")
 		if err != nil {
 			d.logf("%s %s: %v", r.Name, t.ID, err)

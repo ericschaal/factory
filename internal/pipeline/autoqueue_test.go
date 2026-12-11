@@ -45,7 +45,7 @@ func TestAutoQueue(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var ids []string
-			for _, t := range AutoQueue(c.all, c.slots, Turns{}) {
+			for _, t := range AutoQueue(c.all, QueuePolicy{Slots: c.slots}, Turns{}) {
 				ids = append(ids, t.ID)
 			}
 			if got := strings.Join(ids, ","); got != c.want {
@@ -104,7 +104,7 @@ func TestQueueRoom(t *testing.T) {
 		{"never below zero", []beadtype.Bead{shaped, risky, queued}, 1, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := QueueRoom(c.all, c.slots); got != c.want {
+			if got := QueueRoom(c.all, QueuePolicy{Slots: c.slots}); got != c.want {
 				t.Errorf("QueueRoom = %d, want %d", got, c.want)
 			}
 			if got := ApprovalRoom(c.all, c.slots); got != c.approval {
@@ -159,5 +159,36 @@ func TestSetAsideRemoves(t *testing.T) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestPathHoldsInQueueRoom(t *testing.T) {
+	holder := bead("holder", beadtype.StageReview)
+	holder.Status = beadtype.StatusBlocked
+	replayWritePaths(holder, []string{"shared.go"})
+	queued := bead("queued", beadtype.StageImplement)
+	replayWritePaths(queued, []string{"shared.go"})
+	backlog := bead("backlog", "", beadtype.Ready, Refined)
+	replayWritePaths(backlog, []string{"shared.go"})
+	all := []beadtype.Bead{*holder, *queued, *backlog}
+	for _, c := range []struct {
+		name string
+		q    QueuePolicy
+		room int
+	}{
+		{name: "shadow uses the usual room", q: QueuePolicy{Slots: 1}},
+		{name: "shared file leaves room to shape other work", q: QueuePolicy{Slots: 1, PathScheduling: true}, room: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := QueueRoom(all, c.q); got != c.room {
+				t.Fatalf("room %d, want %d", got, c.room)
+			}
+		})
+	}
+	q := QueuePolicy{Slots: 1, PathScheduling: true}
+	before := []beadtype.Bead{*holder, *queued, *bead("backlog", "")}
+	writes := []RoundWrite{{ID: "backlog", Text: &beadtype.Spec{Title: backlog.Title}, Add: []string{beadtype.Ready, Refined}, WritePaths: []string{"shared.go"}}}
+	if got, want := RoundFingerprint(before, writes, q, ""), Fingerprint(all, q, ""); got != want {
+		t.Fatalf("replayed fingerprint %q, want %q", got, want)
 	}
 }

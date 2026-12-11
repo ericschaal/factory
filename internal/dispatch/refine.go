@@ -78,7 +78,7 @@ type dueRound struct {
 	model  string
 	all    []beads.Bead
 	brief  contract.Brief
-	slots  int
+	queue  pipeline.QueuePolicy
 }
 
 // refineDue reads whether a refinement round is due. It runs before the
@@ -117,13 +117,13 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		d.logf("%s: refinement: %v", r.Name, err)
 		return nil
 	}
-	slots := min(d.Global().Cap, d.Global().RepoCap)
-	n.Fingerprint = pipeline.Fingerprint(all, slots, briefPrint(brief))
+	queue := d.queuePolicy()
+	n.Fingerprint = pipeline.Fingerprint(all, queue, briefPrint(brief))
 	if !pipeline.RefineDue(n) {
 		return nil
 	}
-	room := pipeline.QueueRoom(all, slots) > 0 || pipeline.ApprovalRoom(all, slots) > 0
-	return &dueRound{forced: n.Forced, room: room, model: model, all: all, brief: brief, slots: slots}
+	room := pipeline.QueueRoom(all, queue) > 0 || pipeline.ApprovalRoom(all, queue.Slots) > 0
+	return &dueRound{forced: n.Forced, room: room, model: model, all: all, brief: brief, queue: queue}
 }
 
 // maybeRefine starts the due round when a slot is still free after the
@@ -170,7 +170,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 	}
 	clock := d.Now
 	d.startPlanning(ctx, r, func(ctx context.Context) {
-		d.refine(ctx, r, clock, id, ws, due.model, due.brief, due.all, due.slots)
+		d.refine(ctx, r, clock, id, ws, due.model, due.brief, due.all, due.queue)
 	})
 }
 
@@ -178,10 +178,10 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 // log with the fingerprint of the backlog and brief it read plus its own
 // writes (so its own writes do not start another, and a change someone else
 // made while it ran does), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, slots int) {
-	notice, failure, res, applied, w := d.refineRound(ctx, r, clock, id, ws, model, brief, all, slots)
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, queue pipeline.QueuePolicy) {
+	notice, failure, res, applied, w := d.refineRound(ctx, r, clock, id, ws, model, brief, all, queue)
 	d.removePlanningWS(ctx, r, ws)
-	now := pipeline.RoundFingerprint(all, w.writes, slots, briefPrint(brief))
+	now := pipeline.RoundFingerprint(all, w.writes, queue, briefPrint(brief))
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, w.outdated, now), Time: clock()}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
@@ -204,11 +204,11 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, whether a result was applied, and what applying it wrote.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool, roundWrites) {
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, queue pipeline.QueuePolicy) (*notify.Notice, string, agentrun.Result, bool, roundWrites) {
 	in := contract.RefineInput{
 		Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all),
-		Ready: pipeline.QueueRoom(all, slots), Approval: pipeline.ApprovalRoom(all, slots),
-		Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout,
+		Ready: pipeline.QueueRoom(all, queue), Approval: pipeline.ApprovalRoom(all, queue.Slots),
+		Plan: pipeline.PlanSlots(all, queue.Slots), Limit: d.Timeout,
 	}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
@@ -284,7 +284,11 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			skipped++
 			continue
 		}
-		rw.writes = append(rw.writes, roundWrite(m.ID, u))
+		write := roundWrite(m.ID, u)
+		if m.Spec != nil {
+			write.WritePaths = m.Spec.WritePaths
+		}
+		rw.writes = append(rw.writes, write)
 		done[m.Action]++
 		title := cur.Title
 		if m.Spec != nil {
