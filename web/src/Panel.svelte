@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Confirm from "./Confirm.svelte";
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
   import { depState, waitSentence, type BeadLookup } from "./graph";
@@ -78,15 +79,22 @@
   let note = $state("");
   let noting = $state(false);
   let again = $state(false);
-  let dropping = $state(false);
-  // The drop was asked for by Deny.
-  let denying = $state(false);
+  let confirming = $state<"drop" | "deny" | null>(null);
+  let confirm: ReturnType<typeof Confirm> | undefined;
+  let dropButton = $state<HTMLButtonElement>();
+  let denyButton = $state<HTMLButtonElement>();
+
+  function askToDrop(what: "drop" | "deny") {
+    refused = "";
+    confirming = what;
+  }
 
   function reset() {
     chosen = words = note = "";
     picks = {};
     owns = {};
-    noting = again = dropping = denying = false;
+    noting = again = false;
+    confirming = null;
   }
 
   // The controls wait for the move only: the bead is read again, and the
@@ -172,6 +180,10 @@
 
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
+    if (confirming) {
+      if (!e.repeat) void confirm?.cancel();
+      return;
+    }
     const what = escapeKey(inTextField(e.target), busy, e.repeat);
     if (what === "blur") (e.target as HTMLElement).blur();
     else if (what === "close") onclose();
@@ -184,6 +196,20 @@
 </script>
 
 <svelte:window onkeydown={keydown} />
+
+{#snippet dropConfirm(what: "drop" | "deny", bead: Detail)}
+  <Confirm
+    bind:this={confirm}
+    message={`This drops “${bead.title}” and stops all work on it.`}
+    label={what === "deny" ? "Deny" : "Drop bead"}
+    loading={pending === what}
+    disabled={busy}
+    error={refused}
+    onconfirm={() => act(what, () => drop(repo, bead))}
+    oncancel={() => { confirming = null; refused = ""; }}
+    opener={() => what === "deny" ? denyButton : dropButton}
+  />
+{/snippet}
 
 {#snippet refs(label: string, list: Ref[], showState = false)}
   <div class="refs">
@@ -405,17 +431,21 @@
     {:else if d.column === "needs-you" && d.meetsBar && d.toApprove?.length}
       <section class="act tone-act">
         <h3>Approve its risks</h3>
-        <p class="lede">Approving lets it:</p>
-        <ul class="risks">
-          {#each d.toApprove as r (r)}<li>{r}</li>{/each}
-        </ul>
-        {@render covered(d)}
-        <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
-        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions">
-          <Button loading={pending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
-          <Button variant="quiet" disabled={busy} onclick={() => (dropping = denying = true)}>Deny</Button>
-        </div>
+        {#if confirming === "deny"}
+          {@render dropConfirm("deny", d)}
+        {:else}
+          <p class="lede">Approving lets it:</p>
+          <ul class="risks">
+            {#each d.toApprove as r (r)}<li>{r}</li>{/each}
+          </ul>
+          {@render covered(d)}
+          <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
+          {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+          <div class="actions">
+            <Button loading={pending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
+            <Button variant="quiet" bind:element={denyButton} disabled={busy || confirming !== null} onclick={() => askToDrop("deny")}>Deny</Button>
+          </div>
+        {/if}
       </section>
     {:else if d.canQueue}
       {@render queueAct(d)}
@@ -463,18 +493,13 @@
 
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
-        {#if d.canLater && !dropping}
+        {#if d.canLater && !confirming}
           <Button variant="quiet" loading={pending === "later"} disabled={busy} onclick={() => d && act("later", () => later(repo, id, d!.hash ?? ""))}>Not now</Button>
         {/if}
-        {#if dropping}
-          <p>Drop “{d.title}”? It stops all work on it.</p>
-          {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-          <div class="actions">
-            <Button variant="danger" loading={pending === "drop" || pending === "deny"} disabled={busy} onclick={() => d && act(denying ? "deny" : "drop", () => drop(repo, d!))}>Drop bead</Button>
-            <Button variant="quiet" disabled={busy} onclick={() => (dropping = denying = false)}>Keep it</Button>
-          </div>
-        {:else}
-          <Button variant="quiet" onclick={() => (dropping = true)}>Drop this bead</Button>
+        {#if confirming === "drop"}
+          {@render dropConfirm("drop", d)}
+        {:else if !confirming}
+          <Button variant="quiet" bind:element={dropButton} disabled={busy} onclick={() => askToDrop("drop")}>Drop this bead</Button>
         {/if}
       </div>
     {/if}

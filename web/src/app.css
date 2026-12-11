@@ -168,9 +168,7 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .chev.shut { transform: rotate(-90deg); }
 .fold .name + button { font-size: var(--text-s); flex: none; }
 .stale { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-s); }
-.stale p { margin: 0; }
 .stale > button.is-quiet { align-self: flex-start; }
-.stale .actions { display: flex; gap: var(--space-4); }
 
 /* The panel: the title, one action, a short summary, the rest folded. */
 .panel { position: fixed; inset-block: 0; inset-inline-end: 0; width: 420px; overflow-y: auto; background: var(--panel); border-inline-start: 1px solid var(--line); padding: var(--space-6) var(--space-8) var(--space-9); box-sizing: border-box; box-shadow: var(--shadow-panel); display: flex; flex-direction: column; gap: var(--space-6); }
@@ -239,7 +237,6 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .panel .history .what { font-weight: 500; }
 .panel .history .time { color: var(--muted); font-size: var(--text-s); margin-inline-start: var(--space-3); }
 .panel .danger { border-top: 1px solid var(--line); padding-top: var(--space-5); margin-top: auto; display: flex; flex-direction: column; gap: var(--space-4); }
-.panel .danger p { margin: 0; }
 .panel .danger > button.is-quiet { align-self: flex-start; padding-inline: 0; }
 .panel .read-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); overflow-wrap: anywhere; }
 .panel .skeleton { border-radius: var(--radius-m); }
