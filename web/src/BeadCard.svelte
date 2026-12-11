@@ -80,19 +80,17 @@
     <span class="title">{bead.title}</span>
     {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
   </span>
-  {#if meta.text || signal || (waiting && unlocks.length)}
-    <span class="foot">
-      {#if meta.text}<span class="meta">{meta.text}</span>{/if}
-      {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
-      {#if pr && pullNumber}
-        <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
-      {/if}
-      {#if marked}
-        <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
-      {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
-      {#if waiting && unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
-    </span>
-  {/if}
+  <span class="foot">
+    <span class="meta">{meta.text}</span>
+    {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
+    {#if pr && pullNumber}
+      <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
+    {/if}
+    {#if marked}
+      <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
+    {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
+    {#if waiting && unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
+  </span>
   {#if tracker}<StageTracker {tracker} />{/if}
   {#if blocked}
     <span class="dep waits" title={waitsOn.map((r) => dependencyText(r, beads)).join(", ")}>

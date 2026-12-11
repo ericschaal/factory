@@ -90,7 +90,7 @@ test("cardMeta", async (t) => {
     ["a task serving a goal", bead({ goal: "faster-builds" }), { text: "P2 · Improve · faster-builds", urgent: false }],
     ["an epic", bead({ type: "epic", goal: "faster-builds" }), { text: "P2 · faster-builds", urgent: false }],
     ["an urgent bug", bead({ type: "bug", priority: 1, urgent: true }), { text: "P1 · Fix", urgent: true }],
-    ["done", bead({ type: "bug", urgent: true, column: "done" }), { text: "", urgent: false }],
+    ["an urgent bug, done", bead({ type: "bug", priority: 1, urgent: true, column: "done" }), { text: "P1 · Fix", urgent: true }],
   ];
   for (const [name, b, want] of cases) {
     await t.test(name, () => assert.deepEqual(cardMeta(b), want));

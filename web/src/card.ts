@@ -52,9 +52,8 @@ export function kind(type: string): "Fix" | "Feature" | "Improve" | undefined {
 }
 
 // A card's meta line: its priority, kind and goal, and whether it says
-// Urgent. A Done card has none.
+// Urgent.
 export function cardMeta(b: Bead): { text: string; urgent: boolean } {
-  if (b.column === "done") return { text: "", urgent: false };
   const text = [`P${b.priority}`, kind(b.type), b.goal].filter(Boolean).join(" · ");
   return { text, urgent: !!b.urgent };
 }
