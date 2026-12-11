@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -294,7 +295,7 @@ func (d *Dispatcher) migrateLater(ctx context.Context) {
 			d.logf("%s: rewriting beads set for later: %v", r.Name, err)
 		}
 		if n > 0 {
-			d.logf("%s: rewrote %d beads set for later to deferred", r.Name, n)
+			d.logf("%s: rewrote %d beads set for later", r.Name, n)
 		}
 	}
 }
@@ -324,7 +325,12 @@ func migrateLater(ctx context.Context, r *Repo) (int, error) {
 		if !old {
 			continue
 		}
-		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Add: m.Add, Remove: m.Remove, State: m.State}
+		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Add: m.Add, Remove: m.Remove}
+		if !reflect.DeepEqual(m.State, s) {
+			// Only a state the migration changed: writing back the empty
+			// state of a bead with none would store an unreadable version.
+			u.State = m.State
+		}
 		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 			continue
 		} else if err != nil {
