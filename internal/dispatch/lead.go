@@ -428,12 +428,11 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 	return strings.TrimSpace(out)
 }
 
-// statusHeader is the line on the factory itself; "" when the control state
-// cannot be read.
+// statusHeader is the line on the factory itself.
 func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) string {
 	c, err := ctrl.Load()
 	if err != nil {
-		return ""
+		return fmt.Sprintf("factory: control state unreadable, new runs held (%v)\n", err)
 	}
 	state := "running"
 	switch {

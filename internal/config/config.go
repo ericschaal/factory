@@ -490,16 +490,19 @@ func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl()
 // Load reads the control state. Missing: running. The cap key that files
 // written before the cap moved to the config hold is ignored.
 func (p ControlFile) Load() (*Control, error) {
-	c := &Control{}
 	b, err := os.ReadFile(string(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return c, nil
+		return &Control{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, c); err != nil {
+	var c *Control
+	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if c == nil {
+		return nil, fmt.Errorf("%s: expected a control object", p)
 	}
 	return c, nil
 }

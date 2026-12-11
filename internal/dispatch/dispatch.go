@@ -449,8 +449,8 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.reload()
 	ctrl, err := d.Control.Load()
 	if err != nil {
-		d.logf("control state: %v", err)
-		ctrl = &config.Control{}
+		d.logf("control state: new runs held: %v", err)
+		ctrl = &config.Control{Paused: true}
 	}
 	d.probeLimits(ctx, ctrl)
 	d.resumeAfterLimit(ctrl)
@@ -461,7 +461,9 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 		d.tickRepo(ctx, r, ctrl)
 	}
 	d.maybeDigest(ctx)
-	d.maybeRetro(ctx)
+	if !ctrl.Paused {
+		d.maybeRetro(ctx)
+	}
 }
 
 // resumeAfterLimit clears each scope's usage limit once it has reset. The

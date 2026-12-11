@@ -170,14 +170,22 @@ func TestRetroUnloggedStart(t *testing.T) {
 	}
 }
 
-// An unreadable control state does not stop the retro: it asks on the
-// default models, as a tick goes on with no limits.
 func TestRetroUnreadableControl(t *testing.T) {
 	d, _, be, _ := retroRig(t, `{"findings":[]}`)
 	if err := os.WriteFile(string(d.Control), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.runRetro(context.Background()); err != nil {
+	if _, err := d.runRetro(t.Context()); err == nil || !strings.Contains(err.Error(), "control state") {
+		t.Fatalf("runRetro with unreadable control = %v, want a control state error", err)
+	}
+	if len(be.models) != 0 {
+		t.Errorf("retro asked %q with unreadable control, want no model call", be.models)
+	}
+
+	if err := d.Control.Save(&config.Control{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.runRetro(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	_, want := agentrun.Split(config.DefaultModels().Retro.First())
