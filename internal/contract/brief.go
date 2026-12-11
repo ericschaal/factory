@@ -11,7 +11,7 @@ import (
 // product owner, which writes it through the door; refinement reads it to
 // rate beads and to keep its ideas in bounds. It is kept with the repo's
 // beads, not in its tree, so no pull request can change it. The zero Brief
-// is a repo with none: severity alone rates its beads, and refinement files
+// is a repo with none: urgency alone rates its beads, and refinement files
 // no ideas.
 type Brief struct {
 	Purpose string `json:"purpose" desc:"What the repo is for and who it serves, in a few sentences; empty for none."`
@@ -82,7 +82,7 @@ func (b Brief) Check() error {
 // Render is the brief as refinement and the planner read it.
 func (b Brief) Render() string {
 	if b.Empty() {
-		return "There is no product brief: rate beads by severity alone, and file no ideas.\n"
+		return "There is no product brief: rate beads by urgency alone, and file no ideas.\n"
 	}
 	var s strings.Builder
 	if p := strings.TrimSpace(b.Purpose); p != "" {

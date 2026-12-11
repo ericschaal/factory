@@ -278,7 +278,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 	}
 	for _, idea := range out.Ideas {
 		spec := beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
-			Priority: pipeline.Level(idea.Severity, idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
+			Priority: pipeline.Level(idea.Urgent == "yes", idea.Type == "bug", idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
 			Labels: ideaLabels(idea.Rating)}
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, spec)
 		if err != nil {
@@ -318,7 +318,7 @@ func roundWrite(id string, u beads.Update) pipeline.RoundWrite {
 
 // ideaLabels are a new idea's rating labels.
 func ideaLabels(rt contract.Rating) []string {
-	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Severity, rt.Goal)
+	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Urgent, rt.Goal)
 	return add
 }
 
@@ -330,7 +330,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err != nil || cur.Status == beads.StatusClosed {
 		return pipeline.RoundWrite{}, false
 	}
-	add, remove := pipeline.RerateLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	add, remove := pipeline.RerateLabels(cur, m.Rating.Urgent, m.Rating.Goal)
 	w := pipeline.RoundWrite{ID: m.ID, Add: add, Remove: remove}
 	if len(add)+len(remove) == 0 {
 		return w, true
@@ -386,7 +386,7 @@ func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
 		if cur.Has(pipeline.RetroLabel) {
 			u.Text.Description = pipeline.KeepRetroTrail(cur.Description, s.Description)
 		}
-		add, remove := pipeline.RatingLabels(cur, s.Severity, s.Goal)
+		add, remove := pipeline.RatingLabels(cur, s.Urgent, s.Goal)
 		u.Add, u.Remove = append(u.Add, add...), append(u.Remove, remove...)
 		size := "size:" + s.Size
 		for _, l := range []string{"size:s", "size:m"} {

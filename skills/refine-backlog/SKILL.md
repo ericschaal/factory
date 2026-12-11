@@ -67,20 +67,19 @@ never **how** to build it. Choices about how to build it go in the bead's
 Each move names one backlog bead, an action and a one-line reason. The lead
 reads the reasons in the report, so make them say why.
 
-What should come next is what is broken, then what serves the product
-brief's focus goal, then its other goals, then the rest: the lead set the
-goals so that their work goes first.
+What should come next is what is urgent, then what serves the product
+brief's focus goal, then its other goals and bugs, then the rest: the lead
+set the goals so that their work goes first.
 
 ## Rate
 
 Every spec you write rates its bead with two facts, and code computes the
-priority from them, so beads are ranked by one rule whoever filed them. You
-do not choose a priority.
+priority from them and whether the bead is a bug, so beads are ranked by one
+rule whoever filed them. You do not choose a priority.
 
-- `severity`: how bad the problem is now, from the schema's list. Most
-  feature and cleanup work is `none`; keep `broken` for main or the factory
-  not working, and `blocker` for work people rely on that is stopped with no
-  way around it.
+- `urgent`: `yes` only when something is broken or work is blocked right
+  now, with no way around it. A cost with a workaround is `no`, and so is a
+  bug that has not happened yet. Most work is `no`.
 - `goal`: the id of the product brief's goal the bead serves, or empty. Ask
   of each goal: can it be done without this bead? If not, the bead serves
   it. Work that is only nice to have beside a goal serves none, even in the

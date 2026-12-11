@@ -75,26 +75,22 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 		if b.Status == beadtype.StatusClosed || b.Type == "epic" || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
 			continue
 		}
-		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Severity: Severity(&b), Goal: GoalOf(&b)})
+		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b)})
 	}
 	return out
 }
 
-// KnownBroken lists the open beads other than self rated broken or blocker,
-// worst first, as InFlight lists them: what an implement run checks a
-// failure against before taking it for its own.
+// KnownBroken lists the open beads other than self rated urgent, as
+// InFlight lists them: what an implement run checks a failure against
+// before taking it for its own.
 func KnownBroken(all []beadtype.Bead, self string) []contract.InFlightBead {
 	var out []contract.InFlightBead
 	for _, b := range all {
-		sev := Severity(&b)
-		if b.ID == self || b.Status == beadtype.StatusClosed || b.Type == "epic" || sev != "broken" && sev != "blocker" {
+		if b.ID == self || b.Status == beadtype.StatusClosed || b.Type == "epic" || !Urgent(&b) {
 			continue
 		}
-		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Severity: sev, Goal: GoalOf(&b)})
+		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b)})
 	}
-	slices.SortStableFunc(out, func(a, b contract.InFlightBead) int {
-		return slices.Index(Severities, a.Severity) - slices.Index(Severities, b.Severity)
-	})
 	return out
 }
 
