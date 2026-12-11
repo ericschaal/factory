@@ -37,7 +37,7 @@ func TestStaleLabels(t *testing.T) {
 	}
 }
 
-func TestGroom(t *testing.T) {
+func TestChange(t *testing.T) {
 	adopt := beadtype.AdoptLabel("feat/x")
 	cases := []struct {
 		name       string
@@ -64,7 +64,7 @@ func TestGroom(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beadtype.Bead{ID: "b", Status: c.status, Labels: c.labels}
-			status, remove, respec := Groom(cur, cur, c.ready, c.add)
+			status, remove, respec := Change(cur, cur, c.ready, c.add)
 			if status != c.wantStatus || !slices.Equal(remove, c.wantRemove) || respec != nil {
 				t.Errorf("got %q %v %v, want %q %v and no respec", status, remove, respec, c.wantStatus, c.wantRemove)
 			}
@@ -72,13 +72,13 @@ func TestGroom(t *testing.T) {
 	}
 }
 
-// A groom that changes the spec of a shaped, approved bead also takes off
+// A change that rewrites the spec of a shaped, approved bead also takes off
 // Refined and the approvals, and says so.
-func TestGroomRespec(t *testing.T) {
+func TestChangeRespec(t *testing.T) {
 	cur := &beadtype.Bead{ID: "b", Status: beadtype.StatusOpen, Title: "t", Design: "d",
 		Labels: []string{beadtype.Ready, Refined, beadtype.RiskLabel("design"), beadtype.ApprovedLabel("design")}}
 	next := &beadtype.Bead{Title: "t", Design: "d2", Labels: []string{beadtype.RiskLabel("design")}}
-	_, remove, respec := Groom(cur, next, true, []string{beadtype.Ready})
+	_, remove, respec := Change(cur, next, true, []string{beadtype.Ready})
 	want := []string{Refined, beadtype.ApprovedLabel("design")}
 	if !slices.Equal(remove, want) || !slices.Equal(respec, want) {
 		t.Errorf("got remove %v respec %v, want %v", remove, respec, want)
@@ -141,7 +141,7 @@ func TestRespec(t *testing.T) {
 
 // A plan that makes a bead ready takes it out of Later, unless the lead set
 // it aside.
-func TestGroomLeavesSetAsideInLater(t *testing.T) {
+func TestChangeLeavesSetAsideInLater(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		labels []string
@@ -152,7 +152,7 @@ func TestGroomLeavesSetAsideInLater(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cur := beadtype.Bead{Status: beadtype.StatusDeferred, Labels: tc.labels}
-			if status, _, _ := Groom(&cur, &cur, true, []string{beadtype.Ready}); status != tc.want {
+			if status, _, _ := Change(&cur, &cur, true, []string{beadtype.Ready}); status != tc.want {
 				t.Errorf("status = %q, want %q", status, tc.want)
 			}
 		})

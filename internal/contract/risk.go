@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
@@ -58,7 +59,7 @@ func (CoveredRisks) JSONSchema() map[string]any {
 			"type": "object",
 			"properties": map[string]any{
 				"risk":  RiskName("").JSONSchema(),
-				"quote": map[string]any{"type": "string", "minLength": 1, "description": "The words of the goal, or of its done line, that explicitly ask for this kind of change, copied exactly. Never words that only imply it."},
+				"quote": map[string]any{"type": "string", "minLength": 1, "description": "The words of the goal, or of its done line, that explicitly ask for this kind of change, copied exactly: two whole words or more. Never words that only imply it."},
 			},
 			"required":             []string{"risk", "quote"},
 			"additionalProperties": false,
@@ -66,11 +67,36 @@ func (CoveredRisks) JSONSchema() map[string]any {
 	}
 }
 
-// Says reports whether quote is in the goal's own words: its goal or its
-// done line, whatever the case and spacing.
+// Says reports whether quote is a run of two or more whole words of the
+// goal's own words: its goal or its done line, whatever the case, spacing
+// and commas or periods after each word.
 func (g Goal) Says(quote string) bool {
-	q := words(quote)
-	return q != "" && (strings.Contains(words(g.Goal), q) || strings.Contains(words(g.Done), q))
+	q, n := phrase(quote)
+	if n < 2 {
+		return false
+	}
+	goal, _ := phrase(g.Goal)
+	done, _ := phrase(g.Done)
+	return strings.Contains(" "+goal+" ", " "+q+" ") || strings.Contains(" "+done+" ", " "+q+" ")
+}
+
+// phrase is s as words, each without the commas and periods that end it in
+// a sentence, so a quote matches the goal's words where a sentence puts one
+// after them. Other punctuation stays part of the word, and a token of
+// only punctuation, such as an ellipsis or a dash, stays as it is between
+// the words around it. n counts the tokens with a letter or a digit.
+func phrase(s string) (p string, n int) {
+	var out []string
+	for _, w := range strings.Fields(words(s)) {
+		if t := strings.TrimRight(w, ",."); t != "" {
+			w = t
+		}
+		if strings.IndexFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0 {
+			n++
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " "), n
 }
 
 // words is s in lower case with single spaces, and without the quotation
@@ -106,7 +132,7 @@ func CheckCovered(g *Goal, lead []string, covered []Covered) []string {
 		case slices.Contains(lead, string(c.Risk)):
 			addf(&errs, "%s/risk: %s is in risks too; name it once, in risks unless the goal's words cover it", at, c.Risk)
 		case !g.Says(c.Quote):
-			addf(&errs, "%s/quote: %q is not in goal %s or its done line; quote the goal's words exactly, or take %s out of covered: the lead must allow it", at, c.Quote, g.ID, c.Risk)
+			addf(&errs, "%s/quote: %q is not in goal %s or its done line as two or more whole words; quote the goal's words exactly, or take %s out of covered: the lead must allow it", at, c.Quote, g.ID, c.Risk)
 		}
 		seen[c.Risk] = true
 	}
