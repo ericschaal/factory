@@ -405,6 +405,7 @@ func TestSignal(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
 		Labels: []string{beadtype.Ready, "size:s"}}
+	staged := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", Labels: []string{Refined, "size:s"}}
 	with := func(b beadtype.Bead, labels ...string) beadtype.Bead {
 		b.Labels = append(slices.Clone(b.Labels), labels...)
 		return b
@@ -437,12 +438,27 @@ func TestSignal(t *testing.T) {
 		{"ready and refined, deferred", func() beadtype.Bead { b := with(ready, Refined); b.Status = "deferred"; return b }(), "", "", false},
 		{"stale", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-StaleLaterFor)}, "Not now · 2+ weeks", ToneQuiet, false},
 		{"stale dropping", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: now.Add(-StaleLaterFor)}, "Dropping", ToneQuiet, false},
-		{"queued", with(ready, beadtype.StageImplement), "", "", false},
-		{"implementing", func() beadtype.Bead { b := with(ready, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), "Implementing", ToneQuiet, false},
-		{"in CI", with(ready, beadtype.StageCI), "In CI", ToneQuiet, false},
-		{"waits on the lead in review", with(ready, beadtype.StageReview, beadtype.NeedsHuman), "Answer needed", ToneAlarm, true},
-		{"dropping beats waiting", with(ready, beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested), "Dropping", ToneQuiet, false},
-		{"done", func() beadtype.Bead { b := ready; b.Status = "closed"; b.UpdatedAt = now; return b }(), "", "", false},
+		{"queued", with(staged, beadtype.StageImplement), "", "", false},
+		{"implementing", func() beadtype.Bead { b := with(staged, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), "Implementing", ToneQuiet, false},
+		{"in CI", with(staged, beadtype.StageCI), "In CI", ToneQuiet, false},
+		{"waits on the lead in review", func() beadtype.Bead {
+			b := with(staged, beadtype.StageReview, beadtype.NeedsHuman)
+			b.Status = "blocked"
+			return b
+		}(), "Answer needed", ToneAlarm, true},
+		{"held but open", with(staged, beadtype.StageReview, beadtype.NeedsHuman), "illegal lifecycle: needs-human requires blocked status", ToneAlarm, true},
+		{"staged and ready", with(ready, beadtype.StageCI), "illegal lifecycle: a staged bead is outside planning and queueing", ToneAlarm, true},
+		{"dropping beats waiting", func() beadtype.Bead {
+			b := with(staged, beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested)
+			b.Status = "blocked"
+			return b
+		}(), "Dropping", ToneQuiet, false},
+		{"done", func() beadtype.Bead {
+			b := with(staged, beadtype.StageMerge)
+			b.Status = "closed"
+			b.UpdatedAt = now
+			return b
+		}(), "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _, _ := LoadState(&tt.b)
@@ -451,6 +467,72 @@ func TestSignal(t *testing.T) {
 				t.Errorf("signal %q %q %v, want %q %q %v", v.Signal, v.Tone, v.Needs, tt.signal, tt.tone, tt.needs)
 			}
 		})
+	}
+}
+
+// A bead in a state no move makes, say from a hand edit, waits on the lead
+// in Needs you, with Lifecycle's reason; asking to drop it is the way out.
+func TestBoardIllegalLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name   string
+		b      beadtype.Bead
+		col    string
+		signal string
+	}{
+		{"set aside but open", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"in progress without a stage", beadtype.Bead{Status: "in_progress", Assignee: "run-1"}, ColNeedsYou, "illegal lifecycle: in-progress status requires a stage"},
+		{"two stages", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, beadtype.StageCI}}, ColNeedsYou, "illegal lifecycle: expected at most one known stage"},
+		{"queued and asked to queue", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, QueueRequest}}, ColNeedsYou, "illegal lifecycle: a staged bead is outside planning and queueing"},
+		{"dropping", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"dropping two stages", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI, beadtype.StageMerge, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: expected at most one known stage"},
+		{"closed and set aside", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"closed and set aside long ago", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-2 * DoneFor), Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"closed and held", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColNeedsYou, "illegal lifecycle: closed beads carry no pending lifecycle markers"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Lifecycle(LifecycleInput{Bead: tt.b}); err == nil {
+				t.Fatalf("Lifecycle accepts %+v", tt.b)
+			}
+			col := Column(&tt.b, State{}, false, now)
+			v := Board(&tt.b, col, now)
+			if col != tt.col || v.Signal != tt.signal {
+				t.Errorf("column %q, signal %q; want %q, %q", col, v.Signal, tt.col, tt.signal)
+			}
+			if tt.col == ColNeedsYou && (v.Tone != ToneAlarm || !v.Needs) {
+				t.Errorf("tone %q, needs %v; want %q, true", v.Tone, v.Needs, ToneAlarm)
+			}
+		})
+	}
+}
+
+// A merged bead keeps its stage and refinement's check, which Lifecycle
+// accepts, so it shows in Done.
+func TestBoardMergedIsDone(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b := beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, Refined, "size:s"}}
+	if _, err := Lifecycle(LifecycleInput{Bead: b}); err != nil {
+		t.Fatal(err)
+	}
+	if col := Column(&b, State{}, false, now); col != ColDone {
+		t.Errorf("column %q, want %q", col, ColDone)
+	}
+	b.UpdatedAt = now.Add(-2 * DoneFor)
+	if col := Column(&b, State{}, false, now); col != "" {
+		t.Errorf("column %q long after the merge, want none", col)
+	}
+}
+
+// A failed drop of a bead in an illegal state says both.
+func TestSignalDropFailedIllegal(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b := beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}
+	col := Column(&b, State{}, true, now)
+	v := Board(&b, col, now)
+	v.DropFailed = true
+	s, tone, needs := Signal(&b, v)
+	if col != ColNeedsYou || s != "Drop failed · illegal lifecycle: set-aside requires deferred status" || tone != ToneAlarm || !needs {
+		t.Errorf("column %q, signal %q %q %v", col, s, tone, needs)
 	}
 }
 
@@ -667,7 +749,7 @@ func TestBoardBuildTracker(t *testing.T) {
 		{"new PR after approval", beadtype.StageReview, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictMerge, Since: approved.Since}, BuildReview, "", "In review", 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			b := beadtype.Bead{Labels: []string{tt.current}, Assignee: "run-1"}
+			b := beadtype.Bead{Status: beadtype.StatusInProgress, Labels: []string{tt.current}, Assignee: "run-1"}
 			s := State{PR: pr, Review: tt.review, Changes: tt.reason}
 			v := boardWith(&b, ColBuilding, s, true, time.Time{})
 			if v.Stage != tt.stage || v.Rework != tt.rework || v.Rounds != tt.rounds || v.Items != tt.items {

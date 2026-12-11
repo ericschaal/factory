@@ -35,19 +35,20 @@ const DoneFor = 7 * 24 * time.Hour
 
 // Column is the state bead b, with state s, is in at now; dropFailed says a
 // drop of it failed. "" is none: epics are only names on their beads, and a
-// bead closed longer than DoneFor has left the board. A shaped bead must
+// bead closed longer than DoneFor has left the board, unless it is in a state
+// Lifecycle refuses. A shaped bead must
 // carry its full text (ListFull or Show), so its bar is checked whole.
 func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	switch {
 	case b.Type == "epic":
 		return ""
-	case b.Status == beadtype.StatusClosed:
-		if now.Sub(b.UpdatedAt) > DoneFor {
-			return ""
-		}
-		return ColDone
-	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested):
+	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested),
+		illegal(b, s) != "":
 		return ColNeedsYou
+	case b.Status == beadtype.StatusClosed && now.Sub(b.UpdatedAt) > DoneFor:
+		return ""
+	case b.Status == beadtype.StatusClosed:
+		return ColDone
 	}
 	switch b.Stage() {
 	case "":
@@ -68,6 +69,14 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 		return ColLater
 	}
 	return ColShaping
+}
+
+// illegal is why Lifecycle refuses bead b, with state s, when it does.
+func illegal(b *beadtype.Bead, s State) string {
+	if _, err := Lifecycle(LifecycleInput{Bead: *b, State: s}); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // joins reports whether shaped bead b joins the queue on its turn without
@@ -174,6 +183,8 @@ type BoardBead struct {
 	PR      string `json:"pr,omitempty"`
 	// Question is what it asks while it waits for the lead's answer.
 	Question *BoardQuestion `json:"question,omitempty"`
+	// Illegal is why its labels and status are a state no move makes.
+	Illegal string `json:"-"`
 }
 
 // The stages of a Building bead.
@@ -234,8 +245,12 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	switch {
 	case v.Column == ColDone:
 		return "", "", false
+	case v.Dropping && v.DropFailed && v.Illegal != "":
+		return "Drop failed · " + v.Illegal, ToneAlarm, true
 	case v.Dropping && v.DropFailed:
 		return "Drop failed", ToneAlarm, true
+	case v.Illegal != "":
+		return v.Illegal, ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
 	case v.Waiting:
@@ -300,7 +315,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
-		Goal: GoalOf(b), Urgent: Urgent(b)}
+		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, c := range CoveredRisks(b, s) {
 		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))

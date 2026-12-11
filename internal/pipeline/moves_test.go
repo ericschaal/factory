@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,17 @@ func replayLifecycle(in LifecycleInput, update LifecycleUpdate) LifecycleInput {
 	in.Bead.Labels = slices.Clone(in.Bead.Labels)
 	changeLifecycleLabels(&in.Bead, update.Remove, update.Add...)
 	return in
+}
+
+// backToShaping says whether bead b, with state s, is in Shaping once open
+// without its stages, refinement's check and settled risks.
+func backToShaping(b beadtype.Bead, s State) bool {
+	b.Status = beadtype.StatusOpen
+	b.Labels = slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool {
+		return strings.HasPrefix(l, "stage:") || l == Refined || slices.Contains(beadtype.Settled(), l)
+	})
+	phase, err := Lifecycle(LifecycleInput{Bead: b, State: s})
+	return err == nil && phase == LifecycleShaping
 }
 
 func TestLifecycleTerminalStatuses(t *testing.T) {
@@ -66,7 +78,7 @@ func TestLifecycleMatrix(t *testing.T) {
 		LifecycleLater:      {MoveChange, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleReplanning: {MoveChange, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
-		LifecycleStaged:     {MoveDropRequest},
+		LifecycleStaged:     {MoveReshape, MoveUnready, MoveDropRequest},
 		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecycleTakenOver:  {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleDropping:   {MoveDropRequest},
@@ -126,6 +138,13 @@ func TestLifecycleMatrix(t *testing.T) {
 							wantSuccess = wantSuccess && b.Has(beadtype.Replan)
 						case MoveReplanCancel:
 							wantSuccess = wantSuccess && b.Has(beadtype.Replan) && (status != beadtype.StatusBlocked || b.Stage() == "")
+						case MoveReshape, MoveUnready:
+							// Also a way out of an illegal state, to Shaping only.
+							wantSuccess = (wantSuccess || invalid != nil && status != beadtype.StatusClosed) &&
+								backToShaping(b, metadata.s) && b.Stage() != ""
+							if kind == MoveUnready {
+								wantSuccess = wantSuccess && status == beadtype.StatusOpen && b.Stage() == beadtype.StageImplement
+							}
 						case MoveDropRequest:
 							// The way out of an illegal state too.
 							wantSuccess = wantSuccess || invalid != nil && status != "" && status != beadtype.StatusClosed
@@ -222,6 +241,18 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "request-drop-while-taken-over", bead: takenOverStage, action: LifecycleAction{Kind: MoveDropRequest}, want: LifecycleDropping, keep: []string{beadtype.StageCI, beadtype.DropRequested}},
 		{name: "answer-grants-risk-and-redirects-stage", bead: heldStage, action: LifecycleAction{Kind: MoveAnswer, Grants: []string{risk}, To: beadtype.StageMerge}, want: LifecycleStaged, keep: []string{risk, approved, beadtype.StageMerge}, remove: []string{beadtype.NeedsHuman, beadtype.StageCI}},
 		{name: "answer-can-grant-without-redirect", bead: heldStage, action: LifecycleAction{Kind: MoveAnswer, Grants: []string{beadtype.AllowWorkflows}}, want: LifecycleStaged, keep: []string{beadtype.AllowWorkflows, beadtype.ApprovedLabel("ci-workflows"), beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
+		{name: "reshape-a-run-back-to-shaping", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, risk, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, keep: []string{risk}, remove: []string{beadtype.StageImplement, Refined, approved}},
+		{name: "reshape-from-changes", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, beadtype.StageChanges), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageChanges, Refined}},
+		{name: "reshape-needs-a-stage", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined), action: LifecycleAction{Kind: MoveReshape}},
+		{name: "reshape-out-of-a-ready-stage", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.Ready, Refined, risk, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, keep: []string{beadtype.Ready, risk}, remove: []string{beadtype.StageImplement, Refined, approved}},
+		{name: "reshape-out-of-an-approval-without-its-risk", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageImplement, Refined, approved}},
+		{name: "reshape-takes-off-every-stage", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.StageChanges, beadtype.StageMerge), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageChanges, beadtype.StageMerge}},
+		{name: "reshape-refuses-to-land-with-the-planner", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.Replan, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}},
+		{name: "unready-refuses-to-land-with-the-planner", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Replan, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready}},
+		{name: "unready-refuses-to-leave-it-illegal", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.NeedsHuman, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready}},
+		{name: "unready-a-queued-dependent", bead: lifecycleFixture(beadtype.StatusOpen, Refined, risk, covered, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready}, want: LifecycleShaping, keep: []string{risk}, remove: []string{beadtype.StageImplement, Refined, covered}},
+		{name: "unready-leaves-a-claimed-dependent", bead: beadtype.Bead{Status: beadtype.StatusInProgress, Assignee: "run-1", Labels: []string{beadtype.StageImplement}}, action: LifecycleAction{Kind: MoveUnready}},
+		{name: "unready-leaves-a-dependent-past-the-queue", bead: lifecycleFixture(beadtype.StatusOpen, Refined, beadtype.StageCI), action: LifecycleAction{Kind: MoveUnready}},
 		{name: "failed-replan-blocks-shape", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest), state: State{ReplanFailed: "failed"}, action: LifecycleAction{Kind: MoveRefineShape}},
 		{name: "failed-replan-can-retry", bead: lifecycleFixture(beadtype.StatusOpen), state: State{ReplanFailed: "failed"}, action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}},
 	} {
@@ -253,6 +284,36 @@ func TestLifecycleMoves(t *testing.T) {
 				if next.Bead.Has(l) {
 					t.Errorf("unexpected %s in %v", l, next.Bead.Labels)
 				}
+			}
+		})
+	}
+}
+
+// The label delta of a move back to Shaping is the one its writes made
+// before the table: the stage, refinement's check and every settled risk,
+// carried or not, so a guarded write also takes off what came since.
+func TestLifecycleBackToShapingUpdate(t *testing.T) {
+	remove := func(stage string) []string { return append([]string{stage, Refined}, beadtype.Settled()...) }
+	for _, tc := range []struct {
+		name   string
+		bead   beadtype.Bead
+		action LifecycleAction
+		want   LifecycleUpdate
+	}{
+		{name: "reshape", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape},
+			want: LifecycleUpdate{Status: beadtype.StatusOpen, Remove: remove(beadtype.StageImplement)}},
+		{name: "reshape-from-changes", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.StageChanges), action: LifecycleAction{Kind: MoveReshape},
+			want: LifecycleUpdate{Status: beadtype.StatusOpen, Remove: remove(beadtype.StageChanges)}},
+		{name: "unready", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready},
+			want: LifecycleUpdate{Status: beadtype.StatusOpen, Remove: remove(beadtype.StageImplement)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Apply(LifecycleInput{Bead: tc.bead}, tc.action)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
 	}

@@ -123,8 +123,8 @@ type Escalate struct {
 // implement run starts on the advanced models.
 type HandUp struct{ Stage string }
 
-// Reshape: send the bead back to Shaping for refinement, taking off Stage,
-// refined and approved:<risk> labels and commenting Reason.
+// Reshape: send the bead back to Shaping for refinement from Stage
+// (MoveReshape), commenting Reason.
 type Reshape struct {
 	Stage  string
 	Reason string

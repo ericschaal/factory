@@ -193,6 +193,8 @@ const (
 	MoveReplanCancel  MoveKind = "replan-cancel"  // Take work back from the planner, set aside for the lead.
 	MoveAnswer        MoveKind = "answer"         // Release a hold after the lead answers.
 	MoveTakeOver      MoveKind = "take-over"      // Leave the stage blocked in the lead's hands.
+	MoveReshape       MoveKind = "reshape"        // A run sends its stale spec back to Shaping.
+	MoveUnready       MoveKind = "unready"        // Take a queued bead, nobody's yet, back to Shaping.
 	MoveDropRequest   MoveKind = "drop-request"   // Ask the dispatcher to clean up and close.
 )
 
@@ -243,23 +245,32 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
+	MoveReshape:       {[]LifecycleState{LifecycleStaged}, reshapeLifecycle},
+	MoveUnready:       {[]LifecycleState{LifecycleStaged}, unreadyLifecycle},
 	MoveDropRequest:   {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning, LifecycleStaged, LifecycleHeld, LifecycleTakenOver, LifecycleDropping}, requestLifecycleDrop},
+}
+
+// lifecycleWayOuts are the moves allowed on an illegal snapshot of a bead
+// that is not closed, each with the state it must lead to: the lead's drop
+// request, out of any state of a bead filed and to wherever it leads ("",
+// illegal or not), and a move back to Shaping, which takes off what a bead
+// past it carries and must land there.
+var lifecycleWayOuts = map[MoveKind]LifecycleState{
+	MoveDropRequest: "",
+	MoveReshape:     LifecycleShaping,
+	MoveUnready:     LifecycleShaping,
 }
 
 // Apply returns the guarded lifecycle move's status and label delta. It is
 // pure so callers can make the decision before attempting a guarded write.
-//
-// A drop request is the lead's way out of any state, so it alone is allowed
-// on a snapshot that is not closed and that Lifecycle calls illegal.
 func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
 	phase, illegal := Lifecycle(in)
-	wayOut := illegal != nil && action.Kind == MoveDropRequest &&
-		in.Bead.Status != "" && in.Bead.Status != beadtype.StatusClosed
-	if illegal != nil && !wayOut {
+	to, wayOut := lifecycleWayOuts[action.Kind]
+	if illegal != nil && (!wayOut || in.Bead.Status == beadtype.StatusClosed || to == "" && in.Bead.Status == "") {
 		return LifecycleUpdate{}, illegal
 	}
 	rule, ok := lifecycleRules[action.Kind]
-	if !ok || !wayOut && !slices.Contains(rule.from, phase) {
+	if !ok || illegal == nil && !slices.Contains(rule.from, phase) {
 		return LifecycleUpdate{}, fmt.Errorf("cannot %s from %s", action.Kind, phase)
 	}
 	next := in
@@ -267,8 +278,11 @@ func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
 	if err := rule.apply(&next, action); err != nil {
 		return LifecycleUpdate{}, err
 	}
-	if _, err := Lifecycle(next); err != nil && !wayOut {
+	switch landed, err := Lifecycle(next); {
+	case err != nil && (illegal == nil || to != ""):
 		return LifecycleUpdate{}, fmt.Errorf("cannot %s: %w", action.Kind, err)
+	case err == nil && to != "" && landed != to:
+		return LifecycleUpdate{}, fmt.Errorf("cannot %s: it would be %s, not %s", action.Kind, landed, to)
 	}
 	out := LifecycleUpdate{Status: next.Bead.Status, State: next.State}
 	for _, l := range next.Bead.Labels {
@@ -528,6 +542,37 @@ func answerLifecycle(in *LifecycleInput, a LifecycleAction) error {
 func takeOverLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	in.change([]string{beadtype.NeedsHuman})
 	return nil
+}
+
+// reshapeLifecycle takes the stage off, every one on an illegal snapshot,
+// and with it refinement's check and the settled risks, so refinement
+// shapes the spec again.
+func reshapeLifecycle(in *LifecycleInput, _ LifecycleAction) error {
+	var remove []string
+	for _, l := range in.Bead.Labels {
+		if strings.HasPrefix(l, "stage:") {
+			remove = append(remove, l)
+		}
+	}
+	if len(remove) == 0 {
+		return fmt.Errorf("it has no stage")
+	}
+	in.Bead.Status = beadtype.StatusOpen
+	in.change(append(remove, append([]string{Refined}, beadtype.Settled()...)...))
+	return nil
+}
+
+// unreadyLifecycle is reshapeLifecycle for a bead still waiting in the
+// queue: one a run or person holds, or that has gone past the queue, is left.
+func unreadyLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	b := &in.Bead
+	switch {
+	case b.Assignee != "":
+		return fmt.Errorf("%s holds it", b.Assignee)
+	case b.Stage() != beadtype.StageImplement || b.Status != beadtype.StatusOpen:
+		return fmt.Errorf("it is past the queue")
+	}
+	return reshapeLifecycle(in, a)
 }
 
 func requestLifecycleDrop(in *LifecycleInput, _ LifecycleAction) error {

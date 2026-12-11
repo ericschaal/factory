@@ -320,7 +320,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
 	if lr.job != nil && after.Status == beads.StatusInProgress && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
-		d.finishJob(ctx, lr, s, e)
+		d.finishJob(ctx, lr, after, s, e)
 		return
 	}
 	o := pipeline.Classify(lr.id, after, s, e)
@@ -526,7 +526,11 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 		w.Outcome = beads.NeedsHuman
 		act = pipeline.Escalate{Question: question}
 	}
-	u := actionUpdate(act)
+	u, err := actionUpdate(lr.bead, s, act)
+	if err != nil {
+		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
+		return w.Question
+	}
 	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
 	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && !errors.Is(err, beads.ErrGuard) {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)

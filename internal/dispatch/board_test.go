@@ -1241,3 +1241,20 @@ func TestE2EBoardLaterOnHeldBacklogBead(t *testing.T) {
 		t.Errorf("after Not now: column %q, want %q", b.Column, pipeline.ColLater)
 	}
 }
+
+// A closed bead in a state Lifecycle refuses stays on the board past
+// DoneFor, in Needs you; a merged one leaves it.
+func TestBoardBeadsKeepsIllegalClosed(t *testing.T) {
+	dir := t.TempDir()
+	b := boardRepo{&Repo{Name: "app", Path: dir, Log: events.Open(dir, "app")}}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-2 * pipeline.DoneFor)
+	all := []beads.Bead{
+		{ID: "a-1", Status: beads.StatusClosed, UpdatedAt: old, Labels: []string{beads.SetAside}},
+		{ID: "a-2", Status: beads.StatusClosed, UpdatedAt: old, Labels: []string{beads.StageMerge, pipeline.Refined}},
+	}
+	got := b.boardBeads(all, now)
+	if len(got) != 1 || got[0].ID != "a-1" || got[0].Column != pipeline.ColNeedsYou || !strings.Contains(got[0].Signal, "set-aside") {
+		t.Errorf("board = %+v, want only a-1 in Needs you with why", got)
+	}
+}
