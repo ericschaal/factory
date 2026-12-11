@@ -26,16 +26,22 @@ func TestDetectLive(t *testing.T) {
 
 func TestIgnoreIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("target/"), 0o644); err != nil {
+	path := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(path, []byte("target/\n.factory/events.jsonl"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := ignore(dir, ".factory/events.jsonl", ".factory/runs/"); err != nil {
+		if err := ignoreRuntimeFiles(dir); err != nil {
 			t.Fatal(err)
 		}
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
-	if strings.Count(string(b), ".factory/runs/") != 1 || !strings.HasPrefix(string(b), "target/\n") {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), "\n.factory/events.jsonl.lock\n") != 1 ||
+		strings.Count(string(b), "\n.factory/events.jsonl\n") != 1 ||
+		!strings.HasPrefix(string(b), "target/\n") {
 		t.Fatalf("got %q", b)
 	}
 }

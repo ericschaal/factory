@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -515,8 +516,8 @@ func (p ControlFile) Load() (*Control, error) {
 
 // lock takes the exclusive lock that serializes writes to the control state,
 // across goroutines and processes: each call opens its own descriptor.
-func (p ControlFile) lock() (unlock func(), err error) {
-	f, err := filelock.Lock(string(p) + ".lock")
+func (p ControlFile) lock(ctx context.Context) (unlock func(), err error) {
+	f, err := filelock.LockContext(ctx, string(p)+".lock")
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +526,7 @@ func (p ControlFile) lock() (unlock func(), err error) {
 
 // Save writes the control state atomically, under the control lock.
 func (p ControlFile) Save(c *Control) error {
-	unlock, err := p.lock()
+	unlock, err := p.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -549,7 +550,12 @@ func (p ControlFile) save(c *Control) error {
 // Update loads, changes and saves the control state under the control lock,
 // so concurrent updates from this or another process lose nothing.
 func (p ControlFile) Update(f func(*Control)) (*Control, error) {
-	unlock, err := p.lock()
+	return p.UpdateContext(context.Background(), f)
+}
+
+// UpdateContext stops waiting for the control lock when ctx ends.
+func (p ControlFile) UpdateContext(ctx context.Context, f func(*Control)) (*Control, error) {
+	unlock, err := p.lock(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -706,7 +706,7 @@ func TestE2EApplyChangeWaitsForRefinement(t *testing.T) {
 	}
 	id := ids[a.Title]
 	// Refinement is between its read and its write.
-	unlock, err := h.r.lockBacklog()
+	unlock, err := h.r.lockBacklog(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +747,7 @@ func TestE2EApplyChangeWaitsForRefinement(t *testing.T) {
 // call's error.
 func (h *harness) overlapChange(id string, call func() error) error {
 	h.t.Helper()
-	unlock, err := h.r.lockBacklog()
+	unlock, err := h.r.lockBacklog(h.ctx)
 	if err != nil {
 		h.t.Fatal(err)
 	}

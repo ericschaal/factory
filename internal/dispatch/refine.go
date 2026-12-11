@@ -45,7 +45,7 @@ func (d *Dispatcher) lastRefine(r *Repo) pipeline.LastRefine {
 }
 
 func readLastRefine(r *Repo) pipeline.LastRefine {
-	evs, _ := events.Read(events.Path(r.Path))
+	evs, _ := r.Log.Read()
 	var l pipeline.LastRefine
 	for _, e := range evs {
 		l = l.Next(e)
@@ -88,8 +88,10 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	now := d.Now()
 	last := d.lastRefine(r)
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
-		// Left by a restart: stop the process if it is still there.
-		agent.KillStale(pidPath(r, last.Run))
+		if _, err := agent.CleanupStale(ctx, pidPath(r, last.Run)); err != nil {
+			d.logf("%s: waiting for refinement %s to stop: %v", r.Name, last.Run, err)
+			return nil
+		}
 		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
 		last = d.lastRefine(r)
 	}
@@ -160,7 +162,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 		return
 	}
 	if due.forced {
-		if _, err := d.Control.Update(func(c *config.Control) {
+		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
 		}); err != nil {
 			d.logf("%s: clear the forced refinement request: %v", r.Name, err)
@@ -377,7 +379,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 // the repo's Backlog lock from the read to the write. A move the move table
 // refuses is logged and writes nothing.
 func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, run string, shown contract.BacklogBead, m contract.Move, model, session string) (*beads.Bead, beads.Update, error) {
-	unlock, err := r.lockBacklog()
+	unlock, err := r.lockBacklog(ctx)
 	if err != nil {
 		return nil, beads.Update{}, err
 	}

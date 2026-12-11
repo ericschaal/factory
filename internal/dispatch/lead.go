@@ -142,7 +142,7 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string
 // asks the lead to act first or closes the bead does not reopen it
 // (pipeline.Choose).
 func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.ChoiceStep, string, error) {
-	unlock, err := r.lockAnswers()
+	unlock, err := r.lockAnswers(ctx)
 	if err != nil {
 		return 0, "", err
 	}
@@ -283,7 +283,7 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 // press of the same answer finds it open and writes nothing. The answer is
 // then left as a comment, for people.
 func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
-	unlock, err := r.lockAnswers()
+	unlock, err := r.lockAnswers(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -535,7 +535,7 @@ func (r *Repo) answers(id string, s pipeline.State) ([]contract.LeadAnswer, erro
 	if s.LeadAnswers != nil {
 		return s.LeadAnswers, nil
 	}
-	evs, err := events.ReadBead(events.Path(r.Path), id)
+	evs, err := r.Log.ReadBead(id)
 	if err != nil {
 		return nil, err
 	}
@@ -547,8 +547,8 @@ func (r *Repo) answers(id string, s pipeline.State) ([]contract.LeadAnswer, erro
 // come from `factory answer`, a process of its own) never both pass the
 // check and record an answer only one of them applies. Release it with
 // unlock.
-func (r *Repo) lockAnswers() (unlock func(), err error) {
-	f, err := filelock.Lock(filepath.Join(runsDir(r), "answers.lock"))
+func (r *Repo) lockAnswers(ctx context.Context) (unlock func(), err error) {
+	f, err := filelock.LockContext(ctx, filepath.Join(runsDir(r), "answers.lock"))
 	if err != nil {
 		return nil, err
 	}

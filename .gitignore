@@ -8,6 +8,7 @@
 
 # factory
 .factory/events.jsonl
+.factory/events.jsonl.lock
 .factory/mergeline.json*
 .factory/digests/
 .factory/runs/
