@@ -245,12 +245,14 @@ export type Chain = { up: ChainStep[]; self: ChainStep; down: ChainStep[] };
 
 // The open beads a bead waits on, directly or through others, in the order
 // they must merge (each after what it waits on), and the beads that wait on
-// it directly. Null when it neither waits on nor unlocks anything. A bead
-// that is not on the board shows by its ref's title and ends its branch.
+// it directly. The bead's own links are the ones given; the board gives its
+// state and those of the beads further along. Null when it neither waits on
+// nor unlocks anything. A bead that is not on the board shows by its ref's
+// title and ends its branch.
 export function chainOf(bead: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">, beads: BeadLookup | undefined): Chain | null {
   const self = beads?.get(bead.id) ?? bead;
-  const waitsOn = self.waitsOn ?? [];
-  const unlocks = self.unlocks ?? [];
+  const waitsOn = bead.waitsOn ?? [];
+  const unlocks = bead.unlocks ?? [];
   if (!waitsOn.length && !unlocks.length) return null;
   const step = (ref: Ref): ChainStep => ({ id: ref.id, title: ref.title || ref.id, state: depState(ref, beads) });
 

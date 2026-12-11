@@ -8,7 +8,7 @@
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
-  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
+  import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
   import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
@@ -18,6 +18,7 @@
     id,
     mark,
     onBoard,
+    boardRead,
     beads,
     onopen,
     onclose,
@@ -30,6 +31,8 @@
     // The bead as the board last read it, absent when the board does not
     // show it.
     onBoard: Bead | undefined;
+    // The version of the board's read of the repo that onBoard comes from.
+    boardRead: number;
     beads: BeadLookup | undefined;
     onopen: (id: string) => void;
     onclose: () => void;
@@ -58,60 +61,79 @@
   );
   const loadingHistory = $derived(commentsState === "retrying" || (mergedHistory === null && commentsState === "loading"));
 
-  let request: AbortController | undefined;
+  // The latest detail read and the board revision it started at, and the
+  // latest comments read. A newer read, or closing the panel, aborts them
+  // silently; a detail read past its deadline aborts with an error the panel
+  // shows.
+  let active: AbortController | undefined;
+  let activeFor = "";
+  let linksRead = $state(0);
+  let commentsRead: AbortController | undefined;
   let closed = false;
   onDestroy(() => {
     closed = true;
-    request?.abort();
+    const reads = [active, commentsRead];
+    active = commentsRead = undefined;
+    for (const c of reads) c?.abort();
   });
 
-  async function readComments(signal: AbortSignal, pending: "loading" | "retrying" = "loading") {
+  async function readComments(pending: "loading" | "retrying" = "loading") {
+    commentsRead?.abort();
+    const mine = new AbortController();
+    commentsRead = mine;
     commentsState = pending;
     try {
-      const entries = await comments(repo, id, signal);
-      if (signal.aborted) return;
+      const entries = await comments(repo, id, mine.signal);
+      if (commentsRead !== mine) return;
       mergedHistory = entries;
       commentsState = "loaded";
     } catch {
-      if (!signal.aborted) commentsState = "failed";
+      if (commentsRead === mine) commentsState = "failed";
     }
   }
 
   function retryComments() {
-    if (request && !reading && commentsState === "failed") void readComments(request.signal, "retrying");
+    if (!closed && !reading && commentsState === "failed") void readComments("retrying");
   }
 
   async function read() {
     if (closed) return;
-    request?.abort();
-    request = new AbortController();
-    const { signal } = request;
+    active?.abort();
+    commentsRead?.abort();
+    commentsRead = undefined;
+    const mine = new AbortController();
+    active = mine;
+    const boardNow = untrack(() => onBoard);
+    activeFor = revision(boardNow);
     reading = true;
     if (!d) failed = "";
+    const deadline = setTimeout(() => mine.abort(new Error(`no answer in ${readDeadline / 1000}s`)), readDeadline);
     try {
-      const x = await bead(repo, id, signal);
-      if (signal.aborted) return;
+      const x = await bead(repo, id, mine.signal);
+      if (active !== mine) return;
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
+      linksRead = x.read ?? 0;
       dropNeedsRefresh = false;
       failed = "";
       // Wait for details before issuing another bd read against embedded Dolt.
-      void readComments(signal);
+      void readComments();
     } catch (e) {
-      if (!signal.aborted) {
-        failed = String(e);
+      if (active === mine) {
+        failed = String(mine.signal.aborted ? mine.signal.reason : e);
         if (commentsState === "loading" || commentsState === "retrying") commentsState = "failed";
       }
     } finally {
-      if (!signal.aborted) reading = false;
+      clearTimeout(deadline);
+      if (active === mine) reading = false;
     }
   }
 
   const view = $derived(shown(d, onBoard));
 
   $effect(() => {
-    if (rereads(untrack(() => d), onBoard)) untrack(read);
+    if (rereads(untrack(() => d), onBoard, untrack(() => reading || !!failed) ? activeFor : null)) untrack(read);
   });
 
   let previousCardMove: Act | null = null;
@@ -292,7 +314,7 @@
   </div>
 {/snippet}
 
-{#snippet dependencies(b: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">)}
+{#snippet dependencies(b: Links)}
   {@const { waitsOn, unlocks } = b}
   {@const chain = chainOf(b, beads)}
   {#if waitsOn?.length}
@@ -406,7 +428,7 @@
     {/if}
 
     {#if d.dropping}
-      <p class="status">{d.dropFailed ? "The drop failed; the factory tries it again each tick" : "Being dropped"}</p>
+      <p class="status">{dropFailed(d, onBoard) ? "The drop failed; the factory tries it again each tick" : "Being dropped"}</p>
     {:else if d.waiting}
       <section class="act tone-alarm">
         {#if d.question}
@@ -509,7 +531,7 @@
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {@render dependencies(d)}
+    {@render dependencies(links(d, onBoard, boardRead > linksRead))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Escape, type Shown } from "./panel.ts";
+import { dropFailed, escapeKey, links, plannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown, type Escape, type Shown } from "./panel.ts";
 import { headerFacts } from "./card.ts";
 
 const base = {
@@ -16,8 +16,14 @@ const onBoard = (over: Partial<Bead> = {}): Bead => ({ ...base, ...over });
 const detail: Detail = { ...base, hash: "h1" };
 
 test("rereads", async (t) => {
-  const cases: [string, Detail | null, Bead | undefined, boolean][] = [
+  const cases: [string, Detail | null, Bead | undefined, boolean, string?][] = [
     ["nothing shown yet", null, onBoard(), true],
+    ["nothing shown, a read out at this revision", null, onBoard(), false, revision(onBoard())],
+    ["nothing shown, a read out at another revision", null, onBoard({ seen: "h2" }), true, revision(onBoard())],
+    ["nothing shown, off the board, a read out", null, undefined, false, revision(undefined)],
+    ["nothing shown, a read failed at this revision", null, onBoard({ signal: "Queued" }), false, revision(onBoard())],
+    ["updated again, a read out at this revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), false, revision(onBoard({ updated: "2026-12-08T11:00:00Z" }))],
+    ["updated again, a read out at the old revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), true, revision(onBoard())],
     ["nothing shown, bead off the board", null, undefined, true],
     ["unchanged", detail, onBoard(), false],
     ["unchanged, with its hash", detail, onBoard({ seen: "h1" }), false],
@@ -26,8 +32,8 @@ test("rereads", async (t) => {
     ["another hash", detail, onBoard({ seen: "h2" }), true],
     ["off the board", detail, undefined, false],
   ];
-  for (const [name, d, b, want] of cases) {
-    await t.test(name, () => assert.equal(rereads(d, b), want));
+  for (const [name, d, b, want, pending] of cases) {
+    await t.test(name, () => assert.equal(rereads(d, b, pending ?? null), want));
   }
 });
 
@@ -95,5 +101,33 @@ test("escapeKey", async (t) => {
   ];
   for (const [name, inTextField, busy, repeat, want] of cases) {
     await t.test(name, () => assert.equal(escapeKey(inTextField, busy, repeat), want));
+  }
+});
+
+test("links", async (t) => {
+  const x = { id: "x", title: "X" };
+  const cases: [string, Detail, Bead | undefined, boolean, Pick<Bead, "waitsOn" | "unlocks">][] = [
+    ["a newer board read wins", { ...detail, waitsOn: [x] }, onBoard({ unlocks: [x] }), true, { waitsOn: undefined, unlocks: [x] }],
+    ["the board read the read began with yields to the read", detail, onBoard({ waitsOn: [x] }), false, { waitsOn: undefined, unlocks: undefined }],
+    ["off the board, the read's", { ...detail, waitsOn: [x] }, undefined, true, { waitsOn: [x], unlocks: undefined }],
+  ];
+  for (const [name, d, b, newer, want] of cases) {
+    await t.test(name, () => assert.deepEqual(links(d, b, newer), { id: d.id, title: d.title, ...want }));
+  }
+});
+
+test("dropFailed", async (t) => {
+  const dropping: Detail = { ...detail, dropping: true };
+  const cases: [string, Detail, Bead | undefined, boolean][] = [
+    ["the board's failure at the read's revision", dropping, onBoard({ seen: "h1", dropping: true, dropFailed: true }), true],
+    ["the board's failure, no hash on the board", dropping, onBoard({ dropping: true, dropFailed: true }), true],
+    ["the board at another revision", dropping, onBoard({ updated: "2026-12-08T11:00:00Z", dropFailed: true }), false],
+    ["off the board, the read's", { ...dropping, dropFailed: true }, undefined, true],
+    ["the read saw the failure first", { ...dropping, dropFailed: true }, onBoard({ seen: "h1", dropping: true }), true],
+    ["the read has no hash, the board one", { ...dropping, hash: undefined }, onBoard({ seen: "h2", dropping: true, dropFailed: true }), true],
+    ["the board at another hash", dropping, onBoard({ seen: "h2", dropping: true, dropFailed: true }), false],
+  ];
+  for (const [name, d, b, want] of cases) {
+    await t.test(name, () => assert.equal(dropFailed(d, b), want));
   }
 });

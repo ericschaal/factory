@@ -84,6 +84,8 @@ export type Detail = Omit<Bead, "parent"> & {
   // later or closes it goes through.
   lastRound?: boolean;
   hash?: string;
+  // Only a board read with a greater version can replace these links.
+  read?: number;
   history?: Entry[];
 };
 
