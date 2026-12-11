@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -631,12 +632,16 @@ func (d *Dispatcher) noChecks(ctx context.Context, r *Repo, v pipeline.View) {
 			Body: []string{"GitHub may have dropped the event that starts CI. Push to the branch to start it again; closing the PR drops the bead."}})
 }
 
-// relevel writes the priority code computes (pipeline.Relevel) on each bead
-// of notClosed whose stored one differs, guarded on its status, and logs the
-// move. The brief is read only when a bead is rated; a failed read changes
-// nothing this tick. The write changes no bead's refinement hash.
+// relevel writes what a change of the product brief changes on the beads of
+// notClosed: the priority code computes (pipeline.Relevel) on each whose
+// stored one differs, guarded on its status, and the covered marks the brief
+// no longer backs (uncover). The brief is read only when a bead is rated or
+// marked covered; a failed read changes nothing this tick. The priority
+// write changes no bead's refinement hash.
 func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bead) {
-	if !slices.ContainsFunc(notClosed, func(b beads.Bead) bool { return pipeline.Computed(&b) }) {
+	if !slices.ContainsFunc(notClosed, func(b beads.Bead) bool {
+		return pipeline.Computed(&b) || len(beadtype.GoalCovered(b.Labels)) > 0
+	}) {
 		return
 	}
 	brief, err := LoadBrief(ctx, r)
@@ -663,6 +668,72 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadLeveled, Detail: fmt.Sprintf("P%d → P%d", b.Priority, p)})
 		b.Priority = p
 	}
+	d.uncover(ctx, r, notClosed, brief)
+}
+
+// uncover removes the covered marks brief no longer backs
+// (pipeline.StaleCovered) from the Backlog beads of notClosed, and logs each
+// bead that lost some, so its risks wait for the lead's Approve before this
+// tick's autoQueue. The list carries no state, so each bead marked covered
+// is read for its quotes; one that cannot be read keeps its marks.
+func (d *Dispatcher) uncover(ctx context.Context, r *Repo, notClosed []beads.Bead, brief contract.Brief) {
+	var marked []beads.Bead
+	states := map[string]pipeline.State{}
+	for i := range notClosed {
+		if len(beadtype.GoalCovered(notClosed[i].Labels)) == 0 {
+			continue
+		}
+		b, s, err := r.read(ctx, notClosed[i].ID)
+		if err != nil {
+			d.logf("%s %s: uncover: %v", r.Name, notClosed[i].ID, err)
+			continue
+		}
+		marked, states[b.ID] = append(marked, *b), s
+	}
+	stale := pipeline.StaleCovered(marked, states, brief)
+	for i := range notClosed {
+		b := &notClosed[i]
+		if len(stale[b.ID]) == 0 {
+			continue
+		}
+		remove, err := d.uncoverBead(ctx, r, b.ID, brief)
+		if err != nil {
+			if !errors.Is(err, beads.ErrGuard) {
+				d.logf("%s %s: uncover: %v", r.Name, b.ID, err)
+			}
+			continue
+		}
+		b.Labels = slices.DeleteFunc(b.Labels, func(l string) bool { return slices.Contains(remove, l) })
+	}
+}
+
+// uncoverBead removes from bead id the covered marks brief no longer backs,
+// guarded on its status, and returns them. It holds the Backlog lock from
+// its own read to the write and judges the bead as it is then: a spec that
+// refinement or the planner wrote since has its own quotes.
+func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string, brief contract.Brief) ([]string, error) {
+	unlock, err := r.lockBacklog()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	cur, s, err := r.read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	remove := pipeline.StaleCovered([]beads.Bead{*cur}, map[string]pipeline.State{id: s}, brief)[id]
+	if len(remove) == 0 {
+		return nil, nil
+	}
+	// bd refuses a guard on a write of labels alone: the status is written as it is.
+	if err := r.BD.Update(ctx, id, actorDispatcher, beads.Update{IfStatus: cur.Status, Status: cur.Status, Remove: remove}); err != nil {
+		return nil, err
+	}
+	risks := slices.DeleteFunc(beadtype.GoalCovered(cur.Labels), func(risk string) bool {
+		return !slices.Contains(remove, beadtype.CoveredLabel(risk))
+	})
+	_ = r.Log.Add(events.Event{Bead: id, Title: cur.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
+	return remove, nil
 }
 
 // autoQueue puts the shaped beads that may join the queue by themselves in

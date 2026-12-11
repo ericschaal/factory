@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -97,6 +99,73 @@ func TestE2ERelevel(t *testing.T) {
 	}
 	if evs := h.beadEvents(id, events.BeadLeveled); len(evs) != 2 || evs[1].Detail != "P2 → P3" {
 		t.Errorf("leveled events: %+v", evs)
+	}
+}
+
+// A Backlog bead's risk is covered by its goal's words as the brief has
+// them now: once the lead rewords the goal so the quote is gone, or removes
+// the goal, the next tick takes the mark off and the board asks for the
+// Approve. A bead whose quote the goal still says keeps its cover.
+func TestE2EUncover(t *testing.T) {
+	h := newHarness(t, 1, false)
+	save := func(goals string) {
+		t.Helper()
+		if _, err := SaveBrief(h.ctx, h.r, []byte(`{"purpose":"","goals":[`+goals+`]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		sound = `{"id":"sound-code","goal":"Restructure code that fights its model.","done":"d"}`
+		deps  = `{"id":"fresh-deps","goal":"Upgrade a dependency when it is behind.","done":"d"}`
+	)
+	save(sound + "," + deps)
+	covered := func(title, goal, risk, quote string) string {
+		t.Helper()
+		id, err := h.bd.Create(h.ctx, "eric", title, "task", "2", "d", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{
+			Add:   []string{pipeline.GoalPrefix + goal, beadtype.RiskLabel(risk), beadtype.CoveredLabel(risk)},
+			State: pipeline.State{V: pipeline.StateVersion, Covered: []contract.Covered{{Risk: contract.RiskName(risk), Goal: goal, Quote: quote}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	reworded := covered("Split the tick", "sound-code", "design", "restructure code")
+	removed := covered("Upgrade the SDK", "fresh-deps", "dependency", "upgrade a dependency")
+	kept := covered("Split the board", "sound-code", "design", "fights its model")
+	toApprove := func(id string) []string {
+		t.Helper()
+		v := pipeline.Board(h.show(id), pipeline.ColShaping, h.d.Now())
+		if len(v.ToApprove) > 0 && len(v.Covered) > 0 {
+			t.Errorf("%s: both to approve %v and covered %+v", id, v.ToApprove, v.Covered)
+		}
+		return v.ToApprove
+	}
+
+	h.tick()
+	for _, id := range []string{reworded, removed, kept} {
+		if n := len(toApprove(id)); n != 0 || len(h.beadEvents(id, events.BeadUncovered)) != 0 {
+			t.Fatalf("%s lost its cover under the brief that gave it: %v", id, h.show(id).Labels)
+		}
+	}
+
+	save(`{"id":"sound-code","goal":"Keep code that fights its model out.","done":"d"}`)
+	h.tick()
+	h.tick() // a second tick finds nothing more to remove
+	for id, risk := range map[string]string{reworded: "design", removed: "dependency"} {
+		b := h.show(id)
+		if b.Has(beadtype.CoveredLabel(risk)) || !b.Has(beadtype.RiskLabel(risk)) || len(toApprove(id)) != 1 {
+			t.Errorf("%s: labels %v, want %s named, not covered and to approve", id, b.Labels, risk)
+		}
+		if evs := h.beadEvents(id, events.BeadUncovered); len(evs) != 1 || evs[0].Detail != risk {
+			t.Errorf("%s: uncovered events %+v, want one for %s", id, evs, risk)
+		}
+	}
+	if b := h.show(kept); !b.Has(beadtype.CoveredLabel("design")) || len(toApprove(kept)) != 0 || len(h.beadEvents(kept, events.BeadUncovered)) != 0 {
+		t.Errorf("%s lost a cover its goal still gives: %v", kept, b.Labels)
 	}
 }
 
