@@ -209,7 +209,7 @@ func TestE2ERefine(t *testing.T) {
 	}
 	// The queue was empty: the first round may fill both slots. The
 	// planner's ready bead comes back to refinement to be shaped.
-	if !strings.Contains(briefs[0], "up to 2 beads ready") {
+	if !strings.Contains(briefs[0], "up to 2 bead(s) ready without the lead's approval") {
 		t.Errorf("the first brief does not offer both slots:\n%s", briefs[0])
 	}
 	if len(briefs) != 2 || !strings.Contains(briefs[1], next) {
@@ -226,7 +226,7 @@ func TestE2ERefine(t *testing.T) {
 	run(t, h.repo, "bd", "update", cache, "--status", "closed", "--assignee", "")
 	h.until("a round after the refined bead finished", 5, func() bool { return len(h.refineEvents(events.RefineStarted)) == 3 })
 	h.waitRefine()
-	if !strings.Contains(briefs[len(briefs)-1], "up to 2 beads ready") {
+	if !strings.Contains(briefs[len(briefs)-1], "up to 2 bead(s) ready without the lead's approval") {
 		t.Errorf("the round after it does not offer both slots again:\n%s", briefs[len(briefs)-1])
 	}
 }
@@ -473,12 +473,22 @@ func TestRefineUpdateRating(t *testing.T) {
 	}
 }
 
+func addApprovalWaiter(t *testing.T, h *harness) {
+	t.Helper()
+	risk := beadtype.RiskLabel(beadtype.Risks[0].Name)
+	if _, err := h.bd.createFixture(h.ctx, beads.Spec{Title: "Shaped", Type: "task", Priority: 2, Description: "x",
+		Labels: []string{beads.Ready, pipeline.Refined, risk}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // At cap 1, queued new builds fill the queue, so a due refinement round may
 // make nothing ready: it takes no turn from them, and starts on the first
 // slot no build wants. (pipeline.TakeTurns covers a round with room taking
 // turns, and TestLastRefineNextTurn the turn read back after a restart.)
 func TestE2ERefineWithNoRoomTakesNoTurn(t *testing.T) {
 	h := newHarness(t, 1, false)
+	addApprovalWaiter(t, h)
 	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
 		t.Fatal(err)
 	}
@@ -516,11 +526,9 @@ func TestE2ERefineWithNoRoomTakesNoTurn(t *testing.T) {
 // files an idea. Those writes, as bd stores them, start no other round.
 func TestE2ERefineWithNoRoomClosesADuplicate(t *testing.T) {
 	h := newHarness(t, 1, false)
-	// Shaped, waiting for the lead's yes on its risk: it fills the queue
-	// and starts no build.
-	risk := beadtype.RiskLabel(beadtype.Risks[0].Name)
-	if _, err := h.bd.createFixture(h.ctx, beads.Spec{Title: "Shaped", Type: "task", Priority: 2, Description: "x",
-		Labels: []string{beads.Ready, pipeline.Refined, risk}}); err != nil {
+	addApprovalWaiter(t, h)
+	if _, err := h.bd.createFixture(h.ctx, beads.Spec{Title: "Adopt a branch", Type: "task", Priority: 2, Description: "x",
+		Labels: []string{beads.Ready, pipeline.Refined, beadtype.AdoptLabel("existing-branch")}}); err != nil {
 		t.Fatal(err)
 	}
 	dup, err := h.bd.Create(h.ctx, "eric", "Same crash again", "bug", "3", "## Steps to Reproduce\nrun it", []string{"discovered-from:" + h.source()})
@@ -553,8 +561,9 @@ func TestE2ERefineWithNoRoomClosesADuplicate(t *testing.T) {
 	}
 	h.tick()
 	h.waitRefine()
-	if !strings.Contains(brief, "The queue is full: make none ready this round.") {
-		t.Errorf("the brief does not say the queue is full:\n%s", brief)
+	if !strings.Contains(brief, "up to 0 bead(s) ready without the lead's approval") ||
+		!strings.Contains(brief, "up to 0 bead(s) ready that need the lead's approval") {
+		t.Errorf("the brief does not show both limits are full:\n%s", brief)
 	}
 	if s := h.show(dup).Status; s != "closed" {
 		t.Errorf("duplicate %s, want closed", s)

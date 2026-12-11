@@ -90,19 +90,25 @@ func TestQueueRoom(t *testing.T) {
 	started := beadtype.Bead{ID: "x", Status: "in_progress", Assignee: "run", Labels: []string{beadtype.StageImplement}}
 	planner := beadtype.Bead{ID: "p", Status: "open", Labels: []string{beadtype.Ready}}
 	for _, c := range []struct {
-		name  string
-		all   []beadtype.Bead
-		slots int
-		want  int
+		name           string
+		all            []beadtype.Bead
+		slots          int
+		want, approval int
 	}{
-		{"empty", nil, 3, 3},
-		{"queued and shaped count, a risk too", []beadtype.Bead{shaped, risky, queued}, 3, 0},
-		{"started and unshaped do not", []beadtype.Bead{started, planner}, 3, 3},
-		{"never below zero", []beadtype.Bead{shaped, risky, queued}, 1, 0},
+		{"empty", nil, 3, 3, 3},
+		{"queued and shaped without approval needed count", []beadtype.Bead{shaped, risky, queued}, 3, 1, 2},
+		{"two waiting on approval leave the queue free", []beadtype.Bead{risky, {ID: "r2", Status: "open", Labels: risky.Labels}, planner}, 2, 2, 0},
+		{"approved risk counts", []beadtype.Bead{{Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security", "approved:security"}}}, 2, 1, 2},
+		{"covered risk counts", []beadtype.Bead{{Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security", "covered:security"}}}, 2, 1, 2},
+		{"started and unshaped do not", []beadtype.Bead{started, planner}, 3, 3, 3},
+		{"never below zero", []beadtype.Bead{shaped, risky, queued}, 1, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := QueueRoom(c.all, c.slots); got != c.want {
-				t.Errorf("got %d, want %d", got, c.want)
+				t.Errorf("QueueRoom = %d, want %d", got, c.want)
+			}
+			if got := ApprovalRoom(c.all, c.slots); got != c.approval {
+				t.Errorf("ApprovalRoom = %d, want %d", got, c.approval)
 			}
 		})
 	}
