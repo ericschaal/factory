@@ -77,8 +77,8 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`waitChecks`](../internal/pipeline/nochecks.go),
   [`waitForMain`](../internal/pipeline/ci.go)).
 - **The reviewer checks the risks on the real change.** It names every
-  risk the change at the PR's head carries, from the one list the planner
-  uses; one the bead was not allowed stops the merge and asks the lead,
+  risk the change at the PR's head carries, from the [same definitions](../internal/beads/beadtype/beadtype.go) the
+  planner uses; one the bead was not allowed stops the merge and asks the lead,
   whose Approve sends the reviewed head to the merge line and whose Deny
   drops the bead ([`pipeline.RiskQuestion`](../internal/pipeline/review.go)).
   The review reads its rules from the base branch, so a PR cannot rewrite

@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/contract"
+	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
@@ -454,6 +457,59 @@ func TestE2ETakenOverBacklogBeadLaterAndReplan(t *testing.T) {
 			}
 			if b := h.show(id); !tc.ok(b) {
 				t.Errorf("after the move: %s %v", b.Status, b.Labels)
+			}
+		})
+	}
+}
+
+type failingAnswerUpdate struct {
+	beadStore
+	err error
+}
+
+func (s failingAnswerUpdate) Update(context.Context, string, string, beads.Update) error {
+	return s.err
+}
+
+func TestAnsweredFailedUpdate(t *testing.T) {
+	updateErr := errors.New("database unavailable")
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "bead moved on", err: beads.ErrGuard, want: "not waiting on you any more: answered already?"},
+		{name: "update error", err: updateErr, want: updateErr.Error()},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			r := &Repo{Path: dir, BD: failingAnswerUpdate{err: c.err}, Log: events.Open(dir, "demo")}
+			b := &beads.Bead{ID: "demo-1"}
+			if err := r.Log.Add(events.Event{Bead: b.ID, Event: events.Escalated, Detail: "Which option?"}); err != nil {
+				t.Fatal(err)
+			}
+			u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen}
+			err := answered(t.Context(), r, b, u, "Go with A")
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("answered error = %v, want %q", err, c.want)
+			}
+			if errors.Is(c.err, updateErr) && !errors.Is(err, updateErr) {
+				t.Errorf("answered did not return the original update error: %v", err)
+			}
+			history, err := r.answers(b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history) != 0 {
+				t.Errorf("answer history includes failed update: %+v", history)
+			}
+			evs, err := events.ReadBead(events.Path(dir), b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evs) != 3 || evs[1].Event != events.Answered || evs[2].Event != events.AnswerVoided {
+				t.Errorf("want escalation, answer and withdrawal, got %+v", evs)
 			}
 		})
 	}
