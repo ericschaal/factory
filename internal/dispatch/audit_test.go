@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -247,7 +248,8 @@ func TestE2EAuditForced(t *testing.T) {
 	})
 	h.merged(1, "m", clock.Now())
 	// A request from another checkout of the same name does not force it.
-	if _, err := h.d.Control.Update(func(c *config.Control) { c.Audit = []string{"/elsewhere/" + h.r.Name} }); err != nil {
+	other := &Repo{Name: h.r.Name, Path: filepath.Join(t.TempDir(), h.r.Name), BD: h.r.BD}
+	if _, err := RequestAudit(h.ctx, h.d.Control, other); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
@@ -260,7 +262,8 @@ func TestE2EAuditForced(t *testing.T) {
 	if _, err := h.d.Control.Update(func(c *config.Control) { c.Audit = nil }); err != nil {
 		t.Fatal(err)
 	}
-	msg, err := RequestAudit(h.ctx, h.d.Control, h.r)
+	// Another spelling of this checkout's path is the same request.
+	msg, err := RequestAudit(h.ctx, h.d.Control, &Repo{Name: h.r.Name, Path: h.r.Path + "/", BD: h.r.BD})
 	if err != nil {
 		t.Fatal(err)
 	}

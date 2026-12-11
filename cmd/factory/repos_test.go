@@ -84,7 +84,9 @@ func TestPickRepo(t *testing.T) {
 	a := &dispatch.Repo{Name: "a", Path: "/src/a"}
 	b := &dispatch.Repo{Name: "b", Path: "/src/b"}
 	b2 := &dispatch.Repo{Name: "b", Path: "/work/b"}
-	repos := []*dispatch.Repo{a, b, b2}
+	outer := &dispatch.Repo{Name: "outer", Path: "/nest"}
+	inner := &dispatch.Repo{Name: "inner", Path: "/nest/in/"}
+	repos := []*dispatch.Repo{a, b, b2, outer, inner}
 	for _, c := range []struct {
 		name, arg, wd string
 		want          *dispatch.Repo
@@ -93,6 +95,8 @@ func TestPickRepo(t *testing.T) {
 		{"by name", "a", "/elsewhere", a, ""},
 		{"the one you are in", "", "/src/a/sub", a, ""},
 		{"inside one of two that share a name", "", "/work/b", b2, ""},
+		{"inside a checkout nested in another, listed after it", "", "/nest/in/sub", inner, ""},
+		{"in the outer checkout beside the nested one", "", "/nest/other", outer, ""},
 		{"a name two checkouts share", "b", "/src/a", nil, `2 registered repos are called "b" (/src/b, /work/b)`},
 		{"unknown name", "c", "/src/a", nil, `no registered repo "c"`},
 		{"outside every repo", "", "/elsewhere", nil, `no registered repo ""`},

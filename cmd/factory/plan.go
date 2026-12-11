@@ -33,15 +33,24 @@ type refineCmd struct {
 }
 
 func (c refineCmd) Run() error {
-	r, err := namedRepo(c.Repo)
+	_, repos, err := load(false)
 	if err != nil {
 		return err
 	}
-	msg, err := dispatch.RequestRefine(config.DefaultControl(), r)
-	if err == nil {
-		fmt.Println(msg)
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
 	}
-	return err
+	for _, r := range repos {
+		if c.Repo == r.Name || c.Repo == "" && contains(r, wd) {
+			msg, err := dispatch.RequestRefine(config.DefaultControl(), r)
+			if err == nil {
+				fmt.Println(msg)
+			}
+			return err
+		}
+	}
+	return fmt.Errorf("no registered repo %q; run it inside one or name it", c.Repo)
 }
 
 type auditCmd struct {
@@ -49,7 +58,7 @@ type auditCmd struct {
 }
 
 func (c auditCmd) Run(ctx context.Context) error {
-	r, err := namedRepo(c.Repo)
+	r, err := auditRepo(c.Repo)
 	if err != nil {
 		return err
 	}
