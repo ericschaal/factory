@@ -166,8 +166,8 @@ func TestFormatShowsCost(t *testing.T) {
 	}
 }
 
-// LastStarts keeps each model's latest run.started, from the file and from
-// what is added after.
+// LastStarts keeps each model's latest run.started, refine.started or
+// audit.started, from the file and from what is added after.
 func TestLastStarts(t *testing.T) {
 	repo := t.TempDir()
 	at := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
@@ -177,12 +177,15 @@ func TestLastStarts(t *testing.T) {
 		{Event: RunStarted, Model: "agy:b", Time: at.Add(-time.Hour)},
 		{Event: RunEnded, Model: "agy:b", Time: at.Add(time.Hour)},
 		{Event: RunStarted},
+		{Event: RefineStarted, Model: "codex:c", Time: at.Add(2 * time.Hour)},
+		{Event: AuditStarted, Model: "agy:b", Time: at.Add(-time.Minute)},
+		{Event: RefineEnded, Model: "claude:a", Time: at.Add(time.Hour)},
 	} {
 		if err := l.Add(e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := map[string]time.Time{"claude:a": at, "agy:b": at.Add(-time.Hour)}
+	want := map[string]time.Time{"claude:a": at, "agy:b": at.Add(-time.Minute), "codex:c": at.Add(2 * time.Hour)}
 	for name, got := range map[string]map[string]time.Time{"added": l.LastStarts(), "reopened": Open(repo, "demo").LastStarts()} {
 		t.Run(name, func(t *testing.T) {
 			if len(got) != len(want) {

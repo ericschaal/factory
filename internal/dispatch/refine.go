@@ -71,6 +71,7 @@ func (d *Dispatcher) noteRefine(r *Repo, e events.Event) {
 type dueRound struct {
 	forced bool
 	room   bool // it may make a bead ready, so it takes turns with builds
+	model  string
 	all    []beads.Bead
 	brief  contract.Brief
 	slots  int
@@ -88,9 +89,10 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
 		last = d.lastRefine(r)
 	}
+	model, limited := d.pickModel(ctrl, r.Config().Models.Refine)
 	n := pipeline.RefineNow{
 		Fetched:  fetched,
-		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
 		Forced:   slices.Contains(ctrl.Refine, r.Name),
 		Last:     last, Now: now, Timeout: d.Timeout,
@@ -115,7 +117,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		return nil
 	}
 	room := pipeline.QueueRoom(all, slots) > 0 || pipeline.ApprovalRoom(all, slots) > 0
-	return &dueRound{forced: n.Forced, room: room, all: all, brief: brief, slots: slots}
+	return &dueRound{forced: n.Forced, room: room, model: model, all: all, brief: brief, slots: slots}
 }
 
 // maybeRefine starts the due round when a slot is still free after the
@@ -148,14 +150,14 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 		})
 	}
 	id := newID(runrec.RunPrefix+"refine-", d.Now())
-	ev := events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id)}
+	ev := events.Event{Event: events.RefineStarted, Run: id, Link: logPath(r, id), Model: due.model}
 	if took == pipeline.TurnRefine {
 		ev.Detail = pipeline.RefineTurn
 	}
 	d.noteRefine(r, ev)
 	clock := d.Now
 	d.startPlanning(r, func(ctx context.Context) {
-		d.refine(ctx, r, clock, id, ws, due.brief, due.all, due.slots)
+		d.refine(ctx, r, clock, id, ws, due.model, due.brief, due.all, due.slots)
 	})
 }
 
@@ -163,8 +165,8 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 // log with the fingerprint of the backlog and brief it read plus its own
 // writes (so its own writes do not start another, and a change someone else
 // made while it ran does), and sends the lead one short message.
-func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) {
-	notice, failure, res, applied, w := d.refineRound(ctx, r, clock, id, ws, brief, all, slots)
+func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, slots int) {
+	notice, failure, res, applied, w := d.refineRound(ctx, r, clock, id, ws, model, brief, all, slots)
 	if err := d.Workspace.Remove(ctx, ws); err != nil {
 		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
 	}
@@ -176,7 +178,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 	d.noteRefine(r, ev)
 	var limit *agentrun.LimitError
 	if errors.As(res.Err, &limit) {
-		d.pauseForLimit(r.Config().Models.Plan.First(), limit)
+		d.pauseForLimit(model, limit)
 	}
 	if failure != "" {
 		d.logf("%s: %s", r.Name, failure) // nothing for the lead to do: the next round tries again
@@ -191,7 +193,7 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 // same session, and applies a valid one. It returns the lead's notice (nil
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, whether a result was applied, and what applying it wrote.
-func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool, roundWrites) {
+func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool, roundWrites) {
 	in := contract.RefineInput{
 		Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all),
 		Ready: pipeline.QueueRoom(all, slots), Approval: pipeline.ApprovalRoom(all, slots),
@@ -207,7 +209,6 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return nil, "Backlog refinement failed: " + err.Error(), agentrun.Result{}, false, roundWrites{}
 	}
-	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "refine-backlog", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: RefineSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {

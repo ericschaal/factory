@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -291,10 +292,15 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []bea
 	}
 }
 
-// lastStarts is when each model last started a run, in any repo's event log:
-// a provider's usage is shared by every repo.
+// lastStarts is when each model last started a run, in any repo's event log
+// or as a retro: a provider's usage is shared by every repo.
 func (d *Dispatcher) lastStarts() map[string]time.Time {
-	out := map[string]time.Time{}
+	d.retro.mu.Lock()
+	out := maps.Clone(d.retro.started)
+	d.retro.mu.Unlock()
+	if out == nil {
+		out = map[string]time.Time{}
+	}
 	for _, r := range d.Repos {
 		for m, t := range r.Log.LastStarts() {
 			if t.After(out[m]) {

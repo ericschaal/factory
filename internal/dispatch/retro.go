@@ -52,6 +52,9 @@ type retroState struct {
 	// retro not due, so the retry files them without asking again. Only
 	// the running retro touches it.
 	pending []pipeline.RetroAction
+	// started is when each model last started a retro: a retro writes no
+	// start to an event log, so lastStarts reads it here. Guarded by mu.
+	started map[string]time.Time
 }
 
 // A failed retro waits retroRetry, so a usage limit or a bad answer does
@@ -207,7 +210,6 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	// window still gives context but only what came since is new.
 	since := now.Add(-pipeline.RetroWindow)
 	var repos []pipeline.RetroRepo
-	model := target.Config().Models.Plan.First()
 	for _, r := range d.Repos {
 		evs, err := events.Read(events.Path(r.Path))
 		if err != nil {
@@ -221,10 +223,24 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 		d.logf("retro: no new friction")
 		return next, nil
 	}
+	ctrl, err := d.Control.Load()
+	if err != nil {
+		return time.Time{}, err
+	}
+	model, limited := d.pickModel(ctrl, target.Config().Models.Retro)
+	if limited {
+		return time.Time{}, errors.New("every retro model is at a usage limit")
+	}
 	be, id, err := d.backend(model)
 	if err != nil {
 		return time.Time{}, err
 	}
+	d.retro.mu.Lock()
+	if d.retro.started == nil {
+		d.retro.started = map[string]time.Time{}
+	}
+	d.retro.started[model] = now
+	d.retro.mu.Unlock()
 	dir, err := os.MkdirTemp("", "factory-retro-")
 	if err != nil {
 		return time.Time{}, err

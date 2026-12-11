@@ -26,9 +26,10 @@ import (
 // the tick's starts and refinement, so it takes a slot only nothing else
 // wanted.
 func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
+	model, limited := d.pickModel(ctrl, r.Config().Models.Audit)
 	n := pipeline.AuditNow{
 		Fetched:  fetched,
-		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
 		Planning: d.planningCount(r) > 0,
 		Now:      d.Now(),
@@ -60,10 +61,10 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
-	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Time: n.Now})
+	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now})
 	clock := d.Now
 	d.startPlanning(r, func(ctx context.Context) {
-		res, err := d.audit(ctx, r, id, n.Last, head, own)
+		res, err := d.audit(ctx, r, id, model, n.Last, head, own)
 		detail := head
 		if err != nil {
 			detail = pipeline.AuditFailedDetail(oneLine(err.Error(), 400))
@@ -76,7 +77,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		_ = r.Log.Add(ev)
 		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
-			d.pauseForLimit(r.Config().Models.Plan.First(), limit)
+			d.pauseForLimit(model, limit)
 		}
 	})
 }
@@ -84,7 +85,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 // audit runs the audit on head in a fresh planning workspace and files what
 // it proposes. It returns the run's last result, and an error when it
 // filed nothing it was meant to.
-func (d *Dispatcher) audit(ctx context.Context, r *Repo, id string, last pipeline.LastAudit, head string, own []beads.Bead) (agentrun.Result, error) {
+func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last pipeline.LastAudit, head string, own []beads.Bead) (agentrun.Result, error) {
 	ws, err := d.preparePlanningWS(ctx, r)
 	if err != nil {
 		return agentrun.Result{}, err
@@ -97,7 +98,6 @@ func (d *Dispatcher) audit(ctx context.Context, r *Repo, id string, last pipelin
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
 		return agentrun.Result{}, err
 	}
-	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "audit", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: pipeline.AuditSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {

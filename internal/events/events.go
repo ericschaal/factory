@@ -198,12 +198,13 @@ func Open(repoPath, repoName string) *Log {
 func (l *Log) index(e Event) {
 	l.seen[key(e)] = true
 	l.seenEvent[eventKey(e.Bead, e.Event)] = true
-	if e.Event == RunStarted && e.Model != "" && e.Time.After(l.starts[e.Model]) {
+	if (e.Event == RunStarted || e.Event == RefineStarted || e.Event == AuditStarted) && e.Model != "" && e.Time.After(l.starts[e.Model]) {
 		l.starts[e.Model] = e.Time
 	}
 }
 
-// LastStarts is, by model, the time of its latest run.started in the log.
+// LastStarts is, by model, the time of its latest start in the log: a
+// run.started, refine.started or audit.started naming the model.
 func (l *Log) LastStarts() map[string]time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
