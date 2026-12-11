@@ -124,9 +124,10 @@ type BoardBead struct {
 	// Questions counts the planner's questions waiting for the lead.
 	// Replanning: the planner is replanning it with the lead's answers;
 	// ReplanFailed is why the latest replan failed.
-	Questions    int    `json:"questions,omitempty"`
-	Replanning   bool   `json:"replanning,omitempty"`
-	ReplanFailed string `json:"replanFailed,omitempty"`
+	Questions    int            `json:"questions,omitempty"`
+	PlanQuestion *BoardQuestion `json:"planQuestion,omitempty"`
+	Replanning   bool           `json:"replanning,omitempty"`
+	ReplanFailed string         `json:"replanFailed,omitempty"`
 	// Owner is whose turn a bead with no stage is (Owner).
 	Owner string `json:"owner,omitempty"`
 	// Signal is the one thing the board says about it, and Needs that it
@@ -339,6 +340,10 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	}
 	if unstaged(b, col) {
 		v.Questions, v.Replanning, v.ReplanFailed, v.Owner = len(s.Planning), b.Has(beadtype.Replan), s.ReplanFailed, Owner(b, s)
+		if v.Questions == 1 && !v.Replanning {
+			q := boardQuestion(s.Planning[0])
+			v.PlanQuestion = &q
+		}
 		if readable && StaleLater(b, s, now) {
 			v.StaleLater, v.Seen = true, Hash(b)
 		}

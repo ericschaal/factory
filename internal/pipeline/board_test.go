@@ -122,6 +122,68 @@ func TestBoard(t *testing.T) {
 	}
 }
 
+func TestBoardPlanQuestion(t *testing.T) {
+	q := contract.Question{Ask: "Which path?", Pick: "B", Options: []contract.Option{
+		{Choice: "Take the short path", Consequence: "Arrive sooner"},
+		{Choice: "Take the scenic path", Consequence: "See the lake"},
+	}}
+	for _, tt := range []struct {
+		name       string
+		questions  []contract.Question
+		replanning bool
+		want       bool
+	}{
+		{name: "none"},
+		{name: "one", questions: []contract.Question{q}, want: true},
+		{name: "two", questions: []contract.Question{q, q}},
+		{name: "replanning", questions: []contract.Question{q}, replanning: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Now()
+			b := beadtype.Bead{ID: "b-1", Status: beadtype.StatusOpen}
+			if tt.replanning {
+				b.Labels = append(b.Labels, beadtype.Replan)
+			}
+			s := State{V: StateVersion, Planning: tt.questions}
+			raw, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
+			col := Column(&b, s, false, now)
+			entry := Board(&b, col, now)
+			raw, err = json.Marshal(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			field, ok := wire["planQuestion"]
+			if ok != tt.want || entry.Questions != len(tt.questions) {
+				t.Fatalf("planQuestion = %s, questions = %d", field, entry.Questions)
+			}
+			if !tt.want {
+				return
+			}
+			var got BoardQuestion
+			if err := json.Unmarshal(field, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Ask != q.Ask || got.Pick != "B" || !slices.Equal(got.Options, []BoardOption{
+				{Letter: "A", Choice: "Take the short path", Consequence: "Arrive sooner"},
+				{Letter: "B", Choice: "Take the scenic path", Consequence: "See the lake"},
+			}) {
+				t.Errorf("planQuestion = %+v", got)
+			}
+			if entry.Seen != Hash(&b) {
+				t.Errorf("seen = %q, want replan guard %q", entry.Seen, Hash(&b))
+			}
+		})
+	}
+}
+
 // Every bead in Later or Shaping may be queued (DecideQueue): a shaped one
 // joins the queue now, and one that is not shaped asks for it once it is.
 func TestBoardCanQueue(t *testing.T) {
