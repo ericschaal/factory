@@ -125,6 +125,13 @@ func (f *fakeRepo) Queue(_ context.Context, id, seen string) (string, error) {
 	if seen != "h1" {
 		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
 	}
+	// A stored snapshot holds the beads it read, so the move changes a copy.
+	f.beads = slices.Clone(f.beads)
+	for i := range f.beads {
+		if f.beads[i].ID == id {
+			f.beads[i].Column = pipeline.ColQueued
+		}
+	}
 	return id + " queued", nil
 }
 
@@ -1000,14 +1007,17 @@ func TestBoardShowsBeadsBeforeGoals(t *testing.T) {
 		if id := await(t, ids, "the event of the beads"); id != version {
 			t.Fatalf("event of version %d while the goals are read, want %d", id, version)
 		}
-		if snap, _ := s.current(); snap == nil || snap.settled {
-			t.Fatalf("snapshot %+v while the goals are read, want one that waits for them", snap)
+		if v := boardNow(t, s); v.Settled {
+			t.Fatalf("board %+v while the goals are read, want one that waits for them", v)
 		}
 	}
 	settled := func(t *testing.T, version uint64) View {
 		t.Helper()
 		release <- struct{}{}
 		v := awaitSettled(t, s, version)
+		if !v.Settled {
+			t.Errorf("board %+v once the goals are read, want it settled", v)
+		}
 		if id := await(t, ids, "the event of the goals"); id != version {
 			t.Errorf("event of version %d once the goals are read, want %d again", id, version)
 		}
@@ -1043,34 +1053,31 @@ func TestBoardShowsBeadsBeforeGoals(t *testing.T) {
 }
 
 // A move made while a refresh still reads the goals answers with a later
-// version, and every snapshot of that version, the one stored before its
-// goals too, was read after the move.
+// version, and every board of that version, the one stored before its goals
+// too, shows the move.
 func TestMoveDuringAGoalsReadShowsFromItsVersion(t *testing.T) {
-	f := &fakeRepo{beadsFn: func(_ context.Context, n int) ([]pipeline.BoardBead, error) {
-		return []pipeline.BoardBead{{ID: "a-1", Title: fmt.Sprintf("read %d", n), Seen: "h1"}}, nil
-	}}
+	f := &fakeRepo{beads: []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, Seen: "h1"}}}
 	entered, release := blockedGoals(f)
 	s := newServer(t, f)
 	await(t, entered, "the first read of the goals")
-	if v := awaitVersion(t, s, 1); v.Version != 1 || v.Repos[0].Beads[0].Title != "read 1" {
-		t.Fatalf("board %+v, want version 1 from the first read", v)
+	if v := awaitVersion(t, s, 1); v.Version != 1 || v.Settled || v.Repos[0].Beads[0].Column != pipeline.ColLater {
+		t.Fatalf("board %+v, want version 1 with the bead in Later, its goals not read yet", v)
 	}
 	code, res := post(t, s, "/api/queue", `{"repo":"app","id":"a-1","seen":"h1"}`)
 	if code != 200 || res.Version != 2 {
 		t.Fatalf("queue answered %d with version %d, want 200 and 2", code, res.Version)
 	}
-	if v := boardNow(t, s); v.Version != 1 {
-		t.Errorf("board version %d while the first goals are read, want 1 still", v.Version)
+	if v := boardNow(t, s); v.Version != 1 || v.Repos[0].Beads[0].Column != pipeline.ColLater {
+		t.Errorf("board %+v while the first goals are read, want version 1 still, without the move", v)
 	}
 	release <- struct{}{}
 	await(t, entered, "the second read of the goals")
-	v := awaitVersion(t, s, res.Version)
-	if snap, _ := s.current(); snap.settled || v.Version != 2 || v.Repos[0].Beads[0].Title != "read 2" {
-		t.Errorf("board %+v (settled %v) while the second goals are read, want version 2 from the read after the move", v, snap.settled)
+	if v := awaitVersion(t, s, res.Version); v.Version != 2 || v.Settled || v.Repos[0].Beads[0].Column != pipeline.ColQueued {
+		t.Errorf("board %+v while the second goals are read, want version 2 with the bead queued, its goals not read yet", v)
 	}
 	release <- struct{}{}
-	if v := awaitSettled(t, s, res.Version); v.Version != 2 || v.Repos[0].Beads[0].Title != "read 2" {
-		t.Errorf("settled board %+v, want version 2 from the read after the move", v)
+	if v := awaitSettled(t, s, res.Version); v.Version != 2 || !v.Settled || v.Repos[0].Beads[0].Column != pipeline.ColQueued {
+		t.Errorf("settled board %+v, want version 2 with the bead queued", v)
 	}
 }
 

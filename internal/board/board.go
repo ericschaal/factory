@@ -298,8 +298,11 @@ func errText(errs ...error) string {
 
 // View is the whole board. Version orders the boards and ties them to the
 // moves: a move's answer carries the version from which the board shows it.
+// Of two boards of one version, the Settled one is the later: it holds the
+// goals that version's refresh read.
 type View struct {
 	Version uint64      `json:"version"`
+	Settled bool        `json:"settled"`
 	Columns []string    `json:"columns"`
 	Repos   []RepoBeads `json:"repos"`
 }
@@ -395,7 +398,7 @@ func (s *Server) refresh(ctx context.Context) {
 // store makes next the snapshot, and its repos the board's. last are the
 // repos as the refresh found them.
 func (s *Server) store(next *snapshot, last []RepoBeads) {
-	v := View{Version: next.version, Columns: pipeline.Columns, Repos: next.repos}
+	v := View{Version: next.version, Settled: next.settled, Columns: pipeline.Columns, Repos: next.repos}
 	var err error
 	if next.body, err = json.Marshal(v); err != nil {
 		// Say why on every repo rather than show the old board as current,
