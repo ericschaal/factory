@@ -298,6 +298,7 @@ for (const supplier of [undefined, "origin", "description"] as const) {
       ...followUp,
       from: { id: "b-origin", title: "" },
       fromPR: supplier === "origin" ? "#349" : undefined,
+      fromPRNumber: supplier === "origin" ? "#349" : undefined,
       fromDescriptionUnread: supplier === "description",
     } : complete);
     await tick();
@@ -357,3 +358,46 @@ for (const supplier of [undefined, "origin", "description"] as const) {
     }
   });
 }
+
+test("the open panel keeps the recorded PR number through partial origin refreshes", async ({ onTestFinished }) => {
+  const fromPR = "https://github.com/acme/project/pull/349";
+  const followUp = {
+    ...detail,
+    source: "follow-up",
+    sourceMeans: "Filed off another bead’s work.",
+    from: { id: "b-origin", title: "Original work" },
+  };
+  const described = { ...followUp, fromPR: "#349", fromPRNumber: "#349", fromPRSource: "description" as const };
+  const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
+    ...described, read: 1,
+  } : [])));
+  vi.stubGlobal("fetch", fetch);
+
+  const media = window.matchMedia.bind(window);
+  const motion = vi.spyOn(window, "matchMedia").mockImplementation((query) => media(query.includes("reduce") ? "all" : query));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const panel = mount(PanelHarness, { target, props: { repo: "app", onsaid() {}, onmove() {} } });
+  onTestFinished(async () => {
+    await unmount(panel);
+    target.remove();
+    motion.mockRestore();
+  });
+  const prLink = () => [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")].find((a) => a.textContent === "#349");
+  const sourceLine = () => [...target.querySelectorAll("p.meta")].find((p) => p.textContent?.includes("Filed off"))?.textContent?.trim();
+
+  panel.open(detail.id, described);
+  await setImmediate();
+  await tick();
+  assert.equal(prLink(), undefined);
+  assert.equal(sourceLine(), "Filed off another bead’s work. From #349 (b-origin).");
+
+  const partial = { ...followUp, fromDescriptionUnread: true, fromOriginRead: true };
+  for (const url of [fromPR, undefined, "https://github.com/acme/project/pull/350"]) {
+    panel.refresh({ ...partial, fromPR: url, fromPRSource: url ? "origin" : undefined });
+    await tick();
+    assert.equal(prLink()?.href, url === fromPR ? fromPR : undefined);
+    assert.equal(sourceLine(), "Filed off another bead’s work. From #349 (b-origin).");
+  }
+  assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+});

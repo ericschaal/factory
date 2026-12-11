@@ -60,15 +60,26 @@ type Provenance = Pick<Bead, "source" | "sourceMeans" | "from" | "fromPR">;
 export function provenance(d: Detail, onBoard: Bead | undefined, boardNewer: boolean): Provenance {
   if (!onBoard || !boardNewer) return d;
   if (!sameRevision(d, onBoard) || !onBoard.from || onBoard.from.id !== d.from?.id) return onBoard;
-  const fromPR = onBoard.fromPR;
-  const supplierUnread = d.fromPRSource === "description" ? onBoard.fromDescriptionUnread : !onBoard.fromOriginRead;
-  const matchingNumber = fromPR?.startsWith("#") && d.fromPR?.endsWith("/pull/" + fromPR.slice(1));
   return {
     source: onBoard.source,
     sourceMeans: onBoard.sourceMeans,
     from: { id: onBoard.from.id, title: onBoard.from.title || d.from.title },
-    fromPR: supplierUnread && (!fromPR || matchingNumber || d.fromPRSource === "description" && onBoard.fromPRSource === "origin") ? d.fromPR : fromPR,
+    fromPR: provenancePR(d, onBoard),
   };
+}
+
+function provenancePR(detail: Detail, board: Bead): string | undefined {
+  const description = board.fromDescriptionUnread ? detail : board;
+  if (description.fromPRSource === "description" && description.fromPR && !description.fromPRNumber) {
+    return description.fromPR;
+  }
+  const origin = board.fromOriginRead ? board : detail;
+  const url = origin.fromPRSource === "origin" ? origin.fromPR : undefined;
+  const number = description.fromPRNumber;
+  if (number) {
+    return url?.endsWith("/pull/" + number.slice(1)) ? url : number;
+  }
+  return url;
 }
 
 // How long a read of the bead may take before the panel gives up on it and

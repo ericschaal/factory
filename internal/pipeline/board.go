@@ -121,6 +121,7 @@ type BoardBead struct {
 	Column      string   `json:"column"`
 	Risks       []string `json:"risks,omitempty"` // the lead's words for the risks it names
 
+	FromPRNumber          string `json:"fromPRNumber,omitempty"`
 	FromPRSource          string `json:"fromPRSource,omitempty"`
 	FromDescriptionUnread bool   `json:"fromDescriptionUnread,omitempty"`
 	FromOriginRead        bool   `json:"fromOriginRead,omitempty"`
@@ -440,6 +441,9 @@ func (v *BoardBead) setSource(b *beadtype.Bead) {
 		}
 		if v.FromPR != "" {
 			v.FromPRSource = prFromDescription
+			if strings.HasPrefix(v.FromPR, "#") {
+				v.FromPRNumber = v.FromPR
+			}
 		}
 	}
 }
@@ -473,8 +477,16 @@ func (v *BoardBead) setOrigin(origin *Ref, pr string, read bool) {
 	}
 	v.From = origin
 	v.FromOriginRead = read
+	if v.FromPRSource == prFromDescription && v.FromPRNumber == "" {
+		return
+	}
+	v.FromPR = v.FromPRNumber
+	v.FromPRSource = ""
+	if v.FromPRNumber != "" {
+		v.FromPRSource = prFromDescription
+	}
 	if read && originPR.MatchString(pr) &&
-		(v.FromPR == "" || strings.HasPrefix(v.FromPR, "#") && strings.HasSuffix(pr, "/"+v.FromPR[1:])) {
+		(v.FromPRNumber == "" || strings.HasSuffix(pr, "/"+v.FromPRNumber[1:])) {
 		v.FromPR = pr
 		v.FromPRSource = prFromOrigin
 	}

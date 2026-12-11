@@ -912,7 +912,7 @@ func TestBoardSources(t *testing.T) {
 				t.Errorf("source = (%q, %q), want (%q, %q)", card.Source, card.SourceMeans, entry.Tag, entry.Means)
 			}
 			if entry.Name == beadtype.FollowUp {
-				if want := (Ref{ID: origin.ID, Title: origin.Title}); card.From == nil || *card.From != want || card.FromPR != originPR || card.FromPRSource != prFromOrigin {
+				if want := (Ref{ID: origin.ID, Title: origin.Title}); card.From == nil || *card.From != want || card.FromPR != originPR || card.FromPRSource != prFromOrigin || card.FromPRNumber != "#349" {
 					t.Errorf("origin = (%+v, %q), want (%+v, %q)", card.From, card.FromPR, want, originPR)
 				}
 			} else if card.From != nil || card.FromPR != "" {
@@ -1001,5 +1001,25 @@ func TestBoardOriginPRResolution(t *testing.T) {
 					got.FromPR, got.FromOriginRead, got.FromDescriptionUnread, tc.originRead, tc.brief)
 			}
 		})
+	}
+}
+
+func TestBoardOriginPRNumberSurvivesURLRemoval(t *testing.T) {
+	b := &beadtype.Bead{
+		ID: "follow-up", Description: "Follow-up from the review of PR #349.",
+		Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: "origin"}},
+	}
+	card := Board(b, ColDone, time.Time{})
+	const url = "https://github.com/acme/project/pull/349"
+	card.SetOrigin(&beadtype.Bead{
+		ID:       "origin",
+		Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":1,"pr":"` + url + `"}`)},
+	})
+	if card.FromPRNumber != "#349" || card.FromPR != url {
+		t.Fatalf("linked provenance = (%q, %q), want #349 and %s", card.FromPRNumber, card.FromPR, url)
+	}
+	card.SetOrigin(&beadtype.Bead{ID: "origin"})
+	if card.FromPR != "#349" || card.FromPRSource != prFromDescription {
+		t.Errorf("provenance after removal = (%q, %q), want #349 from description", card.FromPR, card.FromPRSource)
 	}
 }
