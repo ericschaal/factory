@@ -119,6 +119,41 @@ func contains(r *dispatch.Repo, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// namedRepo is the registered repo called name, or with name "" the one
+// you are in. A name two checkouts share is refused: run it inside one.
+func namedRepo(name string) (*dispatch.Repo, error) {
+	_, repos, err := load(false)
+	if err != nil {
+		return nil, err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return pickRepo(repos, name, wd)
+}
+
+// pickRepo is namedRepo on repos, from wd.
+func pickRepo(repos []*dispatch.Repo, name, wd string) (*dispatch.Repo, error) {
+	var found []*dispatch.Repo
+	for _, r := range repos {
+		if name == r.Name || name == "" && contains(r, wd) {
+			found = append(found, r)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		return nil, fmt.Errorf("no registered repo %q; run it inside one or name it", name)
+	case len(found) > 1 && name != "":
+		var paths []string
+		for _, r := range found {
+			paths = append(paths, r.Path)
+		}
+		return nil, fmt.Errorf("%d registered repos are called %q (%s); run it inside the one you mean", len(found), name, strings.Join(paths, ", "))
+	}
+	return found[0], nil
+}
+
 // cwdRepo is the registered repo of the current directory, with what
 // GitHub says of it.
 func cwdRepo(ctx context.Context) (*dispatch.Repo, error) {

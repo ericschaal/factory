@@ -33,7 +33,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
 		Planning: d.planningCount(r) > 0,
-		Forced:   slices.Contains(ctrl.Audit, r.Name),
+		Forced:   slices.Contains(ctrl.Audit, r.Path),
 		Now:      d.Now(),
 	}
 	// The event log is read only when nothing else rules the audit out.
@@ -67,7 +67,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	// cannot write does not spend a run every tick.
 	if n.Forced {
 		if _, err := d.Control.Update(func(c *config.Control) {
-			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == r.Name })
+			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == r.Path })
 		}); err != nil {
 			d.logf("%s: audit: clearing the request: %v", r.Name, err)
 			return
@@ -184,14 +184,14 @@ func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string
 		return "", err
 	}
 	if _, err := ctrl.Update(func(c *config.Control) {
-		if !slices.Contains(c.Audit, r.Name) {
-			c.Audit = append(c.Audit, r.Name)
+		if !slices.Contains(c.Audit, r.Path) {
+			c.Audit = append(c.Audit, r.Path)
 		}
 	}); err != nil {
 		return "", err
 	}
 	if open := pipeline.AuditOpen(own); open > 0 {
-		return fmt.Sprintf("Audit queued for %s: it waits until the %d bead(s) the last audit filed are closed or set aside, then starts at the next tick where an audit may run.", r.Name, open), nil
+		return fmt.Sprintf("Audit queued for %s: it waits until the %d bead(s) the last audit filed are closed or set aside, then starts at the next eligible tick.", r.Name, open), nil
 	}
-	return "Audit queued for " + r.Name + ": it starts at the next tick where an audit may run (a free run slot, no pause or usage limit, an hour after a failed audit).", nil
+	return "Audit queued for " + r.Name + ": it starts at the next eligible tick.", nil
 }

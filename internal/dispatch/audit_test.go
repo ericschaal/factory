@@ -246,6 +246,20 @@ func TestE2EAuditForced(t *testing.T) {
 			{"title": "Drop helper a", "type": "chore", "problem": "nothing calls it", "evidence": []string{"README:1"}, "proposal": "delete it"}}})
 	})
 	h.merged(1, "m", clock.Now())
+	// A request from another checkout of the same name does not force it.
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.Audit = []string{"/elsewhere/" + h.r.Name} }); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 0 {
+		t.Fatalf("another checkout's request forced an audit here")
+	}
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.Audit = nil }); err != nil {
+		t.Fatal(err)
+	}
 	msg, err := RequestAudit(h.ctx, h.d.Control, h.r)
 	if err != nil {
 		t.Fatal(err)

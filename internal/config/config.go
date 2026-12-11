@@ -448,8 +448,8 @@ type Control struct {
 	// Refine lists the repos `factory refine` asked a refinement round for;
 	// the dispatcher clears a repo when it starts the round.
 	Refine []string `json:"refine,omitempty"`
-	// Audit lists the repos `factory audit` asked a code audit for; the
-	// dispatcher clears a repo when it starts the audit.
+	// Audit lists the checkout paths of the repos `factory audit` asked a
+	// code audit for; the dispatcher clears a repo when it starts the audit.
 	Audit []string `json:"audit,omitempty"`
 }
 

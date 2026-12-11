@@ -33,24 +33,15 @@ type refineCmd struct {
 }
 
 func (c refineCmd) Run() error {
-	_, repos, err := load(false)
+	r, err := namedRepo(c.Repo)
 	if err != nil {
 		return err
 	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return err
+	msg, err := dispatch.RequestRefine(config.DefaultControl(), r)
+	if err == nil {
+		fmt.Println(msg)
 	}
-	for _, r := range repos {
-		if c.Repo == r.Name || c.Repo == "" && contains(r, wd) {
-			msg, err := dispatch.RequestRefine(config.DefaultControl(), r)
-			if err == nil {
-				fmt.Println(msg)
-			}
-			return err
-		}
-	}
-	return fmt.Errorf("no registered repo %q; run it inside one or name it", c.Repo)
+	return err
 }
 
 type auditCmd struct {
@@ -58,24 +49,15 @@ type auditCmd struct {
 }
 
 func (c auditCmd) Run(ctx context.Context) error {
-	_, repos, err := load(false)
+	r, err := namedRepo(c.Repo)
 	if err != nil {
 		return err
 	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return err
+	msg, err := dispatch.RequestAudit(ctx, config.DefaultControl(), r)
+	if err == nil {
+		fmt.Println(msg)
 	}
-	for _, r := range repos {
-		if c.Repo == r.Name || c.Repo == "" && contains(r, wd) {
-			msg, err := dispatch.RequestAudit(ctx, config.DefaultControl(), r)
-			if err == nil {
-				fmt.Println(msg)
-			}
-			return err
-		}
-	}
-	return fmt.Errorf("no registered repo %q; run it inside one or name it", c.Repo)
+	return err
 }
 
 // plan opens an interactive product owner in the current repo: plan-beads

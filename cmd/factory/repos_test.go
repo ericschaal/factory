@@ -79,3 +79,29 @@ func TestFindRepo(t *testing.T) {
 		})
 	}
 }
+
+func TestPickRepo(t *testing.T) {
+	a := &dispatch.Repo{Name: "a", Path: "/src/a"}
+	b := &dispatch.Repo{Name: "b", Path: "/src/b"}
+	b2 := &dispatch.Repo{Name: "b", Path: "/work/b"}
+	repos := []*dispatch.Repo{a, b, b2}
+	for _, c := range []struct {
+		name, arg, wd string
+		want          *dispatch.Repo
+		err           string
+	}{
+		{"by name", "a", "/elsewhere", a, ""},
+		{"the one you are in", "", "/src/a/sub", a, ""},
+		{"inside one of two that share a name", "", "/work/b", b2, ""},
+		{"a name two checkouts share", "b", "/src/a", nil, `2 registered repos are called "b" (/src/b, /work/b)`},
+		{"unknown name", "c", "/src/a", nil, `no registered repo "c"`},
+		{"outside every repo", "", "/elsewhere", nil, `no registered repo ""`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := pickRepo(repos, c.arg, c.wd)
+			if got != c.want || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+				t.Errorf("got %v, %v; want %v, %q", got, err, c.want, c.err)
+			}
+		})
+	}
+}
