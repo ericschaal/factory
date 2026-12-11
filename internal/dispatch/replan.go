@@ -156,7 +156,11 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why str
 	now := d.Now()
 	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Config().Models.Plan.First(), Started: now, Ended: now,
 		Outcome: "backlog", Handoff: why}
-	return d.commit(ctx, r, id, actorDispatcher, s, &w, beads.Update{Remove: []string{beads.Replan}})
+	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveReplanFail, Failure: why})
+	if err != nil {
+		return err
+	}
+	return d.commit(ctx, r, id, actorDispatcher, s, &w, u)
 }
 
 // replanRound briefs and runs the planner, repairs a rejected plan in the

@@ -122,35 +122,44 @@ func (a *planApply) spec(pb contract.PlannedBead) beads.Spec {
 }
 
 // apply files or grooms one bead, then writes its gate and the plan's run
-// record in one guarded commit. It returns the bead's id and the warnings
-// to show the planner.
+// record in one guarded commit, as the move table decides them
+// (pipeline.MoveFile, pipeline.MoveGroom). It returns the bead's id and the
+// warnings to show the planner.
 func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec beads.Spec) (id string, warnings []string, err error) {
 	r := a.r
 	branch := "" // the branch this bead adopts when queued
 	if a.plan.Adopt != nil && a.plan.Adopt.Key == pb.Key {
 		branch = a.plan.Adopt.Branch
 	}
-	// Not while a run holds it, and only while it has no stage.
-	u := beads.Update{IfAssignee: beads.Ptr(""), Add: pb.Gate(branch)}
+	next := &beads.Bead{Title: spec.Title, Description: spec.Description, Design: spec.Design, AcceptanceCriteria: spec.Acceptance,
+		Labels: append(slices.Clone(spec.Labels), pb.Gate(branch)...)}
+	move := pipeline.LifecycleAction{Kind: pipeline.MoveFile, Spec: next, Planning: pb.Questions}
+	var u beads.Update
 	var s pipeline.State
 	var respec []string // the labels a groom takes off because the spec changed
 	mode := "plan"
 	if id = pb.ID; id == "" {
+		if u, s, err = lifecycleMove(&beads.Bead{}, s, move); err != nil {
+			return "", nil, fmt.Errorf("file %q: %w", pb.Title, err)
+		}
 		if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
 			return "", nil, fmt.Errorf("file %q: %w", pb.Title, err)
 		}
+		// Filed with the spec's labels: the commit adds the gate.
+		u.Add = slices.DeleteFunc(u.Add, func(l string) bool { return slices.Contains(spec.Labels, l) })
 		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	} else {
-		mode = "groom"
+		mode, move.Kind = "groom", pipeline.MoveGroom
 		var unlock func()
 		if unlock, err = r.lockBacklog(); err != nil {
 			return "", nil, err
 		}
 		defer unlock() // through the commit below
-		if s, respec, err = a.groom(ctx, pb, spec, &u); err != nil {
+		if u, s, respec, err = a.groom(ctx, pb, spec, move); err != nil {
 			return "", nil, fmt.Errorf("groom %s: %w", id, err)
 		}
 	}
+	u.IfAssignee = beads.Ptr("") // not while a run holds it
 	a.ids[pb.Key] = id
 	w := runrec.Write{Run: a.run, Skill: runrec.SkillPlan, Mode: mode, Model: a.model, Session: a.session,
 		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions,
@@ -172,39 +181,37 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	return id, warnings, nil
 }
 
-// groom makes existing bead pb.ID depend on spec's deps, and adds to u the
-// rest of spec and what the commit that follows changes on a bead that
-// exists, so the bead's new content, its gate and the checks the content
-// takes back are written together or not at all. It returns the bead's
-// state and the labels the commit takes off because the spec changed
-// (pipeline.Respec).
-func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, u *beads.Update) (s pipeline.State, respec []string, err error) {
+// groom makes existing bead pb.ID depend on spec's deps, and returns the
+// update that makes move on it: the rest of spec and what the commit that
+// follows changes on a bead that exists, so the bead's new content, its
+// gate and the checks the content takes back are written together or not at
+// all. It also returns the bead's state after the move and the labels the
+// commit takes off because the spec changed (pipeline.Respec).
+func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, move pipeline.LifecycleAction) (u beads.Update, s pipeline.State, respec []string, err error) {
 	r := a.r
 	cur, err := r.BD.Show(ctx, pb.ID)
 	if err != nil {
-		return pipeline.State{}, nil, err
+		return u, s, nil, err
 	}
 	// Read just before the write, which guards no stage: the lead may have
 	// queued it since the plan was checked.
 	if cur.Stage() != "" {
-		return pipeline.State{}, nil, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
+		return u, s, nil, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
+	}
+	if s, err = r.state(ctx, cur); err != nil {
+		return u, s, nil, err
+	}
+	if u, s, err = lifecycleMove(cur, s, move); err != nil {
+		return u, s, nil, err
 	}
 	// Safe to write again: a commit refused below leaves them for the retry.
 	if err := r.BD.BlockOn(ctx, actorDispatcher, pb.ID, spec.Deps); err != nil {
-		return pipeline.State{}, nil, err
+		return u, s, nil, err
 	}
-	if s, err = r.state(ctx, cur); err != nil {
-		return pipeline.State{}, nil, err
-	}
-	next := &beads.Bead{Title: spec.Title, Description: spec.Description, Design: spec.Design, AcceptanceCriteria: spec.Acceptance, Labels: spec.Labels}
-	var remove []string
 	u.IfStatus = cur.Status
-	u.Status, remove, respec = pipeline.Groom(cur, next, pb.Ready, u.Add)
 	u.Text = &beads.Text{Title: spec.Title, Description: spec.Description, Acceptance: spec.Acceptance, Design: spec.Design,
 		Priority: spec.Priority, Type: spec.Type, Parent: spec.Parent}
-	u.Remove = append(pipeline.StaleLabels(cur, spec.Labels), remove...)
-	u.Add = append(u.Add, spec.Labels...)
-	return s, respec, nil
+	return u, s, pipeline.Respec(cur, move.Spec), nil
 }
 
 // Queue is the lead's Queue it on a Backlog bead (pipeline.DecideQueue): a
