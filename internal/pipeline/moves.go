@@ -687,10 +687,10 @@ func requestLifecycleDrop(in *LifecycleInput, _ LifecycleAction) error {
 // (setAsideLifecycle). The planner's questions it was taken back with go, as
 // Not now takes them, and so does the failure of a replan that was running
 // when it was taken back, and the hold of a bead taken back while it waited
-// for the lead's answer. A bead that is somewhere else by now (staged or held
-// by someone) only loses the label, so it stays where it is.
+// for the lead's answer. A bead that is somewhere else by now (staged, held
+// by someone or closed) only loses the label, so it stays where it is.
 func LegacyLater(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
-	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred || b.Status == beadtype.StatusClosed {
+	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred {
 		return LifecycleUpdate{}, false
 	}
 	// Blocked: taken back from a replan asked for on a bead that was blocked,

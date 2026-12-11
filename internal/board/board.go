@@ -5,6 +5,7 @@
 package board
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -29,9 +30,10 @@ import (
 // Repo is one repo as the board reads and moves its beads.
 type Repo interface {
 	Name() string
-	// Read is the repo's beads on the board, its product brief and the
-	// brief's idle goals, read together.
-	Read(ctx context.Context) Snapshot
+	// Read is the repo's beads on the board. goals then reads its product
+	// brief and the brief's idle goals among the beads Read listed: the
+	// board shows the beads without waiting for it.
+	Read(ctx context.Context) (beads Beads, goals func(context.Context) Goals)
 	// Queue is the lead's Queue it on a Backlog bead as they saw it (seen);
 	// a bead that changed since is refused with pipeline.ErrStale.
 	Queue(ctx context.Context, id, seen string) (string, error)
@@ -73,8 +75,9 @@ var Every = time.Second
 // anyway: a hand edit in bd writes no event.
 const unprompted = 30 * time.Second
 
-// readDeadline is how long one repo's read may take before the board keeps
-// what it last read of that repo, so a hung bd cannot wedge the refresher.
+// readDeadline is how long one repo's read, beads and goals, may take before
+// the board keeps what it last read of that repo, so a hung bd cannot wedge
+// the refresher.
 const readDeadline = time.Minute
 
 // Server is the board for repos, serving the page in page.
@@ -101,9 +104,10 @@ type Server struct {
 
 // snapshot is an immutable board publication.
 type snapshot struct {
-	version uint64      // last completed refresh
-	reading uint64      // refresh advertised by this publication
+	version uint64
+	settled bool
 	body    []byte      // the View, marshalled
+	shown   []byte      // the View's repos, marshalled: what the page shows of it
 	repos   []RepoBeads // what the next refresh keeps of a repo it cannot read
 }
 
@@ -200,20 +204,24 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Snapshot is one read of a repo: its beads on the board, its product brief
-// and the brief's goals the lead is asked whether they are done
-// (pipeline.IdleGoals), each with why it could not be read. IdleErr is why
-// the idle goals' own read failed; they are also unknown when the beads or
-// the brief are.
-type Snapshot struct {
-	Beads    []pipeline.BoardBead
-	BeadsErr error
+// Beads is one read of a repo's beads on the board, or why they could not
+// be read.
+type Beads struct {
+	Beads []pipeline.BoardBead
+	Err   error
+	// Line is the merge line as the dispatcher last saved it; nil: none.
+	Line *pipeline.LineSnapshot
+}
+
+// Goals is one read of a repo's product brief and of the brief's goals the
+// lead is asked whether they are done (pipeline.IdleGoals), each with why it
+// could not be read. IdleErr is why the idle goals' own read failed; they
+// are also unknown when the beads or the brief are.
+type Goals struct {
 	Brief    contract.Brief
 	BriefErr error
 	Idle     []contract.Goal
 	IdleErr  error
-	// Line is the merge line as the dispatcher last saved it; nil: none.
-	Line *pipeline.LineSnapshot
 }
 
 // RepoBeads are one repo's beads and its brief's goals, the focus first, or
@@ -227,6 +235,8 @@ type RepoBeads struct {
 	Beads []pipeline.BoardBead   `json:"beads"`
 	Line  *pipeline.LineSnapshot `json:"line,omitempty"`
 	Error string                 `json:"error,omitempty"`
+
+	beadsErr, goalsErr error // of the last read of each
 }
 
 // Goal is one goal of a repo's brief, as the board names it.
@@ -235,42 +245,61 @@ type Goal struct {
 	Goal string `json:"goal"`
 }
 
-// read reads repo r's beads and brief. What it cannot read it takes from
-// last, the repo as it was last read, and says why.
-func read(ctx context.Context, r Repo, version uint64, last RepoBeads) RepoBeads {
-	snap := r.Read(ctx)
-	rb := RepoBeads{Name: r.Name(), Read: version, Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads, Line: snap.Line}
-	beadsErr, briefErr, idleErr := snap.BeadsErr, snap.BriefErr, snap.IdleErr
-	if err := errors.Join(beadsErr, briefErr, idleErr); err != nil {
-		rb.Error = err.Error()
-	}
-	if beadsErr != nil {
+// withBeads is repo name once version's read of its beads answered b. What
+// could not be read it takes from last, the repo as it was last read, and
+// says why; the goals are last's, and so is why they could not be read.
+func withBeads(name string, version uint64, b Beads, last RepoBeads) RepoBeads {
+	rb := RepoBeads{Name: name, Read: version, Goals: last.Goals, Idle: last.Idle, Beads: b.Beads, Line: b.Line,
+		beadsErr: b.Err, goalsErr: last.goalsErr}
+	if b.Err != nil {
 		rb.Beads = last.Beads
 		rb.Read = last.Read
 	}
 	if rb.Beads == nil {
 		rb.Beads = []pipeline.BoardBead{}
 	}
-	for _, g := range snap.Brief.Goals {
-		rb.Goals = append(rb.Goals, Goal{ID: g.ID, Goal: g.Goal})
+	if rb.Goals == nil {
+		rb.Goals = []Goal{}
 	}
-	if briefErr != nil && last.Goals != nil {
-		rb.Goals = last.Goals
+	if rb.Idle == nil {
+		rb.Idle = []string{}
 	}
-	for _, g := range snap.Idle {
-		rb.Idle = append(rb.Idle, g.ID)
+	rb.Error = errText(rb.beadsErr, rb.goalsErr)
+	return rb
+}
+
+// withGoals is rb once the read of its goals answered g. The goals it could
+// not read stay as rb has them, and it says why.
+func withGoals(rb RepoBeads, g Goals) RepoBeads {
+	rb.goalsErr = errors.Join(g.BriefErr, g.IdleErr)
+	rb.Error = errText(rb.beadsErr, rb.goalsErr)
+	if g.BriefErr == nil {
+		rb.Goals = []Goal{}
+		for _, x := range g.Brief.Goals {
+			rb.Goals = append(rb.Goals, Goal{ID: x.ID, Goal: x.Goal})
+		}
 	}
-	if (beadsErr != nil || briefErr != nil || idleErr != nil) && last.Idle != nil {
-		rb.Idle = last.Idle
+	if rb.beadsErr == nil && rb.goalsErr == nil {
+		rb.Idle = []string{}
+		for _, x := range g.Idle {
+			rb.Idle = append(rb.Idle, x.ID)
+		}
 	}
 	return rb
 }
 
-// View is the whole board. Version orders the boards and ties them to the
-// moves: a move's answer carries the version from which the board shows it.
+func errText(errs ...error) string {
+	if err := errors.Join(errs...); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// View is a board publication. Revision orders publications within and across refreshes.
 type View struct {
 	Revision uint64      `json:"revision"`
 	Version  uint64      `json:"version"`
+	Settled  bool        `json:"settled"`
 	Columns  []string    `json:"columns"`
 	Repos    []RepoBeads `json:"repos"`
 }
@@ -322,21 +351,17 @@ func (s *Server) changed() uint64 {
 	return n
 }
 
-// refresh reads every repo, concurrently and each within the deadline, and
-// stores the result as the next snapshot. It stores nothing when the
-// snapshot already covers every trigger, or when ctx ended meanwhile.
+// refresh publishes each repo’s beads and goals as their reads finish.
 func (s *Server) refresh(ctx context.Context) {
 	s.mu.Lock()
 	version, prev := s.want, s.snap
 	s.mu.Unlock()
-	if prev != nil && prev.version >= version {
+	if prev != nil && prev.settled && prev.version >= version {
 		return
 	}
 	last := make([]RepoBeads, len(s.names))
-	var complete uint64
 	if prev != nil {
 		copy(last, prev.repos)
-		complete = prev.version
 	} else {
 		for i, name := range s.names {
 			last[i] = RepoBeads{Name: name, Goals: []Goal{}, Idle: []string{}, Beads: []pipeline.BoardBead{}}
@@ -351,37 +376,48 @@ func (s *Server) refresh(ctx context.Context) {
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, s.deadline)
 			defer cancel()
-			results <- result{i, read(ctx, s.repos[name], version, last[i])}
+			b, readGoals := s.repos[name].Read(ctx)
+			rb := withBeads(name, version, b, last[i])
+			results <- result{i, rb}
+			results <- result{i, withGoals(rb, readGoals(ctx))}
 		}()
 	}
-	v := View{Version: version, Columns: pipeline.Columns, Repos: slices.Clone(last)}
-	for remaining := len(last); remaining > 0; remaining-- {
+	repos := slices.Clone(last)
+	for remaining := 2 * len(last); remaining > 0; remaining-- {
 		r := <-results
-		v.Repos[r.index] = r.repo
+		repos[r.index] = r.repo
 		if remaining > 1 {
-			s.publish(ctx, v, complete, last)
+			s.store(ctx, &snapshot{version: version, repos: slices.Clone(repos)}, last)
 		}
 	}
-	s.publish(ctx, v, version, last)
+	s.store(ctx, &snapshot{version: version, settled: true, repos: repos}, last)
 }
 
-func (s *Server) publish(ctx context.Context, v View, complete uint64, last []RepoBeads) {
+func (s *Server) store(ctx context.Context, next *snapshot, last []RepoBeads) {
 	if ctx.Err() != nil {
 		return
 	}
 	s.revision++
-	v.Revision = s.revision
-	next := &snapshot{version: complete, reading: v.Version, repos: slices.Clone(v.Repos)}
 	var err error
-	if next.body, err = json.Marshal(v); err != nil {
+	if next.shown, err = json.Marshal(next.repos); err != nil {
+		// Say why on every repo rather than show the old board as current,
+		// and keep what was read before for the next refresh.
 		next.repos = last
-		v.Repos = make([]RepoBeads, len(last))
+		failed := make([]RepoBeads, len(s.names))
 		for i, n := range s.names {
-			v.Repos[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+			failed[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
 		}
-		if next.body, err = json.Marshal(v); err != nil {
+		if next.shown, err = json.Marshal(failed); err != nil {
 			return
 		}
+	}
+	// The repos are marshalled once, and take the place of the View's.
+	next.body, err = json.Marshal(struct {
+		View
+		Repos json.RawMessage `json:"repos"`
+	}{View{Revision: s.revision, Version: next.version, Settled: next.settled, Columns: pipeline.Columns}, next.shown})
+	if err != nil {
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -439,8 +475,10 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(snap.body)
 }
 
-// events streams a "changed" for each new snapshot once it is stored, its
-// version as the event's id, starting with the one a new connection finds.
+// events streams a "changed" for each snapshot of a new version or that
+// changes what the page shows, once it is stored, its version as the event's
+// id, starting with the one a new connection finds. A refresh's two
+// snapshots share a version, so an id comes twice when the goals changed.
 // It carries nothing about the beads, so it needs no key: EventSource cannot
 // send one in a header, and a key in its URL would sit in logs.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
@@ -458,9 +496,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	var sent *snapshot
 	for {
 		snap, next := s.current()
-		if snap != nil && snap != sent {
+		if snap != nil && (sent == nil || snap.version != sent.version || !bytes.Equal(snap.shown, sent.shown)) {
 			sent = snap
-			fmt.Fprintf(w, "id: %d\ndata: changed\n\n", snap.reading)
+			fmt.Fprintf(w, "id: %d\ndata: changed\n\n", snap.version)
 			fl.Flush()
 		}
 		select {

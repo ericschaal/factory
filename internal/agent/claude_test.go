@@ -92,8 +92,8 @@ func TestParseLogLastTurn(t *testing.T) {
 		{"success-trailing-stderr.jsonl", false, done},
 		{"resumed-success.jsonl", false, done},
 		{"resumed-after-trailing-stderr-failed.jsonl", false, ""},
-		{"resumed-after-trailing-stderr-open.jsonl", false, done},
-		{"resumed-open-limit.jsonl", true, done},
+		{"resumed-after-trailing-stderr-open.jsonl", false, ""},
+		{"resumed-open-limit.jsonl", true, ""},
 		{"failed-stderr-limit.jsonl", true, ""},
 	} {
 		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {

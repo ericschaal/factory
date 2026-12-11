@@ -4,10 +4,12 @@
 package filelock
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // ErrLocked is TryLock's error when another descriptor holds the lock.
@@ -17,6 +19,40 @@ var ErrLocked = errors.New("locked by another holder")
 // waits for another holder to release it.
 func Lock(path string) (*os.File, error) {
 	return lock(path, syscall.LOCK_EX)
+}
+
+// LockContext waits for an exclusive lock until ctx ends.
+func LockContext(ctx context.Context, path string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := wait(ctx, f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func wait(ctx context.Context, f *os.File) error {
+	const retryInterval = 25 * time.Millisecond
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryInterval):
+		}
+	}
 }
 
 // TryLock takes an exclusive lock on path, creating it and its directory, or
@@ -44,11 +80,15 @@ func Held(path string) bool {
 	return false
 }
 
-func lock(path string, how int) (*os.File, error) {
+func open(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+}
+
+func lock(path string, how int) (*os.File, error) {
+	f, err := open(path)
 	if err != nil {
 		return nil, err
 	}

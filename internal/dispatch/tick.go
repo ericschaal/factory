@@ -2,9 +2,12 @@ package dispatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -549,34 +552,60 @@ func (d *Dispatcher) recordFound(ctx context.Context, r *Repo, v pipeline.View, 
 	return d.step(ctx, r, v.Bead.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen})
 }
 
-// fileFound files the beads the bead's state holds to file (State.Found),
-// counting one already open under the same title as filed, and records
-// those filed so they leave the state. One that fails to file stays there
-// for a later tick. It returns the state after, and whether nothing is left
-// to file.
+const followupMetadata = "factory.followup"
+
+func followupKey(source, title string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(source+"\x00"+title)))
+}
+
+// foundBeads recognizes Factory's previously filed follow-ups across all
+// statuses. The original source link still identifies older, unmarked beads.
+func foundBeads(all []beads.Bead) (titles, keys map[string]bool) {
+	titles, keys = map[string]bool{}, map[string]bool{}
+	for _, b := range all {
+		if b.Status != beads.StatusClosed {
+			titles[b.Title] = true
+		}
+		if key := metadataString(b, followupMetadata); key != "" {
+			keys[key] = true
+			continue
+		}
+		for _, dep := range b.Dependencies {
+			if dep.Type == "discovered-from" {
+				keys[followupKey(dep.DependsOn, b.Title)] = true
+			}
+		}
+	}
+	return titles, keys
+}
+
+// fileFound files pending follow-ups and records their delivery in the
+// source bead's state. A later tick can recognize an earlier create even if
+// the result was lost or the follow-up has since been closed.
 func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (pipeline.State, bool) {
 	b := v.Bead
 	if len(v.State.Found) == 0 {
 		return v.State, true
 	}
-	open, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", "")
+	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
 		d.logf("%s %s: list beads to file follow-ups: %v", r.Name, b.ID, err)
 		return v.State, false
 	}
-	have := map[string]bool{}
-	for _, x := range open {
-		have[x.Title] = true
-	}
+	titles, keys := foundBeads(all)
 	var filed []runrec.Bead
 	for _, nb := range v.State.Found {
-		if !have[nb.Title] {
-			id, err := r.BD.File(ctx, actorDispatcher, pipeline.FoundSpec(nb))
+		key := followupKey(b.ID, nb.Title)
+		if !titles[nb.Title] && !keys[key] {
+			spec := pipeline.FoundSpec(nb)
+			spec.Metadata = map[string]json.RawMessage{followupMetadata: json.RawMessage(strconv.Quote(key))}
+			id, err := r.BD.File(ctx, actorDispatcher, spec)
 			if err != nil {
 				d.logf("%s %s: file %q: %v", r.Name, b.ID, nb.Title, err)
 				continue
 			}
 			_ = r.Log.Add(events.Event{Bead: id, Title: nb.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
+			keys[key] = true
 		}
 		filed = append(filed, nb)
 	}
@@ -587,7 +616,7 @@ func (d *Dispatcher) fileFound(ctx context.Context, r *Repo, v pipeline.View) (p
 	w.PR, w.Found = v.State.PR, filed
 	s, err := d.step(ctx, r, b.ID, actorDispatcher, v.State, &w, beads.Update{IfAssignee: beads.Ptr(""), IfStatus: b.Status})
 	if err != nil {
-		// Filed all the same: the next try finds them open.
+		// Filed all the same: the next try finds their delivery markers.
 		d.logf("%s %s: record beads filed: %v", r.Name, b.ID, err)
 		return v.State, len(filed) == len(v.State.Found)
 	}
@@ -718,7 +747,7 @@ func (d *Dispatcher) uncover(ctx context.Context, r *Repo, notClosed []beads.Bea
 // read to the write: brief only chose the bead, and a spec that refinement
 // or the planner wrote since is judged on its own quotes.
 func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]string, error) {
-	unlock, err := r.lockBacklog()
+	unlock, err := r.lockBacklog(ctx)
 	if err != nil {
 		return nil, err
 	}

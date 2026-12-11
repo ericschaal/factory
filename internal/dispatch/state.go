@@ -35,8 +35,8 @@ func lifecycleMove(b *beads.Bead, s pipeline.State, a pipeline.LifecycleAction) 
 // refinement each hold from reading a bead to their guarded write: bd's
 // guards see only status and assignee, so without it one could write over
 // what the other wrote after its read. Release it with unlock.
-func (r *Repo) lockBacklog() (unlock func(), err error) {
-	f, err := filelock.Lock(filepath.Join(runsDir(r), "backlog.lock"))
+func (r *Repo) lockBacklog(ctx context.Context) (unlock func(), err error) {
+	f, err := filelock.LockContext(ctx, filepath.Join(runsDir(r), "backlog.lock"))
 	if err != nil {
 		return nil, err
 	}

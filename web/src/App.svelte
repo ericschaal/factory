@@ -26,7 +26,7 @@
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
-  import { boardTitle, connectionLabel } from "./board-status";
+  import { boardTitle, connectionLabel, outdated } from "./board-status";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
@@ -203,7 +203,7 @@
     if (!view) failed = "";
     try {
       const v = await board();
-      if (view && v.revision < view.revision) return;
+      if (view && outdated(v, view)) return;
       view = v;
       marks = shownMarks(marks, readVersions);
       if (n === reads) failed = "";
