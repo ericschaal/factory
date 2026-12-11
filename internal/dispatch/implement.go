@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
+	"github.com/ericschaal/factory/internal/gitx"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/runrec"
 	"github.com/ericschaal/factory/internal/schema"
@@ -408,7 +409,10 @@ func (j *implementJob) publish(ctx context.Context, lr *liveRun, filed []string)
 	// The commit checked and guarded, not the ref: a later harvest may
 	// have moved that.
 	if err := r.Git.PushRef(ctx, j.wt.Head, in.Branch); err != nil {
-		return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+		if errors.Is(err, gitx.ErrNonFastForward) {
+			return "", failRun{"push of " + in.Branch + " was refused (the remote has commits this run lacks): " + oneLine(err.Error(), 300)}
+		}
+		return "", fmt.Errorf("push %s: %w", in.Branch, err)
 	}
 	// The workspace has what it pushed: the next harvest bundles from there.
 	if err := r.Git.UpdateRef(ctx, baseRef(in.Bead.ID), j.wt.Head); err != nil {

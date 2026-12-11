@@ -373,7 +373,11 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 	}
 	defer os.RemoveAll(tmp)
 	recipe := container.Recipe{}
-	if r.Git.HasPath(ctx, head, container.RecipePath) {
+	hasRecipe, err := r.Git.PathExists(ctx, head, container.RecipePath)
+	if err != nil {
+		return "", err
+	}
+	if hasRecipe {
 		src := filepath.Join(tmp, "repo")
 		if err := os.Mkdir(src, 0o755); err != nil {
 			return "", err
