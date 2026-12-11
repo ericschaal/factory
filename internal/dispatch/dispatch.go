@@ -115,7 +115,7 @@ type Repo struct {
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)
 	// onAnswerWritten, when set (tests), runs once an answer has reopened
-	// bead id, before the answer is in its history.
+	// bead id, before its comment is written.
 	onAnswerWritten func(id string)
 }
 
