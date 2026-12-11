@@ -271,7 +271,8 @@ func (d *Dispatcher) unblock(ctx context.Context, r *Repo, b *beads.Bead) error 
 // stage:implement off, and refinement's mark, so its spec is shaped again)
 // when nothing has started (pipeline.DropDependent), in a write guarded on it
 // still being open and unassigned, while b is still open and so still blocks
-// them. A dependent claimed in between is left as it is. Each put-back is
+// them. A dependent claimed in between is left as it is; one the move table
+// refuses fails the drop, so b stays open and blocks it. Each put-back is
 // logged (events.BeadUnreadied), so a retry of a drop that failed later still
 // names it. It returns a line for each bead put back and each left, for the
 // lead to re-plan or drop.
@@ -288,7 +289,6 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 		}
 		step := pipeline.DropDependent(dep, r.Log.Seen(dep.ID, events.BeadUnreadied, b.ID))
 		putBack := fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title)
-		why := ""
 		switch step {
 		case pipeline.DependentUnreadied:
 			lines = append(lines, putBack)
@@ -296,9 +296,9 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			s, _, _ := pipeline.LoadState(dep) // one that cannot be read is put back all the same
 			u, _, err := lifecycleMove(dep, s, pipeline.LifecycleAction{Kind: pipeline.MoveUnready})
 			if err != nil {
-				// One the move table refuses is left, with why.
-				step, why = pipeline.DependentLeave, err.Error()
-				break
+				// Closing b would let it start as it stands: the drop waits
+				// until the lead mends it.
+				return nil, fmt.Errorf("cannot take %s, which builds on it, out of the queue: %w", dep.ID, err)
 			}
 			// bd's guards need a field to write: the move's status, open.
 			u.IfAssignee, u.IfStatus = beads.Ptr(""), beads.StatusOpen
@@ -318,9 +318,6 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			where := strings.TrimSpace(strings.TrimPrefix(dep.Stage(), "stage:") + " " + dep.Status)
 			if dep.Assignee != "" {
 				where += ", held by " + dep.Assignee
-			}
-			if why != "" {
-				where += ", " + why
 			}
 			lines = append(lines, fmt.Sprintf("Left as it is (%s): %s %q", where, dep.ID, dep.Title))
 		}

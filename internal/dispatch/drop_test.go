@@ -772,6 +772,36 @@ func TestE2EDropDeadClaim(t *testing.T) {
 	}
 }
 
+// A dependent the move table cannot take out of the queue, here one set
+// aside by hand while queued, fails the drop: the dropped bead stays open and
+// blocks it, so nothing starts it, and the lead hears why.
+func TestE2EDropRefusedDependentKeepsItBlocked(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Base", "b.txt", "b\n")
+	dep, err := h.bd.Create(h.ctx, "eric", "Set aside", "task", "2", "test bead", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, dep, "eric", beads.Update{Add: []string{beads.StageImplement, beads.SetAside}}); err != nil {
+		t.Fatal(err)
+	}
+	h.request(id)
+	h.tick()
+	h.tick()
+	if b := h.show(id); b.Status == beads.StatusClosed {
+		t.Errorf("dropped bead closed while %s builds on it as it stands", dep)
+	}
+	if b := h.show(dep); b.Stage() != beads.StageImplement || b.Assignee != "" {
+		t.Errorf("dependent: stage %q, assignee %q; want it left queued and unclaimed", b.Stage(), b.Assignee)
+	}
+	if len(h.be.specs) != 0 {
+		t.Errorf("%d runs started", len(h.be.specs))
+	}
+	if texts := h.n.texts(); !strings.Contains(texts, "Your drop failed") || !strings.Contains(texts, dep) {
+		t.Errorf("lead not told why, naming %s:\n%s", dep, texts)
+	}
+}
+
 // A drop takes stage:implement off the beads it blocks that nothing has
 // started, so closing it does not make them ready on work that never landed,
 // and leaves a started one as it is; the drop notice names both.
