@@ -22,7 +22,7 @@ import (
 // The lead answers the planner's questions on a Backlog bead from the
 // board, with nobody to talk to: RequestReplan keeps the answers on the
 // bead and marks it beads.Replan; the dispatcher's planner then replans it
-// in a run of its own (maybeReplan), held to that bead, and the groom that
+// in a run of its own (maybeReplan), held to that bead, and the change that
 // applies its plan ends the replan.
 
 // RequestReplan sends the planner the lead's answers to bead id's questions,
@@ -199,7 +199,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 		if err != nil {
 			return true, fmt.Errorf("its plan could not be filed: %w", err)
 		}
-		// A groom whose guarded write did not hold leaves the mark on,
+		// A change whose guarded write did not hold leaves the mark on,
 		// and the next tick would plan it again.
 		if b, err := r.BD.Show(ctx, id); err == nil && b.Has(beads.Replan) {
 			return true, fmt.Errorf("its plan was filed, but the bead changed meanwhile: %s", oneLine(out, 300))

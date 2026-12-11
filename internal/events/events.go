@@ -46,7 +46,7 @@ const (
 	AnswerVoided   = "answer.voided"  // the bead did not take the preceding answer
 	HandedUp       = "handed.up"      // an implementer handed its bead up to the advanced models
 	BeadReshaped   = "bead.reshaped"  // an implementer sent a stale spec back to Shaping; Detail is its reason
-	BeadRespecced  = "bead.respecced" // a groom changed a bead's spec, so it went back to Shaping; Detail is the labels it lost
+	BeadRespecced  = "bead.respecced" // a plan rewrote a bead's spec, so it went back to Shaping; Detail is the labels it lost
 	RunRetried     = "run.retried"
 	RunCrashed     = "run.crashed"
 	RunProblem     = "run.problem" // a run reported something broken about the run itself; Detail is its words

@@ -2707,7 +2707,7 @@ func TestE2EFollowupListFailureIsLogged(t *testing.T) {
 }
 
 // The product owner's door: a plan is checked whole (a rejected one writes
-// nothing), then filed parents and deps first, a bead groomed in place, and a
+// nothing), then filed parents and deps first, a bead changed in place, and a
 // branch adopted once the lead queues its bead, which the pipeline then
 // reviews and merges.
 func TestE2EPlanApply(t *testing.T) {
@@ -2735,7 +2735,7 @@ func TestE2EPlanApply(t *testing.T) {
 	a.Parent = "e"
 	b := ready("b", "Export JSON")
 	b.Parent, b.Deps, b.Area = "e", []string{"a"}, "export"
-	g := ready("g", "Groomed idea")
+	g := ready("g", "Changed idea")
 	g.ID = old
 	o := ready("o", "Adopt the outside work")
 	plan := contract.Plan{Beads: []contract.PlannedBead{b, a, epic, g, o}, Adopt: &contract.Adopt{Branch: "outside", Key: "o"}}
@@ -2783,11 +2783,11 @@ func TestE2EPlanApply(t *testing.T) {
 	if csv.Parent != e.ID || js.Parent != e.ID || !strings.Contains(csv.AcceptanceCriteria, "- [ ] it works") {
 		t.Errorf("parents or criteria: %+v %+v", csv, js)
 	}
-	if gb := h.show(old); gb.Title != "Groomed idea" || gb.Stage() != beads.StageImplement || !gb.Has("size:s") || gb.Status != "open" {
-		t.Errorf("groomed: %+v", gb)
+	if gb := h.show(old); gb.Title != "Changed idea" || gb.Stage() != beads.StageImplement || !gb.Has("size:s") || gb.Status != "open" {
+		t.Errorf("changed: %+v", gb)
 	}
-	if n := count(h.records(old), func(r runrec.Doc) bool { return r.Skill == runrec.SkillPlan && r.Mode == "groom" }); n != 1 {
-		t.Errorf("%d groom records", n)
+	if n := count(h.records(old), func(r runrec.Doc) bool { return r.Skill == runrec.SkillPlan && r.Mode == "change" }); n != 1 {
+		t.Errorf("%d change records", n)
 	}
 	ad := byTitle["Adopt the outside work"]
 	if ad == nil || ad.Stage() != beads.StageCI {

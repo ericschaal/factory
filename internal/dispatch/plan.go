@@ -20,7 +20,7 @@ import (
 )
 
 // The product owner's beads go through one door: a contract.Plan, checked
-// whole against the beads that exist, then filed or groomed into the Backlog
+// whole against the beads that exist, then filed or changed into the Backlog
 // here. Filing never queues: a ready bead waits in the Backlog until it
 // joins the queue or the lead queues it (Queue), which is the one yes that puts work in the
 // pipeline.
@@ -39,7 +39,7 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) 
 }
 
 // checkPlan holds plan p against the repo's beads. replanning is the bead
-// the dispatcher's planner is replanning, which only that plan may groom.
+// the dispatcher's planner is replanning, which only that plan may change.
 func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string) error {
 	all, err := r.BD.List(ctx, beads.StatusAll, "")
 	if err != nil {
@@ -61,7 +61,7 @@ func checkPlan(ctx context.Context, r *Repo, p contract.Plan, replanning string)
 	return errors.Join(p.Check(byID, byTitle), p.CheckCovered(brief))
 }
 
-// ApplyPlan files and grooms a checked plan's beads into the Backlog,
+// ApplyPlan files and changes a checked plan's beads into the Backlog,
 // parents and deps first, writes a run record on each, and returns a table
 // of what it did with any lint warnings. model and session say who planned
 // ("interactive" when a person drove the session).
@@ -121,9 +121,9 @@ func (a *planApply) spec(pb contract.PlannedBead) beads.Spec {
 	return spec
 }
 
-// apply files or grooms one bead, then writes its gate and the plan's run
+// apply files or changes one bead, then writes its gate and the plan's run
 // record in one guarded commit, as the move table decides them
-// (pipeline.MoveFile, pipeline.MoveGroom). It returns the bead's id and the
+// (pipeline.MoveFile, pipeline.MoveChange). It returns the bead's id and the
 // warnings to show the planner.
 func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec beads.Spec) (id string, warnings []string, err error) {
 	r := a.r
@@ -136,7 +136,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	move := pipeline.LifecycleAction{Kind: pipeline.MoveFile, Spec: next, Planning: pb.Questions}
 	var u beads.Update
 	var s pipeline.State
-	var respec []string // the labels a groom takes off because the spec changed
+	var respec []string // the labels a change takes off because the spec changed
 	mode := "plan"
 	if id = pb.ID; id == "" {
 		if u, s, err = lifecycleMove(&beads.Bead{}, s, move); err != nil {
@@ -149,13 +149,13 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		u.Add = slices.DeleteFunc(u.Add, func(l string) bool { return slices.Contains(spec.Labels, l) })
 		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	} else {
-		mode, move.Kind = "groom", pipeline.MoveGroom
+		mode, move.Kind = "change", pipeline.MoveChange
 		var unlock func()
 		if unlock, err = r.lockBacklog(); err != nil {
 			return "", nil, err
 		}
 		defer unlock() // through the commit below
-		if u, s, respec, err = a.groom(ctx, pb, spec, move); err != nil {
+		if u, s, respec, err = a.change(ctx, pb, spec, move); err != nil {
 			return "", nil, fmt.Errorf("change %s: %w", id, err)
 		}
 	}
@@ -166,7 +166,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		Covered: contract.Recorded(pb.Goal, pb.Covered)}
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 		what := "whether it is ready and the plan's record were"
-		if mode == "groom" {
+		if mode == "change" {
 			what = "the change, whether it is ready and the plan's record were"
 		}
 		warnings = append(warnings, id+": a run holds it or its status changed; "+what+" not written")
@@ -181,13 +181,13 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	return id, warnings, nil
 }
 
-// groom makes existing bead pb.ID depend on spec's deps, and returns the
+// change makes existing bead pb.ID depend on spec's deps, and returns the
 // update that makes move on it: the rest of spec and what the commit that
 // follows changes on a bead that exists, so the bead's new content, its
 // gate and the checks the content takes back are written together or not at
 // all. It also returns the bead's state after the move and the labels the
 // commit takes off because the spec changed (pipeline.Respec).
-func (a *planApply) groom(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, move pipeline.LifecycleAction) (u beads.Update, s pipeline.State, respec []string, err error) {
+func (a *planApply) change(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, move pipeline.LifecycleAction) (u beads.Update, s pipeline.State, respec []string, err error) {
 	r := a.r
 	cur, err := r.BD.Show(ctx, pb.ID)
 	if err != nil {
