@@ -31,6 +31,28 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	if err != nil {
 		return nil, err
 	}
+	var attempt *runAttempt
+	if s.PIDPath != "" {
+		if _, err := CleanupStale(context.Background(), s.PIDPath); err != nil {
+			logf.Close()
+			return nil, fmt.Errorf("%w: clean up previous run attempt: %w", agentrun.ErrCleanup, err)
+		}
+		st, err := logf.Stat()
+		if err != nil {
+			logf.Close()
+			return nil, fmt.Errorf("check run log before launch: %w", err)
+		}
+		attempt = &runAttempt{Start: st.Size()}
+		if err := attempt.save(s.LogPath); err != nil {
+			logf.Close()
+			return nil, fmt.Errorf("record run attempt before launch: %w", err)
+		}
+		// The container name is known before Docker starts.
+		if err := writePID(s.PIDPath, 0, bin, ctr); err != nil {
+			logf.Close()
+			return nil, fmt.Errorf("record run before launch: %w", err)
+		}
+	}
 	// Kill stops the run, not a context: this one is never done.
 	cmd := sh.Command(context.Background(), bin, args...)
 	if ctr == "" {
@@ -39,13 +61,33 @@ func start(bin string, args []string, s Spec, env []string, parse func(path stri
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
+		if s.PIDPath != "" {
+			_ = os.Remove(s.PIDPath)
+		}
 		logf.Close()
 		return nil, err
 	}
 	if s.PIDPath != "" {
-		writePID(s.PIDPath, cmd.Process.Pid, bin, ctr)
+		if err := writePID(s.PIDPath, cmd.Process.Pid, bin, ctr); err != nil {
+			signalErr := signalGroup(cmd.Process.Pid, syscall.SIGKILL)
+			waitErr := cmd.Wait()
+			if _, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+				waitErr = nil // a killed child is expected to exit nonzero
+			}
+			groupErr := terminateGroup(cmd.Process.Pid)
+			_, cleanupErr := CleanupStale(context.Background(), s.PIDPath)
+			if ctr == "" && signalErr == nil && groupErr == nil && waitErr == nil {
+				_ = os.Remove(s.PIDPath)
+			}
+			logf.Close()
+			err = fmt.Errorf("record launched process: %w", err)
+			if cleanup := errors.Join(signalErr, waitErr, groupErr, cleanupErr); cleanup != nil {
+				return nil, fmt.Errorf("%w: %w", agentrun.ErrCleanup, errors.Join(err, cleanup))
+			}
+			return nil, err
+		}
 	}
-	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, ctr: ctr, done: make(chan struct{})}
+	r := &proc{cmd: cmd, pgid: cmd.Process.Pid, log: logf, spec: s, parse: parse, ctr: ctr, attempt: attempt, done: make(chan struct{})}
 	go r.wait()
 	return r, nil
 }
@@ -65,37 +107,37 @@ func note(path, format string, args ...any) {
 }
 
 type proc struct {
-	cmd   *exec.Cmd
-	pgid  int // the run's process group: its leader is cmd
-	log   *os.File
-	spec  Spec
-	parse func(path string, r *agentrun.Result, now time.Time)
-	ctr   string // the run's container, or ""
-	// removed: wait removed the container, or there was none. Read after
-	// done is closed.
-	removed bool
-	done    chan struct{}
-	res     agentrun.Result
-	mu      sync.Mutex
-	killed  bool
-	reaped  bool // cmd.Wait has returned
-	// leftovers: the group still had members when cmd.Wait returned. An
-	// empty group's id is free for reuse.
-	leftovers bool
+	cmd          *exec.Cmd
+	pgid         int // the run's process group: its leader is cmd
+	log          *os.File
+	spec         Spec
+	parse        func(path string, r *agentrun.Result, now time.Time)
+	ctr          string // the run's container, or ""
+	attempt      *runAttempt
+	removed      bool // wait removed the container; read after done closes
+	groupStopped bool
+	retryRemoval sync.Once
+	done         chan struct{}
+	res          agentrun.Result
+	mu           sync.Mutex
+	killed       bool
+	reaped       bool // cmd.Wait has returned
 }
 
 func (p *proc) wait() {
 	err := p.cmd.Wait()
 	p.mu.Lock()
 	p.reaped = true
-	p.leftovers = syscall.Kill(-p.pgid, 0) == nil
 	p.mu.Unlock()
+	groupErr := terminateGroup(p.pgid)
+	p.groupStopped = groupErr == nil
+	if groupErr != nil {
+		fmt.Fprintf(p.log, factoryNote+"stopping process group %d: %v\n", p.pgid, groupErr)
+	}
 	p.removed = p.removeContainer(p.log)
 	p.log.Close()
-	// A container that could not be removed keeps the pid file, for
-	// KillStale.
-	if p.spec.PIDPath != "" && p.removed {
-		_ = os.Remove(p.spec.PIDPath)
+	if p.groupStopped && p.removed {
+		p.removePID()
 	}
 	res := agentrun.Result{}
 	if err != nil {
@@ -105,12 +147,22 @@ func (p *proc) wait() {
 		}
 	}
 	p.parse(p.spec.LogPath, &res, time.Now())
+	if !p.groupStopped || !p.removed {
+		res.Err = errors.Join(res.Err, agentrun.ErrCleanup)
+	}
 	if res.SessionID == "" {
 		res.SessionID = p.spec.SessionID
 	}
 	p.mu.Lock()
 	res.Killed = p.killed
 	p.mu.Unlock()
+	if p.attempt != nil {
+		p.attempt.Complete = p.groupStopped && p.removed
+		p.attempt.Killed, p.attempt.ExitCode = res.Killed, res.ExitCode
+		if err := p.attempt.save(p.spec.LogPath); err != nil {
+			note(p.spec.LogPath, "recording run exit: %v", err)
+		}
+	}
 	p.res = res
 	close(p.done)
 }
@@ -118,43 +170,53 @@ func (p *proc) wait() {
 func (p *proc) Wait() agentrun.Result { <-p.done; return p.res }
 func (p *proc) PID() int              { return p.cmd.Process.Pid }
 
-// Kill stops the run's process group: SIGTERM to all of it, then SIGKILL to
-// whatever is left once the main process has exited, or 10 seconds on. A run
-// whose main process wait has already reaped is not marked killed; what was
-// left of its group then gets SIGKILL at once. POSIX does not reuse a group's
-// id while it has members, so that signal goes only to a group that still
-// had members at the reap; one that has emptied since is a rare reuse risk
-// this accepts.
+func terminateGroup(pgid int) error {
+	if err := signalGroup(pgid, syscall.SIGKILL); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return waitGroup(ctx, pgid)
+}
+
+func (p *proc) removePID() {
+	if p.spec.PIDPath != "" {
+		_ = os.Remove(p.spec.PIDPath)
+	}
+}
+
+// Kill requests termination. wait owns the final process group cleanup.
 func (p *proc) Kill() {
 	p.mu.Lock()
-	reaped, leftovers := p.reaped, p.leftovers
-	if !reaped {
-		// Under p.mu, so wait marks the run killed only if it was signalled
-		// before the reap.
-		p.killed = true
-		_ = syscall.Kill(-p.pgid, syscall.SIGTERM)
-	}
-	p.mu.Unlock()
-	if reaped {
-		// wait removes the container.
-		if leftovers {
-			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
-		}
+	if p.reaped {
+		p.mu.Unlock()
 		return
 	}
+	p.killed = true
+	_ = signalGroup(p.pgid, syscall.SIGTERM)
+	p.mu.Unlock()
+
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-p.done:
-	case <-time.After(10 * time.Second):
-	}
-	// wait has reaped the main process, or is about to: the group's id is
-	// still the run's while members remain.
-	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
-	<-p.done
-	if !p.removed {
-		if f, err := os.OpenFile(p.spec.LogPath, os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-			p.removeContainer(f)
-			f.Close()
+	case <-timer.C:
+		p.mu.Lock()
+		if !p.reaped {
+			_ = signalGroup(p.pgid, syscall.SIGKILL)
 		}
+		p.mu.Unlock()
+		<-p.done
+	}
+	if !p.removed {
+		p.retryRemoval.Do(func() {
+			if f, err := os.OpenFile(p.spec.LogPath, os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+				if p.removeContainer(f) && p.groupStopped {
+					p.removePID()
+				}
+				f.Close()
+			}
+		})
 	}
 }
 
@@ -166,7 +228,7 @@ func (p *proc) removeContainer(log io.Writer) bool {
 	if p.ctr == "" {
 		return true
 	}
-	if _, err := removeContainer(p.ctr); err != nil {
+	if _, err := removeContainer(context.Background(), p.ctr); err != nil {
 		fmt.Fprintf(log, factoryNote+"removing container %s: %v\n", p.ctr, err)
 		return false
 	}

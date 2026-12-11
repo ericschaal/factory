@@ -718,7 +718,7 @@ func (d *Dispatcher) uncover(ctx context.Context, r *Repo, notClosed []beads.Bea
 // read to the write: brief only chose the bead, and a spec that refinement
 // or the planner wrote since is judged on its own quotes.
 func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]string, error) {
-	unlock, err := r.lockBacklog()
+	unlock, err := r.lockBacklog(ctx)
 	if err != nil {
 		return nil, err
 	}
