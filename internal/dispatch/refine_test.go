@@ -172,7 +172,7 @@ func TestE2ERefine(t *testing.T) {
 	}
 	ideas, _ := h.bd.ListFull(h.ctx, "deferred", "")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
-		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
+		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine && b.Has(beadtype.SourceLabel(beadtype.Refine))
 	}) {
 		t.Errorf("idea not filed deferred by refinement: %+v", ideas)
 	}
@@ -644,7 +644,7 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 func TestE2ERefineChangesRating(t *testing.T) {
 	h := newHarness(t, 1, false)
 	h.setBD(h.bd.Client)
-	id, err := h.r.BD.File(h.ctx, "eric", beads.Spec{
+	id, err := h.r.BD.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Rate me", Type: "task", Labels: []string{pipeline.UrgentNo},
 	})
 	if err != nil {
