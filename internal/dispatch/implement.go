@@ -291,7 +291,7 @@ func (j *implementJob) state(ctx context.Context, d *Dispatcher, r *Repo) (contr
 // apply files the discovered beads and acts on the result as
 // pipeline.DecideImplement says; a done result moving on is pushed first,
 // and opens the PR or rewrites its body and answers the review on it.
-func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error {
+func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *beads.Bead, s pipeline.State) error {
 	r, in, out := lr.repo, j.In, j.out
 	filed, discovered, err := d.fileDiscovered(ctx, r, lr.bead.ID, out.Discovered, s.Discovered)
 	if err != nil {
@@ -348,7 +348,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		d.ended(ctx, lr, w, "")
 		return nil
 	}
-	released, err := d.releaseTo(ctx, lr, s, act, &w)
+	released, err := d.releaseTo(ctx, lr, b, s, act, &w)
 	if err != nil {
 		return err
 	}

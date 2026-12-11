@@ -320,7 +320,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
 	if lr.job != nil && after.Status == beads.StatusInProgress && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
-		d.finishJob(ctx, lr, s, e)
+		d.finishJob(ctx, lr, after, s, e)
 		return
 	}
 	o := pipeline.Classify(lr.id, after, s, e)

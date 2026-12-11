@@ -201,7 +201,7 @@ func TestApplyImplementReshape(t *testing.T) {
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
 			out: contract.Implement{Outcome: contract.OutcomeReshape, Reshape: firstReason}}
-		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+		if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{}); err != nil {
 			t.Fatal(err)
 		}
 		calls, err := os.ReadFile(logFile)
@@ -245,7 +245,7 @@ func TestApplyImplementReshape(t *testing.T) {
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
 			out: contract.Implement{Outcome: contract.OutcomeReshape, Reshape: secondReason}}
-		if err := j.apply(context.Background(), d, lr, pipeline.State{Reshaped: firstReason}); err != nil {
+		if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{Reshaped: firstReason}); err != nil {
 			t.Fatal(err)
 		}
 		calls, err := os.ReadFile(logFile)
@@ -280,7 +280,7 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-2"}},
 			out: contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}
-		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+		if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{}); err != nil {
 			t.Fatal(err)
 		}
 		calls, err := os.ReadFile(logFile)
@@ -309,7 +309,7 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-3"}},
 			out: contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}
-		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+		if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{}); err != nil {
 			t.Fatal(err)
 		}
 		calls, err := os.ReadFile(logFile)
@@ -340,7 +340,7 @@ func TestApplyImplementCannotReproduce(t *testing.T) {
 		started: d.Now().Add(-time.Minute)}
 	j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-4", Type: "bug"}},
 		out: contract.Implement{Outcome: contract.OutcomeCannotReproduce, CannotReproduce: tried}}
-	if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
+	if err := j.apply(context.Background(), d, lr, lr.bead, pipeline.State{}); err != nil {
 		t.Fatal(err)
 	}
 	calls, err := os.ReadFile(logFile)

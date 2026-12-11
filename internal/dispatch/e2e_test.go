@@ -3187,6 +3187,37 @@ func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
 // On reshape the dispatcher strips stage, refined and approved:<risk> in one
 // guarded write, comments the reason and logs bead.reshaped, putting the bead
 // back in Shaping; a second reshape puts it in Needs you naming both reasons.
+// A reshape takes off the stages the bead carries when the run ends, also
+// one a hand edit added while the run held the claim, so it goes back to
+// Shaping and not on into delivery.
+func TestE2EReshapeTakesOffAStageAddedDuringTheRun(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Stale spec", "s.txt", "s\n", beads.Ready, pipeline.Refined)
+	var ran atomic.Bool
+	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.StageCI}}); err != nil {
+			t.Error(err)
+		}
+		out.Outcome, out.Tested, out.Reshape = contract.OutcomeReshape, "", "the spec is stale"
+		ran.Store(true)
+	}
+	h.until("released", 20, func() bool {
+		b := h.show(id)
+		return ran.Load() && b.Assignee == "" && b.Status == beads.StatusOpen
+	})
+	b := h.show(id)
+	if b.Has(beads.StageImplement) || b.Has(beads.StageCI) || b.Has(pipeline.Refined) {
+		t.Errorf("labels after reshape = %v, want no stage and no refined", b.Labels)
+	}
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if col := pipeline.Column(b, s, false, h.d.Now()); col != pipeline.ColShaping {
+		t.Errorf("Column = %q, want %q", col, pipeline.ColShaping)
+	}
+}
+
 func TestE2EReshapeBackToShapingAndSecondEscalates(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Stale spec", "s.txt", "s\n", beads.Ready, pipeline.Refined,

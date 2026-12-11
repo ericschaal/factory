@@ -37,10 +37,11 @@ type job interface {
 	// the state the run left, and keeps the result for apply. A harvestErr
 	// means the state could not be read, and the check is tried again later.
 	check(ctx context.Context, d *Dispatcher, r *Repo, raw []byte) error
-	// apply carries the checked result out. Every step can run twice. An
+	// apply carries the checked result out on bead b, with state s, as
+	// finish read them after the run. Every step can run twice. An
 	// error is retried on the next tick, except a failRun, which ends the run
 	// as failed.
-	apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pipeline.State) error
+	apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *beads.Bead, s pipeline.State) error
 	// cleanup removes what the run leaves behind once it is over.
 	cleanup(d *Dispatcher, r *Repo)
 }
@@ -150,7 +151,7 @@ func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, prompt string, brief
 // finishJob checks a run's result. A valid one is applied; an invalid or
 // missing one goes back to the same session with the errors, up to
 // pipeline.MaxRepairs times, and then the run counts as failed.
-func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit) {
+func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, s pipeline.State, e pipeline.Exit) {
 	r := lr.repo
 	err := errNoResult
 	if e.Result.Structured != nil {
@@ -163,7 +164,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, s pipeline.Stat
 		return
 	}
 	if err == nil {
-		err = lr.job.apply(ctx, d, lr, s)
+		err = lr.job.apply(ctx, d, lr, b, s)
 		var fail failRun
 		switch {
 		case err == nil:
@@ -245,11 +246,11 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
-// releaseTo frees the run's claim with its outcome and its record w: to the
-// next stage, back to Shaping, or to the lead. It is guarded by the run id,
+// releaseTo frees the run's claim on bead b, with state s, with its outcome
+// and its record w: to the next stage, back to Shaping, or to the lead. It is guarded by the run id,
 // so it writes nothing once released, and reports whether the write happened.
-func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) (bool, error) {
-	u, err := actionUpdate(lr.bead, s, act)
+func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, b *beads.Bead, s pipeline.State, act pipeline.Action, w *runrec.Write) (bool, error) {
+	u, err := actionUpdate(b, s, act)
 	if err != nil {
 		return false, err
 	}
