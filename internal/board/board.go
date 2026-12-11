@@ -109,6 +109,7 @@ type snapshot struct {
 	version uint64
 	settled bool
 	body    []byte      // the View, marshalled
+	shown   []byte      // the View's repos, marshalled: what the page shows of it
 	repos   []RepoBeads // what the next refresh keeps of a repo it cannot read
 }
 
@@ -398,19 +399,26 @@ func (s *Server) refresh(ctx context.Context) {
 // store makes next the snapshot, and its repos the board's. last are the
 // repos as the refresh found them.
 func (s *Server) store(next *snapshot, last []RepoBeads) {
-	v := View{Version: next.version, Settled: next.settled, Columns: pipeline.Columns, Repos: next.repos}
 	var err error
-	if next.body, err = json.Marshal(v); err != nil {
+	if next.shown, err = json.Marshal(next.repos); err != nil {
 		// Say why on every repo rather than show the old board as current,
 		// and keep what was read before for the next refresh.
 		next.repos = last
-		v.Repos = make([]RepoBeads, len(s.names))
+		failed := make([]RepoBeads, len(s.names))
 		for i, n := range s.names {
-			v.Repos[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+			failed[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
 		}
-		if next.body, err = json.Marshal(v); err != nil {
+		if next.shown, err = json.Marshal(failed); err != nil {
 			return
 		}
+	}
+	// The repos are marshalled once, and take the place of the View's.
+	next.body, err = json.Marshal(struct {
+		View
+		Repos json.RawMessage `json:"repos"`
+	}{View{Version: next.version, Settled: next.settled, Columns: pipeline.Columns}, next.shown})
+	if err != nil {
+		return
 	}
 	s.mu.Lock()
 	s.snap = next
@@ -465,10 +473,10 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(snap.body)
 }
 
-// events streams a "changed" for each snapshot that changes the board, once
-// it is stored, its version as the event's id, starting with the one a new
-// connection finds. A refresh's two snapshots share a version, so an id can
-// come twice.
+// events streams a "changed" for each snapshot of a new version or that
+// changes what the page shows, once it is stored, its version as the event's
+// id, starting with the one a new connection finds. A refresh's two
+// snapshots share a version, so an id comes twice when the goals changed.
 // It carries nothing about the beads, so it needs no key: EventSource cannot
 // send one in a header, and a key in its URL would sit in logs.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
@@ -483,11 +491,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	fl.Flush()
 	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
-	var sent []byte
+	var sent *snapshot
 	for {
 		snap, next := s.current()
-		if snap != nil && !bytes.Equal(snap.body, sent) {
-			sent = snap.body
+		if snap != nil && (sent == nil || snap.version != sent.version || !bytes.Equal(snap.shown, sent.shown)) {
+			sent = snap
 			fmt.Fprintf(w, "id: %s\ndata: changed\n\n", strconv.FormatUint(snap.version, 10))
 			fl.Flush()
 		}

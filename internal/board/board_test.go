@@ -1206,6 +1206,8 @@ func TestEvents(t *testing.T) {
 	if id := await(t, ids, "the first snapshot's event"); id != 1 || boardNow(t, s).Version != 1 {
 		t.Fatalf("first event has version %d, the board %d; want 1", id, boardNow(t, s).Version)
 	}
+	// The goals read changed nothing, so its snapshot is not announced.
+	awaitSettled(t, s, 1)
 	f.set("1")
 	await(t, entered, "the read after the event log changed")
 	select {
