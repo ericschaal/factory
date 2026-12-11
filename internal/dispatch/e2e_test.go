@@ -906,6 +906,36 @@ func takenOver(t *testing.T) (*harness, string) {
 	return h, id
 }
 
+// Another round at the review round limit sends the open items straight to
+// the author: the bead leaves review for changes, and the next run is the
+// author's, not a second review of the same head.
+func TestE2EAnotherRoundGoesToTheAuthor(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.d.reviewRounds = 1
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		rev := approve(in)
+		rev.Verdict = "changes"
+		rev.Changes = []contract.Change{{Kind: "tests", File: "a.txt", Problem: "untested", Fix: "test it"}}
+		return rev
+	}
+	id := h.bead("One more", "a.txt", "a\n")
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	reviews := func() int {
+		return count(h.records(id), func(r runrec.Doc) bool { return r.Skill == runrec.SkillReview })
+	}
+	before := reviews()
+	if got := h.press(id, "A"); !strings.Contains(got, "back to work") {
+		t.Fatalf("A replied %q", got)
+	}
+	if b := h.show(id); b.Stage() != beads.StageChanges || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after Another round: stage %s, labels %v; want %s", b.Stage(), b.Labels, beads.StageChanges)
+	}
+	h.tick()
+	if n := reviews(); n != before {
+		t.Errorf("%d reviews after Another round, want %d: the same head was reviewed again", n, before)
+	}
+}
+
 // A bead the lead took over is closed out when they merge its PR by hand,
 // and dropped when they close it without merging.
 func TestE2ETakenOverBeadClosedOutWhenPRCloses(t *testing.T) {
