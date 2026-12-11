@@ -115,9 +115,7 @@ export type LineSnapshot = {
   line: LineRow[];
   outside: LineRow[];
 };
-// version orders the boards: a later read never has a lower one. Of two
-// boards of one version, the settled one is the later.
-export type View = { version: number; settled: boolean; columns: string[]; repos: RepoBeads[] };
+export type View = { revision: number; version: number; settled: boolean; columns: string[]; repos: RepoBeads[] };
 export type DropTarget = { repo: string; id: string; seen: string };
 // version is the board's version from which it shows the move.
 export type Result = { version?: number; message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };

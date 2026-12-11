@@ -17,7 +17,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,6 +92,7 @@ type Server struct {
 
 	deadline time.Duration // of one repo's read
 	running  atomic.Bool
+	revision uint64 // publication sequence of the single refresher
 	// trigger wakes the refresher. It holds one token at most, so a burst
 	// of triggers costs one more read, never a queue of them.
 	trigger chan struct{}
@@ -103,16 +104,15 @@ type Server struct {
 	stored chan struct{}
 }
 
-// snapshot is the board as one refresh read it, never changed once stored.
-// Its beads reflect every write that finished before trigger number version
-// fired. A refresh stores two of the same version: the beads with the goals
-// of the snapshot before, and then, settled, with the goals it read.
+// snapshot is an immutable board publication.
 type snapshot struct {
 	version uint64
 	settled bool
-	body    []byte      // the View, marshalled
-	shown   []byte      // the View's repos, marshalled: what the page shows of it
-	repos   []RepoBeads // what the next refresh keeps of a repo it cannot read
+	body    func() ([]byte, error)
+	shown   []json.RawMessage
+	repos   []RepoBeads
+	encoded []json.RawMessage // cached JSON for repos, including on an error board
+
 }
 
 // New is the board for repos, with a fresh key. page holds index.html and
@@ -300,15 +300,13 @@ func errText(errs ...error) string {
 	return ""
 }
 
-// View is the whole board. Version orders the boards and ties them to the
-// moves: a move's answer carries the version from which the board shows it.
-// Of two boards of one version, the Settled one is the later: it holds the
-// goals that version's refresh read.
+// View is a board publication. Revision orders publications within and across refreshes.
 type View struct {
-	Version uint64      `json:"version"`
-	Settled bool        `json:"settled"`
-	Columns []string    `json:"columns"`
-	Repos   []RepoBeads `json:"repos"`
+	Revision uint64      `json:"revision"`
+	Version  uint64      `json:"version"`
+	Settled  bool        `json:"settled"`
+	Columns  []string    `json:"columns"`
+	Repos    []RepoBeads `json:"repos"`
 }
 
 // Run keeps the board's snapshot fresh until ctx ends: it reads every repo at
@@ -358,76 +356,110 @@ func (s *Server) changed() uint64 {
 	return n
 }
 
-// refresh reads every repo, concurrently and each within the deadline, and
-// stores the result as the next snapshot twice: once every repo's beads are
-// read, and again once every repo's goals are. It stores nothing when the
-// snapshot already covers every trigger, or once ctx has ended.
+// refresh publishes each repo’s beads and goals as their reads finish.
 func (s *Server) refresh(ctx context.Context) {
 	s.mu.Lock()
 	version, prev := s.want, s.snap
 	s.mu.Unlock()
-	if prev != nil && prev.version >= version {
+	if prev != nil && prev.settled && prev.version >= version {
 		return
 	}
 	last := make([]RepoBeads, len(s.names))
 	if prev != nil {
 		copy(last, prev.repos)
+	} else {
+		for i, name := range s.names {
+			last[i] = RepoBeads{Name: name, Goals: []Goal{}, Idle: []string{}, Beads: []pipeline.BoardBead{}}
+		}
 	}
-	repos, settled := make([]RepoBeads, len(s.names)), make([]RepoBeads, len(s.names))
-	var beads, goals sync.WaitGroup
-	beads.Add(len(s.names))
-	for i, n := range s.names {
-		goals.Go(func() {
+	type result struct {
+		index int
+		repo  RepoBeads
+		goals bool
+	}
+	results := make(chan result, 2*len(last))
+	for i, name := range s.names {
+		go func() {
 			ctx, cancel := context.WithTimeout(ctx, s.deadline)
 			defer cancel()
-			b, readGoals := s.repos[n].Read(ctx)
-			repos[i] = withBeads(n, version, b, last[i])
-			beads.Done()
-			settled[i] = withGoals(repos[i], readGoals(ctx))
-		})
+			b, readGoals := s.repos[name].Read(ctx)
+			rb := withBeads(name, version, b, last[i])
+			results <- result{index: i, repo: rb}
+			results <- result{index: i, repo: withGoals(rb, readGoals(ctx)), goals: true}
+		}()
 	}
-	defer goals.Wait()
-	beads.Wait()
-	if ctx.Err() != nil {
-		return
+	repos := slices.Clone(last)
+	encoded := make([]json.RawMessage, len(last))
+	if prev == nil {
+		prev = &snapshot{repos: last}
 	}
-	s.store(&snapshot{version: version, repos: repos}, last)
-	goals.Wait()
-	if ctx.Err() != nil {
-		return
-	}
-	s.store(&snapshot{version: version, settled: true, repos: settled}, last)
-}
-
-// store makes next the snapshot, and its repos the board's. last are the
-// repos as the refresh found them.
-func (s *Server) store(next *snapshot, last []RepoBeads) {
-	var err error
-	if next.shown, err = json.Marshal(next.repos); err != nil {
-		// Say why on every repo rather than show the old board as current,
-		// and keep what was read before for the next refresh.
-		next.repos = last
-		failed := make([]RepoBeads, len(s.names))
-		for i, n := range s.names {
-			failed[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+	copy(encoded, prev.encoded)
+	remaining := 2 * len(last)
+	for {
+		if remaining > 0 {
+			r := <-results
+			queued := len(results)
+			for {
+				old := repos[r.index]
+				if !r.goals || old.Error != r.repo.Error || !slices.Equal(old.Goals, r.repo.Goals) || !slices.Equal(old.Idle, r.repo.Idle) {
+					encoded[r.index] = nil
+				}
+				repos[r.index] = r.repo
+				remaining--
+				if queued == 0 {
+					break
+				}
+				queued--
+				r = <-results
+			}
 		}
-		if next.shown, err = json.Marshal(failed); err != nil {
+		if ctx.Err() == nil {
+			next := &snapshot{version: version, settled: remaining == 0, repos: slices.Clone(repos)}
+			s.store(ctx, next, encoded, prev)
+			prev = next
+		}
+		if remaining == 0 {
 			return
 		}
 	}
-	// The repos are marshalled once, and take the place of the View's.
-	next.body, err = json.Marshal(struct {
+}
+
+func (s *Server) store(ctx context.Context, next *snapshot, encoded []json.RawMessage, prev *snapshot) {
+	for i, r := range next.repos {
+		if encoded[i] != nil {
+			continue
+		}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			next.repos = prev.repos
+			next.encoded = prev.encoded
+			next.shown = make([]json.RawMessage, len(s.names))
+			for j, name := range s.names {
+				failed := RepoBeads{Name: name, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+				next.shown[j], _ = json.Marshal(failed)
+			}
+			break
+		}
+		encoded[i] = raw
+	}
+	if next.shown == nil {
+		next.encoded = slices.Clone(encoded)
+		next.shown = next.encoded
+	}
+	s.revision++
+	view := struct {
 		View
-		Repos json.RawMessage `json:"repos"`
-	}{View{Version: next.version, Settled: next.settled, Columns: pipeline.Columns}, next.shown})
-	if err != nil {
+		Repos []json.RawMessage `json:"repos"`
+	}{View{Revision: s.revision, Version: next.version, Settled: next.settled, Columns: pipeline.Columns}, next.shown}
+	next.body = sync.OnceValues(func() ([]byte, error) { return json.Marshal(view) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
 		return
 	}
-	s.mu.Lock()
 	s.snap = next
 	close(s.stored)
 	s.stored = make(chan struct{})
-	s.mu.Unlock()
 }
 
 // seen is bead id of repo as the snapshot holds it, nil when it holds none.
@@ -473,7 +505,12 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(snap.body)
+	body, err := snap.body()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 // events streams a "changed" for each snapshot of a new version or that
@@ -497,9 +534,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	var sent *snapshot
 	for {
 		snap, next := s.current()
-		if snap != nil && (sent == nil || snap.version != sent.version || !bytes.Equal(snap.shown, sent.shown)) {
+		if snap != nil && (sent == nil || snap.version != sent.version || !slices.EqualFunc(snap.shown, sent.shown, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })) {
 			sent = snap
-			fmt.Fprintf(w, "id: %s\ndata: changed\n\n", strconv.FormatUint(snap.version, 10))
+			fmt.Fprintf(w, "id: %d\ndata: changed\n\n", snap.version)
 			fl.Flush()
 		}
 		select {

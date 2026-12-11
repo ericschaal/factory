@@ -97,3 +97,12 @@ test("only a successful read of the bead's repo clears its mark", () => {
   assert.deepEqual(answeredMany(going, refs, { version: 7, dropped: [k, healthy] }, true, readVersions), kept);
   assert.deepEqual(shown(kept, new Map([["factory", 8], ["org/healthy", 8]])), {});
 });
+
+test("a partial board keeps a move answered before its repo finishes reading", () => {
+  const view = { version: 8, repos: [{ name: "factory", read: 6 }, { name: "fast", read: 8 }] };
+  const versions = () => new Map(view.repos.map(r => [r.name, r.read]));
+  const marks = step({ [k]: { act: "approve" } }, k, { answer: { version: 7 } }, versions());
+  assert.deepEqual(shown(marks, versions()), { [k]: { act: "approve", version: 7 } });
+  view.repos[0].read = view.version;
+  assert.deepEqual(shown(marks, versions()), {});
+});
