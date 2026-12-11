@@ -9,13 +9,14 @@
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
-  import type { Act, Step } from "./pending";
+  import { inFlight, label, type Act, type Mark, type Step } from "./pending";
   import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
   let {
     repo,
     id,
+    mark,
     onBoard,
     beads,
     onopen,
@@ -25,6 +26,7 @@
   }: {
     repo: string;
     id: string;
+    mark: Mark | undefined;
     // The bead as the board last read it, absent when the board does not
     // show it.
     onBoard: Bead | undefined;
@@ -42,9 +44,13 @@
   let reading = $state(false);
   // While a move is out the controls wait.
   let pending = $state<Act | "retry" | "parkPlan" | null>(null);
-  const busy = $derived(pending !== null);
+  const cardPending = $derived(pending === null ? inFlight(mark) : null);
+  const shownPending = $derived(pending ?? cardPending);
+  const busy = $derived(shownPending !== null);
+  const cardProgress = $derived(cardPending === "send" ? "Sending answer…" : cardPending ? label({ act: cardPending }).text : "");
   let refused = $state("");
 
+  let dropNeedsRefresh = $state(false);
   let mergedHistory = $state<Entry[] | null>(null);
   let commentsState = $state<"loading" | "loaded" | "failed" | "retrying">("loading");
   const history = $derived(
@@ -88,6 +94,7 @@
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
+      dropNeedsRefresh = false;
       failed = "";
       // Wait for details before issuing another bd read against embedded Dolt.
       void readComments(signal);
@@ -105,6 +112,19 @@
 
   $effect(() => {
     if (rereads(untrack(() => d), onBoard)) untrack(read);
+  });
+
+  let previousCardMove: Act | null = null;
+  $effect(() => {
+    const answered = previousCardMove !== null && cardPending === null && (!mark || !("refused" in mark));
+    const clearedDrop = previousCardMove === "drop" && !mark;
+    previousCardMove = cardPending;
+    if (clearedDrop) dropNeedsRefresh = true;
+    if (answered && !clearedDrop) {
+      refused = "";
+      untrack(reset);
+    }
+    if (answered) untrack(read);
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -137,6 +157,7 @@
   // The controls wait for the move only: the bead is read again, and the
   // board shows the move, in the background.
   async function act(what: Act | "retry" | "parkPlan", move: () => Promise<Result>) {
+    if (busy || (what === "drop" && dropNeedsRefresh)) return;
     pending = what;
     refused = "";
     onmove({ act: what === "retry" ? "send" : what === "parkPlan" ? "later" : what });
@@ -213,6 +234,16 @@
 
   // The panel is keyed by its bead, so it mounts again for each one opened.
   let closer = $state<HTMLButtonElement>();
+  let detailRetry = $state<HTMLButtonElement>();
+  const cardProgressId = $props.id();
+
+  function confirmationReturn(what: "drop" | "deny") {
+    const opener = what === "deny" ? denyButton : dropButton;
+    if (opener && !opener.disabled) return opener;
+    if (detailRetry && !detailRetry.disabled) return detailRetry;
+    return closer;
+  }
+
   onMount(() => closer?.focus());
 
   function keydown(e: KeyboardEvent) {
@@ -239,12 +270,13 @@
     bind:this={confirm}
     message={`This drops “${bead.title}” and stops all work on it.`}
     label={what === "deny" ? "Deny" : "Drop bead"}
-    loading={pending === what}
+    loading={shownPending === what}
     disabled={busy}
+    confirmDisabled={what === "drop" && dropNeedsRefresh}
     error={refused}
     onconfirm={() => act(what, () => drop(repo, bead))}
     oncancel={() => { confirming = null; refused = ""; }}
-    opener={() => what === "deny" ? denyButton : dropButton}
+    opener={() => confirmationReturn(what)}
   />
 {/snippet}
 
@@ -294,7 +326,7 @@
     {@render covered(d)}
     {#if alert && refused}<p class="bad" role="alert">{refused}</p>{/if}
     <div class="actions">
-      <Button variant={d.needs ? "primary" : "secondary"} loading={pending === "queue"} disabled={busy} onclick={() => act("queue", () => queue(repo, id, d.hash ?? ""))}>Queue it</Button>
+      <Button variant={d.needs ? "primary" : "secondary"} loading={shownPending === "queue"} disabled={busy} onclick={() => act("queue", () => queue(repo, id, d.hash ?? ""))}>Queue it</Button>
     </div>
   </section>
 {/snippet}
@@ -317,13 +349,20 @@
   </div>
 {/snippet}
 
+<p id={cardProgressId} class="sr" role="status">{cardProgress}</p>
 <aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
       {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
     </span>
-    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close">✕</Button>
+    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close" aria-describedby={cardProgress ? cardProgressId : undefined}>✕</Button>
   </div>
+
+  {#if cardPending}
+    <p class="status card-progress" aria-hidden="true"><span class="spin"></span>
+      {cardProgress}
+    </p>
+  {/if}
 
   {#if !view.acts && view.bead}
     {@const b = view.bead}
@@ -342,7 +381,7 @@
   {#if failed}
     <div class="read-error bad">
       <span role="alert">Could not read {id}: {failed}</span>
-      <button class="is-secondary" type="button" disabled={reading} onclick={read}>Retry</button>
+      <button class="is-secondary" type="button" bind:this={detailRetry} disabled={busy || reading} onclick={read}>Retry</button>
     </div>
   {/if}
 
@@ -381,7 +420,7 @@
           <textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do"></textarea>
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions"><Button loading={pending === "send"} disabled={busy || !canAnswer} onclick={sendAnswer}>Send answer</Button></div>
+        <div class="actions"><Button loading={shownPending === "send"} disabled={busy || !canAnswer} onclick={sendAnswer}>Send answer</Button></div>
       </section>
     {:else if d.replanning}
       <section class="act">
@@ -399,7 +438,7 @@
         {/if}
         {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
         <div class="actions">
-          <Button variant="secondary" loading={pending === "takeBack"} disabled={busy} onclick={() => act("takeBack", () => takeBack(repo, id))}>
+          <Button variant="secondary" loading={shownPending === "takeBack"} disabled={busy} onclick={() => act("takeBack", () => takeBack(repo, id))}>
             Take it back
           </Button>
         </div>
@@ -412,7 +451,7 @@
           <p class="lede">{d.replanFailed}</p>
           {#if refused && !again}<p class="bad" role="alert">{refused}</p>{/if}
           <div class="actions">
-            <Button loading={pending === "retry"} disabled={busy} onclick={() => d && act("retry", () => replan(repo, d!, [], ""))}>Try again</Button>
+            <Button loading={shownPending === "retry"} disabled={busy} onclick={() => d && act("retry", () => replan(repo, d!, [], ""))}>Try again</Button>
             {#if !again}<Button variant="quiet" disabled={busy} onclick={() => (again = true)}>Answer again</Button>{/if}
           </div>
           {#if again}
@@ -448,8 +487,8 @@
           <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
           {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
           <div class="actions">
-            <Button loading={pending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
-            <Button variant="quiet" bind:element={denyButton} disabled={busy || confirming !== null} onclick={() => askToDrop("deny")}>Deny</Button>
+            <Button loading={shownPending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
+            <Button variant="quiet" bind:element={denyButton} loading={shownPending === "deny"} disabled={busy || confirming !== null} onclick={() => askToDrop("deny")}>Deny</Button>
           </div>
         {/if}
       </section>
@@ -506,14 +545,18 @@
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
         {#if d.canLater && !confirming}
-          <Button variant="quiet" loading={pending === "later"} disabled={busy} onclick={() => d && act("later", () => later(repo, id, d!.hash ?? ""))}>Not now</Button>
+          <Button variant="quiet" loading={shownPending === "later"} disabled={busy} onclick={() => d && act("later", () => later(repo, id, d!.hash ?? ""))}>Not now</Button>
         {/if}
         {#if confirming === "drop"}
           {@render dropConfirm("drop", d)}
         {:else if !confirming}
-          <Button variant="quiet" bind:element={dropButton} disabled={busy} onclick={() => askToDrop("drop")}>Drop this bead</Button>
+          <Button variant="quiet" bind:element={dropButton} disabled={busy || dropNeedsRefresh} onclick={() => askToDrop("drop")}>Drop this bead</Button>
         {/if}
       </div>
     {/if}
   {/if}
 </aside>
+
+<style>
+  .panel:has(:global(button.loading)) .card-progress { display: none; }
+</style>

@@ -318,6 +318,16 @@ func (c *Client) Delete(ctx context.Context, actor string, ids ...string) error 
 
 // File files a bead from a spec and returns its id.
 func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error) {
+	if !s.Source.Known() || s.Source == beadtype.ByHand {
+		return "", fmt.Errorf("file %q: invalid source %q", s.Title, s.Source)
+	}
+	for _, l := range s.Labels {
+		for label := range strings.SplitSeq(l, ",") {
+			if strings.HasPrefix(strings.TrimSpace(label), beadtype.SourcePrefix) {
+				return "", fmt.Errorf("file %q: invalid label %q", s.Title, l)
+			}
+		}
+	}
 	args := []string{"--actor", actor, "create", "--title", s.Title, "--silent", "--priority", strconv.Itoa(s.Priority)}
 	for _, kv := range [][2]string{{"--type", s.Type}, {"--description", s.Description}, {"--acceptance", s.Acceptance},
 		{"--design", s.Design}, {"--parent", s.Parent}, {"--status", s.Status}} {
@@ -325,9 +335,7 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 			args = append(args, kv[0], kv[1])
 		}
 	}
-	if len(s.Labels) > 0 {
-		args = append(args, "--labels", strings.Join(s.Labels, ","))
-	}
+	args = append(args, "--labels", strings.Join(s.FiledLabels(), ","))
 	if len(s.Deps) > 0 {
 		args = append(args, "--deps", strings.Join(s.Deps, ","))
 	}

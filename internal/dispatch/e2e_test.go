@@ -3127,6 +3127,9 @@ func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
 	var titles []string
 	for _, b := range all {
 		if strings.HasPrefix(b.Title, "Rename the helper") {
+			if !b.Has(beadtype.SourceLabel(beadtype.FollowUp)) {
+				t.Errorf("%s labels %v", b.ID, b.Labels)
+			}
 			titles = append(titles, b.Title)
 		}
 	}
