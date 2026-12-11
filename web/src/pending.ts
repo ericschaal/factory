@@ -29,37 +29,38 @@ function without(marks: Marks, key: string): Marks {
   return rest;
 }
 
-// The marks after a step of the move on key, with the board shown at
-// version shown. An answer the shown board already reflects clears the mark,
-// as does one without a version, so a mark never outlives its move. The page
-// never moves the bead itself: the board does.
-export function step(marks: Marks, key: string, s: Step, shown: number): Marks {
+type ReadVersions = ReadonlyMap<string, number>;
+
+function reflects(key: string, version: number, reads: ReadVersions): boolean {
+  const read = reads.get(key.slice(0, key.lastIndexOf("/")));
+  return read !== undefined && read >= version;
+}
+
+export function step(marks: Marks, key: string, s: Step, reads: ReadVersions): Marks {
   if ("act" in s) return { ...marks, [key]: { act: s.act } };
   const m = marks[key];
   if (!m || !("act" in m) || m.version !== undefined) return marks;
   if ("failed" in s) return { ...marks, [key]: { refused: s.failed } };
   const r = s.answer;
   if (r.error) return { ...marks, [key]: { refused: r.error } };
-  if (r.version === undefined || r.version <= shown) return without(marks, key);
+  if (r.version === undefined || reflects(key, r.version, reads)) return without(marks, key);
   return { ...marks, [key]: { act: m.act, version: r.version } };
 }
 
 // The marks after a bulk drop of refs answers: a bead it did not drop loses
 // its mark, as on an error, and the banner says why. The server names each
 // dropped bead by its id, or by repo/id when it serves many repos.
-export function answeredMany(marks: Marks, refs: { repo: string; id: string }[], r: Result, many: boolean, shown: number): Marks {
+export function answeredMany(marks: Marks, refs: { repo: string; id: string }[], r: Result, many: boolean, reads: ReadVersions): Marks {
   const dropped = new Set(r.dropped ?? []);
   for (const ref of refs) {
     const key = markKey(ref.repo, ref.id);
-    marks = !r.error && dropped.has(many ? key : ref.id) ? step(marks, key, { answer: r }, shown) : clear(marks, key);
+    marks = !r.error && dropped.has(many ? key : ref.id) ? step(marks, key, { answer: r }, reads) : clear(marks, key);
   }
   return marks;
 }
 
-// The marks once a board at version is shown: the answered moves it shows
-// are cleared.
-export function shown(marks: Marks, version: number): Marks {
-  const keep = Object.entries(marks).filter(([, m]) => !("act" in m) || m.version === undefined || m.version > version);
+export function shown(marks: Marks, reads: ReadVersions): Marks {
+  const keep = Object.entries(marks).filter(([key, m]) => !("act" in m) || m.version === undefined || !reflects(key, m.version, reads));
   return keep.length === Object.keys(marks).length ? marks : Object.fromEntries(keep);
 }
 

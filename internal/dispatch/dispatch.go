@@ -324,6 +324,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		return nil // stopped while waiting
 	}
 	d.migrateLater(ctx)
+	d.clearClosedLeftovers(ctx)
 	replies := d.Notifier.Replies(ctx)
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()

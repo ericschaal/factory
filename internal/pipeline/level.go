@@ -124,8 +124,8 @@ func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time
 		}
 		if all[i].Status != beadtype.StatusClosed {
 			w.open = true
-		} else if c := all[i].Closed(); c.After(w.lastClosed) {
-			w.lastClosed = c
+		} else if at := closedAt(&all[i]); at.After(w.lastClosed) {
+			w.lastClosed = at
 		}
 	}
 	var idle []contract.Goal
@@ -137,6 +137,16 @@ func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time
 		idle = append(idle, g)
 	}
 	return idle
+}
+
+// closedAt is when closed bead b closed. A write after the close moves its
+// last update (the dispatcher's sweep of closed beads does), so that stands
+// in only for a bead whose close bd did not date.
+func closedAt(b *beadtype.Bead) time.Time {
+	if b.ClosedAt.IsZero() {
+		return b.UpdatedAt
+	}
+	return b.ClosedAt
 }
 
 // WithoutGoal is brief with goal id removed, the others in their order, so

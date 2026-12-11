@@ -220,6 +220,7 @@ type Snapshot struct {
 // asked whether they are done (Snapshot.Idle).
 type RepoBeads struct {
 	Name  string                 `json:"name"`
+	Read  uint64                 `json:"read"`
 	Goals []Goal                 `json:"goals"`
 	Idle  []string               `json:"idle"`
 	Beads []pipeline.BoardBead   `json:"beads"`
@@ -235,15 +236,16 @@ type Goal struct {
 
 // read reads repo r's beads and brief. What it cannot read it takes from
 // last, the repo as it was last read, and says why.
-func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
+func read(ctx context.Context, r Repo, version uint64, last RepoBeads) RepoBeads {
 	snap := r.Read(ctx)
-	rb := RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads, Line: snap.Line}
+	rb := RepoBeads{Name: r.Name(), Read: version, Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads, Line: snap.Line}
 	beadsErr, briefErr, idleErr := snap.BeadsErr, snap.BriefErr, snap.IdleErr
 	if err := errors.Join(beadsErr, briefErr, idleErr); err != nil {
 		rb.Error = err.Error()
 	}
 	if beadsErr != nil {
 		rb.Beads = last.Beads
+		rb.Read = last.Read
 	}
 	if rb.Beads == nil {
 		rb.Beads = []pipeline.BoardBead{}
@@ -338,7 +340,7 @@ func (s *Server) refresh(ctx context.Context) {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, s.deadline)
 			defer cancel()
-			v.Repos[i] = read(ctx, s.repos[n], last[i])
+			v.Repos[i] = read(ctx, s.repos[n], version, last[i])
 		})
 	}
 	wg.Wait()
