@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Question } from "./api.ts";
-import { cardAct, intro, prLabel, type CardAct } from "./card.ts";
+import { cardAct, cardMeta, intro, kind, prLabel, type CardAct } from "./card.ts";
 
 const bead = (over: Partial<Bead> = {}): Bead => ({
   id: "b-1",
@@ -68,5 +68,31 @@ test("prLabel", async (t) => {
   ];
   for (const [name, url, want] of cases) {
     await t.test(name, () => assert.equal(prLabel(url), want));
+  }
+});
+
+test("kind", async (t) => {
+  const cases: [string, ReturnType<typeof kind>][] = [
+    ["bug", "Fix"],
+    ["feature", "Feature"],
+    ["task", "Improve"],
+    ["chore", "Improve"],
+    ["epic", undefined],
+  ];
+  for (const [type, want] of cases) {
+    await t.test(type, () => assert.equal(kind(type), want));
+  }
+});
+
+test("cardMeta", async (t) => {
+  const cases: [string, Bead, { text: string; urgent: boolean }][] = [
+    ["a bug", bead({ type: "bug", priority: 3 }), { text: "P3 · Fix", urgent: false }],
+    ["a task serving a goal", bead({ goal: "faster-builds" }), { text: "P2 · Improve · faster-builds", urgent: false }],
+    ["an epic", bead({ type: "epic", goal: "faster-builds" }), { text: "P2 · faster-builds", urgent: false }],
+    ["an urgent bug", bead({ type: "bug", priority: 1, urgent: true }), { text: "P1 · Fix", urgent: true }],
+    ["an urgent bug, done", bead({ type: "bug", priority: 1, urgent: true, column: "done" }), { text: "P1 · Fix", urgent: true }],
+  ];
+  for (const [name, b, want] of cases) {
+    await t.test(name, () => assert.deepEqual(cardMeta(b), want));
   }
 });
