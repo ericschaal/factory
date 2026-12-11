@@ -5,6 +5,18 @@ export function revision(onBoard: Bead | undefined): string {
   return onBoard ? `${onBoard.updated} ${onBoard.seen ?? ""}` : "";
 }
 
+// Whether the board has the bead at the update time and content hash the
+// panel's read shows.
+export function sameRevision(shown: Detail, onBoard: Bead): boolean {
+  return onBoard.updated === shown.updated && (!onBoard.seen || onBoard.seen === shown.hash);
+}
+
+// Whether the bead's drop failed: the dispatcher records that without changing
+// the bead, so the board's entry, when at the read's revision, is the newer.
+export function dropFailed(shown: Detail, onBoard: Bead | undefined): boolean {
+  return onBoard && sameRevision(shown, onBoard) ? !!onBoard.dropFailed : !!shown.dropFailed;
+}
+
 // Whether the panel reads its bead again after a board reload: when it has
 // shown nothing yet, or the board has the bead at another update time or
 // content hash than the panel last read; but not while a read started at the
@@ -13,7 +25,7 @@ export function rereads(shown: Detail | null, onBoard: Bead | undefined, pending
   if (pending !== null && pending === revision(onBoard)) return false;
   if (!shown) return true;
   if (!onBoard) return false;
-  return onBoard.updated !== shown.updated || (!!onBoard.seen && onBoard.seen !== shown.hash);
+  return !sameRevision(shown, onBoard);
 }
 
 export type Shown =

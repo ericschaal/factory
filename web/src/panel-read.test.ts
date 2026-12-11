@@ -31,7 +31,8 @@ function fakeFetch(t: TestContext) {
     }),
   );
   const reads = () => calls.filter((c) => c.path.startsWith("/api/bead?"));
-  return { calls, reads };
+  const commentReads = () => calls.filter((c) => c.path.startsWith("/api/bead/comments?"));
+  return { calls, reads, commentReads };
 }
 
 async function settle() {
@@ -255,4 +256,71 @@ test("a move sent before the panel closes still reports, without reading the clo
   assert.deepEqual(said, [["Set aside", false]]);
   assert.deepEqual(moves, [{ act: "later" }, { answer: { version: 7, message: "Set aside" } }]);
   assert.equal(reads().length, 1);
+});
+
+test("Retry comments after a timed-out refresh reads them with a fresh signal", async (t) => {
+  const { reads, commentReads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  reads()[0].answer(Response.json(detail("a")));
+  await settle();
+  assert.equal(commentReads().length, 1);
+
+  // A newer revision's read cancels the comments, then times out.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  h.refresh(entry("a", { updated: "2026-12-08T11:00:00Z" }));
+  flushSync();
+  assert.equal(commentReads()[0].signal?.aborted, true);
+  t.mock.timers.tick(readDeadline);
+  t.mock.timers.reset();
+  await settle();
+  assert.match(alert(), /no answer/);
+
+  const retry = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("Retry comments"))!;
+  assert.equal(retry.disabled, false);
+  retry.click();
+  flushSync();
+  assert.equal(commentReads().length, 2);
+  const again = commentReads()[1];
+  assert.equal(again.signal?.aborted, false);
+  again.answer(Response.json([{ time: "2026-12-08T10:30:00Z", who: "lead", what: "comment", detail: "Looks right" }]));
+  await settle();
+  assert.match(text(), /Looks right/);
+});
+
+test("closing the panel cancels a comments retry", async (t) => {
+  const { reads, commentReads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  reads()[0].answer(Response.json(detail("a")));
+  await settle();
+  commentReads()[0].answer(Response.json({ error: "bd is busy" }, { status: 500 }));
+  await settle();
+  Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("Retry comments"))!.click();
+  flushSync();
+  const retry = commentReads()[1];
+  assert.equal(retry.signal?.aborted, false);
+
+  h.close();
+  flushSync();
+  assert.equal(retry.signal?.aborted, true);
+});
+
+test("a drop failure on the board shows over an older read at the same revision", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a", { dropping: true }));
+  flushSync();
+  h.refresh(entry("a", { dropping: true, dropFailed: true }));
+  flushSync();
+  assert.equal(reads().length, 1);
+  reads()[0].answer(Response.json(detail("a", { dropping: true })));
+  await settle();
+  assert.match(text(), /The drop failed/);
+  assert.doesNotMatch(text(), /Being dropped/);
 });

@@ -8,7 +8,7 @@
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
-  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
+  import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import type { Act, Step } from "./pending";
   import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
@@ -52,38 +52,45 @@
   );
   const loadingHistory = $derived(commentsState === "retrying" || (mergedHistory === null && commentsState === "loading"));
 
-  // The latest read, which its comments share, and the board revision it
-  // started at. A newer read, or closing the panel, aborts it silently; one
-  // past its deadline aborts with an error the panel shows.
+  // The latest detail read and the board revision it started at, and the
+  // latest comments read. A newer read, or closing the panel, aborts them
+  // silently; a detail read past its deadline aborts with an error the panel
+  // shows.
   let active: AbortController | undefined;
   let activeFor = "";
+  let commentsRead: AbortController | undefined;
   let closed = false;
   onDestroy(() => {
     closed = true;
-    const c = active;
-    active = undefined;
-    c?.abort();
+    const reads = [active, commentsRead];
+    active = commentsRead = undefined;
+    for (const c of reads) c?.abort();
   });
 
-  async function readComments(signal: AbortSignal, pending: "loading" | "retrying" = "loading") {
+  async function readComments(pending: "loading" | "retrying" = "loading") {
+    commentsRead?.abort();
+    const mine = new AbortController();
+    commentsRead = mine;
     commentsState = pending;
     try {
-      const entries = await comments(repo, id, signal);
-      if (signal.aborted) return;
+      const entries = await comments(repo, id, mine.signal);
+      if (commentsRead !== mine) return;
       mergedHistory = entries;
       commentsState = "loaded";
     } catch {
-      if (!signal.aborted) commentsState = "failed";
+      if (commentsRead === mine) commentsState = "failed";
     }
   }
 
   function retryComments() {
-    if (active && !active.signal.aborted && !reading && commentsState === "failed") void readComments(active.signal, "retrying");
+    if (!closed && !reading && commentsState === "failed") void readComments("retrying");
   }
 
   async function read() {
     if (closed) return;
     active?.abort();
+    commentsRead?.abort();
+    commentsRead = undefined;
     const mine = new AbortController();
     active = mine;
     activeFor = revision(untrack(() => onBoard));
@@ -98,7 +105,7 @@
       d = x;
       failed = "";
       // Wait for details before issuing another bd read against embedded Dolt.
-      void readComments(mine.signal);
+      void readComments();
     } catch (e) {
       if (active === mine) {
         failed = String(mine.signal.aborted ? mine.signal.reason : e);
@@ -376,7 +383,7 @@
     {/if}
 
     {#if d.dropping}
-      <p class="status">{d.dropFailed ? "The drop failed; the factory tries it again each tick" : "Being dropped"}</p>
+      <p class="status">{dropFailed(d, onBoard) ? "The drop failed; the factory tries it again each tick" : "Being dropped"}</p>
     {:else if d.waiting}
       <section class="act tone-alarm">
         {#if d.question}

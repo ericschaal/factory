@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { escapeKey, links, plannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown, type Escape, type Shown } from "./panel.ts";
+import { dropFailed, escapeKey, links, plannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown, type Escape, type Shown } from "./panel.ts";
 import { headerFacts } from "./card.ts";
 
 const base = {
@@ -111,5 +111,19 @@ test("links", async (t) => {
   ];
   for (const [name, d, b, want] of cases) {
     await t.test(name, () => assert.deepEqual(links(d, b), { id: d.id, title: d.title, ...want }));
+  }
+});
+
+test("dropFailed", async (t) => {
+  const dropping: Detail = { ...detail, dropping: true };
+  const cases: [string, Detail, Bead | undefined, boolean][] = [
+    ["the board's failure at the read's revision", dropping, onBoard({ seen: "h1", dropping: true, dropFailed: true }), true],
+    ["the board's failure, no hash on the board", dropping, onBoard({ dropping: true, dropFailed: true }), true],
+    ["the board at another revision", dropping, onBoard({ updated: "2026-12-08T11:00:00Z", dropFailed: true }), false],
+    ["off the board, the read's", { ...dropping, dropFailed: true }, undefined, true],
+    ["the board has it still being dropped", { ...dropping, dropFailed: true }, onBoard({ dropping: true }), false],
+  ];
+  for (const [name, d, b, want] of cases) {
+    await t.test(name, () => assert.equal(dropFailed(d, b), want));
   }
 });
