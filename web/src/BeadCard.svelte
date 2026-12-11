@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Bead } from "./api";
-  import { prLabel } from "./card";
+  import { cardMeta, prLabel } from "./card";
   import { dependencyText, relationLabels, stageTracker, waitsOnText, type BeadLookup, type Relation } from "./graph";
   import StageTracker from "./StageTracker.svelte";
   import { label, type Mark } from "./pending";
@@ -41,12 +41,13 @@
   const unlocks = $derived(bead.unlocks ?? []);
   const waits = $derived(waitsOnText(waitsOn, beads));
   const blocked = $derived(waiting && waitsOn.length > 0);
-  const meta = $derived(done ? "" : bead.goal ? `P${bead.priority} · ${bead.goal}` : `P${bead.priority}`);
+  const meta = $derived(cardMeta(bead));
   const ariaLabel = $derived(
     [
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
-      meta,
+      meta.text,
+      meta.urgent ? "Urgent" : "",
       relation && relationLabels[relation],
       signal,
       tracker?.label,
@@ -58,7 +59,7 @@
   );
 </script>
 
-<!-- A tile is the title, its priority and goal, one signal, its build bar or dependency cues: the rest is in the panel. -->
+<!-- A tile is the title, its priority, kind, urgency and goal, one signal, its build bar or dependency cues: the rest is in the panel. -->
 <div
   class="bead tone-{bead.tone ?? 'quiet'}"
   class:needs={bead.needs}
@@ -79,18 +80,17 @@
     <span class="title">{bead.title}</span>
     {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
   </span>
-  {#if meta || signal || (waiting && unlocks.length)}
-    <span class="foot">
-      {#if meta}<span class="meta">{meta}</span>{/if}
-      {#if pr && pullNumber}
-        <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
-      {/if}
-      {#if marked}
-        <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
-      {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
-      {#if waiting && unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
-    </span>
-  {/if}
+  <span class="foot">
+    <span class="meta">{meta.text}</span>
+    {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
+    {#if pr && pullNumber}
+      <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
+    {/if}
+    {#if marked}
+      <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
+    {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
+    {#if waiting && unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
+  </span>
   {#if tracker}<StageTracker {tracker} />{/if}
   {#if blocked}
     <span class="dep waits" title={waitsOn.map((r) => dependencyText(r, beads)).join(", ")}>

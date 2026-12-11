@@ -157,12 +157,8 @@ plan's schema says what each field holds; on top of that:
 
 ## Risks
 
-Name every risk a bead needs, from the fixed list in the schema: the rules
-the agents follow, CI workflows (anything under `.github/`), stored data or
-a stored format, a new or upgraded dependency, security, deleting data, and
-design (a drift from the product brief's goals, or a restructure no goal
-covers). A bead that names one
-waits for the lead's yes, which allows exactly those. The reviewer names the risks
+Name every risk a bead needs from the fixed definitions in the schema.
+A bead that names one waits for the lead's yes, which allows exactly those. The reviewer names the risks
 the finished change carries, so a missing one stops the work before merge
 and waits for the lead.
 

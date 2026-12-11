@@ -1,0 +1,12 @@
+diff --git a/internal/pipeline/review.go b/internal/pipeline/review.go
+--- a/internal/pipeline/review.go
++++ b/internal/pipeline/review.go
+@@ -135,7 +135,7 @@
+ func Allowed(in contract.ReviewInput, covered []contract.Covered) []string {
+ 	out := slices.Clone(in.Allowed)
+ 	for _, c := range covered {
+-		if in.Goal != nil && in.Goal.Says(c.Quote) {
++		if in.Goal != nil && in.Goal.ID != "" && in.Goal.Says(c.Quote) {
+ 			out = append(out, string(c.Risk))
+ 		}
+ 	}

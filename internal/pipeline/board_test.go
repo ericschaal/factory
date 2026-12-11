@@ -527,6 +527,25 @@ func TestBoardGoal(t *testing.T) {
 	}
 }
 
+func TestBoardUrgent(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		labels []string
+		want   bool
+	}{
+		{"rated urgent", []string{UrgentYes}, true},
+		{"rated not urgent", []string{UrgentNo}, false},
+		{"not rated", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := beadtype.Bead{ID: "b-1", Status: "open", Labels: tt.labels}
+			if got := Board(&b, ColShaping, time.Time{}).Urgent; got != tt.want {
+				t.Errorf("Urgent = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildStage(t *testing.T) {
 	for _, tt := range []struct {
 		name string
