@@ -1,10 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answeredMany, clear, dismiss, label, markKey, shown, step, type Marks, type Step } from "./pending.ts";
+import { answeredMany, clear, dismiss, inFlight, label, markKey, shown, step, type Act, type Mark, type Marks, type Step } from "./pending.ts";
 
 const k = markKey("factory", "b-1");
 const other = markKey("factory", "b-2");
 const reads = (version: number) => new Map([["factory", version]]);
+
+test("inFlight", async (t) => {
+  const cases: [string, Mark | undefined, Act | null][] = [
+    ["move out", { act: "approve" }, "approve"],
+    ["refused", { refused: "it changed" }, null],
+    ["answered", { act: "approve", version: 0 }, null],
+    ["no mark", undefined, null],
+  ];
+  for (const [name, mark, want] of cases) {
+    await t.test(name, () => assert.equal(inFlight(mark), want));
+  }
+});
 
 test("step", async (t) => {
   const cases: [string, Marks, Step, number, Marks][] = [

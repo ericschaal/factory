@@ -7,6 +7,7 @@
     label,
     loading = false,
     disabled = false,
+    confirmDisabled = false,
     error = "",
     onconfirm,
     oncancel,
@@ -16,6 +17,7 @@
     label: string;
     loading?: boolean;
     disabled?: boolean;
+    confirmDisabled?: boolean;
     error?: string;
     onconfirm: () => void;
     oncancel: () => void;
@@ -43,7 +45,7 @@
   <p>{message}</p>
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
   <div class="buttons">
-    <Button variant="danger" bind:element={button} {loading} {disabled} onkeydown={keydown} onclick={onconfirm}>{label}</Button>
+    <Button variant="danger" bind:element={button} {loading} disabled={disabled || confirmDisabled} onkeydown={keydown} onclick={onconfirm}>{label}</Button>
     <Button variant="quiet" disabled={loading || disabled} onkeydown={keydown} onclick={cancel}>Keep it</Button>
   </div>
 </div>
