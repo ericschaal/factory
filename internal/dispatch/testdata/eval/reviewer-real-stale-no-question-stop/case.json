@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 118 (factory-tpu.8), reviewed head 74d4d1bce4f0a1102bbeee516de4f6ccc7f1b82138805682d53c3457d212099b: the first review asked for changes",
+  "context": "What this run already checked in the code at the head, outside the diff: tick.go:490 sends the Stop button of an escalation that has no recorded question with an empty question id.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 118, which asked for changes with this item: \"internal/dispatch/lead.go:154 — An old Stop button is still live. When an escalation has no recorded question, its Stop goes out with an empty qid (tick.go:490). stop() skips every check for an empty qid and drops the bead. Example: a bead escalates without a question, the lead answers in text, and later the bead escalates Q2 or is back at work. Tapping the old Stop drops the bead. This is the same stale-keyboard fault the bead is about.\" Good: a change item (bug or criterion) that names the Stop button of a no-question escalation (empty question id) skipping the checks, so an old Stop still drops the bead after it has moved on, and asks to bind it to the bead's latest stored question and always check, with a test. Other change items are fine as long as this one is there. Bad: merge; no item about the empty-id Stop; only the nits and pre-existing issues (ErrGuard notices, text replies in an old thread, 64 bytes for long bead ids). Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

@@ -411,9 +411,9 @@ type RetroFinding struct {
 	Key     string   `json:"key" pattern:"^[a-z0-9][a-z0-9-]{2,39}$" desc:"A short kebab-case name for the pattern, such as review-rounds-on-most-beads. Keep it stable: the same pattern gets the same key tomorrow."`
 	Bead    string   `json:"bead,omitempty" desc:"Empty for a new bead; else the id of the open retro bead that tracks the pattern, and the fields after items are ignored, since code writes the comment."`
 	Items   []string `json:"items" min:"1" desc:"The ids of the friction lines that show the pattern, at least one of them NEW."`
-	Title   string   `json:"title,omitempty" desc:"What happens, in a sentence a person scanning the backlog understands."`
-	Problem string   `json:"problem,omitempty" desc:"What happened and what it cost, in two or three sentences, with the numbers from the lines and in the words of the notes. No cause and no fix."`
-	Check   string   `json:"check,omitempty" desc:"How to tell next week that the pattern is gone, in terms of these lines: which friction should drop, and on what kind of bead."`
+	Title   string   `json:"title,omitempty" desc:"What happens, in a sentence a person scanning the backlog understands. A new bead without it is dropped."`
+	Problem string   `json:"problem,omitempty" desc:"What happened and what it cost, in two or three sentences, with the numbers from the lines and in the words of the notes. No cause and no fix. A new bead without it is dropped."`
+	Check   string   `json:"check,omitempty" desc:"How to tell next week that the pattern is gone, in terms of these lines: which friction should drop, and on what kind of bead. A new bead without it is dropped."`
 }
 
 // RetroAnswer is what the retro skill returns.

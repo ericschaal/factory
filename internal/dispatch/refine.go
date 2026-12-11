@@ -11,7 +11,6 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -264,7 +263,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 			}
 			continue
 		}
-		cur, u, outdated := d.move(ctx, r, clock, id, brief[m.ID].Hash, m, model, session)
+		cur, u, outdated := d.move(ctx, r, clock, id, brief[m.ID], m, model, session)
 		if cur == nil {
 			rw.outdated = rw.outdated || outdated
 			skipped++
@@ -276,7 +275,11 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		if m.Spec != nil {
 			title = m.Spec.Title
 		}
-		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: events.RefineMove, Run: id, Detail: m.Action + ": " + oneLine(m.Reason, 200)})
+		detail := m.Action + ": " + oneLine(m.Reason, 200)
+		if cur.Has(pipeline.QueueRequest) && slices.Contains(u.Remove, pipeline.QueueRequest) {
+			detail += pipeline.RequestCleared
+		}
+		_ = r.Log.Add(events.Event{Bead: m.ID, Title: title, Event: events.RefineMove, Run: id, Detail: detail})
 		if m.Action == "ready" {
 			ready = append(ready, fmt.Sprintf("%s (%s)", title, m.ID))
 		}
@@ -350,12 +353,13 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	return w, true
 }
 
-// move writes refinement move m of round run on a bead the brief showed with
-// hash shown, in one guarded write while the bead is still as shown, and
-// holds the repo's Backlog lock from the read to the write. It returns the
-// bead as it read it and the update it wrote, nil when it wrote nothing, and
-// whether that was because the bead had changed.
-func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, run, shown string, m contract.Move, model, session string) (*beads.Bead, beads.Update, bool) {
+// move writes refinement move m of round run on a bead the brief showed as
+// shown, in one guarded write while the bead is still as shown, and holds
+// the repo's Backlog lock from the read to the write. A move the move table
+// refuses is logged and writes nothing. It returns the bead as it read it
+// and the update it wrote, nil when it wrote nothing, and whether that was
+// because the bead had changed.
+func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, run string, shown contract.BacklogBead, m contract.Move, model, session string) (*beads.Bead, beads.Update, bool) {
 	unlock, err := r.lockBacklog()
 	if err != nil {
 		d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
@@ -363,10 +367,14 @@ func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, 
 	}
 	defer unlock()
 	cur, s, err := r.read(ctx, m.ID)
-	if err != nil || pipeline.Hash(cur) != shown {
+	if err != nil || pipeline.Hash(cur) != shown.Hash {
 		return nil, beads.Update{}, err == nil
 	}
-	u := refineUpdate(cur, m)
+	u, s, err := refineUpdate(cur, s, m, shown.Closable)
+	if err != nil {
+		d.logf("%s %s: refinement %s skipped: %v", r.Name, m.ID, m.Action, err)
+		return nil, beads.Update{}, false
+	}
 	w := runrec.Write{Run: run, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
 		Started: clock(), Ended: clock(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
 	if m.Spec != nil {
@@ -381,64 +389,76 @@ func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, 
 	return cur, u, false
 }
 
-// refineUpdate is a move as one guarded bd update: only while the bead has
-// the status it had when read, and nobody holds it.
-func refineUpdate(cur *beads.Bead, m contract.Move) beads.Update {
-	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: cur.Status}
-	if s := m.Spec; s != nil {
+// refineUpdate is move m on bead cur, with state s, as one guarded bd
+// update, and the state after it. The move table decides its status and
+// lifecycle labels (pipeline.Apply) and refuses a move the bead's state does
+// not allow; closable is whether refinement may close cur. An update, which
+// leaves the bead where it is, is no move of the table: it writes the spec
+// alone, and takes back the checks the old one had (pipeline.Respec).
+func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable bool) (beads.Update, pipeline.State, error) {
+	var text *beads.Text
+	var spec *beads.Bead
+	var unrated []string // the rating labels the spec replaces
+	if rs := m.Spec; rs != nil {
 		// The priority stays until the next tick computes it from the rating.
-		u.Text = &beads.Text{Title: s.Title, Description: s.Description, Acceptance: s.Acceptance(), Design: s.Design, Priority: cur.Priority}
+		text = &beads.Text{Title: rs.Title, Description: rs.Description, Acceptance: rs.Acceptance(), Design: rs.Design, Priority: cur.Priority}
 		if cur.Has(pipeline.RetroLabel) {
-			u.Text.Description = pipeline.KeepRetroTrail(cur.Description, s.Description)
+			text.Description = pipeline.KeepRetroTrail(cur.Description, rs.Description)
 		}
-		add, remove := pipeline.RatingLabels(cur, s.Urgent, s.Goal)
-		u.Add, u.Remove = append(u.Add, add...), append(u.Remove, remove...)
-		size := "size:" + s.Size
-		for _, l := range []string{"size:s", "size:m"} {
-			if l != size && cur.Has(l) {
-				u.Remove = append(u.Remove, l)
-			}
-		}
-		u.Add = append(u.Add, size)
-		switch {
-		case s.Advanced:
-			u.Add = append(u.Add, beads.TierAdvanced)
-		case cur.Has(beads.TierAdvanced):
-			u.Remove = append(u.Remove, beads.TierAdvanced)
-		}
-		// The spec names every risk the change needs: one it no longer names
-		// is off.
-		// So is the lead's approval of it.
-		// A risk the spec no longer has as covered by its goal is the lead's
-		// to allow.
-		risks := s.RiskLabels()
-		for _, r := range beadtype.Risks {
-			named := slices.Contains(risks, beadtype.RiskLabel(r.Name))
-			for _, l := range []string{beadtype.RiskLabel(r.Name), beadtype.CoveredLabel(r.Name)} {
-				if cur.Has(l) && !slices.Contains(risks, l) && !slices.Contains(u.Remove, l) {
-					u.Remove = append(u.Remove, l)
-				}
-			}
-			if a := beadtype.ApprovedLabel(r.Name); !named && cur.Has(a) {
-				u.Remove = append(u.Remove, a)
-			}
-		}
-		u.Add = append(u.Add, risks...)
+		spec = &beads.Bead{Title: text.Title, Description: text.Description, AcceptanceCriteria: text.Acceptance, Design: text.Design}
+		spec.Labels, unrated = specLabels(cur, rs)
 	}
+	var u beads.Update
+	var err error
 	switch m.Action {
 	case "ready":
-		// Shaped: it joins the queue by itself unless it names a risk, which
-		// waits for the lead's yes.
-		u.Status = beads.StatusOpen
-		u.Add = append(u.Add, beads.Ready, pipeline.Refined)
+		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineShape, Spec: spec})
 	case "plan":
-		u.Add = append(u.Add, beads.Replan, pipeline.RefineSent)
+		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineSend})
 	case "defer":
-		u.Status = beads.StatusDeferred
+		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineDefer})
 	case "close":
-		u.Status = beads.StatusClosed
+		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineClose, EligibleToClose: closable})
+	case "update":
+		if spec == nil {
+			return beads.Update{}, s, fmt.Errorf("update requires a spec")
+		}
+		u.Remove = append(pipeline.StaleLabels(cur, spec.Labels), pipeline.Respec(cur, spec)...)
+		for _, l := range spec.Labels {
+			if !cur.Has(l) {
+				u.Add = append(u.Add, l)
+			}
+		}
+	default:
+		return beads.Update{}, s, fmt.Errorf("unknown action %q", m.Action)
 	}
-	return u
+	if err != nil {
+		return beads.Update{}, s, err
+	}
+	for _, l := range unrated {
+		if !slices.Contains(u.Remove, l) {
+			u.Remove = append(u.Remove, l)
+		}
+	}
+	// Only while the bead has the status it had when read, and nobody holds it.
+	u.IfAssignee, u.IfStatus, u.Text = beads.Ptr(""), cur.Status, text
+	return u, s, nil
+}
+
+// specLabels are the labels refinement's spec rs gives cur: its rating,
+// size, tier and risks, with the risks its goal covers. unrated are the
+// rating labels of cur they replace.
+func specLabels(cur *beads.Bead, rs *contract.Respec) (labels, unrated []string) {
+	labels = []string{pipeline.UrgentPrefix + rs.Urgent}
+	if rs.Goal != "" {
+		labels = append(labels, pipeline.GoalPrefix+rs.Goal)
+	}
+	_, unrated = pipeline.RatingLabels(cur, rs.Urgent, rs.Goal)
+	labels = append(labels, "size:"+rs.Size)
+	if rs.Advanced {
+		labels = append(labels, beads.TierAdvanced)
+	}
+	return append(labels, rs.RiskLabels()...), unrated
 }
 
 // before is the bead as it was, kept in the move's record so the lead can

@@ -62,11 +62,11 @@ func TestE2EReplan(t *testing.T) {
 	if _, err := RequestReplan(h.ctx, h.r, export, pipeline.Hash(h.show(export)), nil, "again"); err == nil || !strings.Contains(err.Error(), "replanning it already") {
 		t.Fatalf("a second send: %v", err)
 	}
-	groom := readyBead("x", "Export run history")
-	groom.ID = export
-	raw, _ := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{groom}})
+	change := readyBead("x", "Export run history")
+	change.ID = export
+	raw, _ := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{change}})
 	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), "being replanned") {
-		t.Fatalf("factory plan groomed a bead being replanned: %v", err)
+		t.Fatalf("factory plan changed a bead being replanned: %v", err)
 	}
 
 	turns := 0
@@ -85,12 +85,12 @@ func TestE2EReplan(t *testing.T) {
 				}
 			}
 			turns++
-			if turns == 1 { // rejected: it grooms another bead too
+			if turns == 1 { // rejected: it changes another bead too
 				other := readyBead("y", "Import run history")
 				other.ID = imp
-				return result(contract.Plan{Beads: []contract.PlannedBead{groom, other}})
+				return result(contract.Plan{Beads: []contract.PlannedBead{change, other}})
 			}
-			ready := groom
+			ready := change
 			ready.Description = "Export runs as JSON."
 			return result(contract.Plan{Beads: []contract.PlannedBead{ready}, Notes: "JSON, as the lead chose."})
 		}
@@ -112,7 +112,7 @@ func TestE2EReplan(t *testing.T) {
 		t.Errorf("replanned: labels %v, state %+v, description %q", b.Labels, s, b.Description)
 	}
 	if o := h.show(imp); o.Has(beads.Ready) {
-		t.Error("the rejected plan groomed the other bead")
+		t.Error("the rejected plan changed the other bead")
 	}
 	evs, _ := events.Read(events.Path(h.repo))
 	var got []string
@@ -326,7 +326,8 @@ func TestE2ECancelReplanDropsQueueRequest(t *testing.T) {
 }
 
 // A bead refinement defers while the lead's request waits on it lands in
-// Later; Queue it from there sends it back to Shaping, still requested.
+// Later with the request cleared; Queue it from there sends it back to
+// Shaping, requested again.
 func TestE2EQueueAfterRefinementDefers(t *testing.T) {
 	h := newHarness(t, 0, false)
 	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Unready", Type: "task", Description: "why", Priority: 2})
@@ -336,10 +337,14 @@ func TestE2EQueueAfterRefinementDefers(t *testing.T) {
 	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, refineUpdate(h.show(id), contract.Move{ID: id, Action: "defer"})); err != nil {
+	u, _, err := refineUpdate(h.show(id), pipeline.State{}, contract.Move{ID: id, Action: "defer"}, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if b := h.show(id); b.Status != beads.StatusDeferred || !b.Has(pipeline.QueueRequest) {
+	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, u); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Status != beads.StatusDeferred || b.Has(pipeline.QueueRequest) {
 		t.Fatalf("deferred by refinement: %s %v", b.Status, b.Labels)
 	}
 	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
@@ -556,7 +561,7 @@ func TestE2ECancelReplanOfHeldBacklogBead(t *testing.T) {
 	}
 }
 
-// A groom that only takes ready off keeps refinement's check: Not now and
+// A change that only takes ready off keeps refinement's check: Not now and
 // Request replan still take the bead.
 func TestE2ERefinedWithoutReadyLaterAndReplan(t *testing.T) {
 	for _, tc := range []struct {
@@ -584,6 +589,70 @@ func TestE2ERefinedWithoutReadyLaterAndReplan(t *testing.T) {
 			}
 			if b := h.show(id); !tc.ok(b) {
 				t.Errorf("after the move: %s %v", b.Status, b.Labels)
+			}
+		})
+	}
+}
+
+// changedAfterShow is a bead store whose bead changes right after it is
+// shown, as another writer's would between a read and the write it guards.
+type changedAfterShow struct {
+	beadStore
+	change func()
+}
+
+func (c *changedAfterShow) Show(ctx context.Context, id string) (*beads.Bead, error) {
+	b, err := c.beadStore.Show(ctx, id)
+	if change := c.change; change != nil {
+		c.change = nil
+		change()
+	}
+	return b, err
+}
+
+// A failed replan is recorded only on the bead as it was read: a status or
+// assignee that changed since leaves the bead as the other writer left it,
+// with no failure and no record.
+func TestE2EReplanFailedIsGuarded(t *testing.T) {
+	h := newHarness(t, 0, false)
+	for _, c := range []struct {
+		name   string
+		change beads.Update
+	}{
+		{"status", beads.Update{Status: beads.StatusDeferred}},
+		{"assignee", beads.Update{Assignee: beads.Ptr("eric")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Changed mid-write: " + c.name, Type: "task", Description: "why", Priority: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RequestReplan(h.ctx, h.r, id, pipeline.Hash(h.show(id)), nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			records := len(h.records(id))
+			h.setBD(&changedAfterShow{beadStore: h.bd, change: func() {
+				if err := h.bd.Update(h.ctx, id, "eric", c.change); err != nil {
+					t.Error(err)
+				}
+			}})
+			defer h.setBD(h.bd)
+			if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); !errors.Is(err, beads.ErrGuard) {
+				t.Fatalf("replanFailed = %v, want the guard to refuse", err)
+			}
+			b := h.show(id)
+			s, err := h.r.state(h.ctx, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := c.change.Status; want != "" && b.Status != want {
+				t.Errorf("status %s, want the other writer's %s", b.Status, want)
+			}
+			if want := c.change.Assignee; want != nil && b.Assignee != *want {
+				t.Errorf("assignee %q, want the other writer's %q", b.Assignee, *want)
+			}
+			if !b.Has(beads.Replan) || s.ReplanFailed != "" || len(h.records(id)) != records {
+				t.Errorf("after the refused write: labels %v, failure %q, %d records (were %d); want nothing written", b.Labels, s.ReplanFailed, len(h.records(id)), records)
 			}
 		})
 	}

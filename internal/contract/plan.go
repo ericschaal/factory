@@ -9,11 +9,11 @@ import (
 )
 
 // Plan is what the product owner files into the Backlog: new beads, beads
-// groomed in place, and an optional branch a bead adopts when the lead
+// changed in place, and an optional branch a bead adopts when the lead
 // queues it. The product owner hands it to `factory beads apply`, which
 // checks it whole before anything is written. Filing never queues.
 type Plan struct {
-	Beads []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
+	Beads []PlannedBead `json:"beads" desc:"The beads to file or change, in any order."`
 	Adopt *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline when its bead is queued."`
 	Notes string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
 	Problem
@@ -22,16 +22,16 @@ type Plan struct {
 // PlannedBead is one bead in a plan.
 type PlannedBead struct {
 	Key         string       `json:"key" pattern:"^[a-z0-9][a-z0-9-]*$" desc:"A short name for this bead within the plan; deps and parent refer to it."`
-	ID          string       `json:"id" desc:"An existing bead to groom instead of filing a new one; empty to file a new bead."`
+	ID          string       `json:"id" desc:"The id of an existing bead to change. Leave empty to file a new bead."`
 	Title       string       `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string       `json:"type" enum:"task,bug,feature,chore,epic"`
-	Description string       `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
+	Description string       `json:"description" min:"1" desc:"Opens with a 'You get: …' line (the outcome for the lead) and a 'Watch out: …' line (the cost or risk in plain words, or 'nothing notable') for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
 	Criteria    []string     `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
 	Design      string       `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
 	Size        string       `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
-	Advanced    bool         `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
+	Advanced    bool         `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before), never for size alone: most beads are not. It runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int          `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 urgent (something broken or work blocked right now, with no way around it) while main is red; 1 urgent; 2 serves the product brief's focus goal; 3 serves another goal, or is a bug; 4 the rest."`
-	Risks       Risks        `json:"risks,omitempty" desc:"What the change needs the lead to allow. Queueing the bead allows exactly these; empty for none."`
+	Risks       Risks        `json:"risks,omitempty" desc:"Every risk the change needs the lead to allow, and only those. Queueing the bead allows exactly these; empty for none. A risk the served goal's own words ask for goes in covered instead."`
 	Goal        string       `json:"goal,omitempty" pattern:"^([a-z0-9][a-z0-9-]*)?$" desc:"The id of the product brief goal the bead serves, when its covered risks quote that goal; empty otherwise. Refinement rates the bead."`
 	Covered     CoveredRisks `json:"covered,omitempty"`
 	Area        string       `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
@@ -61,7 +61,7 @@ type Existing struct {
 // Check holds a structurally valid plan against the beads that exist: every
 // bead meets the bar it claims, references resolve, deps have no cycle,
 // nothing is filed twice, and only Backlog beads nobody works on are
-// groomed. byID and byTitle (lower-cased) index the open and recently closed
+// changed. byID and byTitle (lower-cased) index the open and recently closed
 // beads.
 func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error {
 	var errs []string
@@ -97,12 +97,12 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
 	return joinErrs(errs)
 }
 
-// checkExisting holds b against the bead it grooms, or, when it files a new
+// checkExisting holds b against the bead it changes, or, when it files a new
 // one, against the beads with its title (t, lower-cased).
 func (b PlannedBead) checkExisting(at, t string, byID, byTitle map[string]Existing, errs *[]string) {
 	if b.ID == "" {
 		if e, ok := byTitle[t]; ok {
-			addf(errs, "%s: %q is already filed as %s; groom it (set id) instead of filing it again", at, b.Title, e.ID)
+			addf(errs, "%s: %q is already filed as %s; change it (set id) instead of filing it again", at, b.Title, e.ID)
 		}
 		return
 	}
@@ -110,7 +110,7 @@ func (b PlannedBead) checkExisting(at, t string, byID, byTitle map[string]Existi
 	case !ok:
 		addf(errs, "%s/id: no bead %s", at, b.ID)
 	case e.Status == beadtype.StatusInProgress || e.Status == beadtype.StatusClosed:
-		addf(errs, "%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
+		addf(errs, "%s/id: %s is %s; change only beads nobody is working on", at, b.ID, e.Status)
 	case e.Stage != "":
 		addf(errs, "%s/id: %s was queued (%s); only the lead can drop it now", at, b.ID, e.Stage)
 	case e.Replanning:
@@ -229,7 +229,7 @@ func (r planRefs) resolve(at, ref string, errs *[]string) {
 	}
 }
 
-// beadID is the existing bead ref names: the id a plan key grooms, or ref.
+// beadID is the existing bead ref names: the id a plan key changes, or ref.
 func (r planRefs) beadID(ref string) string {
 	if pb, ok := r.keys[ref]; ok && pb.ID != "" {
 		return pb.ID
@@ -348,7 +348,7 @@ func HasAdvancedReason(design string) bool {
 
 // Body is the bead's description as filed: the description, then its open
 // questions, for people reading the bead in bd. A section of open questions
-// already in the description is replaced, so grooming never stacks them.
+// already in the description is replaced, so changing never stacks them.
 func (b PlannedBead) Body() string {
 	d := strings.TrimSpace(WithoutQuestions(b.Description))
 	if len(b.Questions) == 0 {
@@ -441,7 +441,7 @@ func (b PlannedBead) Gate(adopt string) []string {
 }
 
 // ReplanScope holds a replan of bead id to that bead and the beads it splits
-// into: the plan grooms id once, and files nothing but beads under it, which
+// into: the plan changes id once, and files nothing but beads under it, which
 // it then must make an epic. It adopts nothing.
 func (p Plan) ReplanScope(id string) error {
 	var errs []string
@@ -455,13 +455,13 @@ func (p Plan) ReplanScope(id string) error {
 		}
 	}
 	if key == "" {
-		return fmt.Errorf("the plan does not groom %s; groom it (set its id)", id)
+		return fmt.Errorf("the plan does not change %s; set its id on the bead in the plan", id)
 	}
 	for i, b := range p.Beads {
 		switch {
 		case b.Key == key:
 		case b.ID != "":
-			errs = append(errs, fmt.Sprintf("/beads/%d/id: groom only %s; leave %s for the lead", i, id, b.ID))
+			errs = append(errs, fmt.Sprintf("/beads/%d/id: change only %s; leave %s for the lead", i, id, b.ID))
 		case b.Parent != key:
 			errs = append(errs, fmt.Sprintf("/beads/%d/parent: a new bead goes under %s (key %q), split from it", i, id, key))
 		}

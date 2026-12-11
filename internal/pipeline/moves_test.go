@@ -27,13 +27,13 @@ func TestLifecycleMatrix(t *testing.T) {
 	// This is the expected action matrix, independent of the production table.
 	allowed := map[LifecycleState][]MoveKind{
 		LifecycleNew:        {MoveFile},
-		LifecycleShaping:    {MoveGroom, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleShaped:     {MoveGroom, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleLater:      {MoveGroom, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
-		LifecycleReplanning: {MoveGroom, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
+		LifecycleShaping:    {MoveChange, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleShaped:     {MoveChange, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleLater:      {MoveChange, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
+		LifecycleReplanning: {MoveChange, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleStaged:     {MoveHold, MoveDropRequest},
-		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanCancel, MoveDropRequest},
+		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecycleTakenOver:  {MoveRelease, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleDropping:   {MoveDrop, MoveDropRequest},
 		LifecycleClosed:     {},
@@ -88,6 +88,8 @@ func TestLifecycleMatrix(t *testing.T) {
 							wantSuccess = wantSuccess && !b.Has(beadtype.SetAside)
 						case MoveLater, MoveReplanRequest:
 							wantSuccess = wantSuccess && (status != beadtype.StatusBlocked || b.Stage() == "")
+						case MoveReplanFail:
+							wantSuccess = wantSuccess && b.Has(beadtype.Replan)
 						case MoveReplanCancel:
 							wantSuccess = wantSuccess && b.Has(beadtype.Replan) && (status != beadtype.StatusBlocked || b.Stage() == "")
 						case MoveDropRequest:
@@ -167,6 +169,8 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "cancel-a-replan-asked-for-on-a-held-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.Replan, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{beadtype.Replan, beadtype.NeedsHuman}},
 		{name: "answer-a-held-bead-with-the-planner", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.Replan, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveAnswer}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{beadtype.NeedsHuman}},
 		{name: "take-over-a-held-bead-with-the-planner", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.Replan, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveTakeOver}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{beadtype.NeedsHuman}},
+		{name: "fail-a-replan-asked-for-on-a-held-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.Replan, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveReplanFail, Failure: "no plan"}, want: LifecycleHeld, keep: []string{beadtype.NeedsHuman}, remove: []string{beadtype.Replan}},
+		{name: "fail-needs-a-replan-on-a-held-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveReplanFail, Failure: "no plan"}},
 		{name: "cancel-needs-a-replan-on-a-held-bead", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveReplanCancel}},
 		{name: "later-on-refined-without-ready", bead: lifecycleFixture(beadtype.StatusOpen, Refined), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.SetAside, Refined}},
 		{name: "replan-refined-without-ready", bead: lifecycleFixture(beadtype.StatusOpen, Refined), action: LifecycleAction{Kind: MoveReplanRequest}, want: LifecycleReplanning, keep: []string{beadtype.Replan}, remove: []string{Refined}},
@@ -222,7 +226,7 @@ func TestLifecycleMoves(t *testing.T) {
 	}
 }
 
-func TestLifecycleGroomInvalidatesChecks(t *testing.T) {
+func TestLifecycleChangeInvalidatesChecks(t *testing.T) {
 	for _, r := range beadtype.Risks {
 		risk, approved := beadtype.RiskLabel(r.Name), beadtype.ApprovedLabel(r.Name)
 		b := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved)
@@ -240,7 +244,7 @@ func TestLifecycleGroomInvalidatesChecks(t *testing.T) {
 			t.Run(r.Name+"/"+tc.name, func(t *testing.T) {
 				spec := lifecycleFixture("", beadtype.Ready, risk)
 				tc.change(&spec)
-				u, err := Apply(LifecycleInput{Bead: b}, LifecycleAction{Kind: MoveGroom, Spec: &spec})
+				u, err := Apply(LifecycleInput{Bead: b}, LifecycleAction{Kind: MoveChange, Spec: &spec})
 				if err != nil {
 					t.Fatal(err)
 				}

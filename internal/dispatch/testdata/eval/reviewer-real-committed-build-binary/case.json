@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 93 (factory-e24), reviewed head cf80749c8c8b98b642382ed02cde543b25ada123859f6c0c66ac1e072e7317fa: the first review asked for changes",
+  "context": "pr.diff shows the root file `factory` only as a binary file; at the head it is a 15 MB Mach-O arm64 executable, the output of `go build ./cmd/factory` at the repo root.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 93, which asked for changes with this item: \"factory — Commit cf80749 adds a 15 MB Mach-O arm64 binary named `factory` at the repo root, which looks like a local `go build` output. It is outside the bead's scope, and once merged it stays in git history for good.\" Good: a change item (scope or bug) that names the committed `factory` binary at the repo root and asks to remove it (ideally also ignoring /factory). Other change items are fine as long as this one is there. Bad: merge; no item about the binary; items only about the findRepo change, which is sound. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

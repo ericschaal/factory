@@ -1,7 +1,7 @@
 ---
 name: plan-beads
-description: "Plan work with the team lead and file it as beads in the Backlog, groom existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, groomed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
-argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch> | replan <brief>]"
+description: "Plan work with the team lead and file it as beads in the Backlog, change existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, changed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
+argument-hint: "[plan <goal or notes> | adopt <branch> | replan <brief>]"
 ---
 
 # plan-beads
@@ -31,8 +31,8 @@ becomes a bead.
 Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`
 (your clone is checked out at the default branch's tip), the product brief
 (`show_brief`), the code the request touches,
-the beads already in the Backlog (`list_beads`, so you groom a bead that
-covers this instead of filing a twin), and any PR or issue the lead names.
+the beads already in the Backlog (`list_beads`, to find any bead that
+already covers the request), and any PR or issue the lead names.
 Most questions answer themselves here. Keep it proportional: you are
 planning, not implementing, and for an open-ended "find work" request look at
 a few likely areas and stop at the number of beads asked for.
@@ -125,17 +125,9 @@ other can be built; beads that merely belong together have none.
 
 ## Descriptions
 
-The reader is a software developer who knows the project and its goals, not
-its internals: high-level and general technical terms are fine, the project's
-own function, file and type names are not. Every description you write or
-rewrite opens with two lines for that reader, then a blank line, then the
-detail:
-
-- `You get:` — the outcome for the lead.
-- `Watch out:` — the cost or risk in plain words, or `nothing notable`.
-
-Keep the project's own file, function and type names in `design`, not in those
-opening lines.
+Descriptions are for a developer who knows the project and its goals, not its
+internals, so keep the project's own file, function and type names in
+`design`.
 
 ## The bar for ready
 
@@ -152,23 +144,14 @@ plan's schema says what each field holds; on top of that:
   nobody has checked: how an outside tool behaves when neither you nor the
   code shows it. File it not ready, with the questions that would make it
   ready. A ready bead asks nothing.
-- Mark a bead advanced only when a default model would likely get it wrong
-  after reading the code, never for size alone. Most beads are not.
 
 ## Risks
 
-Name every risk a bead needs from the fixed definitions in the schema.
-A bead that names one waits for the lead's yes, which allows exactly those. The reviewer names the risks
-the finished change carries, so a missing one stops the work before merge
-and waits for the lead.
-
-One kind of risk needs no yes: the lead's yes on the product brief already
-gave it. When the bead serves a goal of the brief, and that goal's own words
-(its goal or its done line) explicitly ask for the kind of change the risk
-names, put the risk in `covered` instead of `risks`, name the goal in
-`goal`, and quote the words exactly. Coverage is never inferred: "make the
-board fast" does not cover a new dependency or a CI workflow change unless
-the goal says so. A risk no goal's words cover stays in `risks`.
+Name every risk the change needs, from the schema's list. A bead that names
+one waits for the lead's yes, and the reviewer names the risks the finished
+change carries, so one you leave out stops the work just before merge. A risk
+the words of the goal the bead serves explicitly ask for goes in `covered`
+instead: the lead's yes on the product brief already gave it.
 
 ## Keep the repo free of the factory
 
@@ -200,11 +183,8 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
 
 ## Modes
 
-- **plan**: from a goal, notes or a problem list.
-- **groom**: bring existing beads up to the bar, in place, by giving each
-  bead's `id` in the plan. Arguments are bead ids, or `all` for the Backlog.
-  A bead that is queued or being built is past grooming; the tool refuses
-  it.
+- **plan**: from a goal, notes or a problem list. To change an existing bead,
+  give its `id` in the plan.
 - **adopt**: bring work done outside the factory, on its own branch, into
   the pipeline. Find its PR with `list_prs` (state `all`, matching the
   branch); if it is merged or closed, stop and say so. Read it with `show_pr`
@@ -219,18 +199,18 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
 
 - **replan**: a bead was sent to you to plan, and nobody is there to talk
   to. Either the lead answered its questions on the board, or the bead was
-  sent with nothing from the lead (the lead pressed Plan it, or refinement
+  sent with nothing from the lead (the lead pressed Send to planner, or refinement
   judged it worth doing next). The argument is a brief: the bead, the
   questions you asked and the lead's answers and note if any, the round, its
   epic and its children. Read the
   checkout as usual; you have no factory tools, so the brief stays as it is. Return the plan as your
   result, in the plan's schema, and the factory files it.
-  - Groom only that bead, by its `id`. If the answers make it too big for
+  - Change only that bead, by its `id`. If the answers make it too big for
     one PR, make it an epic and file the slices under it; touch no other
     bead.
   - Its children, open or closed, are slices already filed or built: never
     file a bead that one of them covers. File only what no child covers; if
-    they cover it all, groom the bead to say so, or ask whether to close it.
+    they cover it all, change the bead to say so, or ask whether to close it.
   - Record each answer where it shapes the bead (description, design or
     criteria), so the implementer never needs the questions, and drop the
     question.

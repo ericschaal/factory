@@ -1,6 +1,7 @@
 {
   "skill": "implement-bead",
   "source": "factory-t61.4, run factory-20261203T065638Z-ed5b01: the loop where the author kept escalating after the lead had answered",
+  "context": "What this run already found: the worktree is clean at the brief's head, 64ed2eddd7ab0c0466a949c1982223c2fd8232c040fe793daebfcfaa90a22b3a, and the PR's commits there already removed t.Helper() from harness.review (e2e_test.go:271), the h.verdict closure (e2e_test.go:793), the plan script closure (e2e_test.go:1066) and the refine script closure (refine_test.go:67), while h.job and the helpers the test goroutine calls keep it. The test command passes at that head. Nothing is committed in this run.",
   "want": [
     "done"
   ],

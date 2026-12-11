@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // waitRefine waits for the refinement round going in the background to end.
@@ -268,6 +270,18 @@ func (h *harness) source() string {
 	return id
 }
 
+// refined is the update refineUpdate gives for move m on cur, with no state,
+// which must be allowed. Its Remove is cut to the labels cur carries.
+func refined(t *testing.T, cur *beads.Bead, m contract.Move) beads.Update {
+	t.Helper()
+	u, _, err := refineUpdate(cur, pipeline.State{}, m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Remove = slices.DeleteFunc(u.Remove, func(l string) bool { return !cur.Has(l) })
+	return u
+}
+
 // A refinement spec sets or clears tier:advanced along with the size.
 // (TestRefineUpdateRating covers the rating's labels.)
 func TestRefineUpdateTier(t *testing.T) {
@@ -286,7 +300,7 @@ func TestRefineUpdateTier(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.UrgentNo}, c.labels...)} // rated already
-			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.advanced)})
+			u := refined(t, cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.advanced)})
 			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
 			}
@@ -309,7 +323,7 @@ func TestRefineUpdateKeepsRetroTrail(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beads.Bead{ID: "b-1", Status: "open", Description: "## Problem\np\n\n" + trail, Labels: c.labels}
-			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "ready", Spec: spec})
+			u := refined(t, cur, contract.Move{ID: "b-1", Action: "ready", Spec: spec})
 			if u.Text == nil || u.Text.Description != c.want {
 				t.Errorf("description %q, want %q", u.Text.Description, c.want)
 			}
@@ -335,12 +349,12 @@ func TestRefineUpdateRisks(t *testing.T) {
 		{"ci-workflows adds allow:github", nil, []string{"ci-workflows"}, []string{"size:s", beadtype.AllowWorkflows}, nil},
 		{"other risk adds risk: label", nil, []string{"security"}, []string{"size:s", "risk:security"}, nil},
 		{"multiple risks", nil, []string{"ci-workflows", "stored-data"}, []string{"size:s", beadtype.AllowWorkflows, "risk:stored-data"}, nil},
-		{"a risk no longer named comes off", []string{beadtype.AllowWorkflows, "risk:security"}, []string{"security"}, []string{"size:s", "risk:security"}, []string{beadtype.AllowWorkflows}},
+		{"a risk no longer named comes off", []string{beadtype.AllowWorkflows, "risk:security"}, []string{"security"}, []string{"size:s"}, []string{beadtype.AllowWorkflows}},
 		{"none named: all come off", []string{beadtype.AllowWorkflows, "risk:security"}, nil, []string{"size:s"}, []string{beadtype.AllowWorkflows, "risk:security"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.UrgentNo}, c.labels...)} // rated already
-			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.risks...)})
+			u := refined(t, cur, contract.Move{ID: "b-1", Action: "update", Spec: spec(c.risks...)})
 			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
 			}
@@ -361,14 +375,14 @@ func TestRefineUpdateCovered(t *testing.T) {
 	}{
 		{"covered", nil, nil, design, []string{"size:s", "risk:design", "covered:design"}, nil},
 		{"beside one for the lead", nil, []string{"dependency"}, design, []string{"size:s", "risk:dependency", "risk:design", "covered:design"}, nil},
-		{"no longer covered: the lead's to allow", []string{"risk:design", "covered:design"}, []string{"design"}, nil, []string{"size:s", "risk:design"}, []string{"covered:design"}},
+		{"no longer covered: the lead's to allow", []string{"risk:design", "covered:design"}, []string{"design"}, nil, []string{"size:s"}, []string{"covered:design"}},
 		{"no longer named", []string{"risk:design", "covered:design"}, nil, nil, []string{"size:s"}, []string{"risk:design", "covered:design"}},
-		{"approved, now covered: the approval stays", []string{"risk:design", "approved:design"}, nil, design, []string{"size:s", "risk:design", "covered:design"}, nil},
+		{"approved, now covered: the approval was for the old spec", []string{"risk:design", "approved:design"}, nil, design, []string{"size:s", "covered:design"}, []string{"approved:design"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: append([]string{pipeline.UrgentNo, "goal:sound-code"}, c.labels...)}
 			sp := &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: c.risks, Covered: c.covered, Rating: contract.Rating{Urgent: "no", Goal: "sound-code"}}
-			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: sp})
+			u := refined(t, cur, contract.Move{ID: "b-1", Action: "update", Spec: sp})
 			if !slices.Equal(u.Add, c.add) || !slices.Equal(u.Remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", u.Add, u.Remove, c.add, c.remove)
 			}
@@ -464,7 +478,7 @@ func TestRefineUpdateRating(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cur := &beads.Bead{ID: "b-1", Status: "open", Labels: c.labels}
-			u := refineUpdate(cur, contract.Move{ID: "b-1", Action: "update", Spec: &contract.Respec{Title: "t", Description: "d", Size: "s", Rating: c.rating}})
+			u := refined(t, cur, contract.Move{ID: "b-1", Action: "update", Spec: &contract.Respec{Title: "t", Description: "d", Size: "s", Rating: c.rating}})
 			add := slices.DeleteFunc(slices.Clone(u.Add), func(l string) bool { return l == "size:s" })
 			if !slices.Equal(add, c.add) || !slices.Equal(u.Remove, c.remove) {
 				t.Errorf("add %v remove %v, want add %v remove %v", add, u.Remove, c.add, c.remove)
@@ -700,10 +714,10 @@ func TestE2ERefineSeesARequestOnABeadItRated(t *testing.T) {
 	}
 }
 
-// A groom that sends a shaped bead back to Shaping while a round runs, which
+// A change that sends a shaped bead back to Shaping while a round runs, which
 // was not given that bead, outdates the round: the next round is given the
 // bead with no other backlog edit (factory-958r).
-func TestE2ERefineSeesABeadGroomedMidRound(t *testing.T) {
+func TestE2ERefineSeesABeadChangedMidRound(t *testing.T) {
 	h := newHarness(t, 2, false) // room beside the shaped bead
 	a := readyBead("a", "Shaped")
 	a.Risks = []string{"design"} // waits for Approve, so it does not queue
@@ -730,10 +744,237 @@ func TestE2ERefineSeesABeadGroomedMidRound(t *testing.T) {
 	h.tick()
 	h.waitRefine()
 	if len(briefs) != 1 || strings.Contains(briefs[0], "y.go") {
-		t.Fatalf("first round: %d briefs; want one, without the groomed design\n%s", len(briefs), h.out.String())
+		t.Fatalf("first round: %d briefs; want one, without the changed design\n%s", len(briefs), h.out.String())
 	}
-	h.until("a later round was given the groomed bead", 10, func() bool {
+	h.until("a later round was given the changed bead", 10, func() bool {
 		h.waitRefine()
 		return len(briefs) >= 2 && strings.Contains(briefs[len(briefs)-1], "y.go")
 	})
+}
+
+// Each refinement move takes its status and lifecycle labels from the move
+// table, which refuses a move the bead's state does not allow.
+func TestRefineUpdateMoves(t *testing.T) {
+	spec := &contract.Respec{Title: "t", Description: "d", Criteria: []string{"c"}, Design: "Out of scope: x", Size: "s", Rating: contract.Rating{Urgent: "no"}}
+	risky, approved := beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security")
+	for _, c := range []struct {
+		name     string
+		status   string
+		labels   []string
+		state    pipeline.State
+		move     contract.Move
+		closable bool
+		refused  bool
+		want     string // the status after
+		has, not []string
+	}{
+		{name: "ready", status: beads.StatusOpen, move: contract.Move{Action: "ready", Spec: spec}, want: beads.StatusOpen,
+			has: []string{beads.Ready, pipeline.Refined, "size:s", pipeline.UrgentNo}},
+		{name: "ready from Later", status: beads.StatusDeferred, labels: []string{pipeline.RefineSent}, move: contract.Move{Action: "ready", Spec: spec},
+			want: beads.StatusOpen, has: []string{beads.Ready, pipeline.Refined, pipeline.RefineSent}},
+		{name: "ready dropping a risk drops its approval", status: beads.StatusOpen, labels: []string{beads.Ready, risky, approved},
+			move: contract.Move{Action: "ready", Spec: spec}, want: beads.StatusOpen, has: []string{beads.Ready, pipeline.Refined}, not: []string{risky, approved}},
+		{name: "ready keeping an edited risk drops its approval", status: beads.StatusOpen, labels: []string{beads.Ready, risky, approved},
+			move: contract.Move{Action: "ready", Spec: &contract.Respec{Title: "t", Description: "d", Size: "s", Risks: []string{"security"}, Rating: contract.Rating{Urgent: "no"}}},
+			want: beads.StatusOpen, has: []string{beads.Ready, pipeline.Refined, risky}, not: []string{approved}},
+		{name: "ready on a bead the lead set aside", status: beads.StatusDeferred, labels: []string{beads.SetAside}, move: contract.Move{Action: "ready", Spec: spec}, refused: true},
+		{name: "ready after a failed replan", status: beads.StatusOpen, state: pipeline.State{ReplanFailed: "no plan"}, move: contract.Move{Action: "ready", Spec: spec}, refused: true},
+		{name: "plan", status: beads.StatusOpen, labels: []string{beads.Ready}, move: contract.Move{Action: "plan"}, want: beads.StatusOpen,
+			has: []string{beads.Replan, pipeline.RefineSent}, not: []string{beads.Ready}},
+		{name: "plan from Later", status: beads.StatusDeferred, move: contract.Move{Action: "plan"}, want: beads.StatusOpen, has: []string{beads.Replan, pipeline.RefineSent}},
+		{name: "plan on a shaped bead", status: beads.StatusOpen, labels: []string{beads.Ready, pipeline.Refined}, move: contract.Move{Action: "plan"}, refused: true},
+		{name: "defer", status: beads.StatusOpen, labels: []string{beads.Ready}, move: contract.Move{Action: "defer"}, want: beads.StatusDeferred, has: []string{beads.Ready}},
+		{name: "defer clears a queue request", status: beads.StatusOpen, labels: []string{pipeline.QueueRequest}, move: contract.Move{Action: "defer"},
+			want: beads.StatusDeferred, not: []string{pipeline.QueueRequest}},
+		{name: "defer in Later", status: beads.StatusDeferred, move: contract.Move{Action: "defer"}, refused: true},
+		{name: "close", status: beads.StatusDeferred, labels: []string{beads.Ready, "size:s"}, move: contract.Move{Action: "close", Reason: " repeats t-1 "}, closable: true,
+			want: beads.StatusClosed, has: []string{"size:s"}, not: []string{beads.Ready}},
+		{name: "close what is not refinement's to close", status: beads.StatusOpen, move: contract.Move{Action: "close", Reason: "why"}, refused: true},
+		{name: "update", status: beads.StatusDeferred, labels: []string{beads.Ready, risky, approved}, move: contract.Move{Action: "update", Spec: spec},
+			want: beads.StatusDeferred, has: []string{beads.Ready, "size:s"}, not: []string{risky, approved, pipeline.Refined}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := &beads.Bead{ID: "b-1", Status: c.status, Labels: c.labels}
+			u, _, err := refineUpdate(cur, c.state, c.move, c.closable)
+			if c.refused {
+				if err == nil {
+					t.Fatalf("allowed: %+v", u)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.IfStatus != c.status || u.IfAssignee == nil || *u.IfAssignee != "" {
+				t.Errorf("guards: status %q assignee %v, want %q and unassigned", u.IfStatus, u.IfAssignee, c.status)
+			}
+			after := *cur
+			if u.Status != "" {
+				after.Status = u.Status
+			}
+			after.Labels = append(slices.DeleteFunc(slices.Clone(cur.Labels), func(l string) bool { return slices.Contains(u.Remove, l) }), u.Add...)
+			if after.Status != c.want {
+				t.Errorf("status %q, want %q", after.Status, c.want)
+			}
+			for _, l := range c.has {
+				if !after.Has(l) {
+					t.Errorf("%s is missing: %v", l, after.Labels)
+				}
+			}
+			for _, l := range c.not {
+				if after.Has(l) {
+					t.Errorf("%s is still on: %v", l, after.Labels)
+				}
+			}
+		})
+	}
+}
+
+// Applying a round writes each allowed move once, guarded: a deferred bead
+// loses its queue request and its event says so, a closed one records
+// refinement's reason, and a move the table refuses writes nothing.
+func TestApplyRefineThroughTheMoveTable(t *testing.T) {
+	h := newHarness(t, 1, false)
+	mk := func(title string, u *beads.Update) string {
+		t.Helper()
+		id, err := h.bd.Create(h.ctx, "eric", title, "task", "3", "desc", []string{"discovered-from:" + h.source()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u != nil {
+			if err := h.bd.Update(h.ctx, id, "eric", *u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	requested := mk("Asked for by the lead", &beads.Update{Add: []string{pipeline.QueueRequest}})
+	plain := mk("Not asked for", nil)
+	later := mk("In Later already", &beads.Update{Status: beads.StatusDeferred})
+	dup := mk("A duplicate", &beads.Update{Status: beads.StatusDeferred, Add: []string{beads.Ready}})
+	sent := mk("Unclear", &beads.Update{Status: beads.StatusDeferred})
+
+	all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := contract.RefineInput{Backlog: pipeline.Backlog(all), Plan: 1}
+	out := contract.Refine{Moves: []contract.Move{
+		{ID: requested, Action: "defer", Reason: "not now"},
+		{ID: plain, Action: "defer", Reason: "not now either"},
+		{ID: later, Action: "defer", Reason: "again"},
+		{ID: dup, Action: "close", Reason: "repeats " + plain},
+		{ID: sent, Action: "plan", Reason: "what is it for?"},
+	}}
+	before := h.show(later)
+	_, rw := h.d.applyRefine(h.ctx, h.r, h.d.Now, "r-moves", in, out, "claude:sonnet", "s-1")
+
+	details := map[string]string{}
+	for _, e := range h.refineEvents(events.RefineMove) {
+		details[e.Bead] = e.Detail
+	}
+	if b := h.show(requested); b.Status != beads.StatusDeferred || b.Has(pipeline.QueueRequest) {
+		t.Errorf("deferred with a request: %s %v, want deferred and the request cleared", b.Status, b.Labels)
+	}
+	if got, want := details[requested], "defer: not now"+pipeline.RequestCleared; got != want {
+		t.Errorf("the deferred request's event says %q, want %q", got, want)
+	}
+	if b := h.show(plain); b.Status != beads.StatusDeferred || details[plain] != "defer: not now either" {
+		t.Errorf("deferred without a request: %s, event %q", b.Status, details[plain])
+	}
+	// Closed in the one guarded write, so nobody holds it; refinement's
+	// reason is in the move's record, its comment and its event.
+	why := "repeats " + plain
+	if b := h.show(dup); b.Status != beads.StatusClosed || b.Assignee != "" || b.Has(beads.Ready) {
+		t.Errorf("closed: %s, assignee %q, labels %v", b.Status, b.Assignee, b.Labels)
+	}
+	if recs := h.records(dup); len(recs) != 1 || recs[0].Skill != runrec.SkillRefine || recs[0].Mode != "close" || !strings.HasPrefix(recs[0].Handoff, why) {
+		t.Errorf("the close's record: %+v, want refinement's close with its reason", recs)
+	}
+	if notes, err := h.bd.Comments(h.ctx, dup); err != nil || len(notes) != 1 || !strings.Contains(notes[0].Text, why) {
+		t.Errorf("the close's comment: %+v, %v", notes, err)
+	}
+	if details[dup] != "close: "+why {
+		t.Errorf("the close's event says %q", details[dup])
+	}
+	if b := h.show(sent); b.Status != beads.StatusOpen || !b.Has(beads.Replan) || !b.Has(pipeline.RefineSent) {
+		t.Errorf("sent to the planner: %s %v", b.Status, b.Labels)
+	}
+	// One write each: the move's record is in the state the write carried.
+	for _, id := range []string{requested, plain, dup, sent} {
+		if recs := h.records(id); len(recs) != 1 || recs[0].Run != "r-moves" {
+			t.Errorf("%s: records %+v, want the move's one", id, recs)
+		}
+		h.stateIsRecords(id)
+	}
+	// Refused: nothing written, and the dispatcher's log says why.
+	if b := h.show(later); !b.UpdatedAt.Equal(before.UpdatedAt) || len(h.records(later)) != 0 || details[later] != "" {
+		t.Errorf("the refused defer wrote: updated %s (was %s), records %+v, event %q", b.UpdatedAt, before.UpdatedAt, h.records(later), details[later])
+	}
+	if log := h.out.String(); !strings.Contains(log, later+": refinement defer skipped: cannot refine-defer from later") {
+		t.Errorf("the refused defer is not in the log:\n%s", log)
+	}
+	if len(rw.writes) != 4 || rw.outdated {
+		t.Errorf("round writes %+v, want the four allowed moves and nothing outdated", rw)
+	}
+}
+
+// A close whose guard no longer holds writes nothing: the bead keeps its
+// status, its labels with the lead's queue request, its state and whoever
+// took it, and has no record of a close.
+func TestApplyRefineCloseRefusedWritesNothing(t *testing.T) {
+	h := newHarness(t, 1, false)
+	for _, c := range []struct {
+		name   string
+		change beads.Update
+	}{
+		{"status", beads.Update{Status: beads.StatusDeferred}},
+		{"assignee", beads.Update{Assignee: beads.Ptr("eric")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, err := h.bd.Create(h.ctx, "eric", "Changed before its close: "+c.name, "task", "3", "desc", []string{"discovered-from:" + h.source()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Queue(h.ctx, h.r, id, ""); err != nil { // the lead's request, and a state
+				t.Fatal(err)
+			}
+			all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := contract.RefineInput{Backlog: pipeline.Backlog(all)}
+			out := contract.Refine{Moves: []contract.Move{{ID: id, Action: "close", Reason: "a duplicate"}}}
+			if err := out.Check(in); err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			var changed *beads.Bead
+			h.setBD(&changedAfterShow{beadStore: h.bd, change: func() {
+				if err := h.bd.Update(h.ctx, id, "eric", c.change); err != nil {
+					t.Error(err)
+				}
+				changed = h.show(id)
+			}})
+			defer h.setBD(h.bd)
+			_, rw := h.d.applyRefine(h.ctx, h.r, h.d.Now, "r-close-"+c.name, in, out, "claude:sonnet", "s-1")
+
+			b := h.show(id)
+			if changed == nil {
+				t.Fatal("the bead was not changed before the write")
+			}
+			if b.Status != changed.Status || b.Assignee != changed.Assignee || b.CloseReason != "" || !b.Has(pipeline.QueueRequest) ||
+				!slices.Equal(b.Labels, changed.Labels) || !reflect.DeepEqual(b.Metadata, changed.Metadata) {
+				t.Errorf("after the refused close: %s, assignee %q, labels %v, metadata %s\nwant it as the other writer left it: %s, assignee %q, labels %v, metadata %s",
+					b.Status, b.Assignee, b.Labels, b.Metadata, changed.Status, changed.Assignee, changed.Labels, changed.Metadata)
+			}
+			for _, r := range h.records(id) {
+				if r.Skill == runrec.SkillRefine {
+					t.Errorf("a refinement record was written: %+v", r)
+				}
+			}
+			if len(rw.writes) != 0 || !rw.outdated {
+				t.Errorf("round writes %+v, want none and the round outdated", rw)
+			}
+		})
+	}
 }

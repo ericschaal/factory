@@ -1,0 +1,277 @@
+diff --git a/cmd/factory/main.go b/cmd/factory/main.go
+index 778da01..2708af8 100644
+--- a/cmd/factory/main.go
++++ b/cmd/factory/main.go
+@@ -30,6 +30,7 @@ import (
+ 
+ 	"github.com/alecthomas/kong"
+ 	"github.com/ericschaal/factory/internal/agent"
++	"github.com/ericschaal/factory/internal/beads"
+ 	"github.com/ericschaal/factory/internal/config"
+ 	"github.com/ericschaal/factory/internal/dispatch"
+ 	"github.com/ericschaal/factory/internal/events"
+@@ -252,9 +253,12 @@ func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatc
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) bool {
++	r, err := findRepo(wd, repos, bead, func(r *dispatch.Repo) (bool, error) {
+ 		_, err := r.BD.Show(ctx, bead)
+-		return err == nil
++		if errors.Is(err, beads.ErrNotFound) {
++			return false, nil
++		}
++		return err == nil, err
+ 	})
+ 	if err != nil && ctx.Err() != nil {
+ 		return nil, ctx.Err()
+@@ -263,8 +267,17 @@ func repoFor(ctx context.Context, repos []*dispatch.Repo, bead string) (*dispatc
+ }
+ 
+ // findRepo picks the repo that has bead: the one containing wd if it does,
+-// else the only other one that does.
+-func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) bool) (*dispatch.Repo, error) {
++// else the only other one that does. has errs when it cannot tell; with no
++// match, the first such error is returned, as the likelier cause.
++func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch.Repo) (bool, error)) (*dispatch.Repo, error) {
++	var lookupErr error
++	check := func(r *dispatch.Repo) bool {
++		ok, err := has(r)
++		if err != nil && lookupErr == nil {
++			lookupErr = fmt.Errorf("looking for bead %s in repo %s: %w", bead, r.Name, err)
++		}
++		return err == nil && ok
++	}
+ 	var here *dispatch.Repo
+ 	for _, r := range repos {
+ 		if contains(r, wd) {
+@@ -272,17 +285,20 @@ func findRepo(wd string, repos []*dispatch.Repo, bead string, has func(*dispatch
+ 			break
+ 		}
+ 	}
+-	if here != nil && has(here) {
++	if here != nil && check(here) {
+ 		return here, nil
+ 	}
+ 	var found []*dispatch.Repo
+ 	for _, r := range repos {
+-		if r != here && has(r) {
++		if r != here && check(r) {
+ 			found = append(found, r)
+ 		}
+ 	}
+ 	switch len(found) {
+ 	case 0:
++		if lookupErr != nil {
++			return nil, lookupErr
++		}
+ 		return nil, fmt.Errorf("no registered repo has bead %s", bead)
+ 	case 1:
+ 		return found[0], nil
+diff --git a/cmd/factory/main_test.go b/cmd/factory/main_test.go
+index 573c9a3..fff43a5 100644
+--- a/cmd/factory/main_test.go
++++ b/cmd/factory/main_test.go
+@@ -2,6 +2,7 @@ package main
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"os"
+ 	"slices"
+ 	"strings"
+@@ -159,24 +160,36 @@ func TestFindRepo(t *testing.T) {
+ 	b := &dispatch.Repo{Name: "b", Path: "/src/b"}
+ 	c := &dispatch.Repo{Name: "c", Path: "/src/c"}
+ 	repos := []*dispatch.Repo{a, b, c}
++	errLocked := errors.New("database is locked")
++	errGone := errors.New("bd: executable file not found")
+ 	tests := []struct {
+-		name string
+-		wd   string
+-		has  []*dispatch.Repo
+-		want *dispatch.Repo
+-		err  string
++		name   string
++		wd     string
++		has    []*dispatch.Repo
++		failed map[*dispatch.Repo]error // repos whose lookup errs
++		want   *dispatch.Repo
++		err    string
+ 	}{
+-		{"cwd repo has the bead", "/src/a/sub", []*dispatch.Repo{a, b}, a, ""},
+-		{"cwd repo lacks it, another has it", "/src/a", []*dispatch.Repo{b}, b, ""},
+-		{"no repo has it", "/src/a", nil, nil, "B-123"},
+-		{"cwd outside every repo", "/elsewhere", []*dispatch.Repo{c}, c, ""},
+-		{"sibling directory sharing a prefix is outside", "/src/a..x", []*dispatch.Repo{a, b}, nil, "a, b"},
+-		{"subdirectory named like .. is inside", "/src/a/..x", []*dispatch.Repo{a, b}, a, ""},
+-		{"two other repos have it", "/elsewhere", []*dispatch.Repo{a, b}, nil, "a, b"},
++		{"cwd repo has the bead", "/src/a/sub", []*dispatch.Repo{a, b}, nil, a, ""},
++		{"cwd repo lacks it, another has it", "/src/a", []*dispatch.Repo{b}, nil, b, ""},
++		{"no repo has it", "/src/a", nil, nil, nil, "no registered repo has bead B-123"},
++		{"cwd outside every repo", "/elsewhere", []*dispatch.Repo{c}, nil, c, ""},
++		{"sibling directory sharing a prefix is outside", "/src/a..x", []*dispatch.Repo{a, b}, nil, nil, "a, b"},
++		{"subdirectory named like .. is inside", "/src/a/..x", []*dispatch.Repo{a, b}, nil, a, ""},
++		{"two other repos have it", "/elsewhere", []*dispatch.Repo{a, b}, nil, nil, "a, b"},
++		{"cwd repo's bd fails, no other has it", "/src/a", nil, map[*dispatch.Repo]error{a: errLocked}, nil, "repo a: database is locked"},
++		{"first failure wins", "/src/b", nil, map[*dispatch.Repo]error{a: errGone, b: errLocked}, nil, "repo b: database is locked"},
++		{"cwd repo's bd fails, another has it", "/src/a", []*dispatch.Repo{b}, map[*dispatch.Repo]error{a: errLocked}, b, ""},
++		{"another repo's bd fails, cwd repo has it", "/src/a", []*dispatch.Repo{a}, map[*dispatch.Repo]error{b: errLocked}, a, ""},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+-			got, err := findRepo(tt.wd, repos, "B-123", func(r *dispatch.Repo) bool { return slices.Contains(tt.has, r) })
++			got, err := findRepo(tt.wd, repos, "B-123", func(r *dispatch.Repo) (bool, error) {
++				if err := tt.failed[r]; err != nil {
++					return false, err
++				}
++				return slices.Contains(tt.has, r), nil
++			})
+ 			if got != tt.want {
+ 				t.Errorf("findRepo = %v, want %v", got, tt.want)
+ 			}
+diff --git a/factory b/factory
+new file mode 100755
+index 0000000..2a00a10
+Binary files /dev/null and b/factory differ
+diff --git a/internal/beads/beads.go b/internal/beads/beads.go
+index ec33256..a7294df 100644
+--- a/internal/beads/beads.go
++++ b/internal/beads/beads.go
+@@ -5,6 +5,7 @@ package beads
+ import (
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"os"
+ 	"slices"
+@@ -184,18 +185,34 @@ func decode[T any](out []byte, err error) (T, error) {
+ 	return v, nil
+ }
+ 
++// ErrNotFound is Show's error when bd has no bead with the id.
++var ErrNotFound = errors.New("no such bead")
++
+ // Show returns one bead.
+ func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
+-	bs, err := decode[[]Bead](c.bd(ctx, "show", id, "--json"))
++	out, err := c.bd(ctx, "show", id, "--json")
++	if err != nil && showNotFound(out) {
++		return nil, fmt.Errorf("bd show %s: %w", id, ErrNotFound)
++	}
++	bs, err := decode[[]Bead](out, err)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	if len(bs) == 0 {
+-		return nil, fmt.Errorf("bd show %s: no bead", id)
++		return nil, fmt.Errorf("bd show %s: %w", id, ErrNotFound)
+ 	}
+ 	return &bs[0], nil
+ }
+ 
++// showNotFound reports whether out, the stdout of a failed `bd show --json`,
++// is bd's answer that no bead has the id.
++func showNotFound(out []byte) bool {
++	var v struct {
++		Error string `json:"error"`
++	}
++	return json.Unmarshal(out, &v) == nil && v.Error == "no issues found matching the provided IDs"
++}
++
+ // List returns beads by status (comma-separated, "" for bd's default of not
+ // closed) and label.
+ func (c *Client) List(ctx context.Context, status, label string) ([]Bead, error) {
+diff --git a/internal/beads/beads_test.go b/internal/beads/beads_test.go
+index 216c2fe..484ecee 100644
+--- a/internal/beads/beads_test.go
++++ b/internal/beads/beads_test.go
+@@ -1,6 +1,75 @@
+ package beads
+ 
+-import "testing"
++import (
++	"errors"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"testing"
++)
++
++// TestShowNotFound runs Show on a stand-in bd that replays recorded output.
++// testdata/show-not-found.json is the stdout of `bd show <unknown id> --json`
++// at bd v1.3.4, which exits 1.
++func TestShowNotFound(t *testing.T) {
++	notFound, err := filepath.Abs("testdata/show-not-found.json")
++	if err != nil {
++		t.Fatal(err)
++	}
++	cases := []struct {
++		name     string
++		script   string
++		notFound bool
++		wantErr  bool
++	}{
++		{name: "bd reports an unknown id", script: "cat '" + notFound + "'; echo 'Issue t-x not found' >&2; exit 1", notFound: true, wantErr: true},
++		{name: "empty result", script: "echo '[]'", notFound: true, wantErr: true},
++		{name: "bd fails otherwise", script: "echo 'database is locked' >&2; exit 1", wantErr: true},
++		{name: "bd fails with other json", script: `echo '{"error": "database is locked"}'; exit 1`, wantErr: true},
++		{name: "bead exists", script: `echo '[{"id": "t-x"}]'`},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			bin := filepath.Join(t.TempDir(), "bd")
++			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o755); err != nil {
++				t.Fatal(err)
++			}
++			b, err := (&Client{Bin: bin}).Show(t.Context(), "t-x")
++			if (err != nil) != c.wantErr {
++				t.Fatalf("Show = %v, %v; want error %v", b, err, c.wantErr)
++			}
++			if got := errors.Is(err, ErrNotFound); got != c.notFound {
++				t.Errorf("Show error %v: errors.Is(ErrNotFound) = %v, want %v", err, got, c.notFound)
++			}
++		})
++	}
++}
++
++// TestShowNotFoundRealBD checks the recorded output still matches the
++// installed bd.
++func TestShowNotFoundRealBD(t *testing.T) {
++	for _, tool := range []string{"git", "bd"} {
++		if _, err := exec.LookPath(tool); err != nil {
++			t.Skip(tool + " not on PATH")
++		}
++	}
++	dir := t.TempDir()
++	for _, args := range [][]string{{"git", "init", "-q"}, {"bd", "init", "--prefix", "t", "--quiet"}} {
++		cmd := exec.Command(args[0], args[1:]...)
++		cmd.Dir = dir
++		if out, err := cmd.CombinedOutput(); err != nil {
++			t.Fatalf("%v: %v\n%s", args, err, out)
++		}
++	}
++	t.Cleanup(func() {
++		cmd := exec.Command("bd", "dolt", "stop")
++		cmd.Dir = dir
++		cmd.Run()
++	})
++	if _, err := (&Client{Dir: dir}).Show(t.Context(), "t-nope"); !errors.Is(err, ErrNotFound) {
++		t.Errorf("Show(unknown id) error = %v, want ErrNotFound", err)
++	}
++}
+ 
+ func TestLabelGetters(t *testing.T) {
+ 	cases := []struct {
+diff --git a/internal/beads/testdata/show-not-found.json b/internal/beads/testdata/show-not-found.json
+new file mode 100644
+index 0000000..e7da61b
+--- /dev/null
++++ b/internal/beads/testdata/show-not-found.json
+@@ -0,0 +1,5 @@
++{
++  "error": "no issues found matching the provided IDs",
++  "hint": "some IDs may reference deleted/purged records with no trace left in the live database — try 'bd history <id>' to check",
++  "schema_version": 1
++}

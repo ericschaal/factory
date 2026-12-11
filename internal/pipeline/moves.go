@@ -63,9 +63,9 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 		}
 		return LifecycleClosed, nil
 	case beadtype.StatusDeferred:
-		// Refinement's writes leave a deferred bead its queue request and
-		// send one to the planner as it is, and a replan that fails or asks
-		// leaves it deferred, so those are not refused.
+		// Refinement's writes before the table left a deferred bead its
+		// queue request and sent one to the planner as it was, and a replan
+		// that fails or asks leaves it deferred, so those are not refused.
 		if hold || stage != "" {
 			return illegalLifecycle("deferred beads are neither staged nor held")
 		}
@@ -104,7 +104,7 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	case refined && ready:
 		return LifecycleShaped, nil
 	default:
-		// Also refined without ready: a groom that only takes ready off
+		// Also refined without ready: a change that only takes ready off
 		// keeps refinement's check.
 		return LifecycleShaping, nil
 	}
@@ -175,7 +175,7 @@ type MoveKind string
 
 const (
 	MoveFile          MoveKind = "file"           // File a new bead.
-	MoveGroom         MoveKind = "groom"          // Replace the planner's spec and readiness gate.
+	MoveChange        MoveKind = "change"         // Replace the planner's spec and readiness gate.
 	MoveRefineShape   MoveKind = "refine-shape"   // Check a spec and mark it ready.
 	MoveRefineSend    MoveKind = "refine-send"    // Send work to the planner from refinement.
 	MoveRefineDefer   MoveKind = "refine-defer"   // Defer work in refinement.
@@ -198,7 +198,7 @@ const (
 
 // LifecycleAction carries the inputs specific to a move. Spec holds the
 // proposed planning fields and labels. Planning carries the questions from a
-// file or groom. EligibleToClose is the refinement
+// file or change. EligibleToClose is the refinement
 // caller's ownership and dependency check. Drop callers release claims and
 // finish external cleanup before applying the close. Planning fields in the result can
 // be persisted with the caller's run record.
@@ -229,7 +229,7 @@ type lifecycleRule struct {
 
 var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveFile:          {[]LifecycleState{LifecycleNew}, fileLifecycle},
-	MoveGroom:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecycleReplanning}, groomLifecycle},
+	MoveChange:        {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecycleReplanning}, changeLifecycle},
 	MoveRefineShape:   {[]LifecycleState{LifecycleShaping, LifecycleLater}, shapeLifecycle},
 	MoveRefineSend:    {[]LifecycleState{LifecycleShaping, LifecycleLater}, sendRefinement},
 	MoveRefineDefer:   {[]LifecycleState{LifecycleShaping}, deferLifecycle},
@@ -240,7 +240,7 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveQueueRequest:  {[]LifecycleState{LifecycleShaping, LifecycleLater}, requestLifecycleQueue},
 	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, setAsideLifecycle},
 	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, requestLifecycleReplan},
-	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning}, failLifecycleReplan},
+	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, failLifecycleReplan},
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
@@ -309,12 +309,12 @@ func fileLifecycle(in *LifecycleInput, a LifecycleAction) error {
 	return writeLifecycleSpec(in, a.Spec, nil)
 }
 
-func groomLifecycle(in *LifecycleInput, a LifecycleAction) error {
+func changeLifecycle(in *LifecycleInput, a LifecycleAction) error {
 	if a.Spec == nil {
-		return fmt.Errorf("groom requires a spec")
+		return fmt.Errorf("change requires a spec")
 	}
 	b := &in.Bead
-	status, remove, _ := Groom(b, a.Spec, a.Spec.Has(beadtype.Ready), a.Spec.Labels)
+	status, remove, _ := Change(b, a.Spec, a.Spec.Has(beadtype.Ready), a.Spec.Labels)
 	if status != "" {
 		b.Status = status
 	}
@@ -499,6 +499,9 @@ func requestLifecycleReplan(in *LifecycleInput, _ LifecycleAction) error {
 func failLifecycleReplan(in *LifecycleInput, a LifecycleAction) error {
 	if strings.TrimSpace(a.Failure) == "" {
 		return fmt.Errorf("replan failure requires a reason")
+	}
+	if !in.Bead.Has(beadtype.Replan) {
+		return fmt.Errorf("it is not with the planner")
 	}
 	in.State.ReplanFailed = a.Failure
 	in.change([]string{beadtype.Replan})

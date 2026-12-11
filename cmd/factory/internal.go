@@ -43,7 +43,7 @@ func (pretoolCmd) Run() error {
 }
 
 type beadsCmd struct {
-	Apply applyCmd `cmd:"" help:"Check a plan (JSON) and file or groom its beads in this repo."`
+	Apply applyCmd `cmd:"" help:"Check a plan (JSON) and file or change its beads in this repo."`
 }
 
 type applyCmd struct {

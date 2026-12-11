@@ -1,0 +1,633 @@
+diff --git a/cmd/factory/main.go b/cmd/factory/main.go
+index 2e2084f..f09b084 100644
+--- a/cmd/factory/main.go
++++ b/cmd/factory/main.go
+@@ -26,7 +26,7 @@ import (
+ 	"os/exec"
+ 	"os/signal"
+ 	"path/filepath"
+-	"sort"
++	"slices"
+ 	"strings"
+ 	"syscall"
+ 	"time"
+@@ -433,7 +433,7 @@ func (c logCmd) Run(ctx context.Context) error {
+ }
+ 
+ func sortEvents(evs []events.Event) {
+-	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Time.Before(evs[j].Time) })
++	slices.SortStableFunc(evs, func(a, b events.Event) int { return a.Time.Compare(b.Time) })
+ }
+ 
+ type hookCmd struct {
+diff --git a/go.mod b/go.mod
+index 8e414eb..e89dc17 100644
+--- a/go.mod
++++ b/go.mod
+@@ -5,6 +5,7 @@ go 1.27.4
+ require (
+ 	github.com/BurntSushi/toml v1.6.0
+ 	github.com/alecthomas/kong v1.17.0
++	github.com/bmatcuk/doublestar/v4 v4.10.7
+ 	github.com/cli/go-gh/v2 v2.17.0
+ 	github.com/go-telegram/bot v1.31.1
+ )
+diff --git a/go.sum b/go.sum
+index 759388a..0873187 100644
+--- a/go.sum
++++ b/go.sum
+@@ -10,6 +10,8 @@ github.com/alecthomas/repr v0.5.2 h1:SU73FTI9D1P5UNtvseffFSGmdNci/O6RsqzeXJtP0Qs
+ github.com/alecthomas/repr v0.5.2/go.mod h1:Fr0507jx4eOXV7AlPV6AVZLYrLIuIeSOWtW57eE/O/4=
+ github.com/aymanbagabas/go-osc52/v2 v2.0.1 h1:HwpRHbFMcZLEVr42D4p7XBqjyuxQH5SMiErDT4WkJ2k=
+ github.com/aymanbagabas/go-osc52/v2 v2.0.1/go.mod h1:uYgXzlJ7ZpABp8OJ+exZzJJhRNQ2ASbcXHWsFqH8hp8=
++github.com/bmatcuk/doublestar/v4 v4.10.7 h1:zcFCzVP2tosKRCXLXISX2dQ9YWXAvB3u7bhc1CDLc64=
++github.com/bmatcuk/doublestar/v4 v4.10.7/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
+ github.com/cli/go-gh/v2 v2.17.0 h1:F24s1Ow/6pgWO0FXXSTi7l4YLkcuS94XPv7npEGkrQc=
+ github.com/cli/go-gh/v2 v2.17.0/go.mod h1:bc2VCe0OUSOuhDz5HeQrA7RAtc/d3PtyGogBXHbcp1o=
+ github.com/cli/safeexec v1.0.1 h1:e/C79PbXF4yYTN/wauC4tviMxEV13BwljGj0N9j+N00=
+diff --git a/internal/agent/policy.go b/internal/agent/policy.go
+index 4e2221d..27b0be6 100644
+--- a/internal/agent/policy.go
++++ b/internal/agent/policy.go
+@@ -8,6 +8,8 @@ import (
+ 	"path/filepath"
+ 	"regexp"
+ 	"strings"
++
++	"github.com/bmatcuk/doublestar/v4"
+ )
+ 
+ // Policy is what a run may do, for adapters whose CLI cannot hold Claude
+@@ -300,27 +302,8 @@ func (p Policy) rulePath(spec string) string {
+ // globMatch matches a path against a gitignore-style pattern: * within a
+ // path element, ** across them.
+ func globMatch(pattern, pth string) bool {
+-	var b strings.Builder
+-	b.WriteString("^")
+-	for i := 0; i < len(pattern); i++ {
+-		switch c := pattern[i]; {
+-		case strings.HasPrefix(pattern[i:], "/**"):
+-			b.WriteString("(?:/.*)?")
+-			i += 2
+-		case strings.HasPrefix(pattern[i:], "**"):
+-			b.WriteString(".*")
+-			i++
+-		case c == '*':
+-			b.WriteString("[^/]*")
+-		case c == '?':
+-			b.WriteString("[^/]")
+-		default:
+-			b.WriteString(regexp.QuoteMeta(string(c)))
+-		}
+-	}
+-	b.WriteString("$")
+-	re, err := regexp.Compile(b.String())
+-	return err == nil && re.MatchString(pth)
++	ok, err := doublestar.Match(pattern, pth)
++	return err == nil && ok
+ }
+ 
+ // commandMatch matches one command against a Bash rule's specifier with
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 50e3cae..355f670 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -12,12 +12,12 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+-	"syscall"
+ 	"time"
+ 
+ 	"github.com/BurntSushi/toml"
+ 
+ 	"github.com/ericschaal/factory/internal/agent"
++	"github.com/ericschaal/factory/internal/filelock"
+ )
+ 
+ // Home is the factory's own folder: global config, control state, the lock.
+@@ -312,24 +312,10 @@ func (p ControlFile) Load() (*Control, error) {
+ }
+ 
+ // lock takes the exclusive lock that serializes writes to the control state,
+-// across goroutines and processes: each call opens its own descriptor, and
+-// flock locks conflict between descriptors even within one process.
++// across goroutines and processes: each call opens its own descriptor.
+ func (p ControlFile) lock() (unlock func(), err error) {
+-	if err := os.MkdirAll(filepath.Dir(string(p)), 0o755); err != nil {
+-		return nil, err
+-	}
+-	f, err := os.OpenFile(string(p)+".lock", os.O_RDWR|os.O_CREATE, 0o644)
+-	if err != nil {
+-		return nil, err
+-	}
+-	for {
+-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+-		if !errors.Is(err, syscall.EINTR) {
+-			break
+-		}
+-	}
++	f, err := filelock.Lock(string(p) + ".lock")
+ 	if err != nil {
+-		f.Close()
+ 		return nil, err
+ 	}
+ 	return func() { f.Close() }, nil
+diff --git a/internal/dispatch/dispatch.go b/internal/dispatch/dispatch.go
+index ad40a87..aa47a15 100644
+--- a/internal/dispatch/dispatch.go
++++ b/internal/dispatch/dispatch.go
+@@ -25,13 +25,13 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"sync"
+-	"syscall"
+ 	"time"
+ 
+ 	"github.com/ericschaal/factory/internal/agent"
+ 	"github.com/ericschaal/factory/internal/beads"
+ 	"github.com/ericschaal/factory/internal/config"
+ 	"github.com/ericschaal/factory/internal/events"
++	"github.com/ericschaal/factory/internal/filelock"
+ 	"github.com/ericschaal/factory/internal/github"
+ 	"github.com/ericschaal/factory/internal/gitx"
+ 	"github.com/ericschaal/factory/internal/notify"
+@@ -146,49 +146,28 @@ func (d *Dispatcher) logf(format string, a ...any) {
+ // merges; the second one refuses to start.
+ func Lock() (*os.File, error) {
+ 	f, err := lockFile(filepath.Join(config.Home(), "dispatcher.lock"))
+-	if errors.Is(err, syscall.EWOULDBLOCK) {
++	if errors.Is(err, filelock.ErrLocked) {
+ 		return nil, fmt.Errorf("another dispatcher is running (%s)", filepath.Join(config.Home(), "dispatcher.lock"))
+ 	}
+ 	return f, err
+ }
+ 
+ // Running reports whether a dispatcher holds the lock.
+-func Running() bool { return locked(filepath.Join(config.Home(), "dispatcher.lock")) }
++func Running() bool { return filelock.Held(filepath.Join(config.Home(), "dispatcher.lock")) }
+ 
+ // lockFile takes an exclusive lock on path, held while the file stays open,
+-// and writes the pid in it. Another holder makes it fail with EWOULDBLOCK.
++// and writes the pid in it. Another holder makes it fail with
++// filelock.ErrLocked.
+ func lockFile(path string) (*os.File, error) {
+-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+-		return nil, err
+-	}
+-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
++	f, err := filelock.TryLock(path)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+-		f.Close()
+-		return nil, err
+-	}
+ 	_ = f.Truncate(0)
+ 	fmt.Fprintf(f, "%d\n", os.Getpid())
+ 	return f, nil
+ }
+ 
+-// locked reports whether a process holds the lock on path. It only probes:
+-// the file and its pid are left as they are.
+-func locked(path string) bool {
+-	f, err := os.Open(path)
+-	if err != nil {
+-		return false
+-	}
+-	defer f.Close()
+-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+-		return errors.Is(err, syscall.EWOULDBLOCK)
+-	}
+-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+-	return false
+-}
+-
+ // Run ticks every interval, and as soon as a run's process ends, so its
+ // result is applied and the next run starts without waiting. When ctx ends it
+ // stops every live run and releases its bead.
+diff --git a/internal/dispatch/lead.go b/internal/dispatch/lead.go
+index 813b1ca..24124e4 100644
+--- a/internal/dispatch/lead.go
++++ b/internal/dispatch/lead.go
+@@ -1,11 +1,11 @@
+ package dispatch
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+ 	"slices"
+-	"sort"
+ 	"strings"
+ 	"time"
+ 
+@@ -608,7 +608,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
+ 				limits = append(limits, p+" usage limit until "+until.Local().Format("Mon 15:04"))
+ 			}
+ 		}
+-		sort.Strings(limits)
++		slices.Sort(limits)
+ 		if len(limits) > 0 {
+ 			state += "; " + strings.Join(limits, ", ")
+ 		}
+@@ -635,11 +635,8 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
+ 		for i, s := range beads.Stages {
+ 			rank[s] = i // sorted high first: merge first, implement last
+ 		}
+-		sort.SliceStable(all, func(i, j int) bool {
+-			if rank[all[i].Stage()] != rank[all[j].Stage()] {
+-				return rank[all[i].Stage()] > rank[all[j].Stage()]
+-			}
+-			return all[i].ID < all[j].ID
++		slices.SortStableFunc(all, func(a, b beads.Bead) int {
++			return cmp.Or(cmp.Compare(rank[b.Stage()], rank[a.Stage()]), strings.Compare(a.ID, b.ID))
+ 		})
+ 		queued, unplanned := 0, 0
+ 		for _, x := range all {
+diff --git a/internal/dispatch/plan.go b/internal/dispatch/plan.go
+index 97921b8..b704b28 100644
+--- a/internal/dispatch/plan.go
++++ b/internal/dispatch/plan.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/ericschaal/factory/internal/beads"
+ 	"github.com/ericschaal/factory/internal/contract"
+ 	"github.com/ericschaal/factory/internal/events"
++	"github.com/ericschaal/factory/internal/filelock"
+ 	"github.com/ericschaal/factory/internal/github"
+ 	"github.com/ericschaal/factory/internal/pipeline"
+ 	"github.com/ericschaal/factory/internal/runrec"
+@@ -350,7 +351,7 @@ func Leftover(ctx context.Context, r *Repo, dir string) ([]string, error) {
+ 	}
+ 	var out []string
+ 	for c := range all {
+-		if !locked(filepath.Join(dir, c+".lock")) {
++		if !filelock.Held(filepath.Join(dir, c+".lock")) {
+ 			out = append(out, c)
+ 		}
+ 	}
+diff --git a/internal/filelock/filelock.go b/internal/filelock/filelock.go
+new file mode 100644
+index 0000000..90f7f32
+--- /dev/null
++++ b/internal/filelock/filelock.go
+@@ -0,0 +1,70 @@
++// Package filelock holds advisory flock locks on files. A lock is held while
++// the returned file stays open; locks on separate descriptors conflict even
++// within one process.
++package filelock
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"syscall"
++)
++
++// ErrLocked is TryLock's error when another descriptor holds the lock.
++var ErrLocked = errors.New("locked by another holder")
++
++// Lock takes an exclusive lock on path, creating it and its directory, and
++// waits for another holder to release it.
++func Lock(path string) (*os.File, error) {
++	return lock(path, syscall.LOCK_EX)
++}
++
++// TryLock takes an exclusive lock on path, creating it and its directory, or
++// fails with ErrLocked when another holder has it.
++func TryLock(path string) (*os.File, error) {
++	f, err := lock(path, syscall.LOCK_EX|syscall.LOCK_NB)
++	if errors.Is(err, syscall.EWOULDBLOCK) {
++		return nil, ErrLocked
++	}
++	return f, err
++}
++
++// Held reports whether another descriptor holds an exclusive lock on path.
++// It only probes: a missing file is not held, and the file is left as it is.
++func Held(path string) bool {
++	f, err := os.Open(path)
++	if err != nil {
++		return false
++	}
++	defer f.Close()
++	if err := flock(f, syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
++		return errors.Is(err, syscall.EWOULDBLOCK)
++	}
++	_ = flock(f, syscall.LOCK_UN)
++	return false
++}
++
++func lock(path string, how int) (*os.File, error) {
++	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++		return nil, err
++	}
++	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
++	if err != nil {
++		return nil, err
++	}
++	if err := flock(f, how); err != nil {
++		f.Close()
++		return nil, err
++	}
++	return f, nil
++}
++
++// flock retries when a signal interrupts the call.
++func flock(f *os.File, how int) error {
++	for {
++		err := syscall.Flock(int(f.Fd()), how)
++		if !errors.Is(err, syscall.EINTR) {
++			return err
++		}
++	}
++}
+diff --git a/internal/filelock/filelock_test.go b/internal/filelock/filelock_test.go
+new file mode 100644
+index 0000000..8cb5415
+--- /dev/null
++++ b/internal/filelock/filelock_test.go
+@@ -0,0 +1,59 @@
++package filelock
++
++import (
++	"errors"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestTryLock(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "sub", "x.lock")
++	if Held(path) {
++		t.Fatal("Held before the file exists")
++	}
++	f, err := TryLock(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !Held(path) {
++		t.Error("Held = false while locked")
++	}
++	if _, err := TryLock(path); !errors.Is(err, ErrLocked) {
++		t.Errorf("second TryLock: err = %v, want ErrLocked", err)
++	}
++	f.Close()
++	if Held(path) {
++		t.Error("Held = true after release")
++	}
++	g, err := TryLock(path)
++	if err != nil {
++		t.Fatalf("TryLock after release: %v", err)
++	}
++	g.Close()
++}
++
++func TestLockWaits(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "x.lock")
++	f, err := Lock(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got := make(chan error, 1)
++	go func() {
++		g, err := Lock(path)
++		if err == nil {
++			g.Close()
++		}
++		got <- err
++	}()
++	select {
++	case err := <-got:
++		t.Fatalf("second Lock returned (%v) while the first was held", err)
++	case <-time.After(100 * time.Millisecond):
++	}
++	f.Close()
++	if err := <-got; err != nil {
++		t.Fatal(err)
++	}
++}
+diff --git a/internal/github/github.go b/internal/github/github.go
+index f5a9502..8b9e121 100644
+--- a/internal/github/github.go
++++ b/internal/github/github.go
+@@ -3,14 +3,16 @@
+ package github
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"maps"
+ 	"net/http"
+ 	"net/url"
+ 	"regexp"
+-	"sort"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -244,8 +246,8 @@ func (c *Client) FindPR(ctx context.Context, branch string) (*PR, error) {
+ 	if len(ps) == 0 {
+ 		return nil, nil
+ 	}
+-	sort.Slice(ps, func(i, j int) bool { return ps[i].Number > ps[j].Number })
+-	return c.PR(ctx, strconv.Itoa(ps[0].Number))
++	newest := slices.MaxFunc(ps, func(a, b struct{ Number int }) int { return cmp.Compare(a.Number, b.Number) })
++	return c.PR(ctx, strconv.Itoa(newest.Number))
+ }
+ 
+ // Commit is a commit and the checks reported on it.
+@@ -588,10 +590,7 @@ func (c *Client) BranchRules(ctx context.Context, branch string) (*Rules, error)
+ 			r.MergeMethods = append(r.MergeMethods, m)
+ 		}
+ 	}
+-	for ch := range checks {
+-		r.RequiredChecks = append(r.RequiredChecks, ch)
+-	}
+-	sort.Strings(r.RequiredChecks)
++	r.RequiredChecks = slices.Sorted(maps.Keys(checks))
+ 	return r, nil
+ }
+ 
+@@ -612,7 +611,7 @@ func (c *Client) RecentCheckNames(ctx context.Context) ([]string, error) {
+ 			}
+ 		}
+ 	}
+-	sort.Strings(names)
++	slices.Sort(names)
+ 	return names, nil
+ }
+ 
+diff --git a/internal/pipeline/digest.go b/internal/pipeline/digest.go
+index 3a0815f..ecbf856 100644
+--- a/internal/pipeline/digest.go
++++ b/internal/pipeline/digest.go
+@@ -1,9 +1,10 @@
+ package pipeline
+ 
+ import (
++	"cmp"
+ 	"fmt"
+ 	"regexp"
+-	"sort"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -122,9 +123,8 @@ func buildSpend(evs []events.Event, date string) Spend {
+ 	for k, usd := range byKind {
+ 		sp.ByKind = append(sp.ByKind, Share{k, usd})
+ 	}
+-	sort.Slice(sp.ByKind, func(i, j int) bool {
+-		a, b := sp.ByKind[i], sp.ByKind[j]
+-		return a.USD > b.USD || a.USD == b.USD && a.Label < b.Label
++	slices.SortFunc(sp.ByKind, func(a, b Share) int {
++		return cmp.Or(cmp.Compare(b.USD, a.USD), strings.Compare(a.Label, b.Label))
+ 	})
+ 	for _, label := range order {
+ 		if byBead[label] > sp.Top.USD {
+@@ -164,8 +164,8 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
+ 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
+ 		}
+ 	}
+-	sort.SliceStable(d.Waiting, func(i, j int) bool { return d.Waiting[i].Since.Before(d.Waiting[j].Since) })
+-	sort.SliceStable(d.Stuck, func(i, j int) bool { return d.Stuck[i].Since.Before(d.Stuck[j].Since) })
++	slices.SortStableFunc(d.Waiting, func(a, b Waiting) int { return a.Since.Compare(b.Since) })
++	slices.SortStableFunc(d.Stuck, func(a, b StuckBead) int { return a.Since.Compare(b.Since) })
+ 	date := day.Format("2006-01-02")
+ 	d.Spend = buildSpend(evs, date)
+ 	for _, e := range evs {
+diff --git a/internal/pipeline/pipeline.go b/internal/pipeline/pipeline.go
+index 23ec492..83afcd7 100644
+--- a/internal/pipeline/pipeline.go
++++ b/internal/pipeline/pipeline.go
+@@ -17,8 +17,9 @@
+ package pipeline
+ 
+ import (
++	"cmp"
+ 	"fmt"
+-	"sort"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -395,16 +396,15 @@ func MergeLine(views []View, p Policy) map[string]Action {
+ // SortLine orders the line: a PR with a clean update in flight first, then by
+ // first merge verdict, then by bead id for a stable order.
+ func SortLine(line []View) {
+-	sort.SliceStable(line, func(i, j int) bool {
+-		ui, uj := line[i].Approval.Updating(line[i].PR), line[j].Approval.Updating(line[j].PR)
+-		if ui != uj {
+-			return ui
+-		}
+-		si, sj := line[i].Approval.Since, line[j].Approval.Since
+-		if !si.Equal(sj) {
+-			return si.Before(sj)
++	slices.SortStableFunc(line, func(a, b View) int {
++		ua, ub := a.Approval.Updating(a.PR), b.Approval.Updating(b.PR)
++		if ua != ub {
++			if ua {
++				return -1
++			}
++			return 1
+ 		}
+-		return line[i].Bead.ID < line[j].Bead.ID
++		return cmp.Or(a.Approval.Since.Compare(b.Approval.Since), strings.Compare(a.Bead.ID, b.Bead.ID))
+ 	})
+ }
+ 
+diff --git a/internal/pipeline/runs.go b/internal/pipeline/runs.go
+index e28b95b..6f5cf0b 100644
+--- a/internal/pipeline/runs.go
++++ b/internal/pipeline/runs.go
+@@ -1,8 +1,9 @@
+ package pipeline
+ 
+ import (
++	"cmp"
+ 	"slices"
+-	"sort"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/ericschaal/factory/internal/agent"
+@@ -27,7 +28,7 @@ func ExpiredLimits(limits map[string]time.Time, now time.Time) []string {
+ 			out = append(out, p)
+ 		}
+ 	}
+-	sort.Strings(out)
++	slices.Sort(out)
+ 	return out
+ }
+ 
+@@ -42,7 +43,7 @@ func ProbesDue(limits, probed map[string]time.Time, now time.Time, every time.Du
+ 			out = append(out, p)
+ 		}
+ 	}
+-	sort.Strings(out)
++	slices.Sort(out)
+ 	return out
+ }
+ 
+@@ -83,18 +84,13 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
+ 		}
+ 		return 2
+ 	}
+-	sort.SliceStable(cands, func(i, j int) bool {
+-		a, b := cands[i], cands[j]
+-		if rank(a) != rank(b) {
+-			return rank(a) < rank(b)
+-		}
+-		if a.Bead.Priority != b.Bead.Priority {
+-			return a.Bead.Priority < b.Bead.Priority
+-		}
+-		if !a.Bead.CreatedAt.Equal(b.Bead.CreatedAt) {
+-			return a.Bead.CreatedAt.Before(b.Bead.CreatedAt)
+-		}
+-		return a.Bead.ID < b.Bead.ID
++	slices.SortStableFunc(cands, func(a, b Candidate) int {
++		return cmp.Or(
++			cmp.Compare(rank(a), rank(b)),
++			cmp.Compare(a.Bead.Priority, b.Bead.Priority),
++			a.Bead.CreatedAt.Compare(b.Bead.CreatedAt),
++			strings.Compare(a.Bead.ID, b.Bead.ID),
++		)
+ 	})
+ 	busy := map[string]bool{}
+ 	for a := range busyAreas {
+diff --git a/internal/schema/schema.go b/internal/schema/schema.go
+index 64234b5..1a462ad 100644
+--- a/internal/schema/schema.go
++++ b/internal/schema/schema.go
+@@ -18,9 +18,10 @@ package schema
+ import (
+ 	"encoding/json"
+ 	"fmt"
++	"maps"
+ 	"reflect"
+ 	"regexp"
+-	"sort"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ )
+@@ -176,12 +177,7 @@ func check(s map[string]any, v any, path string, errs *Errors) {
+ 				bad("missing required field %q", k)
+ 			}
+ 		}
+-		keys := make([]string, 0, len(obj))
+-		for k := range obj {
+-			keys = append(keys, k)
+-		}
+-		sort.Strings(keys)
+-		for _, k := range keys {
++		for _, k := range slices.Sorted(maps.Keys(obj)) {
+ 			ps, ok := props[k]
+ 			if !ok {
+ 				bad("unknown field %q", k)

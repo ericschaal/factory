@@ -28,6 +28,7 @@ func TestCheckCovered(t *testing.T) {
 		{"words not in the goal", fast, nil, []Covered{{Risk: "ci-workflows", Quote: "change the CI workflow"}}, "is not in goal fast-board"},
 		{"words of another goal", fast, nil, []Covered{{Risk: "design", Quote: "restructure code that fights its model"}}, "is not in goal fast-board"},
 		{"words only around the quote", sound, nil, []Covered{{Risk: "design", Quote: "restructure all code"}}, "is not in goal sound-code"},
+		{"one word of the goal", fast, nil, []Covered{{Risk: "design", Quote: "board"}}, "is not in goal fast-board or its done line as two or more whole words"},
 		{"blank quote", sound, nil, []Covered{{Risk: "design", Quote: " \"\" "}}, "is not in goal sound-code"},
 		{"also for the lead", sound, []string{"design"}, []Covered{{Risk: "design", Quote: "restructure code"}}, "is in risks too"},
 		{"twice", sound, nil, []Covered{{Risk: "design", Quote: "restructure code"}, {Risk: "design", Quote: "fights its model"}}, "covered twice"},
@@ -40,6 +41,43 @@ func TestCheckCovered(t *testing.T) {
 				t.Errorf("errors %q, want none", errs)
 			case c.want != "" && (len(errs) != 1 || !strings.Contains(errs[0], c.want)):
 				t.Errorf("errors %q, want one with %q", errs, c.want)
+			}
+		})
+	}
+}
+
+func TestGoalSays(t *testing.T) {
+	g := Goal{ID: "fast-board", Goal: "Make it fast, and add a dependency.", Done: "The board loads in under a second, and the CLI may support --force, then remove ... dependency. Remove a dependency — simplify setup."}
+	cases := []struct {
+		name  string
+		quote string
+		want  bool
+	}{
+		{"exact phrase", "make it fast", true},
+		{"phrase before a comma", "it fast", true},
+		{"phrase before a period", "add a dependency", true},
+		{"part of a word", "ast", false},
+		{"phrase ending in part of a word", "make it fas", false},
+		{"phrase starting in part of a word", "ake it", false},
+		{"one word", "dependency", false},
+		{"one letter", "a", false},
+		{"done line's phrase", "loads in under", true},
+		{"across goal and done line", "dependency the board", false},
+		{"quoted, odd case and spacing", "  “Make   IT  fast” ", true},
+		{"words inside other punctuation", "support force", false},
+		{"words with their own punctuation", "support --force", true},
+		{"words apart in the goal", "remove dependency", false},
+		{"words with the ellipsis between them", "remove ... dependency", true},
+		{"one word and an ellipsis", "remove ...", false},
+		{"one word and a dash", "dependency —", false},
+		{"words with the dash between them", "remove a dependency — simplify", true},
+		{"words not in order", "fast it make", false},
+		{"blank", " \"\" ", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := g.Says(c.quote); got != c.want {
+				t.Errorf("Says(%q) = %v, want %v", c.quote, got, c.want)
 			}
 		})
 	}
