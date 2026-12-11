@@ -216,7 +216,7 @@ func (l *Log) index(e Event) {
 
 // startEvents start a run on a model. Each keeps its own history, so one
 // role's starts do not shift another role's rotation over its models.
-var startEvents = []string{RunStarted, RefineStarted, AuditStarted, RetroStarted}
+var startEvents = []string{RunStarted, RefineStarted, AuditStarted, RetroStarted, ReplanStarted}
 
 // LastStarts is, by model, the time of its latest event of kind start (one
 // of startEvents) in the log.

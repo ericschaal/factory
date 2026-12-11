@@ -287,7 +287,7 @@ func TestE2EDropBacklogBead(t *testing.T) {
 // into the Backlog.
 func TestE2EDoorFiles(t *testing.T) {
 	h := newHarness(t, 0, true)
-	s, err := Door(h.r, nil)
+	s, err := Door(h.r, "claude:claude-opus-5-5", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

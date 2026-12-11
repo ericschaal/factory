@@ -369,7 +369,7 @@ func TestReplanFailedUsesDispatcherNow(t *testing.T) {
 	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
 	d.SetNow(func() time.Time { return fixed })
 
-	if err := d.replanFailed(context.Background(), r, "t-1", "run-replan-1", "plan did not hold"); err != nil {
+	if err := d.replanFailed(context.Background(), r, "t-1", "run-replan-1", r.Config().Models.Plan.First(), "plan did not hold"); err != nil {
 		t.Fatalf("replanFailed: %v", err)
 	}
 	if !recorded.Started.Equal(fixed) || !recorded.Ended.Equal(fixed) {

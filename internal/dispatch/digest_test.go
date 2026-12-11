@@ -24,9 +24,11 @@ import (
 type digestAskBackend struct {
 	fakeBackend
 	answer string
+	models []string
 }
 
-func (a *digestAskBackend) Ask(context.Context, string, string, string, string) (string, error) {
+func (a *digestAskBackend) Ask(_ context.Context, _, model, _, _ string) (string, error) {
+	a.models = append(a.models, model)
 	return a.answer, nil
 }
 
@@ -62,6 +64,7 @@ func TestWriteDigestBeadsError(t *testing.T) {
 	var out bytes.Buffer
 	be := &digestAskBackend{answer: "## Shipped\nMerged PR #7.\n\n## In flight\nNone."}
 	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, &out)
+	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 	d.SetNow(func() time.Time { return now })
 
 	dg := d.writeDigest(context.Background(), r, now.Local())
@@ -124,6 +127,48 @@ func (g *digestPRGitHub) FindPR(_ context.Context, branch string) (*github.PR, e
 		return nil, err
 	}
 	return g.prs[branch], nil
+}
+
+// The digest asks the first helper model not at a usage limit, and is
+// skipped when every one is.
+func TestWriteDigestHelperModels(t *testing.T) {
+	now := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
+	repoDir := filepath.Join(t.TempDir(), "demo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".factory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "bd-empty")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho '[]'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultRepo()
+	cfg.Models.Helper = config.ModelList{"claude:claude-opus-5-5", "claude:claude-haiku-5-5"}
+	opus := config.Limit{Model: "claude:claude-opus-5-5", Until: now.Add(time.Hour)}
+	for _, c := range []struct {
+		name   string
+		limits map[string]config.Limit
+		want   []string
+	}{
+		{"the first free", nil, []string{"claude-opus-5-5"}},
+		{"past one at a limit", map[string]config.Limit{"claude:opus": opus}, []string{"claude-haiku-5-5"}},
+		{"every one at a limit", map[string]config.Limit{"claude": {Until: now.Add(time.Hour)}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := testRepo(&Repo{Name: "demo", Path: repoDir, BD: &beads.Client{Dir: repoDir, Bin: stub}, Log: events.Open(repoDir, "demo")}, cfg)
+			be := &digestAskBackend{answer: "## Shipped\nNothing."}
+			var out bytes.Buffer
+			d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, &out)
+			d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
+			d.SetNow(func() time.Time { return now })
+			if _, err := d.Control.Update(func(ctrl *config.Control) { ctrl.Limits = c.limits }); err != nil {
+				t.Fatal(err)
+			}
+			dg := d.writeDigest(context.Background(), r, now.Local())
+			if !slices.Equal(be.models, c.want) || (dg == nil) != (c.want == nil) {
+				t.Errorf("asked %q, digest written: %t; want %q\n%s", be.models, dg != nil, c.want, out.String())
+			}
+		})
+	}
 }
 
 func TestDigestBeadsFetchesPROnlyWhenStuck(t *testing.T) {
