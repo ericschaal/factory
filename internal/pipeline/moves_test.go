@@ -562,3 +562,26 @@ func TestLegacyLater(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanChangeKeepsPathsForTheSameSpec(t *testing.T) {
+	bead := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined)
+	state := State{WritePaths: []string{"pkg/file.go"}}
+	for _, c := range []struct {
+		name  string
+		title string
+		want  []string
+	}{
+		{name: "same spec", title: bead.Title, want: state.WritePaths},
+		{name: "scope changed", title: "New scope"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			spec := bead
+			spec.Title = c.title
+			spec.Labels = []string{"size:s", beadtype.Ready}
+			next, err := Apply(LifecycleInput{Bead: bead, State: state}, LifecycleAction{Kind: MoveChange, Spec: &spec})
+			if err != nil || !slices.Equal(next.State.WritePaths, c.want) {
+				t.Fatalf("paths %v, error %v, want %v", next.State.WritePaths, err, c.want)
+			}
+		})
+	}
+}

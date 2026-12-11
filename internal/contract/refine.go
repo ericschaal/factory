@@ -3,9 +3,11 @@ package contract
 import (
 	"cmp"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
@@ -92,6 +94,7 @@ type Respec struct {
 	Title       string   `json:"title" min:"1" desc:"Says the change, not the area."`
 	Description string   `json:"description" min:"1" desc:"Opens with a 'You get: …' line (the outcome for the lead) and a 'Watch out: …' line (the cost or risk in plain words, or 'nothing notable') for a developer who knows the project but not its internals, then a blank line and the detail. A bug keeps its '## Steps to Reproduce' section."`
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no, including the test that proves the change."`
+	WritePaths  []string `json:"write_paths,omitempty" max:"20" desc:"Concrete repo-relative file paths you expect the implementer to add, change, move, or delete, including tests. List both sides of a rename. Omit when you cannot identify likely files."`
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and an 'Out of scope:' line."`
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
 	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before), never for size alone: most beads are not. It runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
@@ -190,6 +193,12 @@ func (c *refineCheck) checkFields(at string, m Move) {
 	}
 	if m.Spec != nil {
 		c.checkGoal(at+"/spec", m.Spec.Goal)
+		for i, p := range m.Spec.WritePaths {
+			concrete := fs.ValidPath(p) && p != "." && strings.TrimSpace(p) == p
+			if !concrete || strings.ContainsAny(p, "\\*?") || strings.ContainsFunc(p, unicode.IsControl) {
+				addf(&c.errs, "%s/spec/write_paths/%d: expected a concrete repo-relative file path, got %q", at, i, p)
+			}
+		}
 		for _, e := range CheckCovered(c.in.Product.Goal(m.Spec.Goal), m.Spec.Risks, m.Spec.Covered) {
 			c.errs = append(c.errs, at+"/spec"+e)
 		}
