@@ -35,6 +35,11 @@ implement_advanced = "claude:claude-fable-5-2"
 review = "claude:claude-opus-5-5"
 # Cheap helpers, such as CI log summaries.
 helper = "claude:claude-haiku-5-5"
+# Backlog refinement, the code audit and the daily retro spread over their
+# list like review; each one left out takes plan's list.
+# refine = "claude:claude-opus-5-5"
+# audit = "claude:claude-opus-5-5"
+# retro = "claude:claude-opus-5-5"
 
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.
