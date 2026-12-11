@@ -84,6 +84,8 @@ export type Detail = Omit<Bead, "parent"> & {
   // later or closes it goes through.
   lastRound?: boolean;
   hash?: string;
+  // The version of the board's read of the repo its links came from.
+  read?: number;
   history?: Entry[];
 };
 

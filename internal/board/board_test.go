@@ -320,28 +320,42 @@ func testBeadGetsTheBoardsRead(t *testing.T, f *fakeRepo) {
 	}
 	l.Close()
 	h := s.Handler()
-	open := func(id string) *pipeline.BoardBead {
+	// open returns the board's read the panel's read was given, and the
+	// version of the board's read of the repo the reply names.
+	open := func(id string) (*pipeline.BoardBead, uint64) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/api/bead?repo=app&id="+id, nil)
 		r.Host = s.host
 		r.Header.Set(KeyHeader, s.key)
-		h.ServeHTTP(httptest.NewRecorder(), r)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var reply struct {
+			Read uint64 `json:"read"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("reply %q: %v", w.Body, err)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if len(f.seen) == 0 {
 			t.Fatal("no panel read")
 		}
-		return f.seen[len(f.seen)-1]
+		return f.seen[len(f.seen)-1], reply.Read
 	}
-	if b := open("a-1"); b != nil {
-		t.Errorf("before any board read: seen %+v; want none", b)
+	if b, read := open("a-1"); b != nil || read != 0 {
+		t.Errorf("before any board read: seen %+v at read %d; want none at 0", b, read)
 	}
 	s.changed()
 	s.refresh(t.Context())
-	if b := open("a-1"); b == nil || b.ID != "a-1" || b.Title != "A bead" {
-		t.Errorf("after a board read: seen %+v; want a-1 as the board read it", b)
+	snap, _ := s.current()
+	want := snap.repos[0].Read
+	if want == 0 {
+		t.Fatal("the board's read of the repo has no version")
 	}
-	if b := open("zz"); b != nil {
+	if b, read := open("a-1"); b == nil || b.ID != "a-1" || b.Title != "A bead" || read != want {
+		t.Errorf("after a board read: seen %+v at read %d; want a-1 as the board read it, at %d", b, read, want)
+	}
+	if b, _ := open("zz"); b != nil {
 		t.Errorf("a bead not on the board: seen %+v; want none", b)
 	}
 }

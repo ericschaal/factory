@@ -119,7 +119,7 @@ test("the panel shows dependency links from a board entry newer than its read", 
   h.refresh(entry("a"));
   flushSync();
   assert.equal(reads().length, 1);
-  reads()[0].answer(Response.json(detail("a", { waitsOn: [blocker] })));
+  reads()[0].answer(Response.json(detail("a", { waitsOn: [blocker], read: 1 })));
   await settle();
   assert.match(text(), /About a/);
   assert.doesNotMatch(text(), /Blocker/);
@@ -130,7 +130,7 @@ test("the panel shows dependency links from a board entry newer than its read", 
   assert.match(text(), /Blocker/);
 });
 
-test("the panel shows the read's dependency links over the entry the board had when it began", async (t) => {
+test("the panel shows the read's dependency links over board reads no newer than theirs", async (t) => {
   const { reads } = fakeFetch(t);
   const { h } = harness(t);
   const blocker = { id: "x", title: "Blocker" };
@@ -138,24 +138,31 @@ test("the panel shows the read's dependency links over the entry the board had w
   h.open("a", entry("a", { waitsOn: [blocker] }), [entry("x", { title: "Blocker", column: "building", unlocks: [{ id: "a", title: "Bead a" }] })]);
   flushSync();
   assert.match(document.querySelector(".chain")?.textContent ?? "", /Blocker/);
-  // The read sees the blocker closed before the board does.
-  reads()[0].answer(Response.json(detail("a")));
+  // The read's links come from the board's read 3, after the blocker closed;
+  // the page still shows read 1.
+  reads()[0].answer(Response.json(detail("a", { read: 3 })));
   await settle();
   assert.match(text(), /About a/);
   assert.doesNotMatch(text(), /Blocker/);
   assert.equal(document.querySelector(".chain"), null);
 
-  // A delayed duplicate of the board's read the panel began with changes nothing.
-  h.refresh(entry("a", { waitsOn: [blocker] }), 1);
+  // A delayed board read 2, from before the blocker closed, changes nothing.
+  h.refresh(entry("a", { waitsOn: [blocker] }), 2);
   await settle();
   assert.equal(reads().length, 1);
   assert.doesNotMatch(text(), /Blocker/);
   assert.equal(document.querySelector(".chain"), null);
 
-  // The board catches up, at the same revision.
-  h.refresh(entry("a"));
+  // Nor does a duplicate of read 3.
+  h.refresh(entry("a", { waitsOn: [blocker] }), 3);
+  await settle();
+  assert.doesNotMatch(text(), /Blocker/);
+
+  // A newer read of the board wins.
+  h.refresh(entry("a", { unlocks: [{ id: "y", title: "Unlocked" }] }), 4);
   await settle();
   assert.equal(reads().length, 1);
+  assert.match(text(), /Unlocked/);
   assert.doesNotMatch(text(), /Blocker/);
 });
 

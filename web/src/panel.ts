@@ -47,8 +47,9 @@ export function shown(d: Detail | null, onBoard: Bead | undefined): Shown {
 export type Links = Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">;
 
 // The dependency links the panel shows: the read's, unless the board has
-// published a newer read of the repo since the read began (a blocker can
-// close without the bead itself changing), or the bead is off the board.
+// published a newer read of the repo than the one the read's links came
+// from (a blocker can close without the bead itself changing), or the bead
+// is off the board.
 export function links(d: Detail, onBoard: Bead | undefined, boardNewer: boolean): Links {
   const src = onBoard && boardNewer ? onBoard : d;
   return { id: d.id, title: d.title, waitsOn: src.waitsOn, unlocks: src.unlocks };

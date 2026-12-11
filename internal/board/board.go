@@ -463,10 +463,12 @@ func (s *Server) store(ctx context.Context, next *snapshot, encoded []json.RawMe
 }
 
 // seen is bead id of repo as the snapshot holds it, nil when it holds none.
-func (s *Server) seen(repo, id string) *pipeline.BoardBead {
+// seen is the board's last read of a bead, nil when the board holds none,
+// and the version of that read of its repo (0 before the first).
+func (s *Server) seen(repo, id string) (*pipeline.BoardBead, uint64) {
 	snap, _ := s.current()
 	if snap == nil {
-		return nil
+		return nil, 0
 	}
 	for _, r := range snap.repos {
 		if r.Name != repo {
@@ -475,11 +477,12 @@ func (s *Server) seen(repo, id string) *pipeline.BoardBead {
 		for i := range r.Beads {
 			if r.Beads[i].ID == id {
 				b := r.Beads[i]
-				return &b
+				return &b, r.Read
 			}
 		}
+		return nil, r.Read
 	}
-	return nil
+	return nil, 0
 }
 
 // current is the snapshot, nil before the first, and a channel closed when
@@ -558,9 +561,19 @@ func (s *Server) stamps() string {
 	return b.String()
 }
 
+// beadRead is a bead in full with Read, the version of the board's read of
+// its repo that it was read with: the panel takes the board's links over its
+// own only from a later read.
+type beadRead struct {
+	pipeline.BeadDetail
+	Read uint64 `json:"read"`
+}
+
 func (s *Server) bead(w http.ResponseWriter, r *http.Request) {
 	s.readBead(w, r, func(repo Repo, id string) (any, error) {
-		return repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
+		seen, read := s.seen(repo.Name(), id)
+		d, err := repo.Bead(r.Context(), id, seen)
+		return beadRead{d, read}, err
 	})
 }
 
