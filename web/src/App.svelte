@@ -684,6 +684,7 @@
         id={o.id}
         mark={marks[markKey(o.repo, o.id)]}
         onBoard={repoBeads.get(o.repo)?.get(o.id)}
+        boardRead={readVersions.get(o.repo) ?? 0}
         beads={repoBeads.get(o.repo)}
         onopen={(id) => open(o.repo, id)}
         onclose={close}

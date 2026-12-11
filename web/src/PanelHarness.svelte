@@ -15,16 +15,17 @@
     onmove: (s: Step) => void;
   } = $props();
 
-  let opened = $state<{ id: string; onBoard?: Bead; others: Bead[] } | null>(null);
+  let opened = $state<{ id: string; onBoard?: Bead; others: Bead[]; read: number } | null>(null);
   // The board's lookup: the open bead's entry and the others on the board.
   const beads = $derived(opened && new Map([...opened.others, ...(opened.onBoard ? [opened.onBoard] : [])].map((b) => [b.id, b])));
 
   export function open(id: string, onBoard?: Bead, others: Bead[] = []) {
-    opened = { id, onBoard, others };
+    opened = { id, onBoard, others, read: 1 };
   }
-  // A board snapshot with the open bead as given.
-  export function refresh(onBoard?: Bead) {
-    if (opened) opened = { ...opened, onBoard };
+  // A board snapshot with the open bead as given, from a newer read of the
+  // repo unless read names the one it repeats.
+  export function refresh(onBoard?: Bead, read?: number) {
+    if (opened) opened = { ...opened, onBoard, read: read ?? opened.read + 1 };
   }
   export function close() {
     opened = null;
@@ -34,6 +35,6 @@
 {#if opened}
   {@const o = opened}
   {#key o.id}
-    <Panel {repo} id={o.id} onBoard={o.onBoard} beads={beads ?? undefined} mark={undefined} onopen={open} onclose={close} {onsaid} {onmove} />
+    <Panel {repo} id={o.id} onBoard={o.onBoard} boardRead={o.read} beads={beads ?? undefined} mark={undefined} onopen={open} onclose={close} {onsaid} {onmove} />
   {/key}
 {/if}

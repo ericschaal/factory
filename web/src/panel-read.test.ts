@@ -145,6 +145,13 @@ test("the panel shows the read's dependency links over the entry the board had w
   assert.doesNotMatch(text(), /Blocker/);
   assert.equal(document.querySelector(".chain"), null);
 
+  // A delayed duplicate of the board's read the panel began with changes nothing.
+  h.refresh(entry("a", { waitsOn: [blocker] }), 1);
+  await settle();
+  assert.equal(reads().length, 1);
+  assert.doesNotMatch(text(), /Blocker/);
+  assert.equal(document.querySelector(".chain"), null);
+
   // The board catches up, at the same revision.
   h.refresh(entry("a"));
   await settle();

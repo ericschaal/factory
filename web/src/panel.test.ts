@@ -106,15 +106,13 @@ test("escapeKey", async (t) => {
 
 test("links", async (t) => {
   const x = { id: "x", title: "X" };
-  const atRead = onBoard({ waitsOn: [x] });
-  const cases: [string, Detail, Bead | undefined, Bead | undefined, Pick<Bead, "waitsOn" | "unlocks">][] = [
-    ["a newer board entry wins", { ...detail, waitsOn: [x] }, onBoard({ unlocks: [x] }), atRead, { waitsOn: undefined, unlocks: [x] }],
-    ["the entry the read began with yields to the read", detail, atRead, atRead, { waitsOn: undefined, unlocks: undefined }],
-    ["no entry when the read began", detail, atRead, undefined, { waitsOn: [x], unlocks: undefined }],
-    ["off the board, the read's", { ...detail, waitsOn: [x] }, undefined, atRead, { waitsOn: [x], unlocks: undefined }],
+  const cases: [string, Detail, Bead | undefined, boolean, Pick<Bead, "waitsOn" | "unlocks">][] = [
+    ["a newer board read wins", { ...detail, waitsOn: [x] }, onBoard({ unlocks: [x] }), true, { waitsOn: undefined, unlocks: [x] }],
+    ["the board read the read began with yields to the read", detail, onBoard({ waitsOn: [x] }), false, { waitsOn: undefined, unlocks: undefined }],
+    ["off the board, the read's", { ...detail, waitsOn: [x] }, undefined, true, { waitsOn: [x], unlocks: undefined }],
   ];
-  for (const [name, d, b, at, want] of cases) {
-    await t.test(name, () => assert.deepEqual(links(d, b, at), { id: d.id, title: d.title, ...want }));
+  for (const [name, d, b, newer, want] of cases) {
+    await t.test(name, () => assert.deepEqual(links(d, b, newer), { id: d.id, title: d.title, ...want }));
   }
 });
 

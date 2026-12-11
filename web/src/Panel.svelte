@@ -18,6 +18,7 @@
     id,
     mark,
     onBoard,
+    boardRead,
     beads,
     onopen,
     onclose,
@@ -30,6 +31,8 @@
     // The bead as the board last read it, absent when the board does not
     // show it.
     onBoard: Bead | undefined;
+    // The version of the board's read of the repo that onBoard comes from.
+    boardRead: number;
     beads: BeadLookup | undefined;
     onopen: (id: string) => void;
     onclose: () => void;
@@ -65,7 +68,7 @@
   let active: AbortController | undefined;
   let activeFor = "";
   // The board's entry when the shown read began.
-  let boardAtRead = $state.raw<Bead | undefined>();
+  let boardReadAtRead = $state(0);
   let commentsRead: AbortController | undefined;
   let closed = false;
   onDestroy(() => {
@@ -102,6 +105,7 @@
     const mine = new AbortController();
     active = mine;
     const boardNow = untrack(() => onBoard);
+    const boardReadNow = untrack(() => boardRead);
     activeFor = revision(boardNow);
     reading = true;
     if (!d) failed = "";
@@ -112,7 +116,7 @@
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
-      boardAtRead = boardNow;
+      boardReadAtRead = boardReadNow;
       dropNeedsRefresh = false;
       failed = "";
       // Wait for details before issuing another bd read against embedded Dolt.
@@ -529,7 +533,7 @@
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {@render dependencies(links(d, onBoard, boardAtRead))}
+    {@render dependencies(links(d, onBoard, boardRead > boardReadAtRead))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}

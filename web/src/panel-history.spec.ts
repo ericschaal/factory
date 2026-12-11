@@ -37,7 +37,7 @@ function openPanel() {
     target,
     intro: false,
     props: {
-      repo: "app", id: detail.id, mark: undefined, onBoard: undefined, beads: undefined,
+      repo: "app", id: detail.id, mark: undefined, onBoard: undefined, boardRead: 0, beads: undefined,
       onopen() {}, onclose() {}, onsaid() {}, onmove() {},
     },
   });
