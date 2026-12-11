@@ -530,6 +530,7 @@ func stageLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 		remove = append(remove, beadtype.AdoptLabel(branch))
 	}
 	b.Status = beadtype.StatusOpen
+	in.State.LeadAnswers = []contract.LeadAnswer{}
 	in.change(remove, stage)
 	return nil
 }

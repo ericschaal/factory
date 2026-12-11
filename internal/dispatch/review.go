@@ -92,7 +92,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err != nil {
 		return nil, nil, err
 	}
-	answers, err := r.answers(b.ID)
+	answers, err := r.answers(b.ID, s)
 	if err != nil {
 		return nil, nil, err
 	}

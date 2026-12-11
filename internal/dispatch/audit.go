@@ -61,7 +61,10 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
-	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now})
+	if err := r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now}); err != nil {
+		d.logf("%s: record audit start: %v", r.Name, err)
+		return
+	}
 	clock := d.Now
 	d.startPlanning(r, func(ctx context.Context) {
 		res, err := d.audit(ctx, r, id, model, n.Last, head, own)
@@ -74,7 +77,9 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		if res.Usage != (agentrun.Usage{}) {
 			ev.Usage = &res.Usage
 		}
-		_ = r.Log.Add(ev)
+		if err := r.Log.Add(ev); err != nil {
+			d.logf("%s: record audit end %s: %v", r.Name, id, err)
+		}
 		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
 			d.pauseForLimit(model, limit)

@@ -9,9 +9,10 @@ import (
 // LeadAnswer is one answer the lead gave on a bead: when, what they wrote,
 // and the question it answered when one was asked just before.
 type LeadAnswer struct {
-	At       time.Time `json:"at"`
-	Text     string    `json:"text"`
-	Question string    `json:"question,omitempty"`
+	At         time.Time `json:"at"`
+	Text       string    `json:"text"`
+	Question   string    `json:"question,omitempty"`
+	QuestionID string    `json:"question_id,omitempty"`
 }
 
 // briefAnswers is the lead's answers since the bead was queued, oldest

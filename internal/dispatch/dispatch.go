@@ -682,10 +682,16 @@ func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 }
 
 // noticeOnce logs ev once and sends n only the first time.
-func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) {
-	if ok, _ := r.Log.Once(ev); ok {
+func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) bool {
+	added, err := r.Log.Once(ev)
+	if err != nil {
+		d.logf("%s %s: record %s: %v", r.Name, ev.Bead, ev.Event, err)
+		return false
+	}
+	if added {
 		d.send(ctx, n.Message())
 	}
+	return true
 }
 
 func newID(prefix string, now time.Time) string {

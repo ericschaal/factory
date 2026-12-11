@@ -102,7 +102,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
-	answers, err := r.answers(b.ID)
+	answers, err := r.answers(b.ID, s)
 	if err != nil {
 		return nil, nil, err
 	}

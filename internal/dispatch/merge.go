@@ -238,7 +238,9 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		sha = pr.MergeCommit.Oid
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
-	d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL})
+	if !d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}) {
+		return // Keep the bead open until the merge evidence can be saved.
+	}
 
 	var filed bool
 	if v.State, filed = d.fileFound(ctx, r, v); !filed {
