@@ -22,5 +22,6 @@ export function onAnnounce(announced: number | undefined, shown: Shown | undefin
 
 // readTimeout is how long one board read, its body included, may take
 // before it is aborted, so a stalled read cannot hold back the reads
-// announced while it was in flight.
-export const readTimeout = 30_000;
+// announced while it was in flight. It outlasts readDeadline in
+// internal/board, which bounds the first snapshot a cold server waits for.
+export const readTimeout = 90_000;

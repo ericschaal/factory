@@ -43,7 +43,7 @@ test("a missing or invalid id is read", () => {
   assert.equal(onAnnounce(undefined, settled(5), true), "read");
 });
 
-test("a read deadline aborts a response whose body stalls", async () => {
+test("aborting a read aborts a response whose body stalls", async () => {
   const { createServer } = await import("node:http");
   const server = createServer((_, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -52,8 +52,11 @@ test("a read deadline aborts a response whose body stalls", async () => {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const { port } = server.address() as { port: number };
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(50) });
-    await assert.rejects(r.json(), { name: "TimeoutError" });
+    const abort = new AbortController();
+    const r = await fetch(`http://127.0.0.1:${port}/`, { signal: abort.signal });
+    const body = r.json();
+    abort.abort();
+    await assert.rejects(body, { name: "AbortError" });
   } finally {
     server.closeAllConnections();
     server.close();
