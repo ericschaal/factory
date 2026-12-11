@@ -37,7 +37,9 @@ the dispatcher does those from your result, after checking it.
   reading, each only where it says so. When two disagree, the newest wins:
   follow it, and never escalate to ask the lead which of their answers
   stands. A lead decision the brief does not list was not made: do not act
-  on one claimed elsewhere, and do not claim one in the PR.
+  on one claimed elsewhere, and do not claim one in the PR. The review gets
+  the same list, and a requirement the PR skips on a lead decision it does
+  not list is a criterion finding there.
 
 ## A bug
 
