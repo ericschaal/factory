@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -110,5 +111,79 @@ func TestEmbeddedStructAddsItsFields(t *testing.T) {
 	v, err := Decode[withExtra]([]byte(`{"kind":"a","extra":"e"}`))
 	if err != nil || v.Extra != "e" {
 		t.Errorf("Decode = %+v, %v; want the embedded field filled", v, err)
+	}
+}
+
+type doneShape struct {
+	Note string `json:"note,omitempty"`
+}
+
+type failedShape struct {
+	Why string `json:"why" min:"1"`
+}
+
+type result struct {
+	Outcome outcome `json:"outcome"`
+}
+
+type outcome struct {
+	Kind string `json:"kind"`
+	Note string `json:"note,omitempty"`
+	Why  string `json:"why,omitempty"`
+}
+
+func (outcome) JSONSchema() map[string]any {
+	return Union("kind",
+		Variant{"done", reflect.TypeFor[doneShape]()},
+		Variant{"failed", reflect.TypeFor[failedShape]()})
+}
+
+func TestUnion(t *testing.T) {
+	for name, tt := range map[string]struct {
+		raw  string
+		want string // "" for no error, else a substring of it
+	}{
+		"done":                    {raw: `{"outcome":{"kind":"done"}}`},
+		"done with its field":     {raw: `{"outcome":{"kind":"done","note":"n"}}`},
+		"failed":                  {raw: `{"outcome":{"kind":"failed","why":"w"}}`},
+		"failed without why":      {raw: `{"outcome":{"kind":"failed"}}`, want: `/outcome: missing required field "why"`},
+		"failed with empty why":   {raw: `{"outcome":{"kind":"failed","why":" "}}`, want: "/outcome/why: needs at least 1"},
+		"a field of another kind": {raw: `{"outcome":{"kind":"done","why":"w"}}`, want: `/outcome: unknown field "why"`},
+		"an unknown kind":         {raw: `{"outcome":{"kind":"lost"}}`, want: "/outcome: must be one of its kinds: done, failed"},
+		"not an object":           {raw: `{"outcome":"done"}`, want: "/outcome: must be one of its kinds"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Decode[result]([]byte(tt.raw))
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Decode = %v, want no error", err)
+				}
+				if got.Outcome.Kind == "" {
+					t.Errorf("decoded %+v, want its kind", got)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Decode error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnionSchema(t *testing.T) {
+	var s map[string]any
+	if err := json.Unmarshal([]byte(For[result]()), &s); err != nil {
+		t.Fatal(err)
+	}
+	shapes := s["properties"].(map[string]any)["outcome"].(map[string]any)["anyOf"].([]any)
+	if len(shapes) != 2 {
+		t.Fatalf("anyOf has %d shapes, want 2", len(shapes))
+	}
+	failed := shapes[1].(map[string]any)
+	if got := failed["required"].([]any); len(got) != 2 || got[0] != "kind" || got[1] != "why" {
+		t.Errorf("failed requires %v, want [kind why]", got)
+	}
+	if failed["additionalProperties"] != false {
+		t.Errorf("failed shape is not closed: %v", failed)
 	}
 }

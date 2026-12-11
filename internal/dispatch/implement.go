@@ -302,7 +302,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		prURL = in.PR.URL
 	}
 	var held []string
-	if out.Outcome == contract.OutcomeDone {
+	if out.Outcome.Kind == contract.OutcomeDone {
 		from, err := r.Git.PRBase(ctx, j.wt.Head, "refs/remotes/origin/"+in.Base)
 		if err != nil {
 			return err
@@ -314,7 +314,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		held = pipeline.GuardWorkflows(touched, lr.bead.Labels)
 	}
 	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), s, out, held)
-	question := out.Question
+	question := out.Outcome.Question
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question
 	}
@@ -353,8 +353,8 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 		return err
 	}
 	if released {
-		if out.Outcome == contract.OutcomeAdvanced {
-			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Advanced, 300)})
+		if out.Outcome.Kind == contract.OutcomeAdvanced {
+			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.HandedUp, Detail: oneLine(out.Outcome.Advanced, 300)})
 		}
 		if a, ok := act.(pipeline.Reshape); ok {
 			if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
@@ -372,7 +372,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s 
 // the same on the base says so in the PR body, which the reviewer reads and
 // the author cannot edit. It returns the PR's URL.
 func (j *implementJob) handOver(ctx context.Context, lr *liveRun, filed []string, prURL string) (string, error) {
-	if j.out.Outcome == contract.OutcomeDone {
+	if j.out.Outcome.Kind == contract.OutcomeDone {
 		return j.publish(ctx, lr, filed)
 	}
 	if body := j.out.FlakyBody(j.In); body != "" {

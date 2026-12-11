@@ -30,7 +30,7 @@ type evalCase struct {
 	Context string   `json:"context"` // what the run had already found, if the replay starts midway
 	Want    []string `json:"want"`    // the outcomes (author) or verdicts (reviewer) that pass; empty for a skill with no decision field
 	Rubric  string   `json:"rubric"`  // for the grader: the situation and what good looks like
-	Grade   string   `json:"grade"`   // the result field the grader sees; "" for the whole result
+	Grade   string   `json:"grade"`   // the path of the result field the grader sees, as evalSkills gives a decision's; "" for the whole result
 }
 
 type evalSkill struct {
@@ -44,13 +44,13 @@ type evalSkill struct {
 // factory pins, and a case runs fast and cheap.
 const evalModel = config.Haiku
 
-// evalSkills is what each skill under eval returns: its schema and the field
-// that holds its decision ("" for none: the grader alone judges it), the
+// evalSkills is what each skill under eval returns: its schema and the
+// path, dot-separated, of the field that holds its decision ("" for none: the grader alone judges it), the
 // model it runs on by default, and the mode its prompt starts with
 // before the brief's path, as the dispatcher runs it. plan-beads runs
 // unattended only to replan a bead.
 var evalSkills = map[string]evalSkill{
-	"implement-bead": {implementSchema, "outcome", evalModel, ""},
+	"implement-bead": {implementSchema, "outcome.kind", evalModel, ""},
 	"review-pr":      {reviewSchema, "verdict", evalModel, ""},
 	"refine-backlog": {RefineSchema, "", evalModel, ""},
 	"plan-beads":     {PlanSchema, "", evalModel, "replan "},
@@ -280,12 +280,12 @@ func (p *preparedEval) replay(t *testing.T) string {
 	if err := json.Unmarshal(res.Structured, &got); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := got[p.sk.decision].(string); p.sk.decision != "" && !slices.Contains(p.c.Want, d) {
+	if d, _ := lookup(got, p.sk.decision).(string); p.sk.decision != "" && !slices.Contains(p.c.Want, d) {
 		return fmt.Sprintf("%s %q, want one of %q\n%s", p.sk.decision, d, p.c.Want, res.Structured)
 	}
 	graded := res.Structured
 	if p.c.Grade != "" {
-		if graded, err = json.Marshal(got[p.c.Grade]); err != nil {
+		if graded, err = json.Marshal(lookup(got, p.c.Grade)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -526,4 +526,14 @@ func (g *gradeStub) Ask(_ context.Context, _, model, _, _ string) (string, error
 	reply := g.replies[0]
 	g.replies = g.replies[1:]
 	return reply, nil
+}
+
+// lookup is the value at path, dot-separated keys into nested objects, in a
+// decoded result; nil when it has none.
+func lookup(v any, path string) any {
+	for k := range strings.SplitSeq(path, ".") {
+		m, _ := v.(map[string]any)
+		v = m[k]
+	}
+	return v
 }
