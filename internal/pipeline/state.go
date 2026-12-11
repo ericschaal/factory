@@ -92,6 +92,11 @@ type State struct {
 	Updated time.Time `json:"updated"`
 }
 
+// lastPlanRound reports whether the planner has exhausted its rounds with the lead.
+func (s State) lastPlanRound() bool {
+	return s.PlanRounds >= contract.MaxPlanRounds
+}
+
 // Stopped is a stopped implement run's model and session.
 type Stopped struct {
 	Model   string `json:"model"`

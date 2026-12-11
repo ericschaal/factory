@@ -296,10 +296,6 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 }
 
 // boardWith is Board with b's state s; readable says s could be read.
-func (s State) lastPlanRound() bool {
-	return s.PlanRounds >= contract.MaxPlanRounds
-}
-
 func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
