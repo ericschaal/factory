@@ -553,17 +553,9 @@ func TestBoardReadsReposConcurrently(t *testing.T) {
 	l.Close()
 	run(t, s)
 
-	req := httptest.NewRequest("GET", "/api/board", nil)
-	req.Host = s.host
-	req.Header.Set(KeyHeader, s.key)
-	w := httptest.NewRecorder()
 	start := time.Now()
-	s.Handler().ServeHTTP(w, req)
+	v := awaitVersion(t, s, 1)
 	elapsed := time.Since(start)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d %q, want 200", w.Code, w.Body.String())
-	}
 	if maxInFlight.Load() < 2 {
 		t.Errorf("max concurrent repo reads = %d, want >= 2", maxInFlight.Load())
 	}
@@ -571,10 +563,6 @@ func TestBoardReadsReposConcurrently(t *testing.T) {
 		t.Errorf("board read took %v, want < %v (about one repo's time, not sequential %v)", elapsed, 2*slow, 2*slow+50*time.Millisecond)
 	}
 
-	var v View
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
-	}
 	if len(v.Repos) != 3 {
 		t.Fatalf("got %d repos, want 3: %+v", len(v.Repos), v.Repos)
 	}
@@ -629,6 +617,7 @@ func TestBoardGoals(t *testing.T) {
 		idle: []contract.Goal{{ID: "fewer-flakes"}}}
 	bare := &fakeRepo{name: "bare"}
 	s := newServer(t, briefed, bare)
+	awaitVersion(t, s, 1)
 	var v struct {
 		Repos []struct {
 			Name  string            `json:"name"`
@@ -1059,5 +1048,97 @@ func TestRunStopsWithItsContext(t *testing.T) {
 	}
 	if snap, _ := s.current(); snap != nil {
 		t.Errorf("a cancelled read was stored as version %d", snap.version)
+	}
+}
+
+func TestBoardPublishesEachRepoRead(t *testing.T) {
+	gates := make([]chan struct{}, 3)
+	for i := range gates {
+		gates[i] = make(chan struct{})
+	}
+	slow := &fakeRepo{name: "slow", brief: contract.Brief{Goals: []contract.Goal{{ID: "g", Goal: "goal"}}},
+		idle: []contract.Goal{{ID: "g"}}, beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+			select {
+			case <-gates[n-1]:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []pipeline.BoardBead{{ID: fmt.Sprint(n)}}, nil
+		}}
+	// Hold the next fast read so the superseded refresh can be observed in full.
+	nextFast := make(chan struct{})
+	fast := &fakeRepo{name: "fast", beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 3 {
+			select {
+			case <-nextFast:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []pipeline.BoardBead{{ID: fmt.Sprint(n)}}, nil
+	}}
+	s := newServer(t, slow, fast)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = s.host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	ids := eventIDs(ctx, t, resp.Body)
+	for i, gate := range gates {
+		version := uint64(i + 1)
+		if version == 3 {
+			close(nextFast)
+		}
+		if id := await(t, ids, "partial board event"); id != version {
+			t.Fatalf("partial event %d, want %d", id, version)
+		}
+		v := boardNow(t, s)
+		r := v.Repos[0]
+		if v.Version != version || v.Repos[1].Read != version || v.Repos[1].Beads[0].ID != fmt.Sprint(version) {
+			t.Fatalf("partial board %+v", v)
+		}
+		if r.Name != "slow" || r.Error != "" || r.Read != version-1 {
+			t.Fatalf("pending repo %+v", r)
+		}
+		if i == 0 {
+			if len(r.Beads)+len(r.Goals)+len(r.Idle) != 0 {
+				t.Fatalf("initial repo %+v", r)
+			}
+		} else if len(r.Beads) != 1 || r.Beads[0].ID != fmt.Sprint(i) || !slices.Equal(r.Goals, []Goal{{ID: "g", Goal: "goal"}}) || !slices.Equal(r.Idle, []string{"g"}) {
+			t.Fatalf("previous read %+v", r)
+		}
+		if version == 2 {
+			s.changed()
+		}
+		close(gate)
+		if id := await(t, ids, "complete board event"); id != version {
+			t.Fatalf("complete event %d, want %d", id, version)
+		}
+		v = boardNow(t, s)
+		if v.Version != version || v.Repos[0].Read != version || v.Repos[1].Read != version {
+			t.Fatalf("complete board %+v", v)
+		}
+		if version == 1 {
+			s.changed()
+		}
+	}
+}
+
+func TestRefreshReportsMarshalFailureOnEveryRepo(t *testing.T) {
+	bad := &fakeRepo{name: "bad", beads: []pipeline.BoardBead{{Updated: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}}
+	s := newServer(t, bad, &fakeRepo{})
+	for _, r := range awaitVersion(t, s, 1).Repos {
+		if !strings.Contains(r.Error, "the board could not be written") {
+			t.Fatalf("repo %+v", r)
+		}
 	}
 }

@@ -16,7 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,10 +98,10 @@ type Server struct {
 	stored chan struct{}
 }
 
-// snapshot is the board as one refresh read it, never changed once stored.
-// It reflects every write that finished before trigger number version fired.
+// snapshot is an immutable board publication.
 type snapshot struct {
-	version uint64
+	version uint64      // last completed refresh
+	reading uint64      // refresh advertised by this publication
 	body    []byte      // the View, marshalled
 	repos   []RepoBeads // what the next refresh keeps of a repo it cannot read
 }
@@ -331,28 +331,47 @@ func (s *Server) refresh(ctx context.Context) {
 		return
 	}
 	last := make([]RepoBeads, len(s.names))
+	var complete uint64
 	if prev != nil {
 		copy(last, prev.repos)
+		complete = prev.version
+	} else {
+		for i, name := range s.names {
+			last[i] = RepoBeads{Name: name, Goals: []Goal{}, Idle: []string{}, Beads: []pipeline.BoardBead{}}
+		}
 	}
-	v := View{Version: version, Columns: pipeline.Columns, Repos: make([]RepoBeads, len(s.names))}
-	var wg sync.WaitGroup
-	for i, n := range s.names {
-		wg.Go(func() {
+	type result struct {
+		index int
+		repo  RepoBeads
+	}
+	results := make(chan result, len(last))
+	for i, name := range s.names {
+		go func() {
 			ctx, cancel := context.WithTimeout(ctx, s.deadline)
 			defer cancel()
-			v.Repos[i] = read(ctx, s.repos[n], version, last[i])
-		})
+			results <- result{i, read(ctx, s.repos[name], version, last[i])}
+		}()
 	}
-	wg.Wait()
+	v := View{Version: version, Columns: pipeline.Columns, Repos: slices.Clone(last)}
+	for remaining := len(last); remaining > 0; remaining-- {
+		r := <-results
+		v.Repos[r.index] = r.repo
+		if remaining > 1 {
+			s.publish(ctx, v, complete, last)
+		}
+	}
+	s.publish(ctx, v, version, last)
+}
+
+func (s *Server) publish(ctx context.Context, v View, complete uint64, last []RepoBeads) {
 	if ctx.Err() != nil {
 		return
 	}
-	next := &snapshot{version: version, repos: v.Repos}
+	next := &snapshot{version: complete, reading: v.Version, repos: slices.Clone(v.Repos)}
 	var err error
 	if next.body, err = json.Marshal(v); err != nil {
-		// Say why on every repo rather than show the old board as current,
-		// and keep what was read before for the next refresh.
 		next.repos = last
+		v.Repos = make([]RepoBeads, len(last))
 		for i, n := range s.names {
 			v.Repos[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
 		}
@@ -361,10 +380,13 @@ func (s *Server) refresh(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	s.snap = next
 	close(s.stored)
 	s.stored = make(chan struct{})
-	s.mu.Unlock()
 }
 
 // seen is bead id of repo as the snapshot holds it, nil when it holds none.
@@ -429,12 +451,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	fl.Flush()
 	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
-	var sent uint64
+	var sent *snapshot
 	for {
 		snap, next := s.current()
-		if snap != nil && snap.version > sent {
-			sent = snap.version
-			fmt.Fprintf(w, "id: %s\ndata: changed\n\n", strconv.FormatUint(sent, 10))
+		if snap != nil && snap != sent {
+			sent = snap
+			fmt.Fprintf(w, "id: %d\ndata: changed\n\n", snap.reading)
 			fl.Flush()
 		}
 		select {
