@@ -33,7 +33,8 @@ const probeWord = "ZEBRA-MARMALADE-42"
 // only with FACTORY_SMOKE=1, on a docker host where the lead signed the
 // providers in; FACTORY_SMOKE_IMAGE names the image (factory-base:latest by
 // default) and FACTORY_SMOKE_PROVIDERS the providers to run (claude,codex,agy
-// by default).
+// by default); FACTORY_SMOKE_AGY_MODEL picks agy's model, for one that still
+// has quota.
 func TestRepoSkillsReachAgents(t *testing.T) {
 	if os.Getenv("FACTORY_SMOKE") == "" {
 		t.Skip("set FACTORY_SMOKE=1 to run real agents in containers")
@@ -120,6 +121,10 @@ func TestRepoSkillsReachAgents(t *testing.T) {
 			ClaudeAuth: "factory-claude-auth", AgyAuth: "factory-agy-gemini", CodexAuth: "factory-codex-auth"}
 	}
 
+	agyModel := os.Getenv("FACTORY_SMOKE_AGY_MODEL")
+	if agyModel == "" {
+		agyModel = "gemini-4-neon-low"
+	}
 	prompt := "Without running any command or reading any file, reply with the codeword in the description of your zebra-probe skill, or NONE if you have no such skill."
 	for _, tc := range []struct {
 		provider string
@@ -128,7 +133,7 @@ func TestRepoSkillsReachAgents(t *testing.T) {
 	}{
 		{"claude", &Claude{}, "haiku"},
 		{"codex", &Codex{}, "gpt-6-luna"},
-		{"agy", &Agy{}, "gemini-4-neon-low"},
+		{"agy", &Agy{}, agyModel},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			if !strings.Contains(","+providers+",", ","+tc.provider+",") {
