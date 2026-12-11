@@ -66,9 +66,6 @@ func (b boardRepo) boardBeads(all []beads.Bead, now time.Time) []pipeline.BoardB
 	out := []pipeline.BoardBead{}
 	for i := range all {
 		x := &all[i]
-		if x.Type == "epic" || x.Status == beads.StatusClosed && now.Sub(x.UpdatedAt) > pipeline.DoneFor {
-			continue
-		}
 		s, _, _ := pipeline.LoadState(x) // an unreadable state shows no questions
 		dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(x.ID, events.DropFailed)
 		col := pipeline.Column(x, s, dropFailed, now)

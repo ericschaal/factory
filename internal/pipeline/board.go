@@ -35,17 +35,18 @@ const DoneFor = 7 * 24 * time.Hour
 
 // Column is the state bead b, with state s, is in at now; dropFailed says a
 // drop of it failed. "" is none: epics are only names on their beads, and a
-// bead closed longer than DoneFor has left the board. A shaped bead must
+// bead closed longer than DoneFor has left the board, unless it is in a state
+// Lifecycle refuses. A shaped bead must
 // carry its full text (ListFull or Show), so its bar is checked whole.
 func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	switch {
 	case b.Type == "epic":
 		return ""
-	case b.Status == beadtype.StatusClosed && now.Sub(b.UpdatedAt) > DoneFor:
-		return ""
 	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested),
 		illegal(b, s) != "":
 		return ColNeedsYou
+	case b.Status == beadtype.StatusClosed && now.Sub(b.UpdatedAt) > DoneFor:
+		return ""
 	case b.Status == beadtype.StatusClosed:
 		return ColDone
 	}

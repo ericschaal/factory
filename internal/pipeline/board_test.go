@@ -484,6 +484,7 @@ func TestBoardIllegalLifecycle(t *testing.T) {
 		{"dropping", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
 		{"dropping two stages", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI, beadtype.StageMerge, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: expected at most one known stage"},
 		{"closed and set aside", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"closed and set aside long ago", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-2 * DoneFor), Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
 		{"closed and held", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColNeedsYou, "illegal lifecycle: closed beads carry no pending lifecycle markers"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -512,6 +513,10 @@ func TestBoardMergedIsDone(t *testing.T) {
 	}
 	if col := Column(&b, State{}, false, now); col != ColDone {
 		t.Errorf("column %q, want %q", col, ColDone)
+	}
+	b.UpdatedAt = now.Add(-2 * DoneFor)
+	if col := Column(&b, State{}, false, now); col != "" {
+		t.Errorf("column %q long after the merge, want none", col)
 	}
 }
 
