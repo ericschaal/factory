@@ -14,7 +14,7 @@
 //	factory goal done|not-yet <id>  answer whether a goal with no open work for a week is done
 //	factory board             serve the board on this machine: every bead by state; act on one from it
 //	factory refine [repo]     a backlog refinement round now
-//	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
+//	factory beads apply FILE  file or change the product owner's beads (--schema: the plan's schema)
 //	factory doctor            check that docker keeps agent runs off the host and the LAN, and the sign-ins
 //	factory login claude|agy|codex  sign a provider's CLI in for agent runs (--status: only check)
 //	factory hook pretool      judge an agent's tool call against its run's policy (agy runs it)
