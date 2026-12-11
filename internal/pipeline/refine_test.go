@@ -164,22 +164,22 @@ func TestHashAndFingerprint(t *testing.T) {
 	if Hash(&b) == Hash(&c) {
 		t.Error("an edit kept the hash")
 	}
-	one := Fingerprint([]beadtype.Bead{b}, 1, "")
-	if one == Fingerprint([]beadtype.Bead{c}, 1, "") {
+	one := Fingerprint([]beadtype.Bead{b}, QueuePolicy{Slots: 1}, "")
+	if one == Fingerprint([]beadtype.Bead{c}, QueuePolicy{Slots: 1}, "") {
 		t.Error("an edit kept the fingerprint")
 	}
 	moved := b
 	moved.ID, moved.Labels, moved.Assignee = "q", []string{beadtype.StageImplement}, "run"
-	inFlight := Fingerprint([]beadtype.Bead{b, moved}, 1, "")
+	inFlight := Fingerprint([]beadtype.Bead{b, moved}, QueuePolicy{Slots: 1}, "")
 	if inFlight != one {
 		t.Error("a bead in flight changed the fingerprint")
 	}
 	moved.Labels, moved.Assignee = []string{beadtype.StageReview}, ""
-	if Fingerprint([]beadtype.Bead{b, moved}, 1, "") != inFlight {
+	if Fingerprint([]beadtype.Bead{b, moved}, QueuePolicy{Slots: 1}, "") != inFlight {
 		t.Error("a bead moving through the pipeline changed the fingerprint")
 	}
 	moved.Title, moved.Description = "Retitled", "rewritten"
-	if Fingerprint([]beadtype.Bead{b, moved}, 1, "") != inFlight {
+	if Fingerprint([]beadtype.Bead{b, moved}, QueuePolicy{Slots: 1}, "") != inFlight {
 		t.Error("an in-flight bead's edit changed the fingerprint")
 	}
 }
@@ -223,16 +223,16 @@ func TestFingerprintFollowsQueueRoom(t *testing.T) {
 	queued := beadtype.Bead{ID: "s", Status: "open", Labels: []string{beadtype.StageImplement, Refined}}
 	started := queued
 	started.Assignee = "run"
-	if Fingerprint([]beadtype.Bead{shaped}, 3, "") != Fingerprint([]beadtype.Bead{queued}, 3, "") {
+	if Fingerprint([]beadtype.Bead{shaped}, QueuePolicy{Slots: 3}, "") != Fingerprint([]beadtype.Bead{queued}, QueuePolicy{Slots: 3}, "") {
 		t.Error("joining the queue changed the fingerprint")
 	}
-	if Fingerprint([]beadtype.Bead{queued}, 3, "") == Fingerprint([]beadtype.Bead{started}, 3, "") {
+	if Fingerprint([]beadtype.Bead{queued}, QueuePolicy{Slots: 3}, "") == Fingerprint([]beadtype.Bead{started}, QueuePolicy{Slots: 3}, "") {
 		t.Error("a start kept the fingerprint")
 	}
-	if Fingerprint(nil, 3, "") == Fingerprint(nil, 1, "") {
+	if Fingerprint(nil, QueuePolicy{Slots: 3}, "") == Fingerprint(nil, QueuePolicy{Slots: 1}, "") {
 		t.Error("a new cap kept the fingerprint")
 	}
-	if Fingerprint([]beadtype.Bead{shaped}, 3, "") == Fingerprint([]beadtype.Bead{shaped}, 3, `{"purpose":"x"}`) {
+	if Fingerprint([]beadtype.Bead{shaped}, QueuePolicy{Slots: 3}, "") == Fingerprint([]beadtype.Bead{shaped}, QueuePolicy{Slots: 3}, `{"purpose":"x"}`) {
 		t.Error("a new product brief kept the fingerprint")
 	}
 }
@@ -240,7 +240,7 @@ func TestFingerprintFollowsQueueRoom(t *testing.T) {
 func TestFingerprintFollowsApprovalRoom(t *testing.T) {
 	queued := beadtype.Bead{ID: "q", Status: "open", Labels: []string{beadtype.StageImplement}}
 	waiting := beadtype.Bead{ID: "r", Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security"}}
-	if Fingerprint([]beadtype.Bead{queued}, 1, "") == Fingerprint([]beadtype.Bead{queued, waiting}, 1, "") {
+	if Fingerprint([]beadtype.Bead{queued}, QueuePolicy{Slots: 1}, "") == Fingerprint([]beadtype.Bead{queued, waiting}, QueuePolicy{Slots: 1}, "") {
 		t.Error("filling the approval list while the queue was full kept the fingerprint")
 	}
 }
@@ -301,7 +301,7 @@ func TestRefineDueWhateverTheRoom(t *testing.T) {
 	edited := idea
 	edited.Title = "Sharper idea"
 	last := func(all []beadtype.Bead) LastRefine {
-		return LastRefine{Started: now.Add(-time.Hour), Ended: now.Add(-time.Hour + time.Minute), Fingerprint: Fingerprint(all, 1, "")}
+		return LastRefine{Started: now.Add(-time.Hour), Ended: now.Add(-time.Hour + time.Minute), Fingerprint: Fingerprint(all, QueuePolicy{Slots: 1}, "")}
 	}
 	for _, c := range []struct {
 		name      string
@@ -314,10 +314,10 @@ func TestRefineDueWhateverTheRoom(t *testing.T) {
 		{"unchanged, with room", []beadtype.Bead{idea}, []beadtype.Bead{idea}, 1, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if room := QueueRoom(c.is, c.slots) > 0; room != c.wantRoom {
+			if room := QueueRoom(c.is, QueuePolicy{Slots: c.slots}) > 0; room != c.wantRoom {
 				t.Fatalf("room %v, want %v", room, c.wantRoom)
 			}
-			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.is, c.slots, ""), Last: last(c.was), Now: now, Timeout: 45 * time.Minute}
+			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.is, QueuePolicy{Slots: c.slots}, ""), Last: last(c.was), Now: now, Timeout: 45 * time.Minute}
 			if got := RefineDue(r); got != c.wantRound {
 				t.Errorf("due %v, want %v", got, c.wantRound)
 			}
@@ -351,13 +351,13 @@ func TestRoundFingerprint(t *testing.T) {
 	shaped := b("a", "A, shaped", beadtype.Ready, Refined, "size:s")
 	ratedNow := b("r", "Rated", UrgentYes)
 	updated := beadtype.Bead{ID: "u", Title: "Later, sharper", Status: beadtype.StatusDeferred, Labels: []string{"size:m"}}
-	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine}
+	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{beadtype.SourceLabel(beadtype.Refine)}}
 	writes := []RoundWrite{
 		{ID: "a", Text: &beadtype.Spec{Title: "A, shaped"}, Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined, "size:s"}},
 		{ID: "d", Status: beadtype.StatusClosed}, // not listed after
 		{ID: "r", Add: []string{UrgentYes}},
 		{ID: "u", Text: &beadtype.Spec{Title: "Later, sharper"}, Add: []string{"size:m"}},
-		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Source: beadtype.Refine, Title: "Idea", Status: beadtype.StatusDeferred}},
 	}
 	ownAfter := []beadtype.Bead{shaped, lead, ratedNow, updated, idea}
 	retitled := func(x beadtype.Bead, title string) beadtype.Bead { x.Title = title; return x }
@@ -384,8 +384,8 @@ func TestRoundFingerprint(t *testing.T) {
 		{"its idea edited after", with(4, retitled(idea, "Idea, the lead's")), writes, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			last := LastRefine{Fingerprint: RoundFingerprint(before, c.writes, slots, "brief")}
-			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.after, slots, "brief"), Last: last}
+			last := LastRefine{Fingerprint: RoundFingerprint(before, c.writes, QueuePolicy{Slots: slots}, "brief")}
+			r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(c.after, QueuePolicy{Slots: slots}, "brief"), Last: last}
 			if due := RefineDue(r); due != c.due {
 				t.Errorf("next round due %v, want %v", due, c.due)
 			}
@@ -408,12 +408,12 @@ func TestRefineRoundsSettle(t *testing.T) {
 	after := []beadtype.Bead{
 		{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready, Refined}},
 		{ID: "b", Title: "B", Status: beadtype.StatusOpen, Priority: 3, Labels: []string{UrgentYes}},
-		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{UrgentNo}},
+		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{UrgentNo, beadtype.SourceLabel(beadtype.Refine)}},
 	}
 	writes := []RoundWrite{
 		{ID: "a", Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined}},
 		{ID: "b", Add: []string{UrgentYes}},
-		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{UrgentNo}}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Source: beadtype.Refine, Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{UrgentNo}}},
 	}
 	// The ticks after it: code recomputes the priorities, then a joins the
 	// queue.
@@ -441,14 +441,14 @@ func TestRefineRoundsSettle(t *testing.T) {
 					all = ticksAfter[min(since, len(ticksAfter)-1)]
 					since++
 				}
-				r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(all, slots, ""), Last: last, Now: now, Timeout: 45 * time.Minute}
+				r := RefineNow{Fetched: true, FreeSlot: true, Fingerprint: Fingerprint(all, QueuePolicy{Slots: slots}, ""), Last: last, Now: now, Timeout: 45 * time.Minute}
 				if !RefineDue(r) {
 					continue
 				}
 				starts = append(starts, now)
 				end := NotApplied
 				if !c.fail {
-					end = EndFingerprint(true, false, RoundFingerprint(all, writes, slots, ""))
+					end = EndFingerprint(true, false, RoundFingerprint(all, writes, QueuePolicy{Slots: slots}, ""))
 					since = 0
 				}
 				last = last.Next(events.Event{Event: events.RefineStarted, Run: "r", Time: now})

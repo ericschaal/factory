@@ -396,6 +396,9 @@ func changeLifecycle(in *LifecycleInput, a LifecycleAction) error {
 	if !a.Spec.Has(beadtype.Ready) {
 		remove = append(remove, Refined, RefineSent)
 	}
+	if SpecChanged(b, a.Spec) {
+		in.State.WritePaths = nil
+	}
 	in.State.Planning, in.State.ReplanFailed = slices.Clone(a.Planning), ""
 	return writeLifecycleSpec(in, a.Spec, remove)
 }

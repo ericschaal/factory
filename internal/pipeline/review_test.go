@@ -104,7 +104,7 @@ func TestLeadAnswer(t *testing.T) {
 }
 
 func TestDecideReview(t *testing.T) {
-	in := contract.ReviewInput{Round: 2, MaxRounds: 3, NextItem: 6,
+	in := contract.ReviewInput{Round: 5, MaxRounds: 6, NextItem: 6,
 		Earlier: []contract.Item{{N: 2, Change: contract.Change{Kind: "bug", Problem: "two"}}, {N: 5, Change: contract.Change{Kind: "tests", Problem: "five"}}}}
 	changes := contract.Review{Verdict: "changes",
 		Earlier: []contract.EarlierCheck{{N: 2, Fixed: true}, {N: 5, Fixed: false}},
@@ -125,7 +125,7 @@ func TestDecideReview(t *testing.T) {
 		t.Errorf("items %+v", rr.Items)
 	}
 
-	in.Round = 3
+	in.Round = 6
 	rr, act = DecideReview(in, changes)
 	if _, ok := act.(Escalate); !ok || rr.Verdict != "changes" || rr.Question == nil || len(rr.Items) != 3 {
 		t.Fatalf("round limit: %#v %+v", act, rr)
@@ -148,8 +148,10 @@ func TestDecideReview(t *testing.T) {
 		t.Fatalf("merge: %#v %+v", act, rr)
 	}
 	q := &contract.Question{Ask: "?", Options: []contract.Option{{Choice: "a"}, {Choice: "b"}}, Pick: "A", Why: "w"}
-	if _, act = DecideReview(in, contract.Review{Verdict: "escalate", Question: q}); act.(Escalate).Question != q {
-		t.Fatalf("escalate: %#v", act)
+	in.Round = 2
+	_, act = DecideReview(in, contract.Review{Verdict: "escalate", Question: q})
+	if e, ok := act.(Escalate); !ok || e.Question != q {
+		t.Fatalf("early escalation: %#v", act)
 	}
 }
 

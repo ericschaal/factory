@@ -12,6 +12,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -93,7 +94,7 @@ func TestE2EAudit(t *testing.T) {
 	if ended := audits(events.AuditEnded); len(ended) != 1 || ended[0].Detail != head {
 		t.Fatalf("audit.ended %+v, want one with the commit %s", ended, head)
 	}
-	own, err := h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
+	own, err := h.bd.ListFull(h.ctx, beads.StatusAll, beadtype.SourceLabel(beadtype.Audit))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestE2EAudit(t *testing.T) {
 	}
 
 	// Close what it filed; 49 merges and its own fix: not due.
-	all, _ := h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
+	all, _ := h.bd.ListFull(h.ctx, beads.StatusAll, beadtype.SourceLabel(beadtype.Audit))
 	for _, b := range all {
 		if b.Status != beads.StatusClosed {
 			if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
@@ -290,7 +291,7 @@ func TestE2EAuditForced(t *testing.T) {
 	if runs != 1 {
 		t.Fatalf("a forced audit ran while its bead was open")
 	}
-	own, _ := h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
+	own, _ := h.bd.ListFull(h.ctx, beads.StatusAll, beadtype.SourceLabel(beadtype.Audit))
 	for _, b := range own {
 		if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
 			t.Fatal(err)
@@ -321,7 +322,7 @@ func TestE2EAuditForced(t *testing.T) {
 	}
 
 	// Used once: with its beads closed and few merges, no other starts.
-	own, _ = h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
+	own, _ = h.bd.ListFull(h.ctx, beads.StatusAll, beadtype.SourceLabel(beadtype.Audit))
 	for _, b := range own {
 		if b.Status != beads.StatusClosed {
 			if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {

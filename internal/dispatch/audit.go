@@ -11,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -50,7 +51,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	if !n.Possible() || !n.Forced && len(n.Last.Merged) < pipeline.AuditMerges {
 		return
 	}
-	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
+	own, err := listSource(ctx, r.BD, beadtype.Audit, pipeline.AuditLabel)
 	if err != nil {
 		d.logf("%s: audit: bd list: %v", r.Name, err)
 		return
@@ -185,7 +186,7 @@ func auditKey(r *Repo) string { return filepath.Clean(r.Path) }
 // for pipeline.AuditMerges merges. It still waits for the audit's open
 // beads, and the message says how many there are.
 func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string, error) {
-	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
+	own, err := listSource(ctx, r.BD, beadtype.Audit, pipeline.AuditLabel)
 	if err != nil {
 		return "", err
 	}

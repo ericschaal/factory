@@ -426,7 +426,7 @@ func Status(ctx context.Context, g *config.Global, ctrl config.ControlFile, repo
 	var rest strings.Builder
 	for _, r := range repos {
 		fmt.Fprintf(&rest, "\n%s\n", r.Name)
-		its, err := r.status(ctx, &rest, g.AutoMerge, now)
+		its, err := r.status(ctx, &rest, g, now)
 		if err != nil {
 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
 			continue
@@ -464,20 +464,20 @@ func statusHeader(g *config.Global, ctrl config.ControlFile, now time.Time) stri
 // status writes the repo's beads in the pipeline to w and returns what
 // needs the lead there. On an error, bd could not list the beads and nothing
 // was written.
-func (r *Repo) status(ctx context.Context, w *strings.Builder, autoMerge bool, now time.Time) ([]leadItem, error) {
+func (r *Repo) status(ctx context.Context, w *strings.Builder, g *config.Global, now time.Time) ([]leadItem, error) {
 	all, err := r.BD.List(ctx, "open,in_progress,blocked", "")
 	if err != nil {
 		return nil, err
 	}
-	// The beads the tick reads for busy areas, with a working run's.
-	holders := pipeline.AreaHolders(all)
+	// Include the reservations of runs claimed since the last tick.
+	holders := pipeline.WorkHolders(all)
 	// The tick drops deferred beads too, so they show while dropping.
 	deferred, err := r.BD.List(ctx, beads.StatusDeferred, beads.DropRequested)
 	if err != nil {
 		return nil, err
 	}
 	all = append(all, deferred...)
-	items := r.needsYou(ctx, all, autoMerge, now)
+	items := r.needsYou(ctx, all, g.AutoMerge, now)
 	// A goal the brief can no longer be read for is asked about on the next status.
 	idle, _ := IdleGoals(ctx, r, now)
 	for _, g := range idle {
@@ -499,7 +499,7 @@ func (r *Repo) status(ctx context.Context, w *strings.Builder, autoMerge bool, n
 			isReady[x.ID] = true
 		}
 	}
-	renderStatus(w, pipeline.Status(all, prs, isReady, holders), holders)
+	renderStatus(w, pipeline.Status(all, prs, isReady, holders, g.PathScheduling), holders)
 	return items, nil
 }
 
@@ -518,8 +518,8 @@ func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string
 	if st.Dep > 0 {
 		fmt.Fprintf(w, "  %d bead(s) waiting on a dependency\n", st.Dep)
 	}
-	for _, a := range slices.Sorted(maps.Keys(st.Area)) {
-		fmt.Fprintf(w, "  %d bead(s) waiting on area:%s, held by %s\n", st.Area[a], a, holders[a])
+	for _, a := range slices.Sorted(maps.Keys(st.Work)) {
+		fmt.Fprintf(w, "  %d bead(s) waiting on %s, held by %s\n", st.Work[a], a, holders[a])
 	}
 	if st.ToApprove > 0 {
 		fmt.Fprintf(w, "  %d bead(s) ready in the Backlog name a risk and wait for you to approve them (factory approve <id>)\n", st.ToApprove)

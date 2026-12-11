@@ -158,7 +158,7 @@ func TestStatus(t *testing.T) {
 				{ID: "b-2", Title: "Ready", Status: "open", Labels: []string{beadtype.StageImplement}},
 			},
 			ready:   map[string]bool{"b-2": true},
-			holders: map[string]string{"api": "b-0"},
+			holders: map[string]string{"area:api": "b-0"},
 			want:    RepoStatus{Dep: 1, Slot: 1},
 		},
 		{
@@ -168,8 +168,8 @@ func TestStatus(t *testing.T) {
 				{ID: "b-2", Title: "Held area", Status: "open", Labels: []string{beadtype.StageImplement, "area:ui"}},
 			},
 			ready:   nil,
-			holders: map[string]string{"ui": "b-0"},
-			want:    RepoStatus{Slot: 1, Area: map[string]int{"ui": 1}},
+			holders: map[string]string{"area:ui": "b-0"},
+			want:    RepoStatus{Slot: 1, Work: map[string]int{"area:ui": 1}},
 		},
 		{
 			name: "per area count",
@@ -179,8 +179,8 @@ func TestStatus(t *testing.T) {
 				{ID: "b-3", Title: "CLI 1", Status: "open", Labels: []string{beadtype.StageImplement, "area:cli"}},
 			},
 			ready:   map[string]bool{"b-1": true, "b-2": true, "b-3": true},
-			holders: map[string]string{"api": "h-api", "cli": "h-cli"},
-			want:    RepoStatus{Area: map[string]int{"api": 2, "cli": 1}},
+			holders: map[string]string{"area:api": "h-api", "area:cli": "h-cli"},
+			want:    RepoStatus{Work: map[string]int{"area:api": 2, "area:cli": 1}},
 		},
 		{
 			name: "to approve count",
@@ -239,7 +239,7 @@ func TestStatus(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			orig := slices.Clone(c.all)
-			got := Status(c.all, c.prs, c.ready, c.holders)
+			got := Status(c.all, c.prs, c.ready, c.holders, false)
 			if !slices.Equal(got.Listed, c.want.Listed) {
 				t.Errorf("Listed = %+v, want %+v", got.Listed, c.want.Listed)
 			}
@@ -248,8 +248,8 @@ func TestStatus(t *testing.T) {
 					got.Slot, got.Dep, got.ToApprove, got.Unplanned,
 					c.want.Slot, c.want.Dep, c.want.ToApprove, c.want.Unplanned)
 			}
-			if !maps.Equal(got.Area, c.want.Area) {
-				t.Errorf("Area = %v, want %v", got.Area, c.want.Area)
+			if !maps.Equal(got.Work, c.want.Work) {
+				t.Errorf("Work = %v, want %v", got.Work, c.want.Work)
 			}
 			for i := range orig {
 				if c.all[i].ID != orig[i].ID {

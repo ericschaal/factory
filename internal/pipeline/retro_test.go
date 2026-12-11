@@ -185,7 +185,7 @@ func TestRetroActionSpec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := tc.a.Spec()
 			if s.Title != "T" || s.Description != "b" || s.Type != "task" || s.Priority != 3 || s.Status != "" ||
-				!slices.Equal(s.Labels, []string{RetroLabel}) || !slices.Equal(s.Deps, tc.wantDeps) || s.Design != "" || s.Acceptance != "" {
+				s.Source != beadtype.Retro || !slices.Equal(s.Deps, tc.wantDeps) || s.Design != "" || s.Acceptance != "" {
 				t.Errorf("spec %+v", s)
 			}
 		})

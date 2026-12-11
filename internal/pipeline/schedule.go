@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -22,41 +23,45 @@ type Slots struct {
 	Repo   int // free under this repo's cap
 }
 
-// Schedule picks the candidates to start, in StartOrder: fair share is decided when a bead joins the queue (AutoQueue),
-// which holds about one bead per slot. A new bead
-// does not start while another bead with the same area: label is in flight
-// (a run holds it, or it has a PR that has not merged): overlapping work
-// waits for the first PR to merge, then starts from the new base branch.
-// busyAreas are the areas in flight before this tick. A bead with a drop
-// request never starts.
-func Schedule(cands []Candidate, busyAreas map[string]string, s Slots) []Candidate {
-	free := s.Global
-	if s.Repo < free {
-		free = s.Repo
-	}
+// Schedule picks starts in StartOrder under the caps and work reservations.
+func Schedule(cands []Candidate, busy map[string]string, slots Slots) []Candidate {
+	picks, _ := schedule(cands, busy, slots, false)
+	return picks
+}
+
+// SchedulePaths also reserves expected write paths. waits records the path
+// and holder for candidates skipped while a slot was still free.
+func SchedulePaths(cands []Candidate, busy map[string]string, slots Slots) ([]Candidate, map[string]WorkWait) {
+	return schedule(cands, busy, slots, true)
+}
+
+func schedule(cands []Candidate, busy map[string]string, slots Slots, paths bool) ([]Candidate, map[string]WorkWait) {
+	free := min(slots.Global, slots.Repo)
 	if free <= 0 {
-		return nil
+		return nil, nil
 	}
+	cands = slices.Clone(cands)
 	slices.SortStableFunc(cands, func(a, b Candidate) int { return StartOrder(a.Bead, b.Bead) })
-	busy := map[string]bool{}
-	for a := range busyAreas {
-		busy[a] = true
-	}
+	held := make(map[string]string, len(busy))
+	maps.Copy(held, busy)
+	waits := map[string]WorkWait{}
 	var out []Candidate
 	for _, c := range cands {
 		if len(out) == free {
 			break
 		}
-		area := c.Bead.Area()
-		if c.Start.Mode == contract.ModeNew && area != "" && busy[area] {
-			continue
+		if c.Start.Mode == contract.ModeNew {
+			if w := workWait(c.Bead, held, paths); w.Holder != "" {
+				if strings.HasPrefix(w.Resource, "path:") {
+					waits[c.Bead.ID] = w
+				}
+				continue
+			}
 		}
-		if area != "" {
-			busy[area] = true
-		}
+		holdWork(held, c.Bead, paths)
 		out = append(out, c)
 	}
-	return out
+	return out, waits
 }
 
 // StartOrder is the order Schedule starts beads in: work already in flight
@@ -75,58 +80,73 @@ func startRank(b *beadtype.Bead) int {
 	return 2
 }
 
-// BusyAreas maps each area with a PR in flight to the lowest ID of a bead
-// holding it: beads past stage:implement that are not closed, whatever their
-// status. A bead waiting on the lead (blocked) or held by hand (in progress)
-// still has an unmerged PR, so its area stays busy until the bead closes.
-func BusyAreas(bs []beadtype.Bead) map[string]string {
+// BusyWork returns reservations from beads with a PR in flight, including
+// beads held by hand or waiting on the lead.
+func BusyWork(bs []beadtype.Bead) map[string]string {
 	busy := map[string]string{}
 	for i := range bs {
 		b := &bs[i]
-		if b.Status == beadtype.StatusClosed {
-			continue
-		}
-		if s := b.Stage(); beadtype.InPipeline(s) && s != beadtype.StageImplement {
-			Hold(busy, b)
+		if b.Status != beadtype.StatusClosed && beadtype.InPipeline(b.Stage()) && b.Stage() != beadtype.StageImplement {
+			HoldWork(busy, b)
 		}
 	}
 	return busy
 }
 
-// AreaHolders is BusyAreas plus the areas of beads a run is working on (in
-// progress, assigned to a run): the busy areas as seen from the beads alone,
-// without the dispatcher's live runs.
-func AreaHolders(bs []beadtype.Bead) map[string]string {
-	busy := BusyAreas(bs)
+// WorkHolders also includes working runs, as observed from bead claims.
+func WorkHolders(bs []beadtype.Bead) map[string]string {
+	busy := BusyWork(bs)
 	for i := range bs {
-		if b := &bs[i]; b.Status == beadtype.StatusInProgress && strings.HasPrefix(b.Assignee, runrec.RunPrefix) {
-			Hold(busy, b)
+		b := &bs[i]
+		if b.Status == beadtype.StatusInProgress && strings.HasPrefix(b.Assignee, runrec.RunPrefix) {
+			HoldWork(busy, b)
 		}
 	}
 	return busy
 }
 
-// Hold records b as holding its area in busy, keeping the lowest ID when
-// several beads hold one area. A bead with no area holds nothing.
-func Hold(busy map[string]string, b *beadtype.Bead) {
-	a := b.Area()
-	if a == "" {
-		return
+// HoldWork adds the bead's reservations, keeping the lowest holder ID.
+func HoldWork(busy map[string]string, b *beadtype.Bead) {
+	holdWork(busy, b, true)
+}
+
+func holdWork(busy map[string]string, b *beadtype.Bead, paths bool) {
+	hold := func(key string) {
+		if id := busy[key]; id == "" || b.ID < id {
+			busy[key] = b.ID
+		}
 	}
-	if h, ok := busy[a]; !ok || b.ID < h {
-		busy[a] = b.ID
+	if area := b.Area(); area != "" {
+		hold("area:" + area)
+	}
+	if paths {
+		s, _, _ := LoadState(b)
+		for _, p := range s.WritePaths {
+			hold("path:" + p)
+		}
 	}
 }
 
-// AreaWait returns the bead holding the area a queued bead b waits on: b
-// would start new work (stage:implement), and another bead holds its area.
-// It returns "" when b does not wait on its area.
-func AreaWait(b *beadtype.Bead, holders map[string]string) string {
-	if b.Stage() != beadtype.StageImplement || b.Area() == "" {
-		return ""
+type WorkWait struct {
+	Resource string
+	Holder   string
+}
+
+func workWait(b *beadtype.Bead, holders map[string]string, paths bool) WorkWait {
+	if area := b.Area(); area != "" {
+		key := "area:" + area
+		if id := holders[key]; id != "" && id != b.ID {
+			return WorkWait{Resource: key, Holder: id}
+		}
 	}
-	if h := holders[b.Area()]; h != b.ID {
-		return h
+	if paths {
+		s, _, _ := LoadState(b)
+		for _, p := range s.WritePaths {
+			key := "path:" + p
+			if id := holders[key]; id != "" && id != b.ID {
+				return WorkWait{Resource: key, Holder: id}
+			}
+		}
 	}
-	return ""
+	return WorkWait{}
 }
