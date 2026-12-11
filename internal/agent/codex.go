@@ -329,6 +329,7 @@ func (c *Codex) Parse(logPath string, now time.Time) agentrun.Result {
 func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
 	f, err := os.Open(path)
 	if err != nil {
+		failedLog(r, err)
 		return
 	}
 	defer f.Close()
@@ -575,6 +576,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
+	failedLog(r, sc.Err())
 }
 
 // codexLog is what parseCodexLog has read of a log so far.

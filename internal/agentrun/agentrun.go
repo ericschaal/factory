@@ -62,6 +62,9 @@ type Result struct {
 	Usage  Usage // what every turn in the log used
 }
 
+// ErrLogRead means the provider's log could not be read to completion.
+var ErrLogRead = errors.New("agent log could not be read")
+
 // ErrSessionNotFound: the session to resume does not exist.
 var ErrSessionNotFound = errors.New("the session to resume was not found")
 

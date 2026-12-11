@@ -287,20 +287,27 @@ func (c *Container) seedAgy(ctx context.Context) error {
 // the log is left to the run's exit, which looks up the quota.
 func (a *Agy) Parse(logPath string, _ time.Time) agentrun.Result {
 	var r agentrun.Result
-	if f, err := os.Open(logPath); err == nil {
-		parseAgyLog(f, &r)
-		f.Close()
-	}
+	parseAgyFile(logPath, &r)
 	return r
+}
+
+func parseAgyFile(path string, r *agentrun.Result) {
+	f, err := os.Open(path)
+	if err != nil {
+		failedLog(r, err)
+		return
+	}
+	defer f.Close()
+	parseAgyLog(f, r)
 }
 
 // exited reads a finished run's log and, when the run failed, agy's quota
 // for s's model: agy's own errors do not say a limit stopped the run. A run
 // in a container asks agy there, signed in as the run was.
 func (a *Agy) exited(path string, r *agentrun.Result, s Spec) {
-	if f, err := os.Open(path); err == nil {
-		parseAgyLog(f, r)
-		f.Close()
+	parseAgyFile(path, r)
+	if errors.Is(r.Err, agentrun.ErrLogRead) {
+		return
 	}
 	if r.ExitCode == 0 && !r.IsError && (r.Text != "" || r.Structured != nil) {
 		return
@@ -429,6 +436,7 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 			r.Err = agentrun.ErrSessionNotFound
 		}
 	}
+	failedLog(r, sc.Err())
 }
 
 // agyUsage is agy usage --json: each quota group, the models in it, and

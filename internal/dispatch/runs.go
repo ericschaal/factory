@@ -225,6 +225,9 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 				d.logf("%s %s: cannot read the log of run %s: model %q: %v", r.Name, b.ID, b.Assignee, model, err)
 			} else if res := be.Parse(logPath(r, b.Assignee), d.Now()); killed || res.Structured == nil {
 				e.Result = agentrun.Result{Usage: res.Usage, SessionID: res.SessionID}
+				if errors.Is(res.Err, agentrun.ErrLogRead) {
+					e.Result.Err = res.Err
+				}
 			} else {
 				e = pipeline.Exit{Result: res}
 			}
@@ -325,6 +328,9 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 	}
 	var limit *agentrun.LimitError
 	isLimit := errors.As(e.Result.Err, &limit)
+	if errors.Is(e.Result.Err, agentrun.ErrLogRead) {
+		e.Lost = true
+	}
 	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
 	if lr.job != nil && after.Status == beads.StatusInProgress && after.Assignee == lr.id &&
 		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
@@ -371,6 +377,8 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		why := "the dispatcher stopped while it ran"
 		if isLimit {
 			why = "usage limit: " + limit.Line
+		} else if errors.Is(e.Result.Err, agentrun.ErrLogRead) {
+			why = oneLine(e.Result.Err.Error(), 300)
 		}
 		d.releaseRun(ctx, lr, s, beads.StatusOpen, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, false)
 		ev.Event, ev.Detail = events.RunEnded, "interrupted: "+why

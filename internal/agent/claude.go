@@ -480,6 +480,7 @@ type claudeLog struct {
 func parseLog(path string, r *agentrun.Result, now time.Time) {
 	f, err := os.Open(path)
 	if err != nil {
+		failedLog(r, err)
 		return
 	}
 	defer f.Close()
@@ -493,22 +494,19 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		r.Usage.Unpriced = true
 		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
 	}
-	resumeFailed := false
-	if last := l.last; last != nil {
-		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
-		// A resumed run appends to the same log: only the last result counts.
-		r.Structured = nil
-		if len(last.Structured) > 0 && string(last.Structured) != "null" {
-			r.Structured = last.Structured
-		}
-		resumeFailed = slices.ContainsFunc(last.Errors, noConversation)
-	}
-	// The run is judged on its last turn: one still open after the last
-	// result, or the one that ended in it. A turn that succeeded is never a
-	// limit, whatever a hook or a tool printed.
+	// A resumed turn that is still open has no final result of its own.
 	final := l.last
 	if l.open {
 		final = nil
+	}
+	resumeFailed := false
+	r.Text, r.Structured, r.IsError = "", nil, false
+	if final != nil {
+		r.SessionID, r.Text, r.IsError = final.SessionID, final.Result, final.IsError
+		if len(final.Structured) > 0 && string(final.Structured) != "null" {
+			r.Structured = final.Structured
+		}
+		resumeFailed = slices.ContainsFunc(final.Errors, noConversation)
 	}
 	var limit *agentrun.LimitError
 	if final == nil || final.IsError {
@@ -528,6 +526,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
+	failedLog(r, sc.Err())
 }
 
 // line reads one line of the log: a stream-json event, or stderr.
