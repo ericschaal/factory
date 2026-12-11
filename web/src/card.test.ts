@@ -29,6 +29,7 @@ test("cardAct", async (t) => {
   const cases: [string, Bead, CardAct][] = [
     ["risks to approve", bead({ ready: true, meetsBar: true, toApprove: ["push to main"] }), { kind: "approve", risks: ["push to main"] }],
     ["one question", bead({ waiting: true, question }), { kind: "answer", question }],
+    ["one planner question", bead({ questions: 1, planQuestion: question }), { kind: "replan", question }],
     ["several planner questions", bead({ questions: 3 }), { kind: "open", label: "Answer 3" }],
     ["one planner question, not on the board", bead({ questions: 1 }), { kind: "open", label: "Answer it" }],
     ["waits for words, no question", bead({ waiting: true }), { kind: "open", label: "Answer" }],
