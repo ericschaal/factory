@@ -1,7 +1,6 @@
 ---
 name: refine-backlog
 description: Refine one repo's factory backlog as its product owner, and return typed moves. You triage, close stale review follow-ups, shape what should come next so it joins the queue, send what only the lead can settle to the planner, and add ideas within the repo's product brief. Started headless by the dispatcher with the path of a refinement brief. It reads the code and changes nothing.
-argument-hint: "<brief path>"
 ---
 
 # refine-backlog

@@ -1,7 +1,6 @@
 ---
 name: audit
 description: Audit what merged on one repo's default branch since the last audit, as the factory's code auditor, and return at most three proposals as JSON. You read the merges and the code they touched, find the drift worth fixing, and cite the files and commits that show it. Your proposals become unready beads that refinement shapes. Started headless by the dispatcher after 50 merges, with the path of an audit brief. It reads the code and changes nothing.
-argument-hint: "<brief path>"
 ---
 
 # audit
