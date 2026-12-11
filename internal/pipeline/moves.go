@@ -695,15 +695,19 @@ func requestLifecycleDrop(in *LifecycleInput, _ LifecycleAction) error {
 // when it was taken back, and the hold of a bead taken back while it waited
 // for the lead's answer. A bead that is somewhere else by now (staged, held
 // by someone or closed) only loses the label, so it stays where it is.
-func LegacyLater(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
+// writeState says whether the update changes the stored state, as
+// ClosedLeftovers says it.
+func LegacyLater(b *beadtype.Bead, s State) (u LifecycleUpdate, writeState, old bool) {
 	if !b.Has(beadtype.SetAside) || b.Status == beadtype.StatusDeferred {
-		return LifecycleUpdate{}, false
+		return LifecycleUpdate{}, false, false
 	}
 	// Blocked: taken back from a replan asked for on a bead that was blocked,
 	// which kept its status and its hold.
 	backlog := b.Status == beadtype.StatusOpen || b.Status == beadtype.StatusBlocked
 	if !backlog || b.Stage() != "" || b.Assignee != "" {
-		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, true
+		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, false, true
 	}
-	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: append(SetAsideRemoves(b), beadtype.NeedsHuman), State: Later(s)}, true
+	// The fields Later changes.
+	writeState = s.V != StateVersion || s.Planning != nil || s.Answer != "" || s.ReplanFailed != "" || s.PlanRounds != 0
+	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: append(SetAsideRemoves(b), beadtype.NeedsHuman), State: Later(s)}, writeState, true
 }
