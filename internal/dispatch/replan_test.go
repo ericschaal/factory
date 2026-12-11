@@ -424,6 +424,17 @@ func TestE2EClearClosedLeftovers(t *testing.T) {
 	if err := h.bd.Close(h.ctx, id, "eric", "not wanted"); err != nil {
 		t.Fatal(err)
 	}
+	// One the dispatcher never wrote: it has no stored state to rewrite.
+	bare, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Closed with a request", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, bare, "eric", beads.Update{Add: []string{pipeline.QueueRequest}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, bare, "eric", "not wanted"); err != nil {
+		t.Fatal(err)
+	}
 	column := func() string {
 		t.Helper()
 		bs, err := readBeads(h.ctx, BoardRepo(h.r))
@@ -449,7 +460,12 @@ func TestE2EClearClosedLeftovers(t *testing.T) {
 		phase, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b, State: s})
 		return err == nil && phase == pipeline.LifecycleClosed
 	}
-	h.start(legal)
+	h.start(func() bool { return legal() && !h.show(bare).Has(pipeline.QueueRequest) })
+	if b := h.show(bare); b.Has(pipeline.QueueRequest) {
+		t.Errorf("swept: %v, want the request off", b.Labels)
+	} else if _, stored, err := pipeline.LoadState(b); err != nil || stored {
+		t.Errorf("swept a bead with no state: stored %v, %v; want it still without one", stored, err)
+	}
 	b := h.show(id)
 	s, err := h.r.state(h.ctx, b)
 	if err != nil {
@@ -461,7 +477,18 @@ func TestE2EClearClosedLeftovers(t *testing.T) {
 	if col := column(); col == pipeline.ColNeedsYou {
 		t.Errorf("swept: still in %q", col)
 	}
-	const cleared = "cleared 1 closed beads of their pending markers"
+	// The sweep's write moves a bead's last update; its close date, which
+	// pipeline.IdleGoals counts from, is read from the same list.
+	closed, err := h.r.BD.List(h.ctx, beads.StatusClosed, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range closed {
+		if c.ClosedAt.IsZero() || c.ClosedAt.After(c.UpdatedAt) {
+			t.Errorf("%s: closed at %v, updated at %v; want the close dated, before the sweep's write", c.ID, c.ClosedAt, c.UpdatedAt)
+		}
+	}
+	const cleared = "cleared 2 closed beads of their pending markers"
 	ticked := time.Now().Add(time.Second)
 	h.start(func() bool { return time.Now().After(ticked) })
 	if after := h.show(id); pipeline.Hash(after) != pipeline.Hash(b) {
