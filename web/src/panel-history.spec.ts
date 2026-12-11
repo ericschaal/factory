@@ -151,3 +151,48 @@ test("refreshing and closing the panel abort obsolete comments", async ({ onTest
   closed = true;
   assert.equal(signals[1].aborted, true);
 });
+
+for (const initial of [merged, []]) {
+  test(initial.length ? "a move keeps merged History visible during refresh" : "a move does not flash an empty History fold", async ({ onTestFinished }) => {
+    const next = deferredResponse();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (path: string) => {
+      calls.push(path);
+      if (path === detailPath) return Promise.resolve(Response.json({ ...detail, history: initial.length ? detail.history : [] }));
+      if (path === "/api/queue") return Promise.resolve(Response.json({}));
+      assert.equal(path, commentsPath);
+      return calls.length === 2 ? Promise.resolve(Response.json(initial)) : next.promise;
+    });
+
+    const { target, close } = openPanel();
+    onTestFinished(close);
+    const historyFold = () => [...target.querySelectorAll("details")].find((fold) => fold.querySelector("summary")?.textContent?.startsWith("History"));
+
+    await setImmediate();
+    await tick();
+    const history = historyFold();
+    assert.equal(history?.querySelector(".count")?.textContent, initial.length ? "3" : undefined);
+    if (history) history.open = true;
+
+    const queue = [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Queue it");
+    assert.ok(queue);
+    queue.click();
+    await setImmediate();
+    await tick();
+
+    assert.deepEqual(calls, [detailPath, commentsPath, "/api/queue", detailPath, commentsPath]);
+    assert.ok(historyFold() === history);
+    assert.doesNotMatch(target.textContent!, /Loading comments|You answered/);
+    if (history) {
+      assert.equal(history.open, true);
+      assert.equal(history.querySelector(".count")?.textContent, "3");
+      assert.match(history.textContent!, /Another note/);
+    }
+
+    next.resolve(Response.json([{ time, what: "comment", who: "Lead", detail: "New history" }]));
+    await setImmediate();
+    await tick();
+    assert.equal(historyFold()?.querySelector(".count")?.textContent, "1");
+    assert.match(historyFold()!.textContent!, /New history/);
+  });
+}

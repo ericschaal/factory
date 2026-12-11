@@ -48,6 +48,7 @@
   let mergedHistory = $state<Entry[] | null>(null);
   let commentsState = $state<"loading" | "loaded" | "failed">("loading");
   const history = $derived(mergedHistory ?? d?.history ?? []);
+  const loadingHistory = $derived(mergedHistory === null && commentsState === "loading");
 
   let request: AbortController | undefined;
   let closed = false;
@@ -86,7 +87,6 @@
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
       failed = "";
-      mergedHistory = null;
       // Wait for details before issuing another bd read against embedded Dolt.
       void readComments(signal);
     } catch (e) {
@@ -479,10 +479,10 @@
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
       </details>
     {/if}
-    {#if history.length || commentsState !== "loaded"}
+    {#if history.length || loadingHistory || commentsState === "failed"}
       <details class="fold">
         <summary>History <span class="count">{history.length}</span></summary>
-        {#if commentsState === "loading"}
+        {#if loadingHistory}
           <p>Loading comments…</p>
         {:else if commentsState === "failed"}
           <p class="bad">Could not load comments.</p>
