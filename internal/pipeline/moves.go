@@ -50,10 +50,9 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	}
 	stage := b.Stage()
 	ready, refined := b.Has(beadtype.Ready), b.Has(Refined)
-	replan, sent := b.Has(beadtype.Replan), b.Has(RefineSent)
-	queue, hold, drop := b.Has(QueueRequest), b.Has(beadtype.NeedsHuman), b.Has(beadtype.DropRequested)
+	replan, hold, drop := b.Has(beadtype.Replan), b.Has(beadtype.NeedsHuman), b.Has(beadtype.DropRequested)
 	failed, questions := s.ReplanFailed != "", len(s.Planning) != 0
-	pending := replan || sent || queue || hold || drop || failed || questions
+	pending := hasPending(&b, s)
 	switch b.Status {
 	case "":
 		if ready || refined || stage != "" || pending {
@@ -111,6 +110,31 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 		// keeps refinement's check.
 		return LifecycleShaping, nil
 	}
+}
+
+// pendingLabels are the labels of a bead that waits on someone: the planner,
+// refinement, the lead or the dispatcher's drop.
+var pendingLabels = []string{beadtype.Replan, RefineSent, QueueRequest, beadtype.NeedsHuman, beadtype.DropRequested}
+
+// hasPending says whether bead b, with state s, waits on someone: by a label
+// (pendingLabels), the planner's questions or a failed replan.
+func hasPending(b *beadtype.Bead, s State) bool {
+	return slices.ContainsFunc(pendingLabels, b.Has) || s.ReplanFailed != "" || len(s.Planning) != 0
+}
+
+// ClosedLeftovers says whether closed bead b, with state s, still carries
+// what Lifecycle refuses on a closed bead (hasPending), and the update that
+// takes exactly that off: a close that left them, which nobody can act on
+// any more. writeState says whether the update changes the stored state:
+// only then is its State to be written, since a bead the dispatcher never
+// wrote has none and s is then not one LoadState reads back.
+func ClosedLeftovers(b *beadtype.Bead, s State) (u LifecycleUpdate, writeState, left bool) {
+	if b.Status != beadtype.StatusClosed || !hasPending(b, s) {
+		return LifecycleUpdate{}, false, false
+	}
+	writeState = s.ReplanFailed != "" || len(s.Planning) != 0
+	s.Planning, s.ReplanFailed = nil, ""
+	return LifecycleUpdate{Status: beadtype.StatusClosed, Remove: slices.Clone(pendingLabels), State: s}, writeState, true
 }
 
 func illegalLifecycle(reason string) (LifecycleState, error) {

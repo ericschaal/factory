@@ -105,7 +105,7 @@ const GoalIdleFor = 7 * 24 * time.Hour
 // whether they are done at now: at least one bead in all was tagged with the
 // goal, none of them is still open, the last of them closed GoalIdleFor ago
 // or more, and the lead did not say Not yet to it (notYet, by goal id) within
-// GoalIdleFor. A closed bead's last update is when it closed.
+// GoalIdleFor.
 func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time.Time, now time.Time) []contract.Goal {
 	type work struct {
 		open       bool
@@ -124,8 +124,8 @@ func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time
 		}
 		if all[i].Status != beadtype.StatusClosed {
 			w.open = true
-		} else if all[i].UpdatedAt.After(w.lastClosed) {
-			w.lastClosed = all[i].UpdatedAt
+		} else if at := closedAt(&all[i]); at.After(w.lastClosed) {
+			w.lastClosed = at
 		}
 	}
 	var idle []contract.Goal
@@ -137,6 +137,16 @@ func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time
 		idle = append(idle, g)
 	}
 	return idle
+}
+
+// closedAt is when closed bead b closed. A write after the close moves its
+// last update (the dispatcher's sweep of closed beads does), so that stands
+// in only for a bead whose close bd did not date.
+func closedAt(b *beadtype.Bead) time.Time {
+	if b.ClosedAt.IsZero() {
+		return b.UpdatedAt
+	}
+	return b.ClosedAt
 }
 
 // WithoutGoal is brief with goal id removed, the others in their order, so

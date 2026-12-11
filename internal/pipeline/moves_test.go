@@ -378,6 +378,69 @@ func TestLifecycleIllegal(t *testing.T) {
 	}
 }
 
+func TestClosedLeftovers(t *testing.T) {
+	asks := State{Planning: []contract.Question{{}}, Answer: "A", PlanRounds: 1}
+	closed := func(labels ...string) beadtype.Bead { return lifecycleFixture(beadtype.StatusClosed, labels...) }
+	for _, tc := range []struct {
+		name  string
+		bead  beadtype.Bead
+		state State
+		left  bool
+		write bool // the update changes the stored state
+	}{
+		{name: "replan", bead: closed(beadtype.Replan), left: true},
+		{name: "refine-sent", bead: closed(RefineSent), left: true},
+		{name: "queue-request", bead: closed(QueueRequest), left: true},
+		{name: "needs-human", bead: closed(beadtype.NeedsHuman), left: true},
+		{name: "drop-requested", bead: closed(beadtype.DropRequested), left: true},
+		{name: "planning-questions", bead: closed(), state: asks, left: true, write: true},
+		{name: "replan-failed", bead: closed(), state: State{ReplanFailed: "no", Answer: "A"}, left: true, write: true},
+		{name: "every-marker", bead: closed(pendingLabels...), state: State{Planning: asks.Planning, ReplanFailed: "no"}, left: true, write: true},
+		{name: "keeps-the-rest", bead: closed(RefineSent, beadtype.Ready, Refined, beadtype.StageMerge), state: asks, left: true, write: true},
+		{name: "closed-with-none", bead: closed(beadtype.Ready, Refined, beadtype.StageMerge), state: State{Answer: "A"}},
+		{name: "open", bead: lifecycleFixture(beadtype.StatusOpen, RefineSent), state: asks},
+		{name: "blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman)},
+		{name: "deferred", bead: lifecycleFixture(beadtype.StatusDeferred, QueueRequest), state: State{ReplanFailed: "no"}},
+		{name: "new", bead: lifecycleFixture("", beadtype.DropRequested)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := LifecycleInput{Bead: tc.bead, State: tc.state}
+			u, write, left := ClosedLeftovers(&tc.bead, tc.state)
+			if left != tc.left || write != tc.write {
+				t.Fatalf("left = %v, write state = %v; want %v, %v", left, write, tc.left, tc.write)
+			}
+			if !left {
+				if !reflect.DeepEqual(u, LifecycleUpdate{}) {
+					t.Errorf("update = %+v, want none", u)
+				}
+				return
+			}
+			if !slices.Equal(u.Remove, pendingLabels) || len(u.Add) != 0 {
+				t.Errorf("removes %v and adds %v, want exactly %v off", u.Remove, u.Add, pendingLabels)
+			}
+			want := tc.state
+			want.Planning, want.ReplanFailed = nil, ""
+			if write == reflect.DeepEqual(u.State, tc.state) {
+				t.Errorf("write state = %v, with state %+v from %+v", write, u.State, tc.state)
+			}
+			if !reflect.DeepEqual(u.State, want) {
+				t.Errorf("state = %+v, want %+v", u.State, want)
+			}
+			next := replayLifecycle(in, u)
+			kept := slices.DeleteFunc(slices.Clone(tc.bead.Labels), func(l string) bool { return slices.Contains(pendingLabels, l) })
+			if !slices.Equal(next.Bead.Labels, kept) {
+				t.Errorf("labels = %v, want %v", next.Bead.Labels, kept)
+			}
+			if phase, err := Lifecycle(next); err != nil || phase != LifecycleClosed {
+				t.Errorf("Lifecycle = %q, %v; want %q", phase, err, LifecycleClosed)
+			}
+			if _, _, again := ClosedLeftovers(&next.Bead, next.State); again {
+				t.Error("the cleared bead still has leftovers")
+			}
+		})
+	}
+}
+
 func TestLegacyLater(t *testing.T) {
 	asks := State{Planning: []contract.Question{{}}}
 	for _, tc := range []struct {

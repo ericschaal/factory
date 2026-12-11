@@ -336,6 +336,63 @@ func migrateLater(ctx context.Context, r *Repo) (int, error) {
 	return n, errors.Join(errs...)
 }
 
+// clearClosedLeftovers takes the pending markers a close left
+// (pipeline.ClosedLeftovers) off every closed bead of every repo, each in a
+// write guarded on the status and assignee it was read with: a bead that
+// moved meanwhile is left as it is. It runs when the dispatcher starts; a
+// repo it cannot read is logged and left as it is.
+func (d *Dispatcher) clearClosedLeftovers(ctx context.Context) {
+	for _, r := range d.Repos {
+		n, err := clearClosedLeftovers(ctx, r)
+		if err != nil {
+			d.logf("%s: clearing closed beads' pending markers: %v", r.Name, err)
+		}
+		if n > 0 {
+			d.logf("%s: cleared %d closed beads of their pending markers", r.Name, n)
+		}
+	}
+}
+
+// clearClosedLeftovers is Dispatcher.clearClosedLeftovers for repo r: it
+// returns how many beads it cleared.
+func clearClosedLeftovers(ctx context.Context, r *Repo) (int, error) {
+	unlock, err := r.lockBacklog() // from the read through the guarded writes
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	bs, err := r.BD.List(ctx, beads.StatusClosed, "")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for i := range bs {
+		b := &bs[i]
+		s, err := r.state(ctx, b)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
+			continue
+		}
+		m, writeState, left := pipeline.ClosedLeftovers(b, s)
+		if !left {
+			continue
+		}
+		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Remove: m.Remove}
+		if writeState {
+			u.State = m.State
+		}
+		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
+			continue
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
 // Later is the lead's Not now on bead id, for the bead as they saw it (seen;
 // "" skips that check, for factory later): it waits in Later until they
 // queue it or send it to the planner.
