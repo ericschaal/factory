@@ -189,6 +189,7 @@ type Bead struct {
 	CreatedAt          time.Time `json:"created_at"`
 	CreatedBy          string    `json:"created_by"`
 	UpdatedAt          time.Time `json:"updated_at"`
+	Revision           string    `json:"revision,omitempty"`
 	StartedAt          time.Time `json:"started_at"`
 	ClosedAt           time.Time `json:"closed_at"`
 	CloseReason        string    `json:"close_reason"`
