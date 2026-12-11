@@ -17,7 +17,7 @@ test("a newer announced version is read", () => {
   assert.equal(onAnnounce(1, undefined, false), "read");
 });
 
-test("the announced version of an unsettled board is read, since it comes again once settled", () => {
+test("the announced version of an unsettled board is read, since later publications of it can change its repos", () => {
   assert.equal(onAnnounce(5, unsettled(5), false), "read");
   assert.equal(onAnnounce(5, unsettled(5), true), "after");
 });
