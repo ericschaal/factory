@@ -41,14 +41,13 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	switch {
 	case b.Type == "epic":
 		return ""
-	case b.Status == beadtype.StatusClosed:
-		if now.Sub(b.UpdatedAt) > DoneFor {
-			return ""
-		}
-		return ColDone
+	case b.Status == beadtype.StatusClosed && now.Sub(b.UpdatedAt) > DoneFor:
+		return ""
 	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested),
 		illegal(b, s) != "":
 		return ColNeedsYou
+	case b.Status == beadtype.StatusClosed:
+		return ColDone
 	}
 	switch b.Stage() {
 	case "":
@@ -257,6 +256,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 	switch {
 	case v.Column == ColDone:
 		return "", "", false
+	case v.Dropping && v.DropFailed && v.Illegal != "":
+		return "Drop failed · " + v.Illegal, ToneAlarm, true
 	case v.Dropping && v.DropFailed:
 		return "Drop failed", ToneAlarm, true
 	case v.Illegal != "":

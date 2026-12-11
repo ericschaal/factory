@@ -55,8 +55,13 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	failed, questions := s.ReplanFailed != "", len(s.Planning) != 0
 	switch b.Status {
 	case "", beadtype.StatusClosed:
-		if ready || refined || replan || sent || queue || hold || drop || stage != "" || failed || questions {
+		if ready || replan || sent || queue || hold || drop || failed || questions {
 			return illegalLifecycle("new and closed beads carry no active lifecycle markers")
+		}
+		// A merge or a run's close leaves its stage and refinement's check on
+		// the closed bead.
+		if b.Status == "" && (refined || stage != "") {
+			return illegalLifecycle("a new bead is neither checked nor staged")
 		}
 		if b.Status == "" {
 			return LifecycleNew, nil

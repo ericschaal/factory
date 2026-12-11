@@ -388,7 +388,7 @@ func TestSignal(t *testing.T) {
 			b.Status = "blocked"
 			return b
 		}(), "Dropping", ToneQuiet, false},
-		{"done", func() beadtype.Bead { b := ready; b.Status = "closed"; b.UpdatedAt = now; return b }(), "", "", false},
+		{"done", func() beadtype.Bead { b := with(staged, beadtype.StageMerge); b.Status = "closed"; b.UpdatedAt = now; return b }(), "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _, _ := LoadState(&tt.b)
@@ -416,9 +416,8 @@ func TestBoardIllegalLifecycle(t *testing.T) {
 		{"queued and asked to queue", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, QueueRequest}}, ColNeedsYou, "illegal lifecycle: a staged bead is outside planning and queueing"},
 		{"dropping", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
 		{"dropping two stages", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI, beadtype.StageMerge, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: expected at most one known stage"},
-		// A merged bead is closed with its stage and refinement's check on,
-		// which Lifecycle refuses too, so a closed bead stays in Done.
-		{"merged", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, Refined}}, ColDone, ""},
+		{"closed and set aside", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"closed and held", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColNeedsYou, "illegal lifecycle: new and closed beads carry no active lifecycle markers"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := Lifecycle(LifecycleInput{Bead: tt.b}); err == nil {
@@ -433,6 +432,32 @@ func TestBoardIllegalLifecycle(t *testing.T) {
 				t.Errorf("tone %q, needs %v; want %q, true", v.Tone, v.Needs, ToneAlarm)
 			}
 		})
+	}
+}
+
+// A merged bead keeps its stage and refinement's check, which Lifecycle
+// accepts, so it shows in Done.
+func TestBoardMergedIsDone(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b := beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, Refined, "size:s"}}
+	if _, err := Lifecycle(LifecycleInput{Bead: b}); err != nil {
+		t.Fatal(err)
+	}
+	if col := Column(&b, State{}, false, now); col != ColDone {
+		t.Errorf("column %q, want %q", col, ColDone)
+	}
+}
+
+// A failed drop of a bead in an illegal state says both.
+func TestSignalDropFailedIllegal(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b := beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}
+	col := Column(&b, State{}, true, now)
+	v := Board(&b, col, now)
+	v.DropFailed = true
+	s, tone, needs := Signal(&b, v)
+	if col != ColNeedsYou || s != "Drop failed · illegal lifecycle: set-aside requires deferred status" || tone != ToneAlarm || !needs {
+		t.Errorf("column %q, signal %q %q %v", col, s, tone, needs)
 	}
 }
 
