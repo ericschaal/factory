@@ -609,7 +609,9 @@ func (d *Dispatcher) Shutdown() {
 		d.mu.Unlock()
 		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
 	}
-	d.stopPlanning()
+	if err := d.stopPlanning(ctx); err != nil {
+		d.logf("waiting for planning rounds to stop: %v", err)
+	}
 	d.stopProbes()
 }
 

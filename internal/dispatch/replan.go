@@ -103,7 +103,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 	}
 	id := newID(runrec.RunPrefix+"replan-", d.Now())
 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Model: model, Link: logPath(r, id)})
-	d.startPlanning(r, func(ctx context.Context) {
+	d.startPlanning(ctx, r, func(ctx context.Context) {
 		d.replan(ctx, r, id, ws, b.ID, model)
 	})
 }
@@ -113,9 +113,7 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 // why, for the lead to send it again.
 func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model string) {
 	failure, res := d.replanRound(ctx, r, run, ws, bead, model)
-	if err := d.Workspace.Remove(ctx, ws); err != nil {
-		d.logf("%s: removing the replan's workspace: %v", r.Name, err)
-	}
+	d.removePlanningWS(ctx, r, ws)
 	ev := events.Event{Bead: bead, Event: events.ReplanEnded, Run: run, Detail: "replanned"}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
@@ -130,7 +128,9 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 	}
 	if failure != "" {
 		ev.Detail = "failed: " + oneLine(failure, 200)
-		if err := d.replanFailed(ctx, r, bead, run, model, failure); err != nil {
+		if ctx.Err() != nil {
+			ev.Detail = "interrupted"
+		} else if err := d.replanFailed(ctx, r, bead, run, model, failure); err != nil {
 			d.logf("%s %s: replan failed (%s), and recording it failed: %v", r.Name, bead, failure, err)
 		}
 	}
@@ -182,7 +182,7 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, mode
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
 	}
 	var problem string
-	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, session string) (bool, error) {
 		reportProblem(r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
 		p, err := schema.Decode[contract.Plan](raw)
 		if err != nil {

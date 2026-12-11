@@ -156,7 +156,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 	}
 	d.noteRefine(r, ev)
 	clock := d.Now
-	d.startPlanning(r, func(ctx context.Context) {
+	d.startPlanning(ctx, r, func(ctx context.Context) {
 		d.refine(ctx, r, clock, id, ws, due.model, due.brief, due.all, due.slots)
 	})
 }
@@ -167,9 +167,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 // made while it ran does), and sends the lead one short message.
 func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time, id, ws, model string, brief contract.Brief, all []beads.Bead, slots int) {
 	notice, failure, res, applied, w := d.refineRound(ctx, r, clock, id, ws, model, brief, all, slots)
-	if err := d.Workspace.Remove(ctx, ws); err != nil {
-		d.logf("%s: removing the refinement's workspace: %v", r.Name, err)
-	}
+	d.removePlanningWS(ctx, r, ws)
 	now := pipeline.RoundFingerprint(all, w.writes, slots, briefPrint(brief))
 	ev := events.Event{Event: events.RefineEnded, Run: id, Detail: pipeline.EndFingerprint(applied, w.outdated, now), Time: clock()}
 	if res.Usage != (agentrun.Usage{}) {
@@ -217,7 +215,7 @@ func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time
 	var notice *notify.Notice
 	var w roundWrites
 	var problem string
-	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, session string) (bool, error) {
 		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		out, err := schema.Decode[contract.Refine](raw)
 		if err != nil {
