@@ -44,6 +44,7 @@ func TestBuildDigest(t *testing.T) {
 		{Bead: mk("queued", "stage:implement", "open", beadtype.TierAdvanced), State: State{}},
 		{Bead: mk("unstaged", "area:x", "open"), State: digestState(90*time.Hour, "")},
 		{Bead: mk("rev", "stage:review", "open"), State: digestState(25*time.Hour, "")},
+		{Bead: mk("adopted", "stage:ci", "open"), State: State{}},
 	}
 	today := digestNow.Local()
 	yesterday := today.Add(-24 * time.Hour)
@@ -64,7 +65,7 @@ func TestBuildDigest(t *testing.T) {
 	if got := strings.Join(w, ","); got != "older,old" {
 		t.Errorf("waiting = %s", got)
 	}
-	want := "ci: required checks never reported: lint,rev: waiting for a review"
+	want := "adopted: at CI with no PR found,ci: required checks never reported: lint,rev: waiting for a review"
 	if got := strings.Join(s, ","); got != want {
 		t.Errorf("stuck = %s", got)
 	}
@@ -307,6 +308,11 @@ func TestDigestStuck(t *testing.T) {
 	mk := func(status string, labels ...string) beadtype.Bead {
 		return beadtype.Bead{ID: "x", Title: "x", Status: status, Labels: labels, CreatedAt: digestNow.Add(-1000 * time.Hour)}
 	}
+	fresh := func(labels ...string) beadtype.Bead {
+		b := mk("open", labels...)
+		b.CreatedAt = digestNow.Add(-2 * time.Hour)
+		return b
+	}
 	for _, tc := range []struct {
 		name  string
 		bead  beadtype.Bead
@@ -317,7 +323,15 @@ func TestDigestStuck(t *testing.T) {
 		{"stuck at stage:review past DigestStuckAfter", mk("open", beadtype.StageReview), digestState(25*time.Hour, ""), true},
 		{"at DigestStuckAfter boundary", mk("open", beadtype.StageCI), digestState(DigestStuckAfter, ""), false},
 		{"fresh under DigestStuckAfter", mk("open", beadtype.StageCI), digestState(2*time.Hour, ""), false},
-		{"no run record", mk("open", beadtype.StageCI), State{}, false},
+		{"no run record at stage:ci", mk("open", beadtype.StageCI), State{}, true},
+		{"no run record at stage:review", mk("open", beadtype.StageReview), State{}, true},
+		{"no run record at stage:merge", mk("open", beadtype.StageMerge), State{}, true},
+		{"no run record, created under DigestStuckAfter", fresh(beadtype.StageCI), State{}, false},
+		{"no run record, needs-human", mk("open", beadtype.StageCI, beadtype.NeedsHuman), State{}, false},
+		{"no run record, unstaged", mk("open", "area:x"), State{}, false},
+		{"no run record at stage:implement", mk("open", beadtype.StageImplement), State{}, false},
+		{"no run record at stage:changes", mk("open", beadtype.StageChanges), State{}, false},
+		{"stale record at stage:implement", mk("open", beadtype.StageImplement), digestState(30*time.Hour, ""), true},
 		{"needs-human", mk("open", beadtype.StageCI, beadtype.NeedsHuman), digestState(30*time.Hour, ""), false},
 		{"in_progress", mk("in_progress", beadtype.StageCI), digestState(30*time.Hour, ""), false},
 		{"blocked", mk("blocked", beadtype.StageCI), digestState(30*time.Hour, ""), false},
