@@ -196,3 +196,62 @@ for (const initial of [merged, []]) {
     assert.match(historyFold()!.textContent!, /New history/);
   });
 }
+
+for (const initial of [merged, []]) {
+  test(initial.length ? "a failed refresh shows the queue event" : "a failed retry keeps empty History open", async ({ onTestFinished }) => {
+    const retry = deferredResponse();
+    const failure = () => Response.json({ error: "bd failed" }, { status: 422 });
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (path: string) => {
+      calls.push(path);
+      if (path === "/api/queue") return Promise.resolve(Response.json({}));
+      if (path === detailPath) {
+        const events = initial.length
+          ? [...detail.history, { time, what: "You queued it" }]
+          : [];
+        return Promise.resolve(Response.json({ ...detail, history: calls.length === 1 ? [] : events }));
+      }
+      assert.equal(path, commentsPath);
+      if (calls.length === 2) return Promise.resolve(Response.json(initial));
+      return calls.length === 5 ? Promise.resolve(failure()) : retry.promise;
+    });
+
+    const { target, close } = openPanel();
+    onTestFinished(close);
+    const historyFold = () => [...target.querySelectorAll("details")].find((fold) => fold.querySelector("summary")?.textContent?.startsWith("History"));
+
+    await setImmediate();
+    await tick();
+    const queue = [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Queue it");
+    assert.ok(queue);
+    queue.click();
+    await setImmediate();
+    await tick();
+
+    const history = historyFold();
+    assert.ok(history);
+    assert.match(history.textContent!, /Could not load comments/);
+    if (initial.length) {
+      assert.match(history.textContent!, /You queued it/);
+      assert.doesNotMatch(history.textContent!, /Another note/);
+      return;
+    }
+
+    history.open = true;
+    const button = history.querySelector("button");
+    assert.equal(button?.textContent?.trim(), "Retry comments");
+    button?.click();
+    await setImmediate();
+    await tick();
+    assert.deepEqual(calls, [detailPath, commentsPath, "/api/queue", detailPath, commentsPath, commentsPath]);
+    assert.ok(historyFold() === history);
+    assert.equal(history.open, true);
+
+    retry.resolve(failure());
+    await setImmediate();
+    await tick();
+    assert.ok(historyFold() === history);
+    assert.equal(history.open, true);
+    assert.match(history.textContent!, /Could not load comments/);
+  });
+}

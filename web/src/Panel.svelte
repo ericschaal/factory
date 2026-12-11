@@ -46,9 +46,11 @@
   let refused = $state("");
 
   let mergedHistory = $state<Entry[] | null>(null);
-  let commentsState = $state<"loading" | "loaded" | "failed">("loading");
-  const history = $derived(mergedHistory ?? d?.history ?? []);
-  const loadingHistory = $derived(mergedHistory === null && commentsState === "loading");
+  let commentsState = $state<"loading" | "loaded" | "failed" | "retrying">("loading");
+  const history = $derived(
+    (commentsState === "failed" || commentsState === "retrying" ? d?.history : mergedHistory ?? d?.history) ?? []
+  );
+  const loadingHistory = $derived(commentsState === "retrying" || (mergedHistory === null && commentsState === "loading"));
 
   let request: AbortController | undefined;
   let closed = false;
@@ -57,8 +59,8 @@
     request?.abort();
   });
 
-  async function readComments(signal: AbortSignal) {
-    commentsState = "loading";
+  async function readComments(signal: AbortSignal, pending: "loading" | "retrying" = "loading") {
+    commentsState = pending;
     try {
       const entries = await comments(repo, id, signal);
       if (signal.aborted) return;
@@ -70,7 +72,7 @@
   }
 
   function retryComments() {
-    if (request && !reading && commentsState === "failed") void readComments(request.signal);
+    if (request && !reading && commentsState === "failed") void readComments(request.signal, "retrying");
   }
 
   async function read() {
@@ -92,7 +94,7 @@
     } catch (e) {
       if (!signal.aborted) {
         failed = String(e);
-        if (commentsState === "loading") commentsState = "failed";
+        if (commentsState === "loading" || commentsState === "retrying") commentsState = "failed";
       }
     } finally {
       if (!signal.aborted) reading = false;
