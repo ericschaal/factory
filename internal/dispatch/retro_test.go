@@ -155,6 +155,20 @@ func TestRetroModels(t *testing.T) {
 	}
 }
 
+// A log the retro cannot append its start to does not stop it asking.
+func TestRetroUnloggedStart(t *testing.T) {
+	d, _, be, _ := retroRig(t, `{"findings":[]}`)
+	if err := os.Chmod(events.Path(d.Repos[0].Path), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.runRetro(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(be.models) != 1 {
+		t.Errorf("retro asked %d times with its start unlogged, want 1", len(be.models))
+	}
+}
+
 // restarted is a new dispatcher on d's repos, config and fakes, with their
 // event logs read again from disk and nothing kept in memory.
 func restarted(d *Dispatcher) *Dispatcher {

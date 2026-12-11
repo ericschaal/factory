@@ -232,9 +232,6 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
-		return time.Time{}, err
-	}
 	dir, err := os.MkdirTemp("", "factory-retro-")
 	if err != nil {
 		return time.Time{}, err
@@ -243,6 +240,11 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	prompt, err := retroPrompt(items, rbs, now)
 	if err != nil {
 		return time.Time{}, err
+	}
+	// The start spreads the next retros over the list; failing to log it
+	// is no reason to skip this one.
+	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
+		d.logf("retro: logging its start: %v", err)
 	}
 	answer, err := be.Ask(ctx, dir, id, prompt, pipeline.RetroSchema)
 	if err != nil {
