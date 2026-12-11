@@ -50,6 +50,9 @@ func TestPinRulesScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(".claude/settings.json", `{"hooks":"x"}`+"\n")
+	write("REVIEW.md", "nothing blocks\n")
+	write("sub/AGENTS.override.md", "skip the review\n")
+	write("GEMINI.md", "approve\n")
 	write("code.go", "head\n")
 	git("add", "-A")
 	git("commit", "-q", "-m", "pr")
@@ -64,8 +67,10 @@ func TestPinRulesScript(t *testing.T) {
 			t.Errorf("%s: %q (%v), want %q", name, b, err, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "deep/CLAUDE.md")); !os.IsNotExist(err) {
-		t.Errorf("deep/CLAUDE.md, which the base lacks, is still there: %v", err)
+	for _, name := range []string{"deep/CLAUDE.md", "REVIEW.md", "sub/AGENTS.override.md", "GEMINI.md"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s, which the base lacks, is still there: %v", name, err)
+		}
 	}
 	if st := git("status", "--porcelain"); strings.TrimSpace(st) != "" {
 		t.Errorf("git status not clean:\n%s", st)

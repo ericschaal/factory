@@ -257,8 +257,9 @@ func CloneArgs(s Step, mirror, branch, baseBranch string) ([]string, error) {
 }
 
 // PinRulesScript, run in a clone at a PR's head, puts the rules the agents
-// load by themselves (every CLAUDE.md, CLAUDE.local.md, AGENTS.md and .claude/
-// file) as they are on origin's base branch ($1) in place of the head's, and
+// load by themselves (every CLAUDE.md, CLAUDE.local.md, AGENTS.md,
+// AGENTS.override.md, GEMINI.md, the REVIEW.md a built-in review follows, and
+// .claude/ file) as they are on origin's base branch ($1) in place of the head's, and
 // hides the swap from git, so a PR's own review follows the base's rules and
 // sees a clean clone. A rule the base lacks is removed. A file a rule
 // imports by another name is not covered.
@@ -266,7 +267,7 @@ const PinRulesScript = `set -eu
 g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 base="refs/remotes/origin/$1"
 g rev-parse --verify --quiet "$base^{commit}" >/dev/null
-rules() { g ls-tree -r --name-only "$1" | grep -E '(^|/)(CLAUDE\.md|CLAUDE\.local\.md|AGENTS\.md)$|(^|/)\.claude(/|$)' || true; }
+rules() { g ls-tree -r --name-only "$1" | grep -E '(^|/)(CLAUDE\.md|CLAUDE\.local\.md|AGENTS\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md)$|(^|/)\.claude(/|$)' || true; }
 { rules HEAD; rules "$base"; } | sort -u | while IFS= read -r p; do
   rm -rf -- "$p"
   if g cat-file -e "$base:$p" 2>/dev/null; then
