@@ -13,6 +13,7 @@
     open,
     relation = "",
     mark,
+    linePlace,
     onopen,
     onhover,
   }: {
@@ -25,6 +26,8 @@
     relation?: Relation;
     // The lead's move on it, until the board shows it.
     mark?: Mark;
+    // Its place in the merge line, from 1.
+    linePlace?: number;
     onopen: () => void;
     onhover: (node: HTMLElement) => { destroy: () => void };
   } = $props();
@@ -50,6 +53,7 @@
       relation && relationLabels[relation],
       signal,
       tracker?.label,
+      linePlace ? `#${linePlace} in line` : "",
       waiting && unlocks.length ? `Unlocks ${unlocks.length}` : "",
       blocked ? `${waits.lead}${waits.more > 0 ? ` +${waits.more}` : ""}` : "",
     ]
@@ -79,9 +83,10 @@
     <span class="title">{bead.title}</span>
     {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
   </span>
-  {#if meta || signal || (waiting && unlocks.length)}
+  {#if meta || signal || linePlace || (waiting && unlocks.length)}
     <span class="foot">
       {#if meta}<span class="meta">{meta}</span>{/if}
+      {#if linePlace}<span class="place">#{linePlace} in line</span>{/if}
       {#if pr && pullNumber}
         <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
       {/if}
