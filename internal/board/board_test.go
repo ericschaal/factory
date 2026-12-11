@@ -48,7 +48,8 @@ type fakeRepo struct {
 	// counted from 1.
 	goalsFn func(ctx context.Context, n int)
 	// seen is the board's read of the bead each panel read was given.
-	seen []*pipeline.BoardBead
+	seen     []*pipeline.BoardBead
+	onDetail func()
 }
 
 func (f *fakeRepo) Name() string {
@@ -150,6 +151,9 @@ func (f *fakeRepo) Bead(_ context.Context, id string, seen *pipeline.BoardBead) 
 	f.mu.Lock()
 	f.seen = append(f.seen, seen)
 	f.mu.Unlock()
+	if f.onDetail != nil {
+		f.onDetail()
+	}
 	if id != "a-1" {
 		return pipeline.BeadDetail{}, fmt.Errorf("%s: no such bead", id)
 	}
@@ -320,29 +324,71 @@ func testBeadGetsTheBoardsRead(t *testing.T, f *fakeRepo) {
 	}
 	l.Close()
 	h := s.Handler()
-	open := func(id string) *pipeline.BoardBead {
+	// open returns the board's read the panel's read was given, and the
+	// version of the board's read of the repo the reply names.
+	open := func(id string) (*pipeline.BoardBead, uint64) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/api/bead?repo=app&id="+id, nil)
 		r.Host = s.host
 		r.Header.Set(KeyHeader, s.key)
-		h.ServeHTTP(httptest.NewRecorder(), r)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var reply struct {
+			Read uint64 `json:"read"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("reply %q: %v", w.Body, err)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if len(f.seen) == 0 {
 			t.Fatal("no panel read")
 		}
-		return f.seen[len(f.seen)-1]
+		return f.seen[len(f.seen)-1], reply.Read
 	}
-	if b := open("a-1"); b != nil {
-		t.Errorf("before any board read: seen %+v; want none", b)
+	if b, read := open("a-1"); b != nil || read != 0 {
+		t.Errorf("before any board read: seen %+v at read %d; want none at 0", b, read)
 	}
 	s.changed()
 	s.refresh(t.Context())
-	if b := open("a-1"); b == nil || b.ID != "a-1" || b.Title != "A bead" {
-		t.Errorf("after a board read: seen %+v; want a-1 as the board read it", b)
+	snap, _ := s.current()
+	want := snap.repos[0].Read
+	if want == 0 {
+		t.Fatal("the board's read of the repo has no version")
 	}
-	if b := open("zz"); b != nil {
+	if b, read := open("a-1"); b == nil || b.ID != "a-1" || b.Title != "A bead" || read != want {
+		t.Errorf("after a board read: seen %+v at read %d; want a-1 as the board read it, at %d", b, read, want)
+	}
+	if b, _ := open("zz"); b != nil {
 		t.Errorf("a bead not on the board: seen %+v; want none", b)
+	}
+}
+
+func TestLiveDetailLinksUseTheLatestStartedRefresh(t *testing.T) {
+	f := &fakeRepo{beads: []pipeline.BoardBead{}}
+	s, err := New([]Repo{f}, fstest.MapFS{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.changed()
+	s.refresh(t.Context())
+
+	var overlapping, queued uint64
+	f.onDetail = func() {
+		overlapping = s.changed()
+		s.refresh(t.Context())
+		queued = s.changed()
+	}
+	r := httptest.NewRequest("GET", "/api/bead?repo=app&id=a-1", nil)
+	w := httptest.NewRecorder()
+	s.bead(w, r)
+	var reply beadRead
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || reply.ID != "a-1" || reply.Read != overlapping || reply.Read >= queued {
+		t.Fatalf("detail status %d, bead %q at read %d; want a-1 at overlapping refresh %d before queued %d",
+			w.Code, reply.ID, reply.Read, overlapping, queued)
 	}
 }
 

@@ -1,12 +1,35 @@
 import type { Bead, Detail } from "./api";
 
+// The bead's revision as the board shows it: its update time and content hash.
+export function revision(onBoard: Bead | undefined): string {
+  return onBoard ? `${onBoard.updated} ${onBoard.seen ?? ""}` : "";
+}
+
+// Whether the board has the bead at the update time and content hash the
+// panel's read shows.
+export function sameRevision(shown: Detail, onBoard: Bead): boolean {
+  return onBoard.updated === shown.updated && (!onBoard.seen || onBoard.seen === shown.hash);
+}
+
+// Whether the bead's drop failed, as the read or the board saw it: the
+// dispatcher records a failure without changing the bead, so either may have
+// seen it first. A read without a hash leaves the board's hash unchecked.
+export function dropFailed(shown: Detail, onBoard: Bead | undefined): boolean {
+  if (shown.dropFailed) return true;
+  if (!onBoard?.dropFailed || onBoard.updated !== shown.updated) return false;
+  return !onBoard.seen || !shown.hash || onBoard.seen === shown.hash;
+}
+
 // Whether the panel reads its bead again after a board reload: when it has
 // shown nothing yet, or the board has the bead at another update time or
-// content hash than the panel last read.
-export function rereads(shown: Detail | null, onBoard: Bead | undefined): boolean {
+// content hash than the panel last read; but not while a read started at the
+// board's current revision is still out or has failed, which waits for Retry
+// (held is that read's revision).
+export function rereads(shown: Detail | null, onBoard: Bead | undefined, held: string | null = null): boolean {
+  if (held !== null && held === revision(onBoard)) return false;
   if (!shown) return true;
   if (!onBoard) return false;
-  return onBoard.updated !== shown.updated || (!!onBoard.seen && onBoard.seen !== shown.hash);
+  return !sameRevision(shown, onBoard);
 }
 
 export type Shown =
@@ -20,6 +43,21 @@ export function shown(d: Detail | null, onBoard: Bead | undefined): Shown {
   if (d) return { bead: d, acts: true };
   return { bead: onBoard ?? null, acts: false };
 }
+
+export type Links = Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">;
+
+// The dependency links the panel shows: the read's, unless the board has
+// published a newer read of the repo than the one the read's links came
+// from (a blocker can close without the bead itself changing), or the bead
+// is off the board.
+export function links(d: Detail, onBoard: Bead | undefined, boardNewer: boolean): Links {
+  const src = onBoard && boardNewer ? onBoard : d;
+  return { id: d.id, title: d.title, waitsOn: src.waitsOn, unlocks: src.unlocks };
+}
+
+// How long a read of the bead may take before the panel gives up on it and
+// offers Retry.
+export const readDeadline = 20_000;
 
 // The heading and lede of the panel's Queue it section: a bead that adopts a
 // branch, one refinement shapes first, one the lead set aside, a shaped one

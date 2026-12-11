@@ -97,9 +97,10 @@ type Server struct {
 	// of triggers costs one more read, never a queue of them.
 	trigger chan struct{}
 
-	mu   sync.Mutex
-	want uint64    // counts the triggers
-	snap *snapshot // nil until the first read is done
+	mu      sync.Mutex
+	want    uint64    // counts the triggers
+	started uint64    // newest refresh started
+	snap    *snapshot // nil until the first read is done
 	// stored is closed when the next snapshot is stored, and then replaced.
 	stored chan struct{}
 }
@@ -360,6 +361,7 @@ func (s *Server) changed() uint64 {
 func (s *Server) refresh(ctx context.Context) {
 	s.mu.Lock()
 	version, prev := s.want, s.snap
+	s.started = version
 	s.mu.Unlock()
 	if prev != nil && prev.settled && prev.version >= version {
 		return
@@ -462,11 +464,11 @@ func (s *Server) store(ctx context.Context, next *snapshot, encoded []json.RawMe
 	s.stored = make(chan struct{})
 }
 
-// seen is bead id of repo as the snapshot holds it, nil when it holds none.
-func (s *Server) seen(repo, id string) *pipeline.BoardBead {
+// seen returns the board's last read of a bead and its repo version.
+func (s *Server) seen(repo, id string) (*pipeline.BoardBead, uint64) {
 	snap, _ := s.current()
 	if snap == nil {
-		return nil
+		return nil, 0
 	}
 	for _, r := range snap.repos {
 		if r.Name != repo {
@@ -475,11 +477,12 @@ func (s *Server) seen(repo, id string) *pipeline.BoardBead {
 		for i := range r.Beads {
 			if r.Beads[i].ID == id {
 				b := r.Beads[i]
-				return &b
+				return &b, r.Read
 			}
 		}
+		break
 	}
-	return nil
+	return nil, 0
 }
 
 // current is the snapshot, nil before the first, and a channel closed when
@@ -558,9 +561,23 @@ func (s *Server) stamps() string {
 	return b.String()
 }
 
+// beadRead carries the cutoff past which a board read can replace the detail's links.
+type beadRead struct {
+	pipeline.BeadDetail
+	Read uint64 `json:"read"`
+}
+
 func (s *Server) bead(w http.ResponseWriter, r *http.Request) {
 	s.readBead(w, r, func(repo Repo, id string) (any, error) {
-		return repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
+		seen, read := s.seen(repo.Name(), id)
+		d, err := repo.Bead(r.Context(), id, seen)
+		if seen == nil {
+			// A refresh overlapping the live listing may carry older links.
+			s.mu.Lock()
+			read = s.started
+			s.mu.Unlock()
+		}
+		return beadRead{d, read}, err
 	})
 }
 

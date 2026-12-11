@@ -32,7 +32,7 @@ async function openPanel(t: TestContext, fields: Partial<Detail>, initialRead?: 
     props: {
       repo: "repo", id: detail.id,
       get mark() { return current.current; },
-      onBoard: undefined, beads: undefined,
+      onBoard: undefined, boardRead: 0, beads: undefined,
       onopen: noop, onclose: noop, onsaid: noop,
       onmove: () => assert.fail("the panel must not submit a move"),
     },
