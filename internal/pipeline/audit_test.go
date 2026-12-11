@@ -87,6 +87,10 @@ func TestAuditDue(t *testing.T) {
 		{"no free slot", with(func(n *AuditNow) { n.FreeSlot = false }), nil, false},
 		{"a planning round holds the repo", with(func(n *AuditNow) { n.Planning = true }), nil, false},
 		{"failed within the hour", with(func(n *AuditNow) { n.Last.OK, n.Last.Started = false, now.Add(-AuditRetry+time.Minute) }), nil, false},
+		{"forced with few merges", with(func(n *AuditNow) { n.Forced, n.Last.Merged = true, many(1, "m") }), nil, true},
+		{"forced while paused", with(func(n *AuditNow) { n.Forced, n.Paused, n.Last.Merged = true, true, nil }), nil, false},
+		{"forced with one of its beads open", with(func(n *AuditNow) { n.Forced, n.Last.Merged = true, nil }), []beadtype.Bead{{ID: "own-1", Status: beadtype.StatusOpen}}, false},
+		{"unforced with few merges", with(func(n *AuditNow) { n.Last.Merged = many(1, "m") }), nil, false},
 		{"failed an hour ago", with(func(n *AuditNow) { n.Last.OK, n.Last.Started = false, now.Add(-AuditRetry) }), nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

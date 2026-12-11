@@ -85,6 +85,7 @@ type AuditNow struct {
 	Paused   bool // paused or at a usage limit
 	FreeSlot bool // a run slot is free
 	Planning bool // a planning round (refinement, replan, audit) holds the repo
+	Forced   bool // the lead asked for one (`factory audit`), whatever the merges
 	Last     LastAudit
 	Now      time.Time
 }
@@ -100,8 +101,9 @@ func (n AuditNow) Possible() bool {
 	return n.Last.OK || n.Last.Started.IsZero() || n.Now.Sub(n.Last.Started) >= AuditRetry
 }
 
-// AuditDue says whether an audit starts now: it is possible, AuditMerges
-// beads merged since the last one that are not its own fixes, and none of
+// AuditDue says whether an audit starts now: it is possible, the lead
+// forced it or AuditMerges beads merged since the last one that are not its
+// own fixes, and none of
 // its own beads is still open. own are the beads labelled AuditLabel, any
 // status. A bead the lead set aside does not hold it, so the audit cannot
 // chase its own tail and a proposal nobody wants does not stop it for good.
@@ -109,7 +111,7 @@ func AuditDue(n AuditNow, own []beadtype.Bead) bool {
 	if !n.Possible() || AuditOpen(own) > 0 {
 		return false
 	}
-	return AuditMerged(n.Last, own) >= AuditMerges
+	return n.Forced || AuditMerged(n.Last, own) >= AuditMerges
 }
 
 // AuditOpen counts the audit's beads that hold the next audit: not closed,
