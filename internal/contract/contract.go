@@ -158,7 +158,7 @@ func (q Question) check(path string, allow []string, errs *[]string) {
 type Followup struct {
 	Title    string `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type     string `json:"type" enum:"bug,improvement" desc:"bug: a defect this PR leaves in place. improvement: worthwhile work that is not a defect."`
-	Priority int    `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
+	Priority int    `json:"priority" min:"0" max:"4" desc:"0 urgent (something broken or work blocked right now, with no way around it) while main is red; 1 urgent; 2 serves the product brief's focus goal; 3 serves another goal, or is a bug; 4 the rest."`
 	Why      string `json:"why" min:"1" desc:"A bug: the input or state and the wrong result, checked at the head. An improvement: who gains what."`
 	Commit   string `json:"commit,omitempty" pattern:"^([0-9a-f]{7,40})?$" desc:"Optional, a bug only, and only when you traced it: the sha of the base branch commit that introduced it, as git blame --first-parent shows. Leave it out when you did not trace it."`
 }

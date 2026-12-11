@@ -1,5 +1,7 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Choices from "./Choices.svelte";
+  import Confirm from "./Confirm.svelte";
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
   import { depState, waitSentence, type BeadLookup } from "./graph";
@@ -8,6 +10,7 @@
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
   import { onMount, untrack } from "svelte";
+  import { fly } from "svelte/transition";
 
   let {
     repo,
@@ -77,15 +80,22 @@
   let note = $state("");
   let noting = $state(false);
   let again = $state(false);
-  let dropping = $state(false);
-  // The drop was asked for by Deny.
-  let denying = $state(false);
+  let confirming = $state<"drop" | "deny" | null>(null);
+  let confirm: ReturnType<typeof Confirm> | undefined;
+  let dropButton = $state<HTMLButtonElement>();
+  let denyButton = $state<HTMLButtonElement>();
+
+  function askToDrop(what: "drop" | "deny") {
+    refused = "";
+    confirming = what;
+  }
 
   function reset() {
     chosen = words = note = "";
     picks = {};
     owns = {};
-    noting = again = dropping = denying = false;
+    noting = again = false;
+    confirming = null;
   }
 
   // The controls wait for the move only: the bead is read again, and the
@@ -171,13 +181,36 @@
 
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
+    if (confirming) {
+      if (!e.repeat) void confirm?.cancel();
+      return;
+    }
     const what = escapeKey(inTextField(e.target), busy, e.repeat);
     if (what === "blur") (e.target as HTMLElement).blur();
     else if (what === "close") onclose();
   }
+
+  function slideIn(node: Element) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return fly(node, { x: "100%", opacity: 1, duration: reduced ? 0 : 150 });
+  }
 </script>
 
 <svelte:window onkeydown={keydown} />
+
+{#snippet dropConfirm(what: "drop" | "deny", bead: Detail)}
+  <Confirm
+    bind:this={confirm}
+    message={`This drops “${bead.title}” and stops all work on it.`}
+    label={what === "deny" ? "Deny" : "Drop bead"}
+    loading={pending === what}
+    disabled={busy}
+    error={refused}
+    onconfirm={() => act(what, () => drop(repo, bead))}
+    oncancel={() => { confirming = null; refused = ""; }}
+    opener={() => what === "deny" ? denyButton : dropButton}
+  />
+{/snippet}
 
 {#snippet refs(label: string, list: Ref[], showState = false)}
   <div class="refs">
@@ -231,25 +264,7 @@
   {@const decision = outcome(qs)}
   {@const action = decision === "later" ? "parkPlan" : "send"}
   {#each qs as q, i (i)}
-    <fieldset class="question" disabled={busy}>
-      <legend>{@html markdown(q.ask, true)}</legend>
-      {#each q.options as o (o.letter)}
-        <label class="option" class:on={pickOf(i, q) === o.letter}>
-          <input type="radio" name="q{i}" checked={pickOf(i, q) === o.letter} onchange={() => (picks = { ...picks, [i]: o.letter })} />
-          <span>
-            <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
-            <span class="why">{@html markdown(o.consequence, true)}</span>
-          </span>
-        </label>
-      {/each}
-      <label class="option" class:on={pickOf(i, q) === "own"}>
-        <input type="radio" name="q{i}" checked={pickOf(i, q) === "own"} onchange={() => (picks = { ...picks, [i]: "own" })} />
-        <span class="choice">Something else</span>
-      </label>
-      {#if pickOf(i, q) === "own"}
-        <textarea rows="2" bind:value={owns[i]} placeholder="Your answer"></textarea>
-      {/if}
-    </fieldset>
+    <Choices options={q.options} pick={q.pick} bind:value={() => pickOf(i, q), (v) => (picks = { ...picks, [i]: v ?? q.pick })} bind:text={() => owns[i] ?? "", (v) => (owns[i] = v)} name="q{i}" own="text" legend={q.ask} disabled={busy} />
   {/each}
   {#if spent}
     <p class="lede">The planner has asked twice already. Pick an answer that says not now or closes it, drop it, or work it out with the planner in your terminal.</p>
@@ -263,7 +278,7 @@
   </div>
 {/snippet}
 
-<aside class="panel" aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
+<aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
       {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
@@ -320,23 +335,7 @@
           {@const q = d.question}
           <h3><span>{@html markdown(q.ask, true)}</span></h3>
           <p class="lede">{@html markdown(q.proposal, true)}</p>
-          <fieldset disabled={busy}>
-            <legend class="sr">Your answer</legend>
-            {#each q.options as o (o.letter)}
-              <label class="option" class:on={(chosen || q.pick) === o.letter}>
-                <input type="radio" name="answer" checked={(chosen || q.pick) === o.letter} onchange={() => (chosen = o.letter)} />
-                <span>
-                  <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
-                  <span class="why">{@html markdown(o.consequence, true)}{o.waits ? " It keeps waiting for you." : ""}</span>
-                </span>
-              </label>
-            {/each}
-            <label class="option" class:on={chosen === "own"}>
-              <input type="radio" name="answer" checked={chosen === "own"} onchange={() => (chosen = "own")} />
-              <span class="choice">Something else</span>
-            </label>
-          </fieldset>
-          {#if chosen === "own"}<textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do instead"></textarea>{/if}
+          <Choices options={q.options} pick={q.pick} bind:value={chosen} bind:text={words} name="answer" own="text" disabled={busy} />
           <p class="why">Recommended because {@html markdown(q.why, true)}</p>
         {:else}
           <h3>It waits for your answer</h3>
@@ -399,17 +398,21 @@
     {:else if d.column === "needs-you" && d.meetsBar && d.toApprove?.length}
       <section class="act tone-act">
         <h3>Approve its risks</h3>
-        <p class="lede">Approving lets it:</p>
-        <ul class="risks">
-          {#each d.toApprove as r (r)}<li>{r}</li>{/each}
-        </ul>
-        {@render covered(d)}
-        <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
-        {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-        <div class="actions">
-          <Button loading={pending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
-          <Button variant="quiet" disabled={busy} onclick={() => (dropping = denying = true)}>Deny</Button>
-        </div>
+        {#if confirming === "deny"}
+          {@render dropConfirm("deny", d)}
+        {:else}
+          <p class="lede">Approving lets it:</p>
+          <ul class="risks">
+            {#each d.toApprove as r (r)}<li>{r}</li>{/each}
+          </ul>
+          {@render covered(d)}
+          <p class="lede">It then joins the queue on its turn. Deny drops it.</p>
+          {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
+          <div class="actions">
+            <Button loading={pending === "approve"} disabled={busy} onclick={() => d && act("approve", () => approve(repo, id, d!.hash ?? ""))}>Approve</Button>
+            <Button variant="quiet" bind:element={denyButton} disabled={busy || confirming !== null} onclick={() => askToDrop("deny")}>Deny</Button>
+          </div>
+        {/if}
       </section>
     {:else if d.canQueue}
       {@render queueAct(d)}
@@ -457,18 +460,13 @@
 
     {#if d.column !== "done" && !d.dropping}
       <div class="danger">
-        {#if d.canLater && !dropping}
+        {#if d.canLater && !confirming}
           <Button variant="quiet" loading={pending === "later"} disabled={busy} onclick={() => d && act("later", () => later(repo, id, d!.hash ?? ""))}>Not now</Button>
         {/if}
-        {#if dropping}
-          <p>Drop “{d.title}”? It stops all work on it.</p>
-          {#if refused}<p class="bad" role="alert">{refused}</p>{/if}
-          <div class="actions">
-            <Button variant="danger" loading={pending === "drop" || pending === "deny"} disabled={busy} onclick={() => d && act(denying ? "deny" : "drop", () => drop(repo, d!))}>Drop bead</Button>
-            <Button variant="quiet" disabled={busy} onclick={() => (dropping = denying = false)}>Keep it</Button>
-          </div>
-        {:else}
-          <Button variant="quiet" onclick={() => (dropping = true)}>Drop this bead</Button>
+        {#if confirming === "drop"}
+          {@render dropConfirm("drop", d)}
+        {:else if !confirming}
+          <Button variant="quiet" bind:element={dropButton} disabled={busy} onclick={() => askToDrop("drop")}>Drop this bead</Button>
         {/if}
       </div>
     {/if}

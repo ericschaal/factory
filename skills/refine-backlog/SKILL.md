@@ -67,20 +67,19 @@ never **how** to build it. Choices about how to build it go in the bead's
 Each move names one backlog bead, an action and a one-line reason. The lead
 reads the reasons in the report, so make them say why.
 
-What should come next is what is broken, then what serves the product
-brief's focus goal, then its other goals, then the rest: the lead set the
-goals so that their work goes first.
+What should come next is what is urgent, then what serves the product
+brief's focus goal, then its other goals and bugs, then the rest: the lead
+set the goals so that their work goes first.
 
 ## Rate
 
 Every spec you write rates its bead with two facts, and code computes the
-priority from them, so beads are ranked by one rule whoever filed them. You
-do not choose a priority.
+priority from them and whether the bead is a bug, so beads are ranked by one
+rule whoever filed them. You do not choose a priority.
 
-- `severity`: how bad the problem is now, from the schema's list. Most
-  feature and cleanup work is `none`; keep `broken` for main or the factory
-  not working, and `blocker` for work people rely on that is stopped with no
-  way around it.
+- `urgent`: `yes` only when something is broken or work is blocked right
+  now, with no way around it. A cost with a workaround is `no`, and so is a
+  bug that has not happened yet. Most work is `no`.
 - `goal`: the id of the product brief's goal the bead serves, or empty. Ask
   of each goal: can it be done without this bead? If not, the bead serves
   it. Work that is only nice to have beside a goal serves none, even in the
@@ -129,10 +128,10 @@ queued or being built.
     broken before), never for size alone, with a design line starting
     `Advanced:` saying why.
 
-  Make no more ready than the brief allows: the queue holds one bead that
-  could start per run slot, so a spec is never written long before it is
-  built. That is an upper bound, not a target: make ready only what is
-  clearly worth doing next.
+  Fill the room the brief gives with the best beads that are worth doing
+  and clear enough to spec. Use the order above, including work that
+  serves no goal. Leave room empty only when no remaining bead is both
+  worth doing and clear enough to spec, and explain why in `notes`.
 
   A bead the planner made ready comes to you too. Check it against the code
   as it is now, then make it ready with its spec kept or corrected.
@@ -143,13 +142,16 @@ queued or being built.
   worth doing next, and no more than the brief allows. Give no spec: the
   planner writes it.
 - **update**: rewrite the spec, rating or `risks` of a bead and leave it
-  waiting. Use it when a bead is worth keeping but not next, or when two
-  beads describe related work: widen one bead's spec to cover both, and
-  close the other (if closable) as folded into it. The `risks` you give
-  replace the bead's, and so does `covered`: name every one the change
-  needs.
+  waiting. Use it when the bead is worth keeping but the work is not
+  worth doing now or has a prerequisite. When two beads describe related
+  work, fold them into one and close the other if closable. Make the
+  combined bead ready if it qualifies and there is room. The `risks` you
+  give replace the bead's, and so does `covered`: name every one the
+  change needs.
 - **rate**: change only a bead's rating, when the goals changed (see Rate).
-- **defer**: set aside an open bead that can wait.
+- **defer**: set aside an open bead when the work is not worth doing now
+  or is waiting on something. Use available room for qualifying beads
+  before setting any of them aside.
 - **close**: only beads marked `closable`: the factory's own beads with
   nothing depending on them. Close one when it is already fixed,
   no longer applies, or duplicates another bead. The lead's own beads are

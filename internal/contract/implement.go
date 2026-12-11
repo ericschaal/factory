@@ -42,8 +42,8 @@ type ImplementInput struct {
 	// Limit is the run's time limit; 0 for none.
 	Limit time.Duration `json:"limit,omitempty"`
 	// MainRed is the checks that had failed at the base branch's head when
-	// the dispatcher last read them (pipeline.MainFailed); Known the open beads rated broken or
-	// blocker. With them the run tells a failure the factory already knows
+	// the dispatcher last read them (pipeline.MainFailed); Known the open beads rated
+	// urgent. With them the run tells a failure the factory already knows
 	// from one its change made.
 	MainRed []string       `json:"main_red,omitempty"`
 	Known   []InFlightBead `json:"known,omitempty"`
@@ -475,9 +475,9 @@ func (in ImplementInput) briefKnown(b *strings.Builder) {
 		fmt.Fprintf(b, "\nRed on %s when the dispatcher last read its checks: %s.\n", in.Base, strings.Join(in.MainRed, ", "))
 	}
 	if len(in.Known) > 0 {
-		b.WriteString("\nOpen beads rated broken or blocker:\n\n")
+		b.WriteString("\nOpen beads rated urgent:\n\n")
 		for _, k := range in.Known {
-			fmt.Fprintf(b, "- %s (%s): %s\n", k.ID, k.Severity, oneLine(k.Title))
+			fmt.Fprintf(b, "- %s: %s\n", k.ID, oneLine(k.Title))
 		}
 	}
 }
