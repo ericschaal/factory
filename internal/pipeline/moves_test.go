@@ -386,16 +386,17 @@ func TestClosedLeftovers(t *testing.T) {
 		bead  beadtype.Bead
 		state State
 		left  bool
+		write bool // the update changes the stored state
 	}{
 		{name: "replan", bead: closed(beadtype.Replan), left: true},
 		{name: "refine-sent", bead: closed(RefineSent), left: true},
 		{name: "queue-request", bead: closed(QueueRequest), left: true},
 		{name: "needs-human", bead: closed(beadtype.NeedsHuman), left: true},
 		{name: "drop-requested", bead: closed(beadtype.DropRequested), left: true},
-		{name: "planning-questions", bead: closed(), state: asks, left: true},
-		{name: "replan-failed", bead: closed(), state: State{ReplanFailed: "no", Answer: "A"}, left: true},
-		{name: "every-marker", bead: closed(pendingLabels...), state: State{Planning: asks.Planning, ReplanFailed: "no"}, left: true},
-		{name: "keeps-the-rest", bead: closed(RefineSent, beadtype.Ready, Refined, beadtype.StageMerge), state: asks, left: true},
+		{name: "planning-questions", bead: closed(), state: asks, left: true, write: true},
+		{name: "replan-failed", bead: closed(), state: State{ReplanFailed: "no", Answer: "A"}, left: true, write: true},
+		{name: "every-marker", bead: closed(pendingLabels...), state: State{Planning: asks.Planning, ReplanFailed: "no"}, left: true, write: true},
+		{name: "keeps-the-rest", bead: closed(RefineSent, beadtype.Ready, Refined, beadtype.StageMerge), state: asks, left: true, write: true},
 		{name: "closed-with-none", bead: closed(beadtype.Ready, Refined, beadtype.StageMerge), state: State{Answer: "A"}},
 		{name: "open", bead: lifecycleFixture(beadtype.StatusOpen, RefineSent), state: asks},
 		{name: "blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.NeedsHuman)},
@@ -404,9 +405,9 @@ func TestClosedLeftovers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := LifecycleInput{Bead: tc.bead, State: tc.state}
-			u, left := ClosedLeftovers(&tc.bead, tc.state)
-			if left != tc.left {
-				t.Fatalf("left = %v, want %v", left, tc.left)
+			u, write, left := ClosedLeftovers(&tc.bead, tc.state)
+			if left != tc.left || write != tc.write {
+				t.Fatalf("left = %v, write state = %v; want %v, %v", left, write, tc.left, tc.write)
 			}
 			if !left {
 				if !reflect.DeepEqual(u, LifecycleUpdate{}) {
@@ -419,6 +420,9 @@ func TestClosedLeftovers(t *testing.T) {
 			}
 			want := tc.state
 			want.Planning, want.ReplanFailed = nil, ""
+			if write == reflect.DeepEqual(u.State, tc.state) {
+				t.Errorf("write state = %v, with state %+v from %+v", write, u.State, tc.state)
+			}
 			if !reflect.DeepEqual(u.State, want) {
 				t.Errorf("state = %+v, want %+v", u.State, want)
 			}
@@ -430,7 +434,7 @@ func TestClosedLeftovers(t *testing.T) {
 			if phase, err := Lifecycle(next); err != nil || phase != LifecycleClosed {
 				t.Errorf("Lifecycle = %q, %v; want %q", phase, err, LifecycleClosed)
 			}
-			if _, again := ClosedLeftovers(&next.Bead, next.State); again {
+			if _, _, again := ClosedLeftovers(&next.Bead, next.State); again {
 				t.Error("the cleared bead still has leftovers")
 			}
 		})

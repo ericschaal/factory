@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -375,14 +374,12 @@ func clearClosedLeftovers(ctx context.Context, r *Repo) (int, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
 			continue
 		}
-		m, left := pipeline.ClosedLeftovers(b, s)
+		m, writeState, left := pipeline.ClosedLeftovers(b, s)
 		if !left {
 			continue
 		}
 		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Remove: m.Remove}
-		if !reflect.DeepEqual(m.State, s) {
-			// Only a state the update changes: a bead the dispatcher never
-			// wrote has none, and must not get an empty one.
+		if writeState {
 			u.State = m.State
 		}
 		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {

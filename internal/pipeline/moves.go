@@ -125,13 +125,16 @@ func hasPending(b *beadtype.Bead, s State) bool {
 // ClosedLeftovers says whether closed bead b, with state s, still carries
 // what Lifecycle refuses on a closed bead (hasPending), and the update that
 // takes exactly that off: a close that left them, which nobody can act on
-// any more.
-func ClosedLeftovers(b *beadtype.Bead, s State) (LifecycleUpdate, bool) {
+// any more. writeState says whether the update changes the stored state:
+// only then is its State to be written, since a bead the dispatcher never
+// wrote has none and s is then not one LoadState reads back.
+func ClosedLeftovers(b *beadtype.Bead, s State) (u LifecycleUpdate, writeState, left bool) {
 	if b.Status != beadtype.StatusClosed || !hasPending(b, s) {
-		return LifecycleUpdate{}, false
+		return LifecycleUpdate{}, false, false
 	}
+	writeState = s.ReplanFailed != "" || len(s.Planning) != 0
 	s.Planning, s.ReplanFailed = nil, ""
-	return LifecycleUpdate{Status: beadtype.StatusClosed, Remove: slices.Clone(pendingLabels), State: s}, true
+	return LifecycleUpdate{Status: beadtype.StatusClosed, Remove: slices.Clone(pendingLabels), State: s}, writeState, true
 }
 
 func illegalLifecycle(reason string) (LifecycleState, error) {
