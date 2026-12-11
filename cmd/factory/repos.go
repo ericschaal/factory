@@ -120,10 +120,10 @@ func contains(r *dispatch.Repo, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// auditRepo is the registered repo `factory audit` asks for: the one called
-// name, or with name "" the innermost one you are in. A name two checkouts
+// namedRepo selects the registered checkout called name, or the innermost
+// checkout containing the current directory when name is empty. A name two checkouts
 // share is refused: run it inside the one you mean.
-func auditRepo(name string) (*dispatch.Repo, error) {
+func namedRepo(name string) (*dispatch.Repo, error) {
 	_, repos, err := load(false)
 	if err != nil {
 		return nil, err
@@ -135,7 +135,6 @@ func auditRepo(name string) (*dispatch.Repo, error) {
 	return pickRepo(repos, name, wd)
 }
 
-// pickRepo is auditRepo on repos, from wd.
 func pickRepo(repos []*dispatch.Repo, name, wd string) (*dispatch.Repo, error) {
 	var found []*dispatch.Repo
 	for _, r := range repos {

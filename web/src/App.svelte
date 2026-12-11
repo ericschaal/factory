@@ -487,7 +487,15 @@
 <svelte:window onkeydown={windowKey} />
 
 <header>
-  <h1>Factory board</h1>
+  <div class="header-title">
+    <h1>Factory board</h1>
+    {#if view && many}
+      <select class="repo-picker" aria-label="Show repo" value={repo} onchange={(e) => setRepo(e.currentTarget.value)}>
+        <option value="all">All</option>
+        {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
+      </select>
+    {/if}
+  </div>
   {#if !view && key && !failed}
     <div class="goals" aria-hidden="true">
       <span class="skeleton goal-skel"></span>
@@ -514,15 +522,6 @@
         bind:this={searchEl}
         onkeydown={searchKey}
       />
-    {/if}
-    {#if view && many}
-      <label>
-        Repo
-        <select value={repo} onchange={(e) => setRepo(e.currentTarget.value)}>
-          <option value="all">All</option>
-          {#each view.repos as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
-        </select>
-      </label>
     {/if}
     <span class="live" class:on={live}><span class="dot"></span>{connectionLabel(live, connected)}</span>
   </div>
