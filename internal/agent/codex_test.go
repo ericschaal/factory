@@ -22,7 +22,7 @@ func TestCodexArgs(t *testing.T) {
 	c := &Codex{}
 	s := Spec{Dir: "/w/wt", Model: "gpt-5.5-codex", AddDirs: []string{"/w/repo", "/w/wts"}, Confined: true, SessionID: "t1"}
 	head := []string{"exec", "--json", "-m", "gpt-5.5-codex", "--ignore-user-config", "--skip-git-repo-check",
-		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "allow_login_shell=false", "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
 	cases := []struct {
 		name   string
 		resume bool
