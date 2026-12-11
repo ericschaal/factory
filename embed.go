@@ -2,13 +2,26 @@
 // skill text it was built with.
 package factory
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// Plugin holds the Claude Code plugin: its manifest, the skills and the shared
-// rules the skills read.
-//
-//go:embed .claude-plugin all:skills shared
-var Plugin embed.FS
+//go:embed all:plugin
+var plugin embed.FS
+
+// Plugin holds the plugin in plugin/, rooted there: its manifests, the
+// skills and the shared rules the skills read. It lives in its own folder so
+// that installers which write skills to a repo's top-level skills/ never mix
+// theirs into it.
+var Plugin = must(fs.Sub(plugin, "plugin"))
+
+func must(f fs.FS, err error) fs.FS {
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
 
 // Colima is the Colima profile agent runs use on a Mac, less its provision
 // step (container.ColimaProfile adds it).

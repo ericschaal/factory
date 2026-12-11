@@ -326,6 +326,13 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 	if len(s.Deps) > 0 {
 		args = append(args, "--deps", strings.Join(s.Deps, ","))
 	}
+	if len(s.Metadata) > 0 {
+		raw, err := json.Marshal(s.Metadata)
+		if err != nil {
+			return "", fmt.Errorf("encode metadata for %q: %w", s.Title, err)
+		}
+		args = append(args, "--metadata", string(raw))
+	}
 	out, err := c.bd(ctx, args...)
 	return strings.TrimSpace(string(out)), err
 }

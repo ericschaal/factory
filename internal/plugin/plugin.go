@@ -26,7 +26,7 @@ func Materialize(repoName, repoPath string) (string, error) {
 		if d.IsDir() {
 			return os.MkdirAll(dst, 0o755)
 		}
-		b, err := factory.Plugin.ReadFile(p)
+		b, err := fs.ReadFile(factory.Plugin, p)
 		if err != nil {
 			return err
 		}

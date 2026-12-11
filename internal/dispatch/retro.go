@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -12,7 +13,6 @@ import (
 
 	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -104,7 +104,7 @@ func (d *Dispatcher) tracker() Tracker {
 // retroPrompt is the retro skill's text with the day's data under it. The
 // run has no tools, so the skill comes in the prompt.
 func retroPrompt(items []pipeline.RetroItem, rbs []pipeline.RetroBead, now time.Time) (string, error) {
-	b, err := factory.Plugin.ReadFile("skills/retro/SKILL.md")
+	b, err := fs.ReadFile(factory.Plugin, "skills/retro/SKILL.md")
 	if err != nil {
 		return "", err
 	}
@@ -221,12 +221,12 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 		d.logf("retro: no new friction")
 		return next, nil
 	}
-	// The limits only steer the choice of model, so an unreadable control
-	// state is no reason to skip the retro, as it is none to skip a tick.
 	ctrl, err := d.Control.Load()
 	if err != nil {
-		d.logf("retro: control state: %v", err)
-		ctrl = &config.Control{}
+		return time.Time{}, fmt.Errorf("control state: %w", err)
+	}
+	if ctrl.Paused {
+		return now, nil
 	}
 	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastStartsOf(events.RetroStarted))
 	if limited {

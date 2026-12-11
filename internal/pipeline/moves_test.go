@@ -78,7 +78,7 @@ func TestLifecycleMatrix(t *testing.T) {
 		LifecycleLater:      {MoveChange, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleReplanning: {MoveChange, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
-		LifecycleStaged:     {MoveReshape, MoveUnready, MoveDropRequest},
+		LifecycleStaged:     {MoveAdvance, MoveEscalate, MoveHandUp, MoveRelease, MoveReshape, MoveUnready, MoveDropRequest},
 		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecycleTakenOver:  {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleDropping:   {MoveDropRequest},
@@ -123,6 +123,10 @@ func TestLifecycleMatrix(t *testing.T) {
 					hasExit := false
 					for _, kind := range actions {
 						a := LifecycleAction{Kind: kind, Spec: &spec, Failure: "failed", EligibleToClose: true}
+						switch kind {
+						case MoveAdvance, MoveHandUp:
+							a.From, a.To = b.Stage(), beadtype.StageCI
+						}
 						u, err := Apply(in, a)
 						wantSuccess := invalid == nil && slices.Contains(allowed[phase], kind)
 						switch kind {
@@ -138,6 +142,9 @@ func TestLifecycleMatrix(t *testing.T) {
 							wantSuccess = wantSuccess && b.Has(beadtype.Replan)
 						case MoveReplanCancel:
 							wantSuccess = wantSuccess && b.Has(beadtype.Replan) && (status != beadtype.StatusBlocked || b.Stage() == "")
+						case MoveEscalate, MoveRelease:
+							wantSuccess = (wantSuccess || invalid != nil) &&
+								(status == beadtype.StatusOpen || status == beadtype.StatusInProgress) && Dispatchable(&b)
 						case MoveReshape, MoveUnready:
 							// Also a way out of an illegal state, to Shaping only.
 							wantSuccess = (wantSuccess || invalid != nil && status != beadtype.StatusClosed) &&
@@ -284,6 +291,66 @@ func TestLifecycleMoves(t *testing.T) {
 				if next.Bead.Has(l) {
 					t.Errorf("unexpected %s in %v", l, next.Bead.Labels)
 				}
+			}
+		})
+	}
+}
+
+func TestDeliveryTransition(t *testing.T) {
+	staged := lifecycleFixture(beadtype.StatusInProgress, beadtype.StageImplement, Refined)
+	handEdited := lifecycleFixture(beadtype.StatusInProgress, beadtype.StageImplement, beadtype.Replan)
+	for _, tc := range []struct {
+		name      string
+		bead      beadtype.Bead
+		action    Action
+		want      LifecycleUpdate
+		outcome   string
+		wantError string
+	}{
+		{
+			name: "advance", bead: staged, action: Move{From: beadtype.StageImplement, To: beadtype.StageCI},
+			want:    LifecycleUpdate{Status: beadtype.StatusOpen, Remove: []string{beadtype.StageImplement}, Add: []string{beadtype.StageCI}},
+			outcome: beadtype.StageCI,
+		},
+		{
+			name: "wrong source", bead: staged, action: Move{From: beadtype.StageChanges, To: beadtype.StageCI},
+			wantError: "cannot move",
+		},
+		{
+			name: "unknown destination", bead: staged, action: Move{From: beadtype.StageImplement, To: "stage:unknown"},
+			wantError: "cannot move",
+		},
+		{
+			name: "escalate", bead: staged, action: Escalate{},
+			want:    LifecycleUpdate{Status: beadtype.StatusBlocked, Add: []string{beadtype.NeedsHuman}},
+			outcome: beadtype.NeedsHuman,
+		},
+		{
+			name: "escalate after a conflicting edit", bead: handEdited, action: Escalate{},
+			want:    LifecycleUpdate{Status: beadtype.StatusBlocked, Add: []string{beadtype.NeedsHuman}},
+			outcome: beadtype.NeedsHuman,
+		},
+		{
+			name: "hand up", bead: staged, action: HandUp{Stage: beadtype.StageImplement},
+			want:    LifecycleUpdate{Status: beadtype.StatusOpen, Add: []string{beadtype.TierAdvanced}},
+			outcome: beadtype.StageImplement,
+		},
+		{
+			name: "unsupported action", bead: staged, action: Wait{},
+			wantError: "no delivery move",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ApplyDelivery(LifecycleInput{Bead: tc.bead}, tc.action)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			want := DeliveryTransition{LifecycleUpdate: tc.want, Outcome: tc.outcome}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %+v, %v, want %+v", got, err, want)
 			}
 		})
 	}

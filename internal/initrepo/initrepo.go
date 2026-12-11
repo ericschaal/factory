@@ -61,6 +61,9 @@ func Run(ctx context.Context, dir string, io IO) error {
 	if err != nil {
 		return err
 	}
+	if _, err := g.CheckRepoPath(repo); err != nil {
+		return err
+	}
 	registered := false
 	for _, e := range g.Repos {
 		if filepath.Clean(e.Path) == filepath.Clean(repo) && e.Test != "" {

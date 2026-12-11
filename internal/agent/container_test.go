@@ -641,7 +641,7 @@ func TestContainerRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := d.Build(ctx, fakeImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+	if _, err := d.Build(ctx, fakeImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The network is the factory's; a test that made it removes it.

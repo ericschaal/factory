@@ -8,14 +8,14 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// drop is the lead's drop: /drop, an escalation's Stop button. It only
-// writes the request on the bead, in one update; the tick carries it out
-// (dropRequested), in the goroutine that claims, so it never races a claim.
+// drop is the lead's drop: /drop or an escalation's Stop button. It requests
+// the drop, which the tick carries out.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	tag := notify.Tag(r.Name, id)
 	b, step, err := requestDrop(ctx, r, id, "", func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
@@ -50,7 +50,7 @@ func Drop(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if !Running() {
 		when = "when factory run starts"
 	}
-	return tag + ": drop requested; the dispatcher drops it " + when + ".", nil
+	return tag + ": drop requested; the dispatcher checks its PR and processes the request " + when + ".", nil
 }
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
@@ -61,6 +61,20 @@ func Drop(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // caller. It returns the bead as read and what DropRequest decided.
 func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
 	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	// The lookup may accept a shorthand. Both paths must lock the same ID.
+	id = b.ID
+	lock, err := r.tryMergeDrop(id)
+	if errors.Is(err, filelock.ErrLocked) {
+		return nil, 0, errors.New("a merge or another drop is in progress; try Drop again after it finishes")
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("lock the bead to request Drop: %w", err)
+	}
+	defer lock.Close()
+	b, err = r.BD.Show(ctx, id)
 	if err != nil {
 		return nil, 0, err
 	}
