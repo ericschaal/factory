@@ -126,8 +126,10 @@ test("a superseded read whose body arrives anyway changes nothing", async (t) =>
   // The old read has its response and is reading the body when it is superseded.
   let body!: (d: Detail) => void;
   const late = new Promise<Detail>((resolve) => (body = resolve));
-  reads()[0].answer({ ok: true, json: () => late } as unknown as Response);
+  let bodyRead = false;
+  reads()[0].answer({ ok: true, json: () => ((bodyRead = true), late) } as unknown as Response);
   await settle();
+  assert.equal(bodyRead, true);
 
   h.refresh(entry("a", { updated: "2026-12-08T11:00:00Z", seen: "h2" }));
   flushSync();
