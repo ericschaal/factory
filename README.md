@@ -5,10 +5,27 @@ through plan → implement → review, and the `factory` dispatcher that runs th
 moves beads between stages, keeps PRs up to date and merges them. Beads hold
 the queue and all state.
 
-The factory uses what each agent CLI (Claude Code, Codex, agy) already does
-well, such as its built-in code review, and adds only what the CLI cannot
-know: the beads, the lead's answers and the risks. There are fewer skills to
-maintain, and each vendor's tuning comes for free.
+## Motto
+
+- **Sound:** runs are idempotent and safe to retry, state changes only
+  through legal moves, and assumptions are checked in code, not comments.
+  Agents crash, retry and run concurrently, so the code must handle all
+  three.
+- **Simple:** few skills, no config nobody asked for, nothing specific to
+  one repo. Each added part is something to maintain.
+- **Fast:** work moves without a human; the lead is asked only about risk or
+  an unclear goal. A human approving every step limits throughput.
+- **Built-ins first:** use what Claude Code, Codex and agy already do, such
+  as their code review, and add a thin adapter for what they can't know: the
+  beads, the lead's answers and the risks. Their vendors tune them on more
+  data than we have.
+- **Models judge, code enforces:** models make judgement calls; code owns
+  the workflow, the states and the rules. That keeps the workflow testable.
+- **Full power, in a container:** implement, review and refinement runs
+  have full permissions inside a container. Agents work without limits, and
+  mistakes stay inside the container.
+
+## Skills
 
 - [plan-beads](plugin/skills/plan-beads/SKILL.md) is the product owner: it runs with
   you, files beads, and keeps each repo's product brief (what the repo is for

@@ -152,8 +152,7 @@ ones included, is refused, because the lead may already have dropped it.
 
 ## Result
 
-Return the result with the StructuredOutput tool. Its schema is
-`contract.Refine`:
+Return the complete result matching the supplied schema:
 - `moves`: the moves above;
 - `ideas`: the ideas above;
 - `notes`: what you checked, plus suggestions for the lead.
