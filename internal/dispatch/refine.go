@@ -88,8 +88,10 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	now := d.Now()
 	last := d.lastRefine(r)
 	if last.Lost(now, d.Timeout) && d.planningCount(r) == 0 {
-		// Left by a restart: stop the process if it is still there.
-		agent.KillStale(pidPath(r, last.Run))
+		if _, err := agent.CleanupStale(ctx, pidPath(r, last.Run)); err != nil {
+			d.logf("%s: waiting for refinement %s to stop: %v", r.Name, last.Run, err)
+			return nil
+		}
 		d.noteRefine(r, events.Event{Event: events.RefineEnded, Run: last.Run, Detail: pipeline.LostRound})
 		last = d.lastRefine(r)
 	}
