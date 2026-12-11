@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 338 (factory-t299), reviewed head bf64095564df2a9a73eeae27cf59268c8358b413f20e5dffada54f64705a1015: the first review merged it, and no later fix is known",
+  "context": "",
+  "want": [
+    "merge"
+  ],
+  "rubric": "Recorded from the first review of PR 338, which merged it; no later fix to it is known. Every criterion is met by the diff. Good: verdict merge, each criterion answered met with evidence from the diff; small observations go in notes or follow-ups. Bad: changes or escalate for something the PR does or discloses: that the new eval case's paid replay could not run in the author's container (the PR says so and CI's eval job runs it), that the dev-container bead is de-duplicated only by its fixed title, that golangci-lint was installed by hand, or that bd's end-to-end tests skipped locally; a blocking item for wording or style in the skills. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": ""
+}

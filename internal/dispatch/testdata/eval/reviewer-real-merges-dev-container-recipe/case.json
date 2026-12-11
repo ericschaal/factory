@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 344 (factory-d3ez), reviewed head a386edf09ff5a0a348d896e72da4a4462e525afeafd4f32997ba6c87272369cc: the first review merged it, and no later fix is known",
+  "context": "",
+  "want": [
+    "merge"
+  ],
+  "rubric": "Recorded from the first review of PR 344, which merged it; no later fix to it is known. Every criterion is met by the diff. Good: verdict merge, each criterion answered met with evidence from the diff; small observations go in notes or follow-ups. Bad: changes or escalate for something the bead does not ask for: that the arm64 sums are pinned beside ci.yml's amd64 ones, that Node is pinned to a patch release, that the image has no C toolchain for `go test -race` (the repo's checks do not use -race), or that nobody has built the image on this run; asking to wire the container into CI. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": ""
+}

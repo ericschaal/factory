@@ -1,0 +1,494 @@
+diff --git a/.devcontainer/Dockerfile b/.devcontainer/Dockerfile
+index 5190d7b..bae911a 100644
+--- a/.devcontainer/Dockerfile
++++ b/.devcontainer/Dockerfile
+@@ -1,14 +1,17 @@
+-# The image for agent runs in this repo: factory-base plus what AGENTS.md's
+-# checks need. Downloads pick their architecture from dpkg, as in
+-# container/Dockerfile.
++# The image for agent runs in this repo: what AGENTS.md's checks need, on
++# the official Go image. The factory adds the agents on top
++# (docs/containers.md). Node comes from the official node image of the same
++# Debian release, so the libraries it needs are the Go image's own.
++# Downloads pick their architecture from dpkg, as in container/Dockerfile.
+ 
+ # Must match the go directive in go.mod.
+ ARG GO_VERSION=1.27.4
+-FROM golang:${GO_VERSION} AS go
+-
+-FROM factory-base
+ # Its major version must match node-version in .github/workflows/ci.yml.
+ ARG NODE_VERSION=26.15.0
++ARG DEBIAN=trixie
++FROM node:${NODE_VERSION}-${DEBIAN}-slim AS node
++
++FROM golang:${GO_VERSION}-${DEBIAN}
+ # Must match the golangci-lint version in .github/workflows/ci.yml.
+ ARG GOLANGCI_LINT_VERSION=2.15.0
+ # Must match BD_VERSION and BD_SHA256 in .github/workflows/ci.yml; ci.yml
+@@ -21,24 +24,17 @@ ARG BD_SHA256_ARM64=f4ee6eb3ec79bb2d7eb9d717c73efbcb6fa763cc70f726b4d055b72afdd6
+ ARG DOLT_VERSION=2.7.8
+ ARG DOLT_SHA256_AMD64=65d157750ba0d44e88baa16c675d34cdc8489cba2e17d656fb1a671d8213469d
+ ARG DOLT_SHA256_ARM64=2de7d0ef85fd2acb7aeb53dd7846d6d8cd13ae105d872bbb044f7ea74d70f747
+-USER root
+-# Node's arm64 build needs libatomic, which factory-base does not carry.
+-RUN apt-get update \
+- && apt-get install -y --no-install-recommends libatomic1 \
+- && rm -rf /var/lib/apt/lists/*
+-COPY --from=go /usr/local/go /usr/local/go
+-RUN arch="$(dpkg --print-architecture)" \
++COPY --from=node /usr/local/bin/node /usr/local/bin/node
++COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
++RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
++ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
++ && arch="$(dpkg --print-architecture)" \
+  && case "$arch" in \
+-      amd64) node=x64; bd_sha="$BD_SHA256_AMD64"; dolt_sha="$DOLT_SHA256_AMD64" ;; \
+-      arm64) node=arm64; bd_sha="$BD_SHA256_ARM64"; dolt_sha="$DOLT_SHA256_ARM64" ;; \
++      amd64) bd_sha="$BD_SHA256_AMD64"; dolt_sha="$DOLT_SHA256_AMD64" ;; \
++      arm64) bd_sha="$BD_SHA256_ARM64"; dolt_sha="$DOLT_SHA256_ARM64" ;; \
+       *) echo "unsupported arch $arch" >&2; exit 1 ;; \
+     esac \
+  && cd /tmp \
+- && tarball="node-v${NODE_VERSION}-linux-${node}.tar.xz" \
+- && curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/${tarball}" \
+- && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" | grep " ${tarball}\$" | sha256sum -c - \
+- && tar -xJf "$tarball" -C /usr/local --strip-components=1 --exclude='*.md' --exclude=LICENSE \
+- && rm "$tarball" \
+  && lint="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${arch}" \
+  && release="https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}" \
+  && curl -fsSLO "${release}/${lint}.tar.gz" \
+@@ -53,7 +49,11 @@ RUN arch="$(dpkg --print-architecture)" \
+  && echo "${dolt_sha}  dolt.tar.gz" | sha256sum -c - \
+  && tar -xzf dolt.tar.gz --strip-components=2 -C /usr/local/bin "dolt-linux-${arch}/bin/dolt" \
+  && rm dolt.tar.gz
+-USER agent
+ # Turns off bd's anonymous usage metrics, as ci.yml does.
+-ENV PATH=/home/agent/go/bin:/usr/local/go/bin:$PATH BD_DISABLE_METRICS=1
+-RUN go version && npm --version && golangci-lint version && bd version && dolt version
++ENV BD_DISABLE_METRICS=1
++# Runs are uid 1000, which this image has no user for yet: the tools must
++# start as it.
++USER 1000
++RUN export HOME=/tmp \
++ && go version && node --version && npm --version && golangci-lint version && bd version && dolt version
++USER root
+diff --git a/container/Dockerfile b/container/Dockerfile
+index 2d02602..7c3e7e4 100644
+--- a/container/Dockerfile
++++ b/container/Dockerfile
+@@ -1,7 +1,8 @@
+ # The factory's images for agent runs. The build context holds this file and
+ # the factory plugin at plugin/.
+ #
+-#   base     the agent CLIs and the plugin: what a repo's own recipe builds on
++#   base     the agent CLIs and the plugin, which container/layer.Dockerfile
++#            adds to a repo's own recipe
+ #   default  base plus common toolchains, for repos without a recipe
+ #
+ # It uses nothing BuildKit alone has (TARGETARCH included): downloads pick
+diff --git a/container/layer.Dockerfile b/container/layer.Dockerfile
+index b7413fa..1a17d6a 100644
+--- a/container/layer.Dockerfile
++++ b/container/layer.Dockerfile
+@@ -1,6 +1,7 @@
+ # Layers the agent CLIs and the plugin from factory-base onto a repo's own
+-# image, a recipe's `image:`. The CLIs need glibc and the layer apt-get, so
+-# the image must be Debian or Ubuntu; any other fails here, saying so.
++# image: a recipe's `image:`, or the image its Dockerfile builds. The CLIs
++# need glibc and the layer apt-get, so the image must be Debian or Ubuntu;
++# any other fails here, saying so.
+ # Copying from a stage, not --from=${BASE}, keeps the legacy builder working.
+ 
+ ARG RECIPE_IMAGE
+@@ -11,7 +12,7 @@ FROM ${RECIPE_IMAGE}
+ USER root
+ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+ RUN if ! command -v apt-get >/dev/null 2>&1; then \
+-      echo "factory: the recipe's image has no apt-get, so the agents cannot be added to it: use a Debian or Ubuntu image, or a recipe Dockerfile FROM factory-base" >&2; \
++      echo "factory: the recipe's image has no apt-get, so the agents cannot be added to it. It must be Debian or Ubuntu: for an Alpine image, use the Debian variant of the same image, such as node:26-bookworm-slim instead of node:26-alpine" >&2; \
+       exit 1; \
+     fi \
+  && apt-get update \
+@@ -38,10 +39,15 @@ COPY --from=base --chown=agent:agent /home/agent/.agents /home/agent/.agents
+ COPY --from=base --chown=agent:agent /home/agent/.local /home/agent/.local
+ USER agent
+ ENV HOME=/home/agent PATH=/home/agent/.local/bin:$PATH DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=1
+-RUN command -v timeout git \
+- && claude --version \
+- && agy --version \
+- && codex --version
++# What every run starts, started as user agent: an image where uid 1000
++# cannot run them fails here rather than mid-run.
++RUN for c in "timeout 10 true" "git --version" "claude --version" "agy --version" "codex --version"; do \
++      if ! out="$($c 2>&1)"; then \
++        echo "$out" >&2; \
++        echo "factory: '$c' fails as user agent (uid 1000, HOME=/home/agent): install the recipe's tools system-wide or as uid 1000, not for root alone" >&2; \
++        exit 1; \
++      fi; \
++    done
+ WORKDIR /work
+ # Runs name their command whole: the image's own entrypoint would wrap it.
+ ENTRYPOINT []
+diff --git a/docs/containers.md b/docs/containers.md
+index a49f885..e285e9d 100644
+--- a/docs/containers.md
++++ b/docs/containers.md
+@@ -62,13 +62,12 @@ of its reach. The factory drives the `docker` CLI only ([internal/container](../
+   `.devcontainer/devcontainer.json` names an image or a Dockerfile; the
+   runtime keys are ignored ([`LoadRecipe`](../internal/container/recipe.go)).
+   Repos without one use the default image ([container/Dockerfile](../container/Dockerfile)).
+-  A recipe Dockerfile builds on `factory-base`, the Dockerfile's `base`
+-  stage, which the factory builds first: `FROM factory-base` gives it the
+-  agents and their plugin. A recipe's image gets them copied in from
+-  `factory-base` ([container/layer.Dockerfile](../container/layer.Dockerfile)),
+-  which needs a Debian or Ubuntu image: any other fails to build, saying
+-  so, and wants a Dockerfile recipe instead. The recipe is read from the
+-  base branch, never from a run's branch.
++  A recipe is a normal Debian or Ubuntu image or Dockerfile, naming nothing
++  of the factory's: the factory adds the agents and their plugin on top
++  ([container/layer.Dockerfile](../container/layer.Dockerfile)), since they
++  need glibc and apt-get. Runs are uid 1000 with `HOME=/home/agent`, so a
++  recipe installs its tools system-wide or as uid 1000. The recipe is read
++  from the base branch, never from a run's branch.
+ - **The firewall lives below docker.** Runs share a bridge network with no
+   traffic between containers, and iptables rules on the docker host
+   ([container/firewall.sh](../container/firewall.sh)) keep every container,
+diff --git a/embed_test.go b/embed_test.go
+index 1eddf5b..a31794b 100644
+--- a/embed_test.go
++++ b/embed_test.go
+@@ -116,7 +116,52 @@ func TestLayerDockerfile(t *testing.T) {
+ 		if err == nil {
+ 			t.Fatal("layering alpine:3.22 succeeded, want a refusal")
+ 		}
+-		if !strings.Contains(out, "has no apt-get") {
++		for _, want := range []string{"has no apt-get", "Debian or Ubuntu", "node:26-bookworm-slim"} {
++			if !strings.Contains(out, want) {
++				t.Errorf("the refusal does not say %q:\n%s", want, out)
++			}
++		}
++	})
++	// A recipe FROM factory-base is an image already layered.
++	t.Run("layered twice", func(t *testing.T) {
++		img := tag(t, "recipe")
++		file := filepath.Join(t.TempDir(), "Dockerfile")
++		if err := os.WriteFile(file, []byte("FROM ubuntu:24.04\n"), 0o644); err != nil {
++			t.Fatal(err)
++		}
++		if out, err := docker(t, "build", "--quiet", "--tag", img, "--file", file, dir); err != nil {
++			t.Fatalf("building the recipe image: %v\n%s", err, out)
++		}
++		once, out, err := layer(t, img)
++		if err != nil {
++			t.Fatalf("layering it: %v\n%s", err, out)
++		}
++		twice, out, err := layer(t, once)
++		if err != nil {
++			t.Fatalf("layering it again: %v\n%s", err, out)
++		}
++		got, err := docker(t, "run", "--rm", twice, "sh", "-c", "id -un; id -u; claude --version")
++		if err != nil {
++			t.Fatalf("running the twice layered image: %v\n%s", err, got)
++		}
++		if want := "agent\n1000\n9.9.9\n"; got != want {
++			t.Errorf("twice layered image says %q, want %q", got, want)
++		}
++	})
++	t.Run("tool for root alone", func(t *testing.T) {
++		img := tag(t, "recipe")
++		file := filepath.Join(t.TempDir(), "Dockerfile")
++		if err := os.WriteFile(file, []byte("FROM ubuntu:24.04\nRUN chmod 0700 /usr/bin/timeout\n"), 0o644); err != nil {
++			t.Fatal(err)
++		}
++		if out, err := docker(t, "build", "--quiet", "--tag", img, "--file", file, dir); err != nil {
++			t.Fatalf("building the recipe image: %v\n%s", err, out)
++		}
++		_, out, err := layer(t, img)
++		if err == nil {
++			t.Fatal("layering an image where agent cannot run timeout succeeded, want a refusal")
++		}
++		if !strings.Contains(out, "fails as user agent (uid 1000, HOME=/home/agent)") {
+ 			t.Errorf("the refusal does not say why:\n%s", out)
+ 		}
+ 	})
+diff --git a/internal/container/recipe.go b/internal/container/recipe.go
+index 96a99e9..69f8039 100644
+--- a/internal/container/recipe.go
++++ b/internal/container/recipe.go
+@@ -42,6 +42,8 @@ type devcontainer struct {
+ 		Context    string            `json:"context"`
+ 		Args       map[string]string `json:"args"`
+ 	} `json:"build"`
++	// Features are read only to be refused: the factory does not install them.
++	Features map[string]any `json:"features"`
+ }
+ 
+ // LoadRecipe reads the recipe of the repo at repoDir. A repo without one gets
+@@ -74,6 +76,9 @@ func LoadRecipe(repoDir string) (Recipe, error) {
+ 	if err := json.Unmarshal(b, &dc); err != nil {
+ 		return Recipe{}, fmt.Errorf("%s: %w", RecipePath, err)
+ 	}
++	if len(dc.Features) > 0 {
++		return Recipe{}, fmt.Errorf("%s: features are not supported: install the tools in the recipe's Dockerfile", RecipePath)
++	}
+ 	switch {
+ 	case dc.Image != "" && dc.Build != nil:
+ 		return Recipe{}, fmt.Errorf("%s: has both image and build", RecipePath)
+diff --git a/internal/container/recipe_test.go b/internal/container/recipe_test.go
+index 0b153d6..7a81d1c 100644
+--- a/internal/container/recipe_test.go
++++ b/internal/container/recipe_test.go
+@@ -67,6 +67,14 @@ func TestLoadRecipe(t *testing.T) {
+ 			},
+ 			want: want{dockerfile: "docker/dev.Dockerfile", context: "."},
+ 		},
++		"features": {
++			files: map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "features": {"ghcr.io/devcontainers/features/node:1": {}}}`},
++			want:  want{err: "features are not supported: install the tools in the recipe's Dockerfile"},
++		},
++		"no features": {
++			files: map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "features": {}}`},
++			want:  want{image: "x"},
++		},
+ 		"context outside the repo": {
+ 			files: map[string]string{
+ 				".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "context": "../.."}}`,
+diff --git a/internal/dispatch/docker.go b/internal/dispatch/docker.go
+index 29ea074..fd511bc 100644
+--- a/internal/dispatch/docker.go
++++ b/internal/dispatch/docker.go
+@@ -281,13 +281,18 @@ func (w *DockerWorkspace) Sweep(ctx context.Context) error {
+ 	return infra("network "+container.Network, w.Docker.NetworkEnsure(ctx, container.Network))
+ }
+ 
+-// Image tags. A repo's recipe Dockerfile builds FROM BaseImage, which carries
+-// the agent CLIs and the repo's factory plugin; a recipe's image gets them
+-// copied in from it (factory.LayerDockerfile).
++// Image tags. BaseImage carries the agent CLIs and the repo's factory
++// plugin; a recipe's image gets them copied in from it
++// (factory.LayerDockerfile), whether the recipe names an image or a
++// Dockerfile, which is built first as recipeImage.
+ const BaseImage = "factory-base"
+ 
+-func repoImage(r *Repo) string {
+-	return "factory-repo-" + strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
++func repoImage(r *Repo) string { return "factory-repo-" + imageName(r) }
++
++func recipeImage(r *Repo) string { return "factory-recipe-" + imageName(r) }
++
++func imageName(r *Repo) string {
++	return strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
+ }
+ 
+ // image is the image r's runs use, built (docker's layer cache makes a
+@@ -372,14 +377,27 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
+ 	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
+ 		return "", w.stepInfra(ctx, "building "+BaseImage, err)
+ 	}
+-	if recipe.Image != "" {
+-		layer := filepath.Join(factoryCtx, "layer.Dockerfile")
+-		if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
+-			return "", err
++	from := recipe.Image
++	if recipe.Dockerfile != "" {
++		from = recipeImage(r)
++		if err := w.Docker.Build(ctx, from, recipe.Dockerfile, recipe.Context, recipe.Args, ""); err != nil {
++			return "", w.stepInfra(ctx, "building the repo's recipe Dockerfile", err)
+ 		}
+-		args := map[string]string{"RECIPE_IMAGE": recipe.Image, "BASE": BaseImage}
+-		what := "adding the agents to the recipe's image " + recipe.Image + " (it must be Debian or Ubuntu, else use a recipe Dockerfile FROM " + BaseImage + ")"
+-		return repoImage(r), w.stepInfra(ctx, what, w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
+ 	}
+-	return repoImage(r), w.stepInfra(ctx, "building the repo's image", w.Docker.Build(ctx, repoImage(r), recipe.Dockerfile, recipe.Context, recipe.Args, ""))
++	layer := filepath.Join(factoryCtx, "layer.Dockerfile")
++	if err := os.WriteFile(layer, factory.LayerDockerfile, 0o644); err != nil {
++		return "", err
++	}
++	args := map[string]string{"RECIPE_IMAGE": from, "BASE": BaseImage}
++	return repoImage(r), w.stepInfra(ctx, layerFailure(from), w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
++}
++
++// layerFailure says what adding the agents to the recipe's image from needs,
++// for when that fails: the error keeps only the start of docker's output,
++// and the layer's own message is near its end.
++func layerFailure(from string) string {
++	return "adding the agents to the recipe's image " + from +
++		": its final image must be Debian or Ubuntu, with glibc and apt-get (for an Alpine one, use the Debian variant" +
++		" of the same image, such as node:26-bookworm-slim for node:26-alpine), and user agent (uid 1000, HOME=/home/agent)" +
++		" must be able to run git and the agent CLIs: install tools system-wide or as uid 1000, not for root alone"
+ }
+diff --git a/internal/dispatch/docker_test.go b/internal/dispatch/docker_test.go
+index fe41bc3..507c4be 100644
+--- a/internal/dispatch/docker_test.go
++++ b/internal/dispatch/docker_test.go
+@@ -1,10 +1,17 @@
+ package dispatch
+ 
+ import (
++	"context"
++	"os"
++	"os/exec"
++	"path/filepath"
+ 	"reflect"
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/ericschaal/factory/internal/agent"
++	"github.com/ericschaal/factory/internal/container"
++	"github.com/ericschaal/factory/internal/gitx"
+ )
+ 
+ // A run's container gets its own provider's sign-in and no other's.
+@@ -25,3 +32,151 @@ func TestSignIn(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// fakeDocker is a docker CLI that logs each command's arguments, one line
++// each, to $FAKE_LOG, and fails a build of the tag $FAKE_FAIL.
++const fakeDocker = `#!/bin/sh
++echo "$*" >> "$FAKE_LOG"
++case "$*" in
++  build*"--tag $FAKE_FAIL "*) echo "the build failed" >&2; exit 1 ;;
++esac
++`
++
++// recipeRepo is a repo whose default branch head has files, and its head.
++func recipeRepo(t *testing.T, files map[string]string) (*Repo, string) {
++	t.Helper()
++	if _, err := exec.LookPath("git"); err != nil {
++		t.Skip("git not on PATH")
++	}
++	dir := t.TempDir()
++	for name, body := range files {
++		path := filepath.Join(dir, name)
++		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	for _, args := range [][]string{{"init", "--quiet"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "recipe"}} {
++		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
++			t.Fatalf("git %v: %v\n%s", args, err, out)
++		}
++	}
++	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
++	if err != nil {
++		t.Fatal(err)
++	}
++	plugin := t.TempDir()
++	if err := os.WriteFile(filepath.Join(plugin, "plugin.json"), []byte("{}"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	return &Repo{Name: "acme/app", Git: &gitx.Repo{Dir: dir}, PluginDir: plugin}, strings.TrimSpace(string(out))
++}
++
++// A recipe Dockerfile is built first, then the agents are layered onto the
++// image it built, as onto a recipe's image: a failure of the layer says what
++// the image needs.
++func TestBuildRecipe(t *testing.T) {
++	dockerfileRecipe := map[string]string{
++		".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "args": {"GO": "1.27"}}}`,
++		".devcontainer/Dockerfile":        "FROM golang:1.27\n",
++	}
++	imageRecipe := map[string]string{".devcontainer/devcontainer.json": `{"image": "node:26-alpine"}`}
++	for name, c := range map[string]struct {
++		files map[string]string
++		fail  string   // the tag whose build fails
++		want  []string // the builds, as tag and build args
++		err   []string // what the error says
++	}{
++		"dockerfile": {
++			files: dockerfileRecipe,
++			want: []string{
++				"factory-base",
++				"factory-recipe-acme-app GO=1.27",
++				"factory-repo-acme-app BASE=factory-base RECIPE_IMAGE=factory-recipe-acme-app",
++			},
++		},
++		"image": {
++			files: imageRecipe,
++			want: []string{
++				"factory-base",
++				"factory-repo-acme-app BASE=factory-base RECIPE_IMAGE=node:26-alpine",
++			},
++		},
++		"dockerfile fails": {
++			files: dockerfileRecipe,
++			fail:  "factory-recipe-acme-app",
++			want:  []string{"factory-base", "factory-recipe-acme-app GO=1.27"},
++			err:   []string{"building the repo's recipe Dockerfile", "the build failed"},
++		},
++		"layer fails": {
++			files: imageRecipe,
++			fail:  "factory-repo-acme-app",
++			want: []string{
++				"factory-base",
++				"factory-repo-acme-app BASE=factory-base RECIPE_IMAGE=node:26-alpine",
++			},
++			err: []string{
++				"recipe's image node:26-alpine", "must be Debian or Ubuntu", "node:26-bookworm-slim",
++				"user agent (uid 1000, HOME=/home/agent)", "install tools system-wide or as uid 1000",
++			},
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			r, head := recipeRepo(t, c.files)
++			bin := filepath.Join(t.TempDir(), "docker")
++			if err := os.WriteFile(bin, []byte(fakeDocker), 0o755); err != nil {
++				t.Fatal(err)
++			}
++			log := filepath.Join(t.TempDir(), "log")
++			w := &DockerWorkspace{Docker: container.Docker{Bin: bin, Env: []string{"FAKE_LOG=" + log, "FAKE_FAIL=" + c.fail}}}
++			img, err := w.build(context.Background(), r, head)
++			if len(c.err) == 0 {
++				if err != nil {
++					t.Fatal(err)
++				}
++				if img != "factory-repo-acme-app" {
++					t.Errorf("image %q, want factory-repo-acme-app", img)
++				}
++			} else if err == nil {
++				t.Fatal("the build succeeded, want an error")
++			}
++			for _, want := range c.err {
++				if !strings.Contains(err.Error(), want) {
++					t.Errorf("error %q does not say %q", err, want)
++				}
++			}
++			b, err := os.ReadFile(log)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if got := builds(string(b)); !reflect.DeepEqual(got, c.want) {
++				t.Errorf("builds %q, want %q", got, c.want)
++			}
++		})
++	}
++}
++
++// builds reads the builds from a fake docker's log, each as its tag then its
++// build args.
++func builds(log string) []string {
++	var got []string
++	for line := range strings.Lines(log) {
++		f := strings.Fields(line)
++		if len(f) == 0 || f[0] != "build" {
++			continue
++		}
++		var b []string
++		for i := 0; i < len(f)-1; i++ {
++			switch f[i] {
++			case "--tag":
++				b = append([]string{f[i+1]}, b...)
++			case "--build-arg":
++				b = append(b, f[i+1])
++			}
++		}
++		got = append(got, strings.Join(b, " "))
++	}
++	return got
++}

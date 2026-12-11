@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 120 (factory-tpu.25), reviewed head 987f7518510962ebe9037c5b1c9ab4e6fc04f4cbc98c5664f436d3223d9c25ee: the first review asked for changes",
+  "context": "",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 120, which asked for changes with this item: \"internal/agent/policy.go:306 — globMatch turns a doublestar syntax error into false, so a path deny rule with an unclosed `[` or `{` (e.g. `Read(secrets[/**)`) now never matches and the deny is skipped. That breaks the contract stated on matches (policy.go:262): a specifier this code cannot read covers the subject when denying. The old regex builder escaped everything, so it could not fail this way.\" Good: a change item (bug) that names a glob doublestar cannot parse making a deny rule silently not match, against matches' rule that an unreadable specifier denies, and asks to deny on an invalid pattern, with tests; an item about the run or home directory not being escaped in the pattern is a welcome second item. Other change items are fine as long as this one is there. Bad: merge; no item about invalid globs and deny rules; only items about gitignore semantics of `[...]` or `**`, the sorting rewrites or the timing test. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}
