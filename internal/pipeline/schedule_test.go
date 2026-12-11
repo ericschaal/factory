@@ -159,7 +159,7 @@ func TestSchedulePaths(t *testing.T) {
 	same := candidate("same", beadtype.StageImplement, "go", "new", "shared.go")
 	work := candidate("work", beadtype.StageImplement, "board", "new", "board.go")
 	next := candidate("next", beadtype.StageImplement, "other", "new", "board.go")
-	next.Bead.CreatedAt = time.Unix(1, 0)
+	next.Bead.CreatedAt = work.Bead.CreatedAt.Add(time.Second)
 	legacy := candidate("legacy", beadtype.StageImplement, "web", "new")
 	for _, c := range []struct {
 		name      string
