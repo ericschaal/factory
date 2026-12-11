@@ -1,6 +1,8 @@
 package contract
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -519,4 +521,45 @@ func TestImplementOutcomeSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOutcomeVariantsDecode checks every field a variant's schema allows has
+// an Outcome field of the same json name and type, or a pointer to it, so
+// json decoding keeps it.
+func TestOutcomeVariantsDecode(t *testing.T) {
+	outcome := map[string]reflect.Type{}
+	ot := reflect.TypeFor[Outcome]()
+	for i := range ot.NumField() {
+		f := ot.Field(i)
+		outcome[jsonName(f)] = f.Type
+	}
+	kinds := []string{OutcomeDone, OutcomeFlaky, OutcomeEscalate, OutcomeAdvanced,
+		OutcomeReshape, OutcomeAlreadyDone, OutcomeCannotReproduce}
+	for _, v := range outcomeVariants {
+		t.Run(v.Tag, func(t *testing.T) {
+			if !slices.Contains(kinds, v.Tag) {
+				t.Errorf("tag %q is not an Outcome constant", v.Tag)
+			}
+			for i := range v.Fields.NumField() {
+				f := v.Fields.Field(i)
+				name := jsonName(f)
+				got, ok := outcome[name]
+				switch {
+				case !ok:
+					t.Errorf("%s.%s: Outcome has no %q field", v.Fields.Name(), f.Name, name)
+				case got != f.Type && (got.Kind() != reflect.Pointer || got.Elem() != f.Type):
+					t.Errorf("%s.%s: Outcome's %q is %s, want %s", v.Fields.Name(), f.Name, name, got, f.Type)
+				}
+			}
+		})
+	}
+}
+
+// jsonName is the name encoding/json gives the field.
+func jsonName(f reflect.StructField) string {
+	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+	if name == "" {
+		return f.Name
+	}
+	return name
 }
