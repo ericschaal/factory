@@ -143,9 +143,9 @@ func TestStepChangesAndAnswer(t *testing.T) {
 		{"a model label escalation leaves it for the run after the answer",
 			fold(review, ev(2, runrec.Doc{Mode: runrec.ModeModel, Outcome: beadtype.NeedsHuman}), answer("A.")), ChangesReview, "A."},
 		{"a hand-up leaves it for the advanced run",
-			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, ""},
+			fold(review, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageChanges, Implement: &contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeAdvanced, Advanced: "races"}}})), ChangesReview, ""},
 		{"a hand-up keeps the lead's answer for the advanced run",
-			fold(review, answer("A."), ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageChanges, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})), ChangesReview, "A."},
+			fold(review, answer("A."), ev(2, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.StageChanges, Implement: &contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeAdvanced, Advanced: "races"}}})), ChangesReview, "A."},
 		{"a plan run leaves it", fold(review, ev(2, runrec.Doc{Skill: runrec.SkillPlan})), ChangesReview, ""},
 		{"answers since the last skill run", fold(answer("old"), review, answer("A."), ev(2, runrec.Doc{Mode: runrec.ModeMerge}), answer(" B. ")), "", "A.\n\nB."},
 	}
@@ -161,11 +161,11 @@ func TestStepChangesAndAnswer(t *testing.T) {
 func TestStepAuthor(t *testing.T) {
 	flaky := &contract.Flaky{Checks: []string{"test"}, Evidence: "races"}
 	s := fold(ev(1, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Session: "s-1", Head: "h1", PR: "p",
-		Implement: &contract.Implement{Outcome: "flaky", Flaky: flaky}}))
+		Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "flaky", Flaky: flaky}}}))
 	if s.Author.Model != "claude:claude-opus-5-5" || ResumeSession(s, s.Author.Model) != "s-1" || s.PR != "p" || s.FlakyAt("h1") != flaky || s.FlakyAt("h2") != nil {
 		t.Fatalf("%+v", s.Author)
 	}
-	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Head: "h2", Implement: &contract.Implement{Outcome: "done"}}))
+	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Head: "h2", Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "done"}}}))
 	if ResumeSession(s, s.Author.Model) != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
 		t.Fatalf("%+v", s.Author)
 	}
@@ -338,14 +338,14 @@ func TestStepStopped(t *testing.T) {
 
 // A hand-up's reason reaches the next implement run's brief, and only that one.
 func TestStepHandedUp(t *testing.T) {
-	up := ev(1, runrec.Doc{Skill: runrec.SkillImplement, Implement: &contract.Implement{Outcome: contract.OutcomeAdvanced, Advanced: "races"}})
+	up := ev(1, runrec.Doc{Skill: runrec.SkillImplement, Implement: &contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeAdvanced, Advanced: "races"}}})
 	if s := fold(up); s.HandedUp != "races" {
 		t.Fatalf("after the hand-up: %q", s.HandedUp)
 	}
 	if s := fold(up, ev(2, runrec.Doc{Mode: runrec.ModeInterrupted})); s.HandedUp != "races" {
 		t.Errorf("an interruption dropped it: %q", s.HandedUp)
 	}
-	if s := fold(up, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Implement: &contract.Implement{Outcome: "done"}})); s.HandedUp != "" {
+	if s := fold(up, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "done"}}})); s.HandedUp != "" {
 		t.Errorf("the next implement run kept it: %q", s.HandedUp)
 	}
 }
@@ -354,11 +354,11 @@ func TestStepHandedUp(t *testing.T) {
 // reshape escalates naming both reasons; the lead's answer starts it over.
 func TestStepReshaped(t *testing.T) {
 	first := ev(1, runrec.Doc{Skill: runrec.SkillImplement, Outcome: ColShaping,
-		Implement: &contract.Implement{Outcome: contract.OutcomeReshape, Reshape: "sqlite.go is gone"}})
+		Implement: &contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeReshape, Reshape: "sqlite.go is gone"}}})
 	refined := ev(2, runrec.Doc{Skill: runrec.SkillRefine, Mode: "ready", Outcome: "ready"})
 	interrupted := ev(3, runrec.Doc{Mode: runrec.ModeInterrupted})
 	secondEsc := ev(4, runrec.Doc{Skill: runrec.SkillImplement, Outcome: beadtype.NeedsHuman,
-		Implement: &contract.Implement{Outcome: contract.OutcomeReshape, Reshape: "new signature"}})
+		Implement: &contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeReshape, Reshape: "new signature"}}})
 	cases := []struct {
 		name string
 		es   []Event

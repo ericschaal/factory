@@ -309,14 +309,13 @@ func (h *harness) implement(_ context.Context, s agent.Spec, _ <-chan struct{}) 
 	in := h.job(s).Implement.In
 	// The clone has no identity: the run's comes from its environment.
 	git := func(args ...string) string { return runEnv(h.t, s.Dir, s.Env, "git", args...) }
-	out := contract.Implement{Outcome: "done", Title: "feat: " + in.Bead.ID, Summary: "fake run",
-		Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
+	out := contract.Implement{Outcome: contract.Outcome{Kind: "done"}, Title: "feat: " + in.Bead.ID, Summary: "fake run", Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
 	switch {
 	case h.claimFlaky && len(in.Failed) > 0:
-		out.Outcome = "flaky"
-		out.Flaky = &contract.Flaky{Checks: []string{in.Failed[0].Check}, Evidence: "fails on main too"}
+		out.Outcome.Kind = "flaky"
+		out.Outcome.Flaky = &contract.Flaky{Checks: []string{in.Failed[0].Check}, Evidence: "fails on main too"}
 		if h.flakyOnBase {
-			out.Flaky.OnBase = out.Flaky.Checks
+			out.Outcome.Flaky.OnBase = out.Outcome.Flaky.Checks
 		}
 		return result(out)
 	case in.Merge == "conflicts":
@@ -2553,8 +2552,8 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 		}
 		changesRuns = append(changesRuns, in)
 		if len(changesRuns) == 1 {
-			out.Outcome, out.Tested = "escalate", ""
-			out.Question = &contract.Question{Proposal: "I'll hand it on as it is.", Ask: "Already met?",
+			out.Outcome.Kind, out.Tested = "escalate", ""
+			out.Outcome.Question = &contract.Question{Proposal: "I'll hand it on as it is.", Ask: "Already met?",
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}
@@ -2591,7 +2590,7 @@ func TestE2EHandUpKeepsReviewItems(t *testing.T) {
 		}
 		changesRuns = append(changesRuns, in)
 		if len(changesRuns) == 1 {
-			out.Outcome, out.Advanced, out.Tested = contract.OutcomeAdvanced, "the fix spans the lock order", ""
+			out.Outcome.Kind, out.Outcome.Advanced, out.Tested = contract.OutcomeAdvanced, "the fix spans the lock order", ""
 		}
 	}
 	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
@@ -2992,8 +2991,7 @@ func TestE2EStoppedFixRoundIsPushedByTheNext(t *testing.T) {
 				mu.Lock()
 				next = in
 				mu.Unlock()
-				out := contract.Implement{Outcome: "done", Summary: "the earlier round's fix", Tested: run(h.t, s.Dir, "git", "rev-parse", "HEAD"),
-					Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
+				out := contract.Implement{Outcome: contract.Outcome{Kind: "done"}, Summary: "the earlier round's fix", Tested: run(h.t, s.Dir, "git", "rev-parse", "HEAD"), Criteria: []contract.Evidence{}, Derived: []contract.Derived{}, Choices: []string{}, Answers: []contract.EarlierCheck{}, Discovered: []contract.BeadSpec{}}
 				for _, c := range in.Criteria {
 					out.Criteria = append(out.Criteria, contract.Evidence{N: c.N, Evidence: "fake test"})
 				}
@@ -3198,11 +3196,11 @@ func TestE2EReshapeBackToShapingAndSecondEscalates(t *testing.T) {
 	runs := 0
 	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
 		runs++
-		out.Outcome, out.Tested = contract.OutcomeReshape, ""
+		out.Outcome.Kind, out.Tested = contract.OutcomeReshape, ""
 		if runs == 1 {
-			out.Reshape = firstReason
+			out.Outcome.Reshape = firstReason
 		} else {
-			out.Reshape = secondReason
+			out.Outcome.Reshape = secondReason
 		}
 	}
 	h.until("back in Shaping", 20, func() bool {
@@ -3277,7 +3275,7 @@ func TestE2EAlreadyDoneClosesWithoutPR(t *testing.T) {
 	id := h.bead("Already on main", "a.txt", "a\n")
 	const evidence = "cli/flags.go:12 already parses --limit"
 	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
-		out.Outcome, out.AlreadyDone, out.Tested = contract.OutcomeAlreadyDone, evidence, ""
+		out.Outcome.Kind, out.Outcome.AlreadyDone, out.Tested = contract.OutcomeAlreadyDone, evidence, ""
 	}
 	h.until("closed as already done", 20, h.closed(id))
 	b := h.show(id)
@@ -3309,7 +3307,7 @@ func TestE2ECannotReproduceClosesWithoutPR(t *testing.T) {
 	id := h.beadOf("bug", "List ignores --limit", "a.txt", "a\n")
 	const tried = "ran the steps on main: list --limit 5 prints 5 rows"
 	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
-		out.Outcome, out.CannotReproduce, out.Tested = contract.OutcomeCannotReproduce, tried, ""
+		out.Outcome.Kind, out.Outcome.CannotReproduce, out.Tested = contract.OutcomeCannotReproduce, tried, ""
 	}
 	h.until("closed as cannot reproduce", 20, h.closed(id))
 	b := h.show(id)

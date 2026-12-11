@@ -38,9 +38,9 @@ func rec(at time.Time, lines ...string) Event {
 		w.Review = &contract.ReviewRecord{Verdict: v, Round: round}
 	}
 	if c := f["flaky"]; c != "" {
-		w.Implement = &contract.Implement{Outcome: "flaky", Flaky: &contract.Flaky{Checks: strings.Split(c, " | "), Evidence: f["handoff"]}}
+		w.Implement = &contract.Implement{Outcome: contract.Outcome{Kind: "flaky", Flaky: &contract.Flaky{Checks: strings.Split(c, " | "), Evidence: f["handoff"]}}}
 		if b := f["on_base"]; b != "" {
-			w.Implement.Flaky.OnBase = strings.Split(b, " | ")
+			w.Implement.Outcome.Flaky.OnBase = strings.Split(b, " | ")
 		}
 	}
 	if k := f["rerun"]; k != "" {
@@ -168,7 +168,7 @@ func TestConflictHandoffAsksForUpdate(t *testing.T) {
 
 func TestChangesResumesAuthor(t *testing.T) {
 	w := runrec.Write{Run: "r1", Skill: runrec.SkillImplement, Mode: "new", Model: "claude:claude-sonnet-5-5", Session: "s-1", PR: "https://github.com/o/r/pull/7",
-		Implement: &contract.Implement{Outcome: "done"}}
+		Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "done"}}}
 	h := hist(recW(t0, w))
 	s := Decide(View{Bead: bead("b", beadtype.StageChanges), State: fold(h...)}, policy()).(Start)
 	if s.Model != "claude:claude-sonnet-5-5" || s.Session != "s-1" || s.Mode != "changes" {

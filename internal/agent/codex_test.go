@@ -482,9 +482,9 @@ func TestCodexTypedResultPassesTheDispatcherCheck(t *testing.T) {
 		name, msg string
 		decode    func([]byte) error
 	}{
-		{"implement done", `{"outcome":"done","title":"t","summary":"s","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"abc","flaky":null,"question":null,"advanced":null,"discovered":[],"notes":""}`,
+		{"implement done", `{"outcome":{"kind":"done","base_fails":null},"title":"t","summary":"s","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"abc","reproduced":null,"discovered":[],"notes":""}`,
 			func(b []byte) error { _, err := schema.Decode[contract.Implement](b); return err }},
-		{"implement escalate, nested null", `{"outcome":"escalate","title":"t","summary":"s","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"","flaky":null,"question":` + question + `,"advanced":null,"discovered":[],"notes":""}`,
+		{"implement escalate, nested null", `{"outcome":{"kind":"escalate","question":` + question + `},"title":"t","summary":"s","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"","reproduced":null,"discovered":[],"notes":""}`,
 			func(b []byte) error { _, err := schema.Decode[contract.Implement](b); return err }},
 	}
 	for _, c := range cases {

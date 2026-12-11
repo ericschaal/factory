@@ -89,8 +89,8 @@ func TestE2EReviewSeesTheLeadsAnswers(t *testing.T) {
 		if asked < 2 {
 			asked++
 			runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
-			out.Outcome, out.Tested = "escalate", ""
-			out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+			out.Outcome.Kind, out.Tested = "escalate", ""
+			out.Outcome.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}
