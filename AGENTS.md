@@ -22,10 +22,6 @@ agents run (`skills/`, `shared/`). How it fits together is in
   other, change the factory.
 - Decisions belong in `internal/pipeline` as pure functions with table tests;
   `internal/dispatch` only observes and acts.
-- Standard library first: wire dependencies by hand through constructors and
-  use the standard `errors` package; no DI container (Wire, fx, dig,
-  samber/do) or error library (samber/oops). The Go skills in
-  `.agents/skills` defer to this.
 - Commits: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`), one
   logical change each.
 - Docs and comments follow
