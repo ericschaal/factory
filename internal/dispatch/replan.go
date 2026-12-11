@@ -142,7 +142,7 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model s
 // the lead took the bead back while the run was going (CancelReplan): it is
 // then no longer the planner's, and stays as they left it.
 func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, model, why string) error {
-	unlock, err := r.lockBacklog() // from the read through the write, as CancelReplan
+	unlock, err := r.lockBacklog(ctx) // from the read through the write, as CancelReplan
 	if err != nil {
 		return err
 	}
@@ -303,7 +303,7 @@ func (d *Dispatcher) migrateLater(ctx context.Context) {
 // migrateLater is Dispatcher.migrateLater for repo r: it returns how many
 // beads it rewrote.
 func migrateLater(ctx context.Context, r *Repo) (int, error) {
-	unlock, err := r.lockBacklog() // from the read through the guarded writes
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
 	if err != nil {
 		return 0, err
 	}
@@ -362,7 +362,7 @@ func (d *Dispatcher) clearClosedLeftovers(ctx context.Context) {
 // clearClosedLeftovers is Dispatcher.clearClosedLeftovers for repo r: it
 // returns how many beads it cleared.
 func clearClosedLeftovers(ctx context.Context, r *Repo) (int, error) {
-	unlock, err := r.lockBacklog() // from the read through the guarded writes
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
 	if err != nil {
 		return 0, err
 	}
@@ -424,7 +424,7 @@ func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // leaves a bead (pipeline.MoveReplanCancel). A replan already running still
 // files its plan.
 func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
-	unlock, err := r.lockBacklog() // from the read through the write, as replanFailed
+	unlock, err := r.lockBacklog(ctx) // from the read through the write, as replanFailed
 	if err != nil {
 		return "", err
 	}
