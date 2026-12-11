@@ -4,9 +4,10 @@
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
-  import { headerFacts, intro } from "./card";
+  import { beadSource, headerFacts, intro } from "./card";
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
+  import { format, parse } from "./route";
   import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
@@ -292,6 +293,24 @@
   </div>
 {/snippet}
 
+{#snippet sourceLine(b: Bead | Detail)}
+  {@const source = beadSource(b)}
+  {#if source}
+    <p class="meta">{#each source.parts as part}
+      {#if part.bead}
+        {@const origin = part.bead}
+        <a href={format({ ...parse(location.hash), bead: { repo, id: origin } })} title={part.title} onclick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          onopen(origin);
+        }}>{part.text}</a>
+      {:else if part.href}
+        <a href={part.href} target="_blank" rel="noreferrer">{part.text}</a>
+      {:else}{part.text}{/if}
+    {/each}</p>
+  {/if}
+{/snippet}
+
 {#snippet dependencies(b: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">)}
   {@const { waitsOn, unlocks } = b}
   {@const chain = chainOf(b, beads)}
@@ -367,6 +386,7 @@
   {#if !view.acts && view.bead}
     {@const b = view.bead}
     <h2 class="name">{b.title}</h2>
+    {@render sourceLine(b)}
     {#if b.signal}<p class="status">{b.signal}</p>{/if}
     {#if b.risks?.length}
       <p class="lede">It asks to:</p>
@@ -396,6 +416,7 @@
     {/if}
   {:else}
     <h2 class="name">{d.title}</h2>
+    {@render sourceLine(d)}
     {#if opening.get || opening.watch}
       <dl class="intro">
         {#if opening.get}<dt>You get</dt><dd>{@html markdown(opening.get, true)}</dd>{/if}

@@ -190,7 +190,7 @@ case " $* " in *" --parent "*) call=children ;; esac
 case "$call" in
   show)
     case "$2" in
-      b-2) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+      b-2) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","dependencies":[{"id":"b-source","dependency_type":"discovered-from"}],"priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
       b-epic) echo '[{"id":"b-epic","title":"New epic","issue_type":"epic","status":"open","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
       *) exit 1 ;;
     esac
@@ -216,6 +216,8 @@ esac
 			t.Setenv("CALLS", calls)
 			seen := &pipeline.BoardBead{
 				ID: "b-2", Parent: c.parent, Epic: c.epic,
+				From:    &pipeline.Ref{ID: "b-source", Title: "Source bead"},
+				FromPR:  "https://github.com/acme/project/pull/349",
 				WaitsOn: []pipeline.Ref{{ID: "b-1", Title: "First"}},
 				Unlocks: []pipeline.Ref{{ID: "b-3", Title: "Third"}},
 			}
@@ -225,6 +227,9 @@ esac
 			}
 			if !slices.Equal(d.WaitsOn, seen.WaitsOn) || !slices.Equal(d.Unlocks, seen.Unlocks) {
 				t.Errorf("links = waitsOn:%+v unlocks:%+v; want the board's", d.WaitsOn, d.Unlocks)
+			}
+			if d.Source != "follow-up" || d.From == nil || *d.From != *seen.From || d.FromPR != seen.FromPR {
+				t.Errorf("source = (%q, %+v, %q); want follow-up with the board's origin", d.Source, d.From, d.FromPR)
 			}
 			if d.Parent == nil || *d.Parent != (pipeline.Ref{ID: "b-epic", Title: c.wantTitle}) {
 				t.Errorf("parent = %+v; want b-epic titled %q", d.Parent, c.wantTitle)
@@ -629,7 +634,7 @@ esac
 
 	wantCalls := []string{
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
-		"list --json --brief -n 0 --status closed",
+		"list --json -n 0 --status closed",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 	}

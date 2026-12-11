@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -108,13 +109,17 @@ type BoardCovered struct {
 
 // BoardBead is a bead as the board shows it.
 type BoardBead struct {
-	ID       string   `json:"id"`
-	Title    string   `json:"title"`
-	Type     string   `json:"type"`
-	Priority int      `json:"priority"`
-	Size     string   `json:"size,omitempty"`
-	Column   string   `json:"column"`
-	Risks    []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Type        string   `json:"type"`
+	Priority    int      `json:"priority"`
+	Source      string   `json:"source,omitempty"`
+	SourceMeans string   `json:"sourceMeans,omitempty"`
+	From        *Ref     `json:"from,omitempty"`
+	FromPR      string   `json:"fromPR,omitempty"`
+	Size        string   `json:"size,omitempty"`
+	Column      string   `json:"column"`
+	Risks       []string `json:"risks,omitempty"` // the lead's words for the risks it names
 	// ToApprove are the lead's words for the risks it names that they have
 	// not approved yet.
 	ToApprove []string `json:"toApprove,omitempty"`
@@ -326,6 +331,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
+	v.setSource(b)
 	if s.PlanEdit != nil {
 		v.planEditConflict = s.PlanEdit.Conflict
 	}
@@ -390,6 +396,48 @@ func unstaged(b *beadtype.Bead, col string) bool {
 	return b.Stage() == "" && col != ColDone && col != ""
 }
 
+const pullRequestURL = `https?://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`
+
+var (
+	originPR          = regexp.MustCompile(`^` + pullRequestURL + `$`)
+	describedOriginPR = regexp.MustCompile(`(?m)^(?:Escaped from |Follow-up from (?:the review of )?)(` + pullRequestURL + `|(?:PR )?#[0-9]+)(?:[ :.,)]|$)`)
+)
+
+func (v *BoardBead) setSource(b *beadtype.Bead) {
+	source := SourceOf(b)
+	for _, entry := range beadtype.Sources {
+		if entry.Name == string(source) {
+			v.Source, v.SourceMeans = entry.Tag, entry.Means
+			break
+		}
+	}
+	for _, dep := range b.Dependencies {
+		if dep.Type == "discovered-from" && dep.DependsOn != "" {
+			v.From = &Ref{ID: dep.DependsOn}
+			break
+		}
+	}
+	if source == beadtype.FollowUp {
+		if match := describedOriginPR.FindStringSubmatch(b.Description); match != nil {
+			v.FromPR = strings.TrimPrefix(match[1], "PR ")
+		}
+	}
+}
+
+func (v *BoardBead) SetOrigin(b *beadtype.Bead) {
+	if v.From == nil || v.From.ID != b.ID {
+		return
+	}
+	v.From = &Ref{ID: b.ID, Title: b.Title}
+	if v.FromPR == "" || strings.HasPrefix(v.FromPR, "#") {
+		s, _, err := LoadState(b)
+		if err == nil && originPR.MatchString(s.PR) &&
+			(v.FromPR == "" || strings.HasSuffix(s.PR, "/"+strings.TrimPrefix(v.FromPR, "#"))) {
+			v.FromPR = s.PR
+		}
+	}
+}
+
 // boardLinks builds the open-bead blocks graph from all: for each open
 // (non-closed, non-epic) bead, the open beads it waits on and the open beads
 // that wait on it.
@@ -451,7 +499,16 @@ func BeadLinks(id string, all []beadtype.Bead) (waitsOn, unlocks []Ref) {
 func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
 	res := slices.Clone(board)
 	open, waitsOn, unlocks := boardLinks(all)
+	byID := make(map[string]*beadtype.Bead, len(all))
+	for i := range all {
+		byID[all[i].ID] = &all[i]
+	}
 	for i := range res {
+		if from := res[i].From; from != nil {
+			if origin := byID[from.ID]; origin != nil {
+				res[i].SetOrigin(origin)
+			}
+		}
 		res[i].WaitsOn = waitsOn[res[i].ID]
 		res[i].Unlocks = unlocks[res[i].ID]
 		if res[i].Created.IsZero() {

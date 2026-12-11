@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Question } from "./api.ts";
-import { cardAct, cardMeta, intro, kind, prLabel, type CardAct } from "./card.ts";
+import { beadSource, cardAct, cardMeta, intro, kind, prLabel, type CardAct } from "./card.ts";
 
 const bead = (over: Partial<Bead> = {}): Bead => ({
   id: "b-1",
@@ -96,4 +96,36 @@ test("cardMeta", async (t) => {
   for (const [name, b, want] of cases) {
     await t.test(name, () => assert.deepEqual(cardMeta(b), want));
   }
+});
+
+test("beadSource uses the server tag and builds the shared origin line", () => {
+  const planned = bead({ source: "planned", sourceMeans: "Planned with the lead through the planner." });
+  assert.deepEqual(beadSource(planned), {
+    tag: "planned",
+    line: planned.sourceMeans,
+    parts: [{ text: planned.sourceMeans }],
+  });
+
+  const fromPR = "https://github.com/acme/project/pull/349";
+  const followUp = bead({
+    source: "follow-up",
+    sourceMeans: "Filed off another bead’s work.",
+    from: { id: "b-origin", title: "Original work" },
+    fromPR,
+  });
+  assert.deepEqual(beadSource(followUp), {
+    tag: "follow-up",
+    line: "Filed off another bead’s work. From #349 (b-origin).",
+    parts: [
+      { text: followUp.sourceMeans },
+      { text: " From " },
+      { text: "#349", href: fromPR },
+      { text: " (" },
+      { text: "b-origin", bead: "b-origin", title: "Original work" },
+      { text: ")" },
+      { text: "." },
+    ],
+  });
+  assert.deepEqual(beadSource({ ...followUp, fromPR: "#349" })?.parts[2], { text: "#349" });
+  assert.equal(beadSource(bead()), undefined);
 });

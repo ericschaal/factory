@@ -30,10 +30,10 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 // once contend and take longer together (BenchmarkBoardRead). Non-closed
 // beads are read in full so the board checks the whole bar and hashes the
 // same content Queue, Approve and guarded Drop compare; closed beads are
-// read in brief for recent Done, epic titles, links and idle goals.
+// read for recent Done, source links, epic titles and idle goals.
 func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context) board.Goals) {
 	open, openErr := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
-	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
+	closed, closedErr := b.BD.ListFull(ctx, beads.StatusClosed, "")
 	read := board.Beads{Err: errors.Join(openErr, closedErr), Line: loadLine(b.Path)}
 	now := time.Now()
 	var all []beads.Bead
@@ -168,6 +168,7 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	} else {
 		d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, open)
 	}
+	b.readOrigin(ctx, &d.BoardBead, seen, open)
 	d.Children = children
 	if dropFailed {
 		d.DropFailed = true
@@ -178,6 +179,27 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		d.PlannerSince = pipeline.PlannerSince(es)
 	}
 	return d, nil
+}
+
+func (b boardRepo) readOrigin(ctx context.Context, card, seen *pipeline.BoardBead, open []beads.Bead) {
+	if card.From == nil {
+		return
+	}
+	id := card.From.ID
+	switch {
+	case seen != nil && seen.From != nil && seen.From.ID == id && seen.From.Title != "":
+		card.From = seen.From
+		if card.FromPR == "" || (strings.HasPrefix(card.FromPR, "#") && strings.HasSuffix(seen.FromPR, "/"+card.FromPR[1:])) {
+			card.FromPR = seen.FromPR
+		}
+	default:
+		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == id })
+		if i >= 0 {
+			card.SetOrigin(&open[i])
+		} else if origin, err := b.BD.Show(ctx, id); err == nil {
+			card.SetOrigin(origin)
+		}
+	}
 }
 
 func (b boardRepo) Comments(ctx context.Context, id string) ([]pipeline.Entry, error) {

@@ -70,3 +70,22 @@ export function prLabel(url: string): string | undefined {
   const number = /^https?:\/\/[^/?#]+\/[^/?#]+\/[^/?#]+\/pull\/(\d+)\/?(?:[?#].*)?$/.exec(url)?.[1];
   return number ? `#${number}` : undefined;
 }
+
+export function beadSource(b: Pick<Bead, "source" | "sourceMeans" | "from" | "fromPR">) {
+  if (!b.source) return undefined;
+  const parts: { text: string; href?: string; bead?: string; title?: string }[] = [
+    { text: b.sourceMeans || b.source },
+  ];
+  const href = b.fromPR;
+  const linkedPR = href && prLabel(href);
+  const pr = linkedPR || (href && /^#\d+$/.test(href) ? href : undefined);
+  if (pr || b.from) parts.push({ text: " From " });
+  if (pr) parts.push(linkedPR ? { text: pr, href } : { text: pr });
+  if (b.from) {
+    if (pr) parts.push({ text: " (" });
+    parts.push({ text: b.from.id, bead: b.from.id, title: b.from.title });
+    if (pr) parts.push({ text: ")" });
+  }
+  if (pr || b.from) parts.push({ text: "." });
+  return { tag: b.source, line: parts.map((p) => p.text).join(""), parts };
+}

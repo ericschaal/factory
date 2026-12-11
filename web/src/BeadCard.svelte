@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Bead } from "./api";
-  import { cardMeta, prLabel } from "./card";
+  import { beadSource, cardMeta, prLabel } from "./card";
   import { dependencyText, relationLabels, stageTracker, waitsOnText, type BeadLookup, type Relation } from "./graph";
   import StageTracker from "./StageTracker.svelte";
   import { label, type Mark } from "./pending";
@@ -45,11 +45,13 @@
   const waits = $derived(waitsOnText(waitsOn, beads));
   const blocked = $derived(waiting && waitsOn.length > 0);
   const meta = $derived(cardMeta(bead));
+  const source = $derived(beadSource(bead));
   const ariaLabel = $derived(
     [
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
       meta.text,
+      source?.line,
       meta.urgent ? "Urgent" : "",
       relation && relationLabels[relation],
       signal,
@@ -86,6 +88,7 @@
   </span>
   <span class="foot">
     <span class="meta">{meta.text}</span>
+    {#if source}<span class="source-tag" title={source.line}>{source.tag}</span>{/if}
     {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
     {#if linePlace}<span class="place">#{linePlace} in line</span>{/if}
     {#if pr && pullNumber}

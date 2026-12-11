@@ -883,3 +883,64 @@ func TestBoardPR(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardSources(t *testing.T) {
+	now := time.Now()
+	const originPR = "https://github.com/acme/project/pull/349"
+	origin := beadtype.Bead{
+		ID: "b-origin", Title: "Original work", Status: beadtype.StatusClosed,
+		Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":1,"pr":"` + originPR + `"}`)},
+	}
+	all := []beadtype.Bead{origin}
+	var cards []BoardBead
+	for _, entry := range beadtype.Sources {
+		b := beadtype.Bead{ID: entry.Name, Labels: []string{beadtype.SourcePrefix + entry.Name}}
+		if entry.Name == beadtype.FollowUp {
+			b.Description = "Follow-up from the review of PR #349: address the finding."
+			b.Dependencies = []beadtype.Dep{{Type: "discovered-from", DependsOn: origin.ID}}
+		}
+		all = append(all, b)
+		cards = append(cards, Board(&b, ColShaping, now))
+	}
+	cards = append(cards, Board(&beadtype.Bead{ID: "unknown"}, ColShaping, now))
+	got := BoardDeps(cards, all)
+	for i, entry := range beadtype.Sources {
+		t.Run(entry.Name, func(t *testing.T) {
+			card := got[i]
+			if card.Source != entry.Tag || card.SourceMeans != entry.Means {
+				t.Errorf("source = (%q, %q), want (%q, %q)", card.Source, card.SourceMeans, entry.Tag, entry.Means)
+			}
+			if entry.Name == beadtype.FollowUp {
+				if want := (Ref{ID: origin.ID, Title: origin.Title}); card.From == nil || *card.From != want || card.FromPR != originPR {
+					t.Errorf("origin = (%+v, %q), want (%+v, %q)", card.From, card.FromPR, want, originPR)
+				}
+			} else if card.From != nil || card.FromPR != "" {
+				t.Errorf("unexpected origin = (%+v, %q)", card.From, card.FromPR)
+			}
+		})
+	}
+	if card := got[len(got)-1]; card.Source != "" || card.SourceMeans != "" || card.From != nil || card.FromPR != "" {
+		t.Errorf("unknown source = (%q, %q, %+v, %q)", card.Source, card.SourceMeans, card.From, card.FromPR)
+	}
+}
+
+func TestDetailFollowUpDescription(t *testing.T) {
+	const originPR = "https://github.com/acme/project/pull/17"
+	for _, tc := range []struct{ name, description, want string }{
+		{"escaped", "Fix a regression.\n\nEscaped from " + originPR + ", merged as abcdef0.", originPR},
+		{"review", "Follow-up from the review of " + originPR + " (b-origin)", originPR},
+		{"number only", "Follow-up from the review of PR #17: Fix the layout.", "#17"},
+		{"unrelated", "Compare with " + originPR, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := beadtype.Bead{
+				ID: "b-found", Description: tc.description,
+				Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: "b-origin"}},
+			}
+			d := Detail(&b, ColShaping, State{PR: "https://github.com/acme/project/pull/19"}, time.Now(), func(string) string { return "" })
+			if d.Source != "follow-up" || d.From == nil || d.From.ID != "b-origin" || d.FromPR != tc.want {
+				t.Errorf("source = (%q, %+v, %q), want follow-up from b-origin with PR %q", d.Source, d.From, d.FromPR, tc.want)
+			}
+		})
+	}
+}

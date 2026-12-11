@@ -255,3 +255,25 @@ for (const initial of [merged, []]) {
     assert.match(history.textContent!, /Could not load comments/);
   });
 }
+
+test("the panel links to the origin bead and PR", async ({ onTestFinished }) => {
+  const fromPR = "https://github.com/acme/project/pull/349";
+  vi.stubGlobal("fetch", (path: string) => Promise.resolve(Response.json(path === detailPath ? {
+    ...detail,
+    source: "follow-up",
+    sourceMeans: "Filed off another bead’s work.",
+    from: { id: "b-origin", title: "Original work" },
+    fromPR,
+  } : [])));
+
+  const { target, close } = openPanel();
+  onTestFinished(close);
+  await setImmediate();
+  await tick();
+  const links = [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")];
+  assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [
+    ["#349", fromPR],
+    ["b-origin", "#key=&bead=app/b-origin"],
+  ]);
+  assert.equal(links[0].parentElement?.textContent?.trim(), "Filed off another bead’s work. From #349 (b-origin).");
+});
