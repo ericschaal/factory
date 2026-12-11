@@ -1,0 +1,66 @@
+diff --git a/cli/history.go b/cli/history.go
+index 5d1e2a0..8c4f7b1 100644
+--- a/cli/history.go
++++ b/cli/history.go
+@@ -5,11 +5,24 @@ import (
+ 	"strings"
+ )
+ 
+-// History lists the runs, newest first, one per line.
++// History lists the runs, newest first, one per line: only those with
++// --status S when given.
+ func History(args []string, runs []Run) (string, error) {
++	status := ""
++	for i := 0; i < len(args); i++ {
++		switch a := args[i]; {
++		case a == "--status" && i+1 < len(args):
++			i++
++			status = args[i]
++		case strings.HasPrefix(a, "-"):
++			return "", fmt.Errorf("unknown flag %s", a)
++		}
++	}
+ 	var b strings.Builder
+ 	for i := len(runs) - 1; i >= 0; i-- {
+ 		r := runs[i]
++		if status != "" && r.Status != status {
++			continue
++		}
+ 		fmt.Fprintf(&b, "%s  %-6s  %s  %ds\n", r.ID, r.Status, r.Started.Format("2006-01-02 15:04"), r.Seconds)
+ 	}
+ 	return b.String(), nil
+diff --git a/cli/history_test.go b/cli/history_test.go
+new file mode 100644
+index 0000000..4a7e2c3
+--- /dev/null
++++ b/cli/history_test.go
+@@ -0,0 +1,29 @@
++package cli
++
++import (
++	"strings"
++	"testing"
++	"time"
++)
++
++func runs() []Run {
++	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
++	return []Run{
++		{ID: "r1", Status: "ok", Started: at, Seconds: 3},
++		{ID: "r2", Status: "failed", Started: at.Add(time.Hour), Seconds: 5},
++		{ID: "r3", Status: "ok", Started: at.Add(2 * time.Hour), Seconds: 4},
++	}
++}
++
++func TestHistoryStatus(t *testing.T) {
++	out, err := History([]string{"--status", "ok"}, runs())
++	if err != nil || strings.Contains(out, "r2") || !strings.HasPrefix(out, "r3") || !strings.Contains(out, "r1") {
++		t.Errorf("History --status ok = %q, %v", out, err)
++	}
++}
++
++func TestHistoryUnknownFlag(t *testing.T) {
++	if _, err := History([]string{"--nope"}, runs()); err == nil {
++		t.Error("an unknown flag was taken")
++	}
++}
