@@ -15,7 +15,9 @@ async function openPanel(t: TestContext, fields: Partial<Detail>) {
   };
   let reads = 0;
   let respond = () => Promise.resolve(Response.json(detail));
-  t.mock.method(globalThis, "fetch", async () => {
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path.startsWith("/api/bead/comments?")) return Response.json([]);
+    assert.match(path, /^\/api\/bead\?/);
     reads++;
     return respond();
   });

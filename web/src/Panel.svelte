@@ -3,14 +3,14 @@
   import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
-  import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { headerFacts, intro } from "./card";
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
   let {
@@ -50,26 +50,61 @@
   const cardProgress = $derived(cardPending === "send" ? "Sending answer…" : cardPending ? label({ act: cardPending }).text : "");
   let refused = $state("");
 
-  let reads = 0;
-  let shownRead = 0;
-  let dropRead = $state(0);
+  let dropNeedsRefresh = $state(false);
+  let mergedHistory = $state<Entry[] | null>(null);
+  let commentsState = $state<"loading" | "loaded" | "failed" | "retrying">("loading");
+  const history = $derived(
+    (commentsState === "failed" || commentsState === "retrying" ? d?.history : mergedHistory ?? d?.history) ?? []
+  );
+  const loadingHistory = $derived(commentsState === "retrying" || (mergedHistory === null && commentsState === "loading"));
+
+  let request: AbortController | undefined;
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    request?.abort();
+  });
+
+  async function readComments(signal: AbortSignal, pending: "loading" | "retrying" = "loading") {
+    commentsState = pending;
+    try {
+      const entries = await comments(repo, id, signal);
+      if (signal.aborted) return;
+      mergedHistory = entries;
+      commentsState = "loaded";
+    } catch {
+      if (!signal.aborted) commentsState = "failed";
+    }
+  }
+
+  function retryComments() {
+    if (request && !reading && commentsState === "failed") void readComments(request.signal, "retrying");
+  }
+
   async function read() {
-    const n = ++reads;
+    if (closed) return;
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
     reading = true;
     if (!d) failed = "";
     try {
-      const x = await bead(repo, id);
-      if (n < shownRead) return;
-      shownRead = n;
+      const x = await bead(repo, id, signal);
+      if (signal.aborted) return;
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
-      if (n >= dropRead) dropRead = 0;
+      dropNeedsRefresh = false;
       failed = "";
+      // Wait for details before issuing another bd read against embedded Dolt.
+      void readComments(signal);
     } catch (e) {
-      if (n === reads) failed = String(e);
+      if (!signal.aborted) {
+        failed = String(e);
+        if (commentsState === "loading" || commentsState === "retrying") commentsState = "failed";
+      }
     } finally {
-      if (n === reads) reading = false;
+      if (!signal.aborted) reading = false;
     }
   }
 
@@ -80,7 +115,7 @@
     const answered = previousCardMove !== null && cardPending === null && (!mark || !("refused" in mark));
     const clearedDrop = previousCardMove === "drop" && !mark;
     previousCardMove = cardPending;
-    if (clearedDrop) dropRead = reads + 1;
+    if (clearedDrop) dropNeedsRefresh = true;
     if (answered && !clearedDrop) {
       refused = "";
       untrack(reset);
@@ -118,7 +153,7 @@
   // The controls wait for the move only: the bead is read again, and the
   // board shows the move, in the background.
   async function act(what: Act | "retry" | "parkPlan", move: () => Promise<Result>) {
-    if (busy || (what === "drop" && dropRead)) return;
+    if (busy || (what === "drop" && dropNeedsRefresh)) return;
     pending = what;
     refused = "";
     onmove({ act: what === "retry" ? "send" : what === "parkPlan" ? "later" : what });
@@ -222,7 +257,7 @@
     message={`This drops “${bead.title}” and stops all work on it.`}
     label={what === "deny" ? "Deny" : "Drop bead"}
     loading={shownPending === what}
-    disabled={busy || (what === "drop" && dropRead !== 0)}
+    disabled={busy || (what === "drop" && dropNeedsRefresh)}
     error={refused}
     onconfirm={() => act(what, () => drop(repo, bead))}
     oncancel={() => { confirming = null; refused = ""; }}
@@ -470,11 +505,17 @@
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
       </details>
     {/if}
-    {#if d.history?.length}
+    {#if history.length || loadingHistory || commentsState === "failed"}
       <details class="fold">
-        <summary>History <span class="count">{d.history.length}</span></summary>
+        <summary>History <span class="count">{history.length}</span></summary>
+        {#if loadingHistory}
+          <p>Loading comments…</p>
+        {:else if commentsState === "failed"}
+          <p class="bad">Could not load comments.</p>
+          <Button variant="secondary" disabled={reading} onclick={retryComments}>Retry comments</Button>
+        {/if}
         <ol class="history">
-          {#each d.history as e, i (i)}
+          {#each history as e, i (i)}
             <li>
               <span class="what">{e.what === "comment" ? e.who || "Comment" : e.what}</span>
               <span class="time">{when(e.time)}</span>
@@ -494,7 +535,7 @@
         {#if confirming === "drop"}
           {@render dropConfirm("drop", d)}
         {:else if !confirming}
-          <Button variant="quiet" bind:element={dropButton} disabled={busy || dropRead !== 0} onclick={() => askToDrop("drop")}>Drop this bead</Button>
+          <Button variant="quiet" bind:element={dropButton} disabled={busy || dropNeedsRefresh} onclick={() => askToDrop("drop")}>Drop this bead</Button>
         {/if}
       </div>
     {/if}
