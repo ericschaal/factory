@@ -442,6 +442,36 @@ func TestE2EMigrateLater(t *testing.T) {
 	}
 }
 
+// A closed bead left with set-aside and no factory state loses only the
+// label at the migration, and stays readable: no state is written for it.
+func TestE2EMigrateLaterClosedWithoutState(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Closed while set aside", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.SetAside}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, id, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := migrateLater(h.ctx, h.r); err != nil || n != 1 {
+		t.Fatalf("migrateLater = %d, %v; want 1 rewrite", n, err)
+	}
+	b := h.show(id)
+	if b.Status != beads.StatusClosed || b.Has(beads.SetAside) {
+		t.Fatalf("migrated: %s %v; want closed without set-aside", b.Status, b.Labels)
+	}
+	s, err := h.r.state(h.ctx, b)
+	if err != nil {
+		t.Fatalf("state after the migration: %v", err)
+	}
+	if _, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b, State: s}); err != nil {
+		t.Errorf("migrated: %v", err)
+	}
+}
+
 // A replan the lead asked for on a ready bead in Later, before the table,
 // kept it deferred and ready: taking it back still leaves it in Later.
 func TestE2ECancelReplanOfReadyDeferredBead(t *testing.T) {
