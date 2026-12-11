@@ -6,6 +6,7 @@
 - Head under review: 4f2a9c1e8b7d6a5f3e2c1b0a9d8e7f6c5b4a3921, on base main. It is checked out in the working directory /work/repo, on a branch of its own.
 - CI: every required check passed at the head (go).
 - The PR's diff against its base is `pr.diff`, next to this brief.
+- Your CLI's built-in code review has reviewed the changes from the PR's base to the head. Its report is `review-report`, next to this brief.
 
 ## Bead
 

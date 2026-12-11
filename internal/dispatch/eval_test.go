@@ -229,11 +229,18 @@ func TestEvalCases(t *testing.T) {
 	}
 	for _, dir := range evalCaseDirs(t) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
-			if _, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil}); err != nil {
-				t.Error(err)
+			p, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil})
+			if err != nil {
+				t.Fatal(err)
 			}
 			if _, err := os.Stat(filepath.Join(dir, "brief.md")); err != nil {
 				t.Error(err)
+			}
+			// A review runs after the built-in review, whose report its brief names.
+			if p.c.Skill == "review-pr" {
+				if _, err := os.Stat(filepath.Join(dir, "review-report")); err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}

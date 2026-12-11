@@ -144,6 +144,9 @@ func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, prompt string, brief
 	}
 	s := agent.Spec{Dir: j.workdir(), Prompt: prompt,
 		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(), PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
+	if rj, ok := j.(interface{ reviewFrom() string }); ok {
+		s.Review = rj.reviewFrom()
+	}
 	err := d.prepareSpec(ctx, r, lr.id, ws, lr.start.Model, &s, j.inputs())
 	return s, err
 }

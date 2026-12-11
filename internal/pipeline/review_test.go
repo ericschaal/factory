@@ -168,45 +168,6 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
 	}
 }
 
-func TestMergeFollowups(t *testing.T) {
-	fs := []contract.Followup{
-		{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "no lines: index out of range", Commit: "abcdef1"},
-		{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call", Commit: "abcdef1"},
-	}
-	ms := []Merged{{Commit: "abcdef1234", PR: "pr/1"}}
-	cases := []struct {
-		name string
-		h    []Event
-		want []string // title:type:status:escaped-from
-	}{
-		{"no merge review", hist(reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1})), nil},
-		{"bug open, improvement deferred", hist(
-			reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1}),
-			reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "merge", Round: 2, Followups: fs}),
-		), []string{"Empty input panics:bug::pr/1", "Cache the thing:task:deferred:"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			var got []string
-			for _, f := range MergeFollowups(fold(c.h...), "f-1", prURL, ms) {
-				s, from := f.Spec, ""
-				if f.Escape != nil {
-					from = f.Escape.PR
-				}
-				got = append(got, s.Title+":"+s.Type+":"+s.Status+":"+from)
-				if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
-					t.Errorf("spec %+v", s)
-				}
-			}
-			if strings.Join(got, ",") != strings.Join(c.want, ",") {
-				t.Errorf("got %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
-// A merge verdict whose change carries a risk the bead was not allowed asks
-// the lead, keeping the merge verdict so Approve needs no second review.
 func TestDecideReviewNewRisks(t *testing.T) {
 	in := contract.ReviewInput{Round: 1, MaxRounds: 3, Allowed: []string{"dependency"}}
 	for _, c := range []struct {

@@ -207,7 +207,7 @@ func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) b
 }
 
 // postMerge closes out a merged bead: files the beads its state holds to
-// file and the merge review's follow-ups, removes the workspace and branch,
+// file, removes the workspace and branch,
 // closes the bead; the tick closes its epic (closeDoneEpics). Each step can
 // run twice; the bead is closed last so a tick that dies halfway is finished
 // by the next one.
@@ -218,49 +218,12 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		sha = pr.MergeCommit.Oid
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
-	var followups []pipeline.ToFile
-	if len(v.State.Followups) > 0 {
-		followups = pipeline.MergeFollowups(v.State, b.ID, pr.URL, d.mergedPRs(r))
-	}
-	n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
-	if k := len(followups); k == 1 {
-		n.Line = "1 follow-up filed."
-	} else if k > 1 {
-		n.Line = fmt.Sprintf("%d follow-ups filed.", k)
-	}
-	d.noticeOnce(ctx, r, ev, n)
+	d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL})
 
 	var filed bool
 	if v.State, filed = d.fileFound(ctx, r, v); !filed {
 		return // the bead stays open, so a later tick files them
 	}
-	if len(followups) > 0 {
-		existing := map[string]bool{}
-		if all, err := r.BD.List(ctx, beads.StatusAll, ""); err == nil {
-			for _, x := range all {
-				existing[x.Title] = true
-			}
-		} else {
-			// Cannot check for duplicates; try again next tick.
-			d.logf("%s %s: follow-ups: list beads: %v", r.Name, b.ID, err)
-			return
-		}
-		for _, f := range followups {
-			if existing[f.Spec.Title] {
-				continue
-			}
-			id, err := r.BD.File(ctx, actorDispatcher, f.Spec)
-			if err != nil {
-				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Spec.Title, err)
-				return
-			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: f.Spec.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
-			if f.Escape != nil {
-				_ = r.Log.Add(pipeline.EscapeEvent(id, f.Spec.Title, *f.Escape))
-			}
-		}
-	}
-
 	if err := d.removeBead(ctx, r, b.ID, pr.HeadRefName); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}

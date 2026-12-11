@@ -33,6 +33,7 @@ func (j *reviewJob) mode() string             { return contract.ModeReview }
 func (j *reviewJob) workdir() string          { return j.In.Worktree }
 func (j *reviewJob) schema() string           { return reviewSchema }
 func (j *reviewJob) workspace(r *Repo) string { return reviewWS(r, j.In.Bead.ID) }
+func (j *reviewJob) reviewFrom() string       { return j.In.From }
 func (j *reviewJob) inputs() []string {
 	if j.In.LastReviewed != "" {
 		return []string{"brief.md", "pr.diff", "since.diff"}
@@ -113,6 +114,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		Goal:      brief.Goal(pipeline.GoalOf(b)),
 		Covered:   pipeline.CoveredRisks(b, s),
 		Limit:     d.Timeout,
+		From:      from,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {
@@ -132,7 +134,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		if sinceDiff, err = r.Git.Diff(ctx, since, head); err != nil {
 			return nil, nil, err
 		}
-		in.LastReviewed = rh.LastReviewed
+		in.LastReviewed, in.From = rh.LastReviewed, since
 	}
 	files := map[string]string{"brief.md": in.Brief(), "pr.diff": prDiff}
 	if in.LastReviewed != "" {
