@@ -20,6 +20,30 @@ func stateMeta(s State) map[string]json.RawMessage {
 	return map[string]json.RawMessage{beadtype.MetaKey: raw}
 }
 
+func TestTouchable(t *testing.T) {
+	failed := stateMeta(State{ReplanFailed: "no plan"})
+	for _, tc := range []struct {
+		name string
+		bead beadtype.Bead
+		want bool
+	}{
+		{name: "open", bead: beadtype.Bead{Status: beadtype.StatusOpen}, want: true},
+		{name: "later", bead: beadtype.Bead{Status: beadtype.StatusDeferred}, want: true},
+		{name: "made-ready-by-the-planner", bead: beadtype.Bead{Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready}}, want: true},
+		{name: "shaped", bead: beadtype.Bead{Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready, Refined}}},
+		{name: "replan-failed", bead: beadtype.Bead{Status: beadtype.StatusOpen, Metadata: failed}},
+		{name: "replan-failed-in-later", bead: beadtype.Bead{Status: beadtype.StatusDeferred, Metadata: failed}},
+		{name: "replan-failed-on-a-ready-bead", bead: beadtype.Bead{Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready}, Metadata: failed}},
+		{name: "replan-failed-on-a-ready-bead-in-later", bead: beadtype.Bead{Status: beadtype.StatusDeferred, Labels: []string{beadtype.Ready}, Metadata: failed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := touchable(&tc.bead); got != tc.want {
+				t.Errorf("touchable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBacklog(t *testing.T) {
 	followUp := []beadtype.Dep{{DependsOn: "x-1", Type: "discovered-from"}}
 	all := []beadtype.Bead{

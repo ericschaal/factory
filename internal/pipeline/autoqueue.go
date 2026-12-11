@@ -19,6 +19,10 @@ import (
 // at once (Requested), past its turn, like any Queue it.
 const QueueRequest = "queue-request"
 
+// RequestCleared ends the event detail of a refinement move that took the
+// lead's queue request off its bead.
+const RequestCleared = " (the queue request was cleared)"
+
 // SetAsideRemoves are the labels setting Backlog bead b aside takes off: it
 // leaves the planner and refinement, and the lead's request on it ends. A
 // requested bead refinement shaped with a risk the lead has not approved
