@@ -3,7 +3,7 @@
   import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
-  import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { headerFacts, intro } from "./card";
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
@@ -45,13 +45,44 @@
   const busy = $derived(pending !== null);
   let refused = $state("");
 
-  // The read the panel waits for, and the board revision it started at. A
-  // newer read, or closing the panel, aborts it silently; one past its
-  // deadline aborts with an error the panel shows.
-  let active: AbortController | null = null;
+  let mergedHistory = $state<Entry[] | null>(null);
+  let commentsState = $state<"loading" | "loaded" | "failed" | "retrying">("loading");
+  const history = $derived(
+    (commentsState === "failed" || commentsState === "retrying" ? d?.history : mergedHistory ?? d?.history) ?? []
+  );
+  const loadingHistory = $derived(commentsState === "retrying" || (mergedHistory === null && commentsState === "loading"));
+
+  // The latest read, which its comments share, and the board revision it
+  // started at. A newer read, or closing the panel, aborts it silently; one
+  // past its deadline aborts with an error the panel shows.
+  let active: AbortController | undefined;
   let activeFor = "";
-  let destroyed = false;
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    const c = active;
+    active = undefined;
+    c?.abort();
+  });
+
+  async function readComments(signal: AbortSignal, pending: "loading" | "retrying" = "loading") {
+    commentsState = pending;
+    try {
+      const entries = await comments(repo, id, signal);
+      if (signal.aborted) return;
+      mergedHistory = entries;
+      commentsState = "loaded";
+    } catch {
+      if (!signal.aborted) commentsState = "failed";
+    }
+  }
+
+  function retryComments() {
+    if (active && !active.signal.aborted && !reading && commentsState === "failed") void readComments(active.signal, "retrying");
+  }
+
   async function read() {
+    if (closed) return;
     active?.abort();
     const mine = new AbortController();
     active = mine;
@@ -66,28 +97,23 @@
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
       failed = "";
+      // Wait for details before issuing another bd read against embedded Dolt.
+      void readComments(mine.signal);
     } catch (e) {
-      if (active === mine) failed = String(mine.signal.aborted ? mine.signal.reason : e);
+      if (active === mine) {
+        failed = String(mine.signal.aborted ? mine.signal.reason : e);
+        if (commentsState === "loading" || commentsState === "retrying") commentsState = "failed";
+      }
     } finally {
       clearTimeout(deadline);
-      if (active === mine) {
-        active = null;
-        reading = false;
-      }
+      if (active === mine) reading = false;
     }
   }
-
-  onDestroy(() => {
-    destroyed = true;
-    const c = active;
-    active = null;
-    c?.abort();
-  });
 
   const view = $derived(shown(d, onBoard));
 
   $effect(() => {
-    if (rereads(untrack(() => d), onBoard, active ? activeFor : null)) untrack(read);
+    if (rereads(untrack(() => d), onBoard, untrack(() => reading) ? activeFor : null)) untrack(read);
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -137,11 +163,11 @@
     if (res.error) {
       refused = res.error;
       onsaid(refused, true);
-      if (res.stale && !destroyed) read();
+      if (res.stale) read();
     } else {
       onsaid(res.message ?? "", false);
       reset();
-      if (!destroyed) read();
+      read();
     }
     pending = null;
   }
@@ -464,11 +490,17 @@
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
       </details>
     {/if}
-    {#if d.history?.length}
+    {#if history.length || loadingHistory || commentsState === "failed"}
       <details class="fold">
-        <summary>History <span class="count">{d.history.length}</span></summary>
+        <summary>History <span class="count">{history.length}</span></summary>
+        {#if loadingHistory}
+          <p>Loading comments…</p>
+        {:else if commentsState === "failed"}
+          <p class="bad">Could not load comments.</p>
+          <Button variant="secondary" disabled={reading} onclick={retryComments}>Retry comments</Button>
+        {/if}
         <ol class="history">
-          {#each d.history as e, i (i)}
+          {#each history as e, i (i)}
             <li>
               <span class="what">{e.what === "comment" ? e.who || "Comment" : e.what}</span>
               <span class="time">{when(e.time)}</span>

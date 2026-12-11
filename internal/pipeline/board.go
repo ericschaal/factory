@@ -49,6 +49,10 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 		return ""
 	case b.Status == beadtype.StatusClosed:
 		return ColDone
+	case s.PlanEdit != nil && s.PlanEdit.Conflict != "":
+		return ColNeedsYou
+	case b.Has(PlanEditPending):
+		return ColShaping
 	}
 	switch b.Stage() {
 	case "":
@@ -185,6 +189,8 @@ type BoardBead struct {
 	Question *BoardQuestion `json:"question,omitempty"`
 	// Illegal is why its labels and status are a state no move makes.
 	Illegal string `json:"-"`
+
+	planEditConflict string
 }
 
 // The stages of a Building bead.
@@ -253,6 +259,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return v.Illegal, ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
+	case v.planEditConflict != "":
+		return "Plan edit conflict · " + v.planEditConflict, ToneAlarm, true
+	case b.Has(PlanEditPending):
+		return "Applying plan edit", ToneQuiet, false
 	case v.Waiting:
 		return "Answer needed", ToneAlarm, true
 	case v.ReplanFailed != "":
@@ -316,6 +326,9 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
+	if s.PlanEdit != nil {
+		v.planEditConflict = s.PlanEdit.Conflict
+	}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, c := range CoveredRisks(b, s) {
 		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))
@@ -575,6 +588,8 @@ func boardQuestion(q contract.Question) BoardQuestion {
 // is planned through its beads.
 func Replannable(b *beadtype.Bead) error {
 	switch {
+	case b.Has(PlanEditPending):
+		return errPlanEditPending
 	case b.Type == "epic":
 		return errors.New("an epic is planned through its beads")
 	case b.Status == beadtype.StatusClosed:
