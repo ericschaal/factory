@@ -238,3 +238,22 @@ func TestDecideReviewCoveredRisks(t *testing.T) {
 		})
 	}
 }
+
+func TestReReviewFrom(t *testing.T) {
+	for name, c := range map[string]struct {
+		changed, ancestor, mergedBase bool
+		want                          string
+	}{
+		"unchanged":         {ancestor: true, want: ""},
+		"new commits":       {changed: true, ancestor: true, want: "reviewed"},
+		"force-pushed":      {changed: true, want: "base"},
+		"merged its base":   {changed: true, ancestor: true, mergedBase: true, want: "base"},
+		"unchanged, merged": {ancestor: true, mergedBase: true, want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := ReReviewFrom("reviewed", "base", c.changed, c.ancestor, c.mergedBase); got != c.want {
+				t.Errorf("ReReviewFrom = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

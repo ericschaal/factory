@@ -141,3 +141,20 @@ func RiskQuestion(risks []string) *contract.Question {
 		Why:  "the review found nothing else to change.",
 	}
 }
+
+// ReReviewFrom is the commit a re-review's built-in review starts from: none
+// when the PR has not changed since the last reviewed head, so there is
+// nothing new for it; that head when the PR still builds on it and has
+// merged nothing from its base since; else prBase, the PR's base, so that a
+// force-push or a merge from the base, whose changes are not the PR's, has
+// the whole PR reviewed. The built-in takes a commit, never the tree the
+// re-review's own diff starts from.
+func ReReviewFrom(reviewed, prBase string, changed, ancestor, mergedBase bool) string {
+	switch {
+	case !changed:
+		return ""
+	case !ancestor || mergedBase:
+		return prBase
+	}
+	return reviewed
+}
