@@ -17,7 +17,9 @@
 //
 // An embedded struct adds its fields to the object, as in encoding/json. A
 // type that implements Typed gives its own schema, so values and words many
-// fields share are defined once; a field's tags still constrain it.
+// fields share are defined once; a field's tags still constrain it. A Typed
+// type may return a Union, an object that is one of several shapes, so the
+// schema itself says which fields go with which kind.
 package schema
 
 import (
@@ -74,6 +76,32 @@ func build(t reflect.Type) map[string]any {
 		return map[string]any{"type": "boolean"}
 	}
 	panic(fmt.Sprintf("schema: unsupported type %s", t))
+}
+
+// Variant is one shape of a Union: the value its tag property takes, and the
+// struct whose fields the shape holds besides the tag.
+type Variant struct {
+	Tag    string
+	Fields reflect.Type
+}
+
+// Union is the schema of an object that is exactly one of variants, told
+// apart by the string property tag. Each variant is a closed object that
+// requires tag, set to its own value, and its own fields. It goes below the
+// result's top level: Claude refuses a schema whose root is a union.
+func Union(tag string, variants ...Variant) map[string]any {
+	shapes := make([]any, len(variants))
+	for i, v := range variants {
+		s := build(v.Fields)
+		props := s["properties"].(map[string]any)
+		if _, ok := props[tag]; ok {
+			panic(fmt.Sprintf("schema: variant %s already has a %q field", v.Tag, tag))
+		}
+		props[tag] = map[string]any{"type": "string", "enum": []string{v.Tag}}
+		s["required"] = append([]string{tag}, s["required"].([]string)...)
+		shapes[i] = s
+	}
+	return map[string]any{"anyOf": shapes}
 }
 
 type field struct {
@@ -179,6 +207,10 @@ type Errors []string
 func (e Errors) Error() string { return strings.Join(e, "\n") }
 
 func check(s map[string]any, v any, path string, errs *Errors) {
+	if shapes, ok := s["anyOf"].([]any); ok {
+		checkUnion(shapes, v, path, errs)
+		return
+	}
 	switch s["type"] {
 	case "object":
 		checkObject(s, v, path, errs)
@@ -225,6 +257,38 @@ func checkObject(s map[string]any, v any, path string, errs *Errors) {
 		}
 		check(ps.(map[string]any), obj[k], path+"/"+k, errs)
 	}
+}
+
+// checkUnion passes v when it matches one of shapes. Otherwise it reports
+// the errors of the shape whose tag v names, so an agent sees what that kind
+// needs, or the tags v may take when it names none.
+func checkUnion(shapes []any, v any, path string, errs *Errors) {
+	var tags []string
+	for _, sh := range shapes {
+		s := sh.(map[string]any)
+		var shapeErrs Errors
+		check(s, v, path, &shapeErrs)
+		if len(shapeErrs) == 0 {
+			return
+		}
+		tag, value := unionTag(s)
+		tags = append(tags, value)
+		if obj, ok := v.(map[string]any); ok && obj[tag] == value {
+			*errs = append(*errs, shapeErrs...)
+			return
+		}
+	}
+	reporter(path, errs)("must be one of its kinds: %s", strings.Join(tags, ", "))
+}
+
+// unionTag is the tag property of one Union shape and the value it requires.
+func unionTag(s map[string]any) (tag, value string) {
+	for k, p := range s["properties"].(map[string]any) {
+		if e, ok := p.(map[string]any)["enum"].([]string); ok && len(e) == 1 && s["required"].([]string)[0] == k {
+			return k, e[0]
+		}
+	}
+	panic("schema: a union shape without its tag")
 }
 
 func checkArray(s map[string]any, v any, path string, errs *Errors) {
