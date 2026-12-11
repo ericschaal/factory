@@ -28,6 +28,20 @@ export function shown(d: Detail | null, onBoard: Bead | undefined): Shown {
   return { bead: onBoard ?? null, acts: false };
 }
 
+export type Links = Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">;
+
+// The dependency links the panel shows: the board's latest entry has them as
+// they are now, since a blocker can close without the bead itself changing;
+// the read has them for a bead the board does not show.
+export function links(d: Detail, onBoard: Bead | undefined): Links {
+  const src = onBoard ?? d;
+  return { id: d.id, title: d.title, waitsOn: src.waitsOn, unlocks: src.unlocks };
+}
+
+// How long a read of the bead may take before the panel gives up on it and
+// offers Retry.
+export const readDeadline = 20_000;
+
 // The heading and lede of the panel's Queue it section: a bead that adopts a
 // branch, one refinement shapes first, one the lead set aside, a shaped one
 // that joins the queue on its turn, or one that meets the bar but waits for

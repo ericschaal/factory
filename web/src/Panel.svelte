@@ -8,7 +8,7 @@
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
-  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown } from "./panel";
+  import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import type { Act, Step } from "./pending";
   import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
@@ -46,7 +46,8 @@
   let refused = $state("");
 
   // The read the panel waits for, and the board revision it started at. A
-  // newer read, or closing the panel, aborts it.
+  // newer read, or closing the panel, aborts it silently; one past its
+  // deadline aborts with an error the panel shows.
   let active: AbortController | null = null;
   let activeFor = "";
   let destroyed = false;
@@ -57,6 +58,7 @@
     activeFor = revision(untrack(() => onBoard));
     reading = true;
     if (!d) failed = "";
+    const deadline = setTimeout(() => mine.abort(new Error(`no answer in ${readDeadline / 1000}s`)), readDeadline);
     try {
       const x = await bead(repo, id, mine.signal);
       if (active !== mine) return;
@@ -65,8 +67,9 @@
       d = x;
       failed = "";
     } catch (e) {
-      if (active === mine) failed = String(e);
+      if (active === mine) failed = String(mine.signal.aborted ? mine.signal.reason : e);
     } finally {
+      clearTimeout(deadline);
       if (active === mine) {
         active = null;
         reading = false;
@@ -240,7 +243,7 @@
   </div>
 {/snippet}
 
-{#snippet dependencies(b: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">)}
+{#snippet dependencies(b: Links)}
   {@const { waitsOn, unlocks } = b}
   {@const chain = chainOf(b, beads)}
   {#if waitsOn?.length}
@@ -450,7 +453,7 @@
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {@render dependencies(d)}
+    {@render dependencies(links(d, onBoard))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
-import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown, type Escape, type Shown } from "./panel.ts";
+import { escapeKey, links, plannerForm, queueBesidePlanner, queueCopy, rereads, revision, shown, type Escape, type Shown } from "./panel.ts";
 import { headerFacts } from "./card.ts";
 
 const base = {
@@ -100,5 +100,16 @@ test("escapeKey", async (t) => {
   ];
   for (const [name, inTextField, busy, repeat, want] of cases) {
     await t.test(name, () => assert.equal(escapeKey(inTextField, busy, repeat), want));
+  }
+});
+
+test("links", async (t) => {
+  const x = { id: "x", title: "X" };
+  const cases: [string, Detail, Bead | undefined, Pick<Bead, "waitsOn" | "unlocks">][] = [
+    ["the board's entry wins", { ...detail, waitsOn: [x] }, onBoard({ unlocks: [x] }), { waitsOn: undefined, unlocks: [x] }],
+    ["off the board, the read's", { ...detail, waitsOn: [x] }, undefined, { waitsOn: [x], unlocks: undefined }],
+  ];
+  for (const [name, d, b, want] of cases) {
+    await t.test(name, () => assert.deepEqual(links(d, b), { id: d.id, title: d.title, ...want }));
   }
 });

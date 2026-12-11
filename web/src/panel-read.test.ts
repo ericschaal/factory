@@ -3,6 +3,7 @@ import { test, type TestContext } from "node:test";
 import { window } from "./dom.ts";
 import type { Bead, Detail } from "./api.ts";
 import type { Step } from "./pending.ts";
+import { readDeadline } from "./panel.ts";
 
 const { flushSync, mount, tick, unmount } = await import("svelte");
 const { default: PanelHarness } = await import("./PanelHarness.svelte");
@@ -25,7 +26,7 @@ function fakeFetch(t: TestContext) {
   t.mock.method(globalThis, "fetch", (path: string, init: RequestInit = {}) =>
     new Promise<Response>((resolve, reject) => {
       const signal = init.signal ?? undefined;
-      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      signal?.addEventListener("abort", () => reject(signal.reason));
       calls.push({ path, method: init.method ?? "GET", signal, answer: resolve });
     }),
   );
@@ -84,6 +85,70 @@ test("closing or switching away aborts the panel's read, and the next panel load
   assert.equal(third.signal?.aborted, true);
   await settle();
   assert.equal(document.querySelector("aside"), null);
+});
+
+test("snapshots of the same revision let the first read finish", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  h.refresh(entry("a", { signal: "Queued" }));
+  flushSync();
+  h.refresh(entry("a", { epic: "E" }));
+  flushSync();
+  assert.equal(reads().length, 1);
+  assert.equal(reads()[0].signal?.aborted, false);
+
+  reads()[0].answer(Response.json(detail("a")));
+  await settle();
+  assert.match(text(), /About a/);
+  assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "false");
+  assert.equal(reads().length, 1);
+});
+
+test("the panel shows dependency links from the board's latest entry", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+  const blocker = { id: "x", title: "Blocker" };
+
+  h.open("a", entry("a", { waitsOn: [blocker] }));
+  flushSync();
+  // The blocker closes: the board drops the link, the bead's revision stays.
+  h.refresh(entry("a"));
+  flushSync();
+  assert.equal(reads().length, 1);
+  reads()[0].answer(Response.json(detail("a", { waitsOn: [blocker] })));
+  await settle();
+  assert.match(text(), /About a/);
+  assert.doesNotMatch(text(), /Blocker/);
+
+  // Off the board, the read's links show.
+  h.refresh(undefined);
+  await settle();
+  assert.match(text(), /Blocker/);
+});
+
+test("a read past its deadline shows an error, and Retry recovers", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  h.open("a", entry("a"));
+  flushSync();
+  t.mock.timers.tick(readDeadline);
+  t.mock.timers.reset();
+  assert.equal(reads()[0].signal?.aborted, true);
+  await settle();
+  assert.equal(alert(), `Could not read a: Error: no answer in ${readDeadline / 1000}s`);
+
+  document.querySelector<HTMLButtonElement>(".read-error button")!.click();
+  flushSync();
+  assert.equal(reads().length, 2);
+  reads()[1].answer(Response.json(detail("a")));
+  await settle();
+  assert.equal(alert(), "");
+  assert.match(text(), /About a/);
 });
 
 test("a newer read aborts the old one, whose abort changes nothing", async (t) => {
