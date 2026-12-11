@@ -42,6 +42,8 @@ type Repo interface {
 	// nil when the board holds no read of it: its links and its epic's
 	// title may come from there rather than from a fresh read.
 	Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error)
+	// Comments returns History with the bead's comments merged into its events.
+	Comments(ctx context.Context, id string) ([]pipeline.Entry, error)
 	// Answer answers question qid of a bead waiting on the lead: with an
 	// option (choice is its letter or "ok"), or else with text.
 	Answer(ctx context.Context, id, qid, choice, text string) (string, error)
@@ -146,6 +148,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
 	mux.HandleFunc("POST /api/drop-many", s.keyed(s.posted(s.dropMany)))
 	mux.HandleFunc("GET /api/bead", s.keyed(s.bead))
+	mux.HandleFunc("GET /api/bead/comments", s.keyed(s.comments))
 	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
 	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
 	mux.HandleFunc("POST /api/takeback", s.keyed(s.posted(s.takeBack)))
@@ -635,22 +638,32 @@ func dropManyMessage(dropped, skipped, failed []string) string {
 	return strings.Join(parts, " ")
 }
 
-// bead answers with one bead in full.
 func (s *Server) bead(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.repos[r.URL.Query().Get("repo")]
-	id := r.URL.Query().Get("id")
+	s.readBead(w, r, func(repo Repo, id string) (any, error) {
+		return repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
+	})
+}
+
+func (s *Server) comments(w http.ResponseWriter, r *http.Request) {
+	s.readBead(w, r, func(repo Repo, id string) (any, error) {
+		return repo.Comments(r.Context(), id)
+	})
+}
+
+func (s *Server) readBead(w http.ResponseWriter, r *http.Request, read func(Repo, string) (any, error)) {
+	name, id := r.URL.Query().Get("repo"), r.URL.Query().Get("id")
+	repo, ok := s.repos[name]
 	if !ok || id == "" {
-		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", id, r.URL.Query().Get("repo"))})
+		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", id, name)})
 		return
 	}
-	d, err := repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
+	d, err := read(repo, id)
 	if err != nil {
 		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(d)
+	reply(w, http.StatusOK, d)
 }
 
 func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
@@ -721,7 +734,7 @@ func (s *Server) goal(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, result{Version: ver, Message: msg})
 }
 
-func reply(w http.ResponseWriter, code int, res result) {
+func reply(w http.ResponseWriter, code int, res any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(res)

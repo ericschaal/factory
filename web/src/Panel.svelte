@@ -3,7 +3,7 @@
   import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
-  import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
+  import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { headerFacts, intro } from "./card";
   import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
@@ -45,6 +45,21 @@
   const busy = $derived(pending !== null);
   let refused = $state("");
 
+  let mergedHistory = $state<Entry[] | null>(null);
+  let commentsState = $state<"loading" | "loaded" | "failed">("loading");
+  const history = $derived(mergedHistory ?? d?.history ?? []);
+
+  async function readComments(n: number) {
+    try {
+      const entries = await comments(repo, id);
+      if (n !== shownRead) return;
+      mergedHistory = entries;
+      commentsState = "loaded";
+    } catch {
+      if (n === shownRead) commentsState = "failed";
+    }
+  }
+
   let reads = 0;
   let shownRead = 0;
   async function read() {
@@ -59,6 +74,10 @@
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
       failed = "";
+      mergedHistory = null;
+      commentsState = "loading";
+      // Wait for details before issuing another bd read against embedded Dolt.
+      void readComments(n);
     } catch (e) {
       if (n === reads) failed = String(e);
     } finally {
@@ -446,11 +465,16 @@
         {#if d.design}<h4>Design</h4><div class="md">{@html markdown(d.design)}</div>{/if}
       </details>
     {/if}
-    {#if d.history?.length}
+    {#if history.length || commentsState !== "loaded"}
       <details class="fold">
-        <summary>History <span class="count">{d.history.length}</span></summary>
+        <summary>History <span class="count">{history.length}</span></summary>
+        {#if commentsState === "loading"}
+          <p>Loading comments…</p>
+        {:else if commentsState === "failed"}
+          <p class="bad">Could not load comments.</p>
+        {/if}
         <ol class="history">
-          {#each d.history as e, i (i)}
+          {#each history as e, i (i)}
             <li>
               <span class="what">{e.what === "comment" ? e.who || "Comment" : e.what}</span>
               <span class="time">{when(e.time)}</span>

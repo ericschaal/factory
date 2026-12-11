@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -55,8 +56,15 @@ func TestE2EBoardAnswersAQuestion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d.Question == nil || d.Question.ID != qid || len(d.Question.Options) != 2 || len(d.History) == 0 {
+		if d.Question == nil || d.Question.ID != qid || len(d.Question.Options) != 2 {
 			t.Fatalf("detail: %+v", d)
+		}
+		history, err := board.Comments(h.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(history, func(e pipeline.Entry) bool { return e.What == "comment" }) {
+			t.Fatalf("question comment missing from merged History: %+v", history)
 		}
 		if _, err := board.Answer(h.ctx, id, qid, "B", ""); err != nil {
 			t.Fatal(err)
@@ -842,8 +850,6 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	}
 }
 
-// Bead reads the bead, the bead list, its children and its comments, and
-// fails when any one of them does.
 func TestBoardBeadFailsWithAnyRead(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
@@ -856,38 +862,61 @@ case "$call" in
   list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   children) echo '[{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
-  comments) echo '[{"id":1,"issue_id":"b-1","author":"eric","text":"hello","created_at":"2026-12-08T08:00:00Z"}]' ;;
+  comments) exec sleep 60 ;;
   *) exit 1 ;;
 esac
 `
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	board := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}, Log: events.Open(dir, "app")}
+	r := BoardRepo(repo)
 
-	t.Run("all read", func(t *testing.T) {
+	t.Run("panel responds with comments blocked", func(t *testing.T) {
 		t.Setenv("FAIL", "")
-		d, err := board.Bead(t.Context(), "b-1", nil)
+		if err := repo.Log.Add(events.Event{Bead: "b-1", Event: events.CIFailed}); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := board.New([]board.Repo{r}, fstest.MapFS{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(d.Children, []pipeline.Ref{{ID: "b-2", Title: "Child"}}) || len(d.History) != 1 {
-			t.Errorf("detail: children %+v, history %+v", d.Children, d.History)
+		l, url, err := srv.Listen()
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+		host, key, _ := strings.Cut(strings.TrimPrefix(url, "http://"), "/#key=")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/bead?repo=app&id=b-1", nil)
+		req.Host = host
+		req.Header.Set(board.KeyHeader, key)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		var d pipeline.BeadDetail
+		if w.Code != http.StatusOK || ctx.Err() != nil {
+			t.Fatalf("panel response = %d, %s (context: %v)", w.Code, w.Body, ctx.Err())
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		if d.Title != "First" || d.Hash == "" || !d.CanQueue ||
+			!slices.Equal(d.Children, []pipeline.Ref{{ID: "b-2", Title: "Child"}}) ||
+			len(d.History) != 1 || d.History[0].What != "CI failed" {
+			t.Errorf("detail = %+v", d)
 		}
 	})
-	for _, call := range []string{"show", "list", "children", "comments"} {
+	for _, call := range []string{"show", "list", "children"} {
 		t.Run(call+" fails", func(t *testing.T) {
 			t.Setenv("FAIL", call)
-			if _, err := board.Bead(t.Context(), "b-1", nil); err == nil {
+			if _, err := r.Bead(t.Context(), "b-1", nil); err == nil {
 				t.Errorf("no error when bd %s fails", call)
 			}
 		})
 	}
 }
 
-// A bead's panel reads only non-closed beads, its own children and its own
-// events, and shows the same links, children, parent and history as one read
-// from every bead and the whole log.
 func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 	h := newHarness(t, 1, false)
 	board := BoardRepo(h.r)
@@ -931,7 +960,7 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 	}
 
 	// full is the panel as read from every bead and the whole log.
-	full := func(id string) pipeline.BeadDetail {
+	full := func(id string) (pipeline.BeadDetail, []pipeline.Entry) {
 		t.Helper()
 		all, err := h.bd.List(h.ctx, "open,in_progress,blocked,deferred,closed", "")
 		if err != nil {
@@ -969,8 +998,8 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 		for _, n := range notes {
 			cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
 		}
-		d.History = pipeline.History(es, cs)
-		return d
+		d.History = pipeline.History(es, nil)
+		return d, pipeline.History(es, cs)
 	}
 	refs := func(rs []pipeline.Ref) []pipeline.Ref {
 		return slices.SortedFunc(slices.Values(rs), func(a, b pipeline.Ref) int { return strings.Compare(a.ID, b.ID) })
@@ -1013,7 +1042,7 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := full(c.id)
+				want, wantMerged := full(c.id)
 				if got.Parent == nil && c.parent != "" || got.Parent != nil && got.Parent.Title != c.parent {
 					t.Errorf("parent = %+v; want title %q", got.Parent, c.parent)
 				}
@@ -1038,8 +1067,15 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 				if !slices.Equal(got.WaitsOn, want.WaitsOn) || !slices.Equal(got.Unlocks, want.Unlocks) {
 					t.Errorf("waits on %+v, unlocks %+v; full read %+v, %+v", got.WaitsOn, got.Unlocks, want.WaitsOn, want.Unlocks)
 				}
-				if len(got.History) != c.history || !slices.Equal(got.History, want.History) {
-					t.Errorf("history = %+v; full read %+v, want %d entries", got.History, want.History, c.history)
+				if !slices.Equal(got.History, want.History) {
+					t.Errorf("event history = %+v; full read %+v", got.History, want.History)
+				}
+				merged, err := board.Comments(h.ctx, c.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(merged) != c.history || !slices.Equal(merged, wantMerged) {
+					t.Errorf("merged history = %+v; full read %+v, want %d entries", merged, wantMerged, c.history)
 				}
 			})
 		}

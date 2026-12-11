@@ -310,12 +310,23 @@ func TestHistory(t *testing.T) {
 		{Time: at.Add(-time.Hour), What: "answered", Detail: "Go with B: Never rerun."},
 		{Time: at.Add(time.Minute), What: "merged", Link: "https://x/pull/1"},
 	}
-	var got []string
-	for _, e := range History(events, comments) {
-		got = append(got, e.What+"@"+e.Time.Format("15:04"))
-	}
-	if want := []string{"merged@09:01", "comment@09:00", "You answered@08:00"}; !slices.Equal(got, want) {
-		t.Errorf("history %v, want %v", got, want)
+	for _, tc := range []struct {
+		name     string
+		comments []Entry
+		want     []string
+	}{
+		{"events only", nil, []string{"merged@09:01", "You answered@08:59", "You answered@08:00"}},
+		{"merged without repeated event", comments, []string{"merged@09:01", "comment@09:00", "You answered@08:00"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, e := range History(events, tc.comments) {
+				got = append(got, e.What+"@"+e.Time.Format("15:04"))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("history %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
