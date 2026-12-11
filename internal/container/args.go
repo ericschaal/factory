@@ -763,6 +763,7 @@ func afterReview(report string, review []string, last string, cmd ...string) []s
 	}
 	script := `f=` + shQuote(report) + `
 if [ ! -s "$f" ]; then
+  mkdir -p "${f%/*}" || exit
   out="$f.log"
   ` + strings.Join(quoted, " ") + ` > "$out"
   rc=$?

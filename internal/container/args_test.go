@@ -526,8 +526,13 @@ func TestAfterReview(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			report := filepath.Join(t.TempDir(), "review-report")
+			// The report's folder may not be there yet: a run with no
+			// inputs has none.
+			report := filepath.Join(t.TempDir(), "in", "review-report")
 			if c.before != "" {
+				if err := os.MkdirAll(filepath.Dir(report), 0o755); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(report, []byte(c.before), 0o644); err != nil {
 					t.Fatal(err)
 				}
