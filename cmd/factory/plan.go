@@ -53,6 +53,31 @@ func (c refineCmd) Run() error {
 	return fmt.Errorf("no registered repo %q; run it inside one or name it", c.Repo)
 }
 
+type auditCmd struct {
+	Repo string `arg:"" optional:"" help:"Registered repo name; default: the repo you are in."`
+}
+
+func (c auditCmd) Run(ctx context.Context) error {
+	_, repos, err := load(false)
+	if err != nil {
+		return err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	for _, r := range repos {
+		if c.Repo == r.Name || c.Repo == "" && contains(r, wd) {
+			msg, err := dispatch.RequestAudit(ctx, config.DefaultControl(), r)
+			if err == nil {
+				fmt.Println(msg)
+			}
+			return err
+		}
+	}
+	return fmt.Errorf("no registered repo %q; run it inside one or name it", c.Repo)
+}
+
 // plan opens an interactive product owner in the current repo: plan-beads
 // with the repo's plan model, in the sandbox, with the door to this repo's
 // beads and GitHub (dispatch.OwnerSession).

@@ -232,3 +232,73 @@ func TestE2EAuditModels(t *testing.T) {
 		t.Errorf("%d audits with every model of its list paused", runs)
 	}
 }
+
+// `factory audit` starts one with few merges, waits while one of its beads
+// is open and says so, and is used once: the next waits for its merges.
+func TestE2EAuditForced(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	runs := 0
+	var briefs []string
+	h.auditScript(&runs, &briefs, func() agentrun.Result {
+		return result(map[string]any{"findings": []map[string]any{
+			{"title": "Drop helper a", "type": "chore", "problem": "nothing calls it", "evidence": []string{"README:1"}, "proposal": "delete it"}}})
+	})
+	h.merged(1, "m", clock.Now())
+	msg, err := RequestAudit(h.ctx, h.d.Control, h.r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(msg, "waits") {
+		t.Errorf("message with no open audit beads: %q", msg)
+	}
+	h.until("a forced audit", 5, func() bool { h.waitRefine(); return runs == 1 })
+	if c, _ := h.d.Control.Load(); len(c.Audit) != 0 {
+		t.Errorf("request not cleared: %v", c.Audit)
+	}
+
+	// Its bead is open: a request waits for it, and says so.
+	msg, err = RequestAudit(h.ctx, h.d.Control, h.r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "waits until the 1 bead(s)") {
+		t.Errorf("message with an open audit bead: %q", msg)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 1 {
+		t.Fatalf("a forced audit ran while its bead was open")
+	}
+	own, _ := h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
+	for _, b := range own {
+		if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.until("the waiting forced audit", 5, func() bool { h.waitRefine(); return runs == 2 })
+	if c, _ := h.d.Control.Load(); len(c.Audit) != 0 {
+		t.Errorf("request not cleared: %v", c.Audit)
+	}
+
+	// Used once: with its beads closed and few merges, no other starts.
+	own, _ = h.bd.ListFull(h.ctx, beads.StatusAll, pipeline.AuditLabel)
+	for _, b := range own {
+		if b.Status != beads.StatusClosed {
+			if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.merged(1, "n", clock.Now())
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 2 {
+		t.Errorf("%d audits: the request was used more than once", runs)
+	}
+}
