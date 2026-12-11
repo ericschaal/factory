@@ -327,12 +327,13 @@ func (c *Codex) Parse(logPath string, now time.Time) agentrun.Result {
 }
 
 func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
-	f, err := os.Open(path)
+	f, offset, err := openRunLog(path)
 	if err != nil {
+		failedLog(r, err)
 		return
 	}
 	defer f.Close()
-	parseCodexLog(f, r, now)
+	parseCodexLogFrom(f, offset, r, now)
 }
 
 // confinedRun runs a one-shot confined run of s in a temporary directory
@@ -535,20 +536,22 @@ const noRollout = "no rollout found for thread id"
 // less its total before the log, which markThreadTotal wrote.
 // Codex reports no cost, so usage is marked NoPrice.
 func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
+	parseCodexLogFrom(in, 0, r, now)
+}
+
+func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.Time) {
 	l := codexLog{usage: map[string]codexUsage{}, before: map[string]codexUsage{}}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		ln := sc.Bytes()
+	err := scanRunLog(in, offset, func(ln []byte) {
 		var e codexEvent
 		if len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
 			if s := strings.TrimSpace(string(ln)); s != "" && !strings.HasPrefix(s, factoryNote) {
 				l.since = append(l.since, s)
 			}
-			continue
+			return
 		}
 		l.event(e, r)
-	}
+	}, func() { l.text, l.failed, l.turned, l.since = "", "", false, nil })
+
 	r.Usage = l.used()
 	r.IsError = l.failed != ""
 	r.Text, r.Structured = l.text, nil
@@ -575,6 +578,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
+	failedLog(r, err)
 }
 
 // codexLog is what parseCodexLog has read of a log so far.

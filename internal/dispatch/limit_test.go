@@ -34,7 +34,7 @@ func TestResumeAfterLimitKeepsLimitExtendedSinceSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d.resumeAfterLimit(snapshot)
+	d.resumeAfterLimit(t.Context(), snapshot)
 
 	c, err := d.Control.Load()
 	if err != nil {

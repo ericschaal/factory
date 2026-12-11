@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -104,15 +105,50 @@ func RunEnv(ctx context.Context, dir string, env []string, stdin []byte, name st
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	if err != nil {
-		code := -1
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			code = ee.ExitCode()
-		}
-		return out.Bytes(), &Error{Cmd: name + " " + strings.Join(args, " "), Code: code, Stderr: errb.String() + out.String(), Err: err}
+	if err := cmd.Run(); err != nil {
+		return out.Bytes(), commandError(name, args, errb.String()+out.String(), err)
 	}
 	return out.Bytes(), nil
+}
+
+// RunTo streams stdout to dst and keeps a bounded diagnostic on failure.
+func RunTo(ctx context.Context, dir string, dst io.Writer, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	cmd := Command(ctx, name, args...)
+	cmd.Dir = dir
+	stderr := &commandDiagnostic{}
+	cmd.Stdout, cmd.Stderr = dst, stderr
+	if err := cmd.Run(); err != nil {
+		return commandError(name, args, stderr.buf.String(), err)
+	}
+	return nil
+}
+
+type commandDiagnostic struct {
+	buf bytes.Buffer
+}
+
+func (d *commandDiagnostic) Write(p []byte) (int, error) {
+	n := len(p)
+	const budget = 8 << 10
+	// Keep the end, where most commands explain an error after their progress.
+	if n >= budget {
+		d.buf.Reset()
+		p = p[n-budget:]
+	} else if extra := d.buf.Len() + n - budget; extra > 0 {
+		d.buf.Next(extra)
+	}
+	d.buf.Write(p)
+	return n, nil
+}
+
+func commandError(name string, args []string, output string, err error) *Error {
+	code := -1
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+		code = ee.ExitCode()
+	}
+	return &Error{Cmd: name + " " + strings.Join(args, " "), Code: code, Stderr: output, Err: err}
 }
 
 // Code returns a command error's exit code, or 0.

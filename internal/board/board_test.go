@@ -42,6 +42,10 @@ type fakeRepo struct {
 	briefErr error
 	briefs   int
 	idle     []contract.Goal
+	line     *pipeline.LineSnapshot
+	// goalsFn, when set, runs before the nth read of the goals answers,
+	// counted from 1.
+	goalsFn func(ctx context.Context, n int)
 	// seen is the board's read of the bead each panel read was given.
 	seen []*pipeline.BoardBead
 }
@@ -53,12 +57,31 @@ func (f *fakeRepo) Name() string {
 	return "app"
 }
 
-func (f *fakeRepo) Read(ctx context.Context) Snapshot {
+func (f *fakeRepo) Read(ctx context.Context) (Beads, func(context.Context) Goals) {
 	bs, err := f.readBeads(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return Beads{Beads: bs, Err: err, Line: f.line}, f.readGoals
+}
+
+func (f *fakeRepo) readGoals(ctx context.Context) Goals {
+	f.mu.Lock()
 	f.briefs++
-	return Snapshot{Beads: bs, BeadsErr: err, Brief: f.brief, BriefErr: f.briefErr, Idle: f.idle}
+	n, fn := f.briefs, f.goalsFn
+	f.mu.Unlock()
+	if fn != nil {
+		fn(ctx, n)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return Goals{Brief: f.brief, BriefErr: f.briefErr, Idle: f.idle}
+}
+
+// setGoals changes what the next read of the goals answers.
+func (f *fakeRepo) setGoals(brief contract.Brief, briefErr error, idle []contract.Goal) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.brief, f.briefErr, f.idle = brief, briefErr, idle
 }
 
 func (f *fakeRepo) readBeads(ctx context.Context) ([]pipeline.BoardBead, error) {
@@ -101,6 +124,13 @@ func (f *fakeRepo) Queue(_ context.Context, id, seen string) (string, error) {
 	f.moves = append(f.moves, "queue "+id+" "+seen)
 	if seen != "h1" {
 		return "", fmt.Errorf("%s: %w", id, pipeline.ErrStale)
+	}
+	// A stored snapshot holds the beads it read, so the move changes a copy.
+	f.beads = slices.Clone(f.beads)
+	for i := range f.beads {
+		if f.beads[i].ID == id {
+			f.beads[i].Column = pipeline.ColQueued
+		}
 	}
 	return id + " queued", nil
 }
@@ -636,6 +666,7 @@ func TestBoardGoals(t *testing.T) {
 			Idle  []string          `json:"idle"`
 		} `json:"repos"`
 	}
+	awaitSettled(t, s, 1)
 	if err := json.Unmarshal(getBoard(t, s), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -745,6 +776,24 @@ func awaitVersion(t *testing.T, s *Server, n uint64) View {
 		case <-next:
 		case <-timeout:
 			t.Fatalf("no snapshot of version %d", n)
+		}
+	}
+}
+
+// awaitSettled waits for a snapshot of version n or later that holds the
+// goals its refresh read, and returns the board then.
+func awaitSettled(t *testing.T, s *Server, n uint64) View {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		snap, next := s.current()
+		if snap != nil && snap.version >= n && snap.settled {
+			return boardNow(t, s)
+		}
+		select {
+		case <-next:
+		case <-timeout:
+			t.Fatalf("no settled snapshot of version %d", n)
 		}
 	}
 }
@@ -889,6 +938,149 @@ func TestMoveAnswersWithTheVersionThatShowsIt(t *testing.T) {
 	}
 }
 
+// blockedGoals makes every read of f's goals wait for a token on the
+// returned release; entered receives the number of each as it begins.
+func blockedGoals(f *fakeRepo) (entered chan int, release chan struct{}) {
+	entered, release = make(chan int, 8), make(chan struct{}, 8)
+	f.goalsFn = func(ctx context.Context, n int) {
+		entered <- n
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	return entered, release
+}
+
+// events opens s's event stream and returns the id of each event.
+func events(t *testing.T, s *Server) <-chan uint64 {
+	t.Helper()
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest("GET", srv.URL+"/api/events", nil)
+	req.Host = s.host
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return eventIDs(ctx, t, resp.Body)
+}
+
+// The board shows a repo's beads and merge line as soon as they are read,
+// with the goals of its last good read until this read's goals arrive, and
+// says so on the event stream both times.
+func TestBoardShowsBeadsBeforeGoals(t *testing.T) {
+	goal := func(id string) contract.Goal { return contract.Goal{ID: id, Goal: "Goal " + id + ".", Done: "d"} }
+	f := &fakeRepo{
+		beadsFn: func(_ context.Context, n int) ([]pipeline.BoardBead, error) {
+			return []pipeline.BoardBead{{ID: "a-1", Title: fmt.Sprintf("read %d", n)}}, nil
+		},
+		line:  &pipeline.LineSnapshot{},
+		brief: contract.Brief{Goals: []contract.Goal{goal("one"), goal("two")}},
+		idle:  []contract.Goal{goal("two")},
+	}
+	entered, release := blockedGoals(f)
+	s := newServer(t, f)
+	ids := events(t, s)
+	check := func(t *testing.T, v View, version uint64, title string, goals, idle []string, errText string) {
+		t.Helper()
+		r := v.Repos[0]
+		var got []string
+		for _, g := range r.Goals {
+			got = append(got, g.ID)
+		}
+		if v.Version != version || len(r.Beads) != 1 || r.Beads[0].Title != title || r.Read != version || r.Line == nil {
+			t.Errorf("board %+v, want version %d with the merge line and the beads of %q", v, version, title)
+		}
+		if r.Goals == nil || r.Idle == nil || !slices.Equal(got, goals) || !slices.Equal(r.Idle, idle) || r.Error != errText {
+			t.Errorf("goals %q, idle %q, error %q; want %q, %q and %q", got, r.Idle, r.Error, goals, idle, errText)
+		}
+	}
+	pending := func(t *testing.T, n int, version uint64) {
+		t.Helper()
+		if got := await(t, entered, "the read of the goals"); got != n {
+			t.Fatalf("goals read %d began, want %d", got, n)
+		}
+		if id := await(t, ids, "the event of the beads"); id != version {
+			t.Fatalf("event of version %d while the goals are read, want %d", id, version)
+		}
+		if v := boardNow(t, s); v.Settled {
+			t.Fatalf("board %+v while the goals are read, want one that waits for them", v)
+		}
+	}
+	settled := func(t *testing.T, version uint64) View {
+		t.Helper()
+		release <- struct{}{}
+		v := awaitSettled(t, s, version)
+		if !v.Settled {
+			t.Errorf("board %+v once the goals are read, want it settled", v)
+		}
+		if id := await(t, ids, "the event of the goals"); id != version {
+			t.Errorf("event of version %d once the goals are read, want %d again", id, version)
+		}
+		return v
+	}
+
+	t.Run("first read", func(t *testing.T) {
+		pending(t, 1, 1)
+		check(t, boardNow(t, s), 1, "read 1", nil, nil, "")
+		check(t, settled(t, 1), 1, "read 1", []string{"one", "two"}, []string{"two"}, "")
+	})
+	t.Run("goals pending", func(t *testing.T) {
+		f.setGoals(contract.Brief{Goals: []contract.Goal{goal("three")}}, nil, nil)
+		s.changed()
+		pending(t, 2, 2)
+		check(t, boardNow(t, s), 2, "read 2", []string{"one", "two"}, []string{"two"}, "")
+		check(t, settled(t, 2), 2, "read 2", []string{"three"}, []string{}, "")
+	})
+	t.Run("goals failed", func(t *testing.T) {
+		f.setGoals(contract.Brief{}, errors.New("no brief today"), nil)
+		s.changed()
+		pending(t, 3, 3)
+		check(t, boardNow(t, s), 3, "read 3", []string{"three"}, []string{}, "")
+		check(t, settled(t, 3), 3, "read 3", []string{"three"}, []string{}, "no brief today")
+	})
+	t.Run("pending after a failure", func(t *testing.T) {
+		f.setGoals(contract.Brief{Goals: []contract.Goal{goal("four")}}, nil, []contract.Goal{goal("four")})
+		s.changed()
+		pending(t, 4, 4)
+		check(t, boardNow(t, s), 4, "read 4", []string{"three"}, []string{}, "no brief today")
+		check(t, settled(t, 4), 4, "read 4", []string{"four"}, []string{"four"}, "")
+	})
+}
+
+// A move made while a refresh still reads the goals answers with a later
+// version, and every board of that version, the one stored before its goals
+// too, shows the move.
+func TestMoveDuringAGoalsReadShowsFromItsVersion(t *testing.T) {
+	f := &fakeRepo{beads: []pipeline.BoardBead{{ID: "a-1", Title: "A bead", Column: pipeline.ColLater, Seen: "h1"}}}
+	entered, release := blockedGoals(f)
+	s := newServer(t, f)
+	await(t, entered, "the first read of the goals")
+	if v := awaitVersion(t, s, 1); v.Version != 1 || v.Settled || v.Repos[0].Beads[0].Column != pipeline.ColLater {
+		t.Fatalf("board %+v, want version 1 with the bead in Later, its goals not read yet", v)
+	}
+	code, res := post(t, s, "/api/queue", `{"repo":"app","id":"a-1","seen":"h1"}`)
+	if code != 200 || res.Version != 2 {
+		t.Fatalf("queue answered %d with version %d, want 200 and 2", code, res.Version)
+	}
+	if v := boardNow(t, s); v.Version != 1 || v.Repos[0].Beads[0].Column != pipeline.ColLater {
+		t.Errorf("board %+v while the first goals are read, want version 1 still, without the move", v)
+	}
+	release <- struct{}{}
+	await(t, entered, "the second read of the goals")
+	if v := awaitVersion(t, s, res.Version); v.Version != 2 || v.Settled || v.Repos[0].Beads[0].Column != pipeline.ColQueued {
+		t.Errorf("board %+v while the second goals are read, want version 2 with the bead queued, its goals not read yet", v)
+	}
+	release <- struct{}{}
+	if v := awaitSettled(t, s, res.Version); v.Version != 2 || !v.Settled || v.Repos[0].Beads[0].Column != pipeline.ColQueued {
+		t.Errorf("settled board %+v, want version 2 with the bead queued", v)
+	}
+}
+
 // Ten triggers during one read cause one more read, not ten.
 func TestTriggersCoalesce(t *testing.T) {
 	f, entered, release := blockedSecondRead()
@@ -1014,6 +1206,8 @@ func TestEvents(t *testing.T) {
 	if id := await(t, ids, "the first snapshot's event"); id != 1 || boardNow(t, s).Version != 1 {
 		t.Fatalf("first event has version %d, the board %d; want 1", id, boardNow(t, s).Version)
 	}
+	// The goals read changed nothing, so its snapshot is not announced.
+	awaitSettled(t, s, 1)
 	f.set("1")
 	await(t, entered, "the read after the event log changed")
 	select {
