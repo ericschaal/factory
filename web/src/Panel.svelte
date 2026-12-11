@@ -67,7 +67,6 @@
   // shows.
   let active: AbortController | undefined;
   let activeFor = "";
-  // The version of the board's read the shown read's links came from.
   let linksRead = $state(0);
   let commentsRead: AbortController | undefined;
   let closed = false;

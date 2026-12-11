@@ -166,6 +166,28 @@ test("the panel shows the read's dependency links over board reads no newer than
   assert.doesNotMatch(text(), /Blocker/);
 });
 
+test("a late board refresh cannot restore links cleared by a live detail read", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+  const blocker = { id: "x", title: "Closed blocker" };
+
+  h.open("a");
+  flushSync();
+  reads()[0].answer(Response.json(detail("a", { read: 2 })));
+  await settle();
+  assert.match(text(), /About a/);
+
+  h.refresh(entry("a", { waitsOn: [blocker] }), 2);
+  await settle();
+  assert.doesNotMatch(text(), /Closed blocker/);
+
+  h.refresh(entry("a", { waitsOn: [{ id: "y", title: "Current blocker" }] }), 3);
+  await settle();
+  assert.match(text(), /Current blocker/);
+  assert.doesNotMatch(text(), /Closed blocker/);
+  assert.equal(reads().length, 1);
+});
+
 test("a read past its deadline shows an error, and Retry recovers", async (t) => {
   const { reads } = fakeFetch(t);
   const { h } = harness(t);
