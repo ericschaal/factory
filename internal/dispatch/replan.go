@@ -160,6 +160,7 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why str
 	if err != nil {
 		return err
 	}
+	u.IfStatus, u.IfAssignee = b.Status, beads.Ptr(b.Assignee)
 	return d.commit(ctx, r, id, actorDispatcher, s, &w, u)
 }
 
