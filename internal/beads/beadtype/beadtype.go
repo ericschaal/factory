@@ -46,7 +46,7 @@ const (
 // writes the words, not the agents, so a risk cannot be softened in the
 // telling.
 var Risks = []struct{ Name, Words, Means string }{
-	{"factory-rules", "changes agent instructions, the environment agents run in, or the rules for approval and merge", "changes the instructions agents read (skills/, shared/, AGENTS.md, CLAUDE.md, .claude/, .factory/), the text of the briefs or contracts agents receive, sandbox or container settings, or code that decides which risks need the lead’s approval, handles those approvals, or gates merges"},
+	{"factory-rules", "changes agent instructions, the environment agents run in, or the rules for approval and merge", "changes the instructions agents read (plugin/, AGENTS.md, CLAUDE.md, .claude/, .factory/), the text of the briefs or contracts agents receive, sandbox or container settings, or code that decides which risks need the lead’s approval, handles those approvals, or gates merges"},
 	{"ci-workflows", "changes CI workflows, which run with the repository's secrets", "edits .github/"},
 	{"stored-data", "changes or migrates stored data", "changes or migrates stored data or a stored format"},
 	{"dependency", "adds or upgrades a dependency", "adds or upgrades one"},

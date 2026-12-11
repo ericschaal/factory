@@ -140,7 +140,7 @@ func AuditMerged(l LastAudit, own []beadtype.Bead) int {
 	return n
 }
 
-// AuditFinding is one proposal as the model reports it (skills/audit).
+// AuditFinding is one proposal as the model reports it (plugin/skills/audit).
 type AuditFinding struct {
 	Title    string   `json:"title" desc:"What is wrong, in a sentence a person scanning the backlog understands."`
 	Type     string   `json:"type" enum:"bug,task,chore" desc:"bug: code that behaves wrongly. task: a design or structure problem worth fixing. chore: dead code, drift between docs and code, and other cleanup."`
