@@ -484,7 +484,7 @@ func TestBoardIllegalLifecycle(t *testing.T) {
 		{"dropping", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
 		{"dropping two stages", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI, beadtype.StageMerge, beadtype.DropRequested}}, ColNeedsYou, "illegal lifecycle: expected at most one known stage"},
 		{"closed and set aside", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
-		{"closed and held", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColNeedsYou, "illegal lifecycle: new and closed beads carry no active lifecycle markers"},
+		{"closed and held", beadtype.Bead{Status: "closed", UpdatedAt: now, Labels: []string{beadtype.StageMerge, beadtype.NeedsHuman}}, ColNeedsYou, "illegal lifecycle: closed beads carry no pending lifecycle markers"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := Lifecycle(LifecycleInput{Bead: tt.b}); err == nil {
@@ -741,7 +741,7 @@ func TestBoardBuildTracker(t *testing.T) {
 		{"new PR after approval", beadtype.StageReview, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictMerge, Since: approved.Since}, BuildReview, "", "In review", 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			b := beadtype.Bead{Labels: []string{tt.current}, Assignee: "run-1"}
+			b := beadtype.Bead{Status: beadtype.StatusInProgress, Labels: []string{tt.current}, Assignee: "run-1"}
 			s := State{PR: pr, Review: tt.review, Changes: tt.reason}
 			v := boardWith(&b, ColBuilding, s, true, time.Time{})
 			if v.Stage != tt.stage || v.Rework != tt.rework || v.Rounds != tt.rounds || v.Items != tt.items {

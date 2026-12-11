@@ -35,6 +35,40 @@ func backToShaping(b beadtype.Bead, s State) bool {
 	return err == nil && phase == LifecycleShaping
 }
 
+func TestLifecycleTerminalStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bead  beadtype.Bead
+		state State
+		want  LifecycleState
+	}{
+		{name: "merged", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.StageMerge, Refined), want: LifecycleClosed},
+		{name: "closed-ready", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.Ready), want: LifecycleClosed},
+		{name: "closed-hold", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.NeedsHuman)},
+		{name: "closed-drop-request", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.DropRequested)},
+		{name: "closed-replan", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.Replan)},
+		{name: "closed-refine-sent", bead: lifecycleFixture(beadtype.StatusClosed, RefineSent)},
+		{name: "closed-queue-request", bead: lifecycleFixture(beadtype.StatusClosed, QueueRequest)},
+		{name: "closed-replan-failed", bead: lifecycleFixture(beadtype.StatusClosed), state: State{ReplanFailed: "failed"}},
+		{name: "closed-planning", bead: lifecycleFixture(beadtype.StatusClosed), state: State{Planning: []contract.Question{{}}}},
+		{name: "new-staged", bead: lifecycleFixture("", beadtype.StageMerge)},
+		{name: "new-refined", bead: lifecycleFixture("", Refined)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Lifecycle(LifecycleInput{Bead: tc.bead, State: tc.state})
+			if tc.want == "" {
+				if got != "" || err == nil || !strings.HasPrefix(err.Error(), "illegal lifecycle: ") {
+					t.Fatalf("Lifecycle = %q, %v; want an illegal lifecycle error", got, err)
+				}
+				return
+			}
+			if got != tc.want || err != nil {
+				t.Fatalf("Lifecycle = %q, %v; want %q with no error", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLifecycleMatrix(t *testing.T) {
 	// This is the expected action matrix, independent of the production table.
 	allowed := map[LifecycleState][]MoveKind{
