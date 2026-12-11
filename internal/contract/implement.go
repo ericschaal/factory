@@ -87,7 +87,7 @@ type Implement struct {
 	Reshape         string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
 	AlreadyDone     string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
 	Reproduced      string         `json:"reproduced,omitempty" desc:"Only for a bug, with outcome done: the test that reproduces it, and the end of its run failing on the base branch and passing at the head; or, when no test can show the bug, why."`
-	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Only with outcome cannot-reproduce: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there."`
+	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Required with outcome cannot-reproduce, and only then: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there. The bead is closed with this text, so the trace goes here, not in notes."`
 	Discovered      []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
 	Notes           string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
 	Problem
