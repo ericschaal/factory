@@ -71,12 +71,8 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	return ColShaping
 }
 
-// illegal is why Lifecycle refuses bead b, with state s, when it does and
-// the lead has not asked to drop it, which is the way out.
+// illegal is why Lifecycle refuses bead b, with state s, when it does.
 func illegal(b *beadtype.Bead, s State) string {
-	if b.Has(beadtype.DropRequested) {
-		return ""
-	}
 	if _, err := Lifecycle(LifecycleInput{Bead: *b, State: s}); err != nil {
 		return err.Error()
 	}
@@ -260,10 +256,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "", "", false
 	case v.Dropping && v.DropFailed:
 		return "Drop failed", ToneAlarm, true
-	case v.Dropping:
-		return "Dropping", ToneQuiet, false
 	case v.Illegal != "":
 		return v.Illegal, ToneAlarm, true
+	case v.Dropping:
+		return "Dropping", ToneQuiet, false
 	case v.Waiting:
 		return "Answer needed", ToneAlarm, true
 	case v.ReplanFailed != "":
