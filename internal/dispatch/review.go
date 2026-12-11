@@ -33,6 +33,7 @@ func (j *reviewJob) mode() string             { return contract.ModeReview }
 func (j *reviewJob) workdir() string          { return j.In.Worktree }
 func (j *reviewJob) schema() string           { return reviewSchema }
 func (j *reviewJob) workspace(r *Repo) string { return reviewWS(r, j.In.Bead.ID) }
+func (j *reviewJob) reviewFrom() string       { return j.In.From }
 func (j *reviewJob) inputs() []string {
 	if j.In.LastReviewed != "" {
 		return []string{"brief.md", "pr.diff", "since.diff"}
@@ -113,6 +114,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		Goal:      brief.Goal(pipeline.GoalOf(b)),
 		Covered:   pipeline.CoveredRisks(b, s),
 		Limit:     d.Timeout,
+		From:      from,
 	}
 	in.Criteria = contract.ParseCriteria(b.AcceptanceCriteria)
 	if len(in.Criteria) == 0 {
@@ -133,12 +135,34 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 			return nil, nil, err
 		}
 		in.LastReviewed = rh.LastReviewed
+		if in.From, err = reReviewFrom(ctx, r, rh.LastReviewed, head, base, from, in.ChangedSince); err != nil {
+			return nil, nil, err
+		}
 	}
 	files := map[string]string{"brief.md": in.Brief(), "pr.diff": prDiff}
 	if in.LastReviewed != "" {
 		files["since.diff"] = sinceDiff
 	}
 	return &reviewJob{In: in}, files, nil
+}
+
+// reReviewFrom is the commit a re-review's built-in review starts from,
+// as pipeline.ReReviewFrom decides; from is the PR's base, where head left
+// base.
+func reReviewFrom(ctx context.Context, r *Repo, reviewed, head, base, from string, changed []string) (string, error) {
+	ancestor, err := r.Git.IsAncestor(ctx, reviewed, head)
+	if err != nil {
+		return "", err
+	}
+	mergedBase := false
+	if ancestor {
+		was, err := r.Git.PRBase(ctx, reviewed, base)
+		if err != nil {
+			return "", err
+		}
+		mergedBase = was != from
+	}
+	return pipeline.ReReviewFrom(reviewed, from, len(changed) > 0, ancestor, mergedBase), nil
 }
 
 // cloneReview makes ws a new workspace cloned at head: the mirror gets head

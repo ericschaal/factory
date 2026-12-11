@@ -145,17 +145,64 @@ func codexHome(c *Container) []container.SubpathMount {
 // permission, since the container is the boundary. resume <id> comes last,
 // as in Args.
 func codexCmd(s Spec, prompt, schemaFile string) []string {
-	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
-		"--skip-git-repo-check", "-C", container.RepoDir}
-	cmd = append(cmd, codexShell...)
-	cmd = append(cmd, codexEffort(s)...)
+	cmd := codexExec(s)
 	if schemaFile != "" {
 		cmd = append(cmd, "--output-schema", schemaFile)
 	}
 	if s.Resume {
 		cmd = append(cmd, "resume", s.SessionID)
 	}
-	return append(cmd, "--", prompt)
+	cmd = append(cmd, "--", prompt)
+	if reviews(s) {
+		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
+		cmd = container.AfterReview(codexReviewUsage(container.ReviewReport, review), "", cmd...)
+	}
+	return cmd
+}
+
+// reviewUsageEvent is the line the factory writes in a run's log for each
+// thread of Codex's built-in review, with the thread's total: the review
+// runs in a thread of its own, whose turns the JSON output reports with no
+// usage.
+const reviewUsageEvent = "factory.review_usage"
+
+// codexReviewUsage is review, Codex's built-in review, followed by a
+// reviewUsageEvent line for each thread it began in CODEX_HOME, taken from
+// the thread's last token count; it ends as review did. A review that
+// stopped before its assessment still writes a report, saying so, and exits
+// 0: that one fails.
+func codexReviewUsage(report string, review []string) []string {
+	script := `report=$1
+shift
+rollouts() { find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' 2>/dev/null; }
+before=$(mktemp) || exit
+rollouts > "$before"
+"$@"
+rc=$?
+for f in $(rollouts | grep -vxF -f "$before"); do
+  u=$(grep '"type":"token_count"' "$f" | tail -n 1 | sed -n 's/.*"total_token_usage":\({[^}]*}\).*/\1/p')
+  [ -n "$u" ] && printf '{"type":"` + reviewUsageEvent + `","thread_id":"%s","usage":%s}\n' "${f##*/}" "$u"
+done
+rm -f "$before"
+if [ "$rc" -eq 0 ] && grep -qF '` + codexReviewInterrupted + `' "$report" 2>/dev/null; then
+  echo "factory: Codex's built-in review was interrupted" >&2
+  exit 1
+fi
+exit "$rc"`
+	return append([]string{"sh", "-c", script, "sh", report}, review...)
+}
+
+// codexReviewInterrupted is how Codex's review report begins when the review
+// stopped before its assessment.
+const codexReviewInterrupted = "Review was interrupted"
+
+// codexExec is codex exec as a container run starts it, before its
+// subcommand and prompt.
+func codexExec(s Spec) []string {
+	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check", "-C", container.RepoDir}
+	cmd = append(cmd, codexShell...)
+	return append(cmd, codexEffort(s)...)
 }
 
 // inContainer is what a container run of s starts: its command, sent the
@@ -366,9 +413,9 @@ func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 // codexEvent is a line of codex exec --json.
 type codexEvent struct {
 	Type     string      `json:"type"`
-	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent
+	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent, reviewUsageEvent
 	Message  string      `json:"message,omitempty"`   // error
-	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent
+	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent, reviewUsageEvent
 	Error    *struct {
 		Message string `json:"message"`
 	} `json:"error"` // turn.failed
@@ -557,6 +604,10 @@ func (l *codexLog) event(e codexEvent, r *agentrun.Result) {
 		l.turned, l.since = true, nil
 		if e.Usage != nil {
 			l.usage[l.thread] = *e.Usage
+		}
+	case reviewUsageEvent:
+		if e.Usage != nil {
+			l.usage[e.ThreadID] = *e.Usage
 		}
 	case threadTotalEvent:
 		if _, ok := l.before[e.ThreadID]; !ok && e.Usage != nil {

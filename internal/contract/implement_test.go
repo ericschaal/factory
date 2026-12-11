@@ -480,10 +480,6 @@ func TestCommitOptional(t *testing.T) {
 			if _, err := schema.Decode[BeadSpec]([]byte(spec)); (err == nil) != tc.ok {
 				t.Errorf("BeadSpec: err %v, want ok %v", err, tc.ok)
 			}
-			f := `{"title":"T","type":"bug","priority":2,"why":"W"` + tc.field + `}`
-			if _, err := schema.Decode[Followup]([]byte(f)); (err == nil) != tc.ok {
-				t.Errorf("Followup: err %v, want ok %v", err, tc.ok)
-			}
 		})
 	}
 }

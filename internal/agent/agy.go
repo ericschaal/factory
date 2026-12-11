@@ -235,7 +235,13 @@ func agyHome(c *Container) []container.SubpathMount {
 // agyCmd is the command a container run starts, sent prompt: agy with every
 // permission, since the container is the boundary.
 func agyCmd(s Spec, prompt string) []string {
-	return append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	cmd := append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	if reviews(s) {
+		review := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions",
+			"-p=/review-agent Review the changes from commit " + s.Review + " to HEAD (git diff " + s.Review + "...HEAD). Change nothing."}
+		cmd = container.AfterReview(review, `"event":"result"`, cmd...)
+	}
+	return cmd
 }
 
 // ContainerArgs is the docker command line of a run in the container name,

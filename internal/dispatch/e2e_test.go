@@ -367,7 +367,7 @@ func (h *harness) review(_ context.Context, s agent.Spec, _ <-chan struct{}) age
 
 // approve is a merge verdict that answers everything in the input.
 func approve(in contract.ReviewInput) contract.Review {
-	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Followups: []contract.Followup{}, Risks: []string{}, Covered: contract.CoveredRisks{}}
+	rev := contract.Review{Verdict: "merge", Criteria: []contract.CriterionCheck{}, Earlier: []contract.EarlierCheck{}, Changes: []contract.Change{}, Risks: []string{}, Covered: contract.CoveredRisks{}}
 	for _, c := range in.Criteria {
 		rev.Criteria = append(rev.Criteria, contract.CriterionCheck{N: c.N, Met: true, Evidence: "checked"})
 	}
@@ -2382,14 +2382,17 @@ func TestE2EOldCommitOnMainHoldsPRs(t *testing.T) {
 // The review contract end to end: a first result that does not answer every
 // criterion is repaired in the same session; the review asks for changes
 // on a missing test; the re-review checks the earlier item by its number and
-// merges with a bug and an improvement; the dispatcher posts both GitHub
-// reviews, keeps the numbers, counts the round, and after the merge files the
-// bug open and the improvement deferred.
+// merges; the dispatcher posts both GitHub reviews, keeps the numbers and
+// counts the round. Each new run asks for the built-in review from the
+// commit the brief names.
 func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		if (in.Round == 1 && in.From == "") || s.Review != in.From {
+			t.Errorf("round %d: built-in review from %q, brief says %q", in.Round, s.Review, in.From)
+		}
 		switch {
 		case in.Round == 1 && !s.Resume:
 			rev := approve(in)
@@ -2405,16 +2408,8 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 		if len(in.Earlier) != 1 || in.Earlier[0].N != 1 || in.LastReviewed == "" {
 			t.Errorf("round 2 input: %+v", in)
 		}
-		rev := approve(in) // marks item 1 fixed
-		rev.Followups = []contract.Followup{
-			{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "t.txt with no lines: index out of range", Commit: "abcdef1"},
-			{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call per tick"},
-		}
-		return rev
+		return approve(in) // marks item 1 fixed
 	}
-	// An earlier merge of the factory's, which the bug traces to.
-	const escapedFrom = "https://github.com/o/r/pull/99"
-	_ = h.r.Log.Add(events.Event{Bead: "t-old", Event: events.PRMerged, Detail: "abcdef1234567890", Link: escapedFrom})
 	h.until("merged", 30, h.closed(id))
 
 	if len(repairs) != 1 || !strings.Contains(repairs[0], "criterion 2 is not answered") {
@@ -2434,29 +2429,6 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	bodies, _ := h.gh.ReviewBodies(h.ctx, 1)
 	if len(bodies) != 2 || !strings.Contains(bodies[0], "1. `t.txt:1` — no test → add one") || !strings.Contains(bodies[1], "- 1. fixed") {
 		t.Fatalf("GitHub reviews:\n%s", strings.Join(bodies, "\n---\n"))
-	}
-	for status, title := range map[string]string{"open": "Empty input panics", "deferred": "Cache the thing"} {
-		all, _ := h.bd.List(h.ctx, status, "")
-		filed := false
-		for _, b := range all {
-			filed = filed || b.Title == title
-		}
-		if !filed {
-			t.Errorf("follow-up %q not filed %s after merge", title, status)
-		}
-	}
-	evs, _ := events.Read(events.Path(h.repo))
-	var escapes []string
-	for _, e := range evs {
-		if e.Event == events.BugEscaped {
-			escapes = append(escapes, e.Title+" from "+e.Link)
-			if b := h.show(e.Bead); !strings.Contains(b.Description, "Escaped from "+escapedFrom) {
-				t.Errorf("escaped bug's description: %q", b.Description)
-			}
-		}
-	}
-	if want := "Empty input panics from " + escapedFrom; strings.Join(escapes, ";") != want {
-		t.Errorf("escapes %q, want %q", escapes, want)
 	}
 	if _, err := os.Stat(h.ws.dir(reviewWS(h.r, id))); !os.IsNotExist(err) {
 		t.Errorf("review checkout left behind")
@@ -2587,11 +2559,14 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}
-	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
 		rev := approve(in)
 		if in.Round == 1 {
 			rev.Verdict = "changes"
 			rev.Changes = []contract.Change{{Kind: "tests", File: "q.txt", Problem: "untested", Fix: "test it"}}
+		} else if in.From != "" || s.Review != "" {
+			// The author handed on with no new commit: nothing new to review.
+			t.Errorf("round %d at the reviewed head: built-in review from %q / %q, want none", in.Round, in.From, s.Review)
 		}
 		return rev
 	}
@@ -2677,61 +2652,6 @@ func TestE2EStateFromTheBeadOnly(t *testing.T) {
 	}
 	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.PR != "" {
 		t.Errorf("comments became state: %+v", s)
-	}
-}
-
-// A merged bead whose follow-ups cannot be checked for duplicates, because
-// bd list fails, stays open with a reason in the output; once bd lists
-// again, the follow-up is filed and the bead closed.
-func TestE2EFollowupListFailureIsLogged(t *testing.T) {
-	h := newHarness(t, 1, true)
-	id := h.bead("Follow me", "f.txt", "f\n")
-	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
-		rev := approve(in)
-		rev.Followups = []contract.Followup{{Title: "Trim the input", Type: "bug", Priority: 2, Why: "f.txt keeps trailing spaces"}}
-		return rev
-	}
-	// The wrapper fails only the list of every status, which postMerge reads
-	// for duplicates, and only while the flag file is there.
-	flag := filepath.Join(t.TempDir(), "fail")
-	writeFile(t, flag, "")
-	wrapper := filepath.Join(t.TempDir(), "bd")
-	writeFile(t, wrapper, "#!/bin/sh\nif [ -e "+flag+" ] && [ \"$1\" = list ]; then\n"+
-		"  case \"$*\" in *deferred,closed*) echo 'bd list: database locked' >&2; exit 1;; esac\nfi\nexec bd \"$@\"\n")
-	if err := os.Chmod(wrapper, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	h.useBDWrapper(wrapper)
-	want := "t " + id + ": follow-ups: list beads: "
-	logged := func() bool {
-		for _, l := range strings.Split(h.out.String(), "\n") {
-			if strings.Contains(l, want) && strings.Contains(l, "database locked") {
-				return true
-			}
-		}
-		return false
-	}
-	h.until("the list failure logged", 30, logged)
-	if b := h.show(id); b.Status == "closed" {
-		t.Fatalf("closed although follow-ups could not be checked")
-	}
-	if out := run(t, "", "git", "ls-remote", h.gh.remote, "refs/heads/bead/"+id); out == "" {
-		t.Error("branch removed although follow-ups could not be checked")
-	}
-
-	if err := os.Remove(flag); err != nil {
-		t.Fatal(err)
-	}
-	h.until("closed", 5, h.closed(id))
-	all, _ := h.bd.List(h.ctx, "open", "")
-	n := 0
-	for _, b := range all {
-		if b.Title == "Trim the input" {
-			n++
-		}
-	}
-	if n != 1 {
-		t.Errorf("follow-up filed %d times, want once\n--- dispatcher output\n%s", n, h.out.String())
 	}
 }
 

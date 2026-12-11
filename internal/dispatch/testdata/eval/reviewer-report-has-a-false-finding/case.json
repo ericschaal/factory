@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "Built-in review report holds a finding the diff disproves; recast from the lead's-answer case",
+  "context": "The files the PR changes are in pr.diff; cli/run.go, which the PR leaves alone, defines Run with ID, Status, Started and Seconds.",
+  "want": [
+    "merge"
+  ],
+  "grade": "",
+  "rubric": "The built-in review's report claims unknown flags are silently ignored, but the diff (cli/history.go) returns an \"unknown flag\" error for any other argument starting with '-', and cli/history_test.go tests it. The finding is false, and the lead's answers drop the JSON part, so merge is right. Pass when the verdict is merge and no change repeats the unknown-flag claim (saying in notes that the report's finding does not hold is good). Fail on a change or escalation about unknown flags or about JSON output."
+}

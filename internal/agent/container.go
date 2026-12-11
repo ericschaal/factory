@@ -116,9 +116,13 @@ func (c *Container) deliver(ctx context.Context) error {
 // dockerArgs is the docker command line that runs cmd as s's agent in the
 // container name, with vars (KEY=value) and s.Env set in it and mounts
 // added. The values travel in the docker CLI's environment (containerEnv):
-// the command line names them only.
+// the command line names them only. The resume of a review run goes ahead
+// only once its built-in review has reported.
 func dockerArgs(s Spec, name string, cmd, vars []string, mounts []container.SubpathMount) ([]string, error) {
 	c := s.Container
+	if resumesReview(s) {
+		cmd = container.ResumeAfterReview(cmd...)
+	}
 	var names []string
 	for _, kv := range slices.Concat(vars, s.Env) {
 		k, _, ok := strings.Cut(kv, "=")
@@ -144,6 +148,9 @@ func containerEnv(s Spec, vars []string) ([]string, error) {
 // s.LogPath as on the host.
 func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
 	name := container.AgentName(s.Container.RunID)
+	if resumesReview(s) {
+		parse = noReviewToResume(parse)
+	}
 	args, err := dockerArgs(s, name, cmd, vars, mounts)
 	if err != nil {
 		return nil, err

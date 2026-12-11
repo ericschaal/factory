@@ -26,8 +26,11 @@ type ReviewInput struct {
 	LastReviewed string   `json:"last_reviewed,omitempty"`
 	ChangedSince []string `json:"changed_since,omitempty"`
 	Earlier      []Item   `json:"earlier,omitempty"`
-	NextItem     int      `json:"next_item"`        // number of the first new item
-	Answer       string   `json:"answer,omitempty"` // the lead's answer since the last review
+	NextItem     int      `json:"next_item"` // number of the first new item
+	// From is the commit the provider's built-in review compared the head
+	// with, "" when it did not run: a re-review with nothing new.
+	From   string `json:"from,omitempty"`
+	Answer string `json:"answer,omitempty"` // the lead's answer since the last review
 	// Answers are all the lead's answers since the bead was queued, oldest
 	// first.
 	Answers []LeadAnswer `json:"answers,omitempty"`
@@ -78,15 +81,14 @@ const (
 
 // Review is a review run's result.
 type Review struct {
-	Verdict   string           `json:"verdict" enum:"merge,changes,escalate" desc:"merge: every criterion met and nothing open. changes: at least one open item. escalate: the lead must decide (question required)."`
-	Criteria  []CriterionCheck `json:"criteria" desc:"One entry per numbered acceptance criterion in the brief."`
-	Earlier   []EarlierCheck   `json:"earlier" desc:"One entry per earlier item in the brief; empty in round 1."`
-	Changes   []Change         `json:"changes" desc:"New items that block the merge. Empty for merge."`
-	Followups []Followup       `json:"followups" desc:"Only in a merge verdict: bugs this PR leaves in place, and at most 2 improvements worth a bead. Nits go in notes."`
-	Question  *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
-	Notes     string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
-	Risks     Risks            `json:"risks" desc:"Every risk the change at the head carries, whether or not the bead allows it, judged from the diff. Empty for none."`
-	Covered   CoveredRisks     `json:"covered"`
+	Verdict  string           `json:"verdict" enum:"merge,changes,escalate" desc:"merge: every criterion met and nothing open. changes: at least one open item. escalate: the lead must decide (question required)."`
+	Criteria []CriterionCheck `json:"criteria" desc:"One entry per numbered acceptance criterion in the brief."`
+	Earlier  []EarlierCheck   `json:"earlier" desc:"One entry per earlier item in the brief; empty in round 1."`
+	Changes  []Change         `json:"changes" desc:"New items that block the merge. Empty for merge."`
+	Question *Question        `json:"question,omitempty" desc:"Only with verdict escalate."`
+	Notes    string           `json:"notes" desc:"Anything else the author or lead should know. May be empty."`
+	Risks    Risks            `json:"risks" desc:"Every risk the change at the head carries, whether or not the bead allows it, judged from the diff. Empty for none."`
+	Covered  CoveredRisks     `json:"covered"`
 	Problem
 }
 
@@ -153,10 +155,6 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		r.Question.check("/question", nil, &errs)
 	}
 	r.checkChanges(in, exists, &errs)
-	if r.Verdict != VerdictMerge && len(r.Followups) > 0 {
-		addf(&errs, "/followups: only a merge verdict names follow-ups; leave them empty and put anything worth saying in notes")
-	}
-	checkFollowups(r.Followups, &errs)
 	errs = append(errs, CheckCovered(in.Goal, nil, r.Covered)...)
 	for i, c := range r.Covered {
 		if !slices.Contains(r.Risks, string(c.Risk)) {
@@ -245,14 +243,13 @@ func coverage[T any](path, what string, want []int, got []T, n func(T) int, errs
 // ReviewRecord is a review as the dispatcher applied it: the stored part of
 // the review's run record, and what the GitHub review shows.
 type ReviewRecord struct {
-	Verdict   string           `json:"verdict"`
-	Round     int              `json:"round"`
-	Criteria  []CriterionCheck `json:"criteria"`
-	Earlier   []EarlierCheck   `json:"earlier,omitempty"`
-	Items     []Item           `json:"items,omitempty"` // every open item, numbered
-	Followups []Followup       `json:"followups,omitempty"`
-	Question  *Question        `json:"question,omitempty"`
-	Notes     string           `json:"notes,omitempty"`
+	Verdict  string           `json:"verdict"`
+	Round    int              `json:"round"`
+	Criteria []CriterionCheck `json:"criteria"`
+	Earlier  []EarlierCheck   `json:"earlier,omitempty"`
+	Items    []Item           `json:"items,omitempty"` // every open item, numbered
+	Question *Question        `json:"question,omitempty"`
+	Notes    string           `json:"notes,omitempty"`
 	// Risks are what the reviewer found the change carries; NewRisks those of
 	// them the bead was not allowed, which went to the lead.
 	Risks    []string `json:"risks,omitempty"`
@@ -343,12 +340,6 @@ func (rr ReviewRecord) Body(in ReviewInput, marker string) string {
 	if rr.Question != nil {
 		fmt.Fprintf(&b, "\n## Question for the lead\n```\n%s\n```\n", rr.Question.Text())
 	}
-	if len(rr.Followups) > 0 {
-		b.WriteString("\n## Follow-ups\n")
-		for _, f := range rr.Followups {
-			fmt.Fprintf(&b, "- %s (%s, P%d): %s\n", oneLine(f.Title), f.Type, f.Priority, oneLine(f.Why))
-		}
-	}
 	if n := strings.TrimSpace(rr.Notes); n != "" {
 		fmt.Fprintf(&b, "\n## Notes\n%s\n", n)
 	}
@@ -382,6 +373,9 @@ func (in ReviewInput) Brief() string {
 			in.LastReviewed, in.PR.Base, list(in.ChangedSince))
 	case in.anchored():
 		b.WriteString("- Last reviewed head: unavailable, so you have only `pr.diff`, and every file the PR changes counts as changed since the last review.\n")
+	}
+	if in.From != "" {
+		fmt.Fprintf(&b, "- Your CLI's built-in code review has reviewed the changes from %s to the head. Its report is `review-report`, next to this brief.\n", in.From)
 	}
 	if l := limitLine(in.Limit, "A review that reaches it is stopped and starts over in a fresh run."); l != "" {
 		b.WriteString("- " + l)
