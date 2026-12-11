@@ -48,14 +48,9 @@ the few beads you act on, and leave the rest as they are.
 
 ## Writing for the lead
 
-The reader is a software developer who knows the project and its goals, not
-its internals: high-level and general technical terms are fine, the project's
-own function, file and type names are not. Every description you write or
-rewrite (`ready`, `update`, or an `idea`) opens with two lines for that
-reader, then a blank line, then the detail:
-
-- `You get:` — the outcome for the lead.
-- `Watch out:` — the cost or risk in plain words, or `nothing notable`.
+Descriptions are for a developer who knows the project and its goals, not its
+internals, so keep the project's own file, function and type names in
+`design`.
 
 A question to the lead (in `notes`, or why you send a bead to `plan`) asks
 only **what** to build or **whether** (goal, scope, or risk the lead accepts),
@@ -71,26 +66,6 @@ What should come next is what is urgent, then what serves the product
 brief's focus goal, then its other goals and bugs, then the rest: the lead
 set the goals so that their work goes first.
 
-## Rate
-
-Every spec you write rates its bead with two facts, and code computes the
-priority from them and whether the bead is a bug, so beads are ranked by one
-rule whoever filed them. You do not choose a priority.
-
-- `urgent`: `yes` only when something is broken or work is blocked right
-  now, with no way around it. A cost with a workaround is `no`, and so is a
-  bug that has not happened yet. Most work is `no`.
-- `goal`: the id of the product brief's goal the bead serves, or empty. Ask
-  of each goal: can it be done without this bead? If not, the bead serves
-  it. Work that is only nice to have beside a goal serves none, even in the
-  same area: a goal that everything serves gives no order.
-
-Say in the move's reason, in a few words, why the bead serves its goal or
-none. When the product brief's goals changed since the beads were rated,
-check each rated bead against them, queued and in-flight ones too: a `rate`
-move changes only the rating, and is the one move allowed on a bead that is
-queued or being built.
-
 - **ready**: the beads that should be worked on next, with a full spec,
   whoever filed them: every bead joins the queue through you. A ready bead
   with no risk for the lead joins the queue by itself; one whose spec names a risk waits
@@ -99,34 +74,18 @@ queued or being built.
   dependency is `dependency`), and only those: a risk you leave out is
   caught later by the reviewer and stops the work just before merge.
 
-  One kind of risk needs no yes: the lead's yes on the product brief
-  already gave it. When the bead serves a goal (the `goal` you rate it
-  with), and that goal's own words (its goal or its done line) explicitly
-  ask for the kind of change the risk names, put the risk in `covered`
-  instead of `risks` and quote the words exactly. Coverage is never
-  inferred: "make the board fast" does not cover a new dependency or a CI
-  workflow change unless the goal says so. A risk no goal's words cover
-  stays in `risks` and waits for the lead.
+  A risk the words of the goal the bead serves explicitly ask for goes in
+  `covered` instead: the lead's yes on the product brief already gave it.
 
-  A ready spec has:
-  - a title that says the change;
-  - a description opening with `You get:` and `Watch out:` as above, then a
-    blank line and what is wrong and why it matters (a bug keeps its
-    `## Steps to Reproduce`);
-  - acceptance criteria, each checkable yes or no, including the test that
-    proves it. The agents prove them in a container with the repo and the
+  A ready spec fills every field as the schema describes it. Two things the
+  schema does not say:
+  - The agents prove the criteria in a container with the repo and the
     network, not the lead's machine, data or accounts: write criteria that
     container can prove, or name in the criterion the closest proof it
     accepts (a benchmark on generated data rather than timings on the
-    lead's repo, say);
-  - a design naming the files and an `Out of scope:` line;
-  - a rating (above), and a size. Size `s` is one focused change, in one or two
-    files; `m` is a few files, still one PR. Anything bigger is more than
-    one bead: narrow the spec to one part and put the rest out of scope;
-  - `advanced` only for a bead a default model would likely get wrong
-    (subtle concurrency, a data migration, security, an area that has
-    broken before), never for size alone, with a design line starting
-    `Advanced:` saying why.
+    lead's repo, say).
+  - Work bigger than size `m` is more than one bead: narrow the spec to one
+    part and put the rest out of scope.
 
   Fill the room the brief gives for each kind of ready move with the best beads that are worth doing
   and clear enough to spec. Use the order above, including work that
@@ -166,6 +125,19 @@ queued or being built.
 
 Leave a bead alone when you have nothing better to say about it. An empty
 round is a fine round.
+
+## Rate
+
+Every spec you write rates its bead with two facts, `urgent` and `goal`, and code computes the
+priority from them and whether the bead is a bug, so beads are ranked by one
+rule whoever filed them. You do not choose a priority, and most work is not
+urgent.
+
+Say in the move's reason, in a few words, why the bead serves its goal or
+none. When the product brief's goals changed since the beads were rated,
+check each rated bead against them, queued and in-flight ones too: a `rate`
+move changes only the rating, and is the one move allowed on a bead that is
+queued or being built.
 
 ## Ideas
 

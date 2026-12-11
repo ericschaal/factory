@@ -80,7 +80,8 @@ the change suggests. Section 3 decides which findings you keep.
   your notes). Only a failure at the head under review that its base does
   not share is a `bug` change.
 - A criterion exists to serve the bead's purpose. If the PR meets its
-  wording in a way that defeats that purpose, that is a finding.
+  wording in a way that defeats that purpose, that is a change that
+  restores the purpose, not a question for the lead.
 - When the brief says the criteria were derived in the PR, the bead had
   none. Check that they match what the bead wants, and escalate if they
   might not.

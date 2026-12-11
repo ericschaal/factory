@@ -345,15 +345,23 @@ func (m ModelList) First() string {
 	return m[0]
 }
 
+// The Claude models the factory names, as <provider>:<model id>.
+const (
+	Opus   = "claude:claude-opus-5-5"
+	Fable  = "claude:claude-fable-5-2"
+	Sonnet = "claude:claude-sonnet-5-5"
+	Haiku  = "claude:claude-haiku-5-5"
+)
+
 // DefaultModels are the models of a config with no [models] table.
 func DefaultModels() Models {
 	return Models{
 		Backend:           "claude",
-		Plan:              ModelList{"claude:claude-opus-5-5"},
-		Implement:         ModelList{"claude:claude-opus-5-5"},
-		ImplementAdvanced: ModelList{"claude:claude-fable-5-2"},
-		Review:            ModelList{"claude:claude-opus-5-5"},
-		Helper:            ModelList{"claude:claude-haiku-5-5"},
+		Plan:              ModelList{Opus},
+		Implement:         ModelList{Opus},
+		ImplementAdvanced: ModelList{Fable},
+		Review:            ModelList{Opus},
+		Helper:            ModelList{Haiku},
 	}
 }
 
