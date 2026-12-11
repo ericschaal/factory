@@ -249,17 +249,25 @@ func (l *Log) SeenEvent(bead, event string) bool {
 // reports whether e was added: one-shot notices are deduplicated against the
 // log, so a restart does not repeat them.
 func (l *Log) Once(e Event) (bool, error) {
-	if l.Seen(e.Bead, e.Event, e.Detail) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen[key(e)] {
 		return false, nil
 	}
-	return true, l.Add(e)
+	if err := l.append(e); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// Add appends one event. Errors are returned but callers usually only report
-// them: a lost log line must not stop the factory.
+// Add appends one event and updates the in-memory indexes after the write.
 func (l *Log) Add(e Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.append(e)
+}
+
+func (l *Log) append(e Event) error {
 	if e.Time.IsZero() {
 		e.Time = l.now()
 	}
@@ -267,13 +275,9 @@ func (l *Log) Add(e Event) error {
 	if e.Version == "" {
 		e.Version = Build
 	}
-	l.index(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
-	}
-	if l.Tee != nil {
-		fmt.Fprintln(l.Tee, Format(e))
 	}
 	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
 		return err
@@ -283,8 +287,14 @@ func (l *Log) Add(e Event) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.Write(append(b, '\n'))
-	return err
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	l.index(e)
+	if l.Tee != nil {
+		fmt.Fprintln(l.Tee, Format(e))
+	}
+	return nil
 }
 
 // Read returns every event in a log file. A missing file is empty.
