@@ -460,6 +460,10 @@ func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable b
 	}
 	// Only while the bead has the status it had when read, and nobody holds it.
 	u.IfAssignee, u.IfStatus, u.Text = beads.Ptr(""), cur.Status, text
+	if m.Spec != nil {
+		s.WritePaths = slices.Sorted(slices.Values(m.Spec.WritePaths))
+		s.WritePaths = slices.Compact(s.WritePaths)
+	}
 	return u, s, nil
 }
 

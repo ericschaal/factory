@@ -26,7 +26,7 @@ type RepoStatus struct {
 	Listed    []StatusRow
 	Slot      int            // queued beads waiting for an agent slot
 	Dep       int            // queued beads waiting on an open dependency
-	Area      map[string]int // area -> queued beads waiting on its holder
+	Work      map[string]int // resource -> queued beads waiting on its holder
 	ToApprove int            // shaped Backlog beads that name a risk, waiting for the lead's yes
 	Unplanned int            // open beads with no stage, waiting for planning
 }
@@ -35,8 +35,8 @@ type RepoStatus struct {
 // stage from merge down to implement, then by id) and the counts of beads
 // waiting to start or waiting for planning. prs maps bead id to its PR URL;
 // ready is the set of dependency-met bead ids, or nil when unknown; holders
-// maps each busy area to the bead holding it (AreaHolders).
-func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, holders map[string]string) RepoStatus {
+// maps resources to their holders (WorkHolders).
+func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, holders map[string]string, paths bool) RepoStatus {
 	sorted := slices.Clone(all)
 	rank := make(map[string]int, len(beadtype.Stages))
 	for i, s := range beadtype.Stages {
@@ -60,14 +60,18 @@ func Status(all []beadtype.Bead, prs map[string]string, ready map[string]bool, h
 		word := statusWord(x)
 		pr := prs[x.ID]
 		if word == "queued" && pr == "" { // not started: counted, not listed
+			var wait WorkWait
+			if x.Stage() == beadtype.StageImplement {
+				wait = workWait(x, holders, paths)
+			}
 			switch {
 			case ready != nil && !ready[x.ID]:
 				out.Dep++
-			case AreaWait(x, holders) != "":
-				if out.Area == nil {
-					out.Area = map[string]int{}
+			case wait.Holder != "":
+				if out.Work == nil {
+					out.Work = map[string]int{}
 				}
-				out.Area[x.Area()]++
+				out.Work[wait.Resource]++
 			default:
 				out.Slot++
 			}

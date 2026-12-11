@@ -66,15 +66,15 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		d.logf("%s: git fetch failed; PR checks and new runs wait for the next tick", r.Name)
 	}
 
-	// Busy areas: a live run's, and those with a PR in flight, including
+	// Work reservations: a live run's, and those with a PR in flight, including
 	// beads waiting on the lead or held by hand. A bead dropped earlier in
 	// this tick may keep its area busy until the next tick.
-	busy := pipeline.BusyAreas(slices.Concat(inProgress, blocked, open))
+	busy := pipeline.BusyWork(slices.Concat(inProgress, blocked, open))
 	for _, lr := range d.liveIn(r) {
-		pipeline.Hold(busy, lr.bead)
+		pipeline.HoldWork(busy, lr.bead)
 	}
 	// From here on a bead the lead asked to drop is the drop step's alone:
-	// the steps below get open and blocked without it. Busy areas above and
+	// the steps below get open and blocked without it. Reservations above and
 	// the leftover cleanup at the end still count it: its PR and workspace
 	// are there until the drop closes it.
 	queued, waiting := pipeline.Undropped(open), pipeline.Undropped(blocked)
@@ -343,7 +343,19 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
 	}
 	slots := d.freeSlots(r)
 	p := d.policy(r)
-	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), min(slots.Global, slots.Repo), due != nil, due != nil && due.room, d.lastRefine(r).Turn)
+	free, refine, room := min(slots.Global, slots.Repo), due != nil, due != nil && due.room
+	turn := d.lastRefine(r).Turn
+	picks, took := pipeline.TakeTurns(pipeline.Schedule(ok, busy, slots), free, refine, room, turn)
+	pathPicks, waits := pipeline.SchedulePaths(ok, busy, slots)
+	for _, c := range picks {
+		if w, exists := waits[c.Bead.ID]; exists {
+			_, _ = r.Log.Once(events.Event{Bead: c.Bead.ID, Title: c.Bead.Title,
+				Event: events.PathOverlap, Detail: fmt.Sprintf("%s held by %s", w.Resource, w.Holder)})
+		}
+	}
+	if d.Global().PathScheduling {
+		picks, took = pipeline.TakeTurns(pathPicks, free, refine, room, turn)
+	}
 	for _, c := range picks {
 		// The view's state, not the listed bead's: this tick may have
 		// written it since (fileFound).

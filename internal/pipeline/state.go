@@ -80,7 +80,8 @@ type State struct {
 	Question *contract.Question `json:"question,omitempty"`
 	// Planning are the questions the planner asks the lead before the bead
 	// can be ready, from its latest plan record.
-	Planning []contract.Question `json:"planning,omitempty"`
+	Planning   []contract.Question `json:"planning,omitempty"`
+	WritePaths []string            `json:"write_paths,omitempty"`
 	// Covered are the risks the bead's latest spec has as covered by its
 	// goal, with the goal's words quoted; the bead's labels say which still
 	// hold (CoveredRisks).

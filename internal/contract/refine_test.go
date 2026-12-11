@@ -157,6 +157,28 @@ func TestRefineCheck(t *testing.T) {
 	}
 }
 
+func TestRefineWritePaths(t *testing.T) {
+	in := RefineInput{Backlog: []BacklogBead{{ID: "b-1", Status: beadtype.StatusOpen}}}
+	for _, c := range []struct {
+		path  string
+		valid bool
+	}{
+		{path: "internal/pipeline/schedule.go", valid: true},
+		{path: "docs/Getting Started.md", valid: true},
+		{path: "../elsewhere.go"},
+		{path: "/absolute.go"},
+		{path: "internal/*.go"},
+		{path: "docs/one\ntwo"},
+	} {
+		spec := &Respec{Title: "Write paths", Description: "An update", Size: "s", WritePaths: []string{c.path}}
+		out := Refine{Moves: []Move{{ID: "b-1", Action: "update", Reason: "Scope", Spec: spec}}}
+		err := out.Check(in)
+		if c.valid && err != nil || !c.valid && (err == nil || !strings.Contains(err.Error(), "/spec/write_paths/0")) {
+			t.Errorf("path %q, valid %v, check returned %v", c.path, c.valid, err)
+		}
+	}
+}
+
 func TestRefineBriefInFlight(t *testing.T) {
 	in := RefineInput{Product: Brief{Purpose: "c"}, Ready: 1,
 		Backlog:  []BacklogBead{{ID: "f-1", Title: "Fix the flaky kill test", Type: "bug", Status: "open", Own: true, Closable: true}},
