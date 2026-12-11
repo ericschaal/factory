@@ -46,7 +46,8 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 			return ""
 		}
 		return ColDone
-	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested):
+	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested),
+		illegal(b, s) != "":
 		return ColNeedsYou
 	}
 	switch b.Stage() {
@@ -68,6 +69,18 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 		return ColLater
 	}
 	return ColShaping
+}
+
+// illegal is why Lifecycle refuses bead b, with state s, when it does and
+// the lead has not asked to drop it, which is the way out.
+func illegal(b *beadtype.Bead, s State) string {
+	if b.Has(beadtype.DropRequested) {
+		return ""
+	}
+	if _, err := Lifecycle(LifecycleInput{Bead: *b, State: s}); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // joins reports whether shaped bead b joins the queue on its turn without
@@ -171,6 +184,8 @@ type BoardBead struct {
 	PR     string `json:"pr,omitempty"`
 	// Question is what it asks while it waits for the lead's answer.
 	Question *BoardQuestion `json:"question,omitempty"`
+	// Illegal is why its labels and status are a state no move makes.
+	Illegal string `json:"-"`
 }
 
 // The stages of a Building bead.
@@ -247,6 +262,8 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "Drop failed", ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
+	case v.Illegal != "":
+		return v.Illegal, ToneAlarm, true
 	case v.Waiting:
 		return "Answer needed", ToneAlarm, true
 	case v.ReplanFailed != "":
@@ -306,7 +323,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
-		Goal: GoalOf(b), Urgent: Urgent(b)}
+		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, c := range CoveredRisks(b, s) {
 		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))

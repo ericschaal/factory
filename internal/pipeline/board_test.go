@@ -340,6 +340,7 @@ func TestSignal(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	ready := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", AcceptanceCriteria: "- [ ] a test", Design: "x.go. Out of scope: y.",
 		Labels: []string{beadtype.Ready, "size:s"}}
+	staged := beadtype.Bead{ID: "b-1", Title: "T", Status: "open", Labels: []string{Refined, "size:s"}}
 	with := func(b beadtype.Bead, labels ...string) beadtype.Bead {
 		b.Labels = append(slices.Clone(b.Labels), labels...)
 		return b
@@ -372,10 +373,16 @@ func TestSignal(t *testing.T) {
 		{"ready and refined, deferred", func() beadtype.Bead { b := with(ready, Refined); b.Status = "deferred"; return b }(), "", "", false},
 		{"stale", beadtype.Bead{Status: "deferred", UpdatedAt: now.Add(-StaleLaterFor)}, "Not now · 2+ weeks", ToneQuiet, false},
 		{"stale dropping", beadtype.Bead{Status: "deferred", Labels: []string{beadtype.DropRequested}, UpdatedAt: now.Add(-StaleLaterFor)}, "Dropping", ToneQuiet, false},
-		{"queued", with(ready, beadtype.StageImplement), "", "", false},
-		{"implementing", func() beadtype.Bead { b := with(ready, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), "Implementing", ToneQuiet, false},
-		{"in CI", with(ready, beadtype.StageCI), "In CI", ToneQuiet, false},
-		{"waits on the lead in review", with(ready, beadtype.StageReview, beadtype.NeedsHuman), "Answer needed", ToneAlarm, true},
+		{"queued", with(staged, beadtype.StageImplement), "", "", false},
+		{"implementing", func() beadtype.Bead { b := with(staged, beadtype.StageImplement); b.Assignee = "run-1"; return b }(), "Implementing", ToneQuiet, false},
+		{"in CI", with(staged, beadtype.StageCI), "In CI", ToneQuiet, false},
+		{"waits on the lead in review", func() beadtype.Bead {
+			b := with(staged, beadtype.StageReview, beadtype.NeedsHuman)
+			b.Status = "blocked"
+			return b
+		}(), "Answer needed", ToneAlarm, true},
+		{"held but open", with(staged, beadtype.StageReview, beadtype.NeedsHuman), "illegal lifecycle: needs-human requires blocked status", ToneAlarm, true},
+		{"staged and ready", with(ready, beadtype.StageCI), "illegal lifecycle: a staged bead is outside planning and queueing", ToneAlarm, true},
 		{"dropping beats waiting", with(ready, beadtype.StageReview, beadtype.NeedsHuman, beadtype.DropRequested), "Dropping", ToneQuiet, false},
 		{"done", func() beadtype.Bead { b := ready; b.Status = "closed"; b.UpdatedAt = now; return b }(), "", "", false},
 	} {
@@ -384,6 +391,38 @@ func TestSignal(t *testing.T) {
 			v := Board(&tt.b, Column(&tt.b, s, false, now), now)
 			if v.Signal != tt.signal || v.Tone != tt.tone || v.Needs != tt.needs {
 				t.Errorf("signal %q %q %v, want %q %q %v", v.Signal, v.Tone, v.Needs, tt.signal, tt.tone, tt.needs)
+			}
+		})
+	}
+}
+
+// A bead in a state no move makes, say from a hand edit, waits on the lead
+// in Needs you, with Lifecycle's reason; asking to drop it is the way out.
+func TestBoardIllegalLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name   string
+		b      beadtype.Bead
+		col    string
+		signal string
+	}{
+		{"set aside but open", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside}}, ColNeedsYou, "illegal lifecycle: set-aside requires deferred status"},
+		{"in progress without a stage", beadtype.Bead{Status: "in_progress", Assignee: "run-1"}, ColNeedsYou, "illegal lifecycle: in-progress status requires a stage"},
+		{"two stages", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, beadtype.StageCI}}, ColNeedsYou, "illegal lifecycle: expected at most one known stage"},
+		{"queued and asked to queue", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageImplement, QueueRequest}}, ColNeedsYou, "illegal lifecycle: a staged bead is outside planning and queueing"},
+		{"dropping", beadtype.Bead{Status: "open", Labels: []string{beadtype.SetAside, beadtype.DropRequested}}, ColLater, "Dropping"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Lifecycle(LifecycleInput{Bead: tt.b}); err == nil {
+				t.Fatalf("Lifecycle accepts %+v", tt.b)
+			}
+			col := Column(&tt.b, State{}, false, now)
+			v := Board(&tt.b, col, now)
+			if col != tt.col || v.Signal != tt.signal {
+				t.Errorf("column %q, signal %q; want %q, %q", col, v.Signal, tt.col, tt.signal)
+			}
+			if tt.col == ColNeedsYou && (v.Tone != ToneAlarm || !v.Needs) {
+				t.Errorf("tone %q, needs %v; want %q, true", v.Tone, v.Needs, ToneAlarm)
 			}
 		})
 	}
