@@ -129,7 +129,8 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeBacklog, *askBacke
 }
 
 // The retro picks from its own list, not plan's: it skips a model at a usage
-// limit and rotates over the others from one retro to the next.
+// limit and rotates over the others from one retro to the next, across a
+// restart of the dispatcher, as it reads its starts from the event log.
 func TestRetroModels(t *testing.T) {
 	d, _, be, clock := retroRig(t, `{"findings":[]}`)
 	cfg := defaultRepo()
@@ -147,10 +148,24 @@ func TestRetroModels(t *testing.T) {
 			t.Fatal(err)
 		}
 		clock.Add(time.Minute)
+		d = restarted(d)
 	}
 	if want := []string{"first", "second", "first"}; !slices.Equal(be.models, want) {
 		t.Errorf("retro asked %q, want %q", be.models, want)
 	}
+}
+
+// restarted is a new dispatcher on d's repos, config and fakes, with their
+// event logs read again from disk and nothing kept in memory.
+func restarted(d *Dispatcher) *Dispatcher {
+	var repos []*Repo
+	for _, r := range d.Repos {
+		repos = append(repos, testRepo(&Repo{Name: r.Name, Path: r.Path, Log: events.Open(r.Path, r.Name)}, r.Config()))
+	}
+	n := New(d.Global(), repos, d.Backends, nil, nil)
+	n.Tracker, n.Control, n.factorySlug, n.retroBeads = d.Tracker, d.Control, d.factorySlug, d.retroBeads
+	n.SetNow(d.Now)
+	return n
 }
 
 func TestRetro(t *testing.T) {

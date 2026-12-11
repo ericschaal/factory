@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -310,14 +309,6 @@ func (d *Dispatcher) lastStartsOf(start string) map[string]time.Time {
 		}
 	}
 	return out
-}
-
-// lastRetroStarts is when each model last started a retro, which logs no
-// start event.
-func (d *Dispatcher) lastRetroStarts() map[string]time.Time {
-	d.retro.mu.Lock()
-	defer d.retro.mu.Unlock()
-	return maps.Clone(d.retro.started)
 }
 
 // startRuns starts what Schedule picks, unless the factory is paused, sharing

@@ -87,6 +87,7 @@ const (
 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
 	AuditStarted    = "audit.started"  // a code audit started
 	AuditEnded      = "audit.ended"    // it ended; Detail is the commit it read, or why it failed
+	RetroStarted    = "retro.started"  // the daily retro asked its model, logged in the factory's repo
 	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
 )
 
@@ -214,7 +215,7 @@ func (l *Log) index(e Event) {
 
 // startEvents start a run on a model. Each keeps its own history, so one
 // role's starts do not shift another role's rotation over its models.
-var startEvents = []string{RunStarted, RefineStarted, AuditStarted}
+var startEvents = []string{RunStarted, RefineStarted, AuditStarted, RetroStarted}
 
 // LastStarts is, by model, the time of its latest event of kind start (one
 // of startEvents) in the log.

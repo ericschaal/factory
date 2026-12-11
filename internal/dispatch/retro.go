@@ -52,9 +52,6 @@ type retroState struct {
 	// retro not due, so the retry files them without asking again. Only
 	// the running retro touches it.
 	pending []pipeline.RetroAction
-	// started is when each model last started a retro: a retro writes no
-	// start to an event log, so lastStarts reads it here. Guarded by mu.
-	started map[string]time.Time
 }
 
 // A failed retro waits retroRetry, so a usage limit or a bad answer does
@@ -227,7 +224,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastRetroStarts())
+	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastStartsOf(events.RetroStarted))
 	if limited {
 		return time.Time{}, errors.New("every retro model is at a usage limit")
 	}
@@ -235,12 +232,9 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	d.retro.mu.Lock()
-	if d.retro.started == nil {
-		d.retro.started = map[string]time.Time{}
+	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
+		return time.Time{}, err
 	}
-	d.retro.started[model] = now
-	d.retro.mu.Unlock()
 	dir, err := os.MkdirTemp("", "factory-retro-")
 	if err != nil {
 		return time.Time{}, err
