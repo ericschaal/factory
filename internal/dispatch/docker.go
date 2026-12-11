@@ -36,10 +36,15 @@ type DockerWorkspace struct {
 	Logf func(format string, a ...any)
 
 	mu     sync.Mutex
-	images map[string]*imageBuild // by repo and default-branch head
+	images map[imageKey]*imageBuild
 	// baseMu holds builds of BaseImage, a tag every repo's recipe shares,
 	// until the recipe's own build is done with it.
 	baseMu sync.Mutex
+}
+
+type imageKey struct {
+	checkout string
+	head     string
 }
 
 // imageBuild is a build of a repo's image, done when done is closed.
@@ -319,14 +324,14 @@ func repoImage(r *Repo) string { return "factory-repo-" + imageName(r) }
 func recipeImage(r *Repo) string { return "factory-recipe-" + imageName(r) }
 
 func imageName(r *Repo) string {
-	return strings.ToLower(strings.TrimSuffix(wsPrefix(r), "."))
+	return strings.ToLower(config.WorkspaceName(r.Name))
 }
 
 // Image is the image r's runs use, built if it is not yet (image).
 func (w *DockerWorkspace) Image(ctx context.Context, r *Repo) (string, error) { return w.image(ctx, r) }
 
 // image is the image r's runs use, built (docker's layer cache makes a
-// rebuild cheap) once per head of r's default branch: from the repo's recipe
+// rebuild cheap) when the head of r's default branch changes: from the repo's recipe
 // there, or the factory's default image. The recipe and its build context
 // are read from the host repo at that head, never from a run. Callers for
 // the same repo and head wait for one build; a failed build is tried again
@@ -336,34 +341,61 @@ func (w *DockerWorkspace) image(ctx context.Context, r *Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key := r.Name + "@" + head
-	w.mu.Lock()
-	b, ok := w.images[key]
-	if !ok {
-		if w.images == nil {
-			w.images = map[string]*imageBuild{}
-		}
-		b = &imageBuild{done: make(chan struct{})}
-		w.images[key] = b
-	}
-	w.mu.Unlock()
-	if !ok {
-		bctx, cancel := context.WithTimeout(ctx, buildDeadline)
-		b.img, b.err = w.build(bctx, r, head)
-		cancel()
-		if b.err != nil {
-			w.mu.Lock()
-			delete(w.images, key)
+	key := imageKey{checkout: r.Git.Dir, head: head}
+	for {
+		w.mu.Lock()
+		build := w.images[key]
+		if build == nil {
+			if w.images == nil {
+				w.images = map[imageKey]*imageBuild{}
+			}
+			build = &imageBuild{done: make(chan struct{})}
+			w.images[key] = build
 			w.mu.Unlock()
+			return w.buildImage(ctx, r, key, build)
 		}
-		close(b.done)
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-build.done:
+		}
+		if build.err != nil || w.Docker.ImageExists(ctx, build.img) {
+			return build.img, build.err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		w.mu.Lock()
+		if w.images[key] == build {
+			delete(w.images, key)
+		}
+		w.mu.Unlock()
 	}
-	select {
-	case <-b.done:
-		return b.img, b.err
-	case <-ctx.Done():
-		return "", ctx.Err()
+}
+
+func (w *DockerWorkspace) buildImage(ctx context.Context, r *Repo, key imageKey, build *imageBuild) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, buildDeadline)
+	defer cancel()
+	build.img, build.err = w.build(ctx, r, key.head)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	defer close(build.done)
+	if build.err != nil {
+		delete(w.images, key)
+		return "", build.err
 	}
+	for k, other := range w.images {
+		if k.checkout == key.checkout && k != key {
+			select {
+			case <-other.done:
+				delete(w.images, k)
+			default:
+				// Another revision is still being built.
+			}
+		}
+	}
+	return build.img, nil
 }
 
 func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (string, error) {
@@ -404,17 +436,18 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 	}
 	dockerfile := filepath.Join(factoryCtx, "Dockerfile")
 	if recipe.Default() {
-		return repoImage(r), w.stepInfra(ctx, "building the default image", w.Docker.Build(ctx, repoImage(r), dockerfile, factoryCtx, nil, "default"))
+		img, err := w.Docker.Build(ctx, repoImage(r), dockerfile, factoryCtx, nil, "default")
+		return img, w.stepInfra(ctx, "building the default image", err)
 	}
 	w.baseMu.Lock()
 	defer w.baseMu.Unlock()
-	if err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
+	if _, err := w.Docker.Build(ctx, BaseImage, dockerfile, factoryCtx, nil, "base"); err != nil {
 		return "", w.stepInfra(ctx, "building "+BaseImage, err)
 	}
 	from := recipe.Image
 	if recipe.Dockerfile != "" {
 		from = recipeImage(r)
-		if err := w.Docker.Build(ctx, from, recipe.Dockerfile, recipe.Context, recipe.Args, ""); err != nil {
+		if _, err := w.Docker.Build(ctx, from, recipe.Dockerfile, recipe.Context, recipe.Args, ""); err != nil {
 			return "", w.stepInfra(ctx, "building the repo's recipe Dockerfile", err)
 		}
 	}
@@ -423,7 +456,8 @@ func (w *DockerWorkspace) build(ctx context.Context, r *Repo, head string) (stri
 		return "", err
 	}
 	args := map[string]string{"RECIPE_IMAGE": from, "BASE": BaseImage}
-	return repoImage(r), w.stepInfra(ctx, layerFailure(from), w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, ""))
+	img, err := w.Docker.Build(ctx, repoImage(r), layer, factoryCtx, args, "")
+	return img, w.stepInfra(ctx, layerFailure(from), err)
 }
 
 // layerFailure says what adding the agents to the recipe's image from needs,
