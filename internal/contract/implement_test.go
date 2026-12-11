@@ -524,17 +524,14 @@ func TestImplementOutcomeSchema(t *testing.T) {
 }
 
 // TestOutcomeVariantsDecode checks every field a variant's schema allows has
-// an Outcome field of the same json name and type, so json decoding keeps it.
+// an Outcome field of the same json name and type, or a pointer to it, so
+// json decoding keeps it.
 func TestOutcomeVariantsDecode(t *testing.T) {
 	outcome := map[string]reflect.Type{}
 	ot := reflect.TypeFor[Outcome]()
 	for i := range ot.NumField() {
 		f := ot.Field(i)
-		typ := f.Type
-		if typ.Kind() == reflect.Pointer {
-			typ = typ.Elem()
-		}
-		outcome[jsonName(f)] = typ
+		outcome[jsonName(f)] = f.Type
 	}
 	kinds := []string{OutcomeDone, OutcomeFlaky, OutcomeEscalate, OutcomeAdvanced,
 		OutcomeReshape, OutcomeAlreadyDone, OutcomeCannotReproduce}
@@ -550,7 +547,7 @@ func TestOutcomeVariantsDecode(t *testing.T) {
 				switch {
 				case !ok:
 					t.Errorf("%s.%s: Outcome has no %q field", v.Fields.Name(), f.Name, name)
-				case got != f.Type:
+				case got != f.Type && (got.Kind() != reflect.Pointer || got.Elem() != f.Type):
 					t.Errorf("%s.%s: Outcome's %q is %s, want %s", v.Fields.Name(), f.Name, name, got, f.Type)
 				}
 			}
