@@ -165,13 +165,28 @@ compiler or a linter would catch it.
 Then sort what is left:
 
 - **The PR introduces it**: a change. Old code the PR made redundant
-  counts as introduced by it.
+  counts as introduced by it, and so does old code that worked before the
+  PR and fails because of it, such as a caller, an input or stored data the
+  old code accepted.
 - **It was there before and the PR leaves it**: not a change, because the
   author should not pay for old faults. It is a follow-up when you merge,
-  and a note otherwise.
+  and a note otherwise. The exception is a small fix in code the PR already
+  changes, where a separate PR would cost more than the fix: make it a
+  change.
 - **It is real but too small to hold up a merge** (a nit, a test that could
   be stronger): a note. The exception is a broken repo rule, which is
-  always a change.
+  always a change. A PR that leaves the code healthier than it found it is
+  ready to merge even when it is not the change you would have written.
+
+Raise every change in this round: do not stop at the first one, and keep
+going until you have listed them all. Each round sends the PR back to the
+author and then to a fresh review, so a finding you could raise now and
+raise next round costs a whole extra round. Before you write the result,
+make sure you went through the whole diff, not only the part where the
+first problems were. For each change you keep, look for the same mistake
+elsewhere in the PR and in the code it touches (other callers, other
+branches doing the same thing, other places that write the same data) and
+name every place you find.
 
 Give each change the smallest fix that works. Prefer a fix that deletes code
 to one that adds a layer. How to fix something is your decision, so pick one
