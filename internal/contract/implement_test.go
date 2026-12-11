@@ -123,6 +123,14 @@ func TestImplementCheck(t *testing.T) {
 		{"escalate", "new", Worktree{Head: "s0", Clean: false}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: Outcome{Kind: "escalate", Question: q}}
 		}, ""},
+		{"escalate with the work done and tested", "new", moved, func(in *ImplementInput, r *Implement) {
+			// A model that finished the bead once picked escalate and filled
+			// the question with one word throughout.
+			*r = done(*in, "h1")
+			r.Outcome = Outcome{Kind: "escalate", Question: &Question{Proposal: "Placeholder", Ask: "Placeholder",
+				Options: []Option{{Choice: "Placeholder", Consequence: "Placeholder"}, {Choice: "Placeholder", Consequence: "Placeholder"}},
+				Pick:    "A", Why: "Placeholder"}}
+		}, "tested is for done only"},
 		{"escalate with then close", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
 			*r = Implement{Outcome: Outcome{Kind: "escalate", Question: &Question{Ask: "?",
 				Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "Close it", Consequence: "nothing to build", Then: ThenClose}},
