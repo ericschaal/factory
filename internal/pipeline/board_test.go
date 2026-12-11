@@ -131,10 +131,13 @@ func TestBoardPlanQuestion(t *testing.T) {
 		name       string
 		questions  []contract.Question
 		replanning bool
+		planRounds int
 		want       bool
 	}{
 		{name: "none"},
-		{name: "one", questions: []contract.Question{q}, want: true},
+		{name: "before last round", questions: []contract.Question{q}, planRounds: contract.MaxPlanRounds - 1, want: true},
+		{name: "last round", questions: []contract.Question{q}, planRounds: contract.MaxPlanRounds},
+		{name: "past last round", questions: []contract.Question{q}, planRounds: contract.MaxPlanRounds + 1},
 		{name: "two", questions: []contract.Question{q, q}},
 		{name: "replanning", questions: []contract.Question{q}, replanning: true},
 	} {
@@ -144,7 +147,7 @@ func TestBoardPlanQuestion(t *testing.T) {
 			if tt.replanning {
 				b.Labels = append(b.Labels, beadtype.Replan)
 			}
-			s := State{V: StateVersion, Planning: tt.questions}
+			s := State{V: StateVersion, Planning: tt.questions, PlanRounds: tt.planRounds}
 			raw, err := json.Marshal(s)
 			if err != nil {
 				t.Fatal(err)
@@ -161,7 +164,7 @@ func TestBoardPlanQuestion(t *testing.T) {
 				t.Fatal(err)
 			}
 			field, ok := wire["planQuestion"]
-			if ok != tt.want || entry.Questions != len(tt.questions) {
+			if (entry.PlanQuestion != nil) != tt.want || ok != tt.want || entry.Questions != len(tt.questions) {
 				t.Fatalf("planQuestion = %s, questions = %d", field, entry.Questions)
 			}
 			if !tt.want {
