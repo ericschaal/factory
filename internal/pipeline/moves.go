@@ -197,7 +197,7 @@ func validateActiveLifecycle(b *beadtype.Bead, s State) error {
 	return nil
 }
 
-// MoveKind identifies an action at the backlog or lead boundary.
+// MoveKind identifies a bead lifecycle action.
 type MoveKind string
 
 const (
@@ -217,6 +217,10 @@ const (
 	MoveReplanCancel  MoveKind = "replan-cancel"  // Take work back from the planner, set aside for the lead.
 	MoveAnswer        MoveKind = "answer"         // Release a hold after the lead answers.
 	MoveTakeOver      MoveKind = "take-over"      // Leave the stage blocked in the lead's hands.
+	MoveAdvance       MoveKind = "advance"        // Change the stage of a bead in delivery.
+	MoveEscalate      MoveKind = "escalate"       // Hold a delivery bead for the lead.
+	MoveHandUp        MoveKind = "hand-up"        // Keep the stage and use the advanced models.
+	MoveRelease       MoveKind = "release"        // Reopen a bead after a run ends.
 	MoveReshape       MoveKind = "reshape"        // A run sends its stale spec back to Shaping.
 	MoveUnready       MoveKind = "unready"        // Take a queued bead, nobody's yet, back to Shaping.
 	MoveDropRequest   MoveKind = "drop-request"   // Ask the dispatcher to clean up and close.
@@ -233,7 +237,8 @@ type LifecycleAction struct {
 	Planning        []contract.Question
 	Failure         string
 	Grants          []string // Labels the lead grants by answering.
-	To              string   // Destination stage, if the answer redirects a staged bead.
+	From            string   // Expected current stage for an advance or hand-up.
+	To              string   // Destination stage for an advance or an answer that redirects a staged bead.
 	EligibleToClose bool
 }
 
@@ -269,20 +274,53 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
+	MoveAdvance:       {[]LifecycleState{LifecycleStaged}, advanceLifecycle},
+	MoveEscalate:      {[]LifecycleState{LifecycleStaged}, escalateLifecycle},
+	MoveHandUp:        {[]LifecycleState{LifecycleStaged}, handUpLifecycle},
+	MoveRelease:       {[]LifecycleState{LifecycleStaged}, releaseLifecycle},
 	MoveReshape:       {[]LifecycleState{LifecycleStaged}, reshapeLifecycle},
 	MoveUnready:       {[]LifecycleState{LifecycleStaged}, unreadyLifecycle},
 	MoveDropRequest:   {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning, LifecycleStaged, LifecycleHeld, LifecycleTakenOver, LifecycleDropping}, requestLifecycleDrop},
 }
 
-// lifecycleWayOuts are the moves allowed on an illegal snapshot of a bead
-// that is not closed, each with the state it must lead to: the lead's drop
-// request, out of any state of a bead filed and to wherever it leads ("",
-// illegal or not), and a move back to Shaping, which takes off what a bead
-// past it carries and must land there.
+// lifecycleWayOuts are moves that can recover an illegal snapshot. An empty
+// destination allows recovery without reconciling its markers. A run must be
+// able to relinquish its claim or flag a conflict for the lead after a hand edit.
 var lifecycleWayOuts = map[MoveKind]LifecycleState{
 	MoveDropRequest: "",
+	MoveEscalate:    "",
+	MoveRelease:     "",
 	MoveReshape:     LifecycleShaping,
 	MoveUnready:     LifecycleShaping,
+}
+
+// DeliveryTransition is a guarded-write plan and its run record outcome.
+type DeliveryTransition struct {
+	LifecycleUpdate
+	Outcome string
+}
+
+// ApplyDelivery plans the bead update and record outcome for a delivery decision.
+func ApplyDelivery(in LifecycleInput, decision Action) (DeliveryTransition, error) {
+	var move LifecycleAction
+	var outcome string
+	switch a := decision.(type) {
+	case Move:
+		move, outcome = LifecycleAction{Kind: MoveAdvance, From: a.From, To: a.To}, a.To
+	case Escalate:
+		move, outcome = LifecycleAction{Kind: MoveEscalate}, beadtype.NeedsHuman
+	case HandUp:
+		move, outcome = LifecycleAction{Kind: MoveHandUp, From: a.Stage}, a.Stage
+	case Reshape:
+		move, outcome = LifecycleAction{Kind: MoveReshape}, ColShaping
+	default:
+		return DeliveryTransition{}, fmt.Errorf("no delivery move for %T", a)
+	}
+	update, err := Apply(in, move)
+	if err != nil {
+		return DeliveryTransition{}, err
+	}
+	return DeliveryTransition{LifecycleUpdate: update, Outcome: outcome}, nil
 }
 
 // Apply returns the guarded lifecycle move's status and label delta. It is
@@ -566,6 +604,44 @@ func answerLifecycle(in *LifecycleInput, a LifecycleAction) error {
 func takeOverLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	in.change([]string{beadtype.NeedsHuman})
 	return nil
+}
+
+func advanceLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	if a.From != in.Bead.Stage() || !beadtype.InPipeline(a.To) {
+		return fmt.Errorf("cannot move from %s to %s at %s", a.From, a.To, in.Bead.Stage())
+	}
+	in.Bead.Status = beadtype.StatusOpen
+	in.change([]string{a.From}, a.To)
+	return nil
+}
+
+func escalateLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	if err := releaseLifecycle(in, a); err != nil {
+		return err
+	}
+	in.Bead.Status = beadtype.StatusBlocked
+	in.change(nil, beadtype.NeedsHuman)
+	return nil
+}
+
+func handUpLifecycle(in *LifecycleInput, a LifecycleAction) error {
+	if a.From != in.Bead.Stage() {
+		return fmt.Errorf("cannot hand up from %s at %s", a.From, in.Bead.Stage())
+	}
+	in.Bead.Status = beadtype.StatusOpen
+	in.change(nil, beadtype.TierAdvanced)
+	return nil
+}
+
+func releaseLifecycle(in *LifecycleInput, _ LifecycleAction) error {
+	switch in.Bead.Status {
+	case beadtype.StatusOpen, beadtype.StatusInProgress:
+		if Dispatchable(&in.Bead) {
+			in.Bead.Status = beadtype.StatusOpen
+			return nil
+		}
+	}
+	return fmt.Errorf("cannot release %s at %s", in.Bead.Status, in.Bead.Stage())
 }
 
 // reshapeLifecycle takes the stage off, every one on an illegal snapshot,

@@ -2,12 +2,17 @@ package dispatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -142,10 +147,18 @@ func isConflict(err error) bool {
 // is replaced.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, pending string) {
 	b := v.Bead
+	lock, err := r.tryMergeDrop(b.ID)
+	if err != nil {
+		if !errors.Is(err, filelock.ErrLocked) {
+			d.logf("%s %s: merge lock: %v", r.Name, b.ID, err)
+		}
+		return
+	}
+	defer lock.Close()
 	if d.dropRequestedNow(ctx, r, b.ID) {
 		return
 	}
-	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
+	err = r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
 	switch {
 	case err != nil && github.Transient(err):
 		d.logf("%s %s: merge: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
@@ -194,6 +207,13 @@ func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pi
 		method = p.MergeMethods[0]
 	}
 	d.merge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, events.MergeQueued)
+}
+
+// tryMergeDrop serializes the final drop check and merge with drop requests
+// from other processes in this checkout. id is the bead's canonical ID.
+func (r *Repo) tryMergeDrop(id string) (*os.File, error) {
+	name := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(id)))
+	return filelock.TryLock(filepath.Join(runsDir(r), "merge-drop", name))
 }
 
 // dropRequestedNow reads bead id again and says whether it must be left

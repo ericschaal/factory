@@ -196,7 +196,8 @@ func TestApplyImplementReshape(t *testing.T) {
 			t.Fatal(err)
 		}
 		lr := &liveRun{id: "factory-r1", repo: r,
-			bead:    &beads.Bead{ID: "b-1", Title: "Stale spec", Labels: []string{beads.StageImplement, pipeline.Refined, beadtype.ApprovedLabel("security")}},
+			bead: &beads.Bead{ID: "b-1", Title: "Stale spec", Status: beads.StatusInProgress, Assignee: "factory-r1",
+				Labels: []string{beads.StageImplement, pipeline.Refined, beadtype.ApprovedLabel("security")}},
 			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
@@ -240,7 +241,8 @@ func TestApplyImplementReshape(t *testing.T) {
 	t.Run("second reshape escalates naming both reasons", func(t *testing.T) {
 		d, r, _, n, logFile := applyEnv(t, "exit 0")
 		lr := &liveRun{id: "factory-r2", repo: r,
-			bead:    &beads.Bead{ID: "b-1", Title: "Stale spec", Labels: []string{beads.StageImplement, pipeline.Refined}},
+			bead: &beads.Bead{ID: "b-1", Title: "Stale spec", Status: beads.StatusInProgress, Assignee: "factory-r2",
+				Labels: []string{beads.StageImplement, pipeline.Refined}},
 			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},

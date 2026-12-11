@@ -229,6 +229,10 @@ func atHead(ctx context.Context, r *Repo, head string) func(string) bool {
 func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *beads.Bead, s pipeline.State) error {
 	r, in := lr.repo, j.In
 	rr, act := pipeline.DecideReview(in, j.rev)
+	u, outcome, err := actionUpdate(b, s, act)
+	if err != nil {
+		return err
+	}
 	marker := "<!-- factory-run: " + lr.id + " -->"
 	bodies, err := r.GH.ReviewBodies(ctx, in.PR.Number)
 	if err != nil {
@@ -240,9 +244,9 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *be
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: contract.ModeReview, Model: lr.start.Model, Session: lr.session,
-		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
+		Started: lr.started, Ended: d.Now(), Outcome: outcome, PR: in.PR.URL, Head: in.PR.Head,
 		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
-	if _, err := d.releaseTo(ctx, lr, b, s, act, &w); err != nil {
+	if _, err := d.releaseTo(ctx, lr, s, u, &w); err != nil {
 		return err
 	}
 	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))

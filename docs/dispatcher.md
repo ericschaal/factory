@@ -33,14 +33,13 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **Decide pure, act idempotent.** Decisions are pure functions with table
   tests; every action can repeat safely, so a tick that dies halfway is
   finished by the next.
-- **A drop is a request on the bead.** `/drop`, Stop and `factory drop` only
-  label it; the tick carries the drop out before it decides anything
-  ([`dropRequested`](../internal/dispatch/drop.go),
-  [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
-  that claims and merges, so a drop never races either. `factory drop`
-  writes from another process, mid-tick too, so a merge or a merge-queue
-  entry reads the bead again before it asks GitHub
-  ([`dropRequestedNow`](../internal/dispatch/merge.go)).
+- **A drop is a request on the bead.** The tick carries out drop requests
+  before making its pipeline decisions. In the same checkout, `tryMergeDrop`
+  serializes drop requests with automatic merges and merge-queue entries.
+  If a merge is in flight, Drop asks the lead to retry. When it processes the
+  request, the tick checks GitHub for a merge that already landed
+  ([`requestDrop` and `dropBead`](../internal/dispatch/drop.go),
+  [`tryMergeDrop`](../internal/dispatch/merge.go)).
   Closing a bead satisfies its blocking deps in bd, so before it closes the
   drop takes the queued beads it blocks out of the pipeline and names them to
   the lead to re-plan
