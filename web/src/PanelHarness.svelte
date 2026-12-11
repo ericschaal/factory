@@ -15,10 +15,12 @@
     onmove: (s: Step) => void;
   } = $props();
 
-  let opened = $state<{ id: string; onBoard?: Bead } | null>(null);
+  let opened = $state<{ id: string; onBoard?: Bead; others: Bead[] } | null>(null);
+  // The board's lookup: the open bead's entry and the others on the board.
+  const beads = $derived(opened && new Map([...opened.others, ...(opened.onBoard ? [opened.onBoard] : [])].map((b) => [b.id, b])));
 
-  export function open(id: string, onBoard?: Bead) {
-    opened = { id, onBoard };
+  export function open(id: string, onBoard?: Bead, others: Bead[] = []) {
+    opened = { id, onBoard, others };
   }
   // A board snapshot with the open bead as given.
   export function refresh(onBoard?: Bead) {
@@ -32,6 +34,6 @@
 {#if opened}
   {@const o = opened}
   {#key o.id}
-    <Panel {repo} id={o.id} onBoard={o.onBoard} beads={undefined} onopen={open} onclose={close} {onsaid} {onmove} />
+    <Panel {repo} id={o.id} onBoard={o.onBoard} beads={beads ?? undefined} onopen={open} onclose={close} {onsaid} {onmove} />
   {/key}
 {/if}

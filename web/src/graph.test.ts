@@ -297,9 +297,12 @@ test("chainOf walks a bead's waits upstream and its direct unlocks", async (t) =
     assert.deepEqual(chain.down, [{ id: "d", title: "D", state: "shaping" }]);
   });
 
-  await t.test("the board's copy of the bead wins over the one given", () => {
-    const beads = board(on("a", []), on("b", ["a"]));
-    assert.deepEqual(ids(chainOf({ id: "b", title: "B" }, beads)!.up), ["a"]);
+  await t.test("the links given win over the board's copy of the bead", () => {
+    const beads = board(on("a", [], ["b"]), on("b", ["a"]), on("c", []));
+    assert.equal(chainOf({ id: "b", title: "B" }, beads), null);
+    const chain = chainOf(on("b", ["c"]), beads)!;
+    assert.deepEqual(ids(chain.up), ["c"]);
+    assert.deepEqual(chain.self, { id: "b", title: "B", state: "shaping" });
   });
 
   await t.test("diamond lists each bead once, each after what it waits on", () => {

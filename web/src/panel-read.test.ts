@@ -135,13 +135,15 @@ test("the panel shows the read's dependency links over the entry the board had w
   const { h } = harness(t);
   const blocker = { id: "x", title: "Blocker" };
 
-  h.open("a", entry("a", { waitsOn: [blocker] }));
+  h.open("a", entry("a", { waitsOn: [blocker] }), [entry("x", { title: "Blocker", column: "building", unlocks: [{ id: "a", title: "Bead a" }] })]);
   flushSync();
+  assert.match(document.querySelector(".chain")?.textContent ?? "", /Blocker/);
   // The read sees the blocker closed before the board does.
   reads()[0].answer(Response.json(detail("a")));
   await settle();
   assert.match(text(), /About a/);
   assert.doesNotMatch(text(), /Blocker/);
+  assert.equal(document.querySelector(".chain"), null);
 
   // The board catches up, at the same revision.
   h.refresh(entry("a"));
