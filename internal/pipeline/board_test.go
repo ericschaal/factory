@@ -388,7 +388,12 @@ func TestSignal(t *testing.T) {
 			b.Status = "blocked"
 			return b
 		}(), "Dropping", ToneQuiet, false},
-		{"done", func() beadtype.Bead { b := with(staged, beadtype.StageMerge); b.Status = "closed"; b.UpdatedAt = now; return b }(), "", "", false},
+		{"done", func() beadtype.Bead {
+			b := with(staged, beadtype.StageMerge)
+			b.Status = "closed"
+			b.UpdatedAt = now
+			return b
+		}(), "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, _, _ := LoadState(&tt.b)
