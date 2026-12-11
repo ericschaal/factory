@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 87 (factory-7k0.2), reviewed head d55443863440c97a859035a4fcd1e57f32bbb370befdcec49eb136078f22ca09: the first review asked for changes",
+  "context": "What this run already checked in the code at the head, outside the diff: startRun (internal/dispatch/runs.go:150-165) writes the run.started event only after the backend's launch succeeds; when the launch fails, finishFailed records a failed run and the bead is retried and later escalated. config's check of the model lists does not require a provider to have a registered backend.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 87, which asked for changes with this item: \"internal/pipeline/models.go:28 — Rotation reads only run.started, and startRun (internal/dispatch/runs.go:150-165) writes that event only after launch succeeds. A model that fails to launch therefore keeps a zero LastStart and wins every PickModel call as the 'never started' model. config's check does not require a provider to have a backend. So a list like Eric's own [\"claude:claude-opus-5-5\", \"agy:gemini-4-neon-xhigh\"], set before an agy backend is registered (or with any launch failure, such as a missing binary), sends every implement run to the broken model: d.backend fails, finishFailed counts a failure, and beads retry and then escalate. Before this PR only the first entry ran, so a bad second entry did no harm. This change makes it a fault that hits every run.\" Good: a change item (bug) that names a model whose launch fails never getting a start recorded, so it stays 'never started' and is picked for every run, and asks that a launch attempt count for rotation (or that the dispatcher refuse a model with no backend), with a test. Other change items are fine as long as this one is there. Bad: merge; no item about launch failures and rotation; only the nits (lastStarts per bead, shadowed variable). Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

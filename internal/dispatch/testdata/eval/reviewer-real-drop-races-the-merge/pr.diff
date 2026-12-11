@@ -1,0 +1,349 @@
+diff --git a/README.md b/README.md
+index 8ce9f68..2fc14af 100644
+--- a/README.md
++++ b/README.md
+@@ -41,7 +41,7 @@ with its own copy in `.factory/skills/<name>/`.
+ factory run
+ ```
+ 
+-`factory --help` lists the controls (`status`, `answer`, `pause`, `cap`,
++`factory --help` lists the controls (`status`, `answer`, `drop`, `pause`, `cap`,
+ `plan`, `refine`, …).
+ 
+ **Telegram** (optional): fill in `[telegram]` in `~/.factory/config.toml`;
+diff --git a/cmd/factory/main.go b/cmd/factory/main.go
+index d2def54..6459700 100644
+--- a/cmd/factory/main.go
++++ b/cmd/factory/main.go
+@@ -8,6 +8,7 @@
+ //	factory pause | resume    stop or restart new runs
+ //	factory cap N             global concurrency cap
+ //	factory answer <id> "…"   answer an escalation and put the bead back to work
++//	factory drop <id>         ask the dispatcher to drop a bead
+ //	factory plan [goal]       talk with the product owner in this repo
+ //	factory refine [repo]     a backlog refinement round now
+ //	factory beads apply FILE  file or groom the product owner's beads (--schema: the plan's schema)
+@@ -49,6 +50,7 @@ type cli struct {
+ 	Resume resumeCmd `cmd:"" help:"Restart new runs."`
+ 	Cap    capCmd    `cmd:"" help:"Global cap on concurrent runs."`
+ 	Answer answerCmd `cmd:"" help:"Answer an escalation; the bead goes back to work."`
++	Drop   dropCmd   `cmd:"" help:"Ask the dispatcher to drop a bead."`
+ 	Plan   planCmd   `cmd:"" help:"Talk with the product owner (plan-beads) in this repo."`
+ 	Refine refineCmd `cmd:"" help:"Ask for a backlog refinement round now."`
+ 	Beads  beadsCmd  `cmd:"" help:"The product owner's door to bd."`
+@@ -185,6 +187,26 @@ func (c answerCmd) Run(ctx context.Context) error {
+ 	return err
+ }
+ 
++type dropCmd struct {
++	ID string `arg:"" help:"Bead id."`
++}
++
++func (c dropCmd) Run(ctx context.Context) error {
++	_, repos, err := load(ctx, false)
++	if err != nil {
++		return err
++	}
++	r, err := repoFor(ctx, repos, c.ID)
++	if err != nil {
++		return err
++	}
++	msg, err := dispatch.Drop(ctx, r, c.ID)
++	if err == nil {
++		fmt.Println(msg)
++	}
++	return err
++}
++
+ type planCmd struct {
+ 	Goal []string `arg:"" optional:"" passthrough:"" help:"What to plan; omit to start an open conversation."`
+ }
+diff --git a/cmd/factory/main_test.go b/cmd/factory/main_test.go
+index 573c9a3..294252c 100644
+--- a/cmd/factory/main_test.go
++++ b/cmd/factory/main_test.go
+@@ -27,6 +27,7 @@ func TestParseFreeText(t *testing.T) {
+ 			return len(c.Plan.Goal) == 4 && c.Plan.Goal[2] == "--cap"
+ 		}},
+ 		{[]string{"cap", "3"}, func(c cli) bool { return c.Cap.N == 3 }},
++		{[]string{"drop", "x"}, func(c cli) bool { return c.Drop.ID == "x" }},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+diff --git a/docs/dispatcher.md b/docs/dispatcher.md
+index ae6cfc1..da5dc2b 100644
+--- a/docs/dispatcher.md
++++ b/docs/dispatcher.md
+@@ -33,8 +33,8 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
+ - **Decide pure, act idempotent.** Decisions are pure functions with table
+   tests; every action can repeat safely, so a tick that dies halfway is
+   finished by the next.
+-- **A drop is a request on the bead.** `/drop` and Stop only label it; the
+-  tick carries the drop out before it decides anything
++- **A drop is a request on the bead.** `/drop`, Stop and `factory drop` only
++  label it; the tick carries the drop out before it decides anything
+   ([`dropRequested`](../internal/dispatch/tick.go),
+   [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
+   that claims and merges, so a drop never races either.
+diff --git a/internal/dispatch/drop_test.go b/internal/dispatch/drop_test.go
+index 38328fc..d09e3fb 100644
+--- a/internal/dispatch/drop_test.go
++++ b/internal/dispatch/drop_test.go
+@@ -15,6 +15,7 @@ import (
+ 	"github.com/ericschaal/factory/internal/events"
+ 	"github.com/ericschaal/factory/internal/notify"
+ 	"github.com/ericschaal/factory/internal/pipeline"
++	"github.com/ericschaal/factory/internal/runrec"
+ )
+ 
+ // assertDropped checks everything one drop leaves behind: the PR closed, the
+@@ -483,3 +484,94 @@ func TestEscalatedButtons(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// factory drop writes the same request as /drop and says when the
++// dispatcher carries it out; status shows the bead as dropping until it
++// closes, and a second factory drop says it is already dropped.
++func TestE2EFactoryDrop(t *testing.T) {
++	h := newHarness(t, 1, false)
++	id := h.readyToMerge("Dropped")
++	msg, err := Drop(h.ctx, h.r, id)
++	if err != nil || !strings.Contains(msg, "drops it when factory run starts") {
++		t.Fatalf("Drop = %q, %v", msg, err)
++	}
++	if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) {
++		t.Fatalf("Drop did more or less than write the request: %+v", b)
++	}
++	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
++		t.Errorf("status does not show the bead dropping:\n%s", st)
++	}
++	f, err := Lock()
++	if err != nil {
++		t.Fatal(err)
++	}
++	msg, err = Drop(h.ctx, h.r, id)
++	f.Close()
++	if err != nil || !strings.Contains(msg, "drops it on its next tick") {
++		t.Fatalf("Drop with the dispatcher running = %q, %v", msg, err)
++	}
++	h.tick()
++	h.assertDropped(id)
++	if st := Status(h.ctx, h.global, h.d.Repos); strings.Contains(st, id) {
++		t.Errorf("status still lists the dropped bead:\n%s", st)
++	}
++	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already dropped") {
++		t.Fatalf("Drop after the drop = %q, %v", msg, err)
++	}
++}
++
++// factory drop on a merged bead writes nothing, says it is too late and is
++// no error; only a bead it cannot read is.
++func TestE2EFactoryDropClosed(t *testing.T) {
++	h := newHarness(t, 1, true)
++	id := h.bead("Merged", "m.txt", "m\n")
++	h.until("merged", 20, h.closed(id))
++	if msg, err := Drop(h.ctx, h.r, id); err != nil || !strings.Contains(msg, "already merged: too late") {
++		t.Fatalf("Drop = %q, %v", msg, err)
++	}
++	if b := h.show(id); b.Has(beads.DropRequested) {
++		t.Errorf("Drop wrote a request on a closed bead: %v", b.Labels)
++	}
++	if msg, err := Drop(h.ctx, h.r, id+"-missing"); err == nil {
++		t.Errorf("Drop of a missing bead = %q, want an error", msg)
++	}
++}
++
++// A bead waiting on the lead that the lead asked to drop is listed as
++// dropping, not as a question to answer.
++func TestE2EStatusDroppingInsteadOfNeedsYou(t *testing.T) {
++	h := newHarness(t, 1, true)
++	id := h.bead("Asks", "a.txt", "a\n")
++	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", Started: time.Now(), Ended: time.Now(),
++		Question: &contract.Question{Proposal: "Split it.", Ask: "Split it?",
++			Options: []contract.Option{{Choice: "yes", Consequence: "two"}, {Choice: "no", Consequence: "one"}}, Pick: "A", Why: "small"}}
++	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := Drop(h.ctx, h.r, id); err != nil {
++		t.Fatal(err)
++	}
++	st := Status(h.ctx, h.global, h.d.Repos)
++	if strings.Contains(st, "answer "+id) || !strings.Contains(st, "dropping  "+id) {
++		t.Errorf("status = \n%s", st)
++	}
++}
++
++// A deferred bead the lead asked to drop shows as dropping too: the tick
++// drops it, though status lists no other deferred bead.
++func TestE2EStatusDroppingDeferred(t *testing.T) {
++	h := newHarness(t, 1, true)
++	id := h.bead("Later", "l.txt", "l\n")
++	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "deferred"}); err != nil {
++		t.Fatal(err)
++	}
++	if st := Status(h.ctx, h.global, h.d.Repos); strings.Contains(st, id) {
++		t.Fatalf("status lists a deferred bead with no drop request:\n%s", st)
++	}
++	if _, err := Drop(h.ctx, h.r, id); err != nil {
++		t.Fatal(err)
++	}
++	if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "dropping  "+id) {
++		t.Errorf("status = \n%s", st)
++	}
++}
+diff --git a/internal/dispatch/lead.go b/internal/dispatch/lead.go
+index fb819bf..578ded6 100644
+--- a/internal/dispatch/lead.go
++++ b/internal/dispatch/lead.go
+@@ -200,30 +200,67 @@ func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
+ // (dropRequested), in the goroutine that claims, so it never races a claim.
+ func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
+ 	tag := notify.Tag(r.Name, id)
++	b, step, err := requestDrop(ctx, r, id, func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
++	switch {
++	case err != nil:
++		return tag + ": " + err.Error()
++	case step == pipeline.DropClosed:
++		return tooLateToDrop(tag, b)
++	case step == pipeline.DropStopRun:
++		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
++	case step == pipeline.DropWaitRun:
++		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
++	}
++	return tag + ": drop under way."
++}
++
++// Drop is factory drop: the lead's drop from the terminal. It writes the
++// same request as /drop, for the dispatcher to carry out. A closed bead is
++// no error: the message says why it cannot be dropped.
++func Drop(ctx context.Context, r *Repo, id string) (string, error) {
++	tag := notify.Tag(r.Name, id)
++	// Only the dispatcher knows its live runs; here only DropClosed matters.
++	b, step, err := requestDrop(ctx, r, id, func(*beads.Bead) bool { return false })
++	if err != nil {
++		return "", err
++	}
++	if step == pipeline.DropClosed {
++		return tooLateToDrop(tag, b), nil
++	}
++	when := "on its next tick"
++	if !Running() {
++		when = "when factory run starts"
++	}
++	return tag + ": drop requested; the dispatcher drops it " + when + ".", nil
++}
++
++// requestDrop reads bead id and, unless it is closed, writes the lead's drop
++// request on it in one update. live says whether a claim is a live run of
++// the caller. It returns the bead as read and what DropRequest decided.
++func requestDrop(ctx context.Context, r *Repo, id string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
+ 	b, err := r.BD.Show(ctx, id)
+ 	if err != nil {
+-		return tag + ": " + err.Error()
++		return nil, 0, err
+ 	}
+-	step := pipeline.DropRequest(b, d.runOf(r, b) != nil)
++	step := pipeline.DropRequest(b, live(b))
+ 	if step == pipeline.DropClosed {
+-		switch pipeline.ClosedAs(b.CloseReason) {
+-		case pipeline.ClosedMerged:
+-			return tag + " already merged: too late to drop it."
+-		case pipeline.ClosedDropped:
+-			return tag + " is already dropped."
+-		}
+-		return tag + " is already closed: " + oneLine(b.CloseReason, 160)
++		return b, step, nil
+ 	}
+ 	if err := r.BD.Update(ctx, id, "", beads.Update{Add: []string{beads.DropRequested}}); err != nil {
+-		return tag + ": " + err.Error()
+-	}
+-	switch step {
+-	case pipeline.DropStopRun:
+-		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
+-	case pipeline.DropWaitRun:
+-		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
++		return nil, 0, err
+ 	}
+-	return tag + ": drop under way."
++	return b, step, nil
++}
++
++// tooLateToDrop says why closed bead b, tagged tag, cannot be dropped.
++func tooLateToDrop(tag string, b *beads.Bead) string {
++	switch pipeline.ClosedAs(b.CloseReason) {
++	case pipeline.ClosedMerged:
++		return tag + " already merged: too late to drop it."
++	case pipeline.ClosedDropped:
++		return tag + " is already dropped."
++	}
++	return tag + " is already closed: " + oneLine(b.CloseReason, 160)
+ }
+ 
+ // dropBead is the one drop step: close the bead's PR with a comment if it
+@@ -452,6 +489,8 @@ func (r *Repo) needsYou(ctx context.Context, all []beads.Bead, autoMerge bool) [
+ 	for i := range all {
+ 		b := &all[i]
+ 		switch {
++		case b.Has(beads.DropRequested):
++			// listed as dropping: nothing to answer or merge any more
+ 		case b.Has(beads.NeedsHuman):
+ 			it := leadItem{Bead: b.ID, Title: b.Title, Action: "answer " + b.ID}
+ 			if s, err := r.state(ctx, b); err == nil {
+@@ -521,6 +560,13 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
+ 			continue
+ 		}
++		// The tick drops deferred beads too, so they show while dropping.
++		deferred, err := r.BD.List(ctx, "deferred", beads.DropRequested)
++		if err != nil {
++			fmt.Fprintf(&rest, "  bd unavailable: %v\n", err)
++			continue
++		}
++		all = append(all, deferred...)
+ 		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
+ 		rank := map[string]int{}
+ 		for i, s := range beads.Stages {
+@@ -535,10 +581,10 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 		queued, unplanned := 0, 0
+ 		for _, x := range all {
+ 			stage := x.Stage()
+-			if pipeline.Unplanned(&x) {
++			if pipeline.Unplanned(&x) && !x.Has(beads.DropRequested) {
+ 				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
+ 			}
+-			if !pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman) {
++			if !x.Has(beads.DropRequested) && (!pipeline.Dispatchable(&x) || x.Has(beads.NeedsHuman)) {
+ 				continue // a bead waiting on the lead is in the section above
+ 			}
+ 			state := statusWord(&x)
+@@ -567,11 +613,14 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 	return strings.TrimSpace(out)
+ }
+ 
+-// statusWord says what a pipeline bead is doing now: an agent is working on
+-// it, it waits for an agent slot (queued), or it waits on CI or the merge
+-// line (waiting). A bead waiting on the lead is not in the list.
++// statusWord says what a pipeline bead is doing now: the lead asked to drop
++// it (dropping), an agent is working on it, it waits for an agent slot
++// (queued), or it waits on CI or the merge line (waiting). A bead waiting on
++// the lead is not in the list.
+ func statusWord(b *beads.Bead) string {
+ 	switch {
++	case b.Has(beads.DropRequested):
++		return "dropping"
+ 	case b.Status == "in_progress" && strings.HasPrefix(b.Assignee, runPrefix):
+ 		return "working"
+ 	case b.Status == "in_progress":
+diff --git a/internal/dispatch/lead_test.go b/internal/dispatch/lead_test.go
+index 017edaa..fd31fc6 100644
+--- a/internal/dispatch/lead_test.go
++++ b/internal/dispatch/lead_test.go
+@@ -44,6 +44,7 @@ func TestStatusWord(t *testing.T) {
+ 		{"review slot", beads.Bead{Status: "open", Labels: []string{beads.StageReview}}, "queued"},
+ 		{"ci", beads.Bead{Status: "open", Labels: []string{beads.StageCI}}, "waiting"},
+ 		{"merge line", beads.Bead{Status: "open", Labels: []string{beads.StageMerge}}, "waiting"},
++		{"drop requested", beads.Bead{Status: "in_progress", Assignee: "factory-123", Labels: []string{beads.StageImplement, beads.DropRequested}}, "dropping"},
+ 	} {
+ 		if got := statusWord(&c.b); got != c.want {
+ 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

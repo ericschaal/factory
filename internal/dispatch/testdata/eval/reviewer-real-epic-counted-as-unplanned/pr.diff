@@ -1,0 +1,197 @@
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index 852ae4c..a8f1de9 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -528,6 +528,54 @@ func TestE2EAreaWaitsForInFlightPR(t *testing.T) {
+ 	_ = first
+ }
+ 
++// A bead past implement that waits on the lead (blocked) or is held by hand
++// (in progress) still has its PR open: a new bead in its area does not start
++// until it closes. Status counts the beads no one has planned yet.
++func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
++	const holder = "manual-20261201T000000Z"
++	for _, c := range []struct {
++		name string
++		park func(h *harness, id string)
++	}{
++		{"blocked", func(h *harness, id string) {
++			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Status: "blocked", Remove: []string{beads.StageImplement}, Add: []string{beads.StageReview, beads.NeedsHuman}}); err != nil {
++				h.t.Fatal(err)
++			}
++		}},
++		{"held", func(h *harness, id string) {
++			if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Remove: []string{beads.StageImplement}, Add: []string{beads.StageCI}}); err != nil {
++				h.t.Fatal(err)
++			}
++			if err := h.bd.Claim(h.ctx, id, holder); err != nil {
++				h.t.Fatal(err)
++			}
++		}},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			h := newHarness(t, 2, false)
++			first := h.bead("UI one", "u1.txt", "1\n", "area:ui")
++			c.park(h, first)
++			second := h.bead("UI two", "u2.txt", "2\n", "area:ui")
++			h.tick()
++			h.tick()
++			if b := h.show(second); b.Stage() != beads.StageImplement || b.Status != "open" || len(h.be.specs) != 0 {
++				t.Fatalf("second ui bead started while the first is %s: %+v, %d runs", c.name, b, len(h.be.specs))
++			}
++			if _, err := h.bd.Create(h.ctx, "eric", "Follow-up", "task", "2", "no stage yet", nil); err != nil {
++				t.Fatal(err)
++			}
++			if st := Status(h.ctx, h.global, h.d.Repos); !strings.Contains(st, "  1 bead(s) with no stage, waiting for planning") {
++				t.Fatalf("status does not count the unplanned bead:\n%s", st)
++			}
++			// The first bead finishes; a held bead is closed by its holder.
++			if err := h.bd.Close(h.ctx, first, holder, "done by hand"); err != nil {
++				t.Fatal(err)
++			}
++			h.until("second started", 5, func() bool { return h.show(second).Stage() != beads.StageImplement })
++		})
++	}
++}
++
+ // Changes mode resumes the author's session; when it is gone, the run starts
+ // again with a fresh session, still holding the claim.
+ func TestE2EResumeFailedStartsFresh(t *testing.T) {
+diff --git a/internal/dispatch/lead.go b/internal/dispatch/lead.go
+index 606c83b..5d12823 100644
+--- a/internal/dispatch/lead.go
++++ b/internal/dispatch/lead.go
+@@ -351,9 +351,13 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 			}
+ 			return all[i].ID < all[j].ID
+ 		})
+-		queued := 0
++		queued, unplanned := 0, 0
+ 		for _, x := range all {
+ 			stage := x.Stage()
++			if stage == "" && !x.Has(beads.NeedsHuman) {
++				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
++				continue
++			}
+ 			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
+ 				continue // a bead waiting on the lead is in the section above
+ 			}
+@@ -375,6 +379,9 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 		if queued > 0 {
+ 			fmt.Fprintf(&rest, "  %d more bead(s) waiting for an agent slot\n", queued)
+ 		}
++		if unplanned > 0 {
++			fmt.Fprintf(&rest, "  %d bead(s) with no stage, waiting for planning\n", unplanned)
++		}
+ 	}
+ 	out := b.String() + "\n" + renderNeedsYou(items) + rest.String()
+ 	return strings.TrimSpace(out)
+diff --git a/internal/dispatch/tick.go b/internal/dispatch/tick.go
+index 76c73aa..126d63c 100644
+--- a/internal/dispatch/tick.go
++++ b/internal/dispatch/tick.go
+@@ -38,24 +38,28 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 		d.logf("%s: git fetch failed; PR checks wait for the next tick", r.Name)
+ 	}
+ 
+-	p := d.policy(r)
+-	var cands []pipeline.Candidate
+-	var merge []pipeline.View
+-	busy := map[string]bool{}
++	// Busy areas: a live run's, and those with a PR in flight, including
++	// beads waiting on the lead or held by hand.
++	held, err := r.BD.List(ctx, "in_progress,blocked", "")
++	if err != nil {
++		d.logf("%s: bd list: %v", r.Name, err)
++		return
++	}
++	busy := pipeline.BusyAreas(append(held, open...))
+ 	for _, lr := range d.liveIn(r) {
+ 		if a := lr.bead.Area(); a != "" {
+ 			busy[a] = true
+ 		}
+ 	}
++	p := d.policy(r)
++	var cands []pipeline.Candidate
++	var merge []pipeline.View
+ 	for i := range open {
+ 		b := &open[i]
+ 		stage := b.Stage()
+ 		if !inPipeline(stage) || b.Has(beads.NeedsHuman) {
+ 			continue
+ 		}
+-		if stage != beads.StageImplement && b.Area() != "" {
+-			busy[b.Area()] = true // its PR is in flight
+-		}
+ 		needsGitHub := stage != beads.StageImplement
+ 		if needsGitHub && !fetched {
+ 			continue
+diff --git a/internal/pipeline/pipeline_test.go b/internal/pipeline/pipeline_test.go
+index 504773f..f3c9591 100644
+--- a/internal/pipeline/pipeline_test.go
++++ b/internal/pipeline/pipeline_test.go
+@@ -287,6 +287,34 @@ func TestSchedule(t *testing.T) {
+ 	}
+ }
+ 
++func TestBusyAreas(t *testing.T) {
++	mk := func(id, stage, status, area string) beads.Bead {
++		b := bead(id, stage, "area:"+area)
++		b.Status = status
++		return *b
++	}
++	got := BusyAreas([]beads.Bead{
++		mk("open-ci", beads.StageCI, "open", "ci"),
++		mk("blocked-review", beads.StageReview, "blocked", "lead"),
++		mk("held-merge", beads.StageMerge, "in_progress", "held"),
++		mk("blocked-changes", beads.StageChanges, "blocked", "changes"),
++		mk("blocked-implement", beads.StageImplement, "blocked", "noPR"),
++		mk("open-implement", beads.StageImplement, "open", "queued"),
++		mk("closed-merge", beads.StageMerge, "closed", "done"),
++		mk("unstaged", "", "blocked", "unplanned"),
++		{ID: "no-area", Status: "blocked", Labels: []string{beads.StageReview}},
++	})
++	want := map[string]bool{"ci": true, "lead": true, "held": true, "changes": true}
++	if len(got) != len(want) {
++		t.Fatalf("got %v, want %v", got, want)
++	}
++	for a := range want {
++		if !got[a] {
++			t.Errorf("%s not busy: %v", a, got)
++		}
++	}
++}
++
+ func TestClassify(t *testing.T) {
+ 	held := &beads.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
+ 	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
+diff --git a/internal/pipeline/runs.go b/internal/pipeline/runs.go
+index 444f35f..d92ba41 100644
+--- a/internal/pipeline/runs.go
++++ b/internal/pipeline/runs.go
+@@ -79,6 +79,25 @@ func Schedule(cands []Candidate, busyAreas map[string]bool, s Slots) []Candidate
+ 	return out
+ }
+ 
++// BusyAreas are the areas with a PR in flight: those of beads past
++// stage:implement that are not closed, whatever their status. A bead waiting
++// on the lead (blocked) or held by hand (in progress) still has an unmerged PR,
++// so its area stays busy until the bead closes.
++func BusyAreas(bs []beads.Bead) map[string]bool {
++	busy := map[string]bool{}
++	for i := range bs {
++		b := &bs[i]
++		if b.Status == "closed" || b.Area() == "" {
++			continue
++		}
++		switch b.Stage() {
++		case beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge:
++			busy[b.Area()] = true
++		}
++	}
++	return busy
++}
++
+ // ---- run outcomes ----
+ 
+ // Exit is how a run's process ended, as the supervisor saw it.

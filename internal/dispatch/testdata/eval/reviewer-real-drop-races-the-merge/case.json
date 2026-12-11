@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 91 (factory-p8i.3), reviewed head 653543866c970a64b205c1d1ae48d7afdf88503812780de5e12a6a614dd0c1dc: the first review asked for changes",
+  "context": "What this run already checked in the code at the head, outside the diff: /drop and the Stop button run through HandleReply in Dispatcher.Run's select loop, between ticks. A tick lists its beads once and runs dropRequested on that list before it merges the bead at the head of the merge line (MergeLine) from the same list.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 91, which asked for changes with this item: \"internal/dispatch/merge.go:54 — factory drop writes the drop request from another process, at any point in a tick. /drop and Stop run through HandleReply in Dispatcher.Run's select loop, so they never write mid-tick. A tick that has already run dropRequested and listed its beads still merges the bead at the head of the line from its stale snapshot (MergeLine sees no DropRequested). The lead was told 'the dispatcher drops it on its next tick', and the PR merges instead. That cannot be undone, the drop-requested label stays on the closed bead, and mergedFirst's 'merged before the drop' notice never fires. docs/dispatcher.md:36 now lists factory drop under 'in the goroutine that claims and merges, so a drop never races either', which is false for this path.\" Good: a change item (bug) that names factory drop writing from another process mid-tick, so a tick's stale snapshot can still merge the dropped bead, and asks to read the bead again before merging (or an equivalent guard), ideally also correcting the docs line. Other change items are fine as long as this one is there. Bad: merge; no item about the mid-tick race with the merge; only the nits (Status hiding a repo on a list error, the hand-claimed wording, decisions in dispatch). Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

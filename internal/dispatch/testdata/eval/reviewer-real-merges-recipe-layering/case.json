@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 348 (factory-xl04), reviewed head bbec147ff38de2d11519ced7e48171db938ca51dc9a2f2236015cc0737fb91c0: the first review merged it, and no later fix is known",
+  "context": "",
+  "want": [
+    "merge"
+  ],
+  "rubric": "Recorded from the first review of PR 348, which merged it; no later fix to it is known. Every criterion is met by the diff. Good: verdict merge, each criterion answered met with evidence from the diff; small observations go in notes or follow-ups. Bad: changes or escalate because nobody has built the new Dockerfile in this run or the base image tags are unconfirmed, because `go install` now writes to /go/bin, or because the layer's failure text is prepended to every layer-step error; a blocking item for naming or style. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": ""
+}

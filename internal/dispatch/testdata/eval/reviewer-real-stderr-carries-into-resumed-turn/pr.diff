@@ -1,0 +1,186 @@
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index 1d6f48f..2f8cae6 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -9,6 +9,7 @@ import (
+ 	"encoding/json"
+ 	"os"
+ 	"regexp"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -161,7 +162,11 @@ func ParseLog(path string, r *Result, now time.Time) {
+ 	defer f.Close()
+ 	var last *resultLine
+ 	var rejectedUntil int64 // reset time of the last rejected rate_limit_event
+-	var plain []string      // non-JSON lines (stderr)
++	// Non-JSON lines (stderr): those between the last two results, which
++	// belong to the turn that ended in the last one, and those after it.
++	var before, plain []string
++	// A resumed turn has started since the last result and not ended.
++	open := false
+ 	// The assistant messages since the last result, by id: a turn that was
+ 	// stopped leaves only these.
+ 	unreported := map[string]messageUsage{}
+@@ -174,7 +179,8 @@ func ParseLog(path string, r *Result, now time.Time) {
+ 			if json.Unmarshal(ln, &rl) == nil {
+ 				switch {
+ 				case rl.Type == "result":
+-					last = &rl
++					last, open = &rl, false
++					before, plain = plain, nil
+ 					for _, m := range rl.Since {
+ 						r.Usage.CostUSD += m.CostUSD
+ 						r.Usage.Input += m.InputTokens
+@@ -188,6 +194,7 @@ func ParseLog(path string, r *Result, now time.Time) {
+ 				case rl.Type == "system" && rl.Subtype == "init":
+ 					// A resumed turn appends to the log: judge it on its own.
+ 					rejectedUntil = 0
++					open = last != nil
+ 					if rl.Model != "" {
+ 						r.Model = rl.Model
+ 					}
+@@ -211,7 +218,6 @@ func ParseLog(path string, r *Result, now time.Time) {
+ 		r.Usage.CacheRead += m.CacheReadInputTokens
+ 		r.Usage.CacheWrite += m.CacheCreationInputTokens
+ 	}
+-	candidates := plain
+ 	if last != nil {
+ 		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
+ 		// A resumed run appends to the same log: only the last result counts.
+@@ -219,16 +225,26 @@ func ParseLog(path string, r *Result, now time.Time) {
+ 		if len(last.Structured) > 0 && string(last.Structured) != "null" {
+ 			r.Structured = last.Structured
+ 		}
+-		candidates = append(candidates, last.Errors...)
+-		if last.IsError {
+-			candidates = append(candidates, last.Result)
+-		}
+ 		for _, e := range last.Errors {
+ 			if strings.Contains(e, "No conversation found") {
+ 				r.ResumeFailed = true
+ 			}
+ 		}
+ 	}
++	// The run is judged on its last turn: one still open after the last
++	// result, or the one that ended in it. A turn that succeeded is never a
++	// limit, whatever a hook or a tool printed.
++	final := last
++	if open {
++		final = nil
++	}
++	if final != nil && !final.IsError {
++		return
++	}
++	candidates := plain
++	if final != nil {
++		candidates = slices.Concat(before, plain, final.Errors, []string{final.Result})
++	}
+ 	for _, c := range candidates {
+ 		if strings.Contains(c, "No conversation found") {
+ 			r.ResumeFailed = true
+@@ -240,12 +256,12 @@ func ParseLog(path string, r *Result, now time.Time) {
+ 	}
+ 	// The typed fields are the contract; the wording above is a fallback for
+ 	// stderr and older CLIs.
+-	if last != nil && last.IsError && last.APIErrorType == "rate_limit_error" {
+-		r.Limit, r.LimitLine = true, last.Result
++	if final != nil && final.APIErrorType == "rate_limit_error" {
++		r.Limit, r.LimitLine = true, final.Result
+ 		if rejectedUntil > 0 {
+ 			r.LimitReset = time.Unix(rejectedUntil, 0)
+ 		} else if r.LimitReset.IsZero() {
+-			r.LimitReset = LimitReset(last.Result, now)
++			r.LimitReset = LimitReset(final.Result, now)
+ 		}
+ 	}
+ }
+diff --git a/internal/agent/agent_test.go b/internal/agent/agent_test.go
+index d4d0b98..a2a9eca 100644
+--- a/internal/agent/agent_test.go
++++ b/internal/agent/agent_test.go
+@@ -77,6 +77,35 @@ func TestParseLogUsageLimit(t *testing.T) {
+ 	}
+ }
+ 
++// The run is judged on its last turn: stderr cannot turn a turn that
++// succeeded into a limit, nor an earlier turn's limit outlive a resume.
++func TestParseLogLastTurn(t *testing.T) {
++	for _, c := range []struct {
++		log       string
++		wantLimit bool
++	}{
++		{"success-stderr-limit.jsonl", false},
++		{"success-trailing-stderr.jsonl", false},
++		{"resumed-success.jsonl", false},
++		{"resumed-open-limit.jsonl", true},
++		{"failed-stderr-limit.jsonl", true},
++	} {
++		t.Run(strings.TrimSuffix(c.log, ".jsonl"), func(t *testing.T) {
++			var r Result
++			ParseLog(filepath.Join("testdata", "claude", c.log), &r, time.Now())
++			if r.Limit != c.wantLimit {
++				t.Fatalf("limit %v (%q), want %v", r.Limit, r.LimitLine, c.wantLimit)
++			}
++			if c.wantLimit && r.LimitReset.Unix() != 1796200000 {
++				t.Errorf("reset %v, want 1796200000", r.LimitReset)
++			}
++			if !c.wantLimit && string(r.Structured) != `{"outcome":"done"}` {
++				t.Errorf("structured %s, want the last result's", r.Structured)
++			}
++		})
++	}
++}
++
+ func TestParseLogStructured(t *testing.T) {
+ 	p := filepath.Join(t.TempDir(), "run.log")
+ 	// A run, then a repair turn resumed into the same log: the last result wins.
+diff --git a/internal/agent/testdata/claude/failed-stderr-limit.jsonl b/internal/agent/testdata/claude/failed-stderr-limit.jsonl
+new file mode 100644
+index 0000000..f72a4e7
+--- /dev/null
++++ b/internal/agent/testdata/claude/failed-stderr-limit.jsonl
+@@ -0,0 +1,3 @@
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++Claude AI usage limit reached|1796200000
++{"type":"result","subtype":"error_during_execution","is_error":true,"result":"stopped","session_id":"s"}
+diff --git a/internal/agent/testdata/claude/resumed-open-limit.jsonl b/internal/agent/testdata/claude/resumed-open-limit.jsonl
+new file mode 100644
+index 0000000..b430f90
+--- /dev/null
++++ b/internal/agent/testdata/claude/resumed-open-limit.jsonl
+@@ -0,0 +1,4 @@
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"done"},"session_id":"s"}
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++Claude AI usage limit reached|1796200000
+diff --git a/internal/agent/testdata/claude/resumed-success.jsonl b/internal/agent/testdata/claude/resumed-success.jsonl
+new file mode 100644
+index 0000000..3496d00
+--- /dev/null
++++ b/internal/agent/testdata/claude/resumed-success.jsonl
+@@ -0,0 +1,5 @@
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++Claude AI usage limit reached|1796200000
++{"type":"result","subtype":"error_during_execution","is_error":true,"result":"stopped","session_id":"s"}
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"done"},"session_id":"s"}
+diff --git a/internal/agent/testdata/claude/success-stderr-limit.jsonl b/internal/agent/testdata/claude/success-stderr-limit.jsonl
+new file mode 100644
+index 0000000..3a9f3f3
+--- /dev/null
++++ b/internal/agent/testdata/claude/success-stderr-limit.jsonl
+@@ -0,0 +1,3 @@
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++hook: upstream API rate limit, retrying
++{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"done"},"session_id":"s"}
+diff --git a/internal/agent/testdata/claude/success-trailing-stderr.jsonl b/internal/agent/testdata/claude/success-trailing-stderr.jsonl
+new file mode 100644
+index 0000000..ed06164
+--- /dev/null
++++ b/internal/agent/testdata/claude/success-trailing-stderr.jsonl
+@@ -0,0 +1,3 @@
++{"type":"system","subtype":"init","model":"claude-opus-x","session_id":"s"}
++{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"done"},"session_id":"s"}
++stop hook: usage limit reached for the notifier

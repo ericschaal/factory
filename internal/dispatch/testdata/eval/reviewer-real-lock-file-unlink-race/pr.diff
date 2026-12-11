@@ -1,0 +1,1640 @@
+diff --git a/cmd/factory/main.go b/cmd/factory/main.go
+index 2af76b9..a1315f5 100644
+--- a/cmd/factory/main.go
++++ b/cmd/factory/main.go
+@@ -14,7 +14,9 @@
+ package main
+ 
+ import (
++	"bufio"
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"os"
+@@ -263,7 +265,7 @@ func run(ctx context.Context) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	defer lock.Close()
++	defer func() { lock.Close(); os.Remove(lock.Name()) }()
+ 	g, repos, err := load(ctx, true)
+ 	if err != nil {
+ 		return err
+@@ -363,7 +365,9 @@ type applyCmd struct {
+ }
+ 
+ // Run checks the whole plan against the repo's beads first, so a rejected
+-// plan writes nothing; the errors say what to fix.
++// plan writes nothing; the errors say what to fix. Run inside a factory plan
++// conversation, it files ready beads as drafts for the lead's go; run by the
++// lead, it queues them, as running it is the lead's approval.
+ func (c applyCmd) Run(ctx context.Context) error {
+ 	if c.Schema {
+ 		fmt.Println(dispatch.PlanSchema)
+@@ -381,12 +385,16 @@ func (c applyCmd) Run(ctx context.Context) error {
+ 		return err
+ 	}
+ 	r := dispatch.NewRepo(repo, cfg)
+-	p, err := dispatch.CheckPlan(ctx, r, raw)
++	conv := os.Getenv(dispatch.ConversationEnv)
++	p, err := dispatch.CheckPlan(ctx, r, raw, conv)
+ 	if err != nil {
+ 		return fmt.Errorf("the plan was rejected; nothing was written. Fix every error and apply it again:\n%w", err)
+ 	}
+-	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive")
++	table, err := dispatch.ApplyPlan(ctx, r, p, cfg.Models.Plan, "interactive", conv)
+ 	fmt.Print(table)
++	if conv != "" && strings.Contains(table, "draft") {
++		fmt.Println("\nReady beads are drafts until the lead says go to factory plan, when this conversation ends.")
++	}
+ 	if p.Question != nil {
+ 		fmt.Println("\n" + p.Question.Text())
+ 	}
+@@ -420,13 +428,19 @@ func cwdRepo(ctx context.Context) (string, *config.Repo, error) {
+ 
+ // plan opens an interactive product owner in the current repo: plan-beads
+ // with the repo's plan model, confined to planning (dispatch.OwnerSession).
+-// With no goal the skill asks what to plan. It replaces this process, so the
+-// terminal is Claude's.
++// With no goal the skill asks what to plan. Claude runs as a child with the
++// terminal; what it files ready is a draft, and when it ends the lead says
++// go to queue the drafts or anything else to discard them. Drafts of an
++// earlier conversation nobody answered for are asked about first.
+ func plan(ctx context.Context, goal string) error {
+ 	repo, cfg, err := cwdRepo(ctx)
+ 	if err != nil {
+ 		return err
+ 	}
++	r := dispatch.NewRepo(repo, cfg)
++	in := bufio.NewReader(os.Stdin)
++	// Ctrl-C at a go question ends factory and leaves the drafts for next time.
++	signal.Reset(os.Interrupt, syscall.SIGTERM)
+ 	// Its own copy: rewriting the dispatcher's while it runs would pull the
+ 	// skills out from under a live run.
+ 	dir, err := plugin.Materialize(filepath.Base(repo)+"-plan", repo)
+@@ -438,15 +452,37 @@ func plan(ctx context.Context, goal string) error {
+ 		return err
+ 	}
+ 	plans := filepath.Join(config.Home(), "plans", filepath.Base(repo))
+-	if err := os.MkdirAll(plans, 0o755); err != nil {
++	conv := dispatch.NewConversation()
++	lock, err := dispatch.LockConversation(plans, conv)
++	if err != nil {
+ 		return err
+ 	}
+-	argv := append([]string{"claude"}, (&agent.Claude{}).InteractiveArgs(
+-		dispatch.OwnerSession(repo, cfg.Models.Plan, dir, planPrompt(goal), plans))...)
+-	if err := os.Chdir(repo); err != nil {
++	defer func() { lock.Close(); os.Remove(lock.Name()) }()
++	left, err := dispatch.Leftover(ctx, r, plans)
++	if err != nil {
+ 		return err
+ 	}
+-	return syscall.Exec(bin, argv, os.Environ())
++	for _, c := range left {
++		if err := dispatch.AskGo(ctx, r, c, in, os.Stdout); err != nil {
++			return err
++		}
++	}
++	cmd := exec.Command(bin, (&agent.Claude{}).InteractiveArgs(
++		dispatch.OwnerSession(repo, cfg.Models.Plan, dir, planPrompt(goal), plans))...)
++	cmd.Dir = repo
++	cmd.Env = append(os.Environ(), dispatch.ConversationEnv+"="+conv)
++	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
++	// Ctrl-C belongs to Claude while it runs: caught here, so it does not end
++	// factory, and handled (not ignored), so Claude still gets it.
++	sigs := make(chan os.Signal, 1)
++	signal.Notify(sigs, os.Interrupt)
++	err = cmd.Run()
++	signal.Stop(sigs)
++	var exit *exec.ExitError
++	if err != nil && !errors.As(err, &exit) {
++		return fmt.Errorf("claude did not run: %w", err)
++	}
++	return dispatch.AskGo(ctx, r, conv, in, os.Stdout)
+ }
+ 
+ // planPrompt starts plan-beads on the goal, or with no mode so it asks for
+diff --git a/cmd/factory/main_test.go b/cmd/factory/main_test.go
+index 55d3b63..e039d63 100644
+--- a/cmd/factory/main_test.go
++++ b/cmd/factory/main_test.go
+@@ -3,8 +3,12 @@ package main
+ import (
+ 	"context"
+ 	"os"
++	"slices"
+ 	"strings"
+ 	"testing"
++
++	"github.com/alecthomas/kong"
++	"github.com/ericschaal/factory/internal/dispatch"
+ )
+ 
+ func TestParseFreeText(t *testing.T) {
+@@ -63,3 +67,47 @@ func TestCwdRepoReportsAMissingWorkingDirectory(t *testing.T) {
+ 		t.Fatalf("cwdRepo in a deleted directory = %v, want the os.Getwd error", err)
+ 	}
+ }
++
++// Nothing the plan session may run queues a draft: its bd, git and gh
++// commands only read, and factory beads apply takes a plan and --schema, no
++// more. Queuing lives in factory plan's own process, after the session ends.
++func TestOwnerSessionCannotQueueDrafts(t *testing.T) {
++	reads := []string{"bd show", "bd list", "bd ready", "bd comments", "git log", "git show", "git diff", "git status",
++		"git grep", "git ls-files", "git blame", "git rev-parse", "gh pr list", "gh pr view", "gh pr diff", "factory beads apply --schema"}
++	s := dispatch.OwnerSession("/repo", "opus", "/plugin", "/factory:plan-beads", "/home/plans/repo")
++	for _, rule := range s.AllowedTools {
++		cmd, bash := strings.CutPrefix(rule, "Bash(")
++		cmd = strings.TrimSuffix(strings.TrimSuffix(cmd, ")"), ":*")
++		switch {
++		case !bash && (rule == "Read" || rule == "Grep" || rule == "Glob" || rule == "Edit(//home/plans/repo/**)"):
++		case bash && slices.Contains(reads, cmd):
++		case bash && cmd == "factory beads apply":
++		default:
++			t.Errorf("%s: not known to leave drafts alone; show it cannot queue one before allowing it", rule)
++		}
++	}
++	if !slices.Contains(s.DisallowedTools, "Bash(bd comments add:*)") {
++		t.Error("bd comments add is allowed")
++	}
++	var c cli
++	k := newParser(&c, context.Background())
++	var apply *kong.Node
++	for _, n := range k.Model.Children {
++		for _, m := range n.Children {
++			if n.Name == "beads" && m.Name == "apply" {
++				apply = m
++			}
++		}
++	}
++	if apply == nil {
++		t.Fatal("no beads apply command")
++	}
++	var flags []string
++	for _, f := range apply.Flags {
++		flags = append(flags, f.Name)
++	}
++	if slices.Sort(flags); !slices.Equal(flags, []string{"schema"}) || len(apply.Children) != 0 || len(apply.Positional) != 1 {
++		t.Errorf("factory beads apply takes %v, %d subcommands, %d args; a way to queue drafts must not be one of them",
++			flags, len(apply.Children), len(apply.Positional))
++	}
++}
+diff --git a/docs/dispatcher.md b/docs/dispatcher.md
+index f9aab57..dff9b27 100644
+--- a/docs/dispatcher.md
++++ b/docs/dispatcher.md
+@@ -60,7 +60,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
+ - **A run is judged by the bead's state, never by its exit code**
+   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
+ - **The product owner plans and refines.** It turns requests into specs
+-  (plan-beads), and it keeps the backlog in shape
++  (plan-beads); in `factory plan` what it files ready is a draft, out of
++  the pipeline until the lead says go when the conversation ends, outside
++  the planner's reach ([`pipeline.SettleDraft`](../internal/pipeline/draft.go)).
++  It keeps the backlog in shape
+   ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
+   closes stale review follow-ups, makes the next item ready and adds ideas
+   within the repo's `.factory/charter.md`. It only sees beads nobody has
+diff --git a/internal/beads/beads.go b/internal/beads/beads.go
+index f8d6a0e..ddb0518 100644
+--- a/internal/beads/beads.go
++++ b/internal/beads/beads.go
+@@ -24,6 +24,23 @@ const (
+ 	NeedsHuman     = "needs-human"
+ )
+ 
++// Draft labels a ready bead that a factory plan conversation filed or
++// groomed: it stays out of the pipeline until the lead's go queues it. A
++// draft also carries DraftOf(its conversation), DraftTo(the stage go gives
++// it) and, when the conversation created it, DraftFiled.
++const (
++	Draft      = "draft"
++	DraftFiled = "draft-filed"
++	draftOf    = "draft-of:"
++	draftTo    = "draft-to:"
++)
++
++// DraftOf is the label naming a draft's conversation.
++func DraftOf(conversation string) string { return draftOf + conversation }
++
++// DraftTo is the label naming the stage a draft is queued to.
++func DraftTo(stage string) string { return draftTo + stage }
++
+ // ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
+ // and nothing was written.
+ var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
+@@ -82,6 +99,29 @@ func (b *Bead) Area() string { return strings.TrimPrefix(b.prefixed("area:"), "a
+ // ModelOverride returns the model: label value, "" if none.
+ func (b *Bead) ModelOverride() string { return strings.TrimPrefix(b.prefixed("model:"), "model:") }
+ 
++// DraftConversation is the conversation whose draft the bead is, "" when it
++// is not a draft.
++func (b *Bead) DraftConversation() string {
++	if !b.Has(Draft) {
++		return ""
++	}
++	return strings.TrimPrefix(b.prefixed(draftOf), draftOf)
++}
++
++// DraftStage is the stage the lead's go gives the draft.
++func (b *Bead) DraftStage() string { return strings.TrimPrefix(b.prefixed(draftTo), draftTo) }
++
++// DraftLabels are the bead's labels that make it a draft.
++func (b *Bead) DraftLabels() []string {
++	var out []string
++	for _, l := range b.Labels {
++		if l == Draft || l == DraftFiled || strings.HasPrefix(l, draftOf) || strings.HasPrefix(l, draftTo) {
++			out = append(out, l)
++		}
++	}
++	return out
++}
++
+ func (b *Bead) prefixed(p string) string {
+ 	for _, l := range b.Labels {
+ 		if strings.HasPrefix(l, p) {
+@@ -269,6 +309,13 @@ func (c *Client) Close(ctx context.Context, id, actor, reason string) error {
+ 	return err
+ }
+ 
++// Delete deletes beads for good. bd has no guard on it: check the beads just
++// before.
++func (c *Client) Delete(ctx context.Context, actor string, ids ...string) error {
++	_, err := c.bd(ctx, append([]string{"--actor", actor, "delete"}, append(ids, "--force")...)...)
++	return err
++}
++
+ // Spec is a bead to file with its planning fields.
+ type Spec struct {
+ 	Title, Type, Description, Acceptance, Design string
+diff --git a/internal/contract/plan.go b/internal/contract/plan.go
+index 0de4b65..50c3571 100644
+--- a/internal/contract/plan.go
++++ b/internal/contract/plan.go
+@@ -4,6 +4,8 @@ import (
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++
++	"github.com/ericschaal/factory/internal/beads"
+ )
+ 
+ // Plan is what the product owner files: new beads, beads groomed in place, and an
+@@ -13,6 +15,7 @@ import (
+ type Plan struct {
+ 	Beads    []PlannedBead `json:"beads" desc:"The beads to file or groom, in any order."`
+ 	Adopt    *Adopt        `json:"adopt,omitempty" desc:"Only to bring an existing branch into the pipeline."`
++	Withdraw []string      `json:"withdraw,omitempty" desc:"With the lead only: ids of drafts this conversation filed that the lead rejected; they are deleted."`
+ 	Question *Question     `json:"question,omitempty" desc:"Headless only: what the lead must decide before the beads it touches can be planned."`
+ 	Notes    string        `json:"notes" desc:"What you checked and reversible choices you made. May be empty."`
+ }
+@@ -31,7 +34,7 @@ type PlannedBead struct {
+ 	Area        string   `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`
+ 	Deps        []string `json:"deps" desc:"Beads that must merge first: keys in this plan, or ids of existing beads."`
+ 	Parent      string   `json:"parent" desc:"Its epic: a key in this plan or an existing id; empty for none."`
+-	Ready       bool     `json:"ready" desc:"It meets the whole bar and goes to stage:implement (stage:ci when adopted). False files it for more planning."`
++	Ready       bool     `json:"ready" desc:"It meets the whole bar and goes to stage:implement (stage:ci when adopted), with the lead as a draft until the lead says go. False files it for more planning."`
+ }
+ 
+ // Adopt brings a branch made outside the factory into the pipeline under one
+@@ -43,14 +46,21 @@ type Adopt struct {
+ 
+ // Existing is what bd knows about a bead a plan refers to.
+ type Existing struct {
+-	ID, Title, Status, Stage, Type string
++	ID, Title, Status, Stage, Type, Assignee string
++	// DraftOf is the planning conversation whose draft it is, "" if none.
++	DraftOf string
++	// Filed: that conversation filed it, rather than groomed a bead that
++	// existed before.
++	Filed bool
+ }
+ 
+ // Check holds a structurally valid plan against the beads that exist: every
+-// bead meets the bar it claims, references resolve, deps have no cycle, and
+-// nothing is filed twice. byID and byTitle (lower-cased) index the open and
++// bead meets the bar it claims, references resolve, deps have no cycle,
++// nothing is filed twice, and only the conversation's own drafts are
++// groomed or withdrawn. conversation is the planning conversation applying
++// it, "" outside one. byID and byTitle (lower-cased) index the open and
+ // recently closed beads.
+-func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error {
++func (p Plan) Check(conversation string, byID map[string]Existing, byTitle map[string]Existing) error {
+ 	var errs []string
+ 	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
+ 	keys := map[string]PlannedBead{}
+@@ -78,6 +88,8 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
+ 				add("%s/id: %s is %s; groom only beads nobody is working on", at, b.ID, e.Status)
+ 			case e.Stage != "" && e.Stage != "stage:implement":
+ 				add("%s/id: %s is past planning (%s)", at, b.ID, e.Stage)
++			case e.DraftOf != "" && e.DraftOf != conversation:
++				add("%s/id: %s is a draft of another planning conversation; it waits for the lead's answer there", at, b.ID)
+ 			}
+ 		}
+ 		if b.Type == "epic" {
+@@ -137,6 +149,30 @@ func (p Plan) Check(byID map[string]Existing, byTitle map[string]Existing) error
+ 			}
+ 		}
+ 	}
++	used := map[string]bool{}
++	for _, b := range p.Beads {
++		for _, ref := range append([]string{b.ID, b.Parent}, b.Deps...) {
++			used[ref] = true
++		}
++	}
++	for i, id := range p.Withdraw {
++		at := fmt.Sprintf("/withdraw/%d", i)
++		e, ok := byID[id]
++		switch {
++		case conversation == "":
++			add("%s: only a factory plan conversation withdraws its drafts", at)
++		case !ok:
++			add("%s: no bead %s", at, id)
++		case e.DraftOf != conversation:
++			add("%s: %s is not a draft of this conversation", at, id)
++		case !e.Filed:
++			add("%s: %s existed before this conversation; withdraw deletes only beads it filed (groom it with ready false instead)", at, id)
++		case e.Assignee != "":
++			add("%s: %s is held by %s", at, id, e.Assignee)
++		case used[id]:
++			add("%s: %s is withdrawn and used in this plan", at, id)
++		}
++	}
+ 	if c := cycle(p.Beads); c != nil {
+ 		add("/beads: the deps form a cycle: %s", strings.Join(c, " → "))
+ 	}
+@@ -235,9 +271,8 @@ func (b PlannedBead) Acceptance() string {
+ 	return s.String()
+ }
+ 
+-// Labels are the labels the bead carries: size, area, and the stage when it
+-// is ready (stage:ci when it is adopted).
+-func (b PlannedBead) Labels(adopted bool) []string {
++// Labels are the bead's size and area.
++func (b PlannedBead) Labels() []string {
+ 	var out []string
+ 	if b.Size == "s" || b.Size == "m" {
+ 		out = append(out, "size:"+b.Size)
+@@ -245,11 +280,28 @@ func (b PlannedBead) Labels(adopted bool) []string {
+ 	if b.Area != "" {
+ 		out = append(out, "area:"+b.Area)
+ 	}
++	return out
++}
++
++// Gate are the labels that take a ready bead into the pipeline: its stage
++// (stage:ci when it is adopted). In a planning conversation (draftOf) they
++// are the draft labels instead, which hold it until the lead's go gives it
++// that stage; filed says the conversation created the bead. A bead that is
++// not ready gets none.
++func (b PlannedBead) Gate(adopted bool, draftOf string, filed bool) []string {
++	stage := beads.StageImplement
+ 	switch {
+ 	case adopted:
+-		out = append(out, "stage:ci")
+-	case b.Ready:
+-		out = append(out, "stage:implement")
++		stage = beads.StageCI
++	case !b.Ready:
++		return nil
++	}
++	if draftOf == "" {
++		return []string{stage}
++	}
++	out := []string{beads.Draft, beads.DraftOf(draftOf), beads.DraftTo(stage)}
++	if filed {
++		out = append(out, beads.DraftFiled)
+ 	}
+ 	return out
+ }
+diff --git a/internal/contract/plan_test.go b/internal/contract/plan_test.go
+index ef07ca9..de9f288 100644
+--- a/internal/contract/plan_test.go
++++ b/internal/contract/plan_test.go
+@@ -1,8 +1,11 @@
+ package contract
+ 
+ import (
++	"slices"
+ 	"strings"
+ 	"testing"
++
++	"github.com/ericschaal/factory/internal/beads"
+ )
+ 
+ func bead(key string, edit ...func(*PlannedBead)) PlannedBead {
+@@ -20,46 +23,61 @@ func TestPlanCheck(t *testing.T) {
+ 		"b-2": {ID: "b-2", Title: "Busy", Status: "in_progress", Stage: "stage:implement"},
+ 		"b-3": {ID: "b-3", Title: "Reviewing", Status: "open", Stage: "stage:review"},
+ 		"e-1": {ID: "e-1", Title: "An epic", Status: "open", Type: "epic"},
++		"d-1": {ID: "d-1", Title: "Filed here", Status: "open", DraftOf: "c1", Filed: true},
++		"d-2": {ID: "d-2", Title: "Groomed here", Status: "open", DraftOf: "c1"},
++		"d-3": {ID: "d-3", Title: "Filed elsewhere", Status: "open", DraftOf: "c2", Filed: true},
+ 	}
+ 	byTitle := map[string]Existing{"old one": byID["b-1"]}
+ 	epic := func(b *PlannedBead) { b.Type, b.Size, b.Ready = "epic", "none", false }
++	withdraw := func(ids ...string) Plan { return Plan{Beads: []PlannedBead{}, Withdraw: ids} }
+ 	cases := []struct {
+ 		name string
++		conv string // the planning conversation; "" outside one
+ 		p    Plan
+ 		want string
+ 	}{
+-		{"epic with children", Plan{Beads: []PlannedBead{bead("e", epic), bead("a", func(b *PlannedBead) { b.Parent = "e" }),
++		{"epic with children", "", Plan{Beads: []PlannedBead{bead("e", epic), bead("a", func(b *PlannedBead) { b.Parent = "e" }),
+ 			bead("b", func(b *PlannedBead) { b.Parent = "e"; b.Deps = []string{"a"} })}}, ""},
+-		{"groom", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
+-		{"existing parent and dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"b-1"} })}}, ""},
+-		{"not ready may lack the bar", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready, b.Criteria, b.Design = false, nil, "" })}}, ""},
+-		{"filed twice", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
+-		{"duplicate key", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},
+-		{"duplicate title", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
+-		{"groom unknown", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
+-		{"groom busy", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
+-		{"groom past planning", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "past planning"},
+-		{"ready without criteria", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
+-		{"ready without out of scope", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
+-		{"bug without steps", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Type = "bug" })}}, "Steps to Reproduce"},
+-		{"epic sized", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Size = "m" })}}, "an epic has size none"},
+-		{"epic ready", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Ready = true })}}, "never takes a stage"},
+-		{"task with no size", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Size = "none" })}}, "only an epic has size none"},
+-		{"dangling dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"zz"} })}}, `"zz" is neither`},
+-		{"parent not an epic", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Parent = "a" })}}, "is not an epic"},
+-		{"existing parent not an epic", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
++		{"groom", "", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
++		{"existing parent and dep", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"b-1"} })}}, ""},
++		{"not ready may lack the bar", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready, b.Criteria, b.Design = false, nil, "" })}}, ""},
++		{"filed twice", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
++		{"duplicate key", "", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},
++		{"duplicate title", "", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
++		{"groom unknown", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
++		{"groom busy", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
++		{"groom past planning", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "past planning"},
++		{"ready without criteria", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
++		{"ready without out of scope", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
++		{"bug without steps", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Type = "bug" })}}, "Steps to Reproduce"},
++		{"epic sized", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Size = "m" })}}, "an epic has size none"},
++		{"epic ready", "", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.Ready = true })}}, "never takes a stage"},
++		{"task with no size", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Size = "none" })}}, "only an epic has size none"},
++		{"dangling dep", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"zz"} })}}, `"zz" is neither`},
++		{"parent not an epic", "", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Parent = "a" })}}, "is not an epic"},
++		{"existing parent not an epic", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
+ 			b.Parent = "b-1"
+ 			byID["b-1"] = Existing{ID: "b-1", Status: "open", Type: "task"}
+ 		})}}, "b-1 is not an epic"},
+-		{"self dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "depend on itself"},
+-		{"cycle", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
+-		{"adopt", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
+-		{"adopt unknown key", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},
+-		{"adopt not ready", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready = false })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
++		{"self dep", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "depend on itself"},
++		{"cycle", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
++		{"adopt", "", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
++		{"adopt unknown key", "", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},
++		{"withdraw a draft filed here", "c1", withdraw("d-1"), ""},
++		{"withdraw outside a conversation", "", withdraw("d-1"), "only a factory plan conversation"},
++		{"withdraw another conversation's draft", "c1", withdraw("d-3"), "not a draft of this conversation"},
++		{"withdraw a bead that existed before", "c1", withdraw("d-2"), "existed before this conversation"},
++		{"withdraw queued work", "c1", withdraw("b-1"), "not a draft of this conversation"},
++		{"withdraw unknown", "c1", withdraw("b-9"), "no bead b-9"},
++		{"withdraw and depend on it", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"d-1"} })}, Withdraw: []string{"d-1"}}, "withdrawn and used"},
++		{"groom own draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-2"; b.Title = "Groomed here" })}}, ""},
++		{"groom another conversation's draft", "c1", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-3"; b.Title = "Filed elsewhere" })}}, "draft of another planning conversation"},
++		{"groom a draft by hand", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "d-2"; b.Title = "Groomed here" })}}, "draft of another planning conversation"},
++		{"adopt not ready", "", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Ready = false })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "must meet the bar"},
+ 	}
+ 	for _, c := range cases {
+ 		t.Run(c.name, func(t *testing.T) {
+-			err := c.p.Check(byID, byTitle)
++			err := c.p.Check(c.conv, byID, byTitle)
+ 			switch {
+ 			case c.want == "" && err != nil:
+ 				t.Errorf("got %v, want no error", err)
+@@ -83,16 +101,52 @@ func TestPlanOrderAndLabels(t *testing.T) {
+ 	if strings.Join(got, ",") != "e,b,c" {
+ 		t.Errorf("order %v", got)
+ 	}
+-	if l := p.Beads[1].Labels(false); strings.Join(l, ",") != "size:s,area:ui,stage:implement" {
++	if l := p.Beads[1].Labels(); strings.Join(l, ",") != "size:s,area:ui" {
+ 		t.Errorf("labels %v", l)
+ 	}
+-	if l := p.Beads[1].Labels(true); l[len(l)-1] != "stage:ci" {
+-		t.Errorf("adopted labels %v", l)
+-	}
+-	if l := p.Beads[2].Labels(false); len(l) != 0 {
++	if l := p.Beads[2].Labels(); len(l) != 0 {
+ 		t.Errorf("epic labels %v", l)
+ 	}
+ 	if a := p.Beads[0].Acceptance(); a != "- [ ] it works\n" {
+ 		t.Errorf("acceptance %q", a)
+ 	}
+ }
++
++// Outside a planning conversation a ready bead takes its stage; inside one
++// it is a draft with no stage, which only the lead's go queues.
++func TestPlanGate(t *testing.T) {
++	ready, notReady := bead("a"), bead("n", func(b *PlannedBead) { b.Ready = false })
++	draft := func(stage string, filed bool) []string {
++		l := []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(stage)}
++		if filed {
++			l = append(l, beads.DraftFiled)
++		}
++		return l
++	}
++	for _, tt := range []struct {
++		name    string
++		b       PlannedBead
++		adopted bool
++		draftOf string
++		filed   bool
++		want    []string
++	}{
++		{"by hand", ready, false, "", true, []string{beads.StageImplement}},
++		{"adopted by hand", ready, true, "", true, []string{beads.StageCI}},
++		{"filed in a conversation", ready, false, "c1", true, draft(beads.StageImplement, true)},
++		{"groomed in a conversation", ready, false, "c1", false, draft(beads.StageImplement, false)},
++		{"adopted in a conversation", ready, true, "c1", true, draft(beads.StageCI, true)},
++		{"not ready by hand", notReady, false, "", true, nil},
++		{"not ready in a conversation", notReady, false, "c1", true, nil},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			got := tt.b.Gate(tt.adopted, tt.draftOf, tt.filed)
++			if !slices.Equal(got, tt.want) {
++				t.Errorf("Gate = %v, want %v", got, tt.want)
++			}
++			if tt.draftOf != "" && slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, "stage:") }) {
++				t.Errorf("a draft has a stage label: %v", got)
++			}
++		})
++	}
++}
+diff --git a/internal/dispatch/dispatch.go b/internal/dispatch/dispatch.go
+index 4e873b9..732a180 100644
+--- a/internal/dispatch/dispatch.go
++++ b/internal/dispatch/dispatch.go
+@@ -135,26 +135,39 @@ func (d *Dispatcher) logf(format string, a ...any) {
+ // Lock takes the single-dispatcher lock. Two dispatchers would race claims and
+ // merges; the second one refuses to start.
+ func Lock() (*os.File, error) {
+-	if err := os.MkdirAll(config.Home(), 0o755); err != nil {
++	f, err := lockFile(filepath.Join(config.Home(), "dispatcher.lock"))
++	if errors.Is(err, syscall.EWOULDBLOCK) {
++		return nil, fmt.Errorf("another dispatcher is running (%s)", filepath.Join(config.Home(), "dispatcher.lock"))
++	}
++	return f, err
++}
++
++// Running reports whether a dispatcher holds the lock.
++func Running() bool { return locked(filepath.Join(config.Home(), "dispatcher.lock")) }
++
++// lockFile takes an exclusive lock on path, held while the file stays open,
++// and writes the pid in it. Another holder makes it fail with EWOULDBLOCK.
++func lockFile(path string) (*os.File, error) {
++	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+ 		return nil, err
+ 	}
+-	f, err := os.OpenFile(filepath.Join(config.Home(), "dispatcher.lock"), os.O_CREATE|os.O_RDWR, 0o644)
++	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+ 		f.Close()
+-		return nil, fmt.Errorf("another dispatcher is running (%s)", f.Name())
++		return nil, err
+ 	}
+ 	_ = f.Truncate(0)
+ 	fmt.Fprintf(f, "%d\n", os.Getpid())
+ 	return f, nil
+ }
+ 
+-// Running reports whether a dispatcher holds the lock. It only probes: the
+-// lock file and its pid are left as they are.
+-func Running() bool {
+-	f, err := os.Open(filepath.Join(config.Home(), "dispatcher.lock"))
++// locked reports whether a process holds the lock on path. It only probes:
++// the file and its pid are left as they are.
++func locked(path string) bool {
++	f, err := os.Open(path)
+ 	if err != nil {
+ 		return false
+ 	}
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index bfbfd05..39ca851 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -1236,7 +1236,7 @@ func TestE2EPlanApply(t *testing.T) {
+ 	bad.Beads[0].Deps = []string{"nope"}
+ 	raw, _ := json.Marshal(bad)
+ 	before, _ := h.bd.List(h.ctx, "open", "")
+-	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
++	if _, err := CheckPlan(h.ctx, h.r, raw, ""); err == nil || !strings.Contains(err.Error(), `"nope" is neither`) {
+ 		t.Fatalf("bad plan: %v", err)
+ 	}
+ 	if after, _ := h.bd.List(h.ctx, "open", ""); len(after) != len(before) {
+@@ -1244,11 +1244,11 @@ func TestE2EPlanApply(t *testing.T) {
+ 	}
+ 
+ 	raw, _ = json.Marshal(plan)
+-	p, err := CheckPlan(h.ctx, h.r, raw)
++	p, err := CheckPlan(h.ctx, h.r, raw, "")
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	table, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive")
++	table, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive", "")
+ 	if err != nil {
+ 		t.Fatalf("%v\n%s", err, table)
+ 	}
+diff --git a/internal/dispatch/lead.go b/internal/dispatch/lead.go
+index 416428e..d7fff1a 100644
+--- a/internal/dispatch/lead.go
++++ b/internal/dispatch/lead.go
+@@ -276,10 +276,10 @@ func (d *Dispatcher) planned(ctx context.Context, r *Repo, run agent.Run, spec a
+ 		err := errNoResult
+ 		var p contract.Plan
+ 		if res.Structured != nil {
+-			p, err = CheckPlan(ctx, r, res.Structured)
++			p, err = CheckPlan(ctx, r, res.Structured, "") // headless: ready beads take their stage
+ 		}
+ 		if err == nil {
+-			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID)
++			table, err := ApplyPlan(ctx, r, p, spec.Model, res.SessionID, "")
+ 			msg := table
+ 			if err != nil {
+ 				msg += "\nStopped: " + err.Error()
+@@ -417,7 +417,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 		}
+ 		items = append(items, r.needsYou(ctx, all, g.AutoMerge)...)
+ 		rank := map[string]int{}
+-		for i, s := range pipelineStages {
++		for i, s := range pipeline.Stages {
+ 			rank[s] = i // sorted high first: merge first, implement last
+ 		}
+ 		sort.SliceStable(all, func(i, j int) bool {
+@@ -432,7 +432,7 @@ func Status(ctx context.Context, g *config.Global, repos []*Repo) string {
+ 			if pipeline.Unplanned(&x) {
+ 				unplanned++ // follow-ups, flaky checks, discovered: not planned yet
+ 			}
+-			if !inPipeline(stage) || x.Has(beads.NeedsHuman) {
++			if !pipeline.InPipeline(&x) || x.Has(beads.NeedsHuman) {
+ 				continue // a bead waiting on the lead is in the section above
+ 			}
+ 			state := statusWord(&x)
+diff --git a/internal/dispatch/plan.go b/internal/dispatch/plan.go
+index 3d76da2..0df2847 100644
+--- a/internal/dispatch/plan.go
++++ b/internal/dispatch/plan.go
+@@ -1,9 +1,13 @@
+ package dispatch
+ 
+ import (
++	"bufio"
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
++	"os"
++	"path/filepath"
+ 	"slices"
+ 	"strings"
+ 	"text/tabwriter"
+@@ -22,13 +26,22 @@ import (
+ // against the beads that exist, then filed or groomed here. The interactive
+ // product owner hands its plan to `factory beads apply`; a headless planning run
+ // returns it as its result.
++//
++// In a factory plan conversation, apply files ready beads as drafts: out of
++// the pipeline until the lead answers go to factory plan itself, which the
++// planner cannot reach. Outside one (the lead running apply by hand, or the
++// dispatcher applying a headless plan), they take their stage at once.
++
++// ConversationEnv names the factory plan conversation in its claude
++// session's environment, so the apply it runs files drafts.
++const ConversationEnv = "FACTORY_PLAN_CONVERSATION"
+ 
+ // PlanSchema is the JSON Schema of a plan.
+ var PlanSchema = schema.For[contract.Plan]()
+ 
+ // CheckPlan decodes a plan against its schema and holds it against the
+-// repo's beads.
+-func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error) {
++// repo's beads, for the planning conversation conv ("" outside one).
++func CheckPlan(ctx context.Context, r *Repo, raw []byte, conv string) (contract.Plan, error) {
+ 	p, err := schema.Decode[contract.Plan](raw)
+ 	if err != nil {
+ 		return p, err
+@@ -39,21 +52,26 @@ func CheckPlan(ctx context.Context, r *Repo, raw []byte) (contract.Plan, error)
+ 	}
+ 	byID, byTitle := map[string]contract.Existing{}, map[string]contract.Existing{}
+ 	for _, b := range all {
+-		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type}
++		e := contract.Existing{ID: b.ID, Title: b.Title, Status: b.Status, Stage: b.Stage(), Type: b.Type,
++			Assignee: b.Assignee, DraftOf: b.DraftConversation(), Filed: b.Has(beads.DraftFiled)}
+ 		byID[b.ID] = e
+ 		if b.Status != "closed" {
+ 			byTitle[strings.ToLower(strings.TrimSpace(b.Title))] = e
+ 		}
+ 	}
+-	return p, p.Check(byID, byTitle)
++	return p, p.Check(conv, byID, byTitle)
+ }
+ 
+-// ApplyPlan files and grooms a checked plan's beads, parents and deps first,
+-// adopts its branch if it names one, writes a run record on each bead, and
+-// returns a table of what it did with any lint warnings. model and session
+-// say who planned ("interactive" when a person drove the session).
+-func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session string) (string, error) {
++// ApplyPlan deletes the drafts a checked plan withdraws, files and grooms its
++// beads, parents and deps first, adopts its branch if it names one, writes a
++// run record on each bead, and returns a table of what it did with any lint
++// warnings. model and session say who planned ("interactive" when a person
++// drove the session); conv is the planning conversation, "" outside one.
++func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, conv string) (string, error) {
+ 	run := newID(runPrefix+"plan-", time.Now())
++	if err := withdraw(ctx, r, p.Withdraw, conv); err != nil {
++		return "", err
++	}
+ 	ids := map[string]string{} // plan key → bead id
+ 	ref := func(s string) string {
+ 		if id, ok := ids[s]; ok {
+@@ -68,17 +86,25 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
+ 	for _, pb := range p.Order() {
+ 		adopted := p.Adopt != nil && p.Adopt.Key == pb.Key
+ 		spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Description,
+-			Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(adopted), Parent: ref(pb.Parent)}
++			Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(), Parent: ref(pb.Parent)}
+ 		for _, d := range pb.Deps {
+ 			spec.Deps = append(spec.Deps, ref(d))
+ 		}
+-		// The stage label comes last, with the bead's state and record, in
+-		// one write: until then the dispatcher does not see the bead, so an
+-		// adopted bead is never observed without its PR.
+-		stage := stageOf(spec.Labels)
+-		spec.Labels = slices.DeleteFunc(slices.Clone(spec.Labels), func(l string) bool { return l == stage })
+ 		mode := "plan"
+ 		id := pb.ID
++		var cur *beads.Bead
++		if id != "" {
++			var err error
++			if cur, err = r.BD.Show(ctx, id); err != nil {
++				return b.String(), fmt.Errorf("groom %s: %w", id, err)
++			}
++		}
++		// The gate (the stage, or the draft labels) comes last, with the
++		// bead's state and record, in one write: until then the dispatcher
++		// does not see the bead, so an adopted bead is never observed without
++		// its PR.
++		draftOf, filed := pipeline.DraftGate(conv, cur)
++		gate := pb.Gate(adopted, draftOf, filed)
+ 		if id == "" {
+ 			var err error
+ 			if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
+@@ -100,18 +126,23 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
+ 		ids[pb.Key] = id
+ 		var s pipeline.State
+ 		status := ""
+-		if mode == "groom" {
+-			cur, err := r.BD.Show(ctx, id)
+-			if err == nil {
+-				status = cur.Status
+-				s, err = r.state(ctx, cur)
+-			}
+-			if err != nil {
++		u := beads.Update{IfAssignee: beads.Ptr("")} // not while a run holds it
++		if cur != nil {
++			var err error
++			if s, err = r.state(ctx, cur); err != nil {
+ 				return b.String(), fmt.Errorf("groom %s: %w", id, err)
+ 			}
++			status = cur.Status
++			// A draft groomed back to not ready is not a draft any more.
++			for _, l := range cur.DraftLabels() {
++				if !slices.Contains(gate, l) {
++					u.Remove = append(u.Remove, l)
++				}
++			}
+ 		}
++		outcome := gateWord(gate)
+ 		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Mode: mode, Model: model, Session: session,
+-			Started: time.Now(), Ended: time.Now(), Outcome: stage, Handoff: strings.TrimSpace(p.Notes)}
++			Started: time.Now(), Ended: time.Now(), Outcome: outcome, Handoff: strings.TrimSpace(p.Notes)}
+ 		if adopted {
+ 			pr, err := adopt(ctx, r, p.Adopt.Branch, id, pb)
+ 			if err != nil {
+@@ -120,13 +151,11 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
+ 			w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
+ 			w.Handoff = strings.TrimSpace("adopted branch " + p.Adopt.Branch + ". " + w.Handoff)
+ 		}
+-		u := beads.Update{IfAssignee: beads.Ptr("")} // not while a run holds it
+-		if stage != "none" {
+-			u.Add = []string{stage}
+-			// bd ready skips a deferred bead: a ready one opens with its stage.
+-			if status == "deferred" {
+-				u.Status, u.IfStatus = "open", "deferred"
+-			}
++		u.Add = gate
++		// bd ready skips a deferred bead: a ready one opens with its stage (a
++		// draft when it is queued).
++		if strings.HasPrefix(outcome, "stage:") && status == "deferred" {
++			u.Status, u.IfStatus = "open", "deferred"
+ 		}
+ 		if err := r.commit(ctx, id, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+ 			warnings = append(warnings, id+": a run holds it; its stage and the plan's record were not written")
+@@ -136,20 +165,25 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session str
+ 		if lint := r.BD.Lint(ctx, id); lint != "" {
+ 			warnings = append(warnings, lint)
+ 		}
+-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", id, pb.Title, pb.Size, pb.Priority, stage)
++		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", id, pb.Title, pb.Size, pb.Priority, outcome)
+ 	}
+ 	tw.Flush()
++	if len(p.Withdraw) > 0 {
++		fmt.Fprintf(&b, "\nwithdrawn: %s\n", strings.Join(p.Withdraw, " "))
++	}
+ 	if len(warnings) > 0 {
+ 		b.WriteString("\nbd lint:\n" + strings.Join(warnings, "\n") + "\n")
+ 	}
+ 	return b.String(), nil
+ }
+ 
+-func stageOf(labels []string) string {
+-	for _, l := range labels {
+-		if strings.HasPrefix(l, "stage:") {
+-			return l
+-		}
++// gateWord says where the gate puts a bead: its stage, draft, or none.
++func gateWord(gate []string) string {
++	switch {
++	case slices.Contains(gate, beads.Draft):
++		return beads.Draft
++	case len(gate) > 0:
++		return gate[0]
+ 	}
+ 	return "none"
+ }
+@@ -171,3 +205,141 @@ func adopt(ctx context.Context, r *Repo, branch, id string, pb contract.PlannedB
+ 		strings.TrimSpace(pb.Description), pb.Acceptance())
+ 	return r.GH.CreatePR(ctx, branch, r.Cfg.Repo.DefaultBranch, pb.Title, body)
+ }
++
++// withdraw deletes the drafts the lead rejected mid-conversation. Check has
++// held them against the beads; each is read again just before, as bd's
++// delete has no guard.
++func withdraw(ctx context.Context, r *Repo, ids []string, conv string) error {
++	for _, id := range ids {
++		b, err := r.BD.Show(ctx, id)
++		if err != nil {
++			return fmt.Errorf("withdraw %s: %w", id, err)
++		}
++		if pipeline.SettleDraft(b, conv, false) != pipeline.SettleDelete {
++			return fmt.Errorf("withdraw %s: it is no longer an unassigned draft this conversation filed; nothing was written", id)
++		}
++		if err := r.BD.Delete(ctx, actorDispatcher, id); err != nil {
++			return fmt.Errorf("withdraw %s: %w", id, err)
++		}
++	}
++	return nil
++}
++
++// Drafts are the beads waiting for a lead's go, by planning conversation.
++func Drafts(ctx context.Context, r *Repo) (map[string][]beads.Bead, error) {
++	bs, err := r.BD.List(ctx, "open,in_progress,blocked,deferred", beads.Draft)
++	if err != nil {
++		return nil, err
++	}
++	out := map[string][]beads.Bead{}
++	for _, b := range bs {
++		if c := b.DraftConversation(); c != "" {
++			out[c] = append(out[c], b)
++		}
++	}
++	return out, nil
++}
++
++// SettleDrafts carries out the lead's answer to conversation conv: go queues
++// each of its drafts, anything else discards them (pipeline.SettleDraft). It
++// returns what it did, one line per bead.
++func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (string, error) {
++	all, err := Drafts(ctx, r)
++	if err != nil {
++		return "", err
++	}
++	run := newID(runPrefix+"plan-", time.Now())
++	var out strings.Builder
++	for _, d := range all[conv] {
++		b, err := r.BD.Show(ctx, d.ID) // read just before: bd has no label guard
++		if err != nil {
++			return out.String(), err
++		}
++		w := runrec.Write{Run: run, Skill: runrec.SkillPlan, Model: "none", Session: conv, Started: time.Now(), Ended: time.Now()}
++		u := beads.Update{IfAssignee: beads.Ptr(""), Remove: b.DraftLabels()} // one guarded write
++		var did string
++		switch pipeline.SettleDraft(b, conv, goAhead) {
++		case pipeline.SettleSkip:
++			continue
++		case pipeline.SettleDelete:
++			if err := r.BD.Delete(ctx, actorDispatcher, b.ID); err != nil {
++				return out.String(), err
++			}
++			fmt.Fprintf(&out, "%s deleted\n", b.ID)
++			continue
++		case pipeline.SettleQueue:
++			w.Mode, w.Outcome, w.Handoff = "queue", b.DraftStage(), "the lead said go"
++			// Open, as bd ready skips a deferred bead.
++			u.Status, u.Add = "open", []string{b.DraftStage()}
++			did = "queued at " + b.DraftStage()
++		case pipeline.SettleUnmark:
++			w.Mode, w.Outcome, w.Handoff = "discard", "none", "the lead did not say go; not ready"
++			did = "is not ready any more"
++		}
++		s, err := r.state(ctx, b)
++		if err != nil {
++			return out.String(), err
++		}
++		if err := r.commit(ctx, b.ID, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
++			did = "is held by a run; left as it is"
++		} else if err != nil {
++			return out.String(), err
++		}
++		fmt.Fprintf(&out, "%s %s\n", b.ID, did)
++	}
++	return out.String(), nil
++}
++
++// NewConversation names a factory plan conversation.
++func NewConversation() string { return newID("plan-", time.Now()) }
++
++// LockConversation marks conv live, in dir, until the file is closed: drafts
++// of a live conversation are its own, and no other factory plan asks about
++// them.
++func LockConversation(dir, conv string) (*os.File, error) {
++	return lockFile(filepath.Join(dir, conv+".lock"))
++}
++
++// Leftover are the conversations in dir whose drafts nobody answered for:
++// their factory plan ended without an answer (a killed terminal).
++func Leftover(ctx context.Context, r *Repo, dir string) ([]string, error) {
++	all, err := Drafts(ctx, r)
++	if err != nil {
++		return nil, err
++	}
++	var out []string
++	for c := range all {
++		if !locked(filepath.Join(dir, c+".lock")) {
++			out = append(out, c)
++		}
++	}
++	slices.Sort(out)
++	return out, nil
++}
++
++// AskGo lists conv's drafts on out and asks the lead once
++// (pipeline.ReadAnswer): go queues them all, anything else discards them,
++// and no answer leaves them for the next factory plan to ask again.
++func AskGo(ctx context.Context, r *Repo, conv string, in *bufio.Reader, out io.Writer) error {
++	all, err := Drafts(ctx, r)
++	if err != nil || len(all[conv]) == 0 {
++		return err
++	}
++	ds := all[conv]
++	fmt.Fprintf(out, "\nDrafts from planning conversation %s:\n", conv)
++	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
++	for _, d := range ds {
++		fmt.Fprintf(tw, "  %s\t%s\n", d.ID, d.Title)
++	}
++	tw.Flush()
++	fmt.Fprint(out, "Type go to queue them all; anything else discards them: ")
++	line, _ := in.ReadString('\n') // a read error is no answer
++	a := pipeline.ReadAnswer(line)
++	if a == pipeline.NoAnswer {
++		fmt.Fprintln(out, "\nNo answer: they stay drafts, and factory plan asks again next time.")
++		return nil
++	}
++	done, err := SettleDrafts(ctx, r, conv, a == pipeline.Go)
++	fmt.Fprint(out, done)
++	return err
++}
+diff --git a/internal/dispatch/plan_test.go b/internal/dispatch/plan_test.go
+new file mode 100644
+index 0000000..a83e892
+--- /dev/null
++++ b/internal/dispatch/plan_test.go
+@@ -0,0 +1,199 @@
++package dispatch
++
++import (
++	"bufio"
++	"encoding/json"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/ericschaal/factory/internal/beads"
++	"github.com/ericschaal/factory/internal/contract"
++)
++
++func readyBead(key, title string) contract.PlannedBead {
++	return contract.PlannedBead{Key: key, Title: title, Type: "task", Description: "why it matters", Criteria: []string{"it works"},
++		Design: "x.go. Out of scope: the rest.", Size: "s", Priority: 2, Deps: []string{}, Ready: true}
++}
++
++// applyIn checks and applies a plan as conversation conv would.
++func (h *harness) applyIn(conv string, p contract.Plan) (map[string]string, error) {
++	h.t.Helper()
++	raw, _ := json.Marshal(p)
++	p, err := CheckPlan(h.ctx, h.r, raw, conv)
++	if err != nil {
++		return nil, err
++	}
++	if _, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive", conv); err != nil {
++		h.t.Fatal(err)
++	}
++	ids := map[string]string{}
++	all, _ := h.bd.List(h.ctx, "open,deferred", "")
++	for _, b := range all {
++		ids[b.Title] = b.ID
++	}
++	return ids, nil
++}
++
++func (h *harness) gone(id string) bool {
++	_, err := h.bd.Show(h.ctx, id)
++	return err != nil
++}
++
++// In a factory plan conversation, what apply files ready is a draft: no
++// stage, so no run picks it up, until the lead's go queues it.
++func TestE2EPlanDrafts(t *testing.T) {
++	h := newHarness(t, 1, true)
++	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
++	queued := h.bead("Queued already", "q.txt", "q\n")
++
++	g := readyBead("g", "Groomed idea")
++	g.ID = old
++	q := readyBead("q", "Queued already")
++	q.ID = queued
++	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, q}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	a := h.show(ids["New A"])
++	if a.Stage() != "" || !a.Has(beads.Draft) || a.DraftConversation() != "c1" || !a.Has(beads.DraftFiled) {
++		t.Errorf("filed: %v", a.Labels)
++	}
++	if gb := h.show(old); gb.Stage() != "" || gb.DraftConversation() != "c1" || gb.Has(beads.DraftFiled) {
++		t.Errorf("groomed: %v", gb.Labels)
++	}
++	if qb := h.show(queued); qb.Stage() != beads.StageImplement || qb.Has(beads.Draft) {
++		t.Errorf("grooming took queued work out of the pipeline: %v", qb.Labels)
++	}
++
++	h.tick()
++	if b := h.show(a.ID); b.Assignee != "" || b.Status != "open" {
++		t.Errorf("a run took the draft: %+v", b)
++	}
++
++	// Another conversation can neither groom, withdraw nor settle c1's drafts.
++	ga := readyBead("x", "New A")
++	ga.ID = a.ID
++	if _, err := h.applyIn("c2", contract.Plan{Beads: []contract.PlannedBead{ga}}); err == nil || !strings.Contains(err.Error(), "another planning conversation") {
++		t.Errorf("c2 groomed c1's draft: %v", err)
++	}
++	if _, err := h.applyIn("c2", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{a.ID}}); err == nil {
++		t.Error("c2 withdrew c1's draft")
++	}
++	if _, err := SettleDrafts(h.ctx, h.r, "c2", false); err != nil || h.gone(a.ID) {
++		t.Errorf("c2 discarded c1's draft: %v", err)
++	}
++
++	// No: the filed draft goes, the bead that existed before stays, not ready.
++	if _, err := SettleDrafts(h.ctx, h.r, "c1", false); err != nil {
++		t.Fatal(err)
++	}
++	if !h.gone(a.ID) {
++		t.Error("the filed draft was not deleted")
++	}
++	if gb := h.show(old); gb.Has(beads.Draft) || gb.Stage() != "" || len(gb.DraftLabels()) != 0 || gb.Title != "Groomed idea" {
++		t.Errorf("the existing bead: %+v", gb)
++	}
++	if qb := h.show(queued); qb.Stage() != beads.StageImplement {
++		t.Errorf("discard touched queued work: %v", qb.Labels)
++	}
++}
++
++// Go queues each draft once, at the stage it was planned for.
++func TestE2EPlanGo(t *testing.T) {
++	h := newHarness(t, 0, true)
++	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
++	if err := h.bd.Update(h.ctx, old, "eric", beads.Update{Status: "deferred"}); err != nil {
++		t.Fatal(err)
++	}
++	g := readyBead("g", "Groomed idea")
++	g.ID = old
++	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	for i := range 2 {
++		if _, err := SettleDrafts(h.ctx, h.r, "c1", true); err != nil {
++			t.Fatal(err)
++		}
++		for _, id := range []string{ids["New A"], old} {
++			b := h.show(id)
++			stages := slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return !strings.HasPrefix(l, "stage:") })
++			if !slices.Equal(stages, []string{beads.StageImplement}) || len(b.DraftLabels()) != 0 || b.Status != "open" {
++				t.Errorf("go #%d, %s: %s %v", i+1, id, b.Status, b.Labels)
++			}
++		}
++	}
++	if n := len(h.records(old)); n != 2 {
++		t.Errorf("%d records on the groomed bead, want the plan's and one queue", n)
++	}
++}
++
++// The lead rejects a bead mid-conversation: the plan withdraws it.
++func TestE2EPlanWithdraw(t *testing.T) {
++	h := newHarness(t, 0, true)
++	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
++	g := readyBead("g", "Groomed idea")
++	g.ID = old
++	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{old}}); err == nil || h.gone(old) {
++		t.Errorf("withdrew a bead that existed before: %v", err)
++	}
++	if _, err := h.applyIn("", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{ids["New A"]}}); err == nil || h.gone(ids["New A"]) {
++		t.Errorf("withdrew outside the conversation: %v", err)
++	}
++	if _, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{}, Withdraw: []string{ids["New A"]}}); err != nil || !h.gone(ids["New A"]) {
++		t.Errorf("withdraw: %v", err)
++	}
++}
++
++// When the conversation ends, the lead sees its drafts and answers once; no
++// answer leaves them for the next factory plan, which asks again.
++func TestE2EAskGo(t *testing.T) {
++	h := newHarness(t, 0, true)
++	dir := t.TempDir()
++	ids, err := h.applyIn("c1", contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A")}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	a := ids["New A"]
++	live, err := LockConversation(dir, "c1")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if left, _ := Leftover(h.ctx, h.r, dir); len(left) != 0 {
++		t.Errorf("a live conversation's drafts are leftovers: %v", left)
++	}
++	var out strings.Builder
++	if err := AskGo(h.ctx, h.r, "c1", bufio.NewReader(strings.NewReader("")), &out); err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(out.String(), a) || !strings.Contains(out.String(), "New A") || !h.show(a).Has(beads.Draft) {
++		t.Errorf("no answer:\n%s", out.String())
++	}
++	live.Close() // the terminal was killed
++
++	left, _ := Leftover(h.ctx, h.r, dir)
++	if !slices.Equal(left, []string{"c1"}) {
++		t.Fatalf("leftovers %v", left)
++	}
++	out.Reset()
++	if err := AskGo(h.ctx, h.r, "c1", bufio.NewReader(strings.NewReader("go\n")), &out); err != nil {
++		t.Fatal(err)
++	}
++	if b := h.show(a); b.Stage() != beads.StageImplement || b.Has(beads.Draft) {
++		t.Errorf("go: %v\n%s", b.Labels, out.String())
++	}
++
++	ids, _ = h.applyIn("c3", contract.Plan{Beads: []contract.PlannedBead{readyBead("b", "New B")}})
++	out.Reset()
++	if err := AskGo(h.ctx, h.r, "c3", bufio.NewReader(strings.NewReader("not yet\n")), &out); err != nil {
++		t.Fatal(err)
++	}
++	if !h.gone(ids["New B"]) {
++		t.Errorf("anything but go discards:\n%s", out.String())
++	}
++}
+diff --git a/internal/dispatch/tick.go b/internal/dispatch/tick.go
+index 770b689..9ad3b5a 100644
+--- a/internal/dispatch/tick.go
++++ b/internal/dispatch/tick.go
+@@ -17,8 +17,6 @@ import (
+ 	"github.com/ericschaal/factory/internal/runrec"
+ )
+ 
+-var pipelineStages = []string{beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge}
+-
+ // tickRepo is one pass over one repo: recover, observe, decide, act, start.
+ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control) {
+ 	inProgress, err := r.BD.List(ctx, "in_progress", "")
+@@ -60,7 +58,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 	for i := range open {
+ 		b := &open[i]
+ 		stage := b.Stage()
+-		if !inPipeline(stage) || b.Has(beads.NeedsHuman) {
++		if !pipeline.InPipeline(b) || b.Has(beads.NeedsHuman) {
+ 			continue
+ 		}
+ 		needsGitHub := stage != beads.StageImplement
+@@ -184,15 +182,6 @@ func (d *Dispatcher) closeMergedWhileWaiting(ctx context.Context, r *Repo) {
+ 	}
+ }
+ 
+-func inPipeline(stage string) bool {
+-	for _, s := range pipelineStages {
+-		if s == stage {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+ // observe gathers one bead's View: its state, and for beads past
+ // implement, its PR, CI on the PR head, whether it is behind, and whether the
+ // latest approval still holds for the current head.
+diff --git a/internal/pipeline/digest.go b/internal/pipeline/digest.go
+index 852f436..0352ed7 100644
+--- a/internal/pipeline/digest.go
++++ b/internal/pipeline/digest.go
+@@ -69,7 +69,7 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
+ 				q = db.State.Question.Proposal
+ 			}
+ 			d.Waiting = append(d.Waiting, Waiting{ID: b.ID, Title: b.Title, Stage: b.Stage(), Question: q, Since: since})
+-		case inPipelineStage(b.Stage()) && b.Status != "in_progress" && hasRecord && now.Sub(since) > DigestStuckAfter:
++		case InPipeline(&b) && b.Status != "in_progress" && hasRecord && now.Sub(since) > DigestStuckAfter:
+ 			d.Stuck = append(d.Stuck, StuckBead{ID: b.ID, Title: b.Title, Stage: b.Stage(), Since: since, Reason: stuckReason(db)})
+ 		}
+ 	}
+@@ -93,18 +93,11 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
+ }
+ 
+ // Unplanned reports whether b is waiting for planning: an open bead with no
+-// stage that does not wait on the lead. An epic never takes a stage (its
+-// children do), and an in_progress or blocked bead is someone's work already.
++// stage that does not wait on the lead or, as a draft, on its go. An epic
++// never takes a stage (its children do), and an in_progress or blocked bead
++// is someone's work already.
+ func Unplanned(b *beads.Bead) bool {
+-	return b.Stage() == "" && !b.Has(beads.NeedsHuman) && b.Type != "epic" && b.Status == "open"
+-}
+-
+-func inPipelineStage(s string) bool {
+-	switch s {
+-	case beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge:
+-		return true
+-	}
+-	return false
++	return b.Stage() == "" && !b.Has(beads.NeedsHuman) && !b.Has(beads.Draft) && b.Type != "epic" && b.Status == "open"
+ }
+ 
+ func stuckReason(db DigestBead) string {
+diff --git a/internal/pipeline/draft.go b/internal/pipeline/draft.go
+new file mode 100644
+index 0000000..b13ab6d
+--- /dev/null
++++ b/internal/pipeline/draft.go
+@@ -0,0 +1,94 @@
++package pipeline
++
++import (
++	"slices"
++	"strings"
++
++	"github.com/ericschaal/factory/internal/beads"
++)
++
++// Stages are the stage labels the dispatcher moves beads through.
++var Stages = []string{beads.StageImplement, beads.StageCI, beads.StageReview, beads.StageChanges, beads.StageMerge}
++
++// InPipeline reports whether the dispatcher works on the bead: it has a
++// pipeline stage and is not a draft. A draft waits for the lead's go even if
++// it carries a stage.
++func InPipeline(b *beads.Bead) bool {
++	return slices.Contains(Stages, b.Stage()) && !b.Has(beads.Draft)
++}
++
++// ---- drafts ----
++
++// Settle is what the lead's answer to a planning conversation does to one
++// bead.
++type Settle int
++
++const (
++	// SettleSkip leaves the bead alone: it is not a draft of that
++	// conversation, or a run holds it.
++	SettleSkip Settle = iota
++	// SettleQueue gives the draft its stage, in one guarded write.
++	SettleQueue
++	// SettleDelete deletes a draft the conversation filed.
++	SettleDelete
++	// SettleUnmark takes the draft labels off a bead that existed before the
++	// conversation, so it is back to not ready.
++	SettleUnmark
++)
++
++// SettleDraft is what the lead's answer does to b: go queues the
++// conversation's drafts; anything else deletes the ones it filed and only
++// unmarks the ones it groomed, so a bead that existed before is never
++// deleted. Queued work is not a draft and is never touched.
++func SettleDraft(b *beads.Bead, conversation string, goAhead bool) Settle {
++	switch {
++	case conversation == "" || b.DraftConversation() != conversation, b.Assignee != "", b.Status == "closed":
++		return SettleSkip
++	case goAhead:
++		return SettleQueue
++	case b.Has(beads.DraftFiled):
++		return SettleDelete
++	}
++	return SettleUnmark
++}
++
++// DraftGate says how a planned bead is held in planning conversation conv
++// ("" outside one): as a draft of draftOf ("" queues it at once), and whether
++// the conversation filed it. existing is the bead a plan grooms, nil for a
++// new one. Grooming never takes queued work out of the pipeline, and a bead
++// the conversation filed stays its own when groomed again.
++func DraftGate(conv string, existing *beads.Bead) (draftOf string, filed bool) {
++	switch {
++	case conv == "":
++		return "", existing == nil
++	case existing == nil:
++		return conv, true
++	case existing.Stage() != "":
++		return "", false
++	}
++	return conv, existing.DraftConversation() == conv && existing.Has(beads.DraftFiled)
++}
++
++// Answer is the lead's reply to the go question.
++type Answer int
++
++const (
++	// NoAnswer leaves the drafts; the next factory plan asks again.
++	NoAnswer Answer = iota
++	// Go queues them all.
++	Go
++	// Discard discards them all.
++	Discard
++)
++
++// ReadAnswer reads the line the lead typed. A blank line is no answer, so a
++// stray Enter never deletes the plan.
++func ReadAnswer(line string) Answer {
++	switch l := strings.TrimSpace(line); {
++	case l == "":
++		return NoAnswer
++	case strings.EqualFold(l, "go"):
++		return Go
++	}
++	return Discard
++}
+diff --git a/internal/pipeline/draft_test.go b/internal/pipeline/draft_test.go
+new file mode 100644
+index 0000000..779c5bb
+--- /dev/null
++++ b/internal/pipeline/draft_test.go
+@@ -0,0 +1,124 @@
++package pipeline
++
++import (
++	"testing"
++
++	"github.com/ericschaal/factory/internal/beads"
++)
++
++// draft is a bead conversation c filed (filed) or groomed, waiting for go.
++func draft(c string, filed bool, labels ...string) beads.Bead {
++	b := beads.Bead{ID: "d-1", Status: "open", Labels: append([]string{beads.Draft, beads.DraftOf(c), beads.DraftTo(beads.StageImplement)}, labels...)}
++	if filed {
++		b.Labels = append(b.Labels, beads.DraftFiled)
++	}
++	return b
++}
++
++func TestInPipeline(t *testing.T) {
++	for _, tt := range []struct {
++		name string
++		b    beads.Bead
++		want bool
++	}{
++		{"queued", beads.Bead{Labels: []string{beads.StageImplement}}, true},
++		{"in review", beads.Bead{Labels: []string{beads.StageReview}}, true},
++		{"no stage", beads.Bead{}, false},
++		{"draft", draft("c1", true), false},
++		{"draft that somehow has a stage", draft("c1", true, beads.StageImplement), false},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			if got := InPipeline(&tt.b); got != tt.want {
++				t.Errorf("InPipeline = %v, want %v", got, tt.want)
++			}
++		})
++	}
++}
++
++func TestSettleDraft(t *testing.T) {
++	held := draft("c1", true)
++	held.Assignee = "run-1"
++	closed := draft("c1", true)
++	closed.Status = "closed"
++	for _, tt := range []struct {
++		name    string
++		b       beads.Bead
++		conv    string
++		goAhead bool
++		want    Settle
++	}{
++		{"go queues a filed draft", draft("c1", true), "c1", true, SettleQueue},
++		{"go queues a groomed draft", draft("c1", false), "c1", true, SettleQueue},
++		{"no deletes a filed draft", draft("c1", true), "c1", false, SettleDelete},
++		{"no only unmarks a bead that existed before", draft("c1", false), "c1", false, SettleUnmark},
++		{"another conversation's draft", draft("c2", true), "c1", true, SettleSkip},
++		{"another conversation's draft is never deleted", draft("c2", true), "c1", false, SettleSkip},
++		{"queued work is not a draft", beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}, "c1", false, SettleSkip},
++		{"a queued draft is queued once", beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}, "c1", true, SettleSkip},
++		{"no conversation", draft("", true), "", true, SettleSkip},
++		{"a run holds it", held, "c1", true, SettleSkip},
++		{"closed", closed, "c1", false, SettleSkip},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			if got := SettleDraft(&tt.b, tt.conv, tt.goAhead); got != tt.want {
++				t.Errorf("SettleDraft = %v, want %v", got, tt.want)
++			}
++		})
++	}
++}
++
++func TestDraftIsNotUnplanned(t *testing.T) {
++	d := draft("c1", true)
++	if Unplanned(&d) {
++		t.Error("a draft waits for go, not for planning")
++	}
++}
++
++func TestDraftGate(t *testing.T) {
++	staged := beads.Bead{Status: "open", Labels: []string{beads.StageImplement}}
++	own, groomedHere, theirs := draft("c1", true), draft("c1", false), draft("c2", true)
++	for _, tt := range []struct {
++		name     string
++		conv     string
++		existing *beads.Bead
++		draftOf  string
++		filed    bool
++	}{
++		{"new, by hand", "", nil, "", true},
++		{"groomed, by hand", "", &beads.Bead{Status: "open"}, "", false},
++		{"new in a conversation", "c1", nil, "c1", true},
++		{"existing in a conversation", "c1", &beads.Bead{Status: "open"}, "c1", false},
++		{"queued work stays queued", "c1", &staged, "", false},
++		{"its own draft groomed again", "c1", &own, "c1", true},
++		{"a bead it groomed, groomed again", "c1", &groomedHere, "c1", false},
++		{"another conversation's filed draft", "c1", &theirs, "c1", false},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			draftOf, filed := DraftGate(tt.conv, tt.existing)
++			if draftOf != tt.draftOf || filed != tt.filed {
++				t.Errorf("DraftGate = %q, %v, want %q, %v", draftOf, filed, tt.draftOf, tt.filed)
++			}
++		})
++	}
++}
++
++func TestReadAnswer(t *testing.T) {
++	for _, tt := range []struct {
++		line string
++		want Answer
++	}{
++		{"go\n", Go},
++		{"  GO \n", Go},
++		{"go", Go}, // end of input after the word
++		{"", NoAnswer},
++		{"\n", NoAnswer},
++		{"no\n", Discard},
++		{"go ahead\n", Discard},
++	} {
++		t.Run(tt.line, func(t *testing.T) {
++			if got := ReadAnswer(tt.line); got != tt.want {
++				t.Errorf("ReadAnswer(%q) = %v, want %v", tt.line, got, tt.want)
++			}
++		})
++	}
++}
+diff --git a/internal/pipeline/refine.go b/internal/pipeline/refine.go
+index f233b50..6ed2e13 100644
+--- a/internal/pipeline/refine.go
++++ b/internal/pipeline/refine.go
+@@ -28,8 +28,8 @@ const RefineEvery = time.Hour
+ // Backlog picks the beads refinement may touch from every open and deferred
+ // bead, and says which of them it may close: a review follow-up (it carries
+ // a discovered-from dep) or an earlier round's idea, with no open bead
+-// depending on it or under it. Queued and in-flight work, epics and beads
+-// waiting on the lead are left out.
++// depending on it or under it. Queued and in-flight work, drafts waiting for
++// the lead's go, epics and beads waiting on the lead are left out.
+ func Backlog(all []beads.Bead) []contract.BacklogBead {
+ 	parents := map[string]bool{}
+ 	for _, b := range all {
+@@ -52,7 +52,7 @@ func Backlog(all []beads.Bead) []contract.BacklogBead {
+ 
+ func touchable(b *beads.Bead) bool {
+ 	switch {
+-	case b.Assignee != "", b.Type == "epic", b.Has(beads.NeedsHuman):
++	case b.Assignee != "", b.Type == "epic", b.Has(beads.NeedsHuman), b.Has(beads.Draft):
+ 		return false
+ 	case b.Status == "deferred":
+ 		return true
+diff --git a/internal/pipeline/refine_test.go b/internal/pipeline/refine_test.go
+index 05ade18..18b9fa4 100644
+--- a/internal/pipeline/refine_test.go
++++ b/internal/pipeline/refine_test.go
+@@ -21,6 +21,8 @@ func TestBacklog(t *testing.T) {
+ 		{ID: "e-1", Status: "open", Type: "epic"},
+ 		{ID: "n-1", Status: "open", Labels: []string{beads.NeedsHuman}},
+ 		{ID: "a-1", Status: "deferred", Assignee: "eric"},
++		{ID: "d-1", Status: "open", Labels: []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(beads.StageImplement)}},
++		{ID: "d-2", Status: "deferred", Labels: []string{beads.Draft, beads.DraftOf("c1"), beads.DraftTo(beads.StageImplement)}},
+ 	}
+ 	got := map[string]bool{}
+ 	for _, b := range Backlog(all) {
+diff --git a/skills/plan-beads/SKILL.md b/skills/plan-beads/SKILL.md
+index 1c4691d..21cb47d 100644
+--- a/skills/plan-beads/SKILL.md
++++ b/skills/plan-beads/SKILL.md
+@@ -1,6 +1,6 @@
+ ---
+ name: plan-beads
+-description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps) and file them straight away, groom existing ones, or adopt an existing branch into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
++description: Turn a goal, a list of problems or hand-filed beads into implementable beads (acceptance criteria, scope hint, size, priority, deps) and file them, groom existing ones, or adopt an existing branch into the pipeline. Use when the user wants work planned, broken down, groomed, adopted or queued for the factory.
+ argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]"
+ ---
+ 
+@@ -8,6 +8,10 @@ argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch>]
+ 
+ You plan work with the team lead and file it as beads. Filing needs no
+ confirmation: beads are cheap to edit and the lead sees them straight away.
++With the lead, what you file ready is a **draft**: no stage, out of the
++pipeline, until the lead approves the whole plan once by saying go to
++`factory plan` when the conversation ends. You cannot queue a draft
++yourself.
+ 
+ Every request is planned, however it is worded: "clean up the tests" or "fix
+ the login bug" becomes beads, and the factory's implementers do the work. You
+@@ -25,7 +29,9 @@ as you like.
+ - **With the lead** (interactive): write the plan to a file in the directory
+   your instructions name (the only place you can write) and run
+   `factory beads apply <file>`. Fix every error it reports and apply again. It
+-  prints a table of what it filed.
++  prints a table of what it filed. When the lead rejects a draft you filed in
++  this conversation, put its id in the plan's `withdraw` and apply: it is
++  deleted. A bead that existed before is groomed with `ready: false` instead.
+ - **Headless** (you have a StructuredOutput tool): return the plan as your
+   result instead. Nobody can answer you, so where `team-lead.md` says to ask,
+   put the question in the plan's `question` and plan only what does not
+@@ -49,8 +55,9 @@ With no argument, ask which mode and what to plan.
+ 
+ ## The bar for `ready`
+ 
+-A bead marked `ready` goes straight to `stage:implement`, where an agent picks
+-it up without asking anyone. So it must be implementable as written:
++A bead marked `ready` goes to `stage:implement` (with the lead, once they say
++go), where an agent picks it up without asking anyone. So it must be
++implementable as written:
+ 
+ 1. **Title** says the change, not the area ("Reject an empty receiver host
+    when settings load", not "Receiver URL bug").
+@@ -76,9 +83,9 @@ planning.
+ A bead is not there yet while its approach waits on the lead or on a fact
+ nobody has checked: you are putting a choice to the lead, or the fix rests on
+ how a tool behaves and neither you nor the code shows it behaving that way.
+-File it with `ready: false` and say what would ready it. An implementer picks
+-up a ready bead within minutes, before the lead answers, and builds the option
+-you wrote down.
++File it with `ready: false` and say what would ready it. Once queued, an
++implementer picks up a ready bead within minutes and builds the option you
++wrote down.
+ 
+ Investigate before you write: read the code the bead touches, so the design
+ names real files and the criteria match real behaviour. Keep it proportional:
+@@ -106,10 +113,12 @@ yours: write it into the bead's design.
+    touches. If the branch does more than one thing, or you cannot tell what
+    it is for, say so and ask rather than guess.
+ 3. Put `adopt: {branch, key}` in the plan. Applying it keeps the branch's open
+-   PR or opens one, and puts the bead at `stage:ci`; the pipeline reviews it
+-   from there. The branch itself is never pushed to, rebased or renamed.
++   PR or opens one, and the bead goes to `stage:ci` (with the lead, once they
++   say go); the pipeline reviews it from there. The branch itself is never pushed to, rebased or renamed.
+ 
+ ## Finish
+ 
+ Show the table `factory beads apply` printed (headless: your plan is the
+-answer) and the questions still open. Do not start implementing.
++answer) and the questions still open. With the lead, when the plan is done,
++ask them to end the conversation and say go to `factory plan` to queue the
++drafts, or anything else to discard them. Do not start implementing.

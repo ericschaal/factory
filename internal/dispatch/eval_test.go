@@ -297,17 +297,24 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The first attempt's result is logged apart from the final one, so
+	// go test -count=N shows how often a case passes without the retry.
 	var reasons []string
-	for range evalMaxAttempts {
+	for i := range evalMaxAttempts {
 		reason := p.attempt(t)
+		if i == 0 {
+			t.Logf("first attempt: %s", evalPass(reason))
+		}
 		if reason == "" {
-			for i, r := range reasons {
-				t.Logf("attempt %d failed (passed on retry): %s", i+1, r)
+			for j, r := range reasons {
+				t.Logf("attempt %d failed (passed on retry): %s", j+1, r)
 			}
+			t.Logf("final: pass on attempt %d", i+1)
 			return ""
 		}
 		reasons = append(reasons, reason)
 	}
+	t.Logf("final: fail after %d attempts", evalMaxAttempts)
 	var b strings.Builder
 	for i, r := range reasons {
 		if i > 0 {
@@ -316,6 +323,14 @@ func runEval(t *testing.T, src, pluginDir string, rig evalRig) string {
 		fmt.Fprintf(&b, "attempt %d: %s", i+1, r)
 	}
 	return b.String()
+}
+
+// evalPass names an attempt's result for the log: PASS, or FAIL.
+func evalPass(reason string) string {
+	if reason == "" {
+		return "PASS"
+	}
+	return "FAIL"
 }
 
 func gradePrompt(rubric string, result []byte) string {
