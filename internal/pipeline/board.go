@@ -109,18 +109,22 @@ type BoardCovered struct {
 
 // BoardBead is a bead as the board shows it.
 type BoardBead struct {
-	ID             string   `json:"id"`
-	Title          string   `json:"title"`
-	Type           string   `json:"type"`
-	Priority       int      `json:"priority"`
-	Source         string   `json:"source,omitempty"`
-	SourceMeans    string   `json:"sourceMeans,omitempty"`
-	From           *Ref     `json:"from,omitempty"`
-	FromPR         string   `json:"fromPR,omitempty"`
-	FromPRResolved bool     `json:"fromPRResolved,omitempty"`
-	Size           string   `json:"size,omitempty"`
-	Column         string   `json:"column"`
-	Risks          []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Type        string   `json:"type"`
+	Priority    int      `json:"priority"`
+	Source      string   `json:"source,omitempty"`
+	SourceMeans string   `json:"sourceMeans,omitempty"`
+	From        *Ref     `json:"from,omitempty"`
+	FromPR      string   `json:"fromPR,omitempty"`
+	Size        string   `json:"size,omitempty"`
+	Column      string   `json:"column"`
+	Risks       []string `json:"risks,omitempty"` // the lead's words for the risks it names
+
+	FromPRSource          string `json:"fromPRSource,omitempty"`
+	FromDescriptionUnread bool   `json:"fromDescriptionUnread,omitempty"`
+	FromOriginRead        bool   `json:"fromOriginRead,omitempty"`
+
 	// ToApprove are the lead's words for the risks it names that they have
 	// not approved yet.
 	ToApprove []string `json:"toApprove,omitempty"`
@@ -196,8 +200,7 @@ type BoardBead struct {
 	// Illegal is why its labels and status are a state no move makes.
 	Illegal string `json:"-"`
 
-	descriptionUnread bool
-	planEditConflict  string
+	planEditConflict string
 }
 
 // The stages of a Building bead.
@@ -330,7 +333,7 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 // BoardFromBrief builds a card whose follow-up description has not been read.
 func BoardFromBrief(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	v := Board(b, col, now)
-	v.descriptionUnread = SourceOf(b) == beadtype.FollowUp
+	v.FromDescriptionUnread = SourceOf(b) == beadtype.FollowUp
 	return v
 }
 
@@ -413,6 +416,11 @@ var (
 	describedOriginPR = regexp.MustCompile(`(?m)^(?:Escaped from |Follow-up from (?:the review of )?)(` + pullRequestURL + `|(?:PR )?#[0-9]+)(?:[ :.,)]|$)`)
 )
 
+const (
+	prFromDescription = "description"
+	prFromOrigin      = "origin"
+)
+
 func (v *BoardBead) setSource(b *beadtype.Bead) {
 	source := SourceOf(b)
 	for _, entry := range beadtype.Sources {
@@ -430,6 +438,9 @@ func (v *BoardBead) setSource(b *beadtype.Bead) {
 		} else if match := flakyOriginPR.FindStringSubmatch(b.Description); match != nil {
 			v.FromPR = match[1]
 		}
+		if v.FromPR != "" {
+			v.FromPRSource = prFromDescription
+		}
 	}
 }
 
@@ -444,17 +455,28 @@ func OriginID(b *beadtype.Bead) string {
 }
 
 func (v *BoardBead) SetOrigin(b *beadtype.Bead) {
-	if v.From == nil || v.From.ID != b.ID {
+	s, _, err := LoadState(b)
+	v.setOrigin(&Ref{ID: b.ID, Title: b.Title}, s.PR, err == nil)
+}
+
+func (v *BoardBead) SetOriginFromBoard(seen BoardBead) {
+	pr := ""
+	if seen.FromPRSource == prFromOrigin {
+		pr = seen.FromPR
+	}
+	v.setOrigin(seen.From, pr, seen.FromOriginRead)
+}
+
+func (v *BoardBead) setOrigin(origin *Ref, pr string, read bool) {
+	if v.From == nil || origin == nil || v.From.ID != origin.ID {
 		return
 	}
-	v.From = &Ref{ID: b.ID, Title: b.Title}
-	if v.FromPR == "" || strings.HasPrefix(v.FromPR, "#") {
-		s, _, err := LoadState(b)
-		v.FromPRResolved = err == nil && !v.descriptionUnread
-		if err == nil && originPR.MatchString(s.PR) &&
-			(v.FromPR == "" || strings.HasSuffix(s.PR, "/"+strings.TrimPrefix(v.FromPR, "#"))) {
-			v.FromPR = s.PR
-		}
+	v.From = origin
+	v.FromOriginRead = read
+	if read && originPR.MatchString(pr) &&
+		(v.FromPR == "" || strings.HasPrefix(v.FromPR, "#") && strings.HasSuffix(pr, "/"+v.FromPR[1:])) {
+		v.FromPR = pr
+		v.FromPRSource = prFromOrigin
 	}
 }
 

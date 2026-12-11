@@ -258,9 +258,10 @@ for (const initial of [merged, []]) {
   });
 }
 
-for (const resolvedInDetail of [false, true]) {
+for (const supplier of [undefined, "origin", "description"] as const) {
+  const resolvedInDetail = supplier !== undefined;
   const name = resolvedInDetail
-    ? "an incomplete refresh keeps the origin resolved by the panel"
+    ? `the open panel tracks PR provenance from the ${supplier}`
     : "a newer read adds the origin PR to the card and the open panel";
   test(name, async ({ onTestFinished }) => {
     const fromPR = "https://github.com/acme/project/pull/349";
@@ -270,7 +271,7 @@ for (const resolvedInDetail of [false, true]) {
       sourceMeans: "Filed off another bead’s work.",
       from: { id: "b-origin", title: "Original work" },
     };
-    const complete = { ...followUp, fromPR };
+    const complete = { ...followUp, fromPR, fromPRSource: supplier ?? "origin" as const, fromOriginRead: true };
     const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
       ...(resolvedInDetail ? complete : followUp), read: 1,
     } : [])));
@@ -293,7 +294,12 @@ for (const resolvedInDetail of [false, true]) {
     await tick();
     assert.deepEqual(originLinks().map((a) => a.textContent), resolvedInDetail ? ["#349", "b-origin"] : ["b-origin"]);
 
-    panel.refresh(resolvedInDetail ? { ...followUp, from: { id: "b-origin", title: "" }, fromPR: "#349" } : complete);
+    panel.refresh(resolvedInDetail ? {
+      ...followUp,
+      from: { id: "b-origin", title: "" },
+      fromPR: supplier === "origin" ? "#349" : undefined,
+      fromDescriptionUnread: supplier === "description",
+    } : complete);
     await tick();
     const links = originLinks();
     assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [
@@ -305,12 +311,12 @@ for (const resolvedInDetail of [false, true]) {
     assert.equal(line, "Filed off another bead’s work. From #349 (b-origin).");
     assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
 
-    if (resolvedInDetail) {
+    if (supplier === "description") {
       panel.refresh(complete);
       await tick();
       assert.equal(originLinks()[0].href, fromPR);
 
-      const descriptionUnread = { ...followUp, fromPRResolved: false };
+      const descriptionUnread = { ...followUp, fromDescriptionUnread: true, fromOriginRead: true };
       panel.refresh(descriptionUnread);
       await tick();
       assert.deepEqual(originLinks().map((a) => [a.textContent, a.getAttribute("href")]), [
@@ -332,20 +338,22 @@ for (const resolvedInDetail of [false, true]) {
     await tick();
     assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), line);
 
-    if (resolvedInDetail) {
-      const removed = { ...followUp, fromPRResolved: true };
-      panel.refresh(removed);
-      await unmount(card);
-      card = mountCard(removed);
-      await tick();
-      const remaining = originLinks();
-      assert.deepEqual(remaining.map((a) => [a.textContent, a.getAttribute("href")]), [
-        ["b-origin", "#key=&bead=app/b-origin"],
-      ]);
-      const updatedLine = remaining[0].parentElement?.textContent?.trim();
-      assert.equal(updatedLine, "Filed off another bead’s work. From b-origin.");
-      assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), updatedLine);
-      assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+    if (supplier === "origin") {
+      for (const fromDescriptionUnread of [false, true]) {
+        const removed = { ...followUp, fromOriginRead: true, fromDescriptionUnread };
+        panel.refresh(removed);
+        await unmount(card);
+        card = mountCard(removed);
+        await tick();
+        const remaining = originLinks();
+        assert.deepEqual(remaining.map((a) => [a.textContent, a.getAttribute("href")]), [
+          ["b-origin", "#key=&bead=app/b-origin"],
+        ]);
+        const updatedLine = remaining[0].parentElement?.textContent?.trim();
+        assert.equal(updatedLine, "Filed off another bead’s work. From b-origin.");
+        assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), updatedLine);
+        assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+      }
     }
   });
 }

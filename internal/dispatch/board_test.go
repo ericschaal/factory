@@ -216,10 +216,12 @@ esac
 			t.Setenv("CALLS", calls)
 			seen := &pipeline.BoardBead{
 				ID: "b-2", Parent: c.parent, Epic: c.epic,
-				From:    &pipeline.Ref{ID: "b-source", Title: "Source bead"},
-				FromPR:  "https://github.com/acme/project/pull/349",
-				WaitsOn: []pipeline.Ref{{ID: "b-1", Title: "First"}},
-				Unlocks: []pipeline.Ref{{ID: "b-3", Title: "Third"}},
+				From:           &pipeline.Ref{ID: "b-source", Title: "Source bead"},
+				FromPR:         "https://github.com/acme/project/pull/349",
+				FromPRSource:   "origin",
+				FromOriginRead: true,
+				WaitsOn:        []pipeline.Ref{{ID: "b-1", Title: "First"}},
+				Unlocks:        []pipeline.Ref{{ID: "b-3", Title: "Third"}},
 			}
 			d, err := board.Bead(t.Context(), "b-2", seen)
 			if err != nil {
@@ -725,8 +727,16 @@ func TestBoardRecoversProvenanceFromFailedBatch(t *testing.T) {
 	bin := filepath.Join(dir, "bd")
 	script := `#!/bin/sh
 case "$*" in
-  "show broken good origin --json --readonly"|"show broken --json --readonly")
-    echo 'detail failed for broken' >&2
+  "show broken good origin --json --readonly")
+    echo 'Issue broken not found' >&2
+    echo 'Error fetching good: database is locked' >&2
+    echo 'Error fetching origin: database is locked' >&2
+    echo '{"error":"no issues found matching the provided IDs"}'
+    exit 1
+    ;;
+  "show broken --json --readonly")
+    echo 'Issue broken not found' >&2
+    echo '{"error":"no issues found matching the provided IDs"}'
     exit 1
     ;;
   "show good origin --json --readonly")
@@ -756,7 +766,7 @@ esac
 		t.Fatalf("cards = %+v, want the good card's recorded PR and origin", cards)
 	}
 
-	if broken := cards[0]; broken.From == nil || broken.From.Title != "Origin" || broken.FromPRResolved {
+	if broken := cards[0]; broken.From == nil || broken.From.Title != "Origin" || !broken.FromOriginRead || !broken.FromDescriptionUnread {
 		t.Errorf("broken card = %+v, want resolved origin and incomplete PR provenance", broken)
 	}
 
@@ -773,6 +783,12 @@ func TestBoardProvenanceDoesNotRetryMissingIDs(t *testing.T) {
 	calls := filepath.Join(dir, "calls")
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> calls
+shift
+for id in "$@"; do
+  case "$id" in
+    missing-*) echo "Issue $id not found" >&2 ;;
+  esac
+done
 echo '{"error":"no issues found matching the provided IDs"}'
 exit 1
 `

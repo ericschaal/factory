@@ -95,7 +95,7 @@ var ErrNotFound = errors.New("no such bead")
 
 // Show returns one bead.
 func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
-	bs, err := c.show(ctx, []string{id})
+	bs, err := c.show(ctx, []string{id}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -107,17 +107,20 @@ func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
 
 // ShowMany returns the beads found for ids without changing the last-touched bead.
 func (c *Client) ShowMany(ctx context.Context, ids ...string) ([]Bead, error) {
-	return c.show(ctx, ids, "--readonly")
+	return c.show(ctx, ids, true)
 }
 
-func (c *Client) show(ctx context.Context, ids []string, flags ...string) ([]Bead, error) {
+func (c *Client) show(ctx context.Context, ids []string, readonly bool) ([]Bead, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	args := append([]string{"show"}, ids...)
 	args = append(args, "--json")
-	out, err := c.bd(ctx, append(args, flags...)...)
-	if err != nil && showNotFound(out) {
+	if readonly {
+		args = append(args, "--readonly")
+	}
+	out, err := c.bd(ctx, args...)
+	if err != nil && showNotFound(out) && (!readonly || allShowIDsMissing(err, ids)) {
 		return nil, fmt.Errorf("bd show %s: %w", strings.Join(ids, " "), ErrNotFound)
 	}
 	return decode[[]Bead](out, err)
@@ -130,6 +133,30 @@ func showNotFound(out []byte) bool {
 		Error string `json:"error"`
 	}
 	return json.Unmarshal(out, &v) == nil && v.Error == "no issues found matching the provided IDs"
+}
+
+func allShowIDsMissing(err error, ids []string) bool {
+	command, ok := errors.AsType[*sh.Error](err)
+	if !ok {
+		return false
+	}
+	missing := make(map[string]bool, len(ids))
+	for line := range strings.SplitSeq(command.Stderr, "\n") {
+		if strings.HasPrefix(line, "Error fetching ") {
+			return false
+		}
+		if id, ok := strings.CutPrefix(line, "Issue "); ok {
+			if id, ok := strings.CutSuffix(id, " not found"); ok {
+				missing[id] = true
+			}
+		}
+	}
+	for _, id := range ids {
+		if !missing[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // List returns beads by status (comma-separated, "" for bd's default of not

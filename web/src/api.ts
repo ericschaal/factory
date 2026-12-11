@@ -50,7 +50,9 @@ export type Bead = {
   sourceMeans?: string;
   from?: Ref;
   fromPR?: string;
-  fromPRResolved?: boolean;
+  fromPRSource?: "description" | "origin";
+  fromDescriptionUnread?: boolean;
+  fromOriginRead?: boolean;
   waitsOn?: Ref[];
   unlocks?: Ref[];
   updated: string;

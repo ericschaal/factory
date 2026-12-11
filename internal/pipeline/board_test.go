@@ -912,7 +912,7 @@ func TestBoardSources(t *testing.T) {
 				t.Errorf("source = (%q, %q), want (%q, %q)", card.Source, card.SourceMeans, entry.Tag, entry.Means)
 			}
 			if entry.Name == beadtype.FollowUp {
-				if want := (Ref{ID: origin.ID, Title: origin.Title}); card.From == nil || *card.From != want || card.FromPR != originPR {
+				if want := (Ref{ID: origin.ID, Title: origin.Title}); card.From == nil || *card.From != want || card.FromPR != originPR || card.FromPRSource != prFromOrigin {
 					t.Errorf("origin = (%+v, %q), want (%+v, %q)", card.From, card.FromPR, want, originPR)
 				}
 			} else if card.From != nil || card.FromPR != "" {
@@ -966,7 +966,8 @@ func TestFlakyFollowUpOriginPR(t *testing.T) {
 			card := BoardDeps([]BoardBead{Board(&b, ColShaping, now)}, []beadtype.Bead{b, origin})[0]
 			detail := Detail(&b, ColShaping, State{}, now, func(string) string { return "" })
 			detail.SetOrigin(&origin)
-			if card.FromPR != recorded || detail.FromPR != recorded {
+			if card.FromPR != recorded || detail.FromPR != recorded ||
+				card.FromPRSource != prFromDescription || detail.FromPRSource != prFromDescription {
 				t.Errorf("origin PR: board = %q, detail = %q, want %q", card.FromPR, detail.FromPR, recorded)
 			}
 		})
@@ -975,14 +976,14 @@ func TestFlakyFollowUpOriginPR(t *testing.T) {
 
 func TestBoardOriginPRResolution(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		origin   []beadtype.Bead
-		resolved bool
-		brief    bool
+		name       string
+		origin     []beadtype.Bead
+		originRead bool
+		brief      bool
 	}{
 		{name: "missing origin"},
-		{name: "read empty description and origin has no PR", origin: []beadtype.Bead{{ID: "origin"}}, resolved: true},
-		{name: "unread description and origin has no PR", origin: []beadtype.Bead{{ID: "origin"}}, brief: true},
+		{name: "read empty description and origin has no PR", origin: []beadtype.Bead{{ID: "origin"}}, originRead: true},
+		{name: "unread description and origin has no PR", origin: []beadtype.Bead{{ID: "origin"}}, originRead: true, brief: true},
 		{
 			name:   "unreadable origin metadata",
 			origin: []beadtype.Bead{{ID: "origin", Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}}},
@@ -995,9 +996,9 @@ func TestBoardOriginPRResolution(t *testing.T) {
 				build = BoardFromBrief
 			}
 			got := BoardDeps([]BoardBead{build(b, ColDone, time.Time{})}, tc.origin)[0]
-			if got.FromPR != "" || got.FromPRResolved != tc.resolved {
-				t.Errorf("origin PR = %q, resolved = %v, want empty PR and resolved = %v",
-					got.FromPR, got.FromPRResolved, tc.resolved)
+			if got.FromPR != "" || got.FromOriginRead != tc.originRead || got.FromDescriptionUnread != tc.brief {
+				t.Errorf("origin PR = %q, origin read = %v, description unread = %v; want empty PR, origin read = %v, description unread = %v",
+					got.FromPR, got.FromOriginRead, got.FromDescriptionUnread, tc.originRead, tc.brief)
 			}
 		})
 	}

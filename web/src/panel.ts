@@ -61,12 +61,13 @@ export function provenance(d: Detail, onBoard: Bead | undefined, boardNewer: boo
   if (!onBoard || !boardNewer) return d;
   if (!sameRevision(d, onBoard) || !onBoard.from || onBoard.from.id !== d.from?.id) return onBoard;
   const fromPR = onBoard.fromPR;
+  const supplierUnread = d.fromPRSource === "description" ? onBoard.fromDescriptionUnread : !onBoard.fromOriginRead;
   const matchingNumber = fromPR?.startsWith("#") && d.fromPR?.endsWith("/pull/" + fromPR.slice(1));
   return {
     source: onBoard.source,
     sourceMeans: onBoard.sourceMeans,
     from: { id: onBoard.from.id, title: onBoard.from.title || d.from.title },
-    fromPR: !onBoard.fromPRResolved && (!fromPR || matchingNumber) ? d.fromPR : fromPR,
+    fromPR: supplierUnread && (!fromPR || matchingNumber || d.fromPRSource === "description" && onBoard.fromPRSource === "origin") ? d.fromPR : fromPR,
   };
 }
 

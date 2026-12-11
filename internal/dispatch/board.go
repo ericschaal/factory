@@ -243,11 +243,7 @@ func (b boardRepo) readOrigin(ctx context.Context, card, seen *pipeline.BoardBea
 	id := card.From.ID
 	switch {
 	case seen != nil && seen.From != nil && seen.From.ID == id && seen.From.Title != "":
-		card.From = seen.From
-		if card.FromPR == "" || (strings.HasPrefix(card.FromPR, "#") && strings.HasSuffix(seen.FromPR, "/"+card.FromPR[1:])) {
-			card.FromPR = seen.FromPR
-			card.FromPRResolved = seen.FromPRResolved
-		}
+		card.SetOriginFromBoard(*seen)
 	default:
 		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == id })
 		if i >= 0 {
