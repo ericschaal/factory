@@ -56,6 +56,8 @@ export type Bead = {
   place?: number;
   // A Building bead's stage.
   stage?: "build" | "ci" | "review" | "merge";
+  // At stage:merge, in the merge line; stage shows merge for an approved bead back in CI or review too.
+  atMerge?: boolean;
   rework?: string;
   rounds?: number;
   items?: number;
@@ -89,7 +91,29 @@ export type LeadAnswer = { choice: string; text: string };
 export type Goal = { id: string; goal: string };
 // goals are the repo's brief's, the focus first; idle are the ids of those whose
 // work has all closed, none for a week, which the lead is asked about.
-export type RepoBeads = { name: string; goals: Goal[]; idle: string[]; beads: Bead[]; error?: string };
+export type RepoBeads = { name: string; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
+
+// The merge line as the dispatcher last decided it (pipeline.LineSnapshot).
+export type LineRow = {
+  id: string;
+  title: string;
+  pr: number;
+  url: string;
+  approved: boolean;
+  main: "current" | "behind" | "updating";
+  ci: "pass" | "running" | "fail" | "mainRed";
+  next: "merge" | "queue" | "update" | "restart" | "ready" | "ci" | "wait" | "behind" | "held" | "triage" | "lead" | "outside" | "other";
+  reason?: string;
+};
+export type LineSnapshot = {
+  v: number;
+  time: string;
+  autoMerge: boolean;
+  mergeQueue: boolean;
+  held?: string[];
+  line: LineRow[];
+  outside: LineRow[];
+};
 // version orders the boards: a later read never has a lower one.
 export type View = { version: number; columns: string[]; repos: RepoBeads[] };
 export type DropTarget = { repo: string; id: string; seen: string };

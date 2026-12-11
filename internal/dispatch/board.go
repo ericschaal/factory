@@ -36,6 +36,7 @@ func (b boardRepo) Read(ctx context.Context) board.Snapshot {
 	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
 	snap.Brief, snap.BriefErr = LoadBrief(ctx, b.Repo)
 	notYet, nyErr := loadNotYet(ctx, b.Repo)
+	snap.Line = loadLine(b.Path)
 	snap.IdleErr = nyErr
 	if snap.BeadsErr = errors.Join(openErr, closedErr); snap.BeadsErr != nil {
 		return snap
@@ -219,11 +220,15 @@ func (b boardRepo) Drop(ctx context.Context, id, seen string) (string, error) {
 	return Drop(ctx, b.Repo, id, seen)
 }
 
-// Stamp is the event log's size and time, which change with every event.
+// Stamp is the event log's size and time, which change with every event,
+// and the merge line snapshot's time, which changes with every save.
 func (b boardRepo) Stamp() string {
-	fi, err := os.Stat(events.Path(b.Path))
-	if err != nil {
-		return ""
+	s := ""
+	if fi, err := os.Stat(events.Path(b.Path)); err == nil {
+		s = fmt.Sprintf("%d@%d", fi.Size(), fi.ModTime().UnixNano())
 	}
-	return fmt.Sprintf("%d@%d", fi.Size(), fi.ModTime().UnixNano())
+	if fi, err := os.Stat(linePath(b.Path)); err == nil {
+		s += fmt.Sprintf("+%d", fi.ModTime().UnixNano())
+	}
+	return s
 }
