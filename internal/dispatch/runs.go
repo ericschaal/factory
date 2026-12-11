@@ -526,7 +526,11 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 		w.Outcome = beads.NeedsHuman
 		act = pipeline.Escalate{Question: question}
 	}
-	u := actionUpdate(act)
+	u, err := actionUpdate(lr.bead, s, act)
+	if err != nil {
+		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
+		return w.Question
+	}
 	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
 	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && !errors.Is(err, beads.ErrGuard) {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)

@@ -288,12 +288,20 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 		}
 		step := pipeline.DropDependent(dep, r.Log.Seen(dep.ID, events.BeadUnreadied, b.ID))
 		putBack := fmt.Sprintf("Not ready any more, as it builds on this: %s %q", dep.ID, dep.Title)
+		why := ""
 		switch step {
 		case pipeline.DependentUnreadied:
 			lines = append(lines, putBack)
 		case pipeline.DependentUnready:
-			// bd's guards need a field to write: the status, unchanged.
-			u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: beads.StatusOpen, Status: beads.StatusOpen, Remove: append([]string{beads.StageImplement, pipeline.Refined}, beads.Settled()...)}
+			s, _, _ := pipeline.LoadState(dep) // one that cannot be read is put back all the same
+			u, _, err := lifecycleMove(dep, s, pipeline.LifecycleAction{Kind: pipeline.MoveUnready})
+			if err != nil {
+				// One the move table refuses is left, with why.
+				step, why = pipeline.DependentLeave, err.Error()
+				break
+			}
+			// bd's guards need a field to write: the move's status, open.
+			u.IfAssignee, u.IfStatus = beads.Ptr(""), beads.StatusOpen
 			switch err := r.BD.Update(ctx, dep.ID, actorDispatcher, u); {
 			case errors.Is(err, beads.ErrGuard):
 				step = pipeline.DependentLeave // claimed since it was read
@@ -310,6 +318,9 @@ func (d *Dispatcher) unreadyDependents(ctx context.Context, r *Repo, b *beads.Be
 			where := strings.TrimSpace(strings.TrimPrefix(dep.Stage(), "stage:") + " " + dep.Status)
 			if dep.Assignee != "" {
 				where += ", held by " + dep.Assignee
+			}
+			if why != "" {
+				where += ", " + why
 			}
 			lines = append(lines, fmt.Sprintf("Left as it is (%s): %s %q", where, dep.ID, dep.Title))
 		}

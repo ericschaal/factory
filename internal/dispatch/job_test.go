@@ -44,7 +44,13 @@ func TestActionUpdate(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := actionUpdate(c.act); !reflect.DeepEqual(got, c.want) {
+			// The bead as an implement run claimed it.
+			b := &beads.Bead{Status: beads.StatusInProgress, Assignee: "run-1", Labels: []string{beads.StageImplement, pipeline.Refined}}
+			got, err := actionUpdate(b, pipeline.State{}, c.act)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, c.want) {
 				t.Errorf("actionUpdate(%T) = %+v, want %+v", c.act, got, c.want)
 			}
 		})

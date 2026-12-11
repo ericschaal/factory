@@ -249,18 +249,21 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 // next stage, back to Shaping, or to the lead. It is guarded by the run id,
 // so it writes nothing once released, and reports whether the write happened.
 func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) (bool, error) {
-	u := actionUpdate(act)
+	u, err := actionUpdate(lr.bead, s, act)
+	if err != nil {
+		return false, err
+	}
 	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
-	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
+	err = d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if errors.Is(err, beads.ErrGuard) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-// actionUpdate is the status and label update for act. The caller adds its
-// guard (open unassigned, or a run's claim).
-func actionUpdate(act pipeline.Action) beads.Update {
+// actionUpdate is the status and label update for act on bead b, with
+// state s. The caller adds its guard (open unassigned, or a run's claim).
+func actionUpdate(b *beads.Bead, s pipeline.State, act pipeline.Action) (beads.Update, error) {
 	u := beads.Update{Status: beads.StatusOpen}
 	switch a := act.(type) {
 	case pipeline.Move:
@@ -270,9 +273,10 @@ func actionUpdate(act pipeline.Action) beads.Update {
 	case pipeline.HandUp:
 		u.Add = []string{beads.TierAdvanced}
 	case pipeline.Reshape:
-		u.Remove = append([]string{a.Stage, pipeline.Refined}, beads.Settled()...)
+		u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveReshape})
+		return u, err
 	}
-	return u
+	return u, nil
 }
 
 // outcome is the label a run's record names for where the bead went.
