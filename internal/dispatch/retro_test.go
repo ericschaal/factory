@@ -81,18 +81,21 @@ func (f *fakeBacklog) Comment(_ context.Context, id, actor, text string) error {
 	return nil
 }
 
-// askBackend answers Ask with answer and records the prompts.
+// askBackend answers Ask with answer and records the prompts and the
+// models asked.
 type askBackend struct {
 	fakeBackend
 	answer  string
 	prompts []string
+	models  []string
 }
 
-func (a *askBackend) Ask(_ context.Context, _, _, prompt, schema string) (string, error) {
+func (a *askBackend) Ask(_ context.Context, _, model, prompt, schema string) (string, error) {
 	if schema != pipeline.RetroSchema {
 		return "", errors.New("the retro asks without its schema")
 	}
 	a.prompts = append(a.prompts, prompt)
+	a.models = append(a.models, model)
 	return a.answer, nil
 }
 
@@ -116,12 +119,38 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeBacklog, *askBacke
 	be := &askBackend{answer: answer}
 	d := New(&config.Global{Retro: true}, repos, map[string]agent.Backend{"claude": be}, nil, nil)
 	d.Tracker = tr
+	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 	d.factorySlug = "o/factory"
 	bl := &fakeBacklog{}
 	d.retroBeads = bl
 	clock := newFakeClock(now)
 	d.SetNow(clock.Now)
 	return d, bl, be, clock
+}
+
+// The retro picks from its own list, not plan's: it skips a model at a usage
+// limit and rotates over the others from one retro to the next.
+func TestRetroModels(t *testing.T) {
+	d, _, be, clock := retroRig(t, `{"findings":[]}`)
+	cfg := defaultRepo()
+	cfg.Models.Plan = config.ModelList{"claude:plan-model"}
+	cfg.Models.Retro = config.ModelList{"codex:limited", "claude:first", "claude:second"}
+	d.Repos[0].SetConfig(cfg)
+	if _, err := d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"codex": {Until: d.Now().Add(24 * time.Hour)}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// With no findings the retro files no marker, so each run is due again.
+	for range 3 {
+		if _, err := d.runRetro(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		clock.Add(time.Minute)
+	}
+	if want := []string{"first", "second", "first"}; !slices.Equal(be.models, want) {
+		t.Errorf("retro asked %q, want %q", be.models, want)
+	}
 }
 
 func TestRetro(t *testing.T) {

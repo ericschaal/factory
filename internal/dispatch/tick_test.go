@@ -1064,3 +1064,36 @@ func TestRestartChecksEmptyCommitErrors(t *testing.T) {
 		})
 	}
 }
+
+// Builds and planning rounds rotate over their own starts: a refinement
+// round on a model the builds also use does not make the build model it
+// rotated away from the next pick again, and a build does not shift the
+// rotation of refinement.
+func TestPlanningStartsApartFromBuilds(t *testing.T) {
+	const a, b = "claude:a", "codex:b"
+	now := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
+	cfg := defaultRepo()
+	cfg.Models.Implement = config.ModelList{a, b}
+	cfg.Models.Plan, cfg.Models.Refine = config.ModelList{b}, config.ModelList{a, b}
+	dir := t.TempDir()
+	r := testRepo(&Repo{Name: "demo", Path: dir, Log: events.Open(dir, "demo")}, cfg)
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+	d.SetNow(func() time.Time { return now })
+	for i, e := range []events.Event{
+		{Event: events.RunStarted, Model: a},
+		{Event: events.RefineStarted, Model: b},
+		{Event: events.RunStarted, Model: b},
+		{Event: events.RefineStarted, Model: a},
+	} {
+		e.Time = now.Add(time.Duration(i) * time.Minute)
+		if err := r.Log.Add(e); err != nil {
+			t.Fatal(err)
+		}
+		build, _ := pipeline.PickModel(cfg.Models.Implement, nil, d.lastStarts(), nil)
+		refine, _ := d.pickModel(&config.Control{}, cfg.Models.Refine)
+		wantBuild, wantRefine := []string{b, b, a, a}[i], []string{a, a, a, b}[i]
+		if build != wantBuild || refine != wantRefine {
+			t.Errorf("after %s on %s: build on %s, refinement on %s; want %s and %s", e.Event, e.Model, build, refine, wantBuild, wantRefine)
+		}
+	}
+}

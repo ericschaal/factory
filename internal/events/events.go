@@ -173,6 +173,9 @@ type Log struct {
 	// starts is the time of each model's latest run.started, seeded from
 	// the file.
 	starts map[string]time.Time
+	// planningStarts is the same for refine.started and audit.started: kept
+	// apart, so planning rounds do not shift the build and review rotation.
+	planningStarts map[string]time.Time
 	// First is the time of the oldest event, or when the log was opened.
 	First time.Time
 }
@@ -182,7 +185,7 @@ func eventKey(bead, ev string) string { return bead + "\x00" + ev }
 
 // Open returns the log for a repo.
 func Open(repoPath, repoName string) *Log {
-	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
+	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]time.Time{}, planningStarts: map[string]time.Time{}, First: time.Now()}
 	evs, _ := Read(l.path)
 	for i, e := range evs {
 		if i == 0 {
@@ -198,17 +201,37 @@ func Open(repoPath, repoName string) *Log {
 func (l *Log) index(e Event) {
 	l.seen[key(e)] = true
 	l.seenEvent[eventKey(e.Bead, e.Event)] = true
-	if (e.Event == RunStarted || e.Event == RefineStarted || e.Event == AuditStarted) && e.Model != "" && e.Time.After(l.starts[e.Model]) {
-		l.starts[e.Model] = e.Time
+	if e.Model == "" {
+		return
+	}
+	switch e.Event {
+	case RunStarted:
+		latest(l.starts, e)
+	case RefineStarted, AuditStarted:
+		latest(l.planningStarts, e)
 	}
 }
 
-// LastStarts is, by model, the time of its latest start in the log: a
-// run.started, refine.started or audit.started naming the model.
+// latest keeps e's time as its model's in starts if it is the latest.
+func latest(starts map[string]time.Time, e Event) {
+	if e.Time.After(starts[e.Model]) {
+		starts[e.Model] = e.Time
+	}
+}
+
+// LastStarts is, by model, the time of its latest run.started in the log.
 func (l *Log) LastStarts() map[string]time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return maps.Clone(l.starts)
+}
+
+// LastPlanningStarts is, by model, the time of its latest refine.started or
+// audit.started in the log.
+func (l *Log) LastPlanningStarts() map[string]time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.planningStarts)
 }
 
 // Seen reports whether an event with the same bead, name and detail is in the log.

@@ -614,11 +614,11 @@ func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
 }
 
 // pickModel picks the model a refinement, audit or retro run starts on from
-// list, as builds pick theirs, and reports whether every model of list is at
+// list, as builds pick theirs but over the planning starts alone, and reports whether every model of list is at
 // a usage limit.
 func (d *Dispatcher) pickModel(c *config.Control, list []string) (model string, limited bool) {
 	paused := pipeline.InForce(c.Limits, d.Now())
-	model, _ = pipeline.PickModel(list, paused, d.lastStarts(), nil)
+	model, _ = pipeline.PickModel(list, paused, d.lastPlanningStarts(), nil)
 	return model, pipeline.AllPaused(list, paused)
 }
 

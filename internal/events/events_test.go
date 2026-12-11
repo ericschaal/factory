@@ -166,8 +166,9 @@ func TestFormatShowsCost(t *testing.T) {
 	}
 }
 
-// LastStarts keeps each model's latest run.started, refine.started or
-// audit.started, from the file and from what is added after.
+// LastStarts keeps each model's latest run.started, and LastPlanningStarts
+// its latest refine.started or audit.started, apart, from the file and from
+// what is added after.
 func TestLastStarts(t *testing.T) {
 	repo := t.TempDir()
 	at := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
@@ -185,8 +186,16 @@ func TestLastStarts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := map[string]time.Time{"claude:a": at, "agy:b": at.Add(-time.Minute), "codex:c": at.Add(2 * time.Hour)}
-	for name, got := range map[string]map[string]time.Time{"added": l.LastStarts(), "reopened": Open(repo, "demo").LastStarts()} {
+	runs := map[string]time.Time{"claude:a": at, "agy:b": at.Add(-time.Hour)}
+	planning := map[string]time.Time{"agy:b": at.Add(-time.Minute), "codex:c": at.Add(2 * time.Hour)}
+	reopened := Open(repo, "demo")
+	for name, c := range map[string]struct{ got, want map[string]time.Time }{
+		"runs added":        {l.LastStarts(), runs},
+		"runs reopened":     {reopened.LastStarts(), runs},
+		"planning added":    {l.LastPlanningStarts(), planning},
+		"planning reopened": {reopened.LastPlanningStarts(), planning},
+	} {
+		got, want := c.got, c.want
 		t.Run(name, func(t *testing.T) {
 			if len(got) != len(want) {
 				t.Fatalf("LastStarts = %v; want %v", got, want)

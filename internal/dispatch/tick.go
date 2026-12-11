@@ -292,9 +292,20 @@ func (d *Dispatcher) closeOutWaiting(ctx context.Context, r *Repo, blocked []bea
 	}
 }
 
-// lastStarts is when each model last started a run, in any repo's event log
-// or as a retro: a provider's usage is shared by every repo.
+// lastStarts is when each model last started a run, in any repo's event log:
+// a provider's usage is shared by every repo.
 func (d *Dispatcher) lastStarts() map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, r := range d.Repos {
+		mergeLatest(out, r.Log.LastStarts())
+	}
+	return out
+}
+
+// lastPlanningStarts is when each model last started a refinement round or
+// an audit, in any repo's event log, or a retro. It is kept apart from
+// lastStarts, so planning does not shift the build and review rotation.
+func (d *Dispatcher) lastPlanningStarts() map[string]time.Time {
 	d.retro.mu.Lock()
 	out := maps.Clone(d.retro.started)
 	d.retro.mu.Unlock()
@@ -302,13 +313,18 @@ func (d *Dispatcher) lastStarts() map[string]time.Time {
 		out = map[string]time.Time{}
 	}
 	for _, r := range d.Repos {
-		for m, t := range r.Log.LastStarts() {
-			if t.After(out[m]) {
-				out[m] = t
-			}
-		}
+		mergeLatest(out, r.Log.LastPlanningStarts())
 	}
 	return out
+}
+
+// mergeLatest keeps in out the later of each model's time in out and in.
+func mergeLatest(out, in map[string]time.Time) {
+	for m, t := range in {
+		if t.After(out[m]) {
+			out[m] = t
+		}
+	}
 }
 
 // startRuns starts what Schedule picks, unless the factory is paused, sharing

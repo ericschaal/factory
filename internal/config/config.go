@@ -288,7 +288,7 @@ func (m *Models) roles() []struct {
 // with plan's list.
 func (m *Models) planFollowers() {
 	for _, l := range []*ModelList{&m.Refine, &m.Audit, &m.Retro} {
-		if len(*l) == 0 {
+		if *l == nil {
 			*l = m.Plan
 		}
 	}
