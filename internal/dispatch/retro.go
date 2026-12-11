@@ -12,6 +12,7 @@ import (
 
 	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -220,9 +221,12 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 		d.logf("retro: no new friction")
 		return next, nil
 	}
+	// The limits only steer the choice of model, so an unreadable control
+	// state is no reason to skip the retro, as it is none to skip a tick.
 	ctrl, err := d.Control.Load()
 	if err != nil {
-		return time.Time{}, err
+		d.logf("retro: control state: %v", err)
+		ctrl = &config.Control{}
 	}
 	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastStartsOf(events.RetroStarted))
 	if limited {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
@@ -166,6 +167,22 @@ func TestRetroUnloggedStart(t *testing.T) {
 	}
 	if len(be.models) != 1 {
 		t.Errorf("retro asked %d times with its start unlogged, want 1", len(be.models))
+	}
+}
+
+// An unreadable control state does not stop the retro: it asks on the
+// default models, as a tick goes on with no limits.
+func TestRetroUnreadableControl(t *testing.T) {
+	d, _, be, _ := retroRig(t, `{"findings":[]}`)
+	if err := os.WriteFile(string(d.Control), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.runRetro(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, want := agentrun.Split(config.DefaultModels().Retro.First())
+	if !slices.Equal(be.models, []string{want}) {
+		t.Errorf("retro asked %q, want %q", be.models, want)
 	}
 }
 
