@@ -249,53 +249,24 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
-// releaseTo frees the run's claim on bead b, with state s, with its outcome
-// and its record w: to the next stage, back to Shaping, or to the lead. It is guarded by the run id,
-// so it writes nothing once released, and reports whether the write happened.
-func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, b *beads.Bead, s pipeline.State, act pipeline.Action, w *runrec.Write) (bool, error) {
-	u, err := actionUpdate(b, s, act)
-	if err != nil {
-		return false, err
-	}
+// releaseTo commits the delivery update and record while the run owns the bead.
+// It reports whether the write happened.
+func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, u beads.Update, w *runrec.Write) (bool, error) {
 	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
-	err = d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
+	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if errors.Is(err, beads.ErrGuard) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-// actionUpdate is the status and label update for act on bead b, with
-// state s. The caller adds its guard (open unassigned, or a run's claim).
-func actionUpdate(b *beads.Bead, s pipeline.State, act pipeline.Action) (beads.Update, error) {
-	u := beads.Update{Status: beads.StatusOpen}
-	switch a := act.(type) {
-	case pipeline.Move:
-		u.Remove, u.Add = []string{a.From}, []string{a.To}
-	case pipeline.Escalate:
-		u.Status, u.Add = beads.StatusBlocked, []string{beads.NeedsHuman}
-	case pipeline.HandUp:
-		u.Add = []string{beads.TierAdvanced}
-	case pipeline.Reshape:
-		u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveReshape})
-		return u, err
+// actionUpdate adapts a delivery transition to a bead update and record outcome.
+func actionUpdate(b *beads.Bead, s pipeline.State, act pipeline.Action) (beads.Update, string, error) {
+	m, err := pipeline.ApplyDelivery(pipeline.LifecycleInput{Bead: *b, State: s}, act)
+	if err != nil {
+		return beads.Update{}, "", err
 	}
-	return u, nil
-}
-
-// outcome is the label a run's record names for where the bead went.
-func outcome(act pipeline.Action) string {
-	switch a := act.(type) {
-	case pipeline.Move:
-		return a.To
-	case pipeline.HandUp:
-		return a.Stage
-	case pipeline.Reshape:
-		return pipeline.ColShaping
-	case pipeline.Close:
-		return beads.StatusClosed
-	}
-	return beads.NeedsHuman
+	return beads.Update{Status: m.Status, Add: m.Add, Remove: m.Remove}, m.Outcome, nil
 }
 
 // ended logs how an applied run ended and, for an escalation, asks the lead.

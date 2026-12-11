@@ -314,9 +314,16 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		held = pipeline.GuardWorkflows(touched, lr.bead.Labels)
 	}
 	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), s, out, held)
-	if rs, ok := act.(pipeline.Reshape); ok {
-		if _, err := actionUpdate(b, s, rs); err != nil {
+	var u beads.Update
+	outcome := beads.StatusClosed
+	if _, closeBead := act.(pipeline.Close); !closeBead {
+		u, outcome, err = actionUpdate(b, s, act)
+		if rs, reshape := act.(pipeline.Reshape); reshape && err != nil {
 			act, handoff = pipeline.ReshapeRefused(rs.Reason, err)
+			u, outcome, err = actionUpdate(b, s, act)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	question := out.Outcome.Question
@@ -329,31 +336,12 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
-		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
+		Started: lr.started, Ended: d.Now(), Outcome: outcome, PR: prURL, Head: j.wt.Head,
 		Handoff: handoff, Question: question, Implement: &out, Discovered: discovered}
 	if c, ok := act.(pipeline.Close); ok {
-		// Guard on the run still holding the claim, keeping the claim until
-		// Close succeeds so a failed close retries on the next tick or after
-		// a restart.
-		u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
-		switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
-		case errors.Is(err, beads.ErrGuard):
-			d.ended(ctx, lr, w, "")
-			return nil
-		case err != nil:
-			return err
-		}
-		if err := r.BD.Close(ctx, lr.bead.ID, lr.id, c.Reason); err != nil {
-			return err
-		}
-		if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
-			d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
-		}
-		_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
-		d.ended(ctx, lr, w, "")
-		return nil
+		return d.closeAfterImplement(ctx, lr, s, c, w)
 	}
-	released, err := d.releaseTo(ctx, lr, b, s, act, &w)
+	released, err := d.releaseTo(ctx, lr, s, u, &w)
 	if err != nil {
 		return err
 	}
@@ -368,6 +356,30 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 			_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadReshaped, Detail: oneLine(a.Reason, 300)})
 		}
 	}
+	d.ended(ctx, lr, w, "")
+	return nil
+}
+
+func (d *Dispatcher) closeAfterImplement(ctx context.Context, lr *liveRun, s pipeline.State, c pipeline.Close, w runrec.Write) error {
+	r := lr.repo
+	// Guard on the run still holding the claim, keeping the claim until
+	// Close succeeds so a failed close retries on the next tick or after
+	// a restart.
+	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: beads.StatusInProgress}
+	switch err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); {
+	case errors.Is(err, beads.ErrGuard):
+		d.ended(ctx, lr, w, "")
+		return nil
+	case err != nil:
+		return err
+	}
+	if err := r.BD.Close(ctx, lr.bead.ID, lr.id, c.Reason); err != nil {
+		return err
+	}
+	if err := d.removeBeadWorkspace(ctx, r, lr.bead.ID); err != nil {
+		d.logf("%s %s: removing closed bead's workspace: %v", r.Name, lr.bead.ID, err)
+	}
+	_ = r.Log.Add(events.Event{Bead: lr.bead.ID, Title: lr.bead.Title, Run: lr.id, Model: lr.start.Model, Event: events.BeadClosed, Detail: c.Detail})
 	d.ended(ctx, lr, w, "")
 	return nil
 }
