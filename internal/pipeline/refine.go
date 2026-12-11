@@ -21,9 +21,6 @@ const Refined = "refined"
 // planner's or the lead's turn on it, it counts against PlanSlots.
 const RefineSent = "refine-sent"
 
-// ActorRefine files refinement's own ideas, so a later round may close them.
-const ActorRefine = "factory-refine"
-
 // RefineRetry is the minimum time from the start of the n-th round in a row
 // that applied nothing (failed or lost) to the start of an automatic retry:
 // it doubles with each, so a round that fails every time runs ever more
@@ -57,7 +54,11 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 		if !touchable(&b) {
 			continue
 		}
-		own := b.CreatedBy == ActorRefine || b.CreatedBy == ActorRetro || b.CreatedBy == ActorAudit || slices.ContainsFunc(b.Dependencies, func(d beadtype.Dep) bool { return d.Type == "discovered-from" })
+		own := false
+		switch SourceOf(&b) {
+		case beadtype.Refine, beadtype.FollowUp, beadtype.Retro, beadtype.Audit:
+			own = true
+		}
 		out = append(out, contract.BacklogBead{ID: b.ID, Title: b.Title, Type: b.Type, Status: b.Status, Priority: b.Priority,
 			Labels: b.Labels, Description: b.Description, Design: b.Design, Criteria: b.AcceptanceCriteria,
 			Own: own, Closable: own && b.DependentCount == 0 && !parents[b.ID], Hash: Hash(&b)})
@@ -212,7 +213,7 @@ func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, br
 			if t := w.Text; t != nil {
 				status := cmp.Or(t.Status, beadtype.StatusOpen)
 				own = append(own, beadtype.Bead{ID: w.ID, Title: t.Title, Type: t.Type, Description: t.Description, Design: t.Design,
-					AcceptanceCriteria: t.Acceptance, Status: status, Priority: t.Priority, Labels: slices.Clone(t.Labels), CreatedBy: ActorRefine})
+					AcceptanceCriteria: t.Acceptance, Status: status, Priority: t.Priority, Labels: t.FiledLabels(), CreatedBy: ActorRefine})
 			}
 			continue
 		}

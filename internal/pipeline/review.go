@@ -60,8 +60,8 @@ type ToFile struct {
 func MergeFollowups(s State, beadID, prURL string, ms []Merged) []ToFile {
 	var out []ToFile
 	for _, f := range s.Followups {
-		sp := beadtype.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
-			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
+		sp := beadtype.Spec{Source: beadtype.FollowUp, Title: f.Title, Type: "bug", Priority: f.Priority,
+			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{beadtype.DiscoveredFrom(beadID)}}
 		if !f.Bug() {
 			sp.Type, sp.Status = "task", beadtype.StatusDeferred
 		}

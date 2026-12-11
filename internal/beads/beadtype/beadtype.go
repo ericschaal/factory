@@ -39,6 +39,40 @@ const (
 	TierAdvanced = "tier:advanced"
 )
 
+type Source string
+
+const (
+	SourcePrefix = "source:"
+	Planned      = "planned"
+	Refine       = "refine"
+	FollowUp     = "follow-up"
+	Retro        = "retro"
+	Audit        = "audit"
+	ByHand       = "by-hand"
+)
+
+var Sources = []struct{ Name, Tag, Means string }{
+	{Planned, Planned, "Planned with the lead through the planner."},
+	{Refine, Refine, "Refinement’s own proposals, filed to Later for the lead to pick up."},
+	{FollowUp, FollowUp, "Filed off another bead’s work."},
+	{Retro, Retro, "The factory’s retro on its own process."},
+	{Audit, Audit, "The code audit’s proposals."},
+	{ByHand, "by hand", "Made directly with bd by a person."},
+}
+
+func SourceLabel(s Source) string { return SourcePrefix + string(s) }
+
+func (s Source) Known() bool {
+	for _, entry := range Sources {
+		if entry.Name == string(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func DiscoveredFrom(id string) string { return "discovered-from:" + id }
+
 // Risks are what a change may need the lead to allow, each with the words
 // the lead reads and what it means to the agents that name it: the planner
 // and refinement name them on a bead, queueing the bead allows them, and the
@@ -265,9 +299,14 @@ type Note struct {
 
 // Spec is a bead to file with its planning fields.
 type Spec struct {
+	Source                                       Source `json:",omitempty"`
 	Title, Type, Description, Acceptance, Design string
 	Status                                       string // bd's initial status; "" is open
 	Priority                                     int
 	Labels, Deps                                 []string
 	Parent                                       string
+}
+
+func (s Spec) FiledLabels() []string {
+	return append(slices.Clone(s.Labels), SourceLabel(s.Source))
 }

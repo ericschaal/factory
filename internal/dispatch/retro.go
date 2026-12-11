@@ -12,6 +12,7 @@ import (
 
 	factory "github.com/ericschaal/factory"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -161,10 +162,28 @@ func (d *Dispatcher) retroBacklog(target *Repo) RetroBacklog {
 	return target.BD
 }
 
+func listSource(ctx context.Context, bl RetroBacklog, source beadtype.Source, legacy string) ([]beads.Bead, error) {
+	var out []beads.Bead
+	seen := map[string]bool{}
+	for _, label := range []string{beadtype.SourceLabel(source), legacy} {
+		list, err := bl.ListFull(ctx, beads.StatusAll, label)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range list {
+			if !seen[b.ID] && pipeline.SourceOf(&b) == source {
+				out = append(out, b)
+				seen[b.ID] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // readRetroBeads reads the retro's beads in the target's backlog, with the
 // comments that may hold its markers.
 func (d *Dispatcher) readRetroBeads(ctx context.Context, bl RetroBacklog, now time.Time) ([]pipeline.RetroBead, time.Time, error) {
-	list, err := bl.ListFull(ctx, beads.StatusAll, pipeline.RetroLabel)
+	list, err := listSource(ctx, bl, beadtype.Retro, pipeline.RetroLabel)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("retro beads: %w", err)
 	}

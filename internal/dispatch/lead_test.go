@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
@@ -390,7 +391,7 @@ func TestFreeTextPointsToFactoryPlan(t *testing.T) {
 // lead's list, and confirms the take-over.
 func TestE2ETakeOverWithoutStage(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +432,7 @@ func TestE2ETakenOverBacklogBeadLaterAndReplan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, 0, false)
-			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken over in the Backlog", Type: "task", Description: "why", Priority: 2})
+			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Taken over in the Backlog", Type: "task", Description: "why", Priority: 2})
 			if err != nil {
 				t.Fatal(err)
 			}

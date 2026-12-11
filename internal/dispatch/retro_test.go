@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -67,7 +68,7 @@ func (f *fakeBacklog) File(_ context.Context, actor string, s beads.Spec) (strin
 	id := fmt.Sprintf("factory-r%d", len(f.beads)+1)
 	f.specs = append(f.specs, s)
 	f.beads = append(f.beads, beads.Bead{ID: id, Title: s.Title, Description: s.Description, Status: beads.StatusOpen,
-		Type: s.Type, Priority: s.Priority, Labels: s.Labels, CreatedBy: actor})
+		Type: s.Type, Priority: s.Priority, Labels: s.FiledLabels(), CreatedBy: actor})
 	return id, nil
 }
 
@@ -138,7 +139,7 @@ func TestRetro(t *testing.T) {
 	}
 	s := bl.specs[0]
 	if strings.Contains(s.Title, "@ericschaal") || s.Type != "task" || s.Priority != 3 || s.Status != "" ||
-		!slices.Equal(s.Labels, []string{pipeline.RetroLabel}) || len(s.Deps) != 0 || s.Design != "" || s.Acceptance != "" {
+		s.Source != beadtype.Retro || len(s.Deps) != 0 || s.Design != "" || s.Acceptance != "" {
 		t.Errorf("spec %+v", s)
 	}
 	for _, want := range []string{"## Problem\np\n", "## Evidence\n- factory-1 [factory] \"factory secret title\" escalated×1", "## Check\nk",
@@ -248,5 +249,27 @@ func TestRetroFilingRetry(t *testing.T) {
 	}
 	if _, err := d.runRetro(ctx); err != nil || len(bl.specs) != 2 || len(be.prompts) != 1 || d.retro.pending != nil {
 		t.Errorf("retry: err %v, specs %d, prompts %d, pending %d", err, len(bl.specs), len(be.prompts), len(d.retro.pending))
+	}
+}
+
+func TestRetroSourceLookup(t *testing.T) {
+	source := beadtype.SourceLabel(beadtype.Retro)
+	bl := &fakeBacklog{beads: []beads.Bead{
+		{ID: "old", Labels: []string{pipeline.RetroLabel}},
+		{ID: "new", Labels: []string{source}},
+		{ID: "both", Labels: []string{source, pipeline.RetroLabel}},
+		{ID: "planned", Labels: []string{beadtype.SourceLabel(beadtype.Planned), pipeline.RetroLabel}},
+	}}
+	list, err := listSource(t.Context(), bl, beadtype.Retro, pipeline.RetroLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, b := range list {
+		ids = append(ids, b.ID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"both", "new", "old"}) {
+		t.Errorf("retro beads %v", ids)
 	}
 }

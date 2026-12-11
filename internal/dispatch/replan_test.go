@@ -13,6 +13,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -252,7 +253,7 @@ func TestE2EReplan(t *testing.T) {
 	})
 
 	t.Run("Not now on a bead filed by hand", func(t *testing.T) {
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Loose idea", Type: "task", Description: "rough", Priority: 3})
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Loose idea", Type: "task", Description: "rough", Priority: 3})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -301,7 +302,7 @@ func TestFamily(t *testing.T) {
 // for it again rather than saying it was asked already.
 func TestE2ECancelReplanDropsQueueRequest(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Unready", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Unready", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestE2ECancelReplanDropsQueueRequest(t *testing.T) {
 // Shaping, requested again.
 func TestE2EQueueAfterRefinementDefers(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Unready", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Unready", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +365,7 @@ func TestE2ELaterHasOneEncoding(t *testing.T) {
 	h := newHarness(t, 0, false)
 	file := func(title string) string {
 		t.Helper()
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: title, Type: "task", Description: "why", Priority: 2})
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: title, Type: "task", Description: "why", Priority: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -397,7 +398,7 @@ func TestE2ELaterHasOneEncoding(t *testing.T) {
 func TestE2EMigrateLater(t *testing.T) {
 	h := newHarness(t, 0, false)
 	h.d.Interval = time.Hour
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken back long ago", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Taken back long ago", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +446,7 @@ func TestE2EMigrateLater(t *testing.T) {
 // kept it deferred and ready: taking it back still leaves it in Later.
 func TestE2ECancelReplanOfReadyDeferredBead(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Sent from Later", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Sent from Later", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +465,7 @@ func TestE2ECancelReplanOfReadyDeferredBead(t *testing.T) {
 // the lead's retry sends the kept answers again.
 func TestE2ERetryReplanFailedInLater(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Deferred by refinement", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Deferred by refinement", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +493,7 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 // the failure is not recorded on a bead that is no longer the planner's.
 func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Taken back mid-run", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Taken back mid-run", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +523,7 @@ func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
 // straight to the planner: open, with the hold taken off.
 func TestE2ERequestReplanOnHeldBacklogBead(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +547,7 @@ func TestE2ERequestReplanOnHeldBacklogBead(t *testing.T) {
 // with its hold: taking it back parks it, with the hold taken off.
 func TestE2ECancelReplanOfHeldBacklogBead(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held, then sent", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Held, then sent", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +578,7 @@ func TestE2ERefinedWithoutReadyLaterAndReplan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, 0, false)
-			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "No longer ready", Type: "task", Description: "why", Priority: 2})
+			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "No longer ready", Type: "task", Description: "why", Priority: 2})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -623,7 +624,7 @@ func TestE2EReplanFailedIsGuarded(t *testing.T) {
 		{"assignee", beads.Update{Assignee: beads.Ptr("eric")}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Changed mid-write: " + c.name, Type: "task", Description: "why", Priority: 2})
+			id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Changed mid-write: " + c.name, Type: "task", Description: "why", Priority: 2})
 			if err != nil {
 				t.Fatal(err)
 			}

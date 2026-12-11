@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 // TestUpdateTextType runs Update with Text on a stand-in bd that records its
@@ -285,6 +287,39 @@ func TestBlockOn(t *testing.T) {
 			}
 			if !slices.Equal(got, c.wantCalls) {
 				t.Errorf("bd calls =\n  %q\nwant:\n  %q", got, c.wantCalls)
+			}
+		})
+	}
+}
+
+func TestFileSource(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source beadtype.Source
+		labels []string
+		valid  bool
+	}{
+		{"planned", beadtype.Planned, []string{"area:ui"}, true},
+		{"empty", "", nil, false}, {"unknown", "other", nil, false}, {"by hand", beadtype.ByHand, nil, false},
+		{"duplicate", beadtype.Planned, []string{beadtype.SourceLabel(beadtype.Planned)}, false},
+		{"conflicting", beadtype.Planned, []string{"area:ui," + beadtype.SourceLabel(beadtype.Audit)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bd")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --labels ]; then echo \"$2\"; exit; fi; shift; done\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			s := Spec{Title: "My bead", Source: tc.source, Labels: tc.labels}
+			got, err := (&Client{Bin: bin}).File(t.Context(), "actor", s)
+			if !tc.valid {
+				if err == nil || !strings.Contains(err.Error(), s.Title) {
+					t.Fatalf("expected error naming bead, got %v", err)
+				}
+				return
+			}
+			if err != nil || got != "area:ui,source:planned" {
+				t.Errorf("labels %q, err %v", got, err)
 			}
 		})
 	}

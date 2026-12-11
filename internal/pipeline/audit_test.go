@@ -123,7 +123,7 @@ func TestPlanAudit(t *testing.T) {
 			var titles []string
 			for _, s := range specs {
 				titles = append(titles, s.Title)
-				if !slices.Equal(s.Labels, []string{AuditLabel}) || s.Status != "" {
+				if s.Source != beadtype.Audit || s.Status != "" {
 					t.Errorf("%q: labels %v status %q, want an unready bead labelled %s", s.Title, s.Labels, s.Status, AuditLabel)
 				}
 				if !strings.Contains(s.Description, "- a.go:3 dead") || !strings.HasSuffix(s.Description, "Audited: old..new") || strings.Contains(s.Description, "@eric") {

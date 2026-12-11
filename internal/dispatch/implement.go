@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -467,8 +468,8 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
 		for _, c := range s.Criteria {
 			fmt.Fprintf(&acc, "- [ ] %s\n", c)
 		}
-		sp := beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
-			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}}
+		sp := beads.Spec{Source: beadtype.FollowUp, Title: s.Title, Type: s.Type, Priority: s.Priority,
+			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{beadtype.DiscoveredFrom(from)}}
 		escape := pipeline.Trace(&sp, s.Commit, ms)
 		id, err := r.BD.File(ctx, actorDispatcher, sp)
 		if err != nil {

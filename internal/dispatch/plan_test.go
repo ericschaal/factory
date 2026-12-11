@@ -73,7 +73,7 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	}
 	for title, ready := range map[string]bool{"New A": true, "Changed idea": true, "Ready later": false} {
 		b := h.show(ids[title])
-		if b.Stage() != "" || b.Has(beads.Ready) != ready {
+		if b.Has(beadtype.SourceLabel(beadtype.Planned)) != (b.ID != old) || b.Stage() != "" || b.Has(beads.Ready) != ready {
 			t.Errorf("%s: labels %v, want no stage and ready %v", title, b.Labels, ready)
 		}
 	}
@@ -206,7 +206,7 @@ func TestE2ESelectAdopts(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := ids["Adopt it"]
-	if pr, _ := h.gh.FindPR(h.ctx, "outside"); pr != nil || h.show(id).Adopts() != "outside" {
+	if pr, _ := h.gh.FindPR(h.ctx, "outside"); pr != nil || h.show(id).Adopts() != "outside" || !h.show(id).Has(beadtype.SourceLabel(beadtype.Planned)) {
 		t.Fatalf("filed: PR %+v, labels %v", pr, h.show(id).Labels)
 	}
 	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
@@ -319,7 +319,7 @@ func TestE2EDoorFiles(t *testing.T) {
 		t.Fatalf("filing: %q", text)
 	}
 	all, _ := h.bd.List(h.ctx, "open", "")
-	if len(all) != 1 || all[0].Stage() != "" || !all[0].Has(beads.Ready) {
+	if len(all) != 1 || !all[0].Has(beadtype.SourceLabel(beadtype.Planned)) || all[0].Stage() != "" || !all[0].Has(beads.Ready) {
 		t.Errorf("filed: %+v", all)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/github"
@@ -108,7 +109,9 @@ func TestE2EFlakyFollowupFiledLater(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return count(all, func(b beads.Bead) bool { return b.Title == flakyBead(id).Title })
+				return count(all, func(b beads.Bead) bool {
+					return b.Title == flakyBead(id).Title && b.Has(beadtype.SourceLabel(beadtype.FollowUp))
+				})
 			}
 			pending := func() int { return len(view(nil).State.Found) }
 

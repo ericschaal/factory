@@ -2409,7 +2409,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 		all, _ := h.bd.List(h.ctx, status, "")
 		filed := false
 		for _, b := range all {
-			filed = filed || b.Title == title
+			filed = filed || (b.Title == title && b.Has(beadtype.SourceLabel(beadtype.FollowUp)))
 		}
 		if !filed {
 			t.Errorf("follow-up %q not filed %s after merge", title, status)
@@ -3174,6 +3174,9 @@ func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
 	var titles []string
 	for _, b := range all {
 		if strings.HasPrefix(b.Title, "Rename the helper") {
+			if !b.Has(beadtype.SourceLabel(beadtype.FollowUp)) {
+				t.Errorf("%s labels %v", b.ID, b.Labels)
+			}
 			titles = append(titles, b.Title)
 		}
 	}

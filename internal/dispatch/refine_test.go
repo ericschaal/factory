@@ -166,7 +166,7 @@ func TestE2ERefine(t *testing.T) {
 	}
 	ideas, _ := h.bd.ListFull(h.ctx, "deferred", "")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
-		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
+		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine && b.Has(beadtype.SourceLabel(beadtype.Refine))
 	}) {
 		t.Errorf("idea not filed deferred by refinement: %+v", ideas)
 	}
