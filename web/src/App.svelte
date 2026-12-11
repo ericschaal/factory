@@ -27,6 +27,7 @@
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
   import { boardTitle, connectionLabel, outdated } from "./board-status";
+  import { announcedVersion, onAnnounce, readTimeout } from "./reads";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
@@ -197,12 +198,15 @@
   // A board older than the one shown is dropped: it would put the board
   // back as it was. Of the reads that fail, only the latest says so.
   let reads = 0;
+  // The highest version announced while a read was in flight, read once
+  // that read returns if the board it brought is older.
+  let awaited: number | undefined;
   async function load() {
     const n = ++reads;
     reading = true;
     if (!view) failed = "";
     try {
-      const v = await board();
+      const v = await board(AbortSignal.timeout(readTimeout));
       if (view && outdated(v, view)) return;
       view = v;
       marks = shownMarks(marks, readVersions);
@@ -210,7 +214,24 @@
     } catch (e) {
       if (n === reads) failed = String(e);
     } finally {
-      if (n === reads) reading = false;
+      if (n === reads) {
+        reading = false;
+        const a = awaited;
+        awaited = undefined;
+        if (a !== undefined && onAnnounce(a, view ?? undefined, false) === "read") load();
+      }
+    }
+  }
+
+  function announced(e: MessageEvent) {
+    const v = announcedVersion(e.lastEventId);
+    switch (onAnnounce(v, view ?? undefined, reading)) {
+      case "read":
+        load();
+        break;
+      case "after":
+        awaited = Math.max(awaited ?? 0, v!);
+        break;
     }
   }
 
@@ -224,7 +245,7 @@
       connected = true;
     };
     es.onerror = () => (live = false);
-    es.onmessage = load;
+    es.onmessage = announced;
     window.addEventListener("popstate", readRoute);
     return () => {
       es.close();

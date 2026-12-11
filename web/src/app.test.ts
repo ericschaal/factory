@@ -8,9 +8,9 @@ const { flushSync, mount, unmount } = await import("svelte");
 const { default: App } = await import("./App.svelte");
 
 test("partial boards show loaded cards and the repos still loading, even with overlapping requests", async (t) => {
-  let stream: { onmessage: () => void };
+  let stream: { onmessage: (e: MessageEvent) => void };
   class Events {
-    onmessage = () => {};
+    onmessage = (_: MessageEvent) => {};
     constructor() { stream = this; }
     close() {}
   }
@@ -54,8 +54,9 @@ test("partial boards show loaded cards and the repos still loading, even with ov
   search.dispatchEvent(new Event("input"));
   flushSync();
 
-  stream!.onmessage();
-  stream!.onmessage();
+  // Without an id, each announcement starts a read of its own.
+  stream!.onmessage(new MessageEvent("message"));
+  stream!.onmessage(new MessageEvent("message"));
   await answer(2, 2, 1);
   assert.match(document.body.textContent!, /Nothing needs you/);
   await answer(1, 1, 0);
