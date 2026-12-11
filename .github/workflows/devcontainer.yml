@@ -1,0 +1,31 @@
+name: devcontainer
+
+# Builds the agent image recipe on both architectures agents run on, so a
+# bad base image tag or download checksum fails here rather than in the
+# next agent run.
+on:
+  pull_request:
+    paths:
+      - '.devcontainer/**'
+      - '.github/workflows/devcontainer.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.devcontainer/**'
+      - '.github/workflows/devcontainer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      # The context devcontainer.json's build uses.
+      - run: docker build -f .devcontainer/Dockerfile .devcontainer
