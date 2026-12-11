@@ -96,9 +96,11 @@ type Event struct {
 	Title  string    `json:"title,omitempty"`
 	Event  string    `json:"event"`
 	Detail string    `json:"detail,omitempty"`
-	Link   string    `json:"link,omitempty"`
-	Run    string    `json:"run,omitempty"`
-	Model  string    `json:"model,omitempty"`
+	// Text is an answered event's answer in full; Detail cuts it to a line.
+	Text  string `json:"text,omitempty"`
+	Link  string `json:"link,omitempty"`
+	Run   string `json:"run,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Usage is what the run used, on the one event that ends it.
 	Usage *agentrun.Usage `json:"usage,omitempty"`
 	// Version is the factory build that wrote the event (Build), so friction

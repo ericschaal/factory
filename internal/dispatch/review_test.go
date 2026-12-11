@@ -77,3 +77,41 @@ func TestE2EReviewCoveredRiskMerges(t *testing.T) {
 		t.Errorf("review record %+v, want design covered by sound-code and no new risk", rr)
 	}
 }
+
+// The lead's answer to the implementer's escalation reaches the review
+// brief, though the implement run that used it cleared the state's Answer;
+// with a later answer it lists both, oldest first (factory-v2lu).
+func TestE2EReviewSeesTheLeadsAnswers(t *testing.T) {
+	h := newHarness(t, 1, true)
+	id := h.bead("Ask first", "q.txt", "q\n")
+	asked := 0
+	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if asked < 2 {
+			asked++
+			runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
+			out.Outcome, out.Tested = "escalate", ""
+			out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+		}
+	}
+	var briefs []string
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		briefs = append(briefs, in.Brief())
+		return approve(in)
+	}
+	for _, a := range []string{"Go with A: drop criterion 1.", "Send it back."} {
+		h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+		if _, err := Answer(h.ctx, h.r, id, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.until("merged", 30, h.closed(id))
+	if len(briefs) == 0 {
+		t.Fatal("no review ran")
+	}
+	b := briefs[0]
+	first, second := strings.Index(b, "Go with A: drop criterion 1."), strings.Index(b, "Send it back.")
+	if first < 0 || second < first {
+		t.Errorf("the review brief lacks the lead's answers in order:\n%s", b)
+	}
+}

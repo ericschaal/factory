@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
@@ -354,5 +355,100 @@ func TestApplyImplementCannotReproduce(t *testing.T) {
 	}
 	if !r.Log.Seen("b-4", events.BeadClosed, pipeline.ClosedCannotReproduce) {
 		t.Errorf("no bead.closed (cannot reproduce) event logged")
+	}
+}
+
+// A run prepared as soon as an answer reopens the bead, before its comment
+// is written, finds the answer in the bead's history: the answer is
+// recorded before the bead reopens.
+func TestPrepareImplementRightAfterAnAnswer(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Ask first", "q.txt", "q\n")
+	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
+		out.Outcome, out.Tested = "escalate", ""
+		out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+			Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+	}
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	type prepared struct {
+		in  contract.ImplementInput
+		err error
+	}
+	done := make(chan prepared, 1)
+	h.r.onAnswerWritten = func(id string) {
+		go func() {
+			b, s, err := h.r.read(h.ctx, id)
+			if err != nil {
+				done <- prepared{err: err}
+				return
+			}
+			lr := &liveRun{id: "run-" + id, repo: h.r, bead: b,
+				start: pipeline.Start{Skill: runrec.SkillImplement, Mode: "new", Model: "agy:gemini-4"}}
+			j, _, err := h.d.prepareImplement(h.ctx, lr, s)
+			if err != nil {
+				done <- prepared{err: err}
+				return
+			}
+			done <- prepared{in: j.In}
+		}()
+		// Give the preparation the time to finish before the comment is written.
+		time.Sleep(300 * time.Millisecond)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Go with A: drop criterion 1."); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if len(got.in.Answers) != 1 || got.in.Answers[0].Text != "Go with A: drop criterion 1." {
+		t.Errorf("the run prepared after the bead reopened has answers %+v", got.in.Answers)
+	}
+}
+
+// An answer whose event cannot be written leaves the bead waiting on the
+// lead, so no run starts without it in the bead's history; once the log
+// takes it, the answer goes through.
+func TestAnswerNotRecordedKeepsTheBeadWaiting(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Ask first", "q.txt", "q\n")
+	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
+		out.Outcome, out.Tested = "escalate", ""
+		out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+			Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+	}
+	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	log := events.Path(h.r.Path)
+	kept, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the log file was: appending to it fails.
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(log, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Go with A: drop criterion 1."); err == nil {
+		t.Fatal("an answer that could not be recorded was taken")
+	}
+	if b := h.show(id); b.Status != beads.StatusBlocked || !b.Has(beads.NeedsHuman) {
+		t.Fatalf("after an unrecorded answer: status %s, labels %v", b.Status, b.Labels)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, kept, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Answer(h.ctx, h.r, id, "Go with A: drop criterion 1."); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.r.answers(id)
+	if err != nil || len(got) != 1 || got[0].Text != "Go with A: drop criterion 1." {
+		t.Errorf("answers after the log took it: %+v, %v", got, err)
 	}
 }

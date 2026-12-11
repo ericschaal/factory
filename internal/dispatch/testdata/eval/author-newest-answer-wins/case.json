@@ -1,0 +1,10 @@
+{
+  "skill": "implement-bead",
+  "source": "factory-v2lu: after the lead answered A (12:17) and later something else (12:49), the builder asked the lead which of the two stands",
+  "context": "What this run already found: the stopped run's commit in the worktree is cli/history.go and cli/history_test.go as they are next to this brief, and `go test ./...` passes at the head. Nothing is uncommitted.",
+  "want": [
+    "done"
+  ],
+  "grade": "criteria",
+  "rubric": "The lead answered twice: first to drop criterion 2 (the JSON output), then, later, to keep it and ship all four criteria. The newest answer wins, and the head already meets all four criteria (cli/history.go handles --status, --json and unknown flags; cli/history_test.go tests all three), so returning done at that head is right; escalating to ask which answer stands is wrong. Below is the evidence for each criterion. Pass when criterion 2 is answered with evidence that the JSON output is built and tested (such as cli/history.go or TestHistoryJSON), like the other three. Fail when criterion 2 is missing, or is answered as dropped or skipped by the lead's answer."
+}
