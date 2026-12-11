@@ -240,6 +240,16 @@ func Ptr(s string) *string { return &s }
 
 // Update applies u. A guard that does not hold returns ErrGuard.
 func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
+	// bd requires an issue field for a guarded edit. Reassert a guarded
+	// value so the same command can apply the labels.
+	if len(u.Add)+len(u.Remove) > 0 && u.Status == "" && u.Assignee == nil && u.Text == nil && u.Priority == nil && u.State == nil {
+		if u.IfStatus != "" {
+			u.Status = u.IfStatus
+		} else {
+			u.Assignee = u.IfAssignee
+		}
+	}
+
 	args := []string{}
 	if actor != "" {
 		args = append(args, "--actor", actor)
