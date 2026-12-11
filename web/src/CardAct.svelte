@@ -2,7 +2,7 @@
   import Button from "./Button.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
-  import { answer, approve, drop, later, queue, type Bead, type Result } from "./api";
+  import { answer, approve, drop, later, queue, replan, type Bead, type Result } from "./api";
   import { cardAct } from "./card";
   import { markdown } from "./markdown";
   import type { Act } from "./pending";
@@ -27,7 +27,7 @@
   const seen = $derived(bead.seen ?? "");
   // The option picked for a question, the recommended one until the lead
   // picks another for that same question.
-  let picked = $state<{ id: string; letter: string } | null>(null);
+  let picked = $state<{ key: string; letter: string } | null>(null);
   let denying = $state(false);
   let denyButton = $state<HTMLButtonElement>();
   let denyError = $state("");
@@ -49,13 +49,16 @@
 
 {#if act.kind !== "none" && (!moving || pending !== null)}
   <div class="card-act" role="group" aria-label="Act on {bead.title}">
-    {#if act.kind === "answer"}
+    {#if act.kind === "answer" || act.kind === "replan"}
       {@const q = act.question}
-      {@const pick = picked?.id === q.id ? picked.letter : q.pick}
+      {@const questionKey = act.kind === "answer" ? `answer:${act.question.id}` : `replan:${seen}:${JSON.stringify(q)}`}
+      {@const pick = picked?.key === questionKey ? picked.letter : q.pick}
       <p class="ask">{@html markdown(q.ask, true)}</p>
-      <Choices options={q.options} pick={q.pick} bind:value={() => pick, (v) => (picked = { id: q.id, letter: v ?? q.pick })} name="card-{repo}-{bead.id}" own={onopen} compact disabled={pending !== null} />
+      <Choices options={q.options} pick={q.pick} bind:value={() => pick, (v) => (picked = { key: questionKey, letter: v ?? q.pick })} name="card-{repo}-{bead.id}" own={onopen} compact disabled={pending !== null} />
       <div class="actions">
-        <Button loading={pending === "send"} disabled={pending !== null} onclick={() => move("send", () => answer(repo, bead.id, q.id, pick))}>Send</Button>
+        <Button loading={pending === "send"} disabled={pending !== null} onclick={() => move("send", () => act.kind === "answer"
+          ? answer(repo, bead.id, act.question.id, pick)
+          : replan(repo, { id: bead.id, hash: seen }, [{ choice: pick, text: "" }], ""))}>Send</Button>
       </div>
     {:else if act.kind === "approve"}
       {#if denying}
