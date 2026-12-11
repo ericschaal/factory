@@ -9,7 +9,7 @@
   import { markdown } from "./markdown";
   import { format, parse } from "./route";
   import { inTextField } from "./search";
-  import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
+  import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, provenance, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
   import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
@@ -316,7 +316,7 @@
   </div>
 {/snippet}
 
-{#snippet sourceLine(b: Bead | Detail)}
+{#snippet sourceLine(b: Parameters<typeof beadSource>[0])}
   {@const source = beadSource(b)}
   {#if source}
     <p class="meta">{#each source.parts as part}
@@ -439,7 +439,7 @@
     {/if}
   {:else}
     <h2 class="name">{d.title}</h2>
-    {@render sourceLine(boardNewer && onBoard ? onBoard : d)}
+    {@render sourceLine(provenance(d, onBoard, boardNewer))}
     {#if opening.get || opening.watch}
       <dl class="intro">
         {#if opening.get}<dt>You get</dt><dd>{@html markdown(opening.get, true)}</dd>{/if}

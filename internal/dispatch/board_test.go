@@ -518,13 +518,14 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 
 	// The board read: every bead and the brief, each repo once, and what the
 	// idle goals are read from.
-	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead, board.RepoBeads) {
+	runRead := func(t *testing.T, readyCount, closedCount int) ([]string, map[string]pipeline.BoardBead, board.RepoBeads) {
 		t.Helper()
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "bd")
 		callsLog := filepath.Join(dir, "calls.log")
 		openJSON := filepath.Join(dir, "open.json")
 		closedJSON := filepath.Join(dir, "closed.json")
+		showJSON := filepath.Join(dir, "show.json")
 
 		var openItems []string
 		for i := 1; i <= readyCount; i++ {
@@ -545,12 +546,28 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 		if err := os.WriteFile(openJSON, []byte("[\n"+strings.Join(openItems, ",\n")+"\n]\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		closed := fmt.Sprintf(`[
-  {"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"},
-  {"id":"b-done","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","dependencies":[{"id":"b-epic","dependency_type":"discovered-from"}],"updated_at":"%s"},
-  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal","source:follow-up"],"updated_at":"%s"}
-]`, oldAt, recentAt, oldAt)
-		if err := os.WriteFile(closedJSON, []byte(closed), 0o644); err != nil {
+		closed := []string{
+			fmt.Sprintf(`{"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"}`, oldAt),
+			fmt.Sprintf(`{"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal","source:follow-up"],"updated_at":"%s"}`, oldAt),
+		}
+		shown := []string{
+			`{"id":"b-origin","title":"Custom-status origin","status":"custom","metadata":{"factory":{"v":1,"pr":"https://github.com/acme/project/pull/42"}}}`,
+		}
+		for i := 1; i <= closedCount; i++ {
+			closed = append(closed, fmt.Sprintf(
+				`{"id":"b-done-%d","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","dependencies":[{"id":"b-origin","dependency_type":"discovered-from"}],"updated_at":"%s"}`,
+				i, recentAt,
+			))
+			description := ""
+			if i == 1 {
+				description = "Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."
+			}
+			shown = append(shown, fmt.Sprintf(`{"id":"b-done-%d","description":%q}`, i, description))
+		}
+		if err := os.WriteFile(closedJSON, []byte("["+strings.Join(closed, ",")+"]"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(showJSON, []byte("["+strings.Join(shown, ",")+"]"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -572,8 +589,7 @@ case "$1" in
     esac
     ;;
   show)
-    [ "$2" = b-done ] || exit 1
-    echo '[{"id":"b-done","description":"Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."}]'
+    cat %q
     ;;
   kv)
     [ "$3" = factory.brief ] || { echo '{"found":false}'; exit 0; }
@@ -584,7 +600,7 @@ case "$1" in
     exit 1
     ;;
 esac
-`, callsLog, closedJSON, openJSON)
+`, callsLog, closedJSON, openJSON, showJSON)
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -639,7 +655,7 @@ esac
 	wantCalls := []string{
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
 		"list --json --brief -n 0 --status closed",
-		"show b-done --json",
+		"show b-done-1 b-origin --json",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 	}
@@ -647,7 +663,7 @@ esac
 	t.Run("1 ready bead", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
 		var rb board.RepoBeads
-		callsOne, byID, rb = runRead(t, 1)
+		callsOne, byID, rb = runRead(t, 1, 1)
 		if !slices.Equal(callsOne, wantCalls) {
 			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
 		}
@@ -657,7 +673,7 @@ esac
 		if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" {
 			t.Errorf("b-stale = %+v, want StaleLater with Seen", b)
 		}
-		if b, ok := byID["b-done"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" || b.FromPR != "https://github.com/acme/project/pull/17" {
+		if b, ok := byID["b-done-1"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" || b.FromPR != "https://github.com/acme/project/pull/17" {
 			t.Errorf("b-done = %+v (present=%v), want recent Done with closed epic title", b, ok)
 		}
 		if _, ok := byID["b-ancient"]; ok {
@@ -682,9 +698,15 @@ esac
 	})
 	t.Run("5 ready beads", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
-		callsFive, byID, _ = runRead(t, 5)
-		if !slices.Equal(callsFive, wantCalls) {
-			t.Errorf("5-ready calls = %q, want %q", callsFive, wantCalls)
+		callsFive, byID, _ = runRead(t, 5, 5)
+		wantFive := slices.Clone(wantCalls)
+		wantFive[2] = "show b-done-1 b-done-2 b-done-3 b-done-4 b-done-5 b-origin --json"
+		if !slices.Equal(callsFive, wantFive) {
+			t.Errorf("5-ready calls = %q, want %q", callsFive, wantFive)
+		}
+		if card := byID["b-done-2"]; card.From == nil || card.From.Title != "Custom-status origin" ||
+			card.FromPR != "https://github.com/acme/project/pull/42" {
+			t.Errorf("origin = (%+v, %q), want custom-status origin and PR #42", card.From, card.FromPR)
 		}
 		for i := 1; i <= 5; i++ {
 			id := fmt.Sprintf("b-ready-%d", i)
@@ -693,7 +715,7 @@ esac
 			}
 		}
 	})
-	if len(callsOne) > 0 && len(callsFive) > 0 && !slices.Equal(callsFive, callsOne) {
+	if len(callsOne) > 0 && len(callsFive) > 0 && len(callsFive) != len(callsOne) {
 		t.Errorf("5-ready calls = %q, want same as 1-ready (%q)", callsFive, callsOne)
 	}
 }

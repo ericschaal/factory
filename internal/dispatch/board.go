@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -63,25 +64,57 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 
 // boardBeads are the beads of all on the board at now.
 func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Time) []pipeline.BoardBead {
-	titles := map[string]string{}
+	titles := make(map[string]string, len(all))
 	for _, x := range all {
 		titles[x.ID] = x.Title
 	}
-	out := []pipeline.BoardBead{}
-	for _, x := range all {
-		s, _, _ := pipeline.LoadState(&x) // an unreadable state shows no questions
+	type visibleBead struct {
+		index      int
+		column     string
+		dropFailed bool
+	}
+	var visible []visibleBead
+	lookup := map[string]struct{}{}
+	for i := range all {
+		x := &all[i]
+		s, _, _ := pipeline.LoadState(x) // an unreadable state shows no questions
 		dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(x.ID, events.DropFailed)
-		col := pipeline.Column(&x, s, dropFailed, now)
+		col := pipeline.Column(x, s, dropFailed, now)
 		if col == "" {
 			continue
 		}
-		if x.Status == beads.StatusClosed && pipeline.SourceOf(&x) == beadtype.FollowUp && x.Description == "" {
-			if full, err := b.BD.Show(ctx, x.ID); err == nil {
-				x.Description = full.Description
+		visible = append(visible, visibleBead{i, col, dropFailed})
+		if x.Status == beads.StatusClosed && pipeline.SourceOf(x) == beadtype.FollowUp && x.Description == "" {
+			lookup[x.ID] = struct{}{}
+		}
+		if id := pipeline.OriginID(x); id != "" {
+			if _, listed := titles[id]; !listed {
+				lookup[id] = struct{}{}
 			}
 		}
-		v := pipeline.Board(&x, col, now)
-		if dropFailed {
+	}
+
+	var extras []beads.Bead
+	if len(lookup) > 0 {
+		extras, _ = b.BD.ShowMany(ctx, slices.Sorted(maps.Keys(lookup))...)
+	}
+	byID := make(map[string]*beads.Bead, len(extras))
+	for i := range extras {
+		byID[extras[i].ID] = &extras[i]
+	}
+	out := make([]pipeline.BoardBead, 0, len(visible))
+	for _, row := range visible {
+		x := all[row.index]
+		if full := byID[x.ID]; full != nil && x.Description == "" {
+			x.Description = full.Description
+		}
+		v := pipeline.Board(&x, row.column, now)
+		if v.From != nil {
+			if origin := byID[v.From.ID]; origin != nil {
+				v.SetOrigin(origin)
+			}
+		}
+		if row.dropFailed {
 			v.DropFailed = true
 			v.Signal, v.Tone, v.Needs = pipeline.Signal(&x, v)
 		}

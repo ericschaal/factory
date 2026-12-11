@@ -95,11 +95,7 @@ var ErrNotFound = errors.New("no such bead")
 
 // Show returns one bead.
 func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
-	out, err := c.bd(ctx, "show", id, "--json")
-	if err != nil && showNotFound(out) {
-		return nil, fmt.Errorf("bd show %s: %w", id, ErrNotFound)
-	}
-	bs, err := decode[[]Bead](out, err)
+	bs, err := c.ShowMany(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +103,19 @@ func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
 		return nil, fmt.Errorf("bd show %s: %w", id, ErrNotFound)
 	}
 	return &bs[0], nil
+}
+
+// ShowMany returns the beads found for ids in one call.
+func (c *Client) ShowMany(ctx context.Context, ids ...string) ([]Bead, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"show"}, ids...)
+	out, err := c.bd(ctx, append(args, "--json")...)
+	if err != nil && showNotFound(out) {
+		return nil, fmt.Errorf("bd show %s: %w", strings.Join(ids, " "), ErrNotFound)
+	}
+	return decode[[]Bead](out, err)
 }
 
 // showNotFound reports whether out, the stdout of a failed `bd show --json`,

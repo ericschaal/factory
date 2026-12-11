@@ -412,11 +412,8 @@ func (v *BoardBead) setSource(b *beadtype.Bead) {
 			break
 		}
 	}
-	for _, dep := range b.Dependencies {
-		if dep.Type == "discovered-from" && dep.DependsOn != "" {
-			v.From = &Ref{ID: dep.DependsOn}
-			break
-		}
+	if id := OriginID(b); id != "" {
+		v.From = &Ref{ID: id}
 	}
 	if source == beadtype.FollowUp {
 		if match := describedOriginPR.FindStringSubmatch(b.Description); match != nil {
@@ -425,6 +422,16 @@ func (v *BoardBead) setSource(b *beadtype.Bead) {
 			v.FromPR = match[1]
 		}
 	}
+}
+
+// OriginID returns the bead from which b was discovered.
+func OriginID(b *beadtype.Bead) string {
+	for _, dep := range b.Dependencies {
+		if dep.Type == "discovered-from" && dep.DependsOn != "" {
+			return dep.DependsOn
+		}
+	}
+	return ""
 }
 
 func (v *BoardBead) SetOrigin(b *beadtype.Bead) {

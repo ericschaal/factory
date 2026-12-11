@@ -55,6 +55,21 @@ export function links(d: Detail, onBoard: Bead | undefined, boardNewer: boolean)
   return { id: d.id, title: d.title, waitsOn: src.waitsOn, unlocks: src.unlocks };
 }
 
+type Provenance = Pick<Bead, "source" | "sourceMeans" | "from" | "fromPR">;
+
+export function provenance(d: Detail, onBoard: Bead | undefined, boardNewer: boolean): Provenance {
+  if (!onBoard || !boardNewer) return d;
+  if (!sameRevision(d, onBoard) || !onBoard.from || onBoard.from.id !== d.from?.id) return onBoard;
+  const fromPR = onBoard.fromPR;
+  const matchingNumber = fromPR?.startsWith("#") && d.fromPR?.endsWith("/pull/" + fromPR.slice(1));
+  return {
+    source: onBoard.source,
+    sourceMeans: onBoard.sourceMeans,
+    from: { id: onBoard.from.id, title: onBoard.from.title || d.from.title },
+    fromPR: !fromPR || matchingNumber ? d.fromPR : fromPR,
+  };
+}
+
 // How long a read of the bead may take before the panel gives up on it and
 // offers Retry.
 export const readDeadline = 20_000;

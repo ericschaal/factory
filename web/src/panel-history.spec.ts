@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, test, vi } from "vitest";
 import { mount, tick, unmount } from "svelte";
+import BeadCard from "./BeadCard.svelte";
 import Panel from "./Panel.svelte";
 import PanelHarness from "./PanelHarness.svelte";
 
@@ -257,43 +258,67 @@ for (const initial of [merged, []]) {
   });
 }
 
-test("the open panel shows origin links from a newer board read at the same revision", async ({ onTestFinished }) => {
-  const fromPR = "https://github.com/acme/project/pull/349";
-  const followUp = {
-    ...detail,
-    source: "follow-up",
-    sourceMeans: "Filed off another bead’s work.",
-    from: { id: "b-origin", title: "Original work" },
-  };
-  const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
-    ...followUp, read: 1,
-  } : [])));
-  vi.stubGlobal("fetch", fetch);
+for (const resolvedInDetail of [false, true]) {
+  const name = resolvedInDetail
+    ? "an incomplete refresh keeps the origin resolved by the panel"
+    : "a newer read adds the origin PR to the card and the open panel";
+  test(name, async ({ onTestFinished }) => {
+    const fromPR = "https://github.com/acme/project/pull/349";
+    const followUp = {
+      ...detail,
+      source: "follow-up",
+      sourceMeans: "Filed off another bead’s work.",
+      from: { id: "b-origin", title: "Original work" },
+    };
+    const complete = { ...followUp, fromPR };
+    const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
+      ...(resolvedInDetail ? complete : followUp), read: 1,
+    } : [])));
+    vi.stubGlobal("fetch", fetch);
 
-  const media = window.matchMedia.bind(window);
-  const motion = vi.spyOn(window, "matchMedia").mockImplementation((query) => media(query.includes("reduce") ? "all" : query));
-  const target = document.createElement("div");
-  document.body.append(target);
-  const panel = mount(PanelHarness, { target, props: { repo: "app", onsaid() {}, onmove() {} } });
-  onTestFinished(async () => {
-    await unmount(panel);
-    target.remove();
-    motion.mockRestore();
+    const media = window.matchMedia.bind(window);
+    const motion = vi.spyOn(window, "matchMedia").mockImplementation((query) => media(query.includes("reduce") ? "all" : query));
+    const target = document.createElement("div");
+    document.body.append(target);
+    const panel = mount(PanelHarness, { target, props: { repo: "app", onsaid() {}, onmove() {} } });
+    onTestFinished(async () => {
+      await unmount(panel);
+      target.remove();
+      motion.mockRestore();
+    });
+    const originLinks = () => [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")];
+
+    panel.open(detail.id, resolvedInDetail ? complete : followUp);
+    await setImmediate();
+    await tick();
+    assert.deepEqual(originLinks().map((a) => a.textContent), resolvedInDetail ? ["#349", "b-origin"] : ["b-origin"]);
+
+    panel.refresh(resolvedInDetail ? { ...followUp, from: { id: "b-origin", title: "" }, fromPR: "#349" } : complete);
+    await tick();
+    const links = originLinks();
+    assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [
+      ["#349", fromPR],
+      ["b-origin", "#key=&bead=app/b-origin"],
+    ]);
+    assert.equal(links[1].title, "Original work");
+    const line = links[0].parentElement?.textContent?.trim();
+    assert.equal(line, "Filed off another bead’s work. From #349 (b-origin).");
+    assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+
+    if (resolvedInDetail) {
+      panel.refresh(complete);
+      await tick();
+      assert.equal(originLinks()[0].href, fromPR);
+    }
+    const card = mount(BeadCard, {
+      target,
+      props: {
+        bead: complete, beads: undefined, repo: "app", cardKey: "app/b-1", open: true,
+        mark: undefined, onopen() {}, onhover: () => ({ destroy() {} }),
+      },
+    });
+    onTestFinished(() => unmount(card));
+    await tick();
+    assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), line);
   });
-  const originLinks = () => [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")];
-
-  panel.open(detail.id, followUp);
-  await setImmediate();
-  await tick();
-  assert.deepEqual(originLinks().map((a) => a.textContent), ["b-origin"]);
-
-  panel.refresh({ ...followUp, fromPR });
-  await tick();
-  const links = originLinks();
-  assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [
-    ["#349", fromPR],
-    ["b-origin", "#key=&bead=app/b-origin"],
-  ]);
-  assert.equal(links[0].parentElement?.textContent?.trim(), "Filed off another bead’s work. From #349 (b-origin).");
-  assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
-});
+}
