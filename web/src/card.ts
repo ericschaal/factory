@@ -1,4 +1,4 @@
-import type { Bead, Question } from "./api";
+import type { Bead, Detail, Question } from "./api";
 
 // What a Needs you card offers from the board's entry alone: answer its one
 // question, approve its risks, queue it to adopt its branch, or open the
@@ -34,6 +34,35 @@ export function intro(description: string): { get?: string; watch?: string; lead
   if (get || watch) return { get, watch };
   const lead = text.split(/\n\s*\n/)[0].trim();
   return lead ? { lead } : {};
+}
+
+// What kind of work a bead type is, in the lead's words; an epic, or a type
+// bd adds later, is none.
+export function kind(type: string): "Fix" | "Feature" | "Improve" | undefined {
+  switch (type) {
+    case "bug":
+      return "Fix";
+    case "feature":
+      return "Feature";
+    case "task":
+    case "chore":
+      return "Improve";
+  }
+  return undefined;
+}
+
+// A card's meta line: its priority, kind and goal, and whether it says
+// Urgent. A Done card has none.
+export function cardMeta(b: Bead): { text: string; urgent: boolean } {
+  if (b.column === "done") return { text: "", urgent: false };
+  const text = [`P${b.priority}`, kind(b.type), b.goal].filter(Boolean).join(" · ");
+  return { text, urgent: !!b.urgent };
+}
+
+// What the panel's header says of its bead after its repo and id: its kind,
+// urgent when it is, its priority and its size.
+export function headerFacts(b: Bead | Detail): string {
+  return [kind(b.type), b.urgent && "urgent", `P${b.priority}`, b.size && `size ${b.size}`].filter(Boolean).join(" · ");
 }
 
 export function prLabel(url: string): string | undefined {

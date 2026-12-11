@@ -3,7 +3,7 @@
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
-  import { intro } from "./card";
+  import { headerFacts, intro } from "./card";
   import { depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
@@ -281,7 +281,7 @@
 <aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
-      {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
+      {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
     </span>
     <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close">✕</Button>
   </div>

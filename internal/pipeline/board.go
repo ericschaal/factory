@@ -159,6 +159,8 @@ type BoardBead struct {
 	Unlocks []Ref `json:"unlocks,omitempty"`
 	// Goal is the brief's goal refinement rated it as serving (GoalOf).
 	Goal string `json:"goal,omitempty"`
+	// Urgent: refinement rated it urgent (Urgent).
+	Urgent bool `json:"urgent,omitempty"`
 	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces); a
 	// bead that waits on an open bead has none.
 	Place  int    `json:"place,omitempty"`
@@ -304,7 +306,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
-		Goal: GoalOf(b)}
+		Goal: GoalOf(b), Urgent: Urgent(b)}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, c := range CoveredRisks(b, s) {
 		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))

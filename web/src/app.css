@@ -121,6 +121,7 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .bead .title { overflow-wrap: anywhere; }
 .bead .foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5); }
 .bead .meta { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.bead .meta.urgent { color: var(--alarm); font-weight: 600; }
 .bead .signal { font-size: var(--text-s); color: var(--muted); }
 .bead .dep { font-size: var(--text-xs); color: var(--muted); }
 .bead .unlocks { margin-inline-start: auto; }
