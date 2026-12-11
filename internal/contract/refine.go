@@ -90,13 +90,13 @@ type Move struct {
 // Respec is a bead's planning fields, as refinement rewrites them.
 type Respec struct {
 	Title       string   `json:"title" min:"1" desc:"Says the change, not the area."`
-	Description string   `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug keeps its '## Steps to Reproduce' section."`
+	Description string   `json:"description" min:"1" desc:"Opens with a 'You get: …' line (the outcome for the lead) and a 'Watch out: …' line (the cost or risk in plain words, or 'nothing notable') for a developer who knows the project but not its internals, then a blank line and the detail. A bug keeps its '## Steps to Reproduce' section."`
 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no, including the test that proves the change."`
 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and an 'Out of scope:' line."`
 	Size        string   `json:"size" enum:"s,m" desc:"s: one focused change, in one or two files. m: a few files, still one PR. Size the change as it is; narrow the spec to make it s, never the label."`
-	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
+	Advanced    bool     `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before), never for size alone: most beads are not. It runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Rating
-	Risks   Risks        `json:"risks" desc:"What the change needs the lead to allow. Queueing the bead allows exactly these; empty for none."`
+	Risks   Risks        `json:"risks" desc:"Every risk the change needs the lead to allow, and only those. Queueing the bead allows exactly these; empty for none. A risk the served goal's own words ask for goes in covered instead."`
 	Covered CoveredRisks `json:"covered"`
 }
 
@@ -104,7 +104,7 @@ type Respec struct {
 type Idea struct {
 	Title       string `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string `json:"type" enum:"task,chore"`
-	Description string `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail, citing the goal it serves by its id, or the part of the purpose."`
+	Description string `json:"description" min:"1" desc:"Opens with a 'You get: …' line (the outcome for the lead) and a 'Watch out: …' line (the cost or risk in plain words, or 'nothing notable') for a developer who knows the project but not its internals, then a blank line and the detail, citing the goal it serves by its id, or the part of the purpose."`
 	Rating
 }
 
@@ -113,7 +113,7 @@ type Idea struct {
 // (pipeline.Level).
 type Rating struct {
 	Urgent string `json:"urgent" enum:"yes,no" desc:"yes only when something is broken or work is blocked right now, with no way around it. A cost with a workaround is no, and so is a bug that has not happened yet. Code computes the priority from this, the goal and whether the bead is a bug."`
-	Goal   string `json:"goal" desc:"The id of the product brief's goal this serves, or empty for none. Ask: can the goal be done without this? If not, it serves the goal; work that is only nice to have beside the goal does not."`
+	Goal   string `json:"goal" desc:"The id of the product brief's goal this serves, or empty for none. Ask: can the goal be done without this? If not, it serves the goal; work that is only nice to have beside the goal does not, even in the same area: a goal that everything serves gives no order."`
 }
 
 // Check holds a structurally valid result against its input.
