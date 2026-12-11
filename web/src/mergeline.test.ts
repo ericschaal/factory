@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, LineRow, LineSnapshot } from "./api.ts";
-import { heldText, linePlaces, lineRows, showLine, staleText } from "./mergeline.ts";
+import { heldText, lineHeader, linePlaces, lineRows, showLine, staleText } from "./mergeline.ts";
 
 const t0 = Date.parse("2026-12-08T10:00:00Z");
 const pr = (id: string, n: number, over: Partial<LineRow> = {}): LineRow => ({
@@ -66,4 +66,9 @@ test("the block shows only with beads at the merge stage", () => {
   assert.equal(showLine(snap(), [b("merge")]), true);
   assert.equal(showLine(snap(), [b("review")]), false);
   assert.equal(showLine(undefined, [b("merge")]), false);
+});
+
+test("the header says whether auto-merge is on", () => {
+  assert.match(lineHeader(snap({ autoMerge: false })), /^auto-merge off · as of /);
+  assert.match(lineHeader(snap({ mergeQueue: true })), /^auto-merge on · merge queue · as of /);
 });

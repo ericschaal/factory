@@ -32,7 +32,7 @@
 <section class="mergeline" class:stale aria-label="Merge line{repo ? ` of ${repo}` : ''}">
   <header>
     <h3>Merge line{#if repo} <span class="repo">{repo}</span>{/if}</h3>
-    <span class="meta">{stale ?? lineHeader(line)}</span>
+    <span class="meta">{lineHeader(line)}{#if stale} · <span class="seen">{stale}</span>{/if}</span>
   </header>
   {#if held}<p class="held">{held}</p>{/if}
   {#if rows.line.length}
@@ -47,6 +47,7 @@
 <style>
   .mergeline { border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--panel); padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }
   .mergeline.stale { opacity: 0.55; filter: grayscale(1); }
+  .seen { color: var(--ink); font-weight: 600; }
   header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); }
   h3 { margin: 0; font-size: var(--text-s); font-weight: 600; }
   .repo, .meta, .sub, .place { color: var(--muted); font-size: var(--text-xs); font-weight: 400; }

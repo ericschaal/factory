@@ -76,8 +76,12 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	p := d.policy(r)
 	obs := d.observeAndDecide(ctx, r, ctrl, queued, fetched, p)
 	acts := pipeline.MergeLine(obs.merge, obs.unobserved, p, d.Now())
-	if err := saveLine(r.Path, pipeline.SnapshotLine(obs.merge, obs.unobserved, acts, p, d.Now())); err != nil {
-		d.logf("%s: save the merge line: %v", r.Name, err)
+	// Without a fetch the merge beads were not observed: the last snapshot
+	// stands, and ages, until a tick can see the line again.
+	if fetched {
+		if err := saveLine(r.Path, pipeline.SnapshotLine(obs.merge, obs.unobserved, acts, p, d.Now())); err != nil {
+			d.logf("%s: save the merge line: %v", r.Name, err)
+		}
 	}
 	for id, a := range acts {
 		if v, ok := obs.views[id]; ok {

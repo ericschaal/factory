@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,3 +130,40 @@ func TestLineSnapshotDue(t *testing.T) {
 }
 
 func at(s LineSnapshot, now time.Time) LineSnapshot { s.Time = now; return s }
+
+// A PR red on a check main has not been seen failing waits outside the line
+// as red, not as red on main too, with the dispatcher's reason.
+func TestSnapshotLineOutside(t *testing.T) {
+	running := func(v View) View {
+		c := failed("FAILURE")
+		c.Status, c.Conclusion = "IN_PROGRESS", ""
+		v.Main = ghtype.CI{State: "pending", Pending: []ghtype.Check{c}}
+		return v
+	}
+	cases := []struct {
+		name   string
+		main   func(View) View
+		ci     string
+		reason string
+	}{
+		{"red on main", func(v View) View { return onMain(v, macos) }, CIMainRed, "fail on main too"},
+		{"still running on main", running, CIFailed, "still running on main"},
+		{"main not read", func(v View) View { v.Main = ghtype.CI{}; return v }, CIFailed, "were not read"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := policy()
+			v := line("c", "c1", "c1", t0, true)
+			v.CI = ghtype.CI{State: "fail", Failed: []ghtype.Check{failed("FAILURE")}}
+			v = c.main(v)
+			views := []View{v}
+			s := SnapshotLine(views, nil, MergeLine(views, nil, p, t0), p, t0)
+			if len(s.Line) != 0 || len(s.Outside) != 1 {
+				t.Fatalf("line %+v, outside %+v", s.Line, s.Outside)
+			}
+			if o := s.Outside[0]; o.CI != c.ci || o.Next != StepOutside || !strings.Contains(o.Reason, c.reason) {
+				t.Errorf("outside row = %+v, want CI %s, reason with %q", o, c.ci, c.reason)
+			}
+		})
+	}
+}

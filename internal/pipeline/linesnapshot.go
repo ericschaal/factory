@@ -46,7 +46,8 @@ const (
 	MainUpdating = "updating" // a clean update from the base is in flight
 )
 
-// LineRow.CI: the PR's checks. CIMainRed: failed, and failing on main too.
+// LineRow.CI: the PR's checks. CIMainRed: failed, and each failed check
+// seen failing on main too.
 const (
 	CIPassed  = "pass"
 	CIRunning = "running"
@@ -87,8 +88,13 @@ func SnapshotLine(views []View, unobserved []string, actions map[string]Action, 
 			line = append(line, v)
 			continue
 		}
-		if w, ok := Final(actions[v.Bead.ID]).(Wait); ok && v.CI.State == ghtype.CIFail && waitsForMain(v, p) {
-			r := lineRow(v, CIMainRed, StepOutside)
+		w, isWait := Final(actions[v.Bead.ID]).(Wait)
+		if _, red, ok := waitForMain(v, p.DefaultBranch); ok && isWait && v.CI.State == ghtype.CIFail {
+			ci := CIFailed
+			if red {
+				ci = CIMainRed
+			}
+			r := lineRow(v, ci, StepOutside)
 			r.Reason = w.Reason
 			s.Outside = append(s.Outside, r)
 		}
