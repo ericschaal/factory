@@ -169,10 +169,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   rating, so it can close a follow-up that repeats one
   ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It closes only
   beads the factory filed itself (follow-ups and its own ideas), and makes
-  ready no more than the queue has room for: one bead that could start per
-  run slot, less those queued or shaped, so a spec is written against main
-  as it is when the bead is built
+  beads ready within separate limits for queue room and for beads awaiting
+  the lead's Approve, whose limit is the repo's run-slot count
   ([`pipeline.QueueRoom`](../internal/pipeline/autoqueue.go),
+  [`pipeline.ApprovalRoom`](../internal/pipeline/autoqueue.go),
   [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs,
   with a free run slot, full queue or not, whenever the backlog or the brief
   differs from what the last round read plus its own writes, and rounds that
