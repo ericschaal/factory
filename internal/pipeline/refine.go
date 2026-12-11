@@ -96,10 +96,11 @@ func KnownBroken(all []beadtype.Bead, self string) []contract.InFlightBead {
 
 // touchable says whether refinement may act on b: what Sendable allows, or
 // a bead the planner made ready that refinement has not shaped, and never a
-// bead whose state it cannot read.
+// bead whose state it cannot read or whose replan failed, which is the
+// lead's to send again.
 func touchable(b *beadtype.Bead) bool {
 	s, _, err := LoadState(b)
-	if err != nil || b.Status != beadtype.StatusOpen && b.Status != beadtype.StatusDeferred {
+	if err != nil || s.ReplanFailed != "" || b.Status != beadtype.StatusOpen && b.Status != beadtype.StatusDeferred {
 		return false
 	}
 	return Sendable(b, s) || Owner(b, s) == OwnerReady && !b.Has(Refined) && !b.Has(beadtype.SetAside) && !b.Has(beadtype.NeedsHuman)

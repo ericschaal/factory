@@ -63,9 +63,9 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 		}
 		return LifecycleClosed, nil
 	case beadtype.StatusDeferred:
-		// Refinement's writes leave a deferred bead its queue request and
-		// send one to the planner as it is, and a replan that fails or asks
-		// leaves it deferred, so those are not refused.
+		// Refinement's writes before the table left a deferred bead its
+		// queue request and sent one to the planner as it was, and a replan
+		// that fails or asks leaves it deferred, so those are not refused.
 		if hold || stage != "" {
 			return illegalLifecycle("deferred beads are neither staged nor held")
 		}
@@ -240,7 +240,7 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveQueueRequest:  {[]LifecycleState{LifecycleShaping, LifecycleLater}, requestLifecycleQueue},
 	MoveLater:         {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, setAsideLifecycle},
 	MoveReplanRequest: {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleHeld, LifecycleTakenOver}, requestLifecycleReplan},
-	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning}, failLifecycleReplan},
+	MoveReplanFail:    {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, failLifecycleReplan},
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
@@ -499,6 +499,9 @@ func requestLifecycleReplan(in *LifecycleInput, _ LifecycleAction) error {
 func failLifecycleReplan(in *LifecycleInput, a LifecycleAction) error {
 	if strings.TrimSpace(a.Failure) == "" {
 		return fmt.Errorf("replan failure requires a reason")
+	}
+	if !in.Bead.Has(beadtype.Replan) {
+		return fmt.Errorf("it is not with the planner")
 	}
 	in.State.ReplanFailed = a.Failure
 	in.change([]string{beadtype.Replan})
