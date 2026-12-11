@@ -31,18 +31,19 @@ type fakeRepo struct {
 	onBeads  func()
 	// beadsFn, when set, answers the nth read of the beads, counted from 1
 	// as each begins.
-	beadsFn  func(ctx context.Context, n int) ([]pipeline.BoardBead, error)
-	begun    int
-	dropErrs map[string]error
-	mu       sync.Mutex
-	moves    []string
-	reads    int
-	stamp    string
-	brief    contract.Brief
-	briefErr error
-	briefs   int
-	idle     []contract.Goal
-	line     *pipeline.LineSnapshot
+	beadsFn     func(ctx context.Context, n int) ([]pipeline.BoardBead, error)
+	begun       int
+	commentsErr error
+	dropErrs    map[string]error
+	mu          sync.Mutex
+	moves       []string
+	reads       int
+	stamp       string
+	brief       contract.Brief
+	briefErr    error
+	briefs      int
+	idle        []contract.Goal
+	line        *pipeline.LineSnapshot
 	// goalsFn, when set, runs before the nth read of the goals answers,
 	// counted from 1.
 	goalsFn func(ctx context.Context, n int)
@@ -155,6 +156,13 @@ func (f *fakeRepo) Bead(_ context.Context, id string, seen *pipeline.BoardBead) 
 	return pipeline.BeadDetail{BoardBead: pipeline.BoardBead{ID: id}, Description: "Why"}, nil
 }
 
+func (f *fakeRepo) Comments(_ context.Context, id string) ([]pipeline.Entry, error) {
+	if f.commentsErr != nil {
+		return nil, f.commentsErr
+	}
+	return []pipeline.Entry{{What: "comment", Detail: "Comment on " + id}}, nil
+}
+
 func (f *fakeRepo) Answer(_ context.Context, id, qid, choice, text string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -240,6 +248,35 @@ func serve(t *testing.T) (*Server, *fakeRepo, http.Handler, string) {
 	}
 	run(t, s)
 	return s, f, s.Handler(), "http://" + s.host
+}
+
+func TestBeadComments(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		key        bool
+		err        error
+		status     int
+		contains   string
+	}{
+		{"requires key", "/api/bead/comments", false, nil, http.StatusUnauthorized, "no key"},
+		{"returns history", "/api/bead/comments", true, nil, http.StatusOK, "Comment on a-1"},
+		{"reports failure", "/api/bead/comments", true, errors.New("comments unavailable"), http.StatusUnprocessableEntity, "comments unavailable"},
+		{"details survive", "/api/bead", true, errors.New("comments unavailable"), http.StatusOK, "Why"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, handler, host := serve(t)
+			f.commentsErr = tc.err
+			req := httptest.NewRequest(http.MethodGet, host+tc.path+"?repo=app&id=a-1", nil)
+			if tc.key {
+				req.Header.Set(KeyHeader, s.key)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.contains) {
+				t.Errorf("response = %d %s, want %d containing %q", w.Code, w.Body, tc.status, tc.contains)
+			}
+		})
+	}
 }
 
 // run keeps s's snapshot fresh until the test ends, and then waits for the
@@ -583,17 +620,9 @@ func TestBoardReadsReposConcurrently(t *testing.T) {
 	l.Close()
 	run(t, s)
 
-	req := httptest.NewRequest("GET", "/api/board", nil)
-	req.Host = s.host
-	req.Header.Set(KeyHeader, s.key)
-	w := httptest.NewRecorder()
 	start := time.Now()
-	s.Handler().ServeHTTP(w, req)
+	v := awaitSettled(t, s, 1)
 	elapsed := time.Since(start)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d %q, want 200", w.Code, w.Body.String())
-	}
 	if maxInFlight.Load() < 2 {
 		t.Errorf("max concurrent repo reads = %d, want >= 2", maxInFlight.Load())
 	}
@@ -601,10 +630,6 @@ func TestBoardReadsReposConcurrently(t *testing.T) {
 		t.Errorf("board read took %v, want < %v (about one repo's time, not sequential %v)", elapsed, 2*slow, 2*slow+50*time.Millisecond)
 	}
 
-	var v View
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
-	}
 	if len(v.Repos) != 3 {
 		t.Fatalf("got %d repos, want 3: %+v", len(v.Repos), v.Repos)
 	}
@@ -1127,7 +1152,7 @@ func TestFailedReadKeepsTheLastGoodBeads(t *testing.T) {
 	}
 	l.Close()
 	run(t, s)
-	awaitVersion(t, s, 1)
+	awaitSettled(t, s, 1)
 	for _, tt := range []struct {
 		name, title, err string
 		read             uint64
@@ -1137,7 +1162,7 @@ func TestFailedReadKeepsTheLastGoodBeads(t *testing.T) {
 		{"read again", "read 4", "", 4},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			v := awaitVersion(t, s, s.changed())
+			v := awaitSettled(t, s, s.changed())
 			if r := v.Repos[0]; len(r.Beads) != 1 || r.Beads[0].Title != tt.title || r.Error != tt.err || r.Read != tt.read {
 				t.Errorf("repo %+v, want the beads of %q, error %q and read version %d", r, tt.title, tt.err, tt.read)
 			}
@@ -1253,5 +1278,150 @@ func TestRunStopsWithItsContext(t *testing.T) {
 	}
 	if snap, _ := s.current(); snap != nil {
 		t.Errorf("a cancelled read was stored as version %d", snap.version)
+	}
+}
+
+func TestBoardPublishesEachRepoRead(t *testing.T) {
+	gates := make([]chan struct{}, 3)
+	for i := range gates {
+		gates[i] = make(chan struct{})
+	}
+	slow := &fakeRepo{name: "slow", brief: contract.Brief{Goals: []contract.Goal{{ID: "g", Goal: "goal"}}},
+		idle: []contract.Goal{{ID: "g"}}, beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+			select {
+			case <-gates[n-1]:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []pipeline.BoardBead{{ID: fmt.Sprint(n)}}, nil
+		}}
+	// Hold the next fast read so the superseded refresh can be observed in full.
+	nextFast := make(chan struct{})
+	fast := &fakeRepo{name: "fast", beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 3 {
+			select {
+			case <-nextFast:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []pipeline.BoardBead{{ID: fmt.Sprint(n)}}, nil
+	}}
+	s := newServer(t, slow, fast)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = s.host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	ids := eventIDs(ctx, t, resp.Body)
+	var revision uint64
+	for i, gate := range gates {
+		version := uint64(i + 1)
+		if version == 3 {
+			close(nextFast)
+		}
+		id := await(t, ids, "partial board event")
+		for version > 1 && id == version-1 {
+			id = await(t, ids, "next refresh event")
+		}
+		if id != version {
+			t.Fatalf("partial event %d, want %d", id, version)
+		}
+		v := boardNow(t, s)
+		if v.Revision <= revision {
+			t.Fatalf("partial revision %d after %d", v.Revision, revision)
+		}
+		revision = v.Revision
+		partial, _ := s.current()
+		r := v.Repos[0]
+		if v.Version != version || v.Repos[1].Read != version || v.Repos[1].Beads[0].ID != fmt.Sprint(version) {
+			t.Fatalf("partial board %+v", v)
+		}
+		if r.Name != "slow" || r.Error != "" || r.Read != version-1 {
+			t.Fatalf("pending repo %+v", r)
+		}
+		if i == 0 {
+			if len(r.Beads)+len(r.Goals)+len(r.Idle) != 0 {
+				t.Fatalf("initial repo %+v", r)
+			}
+		} else if len(r.Beads) != 1 || r.Beads[0].ID != fmt.Sprint(i) || !slices.Equal(r.Goals, []Goal{{ID: "g", Goal: "goal"}}) || !slices.Equal(r.Idle, []string{"g"}) {
+			t.Fatalf("previous read %+v", r)
+		}
+		if version == 2 {
+			s.changed()
+		}
+		close(gate)
+		if id := await(t, ids, "complete board event"); id != version {
+			t.Fatalf("complete event %d, want %d", id, version)
+		}
+		v = awaitSettled(t, s, version)
+		settled, _ := s.current()
+		if &partial.encoded[1][0] != &settled.encoded[1][0] {
+			t.Fatal("the unchanged fast repo was encoded again")
+		}
+		if v.Revision <= revision {
+			t.Fatalf("complete revision %d after %d", v.Revision, revision)
+		}
+		revision = v.Revision
+		if v.Version != version || v.Repos[0].Read != version || v.Repos[1].Read != version {
+			t.Fatalf("complete board %+v", v)
+		}
+		if version == 1 {
+			s.changed()
+		}
+	}
+}
+
+func TestRefreshReportsMarshalFailureOnEveryRepo(t *testing.T) {
+	bad := &fakeRepo{name: "bad", beads: []pipeline.BoardBead{{Updated: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}}
+	s := newServer(t, bad, &fakeRepo{})
+	for _, r := range awaitSettled(t, s, 1).Repos {
+		if !strings.Contains(r.Error, "the board could not be written") {
+			t.Fatalf("repo %+v", r)
+		}
+	}
+}
+
+func TestFailedEncodingKeepsPublishedPartialRead(t *testing.T) {
+	release := make(chan struct{})
+	fast := &fakeRepo{name: "fast", beadsFn: func(_ context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 1 {
+			return []pipeline.BoardBead{{ID: "fast-1"}}, nil
+		}
+		return nil, errors.New("read failed")
+	}}
+	slow := &fakeRepo{name: "slow", beadsFn: func(ctx context.Context, n int) ([]pipeline.BoardBead, error) {
+		if n == 1 {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []pipeline.BoardBead{{Updated: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}, nil
+		}
+		return nil, nil
+	}}
+	s := newServer(t, fast, slow)
+	if r := awaitVersion(t, s, 1).Repos[0]; r.Read != 1 || len(r.Beads) != 1 {
+		t.Fatalf("first publication: %+v", r)
+	}
+	close(release)
+	for _, r := range awaitSettled(t, s, 1).Repos {
+		if !strings.Contains(r.Error, "the board could not be written") {
+			t.Fatalf("encoding failure: %+v", r)
+		}
+	}
+	r := awaitSettled(t, s, s.changed()).Repos[0]
+	if r.Error != "read failed" || r.Read != 1 || len(r.Beads) != 1 || r.Beads[0].ID != "fast-1" {
+		t.Fatalf("failed reread: %+v", r)
 	}
 }

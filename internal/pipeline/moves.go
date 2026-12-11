@@ -114,12 +114,12 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 
 // pendingLabels are the labels of a bead that waits on someone: the planner,
 // refinement, the lead or the dispatcher's drop.
-var pendingLabels = []string{beadtype.Replan, RefineSent, QueueRequest, beadtype.NeedsHuman, beadtype.DropRequested}
+var pendingLabels = []string{beadtype.Replan, RefineSent, QueueRequest, beadtype.NeedsHuman, beadtype.DropRequested, PlanEditPending}
 
 // hasPending says whether bead b, with state s, waits on someone: by a label
 // (pendingLabels), the planner's questions or a failed replan.
 func hasPending(b *beadtype.Bead, s State) bool {
-	return slices.ContainsFunc(pendingLabels, b.Has) || s.ReplanFailed != "" || len(s.Planning) != 0
+	return slices.ContainsFunc(pendingLabels, b.Has) || s.ReplanFailed != "" || len(s.Planning) != 0 || s.PlanEdit != nil
 }
 
 // ClosedLeftovers says whether closed bead b, with state s, still carries
@@ -132,8 +132,8 @@ func ClosedLeftovers(b *beadtype.Bead, s State) (u LifecycleUpdate, writeState, 
 	if b.Status != beadtype.StatusClosed || !hasPending(b, s) {
 		return LifecycleUpdate{}, false, false
 	}
-	writeState = s.ReplanFailed != "" || len(s.Planning) != 0
-	s.Planning, s.ReplanFailed = nil, ""
+	writeState = s.ReplanFailed != "" || len(s.Planning) != 0 || s.PlanEdit != nil
+	s.Planning, s.ReplanFailed, s.PlanEdit = nil, "", nil
 	return LifecycleUpdate{Status: beadtype.StatusClosed, Remove: slices.Clone(pendingLabels), State: s}, writeState, true
 }
 
@@ -326,6 +326,9 @@ func ApplyDelivery(in LifecycleInput, decision Action) (DeliveryTransition, erro
 // Apply returns the guarded lifecycle move's status and label delta. It is
 // pure so callers can make the decision before attempting a guarded write.
 func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
+	if (in.State.PlanEdit != nil || in.Bead.Has(PlanEditPending)) && action.Kind != MoveDropRequest {
+		return LifecycleUpdate{}, errPlanEditPending
+	}
 	phase, illegal := Lifecycle(in)
 	to, wayOut := lifecycleWayOuts[action.Kind]
 	if illegal != nil && (!wayOut || in.Bead.Status == beadtype.StatusClosed || to == "" && in.Bead.Status == "") {
@@ -401,7 +404,7 @@ func writeLifecycleSpec(in *LifecycleInput, spec *beadtype.Bead, remove []string
 	b := &in.Bead
 	remove = append(remove, StaleLabels(b, spec.Labels)...)
 	for _, label := range spec.Labels {
-		if slices.Contains(lifecycleMarkers, label) && label != beadtype.Ready ||
+		if label == PlanEditPending || slices.Contains(lifecycleMarkers, label) && label != beadtype.Ready ||
 			strings.HasPrefix(label, "stage:") || strings.HasPrefix(label, beadtype.ApprovedLabel("")) {
 			return fmt.Errorf("spec cannot set %s", label)
 		}

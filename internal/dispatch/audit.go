@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -32,6 +34,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
 		Planning: d.planningCount(r) > 0,
+		Forced:   slices.Contains(ctrl.Audit, auditKey(r)),
 		Now:      d.Now(),
 	}
 	// The event log is read only when nothing else rules the audit out.
@@ -44,7 +47,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	n.Last = pipeline.ReadLastAudit(evs)
-	if !n.Possible() || len(n.Last.Merged) < pipeline.AuditMerges {
+	if !n.Possible() || !n.Forced && len(n.Last.Merged) < pipeline.AuditMerges {
 		return
 	}
 	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
@@ -59,6 +62,17 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	if err != nil {
 		d.logf("%s: audit: %v", r.Name, err)
 		return
+	}
+	// The request is used once: the next audit waits for its merges again.
+	// It does not start until the request is cleared, so a control file it
+	// cannot write does not spend a run every tick.
+	if n.Forced {
+		if _, err := d.Control.Update(func(c *config.Control) {
+			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == auditKey(r) })
+		}); err != nil {
+			d.logf("%s: audit: clearing the request: %v", r.Name, err)
+			return
+		}
 	}
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
 	if err := r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now}); err != nil {
@@ -161,4 +175,29 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 		}
 	}
 	return b.String()
+}
+
+// auditKey is r's entry in config.Control.Audit: its checkout path, cleaned
+// so two spellings of one checkout are one request.
+func auditKey(r *Repo) string { return filepath.Clean(r.Path) }
+
+// RequestAudit asks the dispatcher for a code audit in r without waiting
+// for pipeline.AuditMerges merges. It still waits for the audit's open
+// beads, and the message says how many there are.
+func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string, error) {
+	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
+	if err != nil {
+		return "", err
+	}
+	if _, err := ctrl.Update(func(c *config.Control) {
+		if !slices.Contains(c.Audit, auditKey(r)) {
+			c.Audit = append(c.Audit, auditKey(r))
+		}
+	}); err != nil {
+		return "", err
+	}
+	if open := pipeline.AuditOpen(own); open > 0 {
+		return fmt.Sprintf("Audit queued for %s: it waits until the %d bead(s) the last audit filed are closed or set aside, then starts at the next eligible tick.", r.Name, open), nil
+	}
+	return "Audit queued for " + r.Name + ": it starts at the next eligible tick.", nil
 }

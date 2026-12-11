@@ -9,7 +9,9 @@ import (
 
 // Dispatchable reports whether the dispatcher works on the bead: its stage
 // is in the pipeline. A Backlog bead has none until it is queued.
-func Dispatchable(b *beadtype.Bead) bool { return beadtype.InPipeline(b.Stage()) }
+func Dispatchable(b *beadtype.Bead) bool {
+	return beadtype.InPipeline(b.Stage()) && !b.Has(PlanEditPending)
+}
 
 // QueueStage is the stage queueing the Backlog bead b gives it
 // (stage:implement, or stage:ci when it adopts a branch), or why it cannot
@@ -19,6 +21,8 @@ func Dispatchable(b *beadtype.Bead) bool { return beadtype.InPipeline(b.Stage())
 func QueueStage(b *beadtype.Bead) (stage string, err error) {
 	var why []string
 	switch {
+	case b.Has(PlanEditPending):
+		return "", errPlanEditPending
 	case b.Type == "epic":
 		return "", fmt.Errorf("it is an epic; queue its beads instead")
 	case b.Stage() != "":
@@ -73,6 +77,9 @@ type QueueMove struct {
 // (Requested). A request the lead made before refinement named a risk is
 // not their yes to it: that risk waits for Approve, not a second Queue it.
 func DecideQueue(b *beadtype.Bead, s State) (QueueMove, error) {
+	if s.PlanEdit != nil || b.Has(PlanEditPending) {
+		return QueueMove{}, errPlanEditPending
+	}
 	stage, err := QueueStage(b)
 	later := b.Status == beadtype.StatusDeferred || b.Has(beadtype.SetAside)
 	switch {
