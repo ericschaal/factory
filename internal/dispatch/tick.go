@@ -47,6 +47,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 		}
 	}
 	dropping := d.dropRequested(ctx, r, pipeline.DropRequests(notClosed))
+	d.recoverPlanEdits(ctx, r, notClosed)
 	d.noticeNewBeads(r, notClosed)
 
 	d.relevel(ctx, r, notClosed)
@@ -691,7 +692,7 @@ func (d *Dispatcher) relevel(ctx context.Context, r *Repo, notClosed []beads.Bea
 	for i := range notClosed {
 		b := &notClosed[i]
 		p, ok := moves[b.ID]
-		if !ok {
+		if !ok || b.Has(pipeline.PlanEditPending) {
 			continue
 		}
 		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfStatus: b.Status, Priority: &p}); err != nil {
@@ -765,7 +766,7 @@ func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]str
 // uncovered and returns the marks. The brief is read under the lock too, so
 // a spec written to the words the lead just saved is held against them.
 func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
-	if len(beadtype.GoalCovered(b.Labels)) == 0 {
+	if s.PlanEdit != nil || b.Has(pipeline.PlanEditPending) || len(beadtype.GoalCovered(b.Labels)) == 0 {
 		return nil, nil
 	}
 	brief, err := LoadBrief(ctx, r)

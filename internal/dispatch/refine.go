@@ -359,7 +359,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err != nil {
 		return pipeline.RoundWrite{}, err
 	}
-	if cur.Status == beads.StatusClosed {
+	if cur.Status == beads.StatusClosed || cur.Has(pipeline.PlanEditPending) {
 		return pipeline.RoundWrite{}, beads.ErrGuard
 	}
 	add, remove := pipeline.RerateLabels(cur, m.Rating.Urgent, m.Rating.Goal)
@@ -367,7 +367,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if len(add)+len(remove) == 0 {
 		return w, nil
 	}
-	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, Add: add, Remove: remove}); err != nil {
+	if err := r.BD.Update(ctx, m.ID, actorDispatcher, beads.Update{IfStatus: cur.Status, IfRevision: cur.Revision, Add: add, Remove: remove}); err != nil {
 		return pipeline.RoundWrite{}, err
 	}
 	_ = r.Log.Add(events.Event{Bead: m.ID, Title: cur.Title, Event: events.RefineMove, Run: run, Detail: "rate: " + oneLine(m.Reason, 200)})

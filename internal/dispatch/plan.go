@@ -260,22 +260,37 @@ func (a *planApply) write(ctx context.Context, pb contract.PlannedBead, spec bea
 		return "", nil, err
 	}
 	defer unlock()
-	u, s, respec, err := a.change(ctx, pb, spec, move)
+	cur, s, err := r.read(ctx, id)
 	if err != nil {
 		return "", nil, fmt.Errorf("change %s: %w", id, err)
 	}
-	u.IfAssignee = beads.Ptr("")
+	spec.Labels = move.Spec.Labels
+	u, next, respec, err := planEditUpdate(cur, s, spec, w)
+	if err != nil {
+		return "", nil, fmt.Errorf("change %s: %w", id, err)
+	}
+	edit := pipeline.NewPlanEdit(cur, spec, w)
 	var warnings []string
-	_, err = r.commit(ctx, id, actorDispatcher, s, &w, u, now, func(err error) {
+	warn := func(err error) {
 		warnings = append(warnings, fmt.Sprintf("%s: record comment: %v", id, err))
-	})
-	switch {
+	}
+	if len(edit.Targets) > 0 {
+		s.V, s.PlanEdit = pipeline.StateVersion, &edit
+		if err := writePlanEdit(ctx, r, cur, s, true); err != nil {
+			return "", nil, fmt.Errorf("record plan edit on %s: %w", id, err)
+		}
+		if err := resumePlanEdit(ctx, r, id, now, warn); err != nil {
+			return "", nil, fmt.Errorf("%s has a pending plan edit: %w", id, err)
+		}
+		return id, warnings, nil
+	}
+	switch _, err = r.commit(ctx, id, actorDispatcher, next, &w, u, now, warn); {
 	case errors.Is(err, beads.ErrGuard):
-		warnings = append(warnings, id+": a run holds it or its status changed, so the plan change was skipped")
+		warnings = append(warnings, id+": the bead changed, so the plan change was skipped")
 	case err != nil:
 		return "", nil, err
-	case len(respec) > 0:
-		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")})
+	default:
+		logRespec(r, id, spec.Title, respec)
 	}
 	return id, warnings, nil
 }
@@ -311,39 +326,6 @@ func (a *planApply) file(ctx context.Context, key string, spec beads.Spec, move 
 	}
 	_ = r.Log.Add(events.Event{Bead: id, Title: spec.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	return id, warnings, nil
-}
-
-// change makes existing bead pb.ID depend on spec's deps, and returns the
-// update that makes move on it: the rest of spec and what the commit that
-// follows changes on a bead that exists, so the bead's new content, its
-// gate and the checks the content takes back are written together or not at
-// all. It also returns the bead's state after the move and the labels the
-// commit takes off because the spec changed (pipeline.Respec).
-func (a *planApply) change(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, move pipeline.LifecycleAction) (u beads.Update, s pipeline.State, respec []string, err error) {
-	r := a.r
-	cur, err := r.BD.Show(ctx, pb.ID)
-	if err != nil {
-		return u, s, nil, err
-	}
-	// Read just before the write, which guards no stage: the lead may have
-	// queued it since the plan was checked.
-	if cur.Stage() != "" {
-		return u, s, nil, fmt.Errorf("it was queued (%s); only the lead can drop it now", cur.Stage())
-	}
-	if s, err = r.state(ctx, cur); err != nil {
-		return u, s, nil, err
-	}
-	if u, s, err = lifecycleMove(cur, s, move); err != nil {
-		return u, s, nil, err
-	}
-	// Safe to write again: a commit refused below leaves them for the retry.
-	if err := r.BD.BlockOn(ctx, actorDispatcher, pb.ID, spec.Deps); err != nil {
-		return u, s, nil, err
-	}
-	u.IfStatus = cur.Status
-	u.Text = &beads.Text{Title: spec.Title, Description: spec.Description, Acceptance: spec.Acceptance, Design: spec.Design,
-		Priority: spec.Priority, Type: spec.Type, Parent: spec.Parent}
-	return u, s, pipeline.Respec(cur, move.Spec), nil
 }
 
 // Queue is the lead's Queue it on a Backlog bead (pipeline.DecideQueue): a
