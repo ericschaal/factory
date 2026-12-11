@@ -111,7 +111,13 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		evErr error
 		wg    sync.WaitGroup
 	)
-	wg.Go(func() { evs, evErr = events.ReadBead(events.Path(b.Path), id) })
+	wg.Go(func() {
+		if b.Log == nil {
+			evs, evErr = events.ReadBead(events.Path(b.Path), id)
+			return
+		}
+		evs, evErr = b.Log.ReadBead(id)
+	})
 	x, s, readErr := b.read(ctx, id)
 	var (
 		open    []beads.Bead

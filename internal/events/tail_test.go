@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,36 @@ func TestReadFromFollowsAppends(t *testing.T) {
 			t.Errorf("%s: offset = %d; want %d", s.name, next, s.wantOff)
 		}
 		off = next
+	}
+}
+
+func TestOversizedRecordKeepsFollowingEventsReadable(t *testing.T) {
+	repo := t.TempDir()
+	path := Path(repo)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oversize := `{"event":"brief.updated","detail":"` + strings.Repeat("x", maxRecordBytes) + `"}` + "\n"
+	content := tailOne + oversize + tailTwoHead + tailTwoTail
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"demo-1", "demo-2"}
+	got, err := Read(path)
+	if err == nil || !slices.Equal(beads(got), want) {
+		t.Errorf("Read = %v, %v; want both valid events and a size warning", beads(got), err)
+	}
+	got, off, err := ReadFrom(path, int64(len(tailOne)))
+	if err == nil || off != int64(len(content)) || !slices.Equal(beads(got), want[1:]) {
+		t.Errorf("ReadFrom = %v, %d, %v; want second event, end offset, and a size warning", beads(got), off, err)
+	}
+
+	l := Open(repo, "demo")
+	if !l.SeenEvent("demo-2", CIPassed) {
+		t.Error("Open did not index the event after the oversized record")
+	}
+	got, err = l.ReadBead("demo-2")
+	if err != nil || !slices.Equal(beads(got), want[1:]) {
+		t.Errorf("Log.ReadBead = %v, %v; want second event and no fatal error", beads(got), err)
 	}
 }

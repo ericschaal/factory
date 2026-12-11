@@ -55,11 +55,14 @@ type Client struct {
 }
 
 func (c *Client) gh(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	bin := c.bin
-	if bin == "" {
-		bin = "gh"
+	return sh.Run(ctx, c.Dir, stdin, c.command(), args...)
+}
+
+func (c *Client) command() string {
+	if c.bin == "" {
+		return "gh"
 	}
-	return sh.Run(ctx, c.Dir, stdin, bin, args...)
+	return c.bin
 }
 
 // ghJSON runs gh and decodes its JSON output into v.
@@ -310,37 +313,6 @@ func (c *Client) CommentBodies(ctx context.Context, number int) ([]string, error
 // ReviewBodies returns the bodies of all of a PR's reviews, oldest first.
 func (c *Client) ReviewBodies(ctx context.Context, number int) ([]string, error) {
 	return c.bodies(ctx, number, "reviews")
-}
-
-// FailedLog returns the end of each failed job's log in a workflow run: the
-// lines of its failed steps.
-func (c *Client) FailedLog(ctx context.Context, runID int64, lines int) (string, error) {
-	out, err := c.gh(ctx, nil, "run", "view", strconv.FormatInt(runID, 10), "--log-failed")
-	if err != nil {
-		return "", err
-	}
-	// Each line is "job<TAB>step<TAB>text".
-	var jobs []string
-	logs := map[string][]string{}
-	for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		f := strings.SplitN(l, "\t", 3)
-		if len(f) < 3 {
-			continue
-		}
-		if _, ok := logs[f[0]]; !ok {
-			jobs = append(jobs, f[0])
-		}
-		logs[f[0]] = append(logs[f[0]], f[2])
-	}
-	var parts []string
-	for _, j := range jobs {
-		all := logs[j]
-		if len(all) > lines {
-			all = all[len(all)-lines:]
-		}
-		parts = append(parts, "== "+j+"\n"+strings.Join(all, "\n"))
-	}
-	return strings.Join(parts, "\n\n"), nil
 }
 
 // RerunFailed reruns the failed and cancelled jobs of a completed workflow run.

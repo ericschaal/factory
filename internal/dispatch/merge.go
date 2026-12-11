@@ -127,7 +127,7 @@ func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.Vi
 // mergedPRs are the factory's merge records in r, for pipeline.Trace; none
 // when the event log cannot be read, so no bug counts as an escape.
 func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
-	evs, err := events.Read(events.Path(r.Path))
+	evs, err := r.Log.Read()
 	if err != nil {
 		d.logf("%s: merge records: %v", r.Name, err)
 	}
