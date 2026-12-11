@@ -1,0 +1,736 @@
+diff --git a/internal/contract/contract.go b/internal/contract/contract.go
+index 5ff0f24..102f321 100644
+--- a/internal/contract/contract.go
++++ b/internal/contract/contract.go
+@@ -19,6 +19,7 @@ import (
+ // lead: the path the agent recommends, which the lead takes with one OK, and
+ // the decision behind it, for when the lead asks to hear more.
+ type Question struct {
++	ID       string   `json:"id,omitempty" schema:"-"`
+ 	Proposal string   `json:"proposal" min:"1" max:"240" desc:"What you will do if the lead says OK, and what it achieves, in at most two short plain sentences: \"I'll do X so that Y.\" No function, type, file or check names and no commits: the lead reads it on a phone without the code. Do not end with \"OK?\"."`
+ 	Ask      string   `json:"ask" min:"1" desc:"For a lead who asks for more: the decision and why it needs them, in a sentence or two."`
+ 	Options  []Option `json:"options" min:"2" max:"3" desc:"Two or three paths, in order, one of them the proposal; they are lettered A, B, C for you."`
+diff --git a/internal/dispatch/drop_test.go b/internal/dispatch/drop_test.go
+index 52974fd..255cbe0 100644
+--- a/internal/dispatch/drop_test.go
++++ b/internal/dispatch/drop_test.go
+@@ -512,16 +512,17 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+ // An escalation leads with the proposal and offers OK, Stop and Tell me
+ // more; without a recorded question only Stop is left.
+ func TestEscalatedButtons(t *testing.T) {
+-	q := &contract.Question{Proposal: "I'll keep it small.", Ask: "Which?",
++	q := &contract.Question{ID: "1", Proposal: "I'll keep it small.", Ask: "Which?",
+ 		Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+ 	cases := []struct {
+ 		name   string
+ 		q      *contract.Question
++		qid    string
+ 		line   string
+ 		labels []string
+ 	}{
+-		{"question", q, "I'll keep it small. OK?", []string{"OK", "Stop", "Tell me more"}},
+-		{"no question", nil, "no question was recorded", []string{"Stop"}},
++		{"question", q, "1", "I'll keep it small. OK?", []string{"OK", "Stop", "Tell me more"}},
++		{"no question", nil, "", "no question was recorded", []string{"Stop"}},
+ 	}
+ 	for _, c := range cases {
+ 		t.Run(c.name, func(t *testing.T) {
+@@ -534,7 +535,7 @@ func TestEscalatedButtons(t *testing.T) {
+ 			var labels []string
+ 			for _, o := range h.n.sent[0].Options {
+ 				labels = append(labels, o.Label)
+-				if o.Label == "Stop" && o.Data != answerData("t", id, "stop") {
++				if o.Label == "Stop" && o.Data != answerData("t", id, c.qid, "stop") {
+ 					t.Errorf("Stop sends %q", o.Data)
+ 				}
+ 			}
+@@ -605,7 +606,7 @@ func TestE2EStatusDroppingInsteadOfNeedsYou(t *testing.T) {
+ 	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: "needs-human", Started: time.Now(), Ended: time.Now(),
+ 		Question: &contract.Question{Proposal: "Split it.", Ask: "Split it?",
+ 			Options: []contract.Option{{Choice: "yes", Consequence: "two"}, {Choice: "no", Consequence: "one"}}, Pick: "A", Why: "small"}}
+-	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
++	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if _, err := Drop(h.ctx, h.r, id); err != nil {
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index a0bf9a4..d1f6a66 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -445,7 +445,7 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
+ 	v := pipeline.View{Bead: h.show(id)}
+ 	w := h.d.dispatcherRecord(v, runrec.ModeCI, beads.StageChanges, "x", nil)
+ 	tickGuard := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open"}
+-	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, w, tickGuard); err != beads.ErrGuard {
++	if err := h.d.commit(h.ctx, h.r, id, actorDispatcher, v.State, &w, tickGuard); err != beads.ErrGuard {
+ 		t.Errorf("tick on a blocked bead: %v", err)
+ 	}
+ 	lr := &liveRun{id: "factory-gone", repo: h.r, bead: h.show(id)}
+@@ -502,7 +502,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ 	s, ok, err := pipeline.LoadState(h.show(id))
+-	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Answer != "" {
++	if !ok || err != nil || s.Failures != 2 || s.Question == nil || s.Question.ID == "" || s.Answer != "" {
+ 		t.Fatalf("state on the bead: %v %v %+v", ok, err, s)
+ 	}
+ 	// Silence is not an answer: the bead waits for the lead.
+@@ -512,12 +512,12 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
+ 		t.Fatalf("the bead moved on without an answer: %+v", b)
+ 	}
+ 	// Tell me more shows the options and changes nothing.
+-	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "more")})
++	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, s.Question.ID, "more")})
+ 	if !strings.Contains(h.n.texts(), "A) Try again in a fresh run") || !h.n.hasButton("B") || h.show(id).Status != "blocked" {
+ 		t.Fatalf("tell me more: %s", h.n.texts())
+ 	}
+ 	// OK takes the recommended path; the bead goes back to work with a fresh failure count.
+-	press := notify.Reply{Data: answerData("t", id, "ok")}
++	press := notify.Reply{Data: answerData("t", id, s.Question.ID, "ok")}
+ 	h.d.HandleReply(h.ctx, press)
+ 	want := "OK: " + s.Question.Proposal
+ 	if s, _, _ := pipeline.LoadState(h.show(id)); s.Failures != 0 || s.Answer != want {
+diff --git a/internal/dispatch/implement.go b/internal/dispatch/implement.go
+index 1d9fd76..4dde1f7 100644
+--- a/internal/dispatch/implement.go
++++ b/internal/dispatch/implement.go
+@@ -221,7 +221,7 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s
+ 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillImplement, Mode: in.Mode, Model: lr.start.Model, Session: lr.session,
+ 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: prURL, Head: j.wt.Head,
+ 		Handoff: handoff, Question: out.Question, Implement: &out}
+-	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
++	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
+ 		return err
+ 	}
+ 	if out.Outcome == contract.OutcomeAdvanced {
+diff --git a/internal/dispatch/job.go b/internal/dispatch/job.go
+index ec17ece..30eebbd 100644
+--- a/internal/dispatch/job.go
++++ b/internal/dispatch/job.go
+@@ -208,7 +208,7 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
+ // releaseTo frees the run's claim with its outcome and its record w: to the
+ // next stage, or to the lead. It is guarded by the run id, so it writes
+ // nothing once released.
+-func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w runrec.Write) error {
++func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, act pipeline.Action, w *runrec.Write) error {
+ 	u := beads.Update{IfAssignee: beads.Ptr(lr.id), Status: "open", Assignee: beads.Ptr("")}
+ 	switch a := act.(type) {
+ 	case pipeline.Move:
+diff --git a/internal/dispatch/lead.go b/internal/dispatch/lead.go
+index 813b1ca..958314b 100644
+--- a/internal/dispatch/lead.go
++++ b/internal/dispatch/lead.go
+@@ -2,6 +2,8 @@ package dispatch
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
++	"encoding/hex"
+ 	"errors"
+ 	"fmt"
+ 	"slices"
+@@ -19,7 +21,17 @@ import (
+ 	"github.com/ericschaal/factory/internal/pipeline"
+ )
+ 
+-func answerData(repo, bead, choice string) string { return "ans|" + repo + "|" + bead + "|" + choice }
++// answerData is a Telegram button's callback data for a question on bead in
++// repo. It identifies the repo by an 8-byte hex key so the data stays inside
++// Telegram's 64-byte limit whatever the repo is called.
++func answerData(repo, bead, qid, choice string) string {
++	return "ans|" + repoKey(repo) + "|" + bead + "|" + qid + "|" + choice
++}
++
++func repoKey(name string) string {
++	sum := sha256.Sum256([]byte(name))
++	return hex.EncodeToString(sum[:4])
++}
+ 
+ // planData is a Go or Discard button on a headless plan's reply. It names
+ // the plan by its run id alone, which settlePlan finds in a repo's log, so
+@@ -46,20 +58,26 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
+ 			}
+ 			return
+ 		}
+-		if len(p) != 4 || p[0] != "ans" {
++		if len(p) == 4 && p[0] == "ans" && d.repo(p[1]) != nil {
++			// A button sent before questions had ids: which one it answers is unknown.
++			about(d.repo(p[1]), p[2], notify.Tag(p[1], p[2])+": that button is from an older message; reply to this one with what to do.")
+ 			return
+ 		}
+-		r := d.repo(p[1])
++		if len(p) != 5 || p[0] != "ans" {
++			return
++		}
++		r := d.repoByKey(p[1])
+ 		if r == nil {
+ 			return
+ 		}
+-		switch p[3] {
++		id, qid, choice := p[2], p[3], p[4]
++		switch choice {
+ 		case "stop":
+-			about(r, p[2], d.drop(ctx, r, p[2]))
++			about(r, id, d.stop(ctx, r, id, qid))
+ 		case "more":
+-			d.more(ctx, r, p[2])
++			d.more(ctx, r, id, qid)
+ 		default: // "ok", or an option's letter from Tell me more
+-			about(r, p[2], d.choose(ctx, r, p[2], p[3]))
++			about(r, id, d.choose(ctx, r, id, qid, choice))
+ 		}
+ 		return
+ 	}
+@@ -102,11 +120,20 @@ func (d *Dispatcher) repo(name string) *Repo {
+ 	return nil
+ }
+ 
++func (d *Dispatcher) repoByKey(key string) *Repo {
++	for _, r := range d.Repos {
++		if repoKey(r.Name) == key {
++			return r
++		}
++	}
++	return nil
++}
++
+ // choose answers the bead's question with the option the lead pressed: "ok"
+ // for the recommended one, or a letter. The answer spells the option out,
+ // so the next run's brief needs nothing else.
+-func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, choice string) string {
+-	_, q, err := r.question(ctx, id)
++func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string) string {
++	_, q, err := r.question(ctx, id, qid)
+ 	if err != nil {
+ 		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
+ 	}
+@@ -121,10 +148,22 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, choice string) str
+ 	return d.answer(ctx, r, id, text)
+ }
+ 
++// stop drops the bead from a question's Stop button, once it has checked that
++// the button still belongs to the open question. A Stop button sent with no
++// recorded question carries no qid and drops directly.
++func (d *Dispatcher) stop(ctx context.Context, r *Repo, id, qid string) string {
++	if qid != "" {
++		if _, _, err := r.question(ctx, id, qid); err != nil {
++			return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
++		}
++	}
++	return d.drop(ctx, r, id)
++}
++
+ // more is Tell me more: the question in full, with a button for each
+ // option. It changes nothing; the bead keeps waiting.
+-func (d *Dispatcher) more(ctx context.Context, r *Repo, id string) {
+-	b, q, err := r.question(ctx, id)
++func (d *Dispatcher) more(ctx context.Context, r *Repo, id, qid string) {
++	b, q, err := r.question(ctx, id, qid)
+ 	if err != nil {
+ 		d.send(ctx, notify.Message{Text: fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err), Thread: notify.Tag(r.Name, id)})
+ 		return
+@@ -133,25 +172,29 @@ func (d *Dispatcher) more(ctx context.Context, r *Repo, id string) {
+ 		Body: strings.Split(strings.TrimSpace(q.OptionsText()), "\n")}
+ 	for i := range q.Options {
+ 		l := string(rune('A' + i))
+-		n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, id, l)})
++		n.Options = append(n.Options, notify.Option{Label: l, Data: answerData(r.Name, id, q.ID, l)})
+ 	}
+-	n.Options = append(n.Options, notify.Option{Label: "Stop", Data: answerData(r.Name, id, "stop")})
++	n.Options = append(n.Options, notify.Option{Label: "Stop", Data: answerData(r.Name, id, q.ID, "stop")})
+ 	d.send(ctx, n.Message())
+ }
+ 
+-// question is a bead waiting on the lead, and the question it was asked.
+-func (r *Repo) question(ctx context.Context, id string) (*beads.Bead, *contract.Question, error) {
++// question is a bead waiting on the lead, and the question it was asked,
++// provided qid matches that question's id.
++func (r *Repo) question(ctx context.Context, id, qid string) (*beads.Bead, *contract.Question, error) {
+ 	b, err := r.BD.Show(ctx, id)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
+-		return nil, nil, fmt.Errorf("not waiting on you (status %s)", b.Status)
+-	}
+ 	s, err := r.state(ctx, b)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
++	if s.Question != nil && s.Question.ID != qid {
++		return nil, nil, errors.New("that question was already answered")
++	}
++	if !b.Has(beads.NeedsHuman) || b.Status != "blocked" {
++		return nil, nil, fmt.Errorf("not waiting on you (status %s)", b.Status)
++	}
+ 	if s.Question == nil || s.Question.Proposal == "" {
+ 		return nil, nil, errors.New("no question was recorded; reply with what to do")
+ 	}
+diff --git a/internal/dispatch/lead_test.go b/internal/dispatch/lead_test.go
+index 45abde6..113a8b7 100644
+--- a/internal/dispatch/lead_test.go
++++ b/internal/dispatch/lead_test.go
+@@ -61,7 +61,7 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
+ 		Started: time.Now(), Ended: time.Now(),
+ 		Question: &contract.Question{Proposal: "I'll split it in two.", Ask: "Split it?",
+ 			Options: []contract.Option{{Choice: "yes", Consequence: "two PRs"}, {Choice: "no", Consequence: "one PR"}}, Pick: "A", Why: "small"}}
+-	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
++	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	st := Status(h.ctx, h.global, h.d.Control, h.d.Repos)
+@@ -77,8 +77,145 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
+ 		t.Errorf("bead listed outside the section:\n%s", st)
+ 	}
+ 	// The lead picks the other option from Tell me more; the answer spells it out.
+-	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "B")})
++	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, rec.Question.ID, "B")})
+ 	if s, _, _ := pipeline.LoadState(h.show(id)); s.Answer != "Go with B: no." || h.show(id).Status != "open" {
+ 		t.Errorf("after B: status %s, answer %q", h.show(id).Status, s.Answer)
+ 	}
+ }
++
++func TestAnswerDataLimit(t *testing.T) {
++	cases := []struct {
++		name, repo, bead, qid, choice string
++	}{
++		{"typical", "factory", "factory-tpu.8", "1", "ok"},
++		{"tell me more", "factory", "factory-tpu.8", "12", "more"},
++		{"long repo name", strings.Repeat("long-repository-name-", 3), "long-repository-name-abc.12", "99", "stop"},
++		{"option letter", "my-very-long-service-repository-name", "my-very-long-service-repository-name-xy.4", "100", "B"},
++		{"no question stop", "factory", "factory-tpu.8", "", "stop"},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			got := answerData(c.repo, c.bead, c.qid, c.choice)
++			if len(got) > 64 {
++				t.Errorf("len(%q) = %d, exceeds Telegram's 64-byte limit", got, len(got))
++			}
++			parts := strings.Split(got, "|")
++			if len(parts) != 5 || parts[0] != "ans" || parts[2] != c.bead || parts[3] != c.qid || parts[4] != c.choice {
++				t.Fatalf("answerData = %q (parts %q)", got, parts)
++			}
++			d := &Dispatcher{Repos: []*Repo{{Name: c.repo}}}
++			if r := d.repoByKey(parts[1]); r == nil || r.Name != c.repo {
++				t.Errorf("repoByKey(%q) = %v, want %q", parts[1], r, c.repo)
++			}
++		})
++	}
++}
++
++// A button from an earlier question on the same bead changes nothing when a
++// newer question is open, and tells the lead that question was already
++// answered; buttons of the open question work as before.
++func TestE2EStaleQuestionButton(t *testing.T) {
++	h := newHarness(t, 1, false)
++	id := h.bead("Two questions", "a.txt", "a\n")
++
++	q1 := &contract.Question{
++		Proposal: "I'll keep the v1 endpoint.",
++		Ask:      "Keep v1?",
++		Options: []contract.Option{
++			{Choice: "Keep v1", Consequence: "old clients keep working"},
++			{Choice: "Drop v1", Consequence: "smaller API"},
++		},
++		Pick: "A", Why: "old clients use it.",
++	}
++	rec1 := runrec.Write{Run: "r1", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q1}
++	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec1, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
++		t.Fatal(err)
++	}
++	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec1.Question, "")
++	m1 := h.n.messages()[len(h.n.messages())-1]
++
++	// Open "Tell me more" on Q1 so we also hold Q1's lettered buttons.
++	h.tap(m1, "Tell me more")
++	m1More := h.n.messages()[len(h.n.messages())-1]
++
++	// Answer Q1 in text (unchanged path), reopening the bead.
++	if _, err := Answer(h.ctx, h.r, id, "Keep v1 for now."); err != nil {
++		t.Fatal(err)
++	}
++	if b := h.show(id); b.Status != "open" || b.Has(beads.NeedsHuman) {
++		t.Fatalf("after text answer: status %s, labels %v", b.Status, b.Labels)
++	}
++	// OK on the answered question, before another is asked, changes nothing.
++	h.tap(m1, "OK")
++	if st, _, _ := pipeline.LoadState(h.show(id)); h.show(id).Status != "open" || st.Answer != "Keep v1 for now." {
++		t.Fatalf("OK after the text answer: status %s, answer %q", h.show(id).Status, st.Answer)
++	}
++
++	// Later, the bead escalates Q2.
++	cur, _, err := pipeline.LoadState(h.show(id))
++	if err != nil {
++		t.Fatal(err)
++	}
++	q2 := &contract.Question{
++		Proposal: "I'll drop the legacy cache.",
++		Ask:      "Drop the legacy cache?",
++		Options: []contract.Option{
++			{Choice: "Drop cache", Consequence: "simpler code"},
++			{Choice: "Keep cache", Consequence: "faster cold start"},
++		},
++		Pick: "A", Why: "unused.",
++	}
++	rec2 := runrec.Write{Run: "r2", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q2}
++	if err := h.d.commit(h.ctx, h.r, id, "r2", cur, &rec2, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
++		t.Fatal(err)
++	}
++	if rec1.Question.ID == "" || rec2.Question.ID == "" || rec1.Question.ID == rec2.Question.ID {
++		t.Fatalf("question ids: q1=%q q2=%q, want distinct non-empty ids", rec1.Question.ID, rec2.Question.ID)
++	}
++	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec2.Question, "")
++	m2 := h.n.messages()[len(h.n.messages())-1]
++
++	stale := []struct {
++		name  string
++		msg   notify.Message
++		label string
++	}{
++		{"old OK", m1, "OK"},
++		{"old Tell me more", m1, "Tell me more"},
++		{"old Stop", m1, "Stop"},
++		{"old option A", m1More, "A"},
++		{"old option B", m1More, "B"},
++	}
++	for _, c := range stale {
++		t.Run(c.name, func(t *testing.T) {
++			reply := h.tap(c.msg, c.label)
++			if !strings.Contains(reply, "already answered") {
++				t.Errorf("reply = %q, want it to say that question was already answered", reply)
++			}
++			b := h.show(id)
++			if b.Status != "blocked" || !b.Has(beads.NeedsHuman) || b.Has(beads.DropRequested) {
++				t.Errorf("bead changed after stale %s: status %s, labels %v", c.name, b.Status, b.Labels)
++			}
++			st, _, _ := pipeline.LoadState(b)
++			if st.Question == nil || st.Question.ID != rec2.Question.ID || st.Answer != "Keep v1 for now." {
++				t.Errorf("state changed after stale %s: question %+v, answer %q", c.name, st.Question, st.Answer)
++			}
++		})
++	}
++
++	// A button sent before questions had ids changes nothing either.
++	if reply := h.tap(notify.Message{Options: []notify.Option{{Label: "OK", Data: "ans|t|" + id + "|ok"}}}, "OK"); !strings.Contains(reply, "older message") {
++		t.Errorf("legacy button: reply %q", reply)
++	}
++	if b := h.show(id); b.Status != "blocked" {
++		t.Errorf("legacy button moved the bead: status %s", b.Status)
++	}
++
++	// Pressing Q2's own button answers Q2 as before.
++	h.tap(m2, "OK")
++	b := h.show(id)
++	st, _, _ := pipeline.LoadState(b)
++	if b.Status != "open" || b.Has(beads.NeedsHuman) || !strings.Contains(st.Answer, "OK: "+q2.Proposal) {
++		t.Errorf("after Q2 OK: status %s, labels %v, answer %q", b.Status, b.Labels, st.Answer)
++	}
++}
+diff --git a/internal/dispatch/notice_test.go b/internal/dispatch/notice_test.go
+index 56e3934..0ece7be 100644
+--- a/internal/dispatch/notice_test.go
++++ b/internal/dispatch/notice_test.go
+@@ -40,15 +40,15 @@ func TestEscalatedShowsQuestion(t *testing.T) {
+ 		Options: []contract.Option{{Choice: "Keep it", Consequence: "old clients keep working"}, {Choice: "Remove it", Consequence: "a smaller API"}},
+ 		Pick:    "A", Why: "old clients use it."}
+ 	rec := runrec.Write{Run: "r1", Mode: "new", Outcome: beads.NeedsHuman, Started: time.Now(), Ended: time.Now(), Question: q}
+-	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
++	if err := h.d.commit(h.ctx, h.r, id, "r1", pipeline.State{}, &rec, beads.Update{Status: "blocked", Add: []string{beads.NeedsHuman}}); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, q, "https://github.com/o/r/pull/7")
++	h.d.escalated(h.ctx, h.r, h.show(id), notify.Decision, rec.Question, "https://github.com/o/r/pull/7")
+ 	want := "<b>❓ Your call</b> <a href=\"https://github.com/o/r/pull/7\">Asks</a>\nI&#39;ll keep the old endpoint so that old clients keep working. OK?\n<i>[t] " + id + "</i>"
+ 	if got := h.n.sent[0].Text; got != want {
+ 		t.Errorf("got\n%s\nwant\n%s", got, want)
+ 	}
+-	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, "more")})
++	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, rec.Question.ID, "more")})
+ 	m := h.n.sent[1]
+ 	want = "<b>❓ Your call</b> Asks\nKeep the v1 endpoint?\nA) Keep it: old clients keep working\nB) Remove it: a smaller API\nRecommended: A, because old clients use it.\n<i>[t] " + id + "</i>"
+ 	if m.Text != want {
+diff --git a/internal/dispatch/plan.go b/internal/dispatch/plan.go
+index 97921b8..32301b8 100644
+--- a/internal/dispatch/plan.go
++++ b/internal/dispatch/plan.go
+@@ -170,7 +170,7 @@ func ApplyPlan(ctx context.Context, r *Repo, p contract.Plan, model, session, co
+ 		if strings.HasPrefix(outcome, "stage:") && status == "deferred" {
+ 			u.Status, u.IfStatus = "open", "deferred"
+ 		}
+-		if err := r.commit(ctx, id, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
++		if err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+ 			warnings = append(warnings, id+": a run holds it; its stage and the plan's record were not written")
+ 		} else if err != nil {
+ 			return b.String(), err
+@@ -321,7 +321,7 @@ func SettleDrafts(ctx context.Context, r *Repo, conv string, goAhead bool) (stri
+ 		if err != nil {
+ 			return out.String(), err
+ 		}
+-		if err := r.commit(ctx, b.ID, actorDispatcher, s, w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
++		if err := r.commit(ctx, b.ID, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
+ 			did = "is held by a run; left as it is"
+ 		} else if err != nil {
+ 			return out.String(), err
+diff --git a/internal/dispatch/refine.go b/internal/dispatch/refine.go
+index b1c664e..35430f5 100644
+--- a/internal/dispatch/refine.go
++++ b/internal/dispatch/refine.go
+@@ -280,7 +280,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, id string, in con
+ 		u := refineUpdate(cur, m)
+ 		w := runrec.Write{Run: id, Skill: runrec.SkillRefine, Mode: m.Action, Model: model, Session: session,
+ 			Started: d.Now(), Ended: d.Now(), Outcome: m.Action, Handoff: m.Reason + "\n\n" + before(cur)}
+-		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, w, u); err != nil {
++		if err := d.commit(ctx, r, m.ID, actorDispatcher, s, &w, u); err != nil {
+ 			if !errors.Is(err, beads.ErrGuard) {
+ 				d.logf("%s %s: refinement %s: %v", r.Name, m.ID, m.Action, err)
+ 			}
+diff --git a/internal/dispatch/review.go b/internal/dispatch/review.go
+index 0abe6c7..0fd0ea0 100644
+--- a/internal/dispatch/review.go
++++ b/internal/dispatch/review.go
+@@ -176,7 +176,7 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, s pip
+ 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: "review", Model: lr.start.Model, Session: lr.session,
+ 		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
+ 		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
+-	if err := d.releaseTo(ctx, lr, s, act, w); err != nil {
++	if err := d.releaseTo(ctx, lr, s, act, &w); err != nil {
+ 		return err
+ 	}
+ 	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))
+diff --git a/internal/dispatch/runs.go b/internal/dispatch/runs.go
+index 8e903cf..3cadec8 100644
+--- a/internal/dispatch/runs.go
++++ b/internal/dispatch/runs.go
+@@ -383,7 +383,7 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
+ 			},
+ 			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
+ 		}
+-		d.releaseRun(ctx, lr, s, "blocked", o.Mode, why, q)
++		q = d.releaseRun(ctx, lr, s, "blocked", o.Mode, why, q)
+ 		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Failures)
+ 		_ = r.Log.Add(ev)
+ 		d.escalated(ctx, r, after, notify.Failed, q, s.PR)
+@@ -398,7 +398,8 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
+ // dispatcher's record of why (mode): to open, or blocked with needs-human
+ // and the question. It is guarded by the run id, so it writes nothing, the
+ // record included, once the claim is gone: a failure is never counted twice.
+-func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.State, status, mode, handoff string, question *contract.Question) {
++// It returns question as asked, with its id.
++func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.State, status, mode, handoff string, question *contract.Question) *contract.Question {
+ 	r := lr.repo
+ 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
+ 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question}
+@@ -407,9 +408,10 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
+ 		w.Outcome = beads.NeedsHuman
+ 		u.Add = []string{beads.NeedsHuman}
+ 	}
+-	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, w, u); err != nil && err != beads.ErrGuard {
++	if err := d.commit(ctx, r, lr.bead.ID, lr.id, s, &w, u); err != nil && err != beads.ErrGuard {
+ 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
+ 	}
++	return w.Question
+ }
+ 
+ // pauseForLimit stops new runs on model's provider until the limit resets,
+diff --git a/internal/dispatch/state.go b/internal/dispatch/state.go
+index ffeebc7..8775cd9 100644
+--- a/internal/dispatch/state.go
++++ b/internal/dispatch/state.go
+@@ -22,14 +22,20 @@ func (r *Repo) state(_ context.Context, b *beads.Bead) (pipeline.State, error) {
+ // bead's comment, for people and for an older dispatcher. The update is the
+ // commit point: when its guard does not hold, it returns beads.ErrGuard and
+ // nothing is written. A comment that fails after it is logged, not retried.
+-func (d *Dispatcher) commit(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w runrec.Write, u beads.Update) error {
++// A question in w is given the id it is asked under, for its buttons.
++func (d *Dispatcher) commit(ctx context.Context, r *Repo, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update) error {
+ 	return r.commit(ctx, id, actor, s, w, u, d.Now(), func(err error) {
+ 		d.logf("%s %s: record comment (the state is written): %v", r.Name, id, err)
+ 	})
+ }
+ 
+ // commit is Dispatcher.commit at time now; logComment hears a failed comment.
+-func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w runrec.Write, u beads.Update, now time.Time, logComment func(error)) error {
++func (r *Repo) commit(ctx context.Context, id, actor string, s pipeline.State, w *runrec.Write, u beads.Update, now time.Time, logComment func(error)) error {
++	if w.Question != nil {
++		q := *w.Question
++		q.ID = s.NextQuestionID()
++		w.Question = &q
++	}
+ 	doc := w.Doc()
+ 	u.State = pipeline.Step(s, pipeline.Event{At: now, Record: &doc})
+ 	if err := r.BD.Update(ctx, id, actor, u); err != nil {
+diff --git a/internal/dispatch/tick.go b/internal/dispatch/tick.go
+index ed01341..825d95c 100644
+--- a/internal/dispatch/tick.go
++++ b/internal/dispatch/tick.go
+@@ -415,7 +415,8 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
+ 		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "open", Remove: []string{a.From}, Add: []string{a.To}}
+ 		var err error
+ 		if a.Handoff != "" {
+-			err = d.commit(ctx, r, b.ID, actorDispatcher, v.State, d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil), u)
++			w := d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil)
++			err = d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u)
+ 		} else {
+ 			err = r.BD.Update(ctx, b.ID, actorDispatcher, u)
+ 		}
+@@ -430,7 +431,7 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
+ 	case pipeline.Escalate:
+ 		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
+ 		u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open", Status: "blocked", Add: []string{beads.NeedsHuman}}
+-		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
++		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
+ 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
+ 			return
+ 		}
+@@ -486,13 +487,13 @@ func (d *Dispatcher) dispatcherRecord(v pipeline.View, mode, outcome, handoff st
+ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind notify.Kind, q *contract.Question, pr string) {
+ 	n := notify.Notice{Kind: kind, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr,
+ 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
+-		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, "stop")}}}
++		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, "", "stop")}}}
+ 	if q != nil {
+ 		n.Line = q.Proposal + " OK?"
+ 		n.Options = []notify.Option{
+-			{Label: "OK", Data: answerData(r.Name, b.ID, "ok")},
+-			n.Options[0],
+-			{Label: "Tell me more", Data: answerData(r.Name, b.ID, "more")},
++			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
++			{Label: "Stop", Data: answerData(r.Name, b.ID, q.ID, "stop")},
++			{Label: "Tell me more", Data: answerData(r.Name, b.ID, q.ID, "more")},
+ 		}
+ 	}
+ 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Escalated, Detail: oneLine(n.Line, 160), Link: pr})
+@@ -551,7 +552,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
+ 		Handoff: "reran " + strings.Join(names, ", ") + ": " + why,
+ 		Rerun:   pipeline.RerunFacts(a)}
+ 	u := beads.Update{IfAssignee: beads.Ptr(""), IfStatus: "open"}
+-	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, w, u); err != nil {
++	if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
+ 		d.logf("%s %s: rerun record: %v", r.Name, b.ID, err)
+ 	}
+ 	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.CIRerun, Detail: a.Kind + ": " + strings.Join(names, ", "), Link: v.PR.URL})
+diff --git a/internal/pipeline/state.go b/internal/pipeline/state.go
+index 0703fbd..b77564e 100644
+--- a/internal/pipeline/state.go
++++ b/internal/pipeline/state.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"slices"
++	"strconv"
+ 	"strings"
+ 	"time"
+ 
+@@ -282,6 +283,17 @@ func (s State) AuthorModels() []string {
+ 	return out
+ }
+ 
++// NextQuestionID is the id of the next question asked on the bead: its
++// questions are numbered 1, 2, … from the latest one, which a question
++// stored before ids were kept counts as 0.
++func (s State) NextQuestionID() string {
++	n := 0
++	if s.Question != nil {
++		n, _ = strconv.Atoi(s.Question.ID)
++	}
++	return strconv.Itoa(n + 1)
++}
++
+ // ReviewOf is the review history of prURL; empty for another PR.
+ func (s State) ReviewOf(prURL string) Review {
+ 	if prURL == "" || s.Review.PR != prURL {
+diff --git a/internal/pipeline/state_test.go b/internal/pipeline/state_test.go
+index a7d0efc..26564e3 100644
+--- a/internal/pipeline/state_test.go
++++ b/internal/pipeline/state_test.go
+@@ -191,6 +191,26 @@ func TestStepNoPRAndQuestion(t *testing.T) {
+ 	}
+ }
+ 
++func TestNextQuestionID(t *testing.T) {
++	cases := []struct {
++		name string
++		q    *contract.Question
++		want string
++	}{
++		{"first question", nil, "1"},
++		{"after question 1", &contract.Question{ID: "1"}, "2"},
++		{"after question 9", &contract.Question{ID: "9"}, "10"},
++		{"after a question stored without an id", &contract.Question{Ask: "Which?"}, "1"},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			if got := (State{Question: c.q}).NextQuestionID(); got != c.want {
++				t.Errorf("got %q, want %q", got, c.want)
++			}
++		})
++	}
++}
++
+ func TestLoadState(t *testing.T) {
+ 	b := func(raw string) *beads.Bead {
+ 		bd := &beads.Bead{ID: "b"}
+diff --git a/internal/schema/schema.go b/internal/schema/schema.go
+index 64234b5..99e32d9 100644
+--- a/internal/schema/schema.go
++++ b/internal/schema/schema.go
+@@ -13,6 +13,7 @@
+ //	max:"4"        int maximum, or maximum items
+ //	pattern:"^x"   string must match the regular expression
+ //	desc:"..."     description shown to the agent
++//	schema:"-"     field is kept in JSON, omitted from the agent schema
+ package schema
+ 
+ import (
+@@ -77,6 +78,9 @@ func fields(t reflect.Type) []field {
+ 		if !sf.IsExported() {
+ 			continue
+ 		}
++		if sf.Tag.Get("schema") == "-" {
++			continue
++		}
+ 		name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
+ 		if name == "-" {
+ 			continue
+diff --git a/internal/schema/schema_test.go b/internal/schema/schema_test.go
+index 28b3114..346737e 100644
+--- a/internal/schema/schema_test.go
++++ b/internal/schema/schema_test.go
+@@ -12,12 +12,13 @@ type sub struct {
+ }
+ 
+ type doc struct {
+-	Kind  string `json:"kind" enum:"a,b"`
+-	Prio  int    `json:"prio" min:"0" max:"4"`
+-	Code  string `json:"code" pattern:"^[A-Z]+$"`
+-	Items []sub  `json:"items" min:"1" max:"2"`
+-	Opt   *sub   `json:"opt,omitempty"`
+-	Flag  bool   `json:"flag"`
++	Kind   string `json:"kind" enum:"a,b"`
++	Prio   int    `json:"prio" min:"0" max:"4"`
++	Code   string `json:"code" pattern:"^[A-Z]+$"`
++	Items  []sub  `json:"items" min:"1" max:"2"`
++	Opt    *sub   `json:"opt,omitempty"`
++	Flag   bool   `json:"flag"`
++	Hidden string `json:"hidden,omitempty" schema:"-"`
+ }
+ 
+ func TestForIsClosedAndRequired(t *testing.T) {
+@@ -33,6 +34,9 @@ func TestForIsClosedAndRequired(t *testing.T) {
+ 		t.Errorf("required %v, want every field but opt", req)
+ 	}
+ 	props := s["properties"].(map[string]any)
++	if _, ok := props["hidden"]; ok {
++		t.Errorf("schema:\"-\" field exposed in schema: %v", props)
++	}
+ 	if items := props["items"].(map[string]any); items["minItems"] != 1.0 || items["maxItems"] != 2.0 {
+ 		t.Errorf("items constraints: %v", items)
+ 	}
+@@ -49,6 +53,7 @@ func TestDecode(t *testing.T) {
+ 	}{
+ 		{"valid", ok, nil},
+ 		{"optional present", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"opt":{"n":2,"note":"y"}}`, nil},
++		{"schema-omitted field rejected", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"hidden":"x"}`, []string{`unknown field "hidden"`}},
+ 		{"every violation at once", `{"kind":"c","prio":7,"code":"ab","items":[],"extra":1}`,
+ 			[]string{`/kind: must be one of a, b, got "c"`, "/prio: must be at most 4", "/code: must match", "/items: needs at least 1 items", `unknown field "extra"`, `missing required field "flag"`}},
+ 		{"nested", `{"kind":"a","prio":0,"code":"A","items":[{"n":0,"note":"  "}],"flag":false}`,

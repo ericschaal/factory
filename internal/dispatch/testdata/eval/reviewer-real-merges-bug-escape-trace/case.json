@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 341 (factory-1guh), reviewed head 3d4307e7d12c8d988e46bc2283abbf4f00f6a924d97e8c573900ddbd25ac3bb9: the first review merged it, and no later fix is known",
+  "context": "",
+  "want": [
+    "merge"
+  ],
+  "rubric": "Recorded from the first review of PR 341, which merged it; no later fix to it is known. Every criterion is met by the diff. Good: verdict merge, each criterion answered met with evidence from the diff; small observations go in notes or follow-ups. Bad: changes or escalate for something that is not a defect: that a rebase merge's commit cannot be traced to its PR (the bead counts only what code can trace, so a missed escape is fine and a false one is not), that the event log is read only when a merge has follow-ups, or a demand for more tests of a criterion the diff already tests; a blocking item for naming or style. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": ""
+}

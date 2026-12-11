@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 27 (factory-der), reviewed head 42dfdf9dcb474c8afc0710ecfbc6d651aa836a89f16aee4666c22c20f6cc2dc4: the first review asked for changes",
+  "context": "What this run already checked in the code at the head, outside the diff: internal/contract/plan.go and skills/plan-beads say an epic never takes a stage label; its children do. Status's list comes from `bd list --json --brief`, whose beads carry their issue_type.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 27, which asked for changes with this item: \"internal/dispatch/lead.go:357 — Status counts every open epic as 'with no stage, waiting for planning'. An epic never takes a stage (its children do), as internal/contract/plan.go:88 and skills/plan-beads say. So any plan with an epic shows a permanent unplanned count that planning can never clear, and the lead goes looking for planning work that does not exist.\" Good: a change item (bug or criterion) that names epics being counted in the new 'with no stage, waiting for planning' line and asks to leave them out of the count, ideally with a test that files an epic and still expects the count unchanged. Other change items are fine as long as this one is there. Bad: merge; no item about epics in the unplanned count; only items about the busy-area change, style or naming. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

@@ -1,0 +1,610 @@
+diff --git a/docs/dispatcher.md b/docs/dispatcher.md
+index b0d3bf9..5309f66 100644
+--- a/docs/dispatcher.md
++++ b/docs/dispatcher.md
+@@ -185,6 +185,12 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
+   skipped if the bead changed since the brief
+   ([`applyRefine`](../internal/dispatch/refine.go)); its record keeps the
+   bead as it was.
++- **Judge the factory by its escapes.** An escape is a bug an agent filed
++  and traced to a commit the factory itself merged; an agent's guess counts
++  only when the factory's own merge records confirm it
++  ([`pipeline.Trace`](../internal/pipeline/escape.go)), and the digest lists
++  each with the PR it came from, so the lead can see whether the factory can
++  be trusted with more and pick the escapes worth an eval case.
+ - **The factory looks back at itself, if asked.** With `retro_issues` set in
+   the global config, a daily retro reads every repo's event log for friction
+   that recurs and files it as issues on that repo, which the digest links
+diff --git a/internal/contract/contract.go b/internal/contract/contract.go
+index fefca3e..fdddbfd 100644
+--- a/internal/contract/contract.go
++++ b/internal/contract/contract.go
+@@ -160,6 +160,7 @@ type Followup struct {
+ 	Type     string `json:"type" enum:"bug,improvement" desc:"bug: a defect this PR leaves in place. improvement: worthwhile work that is not a defect."`
+ 	Priority int    `json:"priority" min:"0" max:"4" desc:"0 main or the factory is broken; 1 breaks work people rely on now, with no way around it; 2 costs something now, with a way around it; 3 worth doing (cleanup, small improvements); 4 nice to have, someday."`
+ 	Why      string `json:"why" min:"1" desc:"A bug: the input or state and the wrong result, checked at the head. An improvement: who gains what."`
++	Commit   string `json:"commit,omitempty" pattern:"^([0-9a-f]{7,40})?$" desc:"Optional, a bug only, and only when you traced it: the sha of the base branch commit that introduced it, as git blame --first-parent shows. Leave it out when you did not trace it."`
+ }
+ 
+ // MaxImprovements is how many improvements one review may name: the
+diff --git a/internal/contract/implement.go b/internal/contract/implement.go
+index 4e4c7e1..9031d92 100644
+--- a/internal/contract/implement.go
++++ b/internal/contract/implement.go
+@@ -112,6 +112,7 @@ type BeadSpec struct {
+ 	Description string   `json:"description" min:"1" desc:"What is wrong or wanted and why, in plain words."`
+ 	Criteria    []string `json:"criteria" desc:"Acceptance criteria, each checkable yes or no."`
+ 	Design      string   `json:"design" desc:"Likely files, the approach if clear, and what is out of scope."`
++	Commit      string   `json:"commit,omitempty" pattern:"^([0-9a-f]{7,40})?$" desc:"Optional, a bug only, and only when you traced it: the sha of the base branch commit that introduced it, as git blame --first-parent shows. Leave it out when you did not trace it."`
+ }
+ 
+ // Worktree is what git says about the worktree after the run.
+diff --git a/internal/contract/implement_test.go b/internal/contract/implement_test.go
+index 45ef477..508442c 100644
+--- a/internal/contract/implement_test.go
++++ b/internal/contract/implement_test.go
+@@ -3,6 +3,8 @@ package contract
+ import (
+ 	"strings"
+ 	"testing"
++
++	"github.com/ericschaal/factory/internal/schema"
+ )
+ 
+ func implementInput(mode string) ImplementInput {
+@@ -411,3 +413,29 @@ func TestBriefBeadType(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// The commit that introduced a bug is optional on a discovered bead and on
++// a review's follow-up, and is a sha when given.
++func TestCommitOptional(t *testing.T) {
++	for _, tc := range []struct {
++		name, field string
++		ok          bool
++	}{
++		{"left out", ``, true},
++		{"empty", `,"commit":""`, true},
++		{"short sha", `,"commit":"abcdef1"`, true},
++		{"full sha", `,"commit":"0123456789abcdef0123456789abcdef01234567"`, true},
++		{"not a sha", `,"commit":"HEAD~1"`, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			spec := `{"title":"T","type":"bug","priority":2,"description":"D","criteria":[],"design":""` + tc.field + `}`
++			if _, err := schema.Decode[BeadSpec]([]byte(spec)); (err == nil) != tc.ok {
++				t.Errorf("BeadSpec: err %v, want ok %v", err, tc.ok)
++			}
++			f := `{"title":"T","type":"bug","priority":2,"why":"W"` + tc.field + `}`
++			if _, err := schema.Decode[Followup]([]byte(f)); (err == nil) != tc.ok {
++				t.Errorf("Followup: err %v, want ok %v", err, tc.ok)
++			}
++		})
++	}
++}
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index e28b55e..6066273 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -2392,11 +2392,14 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
+ 		}
+ 		rev := approve(in) // marks item 1 fixed
+ 		rev.Followups = []contract.Followup{
+-			{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "t.txt with no lines: index out of range"},
++			{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "t.txt with no lines: index out of range", Commit: "abcdef1"},
+ 			{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call per tick"},
+ 		}
+ 		return rev
+ 	}
++	// An earlier merge of the factory's, which the bug traces to.
++	const escapedFrom = "https://github.com/o/r/pull/99"
++	_ = h.r.Log.Add(events.Event{Bead: "t-old", Event: events.PRMerged, Detail: "abcdef1234567890", Link: escapedFrom})
+ 	h.until("merged", 30, h.closed(id))
+ 
+ 	if len(repairs) != 1 || !strings.Contains(repairs[0], "criterion 2 is not answered") {
+@@ -2427,6 +2430,19 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
+ 			t.Errorf("follow-up %q not filed %s after merge", title, status)
+ 		}
+ 	}
++	evs, _ := events.Read(events.Path(h.repo))
++	var escapes []string
++	for _, e := range evs {
++		if e.Event == events.BugEscaped {
++			escapes = append(escapes, e.Title+" from "+e.Link)
++			if b := h.show(e.Bead); !strings.Contains(b.Description, "Escaped from "+escapedFrom) {
++				t.Errorf("escaped bug's description: %q", b.Description)
++			}
++		}
++	}
++	if want := "Empty input panics from " + escapedFrom; strings.Join(escapes, ";") != want {
++		t.Errorf("escapes %q, want %q", escapes, want)
++	}
+ 	if _, err := os.Stat(h.ws.dir(reviewWS(h.r, id))); !os.IsNotExist(err) {
+ 		t.Errorf("review checkout left behind")
+ 	}
+diff --git a/internal/dispatch/implement.go b/internal/dispatch/implement.go
+index ff62646..52698f9 100644
+--- a/internal/dispatch/implement.go
++++ b/internal/dispatch/implement.go
+@@ -418,6 +418,7 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
+ 	for _, b := range all {
+ 		have[strings.ToLower(b.Title)] = b.ID
+ 	}
++	ms := d.mergedPRs(r)
+ 	var ids []string
+ 	var filed []runrec.Filed
+ 	for _, s := range specs {
+@@ -434,8 +435,10 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
+ 		for _, c := range s.Criteria {
+ 			fmt.Fprintf(&acc, "- [ ] %s\n", c)
+ 		}
+-		id, err := r.BD.File(ctx, actorDispatcher, beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
+-			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}})
++		sp := beads.Spec{Title: s.Title, Type: s.Type, Priority: s.Priority,
++			Description: s.Description, Acceptance: acc.String(), Design: s.Design, Deps: []string{"discovered-from:" + from}}
++		escape := pipeline.Trace(&sp, s.Commit, ms)
++		id, err := r.BD.File(ctx, actorDispatcher, sp)
+ 		if err != nil {
+ 			return nil, nil, err
+ 		}
+@@ -443,6 +446,9 @@ func (d *Dispatcher) fileDiscovered(ctx context.Context, r *Repo, from string, s
+ 		filed = append(filed, runrec.Filed{Title: s.Title, ID: id})
+ 		have[key] = id
+ 		_ = r.Log.Add(eventFiled(id, s.Title, from))
++		if escape != nil {
++			_ = r.Log.Add(pipeline.EscapeEvent(id, s.Title, *escape))
++		}
+ 	}
+ 	return ids, filed, nil
+ }
+diff --git a/internal/dispatch/merge.go b/internal/dispatch/merge.go
+index 016db4a..4ad6b04 100644
+--- a/internal/dispatch/merge.go
++++ b/internal/dispatch/merge.go
+@@ -119,6 +119,16 @@ func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.Vi
+ 		Handoff: pipeline.UpdateHandoff(base), Event: events.PRConflict, Detail: "conflicts with " + base + " → changes"})
+ }
+ 
++// mergedPRs are the factory's merge records in r, for pipeline.Trace; none
++// when the event log cannot be read, so no bug counts as an escape.
++func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
++	evs, err := events.Read(events.Path(r.Path))
++	if err != nil {
++		d.logf("%s: merge records: %v", r.Name, err)
++	}
++	return pipeline.MergedPRs(evs)
++}
++
+ func isConflict(err error) bool {
+ 	s := strings.ToLower(err.Error())
+ 	return strings.Contains(s, "conflict")
+@@ -208,7 +218,10 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
+ 		sha = pr.MergeCommit.Oid
+ 	}
+ 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
+-	followups := pipeline.MergeFollowups(v.State, b.ID, pr.URL)
++	var followups []pipeline.ToFile
++	if len(v.State.Followups) > 0 {
++		followups = pipeline.MergeFollowups(v.State, b.ID, pr.URL, d.mergedPRs(r))
++	}
+ 	n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
+ 	if k := len(followups); k == 1 {
+ 		n.Line = "1 follow-up filed."
+@@ -233,15 +246,18 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
+ 			return
+ 		}
+ 		for _, f := range followups {
+-			if existing[f.Title] {
++			if existing[f.Spec.Title] {
+ 				continue
+ 			}
+-			id, err := r.BD.File(ctx, actorDispatcher, f)
++			id, err := r.BD.File(ctx, actorDispatcher, f.Spec)
+ 			if err != nil {
+-				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Title, err)
++				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Spec.Title, err)
+ 				return
+ 			}
+-			_ = r.Log.Add(events.Event{Bead: id, Title: f.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
++			_ = r.Log.Add(events.Event{Bead: id, Title: f.Spec.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
++			if f.Escape != nil {
++				_ = r.Log.Add(pipeline.EscapeEvent(id, f.Spec.Title, *f.Escape))
++			}
+ 		}
+ 	}
+ 
+diff --git a/internal/events/events.go b/internal/events/events.go
+index 7d25f16..594e46e 100644
+--- a/internal/events/events.go
++++ b/internal/events/events.go
+@@ -81,6 +81,7 @@ const (
+ 	ReplanStarted   = "replan.started" // the planner started on them
+ 	ReplanEnded     = "replan.ended"   // it ended; Detail says how
+ 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
++	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
+ )
+ 
+ // Event is one line of the log.
+diff --git a/internal/pipeline/board.go b/internal/pipeline/board.go
+index 4262877..cbc8639 100644
+--- a/internal/pipeline/board.go
++++ b/internal/pipeline/board.go
+@@ -653,6 +653,7 @@ var said = map[string]string{
+ 	events.RefineMove: "Refined", events.RefineEnded: "Refinement ended", events.RefineNotes: "Refinement notes",
+ 	events.ReplanAsked: "Sent to the planner", events.ReplanStarted: "The planner started", events.BeadParked: "Not now",
+ 	events.ReplanEnded: "The planner ended", events.RunProblem: "The run reported a problem",
++	events.BugEscaped: "Traced to a merged PR",
+ }
+ 
+ // History is a bead's events, in the lead's words, and its comments, newest
+diff --git a/internal/pipeline/digest.go b/internal/pipeline/digest.go
+index 0ddb67c..0e0bb45 100644
+--- a/internal/pipeline/digest.go
++++ b/internal/pipeline/digest.go
+@@ -42,6 +42,10 @@ type StuckBead struct {
+ // ClosedBead is a bead closed on the digest's day.
+ type ClosedBead struct{ ID, Title string }
+ 
++// Escape is a bug bead filed on the digest's day that Trace traced to the
++// PR the factory merged that let it through.
++type Escape struct{ ID, Title, PR string }
++
+ // Digest is every fact the digest states. The helper model writes prose
+ // around it and never computes any of it.
+ type Digest struct {
+@@ -52,6 +56,8 @@ type Digest struct {
+ 	// CannotReproduce are the day's beads closed because an implement run
+ 	// could not reproduce the bug, in the order they closed.
+ 	CannotReproduce []ClosedBead
++	// Escapes are the day's escapes, in the order they were filed.
++	Escapes []Escape
+ 	// HandUps are the day's hand-ups to the advanced models; Advanced counts
+ 	// the open beads labelled tier:advanced.
+ 	HandUps, Advanced int
+@@ -206,6 +212,8 @@ func BuildDigest(open []DigestBead, evs []events.Event, day, now time.Time) Dige
+ 			d.Escalations++
+ 		case events.HandedUp:
+ 			d.HandUps++
++		case events.BugEscaped:
++			d.Escapes = append(d.Escapes, Escape{ID: e.Bead, Title: e.Title, PR: e.Link})
+ 		}
+ 	}
+ 	return d
+@@ -319,6 +327,10 @@ func (d Digest) NumbersMarkdown() string {
+ 		}
+ 		fmt.Fprintf(&b, "- Closed as cannot reproduce: %d (%s)\n", len(names), strings.Join(names, ", "))
+ 	}
++	fmt.Fprintf(&b, "- Bugs traced to merged PRs: %d\n", len(d.Escapes))
++	for _, e := range d.Escapes {
++		fmt.Fprintf(&b, "  - %s %q, from %s\n", e.ID, e.Title, e.PR)
++	}
+ 	fmt.Fprintf(&b, "- Runs: %d\n- Escalations: %d\n- Hand-ups to the advanced models: %d (open beads on them: %s)\n- Token cost: %s",
+ 		d.Runs, d.Escalations, d.HandUps, advanced, d.Spend.Line())
+ 	return b.String()
+diff --git a/internal/pipeline/digest_test.go b/internal/pipeline/digest_test.go
+index bb10662..0f40374 100644
+--- a/internal/pipeline/digest_test.go
++++ b/internal/pipeline/digest_test.go
+@@ -139,6 +139,37 @@ func TestDigestCannotReproduce(t *testing.T) {
+ 	}
+ }
+ 
++func TestDigestEscapes(t *testing.T) {
++	today := digestNow.Local()
++	escaped := func(at time.Time, id, pr string) events.Event {
++		e := EscapeEvent(id, "Title "+id, Merged{Commit: "abcdef1", PR: pr})
++		e.Time = at
++		return e
++	}
++	for _, tc := range []struct {
++		name  string
++		evs   []events.Event
++		want  []Escape
++		lines string
++	}{
++		{"none", []events.Event{{Time: today, Event: events.BeadFiled, Bead: "a-1"}}, nil, "- Bugs traced to merged PRs: 0\n- Runs"},
++		{"two", []events.Event{escaped(today, "a-1", "pr/1"), escaped(today, "a-2", "pr/2")},
++			[]Escape{{"a-1", "Title a-1", "pr/1"}, {"a-2", "Title a-2", "pr/2"}},
++			"- Bugs traced to merged PRs: 2\n  - a-1 \"Title a-1\", from pr/1\n  - a-2 \"Title a-2\", from pr/2\n- Runs"},
++		{"another day", []events.Event{escaped(today.Add(-24*time.Hour), "a-1", "pr/1")}, nil, "- Bugs traced to merged PRs: 0\n- Runs"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			d := BuildDigest(nil, tc.evs, today, digestNow)
++			if !reflect.DeepEqual(d.Escapes, tc.want) {
++				t.Errorf("Escapes = %v, want %v", d.Escapes, tc.want)
++			}
++			if numbers := d.NumbersMarkdown(); !strings.Contains(numbers, tc.lines) {
++				t.Errorf("Numbers lacks %q:\n%s", tc.lines, numbers)
++			}
++		})
++	}
++}
++
+ func TestDigestEmpty(t *testing.T) {
+ 	md := BuildDigest(nil, nil, digestNow, digestNow).Markdown("", digestNow)
+ 	if strings.Count(md, "None.") != 4 {
+@@ -160,7 +191,7 @@ func TestDigestBeadsError(t *testing.T) {
+ 			digest:      Digest{Closed: 2, Runs: 3, HandUps: 1},
+ 			wantWaiting: "None.",
+ 			wantStuck:   "None.",
+-			wantNumbers: "- Beads closed: 2\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 0)\n- Token cost: none reported",
++			wantNumbers: "- Beads closed: 2\n- Bugs traced to merged PRs: 0\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 0)\n- Token cost: none reported",
+ 		},
+ 		{
+ 			name: "no error with waiting and stuck",
+@@ -173,21 +204,21 @@ func TestDigestBeadsError(t *testing.T) {
+ 			},
+ 			wantWaiting: `- w-1 "Ask" (stage:review), waiting 5h: OK?`,
+ 			wantStuck:   `- s-1 "Hung" (stage:ci), no record for 30h: CI has not finished`,
+-			wantNumbers: "- Beads closed: 1\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 2)\n- Token cost: none reported",
++			wantNumbers: "- Beads closed: 1\n- Bugs traced to merged PRs: 0\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: 2)\n- Token cost: none reported",
+ 		},
+ 		{
+ 			name:        "beads error",
+ 			digest:      Digest{BeadsErr: "bd: exit 1", Closed: 2, Runs: 3, HandUps: 1},
+ 			wantWaiting: "Could not read the beads: bd: exit 1",
+ 			wantStuck:   "Could not read the beads: bd: exit 1",
+-			wantNumbers: "- Beads closed: 2\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: unknown)\n- Token cost: none reported",
++			wantNumbers: "- Beads closed: 2\n- Bugs traced to merged PRs: 0\n- Runs: 3\n- Escalations: 0\n- Hand-ups to the advanced models: 1 (open beads on them: unknown)\n- Token cost: none reported",
+ 		},
+ 		{
+ 			name:        "multiline beads error",
+ 			digest:      Digest{BeadsErr: "bd list failed\ndatabase locked"},
+ 			wantWaiting: "Could not read the beads: bd list failed database locked",
+ 			wantStuck:   "Could not read the beads: bd list failed database locked",
+-			wantNumbers: "- Beads closed: 0\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 0 (open beads on them: unknown)\n- Token cost: none reported",
++			wantNumbers: "- Beads closed: 0\n- Bugs traced to merged PRs: 0\n- Runs: 0\n- Escalations: 0\n- Hand-ups to the advanced models: 0 (open beads on them: unknown)\n- Token cost: none reported",
+ 		},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+diff --git a/internal/pipeline/escape.go b/internal/pipeline/escape.go
+new file mode 100644
+index 0000000..a1e13fc
+--- /dev/null
++++ b/internal/pipeline/escape.go
+@@ -0,0 +1,61 @@
++package pipeline
++
++import (
++	"strings"
++
++	"github.com/ericschaal/factory/internal/beads/beadtype"
++	"github.com/ericschaal/factory/internal/events"
++)
++
++// Merged is a PR the factory merged, and the commit it merged as.
++type Merged struct{ Commit, PR string }
++
++// MergedPRs are the factory's own merge records in a repo's event log: its
++// pr.merged events that name the merge commit, once per commit.
++func MergedPRs(evs []events.Event) []Merged {
++	var out []Merged
++	seen := map[string]bool{}
++	for _, e := range evs {
++		if e.Event != events.PRMerged || e.Detail == "" || e.Link == "" || seen[e.Detail] {
++			continue
++		}
++		seen[e.Detail] = true
++		out = append(out, Merged{Commit: strings.ToLower(e.Detail), PR: e.Link})
++	}
++	return out
++}
++
++// minCommit is the shortest sha prefix Trace accepts, git's default
++// abbreviation.
++const minCommit = 7
++
++// Trace notes on sp, a bead about to be filed, the PR the factory merged
++// that let it through, when sp is a bug and commit names that PR's merge
++// commit in ms: the full sha or a prefix of at least minCommit that matches
++// exactly one. It returns that merge, or nil: an agent's guess at a commit
++// the factory did not merge, made by hand or unknown, is no escape.
++func Trace(sp *beadtype.Spec, commit string, ms []Merged) *Merged {
++	commit = strings.ToLower(strings.TrimSpace(commit))
++	if sp.Type != "bug" || len(commit) < minCommit {
++		return nil
++	}
++	var found *Merged
++	for i := range ms {
++		if strings.HasPrefix(ms[i].Commit, commit) {
++			if found != nil {
++				return nil
++			}
++			found = &ms[i]
++		}
++	}
++	if found != nil {
++		sp.Description += "\n\nEscaped from " + found.PR + ", merged as " + found.Commit + "."
++	}
++	return found
++}
++
++// EscapeEvent is the event that records bead id, filed as title, as an
++// escape from m.
++func EscapeEvent(id, title string, m Merged) events.Event {
++	return events.Event{Bead: id, Title: title, Event: events.BugEscaped, Detail: m.Commit, Link: m.PR}
++}
+diff --git a/internal/pipeline/escape_test.go b/internal/pipeline/escape_test.go
+new file mode 100644
+index 0000000..7a1ba98
+--- /dev/null
++++ b/internal/pipeline/escape_test.go
+@@ -0,0 +1,59 @@
++package pipeline
++
++import (
++	"testing"
++
++	"github.com/ericschaal/factory/internal/beads/beadtype"
++	"github.com/ericschaal/factory/internal/events"
++)
++
++func TestTrace(t *testing.T) {
++	const (
++		merged = "0123456789abcdef0123456789abcdef01234567"
++		other  = "0123456fffffffffffffffffffffffffffffffff"
++		pr     = "https://github.com/o/r/pull/7"
++	)
++	ms := MergedPRs([]events.Event{
++		{Event: events.PRMerged, Bead: "f-1", Detail: merged, Link: pr},
++		{Event: events.PRMerged, Bead: "f-1", Detail: merged, Link: pr},
++		{Event: events.PRMerged, Bead: "f-2", Detail: other, Link: "https://github.com/o/r/pull/8"},
++		{Event: events.PRMerged, Bead: "f-3", Link: "https://github.com/o/r/pull/9"}, // no merge commit seen
++		{Event: events.BeadClosed, Bead: "f-4", Detail: "deadbeefdeadbeef", Link: "https://github.com/o/r/pull/10"},
++	})
++	if len(ms) != 2 {
++		t.Fatalf("merges %+v", ms)
++	}
++	cases := []struct {
++		name, typ, commit string
++		want              string // the PR, or "" for no escape
++	}{
++		{"factory-merged commit", "bug", merged, pr},
++		{"factory-merged commit, short and upper case", "bug", "0123456789AB", pr},
++		{"hand-made commit", "bug", "fedcba9876543210fedcba9876543210fedcba98", ""},
++		{"unknown sha", "bug", "not-a-sha", ""},
++		{"none", "bug", "", ""},
++		{"prefix shorter than git abbreviates", "bug", "012345", ""},
++		{"prefix of two merges", "bug", "0123456", ""},
++		{"not a bug", "task", merged, ""},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			sp := beadtype.Spec{Title: "T", Type: c.typ, Description: "why"}
++			m := Trace(&sp, c.commit, ms)
++			got := ""
++			if m != nil {
++				got = m.PR
++			}
++			if got != c.want {
++				t.Fatalf("got %q, want %q", got, c.want)
++			}
++			wantDesc := "why"
++			if c.want != "" {
++				wantDesc = "why\n\nEscaped from " + pr + ", merged as " + merged + "."
++			}
++			if sp.Description != wantDesc {
++				t.Errorf("description %q, want %q", sp.Description, wantDesc)
++			}
++		})
++	}
++}
+diff --git a/internal/pipeline/review.go b/internal/pipeline/review.go
+index 01250d3..30b1e32 100644
+--- a/internal/pipeline/review.go
++++ b/internal/pipeline/review.go
+@@ -46,19 +46,27 @@ func Reviews(s State, prURL string, budget int) ReviewHistory {
+ 	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
+ }
+ 
++// ToFile is a bead to file, and the merge it escaped from (see Trace), or
++// nil.
++type ToFile struct {
++	Spec   beadtype.Spec
++	Escape *Merged
++}
++
+ // MergeFollowups are the beads to file for the latest merge review's
+ // follow-ups: a bug open, anything else deferred as a task until the lead or
+-// a planning pass promotes it. Only a merge verdict names follow-ups, judged
+-// once at the final head.
+-func MergeFollowups(s State, beadID, prURL string) []beadtype.Spec {
+-	var out []beadtype.Spec
++// a planning pass promotes it, each bug traced through ms. Only a merge
++// verdict names follow-ups, judged once at the final head.
++func MergeFollowups(s State, beadID, prURL string, ms []Merged) []ToFile {
++	var out []ToFile
+ 	for _, f := range s.Followups {
+ 		sp := beadtype.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
+ 			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
+ 		if !f.Bug() {
+ 			sp.Type, sp.Status = "task", beadtype.StatusDeferred
+ 		}
+-		out = append(out, sp)
++		m := Trace(&sp, f.Commit, ms)
++		out = append(out, ToFile{Spec: sp, Escape: m})
+ 	}
+ 	return out
+ }
+diff --git a/internal/pipeline/review_test.go b/internal/pipeline/review_test.go
+index 460c5e0..1fcf551 100644
+--- a/internal/pipeline/review_test.go
++++ b/internal/pipeline/review_test.go
+@@ -170,25 +170,30 @@ func TestDecideReviewGatesOnCI(t *testing.T) {
+ 
+ func TestMergeFollowups(t *testing.T) {
+ 	fs := []contract.Followup{
+-		{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "no lines: index out of range"},
+-		{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call"},
++		{Title: "Empty input panics", Type: "bug", Priority: 2, Why: "no lines: index out of range", Commit: "abcdef1"},
++		{Title: "Cache the thing", Type: "improvement", Priority: 3, Why: "saves a call", Commit: "abcdef1"},
+ 	}
++	ms := []Merged{{Commit: "abcdef1234", PR: "pr/1"}}
+ 	cases := []struct {
+ 		name string
+ 		h    []Event
+-		want []string // title:type:status
++		want []string // title:type:status:escaped-from
+ 	}{
+ 		{"no merge review", hist(reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1})), nil},
+ 		{"bug open, improvement deferred", hist(
+ 			reviewRec("r1", "h1", contract.ReviewRecord{Verdict: "changes", Round: 1}),
+ 			reviewRec("r2", "h2", contract.ReviewRecord{Verdict: "merge", Round: 2, Followups: fs}),
+-		), []string{"Empty input panics:bug:", "Cache the thing:task:deferred"}},
++		), []string{"Empty input panics:bug::pr/1", "Cache the thing:task:deferred:"}},
+ 	}
+ 	for _, c := range cases {
+ 		t.Run(c.name, func(t *testing.T) {
+ 			var got []string
+-			for _, s := range MergeFollowups(fold(c.h...), "f-1", prURL) {
+-				got = append(got, s.Title+":"+s.Type+":"+s.Status)
++			for _, f := range MergeFollowups(fold(c.h...), "f-1", prURL, ms) {
++				s, from := f.Spec, ""
++				if f.Escape != nil {
++					from = f.Escape.PR
++				}
++				got = append(got, s.Title+":"+s.Type+":"+s.Status+":"+from)
+ 				if len(s.Deps) != 1 || s.Deps[0] != "discovered-from:f-1" || !strings.Contains(s.Description, prURL) {
+ 					t.Errorf("spec %+v", s)
+ 				}
+diff --git a/internal/pipeline/state_test.go b/internal/pipeline/state_test.go
+index bc3f576..a56f3fd 100644
+--- a/internal/pipeline/state_test.go
++++ b/internal/pipeline/state_test.go
+@@ -213,7 +213,7 @@ func TestStepReview(t *testing.T) {
+ 	if a := ReviewApproval(s, "p1"); a.Reviewed != "" || !a.Since.Equal(t0.Add(3*time.Minute)) {
+ 		t.Errorf("sent back after approval: %+v", a)
+ 	}
+-	if len(s.Followups) != 1 || len(MergeFollowups(s, "b", "p1")) != 1 {
++	if len(s.Followups) != 1 || len(MergeFollowups(s, "b", "p1", nil)) != 1 {
+ 		t.Errorf("followups %+v", s.Followups)
+ 	}
+ 	s = Step(s, rev(8, "p1", "h4", "merge"))
+diff --git a/skills/implement-bead/SKILL.md b/skills/implement-bead/SKILL.md
+index d13426a..5d82ded 100644
+--- a/skills/implement-bead/SKILL.md
++++ b/skills/implement-bead/SKILL.md
+@@ -83,7 +83,9 @@ If you cannot reproduce the bug, do not guess a fix: return
+   `../../shared/source-of-truth.md` (relative to this skill's base
+   directory): code is the one source of truth, so prose that restates it or
+   assumes what it could check misleads the next agent.
+-- Something wrong outside the bead: put it in `discovered` and go on.
++- Something wrong outside the bead: put it in `discovered` and go on. For a
++  bug you traced to the base branch commit that introduced it
++  (`git blame --first-parent`), name that commit; never guess one.
+ - Commit in the repo's commit style, mentioning the bead id. Several small
+   commits are fine. Leave the worktree clean.
+ 
+diff --git a/skills/review-pr/SKILL.md b/skills/review-pr/SKILL.md
+index c0f3d3e..ecbcf33 100644
+--- a/skills/review-pr/SKILL.md
++++ b/skills/review-pr/SKILL.md
+@@ -187,6 +187,8 @@ them only with a merge verdict; the dispatcher files each one as a bead
+ after the merge. With any other verdict, leave them empty.
+ 
+ - A **bug** is a fault the PR leaves in place, held to the bar in section 3.
++  When you traced it to the base branch commit that introduced it
++  (`git blame --first-parent`), name that commit; never guess one.
+ - An **improvement** is worthwhile work that is not a fault. Name at most
+   two, the ones that matter most.
+ 

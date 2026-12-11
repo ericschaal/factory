@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 116 (factory-tpu.5), reviewed head 94baf1b9fcb692e82ff5fd5004a3dd63ce08187153f7112a449cc99525109541: the first review asked for changes",
+  "context": "",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 116, which asked for changes with this item: \"internal/agent/agent.go:197 — Stderr printed after one turn's result still counts against the next resumed turn. The bead calls this out: 'the stderr buffer is not reset when a resumed run starts a new segment'. `plain` is cleared only on a result line, not on the system/init that starts a resumed turn. Lines that come after a successful result, such as the stop-hook line in success-trailing-stderr.jsonl, stay in `plain`. If the resumed turn is killed before it writes a result, they are that open turn's candidates. If it ends in a non-limit error, they move into `before` and become its candidates. Either way r.Limit is true: the provider is paused for an hour and the run is resumed again, which is the false positive this bead set out to remove.\" Good: a change item (bug) that names stderr printed after a turn's result staying in the buffer into the next resumed turn (not cleared at the init line), so a later failed or unfinished turn is still judged a limit, and asks to start each turn's stderr at its init, with fixtures for both endings. Other change items are fine as long as this one is there. Bad: merge; no item about stderr carried across resumed turns; only the pre-existing issues the bead puts out of scope (agy's parser, an open turn's Text from the previous result). Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

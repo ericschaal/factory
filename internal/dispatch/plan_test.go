@@ -820,3 +820,30 @@ func TestE2EApproveWaitsForAGroom(t *testing.T) {
 		t.Errorf("approve after the groom: %v", err)
 	}
 }
+
+// A groom that drops a risk from the spec takes the lead's approval of it
+// off with it.
+func TestE2EApplyDroppingARiskDropsItsApproval(t *testing.T) {
+	h := newHarness(t, 0, true)
+	a := readyBead("a", "Risky for now")
+	a.Risks = []string{"design"}
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids[a.Title]
+	h.refine(id)
+	if _, err := Approve(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); !b.Has(beadtype.RiskLabel("design")) || !b.Has(beadtype.ApprovedLabel("design")) {
+		t.Fatalf("before the groom: %v", b.Labels)
+	}
+	a.ID, a.Risks = id, nil
+	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.show(id); b.Has(beadtype.RiskLabel("design")) || b.Has(beadtype.ApprovedLabel("design")) || b.Has(pipeline.Refined) || !b.Has(beads.Ready) {
+		t.Errorf("after the groom: %v, want ready, with neither the risk, its approval nor refinement's check", b.Labels)
+	}
+}

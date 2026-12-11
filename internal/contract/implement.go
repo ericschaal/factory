@@ -72,7 +72,7 @@ type CIFailed struct {
 
 // Implement is an implement run's result.
 type Implement struct {
-	Outcome         string         `json:"outcome" enum:"done,flaky,escalate,advanced,reshape,already-done,cannot-reproduce" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure you judge flaky and unrelated; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required). reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement (reshape required). already-done: before a PR is open, the base branch already does what the bead asks (already_done required). cannot-reproduce: before a PR is open, a bug bead whose bug you could not reproduce (cannot_reproduce required)."`
+	Outcome         string         `json:"outcome" enum:"done,flaky,escalate,advanced,reshape,already-done,cannot-reproduce" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure that is not yours, because it fails the same way on the untouched base branch or is a timeout or race in code the diff does not touch; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required). reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement (reshape required). already-done: before a PR is open, the base branch already does what the bead asks (already_done required). cannot-reproduce: before a PR is open, a bug bead whose bug you could not reproduce (cannot_reproduce required)."`
 	Title           string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
 	Summary         string         `json:"summary" desc:"Two or three lines: what changed and why."`
 	Criteria        []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
@@ -87,7 +87,7 @@ type Implement struct {
 	Reshape         string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
 	AlreadyDone     string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
 	Reproduced      string         `json:"reproduced,omitempty" desc:"Only for a bug, with outcome done: the test that reproduces it, and the end of its run failing on the base branch and passing at the head; or, when no test can show the bug, why."`
-	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Only with outcome cannot-reproduce: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there."`
+	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Required with outcome cannot-reproduce, and only then: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there. The bead is closed with this text, so the trace goes here, not in notes."`
 	Discovered      []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
 	Notes           string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
 	Problem
