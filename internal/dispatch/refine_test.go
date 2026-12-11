@@ -714,10 +714,10 @@ func TestE2ERefineSeesARequestOnABeadItRated(t *testing.T) {
 	}
 }
 
-// A groom that sends a shaped bead back to Shaping while a round runs, which
+// A change that sends a shaped bead back to Shaping while a round runs, which
 // was not given that bead, outdates the round: the next round is given the
 // bead with no other backlog edit (factory-958r).
-func TestE2ERefineSeesABeadGroomedMidRound(t *testing.T) {
+func TestE2ERefineSeesABeadChangedMidRound(t *testing.T) {
 	h := newHarness(t, 2, false) // room beside the shaped bead
 	a := readyBead("a", "Shaped")
 	a.Risks = []string{"design"} // waits for Approve, so it does not queue
@@ -744,9 +744,9 @@ func TestE2ERefineSeesABeadGroomedMidRound(t *testing.T) {
 	h.tick()
 	h.waitRefine()
 	if len(briefs) != 1 || strings.Contains(briefs[0], "y.go") {
-		t.Fatalf("first round: %d briefs; want one, without the groomed design\n%s", len(briefs), h.out.String())
+		t.Fatalf("first round: %d briefs; want one, without the changed design\n%s", len(briefs), h.out.String())
 	}
-	h.until("a later round was given the groomed bead", 10, func() bool {
+	h.until("a later round was given the changed bead", 10, func() bool {
 		h.waitRefine()
 		return len(briefs) >= 2 && strings.Contains(briefs[len(briefs)-1], "y.go")
 	})

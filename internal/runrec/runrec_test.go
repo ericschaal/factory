@@ -53,3 +53,27 @@ func TestDoc(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+func TestWritesSpec(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		d    Doc
+		want bool
+	}{
+		{"plan", Doc{Skill: SkillPlan, Mode: "plan"}, true},
+		{"change", Doc{Skill: SkillPlan, Mode: "change"}, true},
+		// For plan records written before the rename from "groom" to "change".
+		{"groom", Doc{Skill: SkillPlan, Mode: "groom"}, true},
+		{"plan of another mode", Doc{Skill: SkillPlan, Mode: "other"}, false},
+		{"refine ready", Doc{Skill: SkillRefine, Mode: "ready"}, true},
+		{"refine update", Doc{Skill: SkillRefine, Mode: "update"}, true},
+		{"refine other", Doc{Skill: SkillRefine, Mode: "close"}, false},
+		{"implement", Doc{Skill: SkillImplement, Mode: "change"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.d.WritesSpec(); got != tt.want {
+				t.Errorf("WritesSpec() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

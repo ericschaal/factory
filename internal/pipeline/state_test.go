@@ -386,6 +386,8 @@ func TestStepPlanning(t *testing.T) {
 	filed := ev(1, runrec.Doc{Skill: runrec.SkillPlan, Mode: "plan", Planning: q})
 	replan := Event{Answer: "1. CSV or JSON? CSV", Replan: true}
 	failed := ev(3, runrec.Doc{Mode: runrec.ModeReplan, Handoff: "the planner ran past the timeout"})
+	changed := ev(4, runrec.Doc{Skill: runrec.SkillPlan, Mode: "change"})
+	// A plan record written before the rename from "groom" to "change".
 	groomed := ev(4, runrec.Doc{Skill: runrec.SkillPlan, Mode: "groom"})
 	for _, tt := range []struct {
 		name             string
@@ -397,7 +399,9 @@ func TestStepPlanning(t *testing.T) {
 		{"answered", []Event{filed, replan}, 1, 1, "1. CSV or JSON? CSV", ""},
 		{"replan failed", []Event{filed, replan, failed}, 1, 1, "1. CSV or JSON? CSV", "the planner ran past the timeout"},
 		{"sent again", []Event{filed, replan, failed, replan}, 1, 2, "1. CSV or JSON? CSV\n\n1. CSV or JSON? CSV", ""},
-		{"replanned", []Event{filed, replan, failed, groomed}, 0, 1, "", ""},
+		{"replanned", []Event{filed, replan, failed, changed}, 0, 1, "", ""},
+		// For records written before the rename from "groom" to "change".
+		{"replanned before the rename", []Event{filed, replan, failed, groomed}, 0, 1, "", ""},
 		{"sent again unchanged", []Event{filed, replan, failed, {Replan: true}}, 1, 1, "1. CSV or JSON? CSV", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

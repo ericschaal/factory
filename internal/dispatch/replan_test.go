@@ -62,11 +62,11 @@ func TestE2EReplan(t *testing.T) {
 	if _, err := RequestReplan(h.ctx, h.r, export, pipeline.Hash(h.show(export)), nil, "again"); err == nil || !strings.Contains(err.Error(), "replanning it already") {
 		t.Fatalf("a second send: %v", err)
 	}
-	groom := readyBead("x", "Export run history")
-	groom.ID = export
-	raw, _ := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{groom}})
+	change := readyBead("x", "Export run history")
+	change.ID = export
+	raw, _ := json.Marshal(contract.Plan{Beads: []contract.PlannedBead{change}})
 	if _, err := CheckPlan(h.ctx, h.r, raw); err == nil || !strings.Contains(err.Error(), "being replanned") {
-		t.Fatalf("factory plan groomed a bead being replanned: %v", err)
+		t.Fatalf("factory plan changed a bead being replanned: %v", err)
 	}
 
 	turns := 0
@@ -85,12 +85,12 @@ func TestE2EReplan(t *testing.T) {
 				}
 			}
 			turns++
-			if turns == 1 { // rejected: it grooms another bead too
+			if turns == 1 { // rejected: it changes another bead too
 				other := readyBead("y", "Import run history")
 				other.ID = imp
-				return result(contract.Plan{Beads: []contract.PlannedBead{groom, other}})
+				return result(contract.Plan{Beads: []contract.PlannedBead{change, other}})
 			}
-			ready := groom
+			ready := change
 			ready.Description = "Export runs as JSON."
 			return result(contract.Plan{Beads: []contract.PlannedBead{ready}, Notes: "JSON, as the lead chose."})
 		}
@@ -112,7 +112,7 @@ func TestE2EReplan(t *testing.T) {
 		t.Errorf("replanned: labels %v, state %+v, description %q", b.Labels, s, b.Description)
 	}
 	if o := h.show(imp); o.Has(beads.Ready) {
-		t.Error("the rejected plan groomed the other bead")
+		t.Error("the rejected plan changed the other bead")
 	}
 	evs, _ := events.Read(events.Path(h.repo))
 	var got []string
@@ -561,7 +561,7 @@ func TestE2ECancelReplanOfHeldBacklogBead(t *testing.T) {
 	}
 }
 
-// A groom that only takes ready off keeps refinement's check: Not now and
+// A change that only takes ready off keeps refinement's check: Not now and
 // Request replan still take the bead.
 func TestE2ERefinedWithoutReadyLaterAndReplan(t *testing.T) {
 	for _, tc := range []struct {

@@ -27,10 +27,10 @@ func TestLifecycleMatrix(t *testing.T) {
 	// This is the expected action matrix, independent of the production table.
 	allowed := map[LifecycleState][]MoveKind{
 		LifecycleNew:        {MoveFile},
-		LifecycleShaping:    {MoveGroom, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleShaped:     {MoveGroom, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleLater:      {MoveGroom, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
-		LifecycleReplanning: {MoveGroom, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
+		LifecycleShaping:    {MoveChange, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleShaped:     {MoveChange, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleLater:      {MoveChange, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
+		LifecycleReplanning: {MoveChange, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleStaged:     {MoveHold, MoveDropRequest},
 		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
@@ -226,7 +226,7 @@ func TestLifecycleMoves(t *testing.T) {
 	}
 }
 
-func TestLifecycleGroomInvalidatesChecks(t *testing.T) {
+func TestLifecycleChangeInvalidatesChecks(t *testing.T) {
 	for _, r := range beadtype.Risks {
 		risk, approved := beadtype.RiskLabel(r.Name), beadtype.ApprovedLabel(r.Name)
 		b := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved)
@@ -244,7 +244,7 @@ func TestLifecycleGroomInvalidatesChecks(t *testing.T) {
 			t.Run(r.Name+"/"+tc.name, func(t *testing.T) {
 				spec := lifecycleFixture("", beadtype.Ready, risk)
 				tc.change(&spec)
-				u, err := Apply(LifecycleInput{Bead: b}, LifecycleAction{Kind: MoveGroom, Spec: &spec})
+				u, err := Apply(LifecycleInput{Bead: b}, LifecycleAction{Kind: MoveChange, Spec: &spec})
 				if err != nil {
 					t.Fatal(err)
 				}
