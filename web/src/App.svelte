@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Confirm from "./Confirm.svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { answerGoal, board, dropMany, key, type Bead, type Goal, type Result, type View } from "./api";
   import {
@@ -172,10 +173,11 @@
     } catch (e) {
       moved(r, id, { failed: String(e) });
       say(String(e), true);
-      return;
+      return String(e);
     }
     moved(r, id, { answer: res });
     say(res.message ?? res.error ?? "", !!res.error);
+    return res.error ?? "";
   }
 
   // A refusal stays on its card until the lead turns from the bead.
@@ -329,11 +331,13 @@
     expanded = expanded.includes(key) ? expanded.filter((k) => k !== key) : [...expanded, key];
   }
 
-  // Dropping the stale beads in Later asks once more, naming how many it closes.
   let droppingStale = $state(false);
   let busyStale = $state(false);
+  let staleError = $state("");
+  let staleButton = $state<HTMLButtonElement>();
   async function dropStale(stale: Item[]) {
     busyStale = true;
+    staleError = "";
     for (const it of stale) moved(it.repo, it.bead.id, { act: "drop" });
     let res: Result;
     try {
@@ -343,7 +347,9 @@
     }
     const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
     marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
-    busyStale = droppingStale = false;
+    staleError = res.error ?? (res.failed?.length || res.skipped?.length ? res.message ?? "" : "");
+    busyStale = false;
+    if (!staleError) droppingStale = false;
     say(res.message ?? res.error ?? "", !!res.error || !!res.failed?.length);
   }
 
@@ -627,13 +633,17 @@
           {#if n}
             <div class="stale">
               {#if droppingStale}
-                <p>Close {n} {n === 1 ? "bead" : "beads"} untouched for 2 weeks? Reopen one in bd to bring it back.</p>
-                <div class="actions">
-                  <Button variant="danger" loading={busyStale} onclick={() => dropStale(ordered.stale)}>Drop {n}</Button>
-                  <Button variant="quiet" disabled={busyStale} onclick={() => (droppingStale = false)}>Keep them</Button>
-                </div>
+                <Confirm
+                  message={`This drops ${n} ${n === 1 ? "bead" : "beads"} untouched for 2 weeks. Reopen them in bd to bring them back.`}
+                  label={`Drop ${n}`}
+                  loading={busyStale}
+                  error={staleError}
+                  onconfirm={() => dropStale(ordered.stale)}
+                  oncancel={() => (droppingStale = false)}
+                  opener={() => staleButton}
+                />
               {:else}
-                <Button variant="quiet" onclick={() => (droppingStale = true)}>Drop {n} untouched for 2 weeks</Button>
+                <Button variant="quiet" bind:element={staleButton} disabled={busyStale} onclick={() => { staleError = ""; droppingStale = true; }}>Drop {n} untouched for 2 weeks</Button>
               {/if}
             </div>
           {/if}
