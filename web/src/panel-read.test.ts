@@ -108,7 +108,7 @@ test("snapshots of the same revision let the first read finish", async (t) => {
   assert.equal(reads().length, 1);
 });
 
-test("the panel shows dependency links from the board's latest entry", async (t) => {
+test("the panel shows dependency links from a board entry newer than its read", async (t) => {
   const { reads } = fakeFetch(t);
   const { h } = harness(t);
   const blocker = { id: "x", title: "Blocker" };
@@ -130,6 +130,26 @@ test("the panel shows dependency links from the board's latest entry", async (t)
   assert.match(text(), /Blocker/);
 });
 
+test("the panel shows the read's dependency links over the entry the board had when it began", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+  const blocker = { id: "x", title: "Blocker" };
+
+  h.open("a", entry("a", { waitsOn: [blocker] }));
+  flushSync();
+  // The read sees the blocker closed before the board does.
+  reads()[0].answer(Response.json(detail("a")));
+  await settle();
+  assert.match(text(), /About a/);
+  assert.doesNotMatch(text(), /Blocker/);
+
+  // The board catches up, at the same revision.
+  h.refresh(entry("a"));
+  await settle();
+  assert.equal(reads().length, 1);
+  assert.doesNotMatch(text(), /Blocker/);
+});
+
 test("a read past its deadline shows an error, and Retry recovers", async (t) => {
   const { reads } = fakeFetch(t);
   const { h } = harness(t);
@@ -141,6 +161,12 @@ test("a read past its deadline shows an error, and Retry recovers", async (t) =>
   t.mock.timers.reset();
   assert.equal(reads()[0].signal?.aborted, true);
   await settle();
+  assert.equal(alert(), `Could not read a: Error: no answer in ${readDeadline / 1000}s`);
+
+  // A snapshot at the same revision leaves the error and Retry up.
+  h.refresh(entry("a", { signal: "Queued" }));
+  await settle();
+  assert.equal(reads().length, 1);
   assert.equal(alert(), `Could not read a: Error: no answer in ${readDeadline / 1000}s`);
 
   document.querySelector<HTMLButtonElement>(".read-error button")!.click();

@@ -23,9 +23,10 @@ export function dropFailed(shown: Detail, onBoard: Bead | undefined): boolean {
 // Whether the panel reads its bead again after a board reload: when it has
 // shown nothing yet, or the board has the bead at another update time or
 // content hash than the panel last read; but not while a read started at the
-// board's current revision is still out (pending is that read's revision).
-export function rereads(shown: Detail | null, onBoard: Bead | undefined, pending: string | null = null): boolean {
-  if (pending !== null && pending === revision(onBoard)) return false;
+// board's current revision is still out or has failed, which waits for Retry
+// (held is that read's revision).
+export function rereads(shown: Detail | null, onBoard: Bead | undefined, held: string | null = null): boolean {
+  if (held !== null && held === revision(onBoard)) return false;
   if (!shown) return true;
   if (!onBoard) return false;
   return !sameRevision(shown, onBoard);
@@ -45,11 +46,12 @@ export function shown(d: Detail | null, onBoard: Bead | undefined): Shown {
 
 export type Links = Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">;
 
-// The dependency links the panel shows: the board's latest entry has them as
-// they are now, since a blocker can close without the bead itself changing;
-// the read has them for a bead the board does not show.
-export function links(d: Detail, onBoard: Bead | undefined): Links {
-  const src = onBoard ?? d;
+// The dependency links the panel shows: the read's, unless the board has
+// handed the panel a newer entry since the read began (a blocker can close
+// without the bead itself changing), or the read has no entry to compare
+// with. boardAtRead is the entry the board had when the read began.
+export function links(d: Detail, onBoard: Bead | undefined, boardAtRead: Bead | undefined): Links {
+  const src = onBoard && onBoard !== boardAtRead ? onBoard : d;
   return { id: d.id, title: d.title, waitsOn: src.waitsOn, unlocks: src.unlocks };
 }
 

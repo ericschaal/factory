@@ -21,6 +21,7 @@ test("rereads", async (t) => {
     ["nothing shown, a read out at this revision", null, onBoard(), false, revision(onBoard())],
     ["nothing shown, a read out at another revision", null, onBoard({ seen: "h2" }), true, revision(onBoard())],
     ["nothing shown, off the board, a read out", null, undefined, false, revision(undefined)],
+    ["nothing shown, a read failed at this revision", null, onBoard({ signal: "Queued" }), false, revision(onBoard())],
     ["updated again, a read out at this revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), false, revision(onBoard({ updated: "2026-12-08T11:00:00Z" }))],
     ["updated again, a read out at the old revision", detail, onBoard({ updated: "2026-12-08T11:00:00Z" }), true, revision(onBoard())],
     ["nothing shown, bead off the board", null, undefined, true],
@@ -105,12 +106,15 @@ test("escapeKey", async (t) => {
 
 test("links", async (t) => {
   const x = { id: "x", title: "X" };
-  const cases: [string, Detail, Bead | undefined, Pick<Bead, "waitsOn" | "unlocks">][] = [
-    ["the board's entry wins", { ...detail, waitsOn: [x] }, onBoard({ unlocks: [x] }), { waitsOn: undefined, unlocks: [x] }],
-    ["off the board, the read's", { ...detail, waitsOn: [x] }, undefined, { waitsOn: [x], unlocks: undefined }],
+  const atRead = onBoard({ waitsOn: [x] });
+  const cases: [string, Detail, Bead | undefined, Bead | undefined, Pick<Bead, "waitsOn" | "unlocks">][] = [
+    ["a newer board entry wins", { ...detail, waitsOn: [x] }, onBoard({ unlocks: [x] }), atRead, { waitsOn: undefined, unlocks: [x] }],
+    ["the entry the read began with yields to the read", detail, atRead, atRead, { waitsOn: undefined, unlocks: undefined }],
+    ["no entry when the read began", detail, atRead, undefined, { waitsOn: [x], unlocks: undefined }],
+    ["off the board, the read's", { ...detail, waitsOn: [x] }, undefined, atRead, { waitsOn: [x], unlocks: undefined }],
   ];
-  for (const [name, d, b, want] of cases) {
-    await t.test(name, () => assert.deepEqual(links(d, b), { id: d.id, title: d.title, ...want }));
+  for (const [name, d, b, at, want] of cases) {
+    await t.test(name, () => assert.deepEqual(links(d, b, at), { id: d.id, title: d.title, ...want }));
   }
 });
 

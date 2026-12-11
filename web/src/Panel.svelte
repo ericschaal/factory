@@ -58,6 +58,8 @@
   // shows.
   let active: AbortController | undefined;
   let activeFor = "";
+  // The board's entry when the shown read began.
+  let boardAtRead = $state.raw<Bead | undefined>();
   let commentsRead: AbortController | undefined;
   let closed = false;
   onDestroy(() => {
@@ -93,7 +95,8 @@
     commentsRead = undefined;
     const mine = new AbortController();
     active = mine;
-    activeFor = revision(untrack(() => onBoard));
+    const boardNow = untrack(() => onBoard);
+    activeFor = revision(boardNow);
     reading = true;
     if (!d) failed = "";
     const deadline = setTimeout(() => mine.abort(new Error(`no answer in ${readDeadline / 1000}s`)), readDeadline);
@@ -103,6 +106,7 @@
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
+      boardAtRead = boardNow;
       failed = "";
       // Wait for details before issuing another bd read against embedded Dolt.
       void readComments();
@@ -120,7 +124,7 @@
   const view = $derived(shown(d, onBoard));
 
   $effect(() => {
-    if (rereads(untrack(() => d), onBoard, untrack(() => reading) ? activeFor : null)) untrack(read);
+    if (rereads(untrack(() => d), onBoard, untrack(() => reading || !!failed) ? activeFor : null)) untrack(read);
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -486,7 +490,7 @@
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {@render dependencies(links(d, onBoard))}
+    {@render dependencies(links(d, onBoard, boardAtRead))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}
