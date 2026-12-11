@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -167,6 +169,86 @@ func TestE2EUncover(t *testing.T) {
 	if b := h.show(kept); !b.Has(beadtype.CoveredLabel("design")) || len(toApprove(kept)) != 0 || len(h.beadEvents(kept, events.BeadUncovered)) != 0 {
 		t.Errorf("%s lost a cover its goal still gives: %v", kept, b.Labels)
 	}
+}
+
+// coveredReady files a shaped, ready bead whose design risk goal sound-code
+// covers with quote, and returns its id.
+func (h *harness) coveredReady(title, quote string) string {
+	h.t.Helper()
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", title)}})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	id := ids[title]
+	h.refine(id)
+	s, _, err := pipeline.LoadState(h.show(id))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	s.V, s.Covered = pipeline.StateVersion, []contract.Covered{{Risk: "design", Goal: "sound-code", Quote: quote}}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{State: s,
+		Add: []string{pipeline.GoalPrefix + "sound-code", beadtype.RiskLabel("design"), beadtype.CoveredLabel("design")}}); err != nil {
+		h.t.Fatal(err)
+	}
+	if b := h.show(id); !pipeline.Queueable(b) {
+		h.t.Fatalf("not queueable with its risk covered: %v", b.Labels)
+	}
+	return id
+}
+
+// The tick's removal of a stale covered mark can fail, and a bead with a
+// stage is never checked again: the door to the queue holds the cover
+// against the brief itself. Here the tick's read of the bead fails once,
+// the queue's read succeeds, and the bead stays in the Backlog, uncovered.
+func TestE2EUncoverFailedBeforeQueue(t *testing.T) {
+	h := newHarness(t, 1, false)
+	if _, err := SaveBrief(h.ctx, h.r, []byte(`{"purpose":"","goals":[{"id":"sound-code","goal":"Keep the code sound.","done":"d"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	id := h.coveredReady("Split the tick", "restructure code")
+	failed := filepath.Join(t.TempDir(), "show-failed")
+	bin := filepath.Join(t.TempDir(), "bd")
+	body := "#!/bin/sh\nif [ ! -f " + failed + " ]; then for a; do [ \"$a\" = show ] && { : > " + failed + "; echo 'database is locked' >&2; exit 1; }; done; fi\nexec bd \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.setBD(&beads.Client{Dir: h.repo, Bin: bin})
+	h.tick()
+	if !strings.Contains(h.out.String(), id+": uncover: ") {
+		t.Fatalf("the tick's removal did not fail:\n%s", h.out.String())
+	}
+	b := h.show(id)
+	if b.Stage() != "" || len(h.beadEvents(id, events.BeadQueued)) != 0 {
+		t.Fatalf("joined the queue on a cover the brief no longer gives: %v", b.Labels)
+	}
+	if b.Has(beadtype.CoveredLabel("design")) || !slices.Equal(beadtype.Unapproved(b.Labels), []string{"design"}) || len(h.beadEvents(id, events.BeadUncovered)) != 1 {
+		t.Errorf("labels %v, want design uncovered and to approve, with one event", b.Labels)
+	}
+	h.tick()
+	if b := h.show(id); b.Stage() != "" {
+		t.Errorf("joined the queue on a later tick: %v", b.Labels)
+	}
+}
+
+// The brief the tick read only chooses the beads to check: a bead whose
+// spec quotes the words the lead saved since keeps its cover, judged
+// against the stored brief, and joins the queue.
+func TestE2EUncoverReadsTheStoredBrief(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.coveredReady("Split the tick", "restructure code")
+	if _, err := SaveBrief(h.ctx, h.r, []byte(`{"purpose":"","goals":[{"id":"sound-code","goal":"Restructure code that fights its model.","done":"d"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	notClosed, err := h.bd.List(h.ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := contract.Brief{Goals: []contract.Goal{{ID: "sound-code", Goal: "Keep the code sound.", Done: "d"}}}
+	h.d.uncover(h.ctx, h.r, notClosed, old)
+	if b := h.show(id); !b.Has(beadtype.CoveredLabel("design")) || len(h.beadEvents(id, events.BeadUncovered)) != 0 {
+		t.Fatalf("lost a cover the stored brief gives: %v", b.Labels)
+	}
+	h.until("the covered bead queued", 5, func() bool { return len(h.beadEvents(id, events.BeadQueued)) == 1 })
 }
 
 // A goal whose work has all closed for a week is asked about: Not yet asks

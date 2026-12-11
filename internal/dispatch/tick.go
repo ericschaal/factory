@@ -696,7 +696,7 @@ func (d *Dispatcher) uncover(ctx context.Context, r *Repo, notClosed []beads.Bea
 		if len(stale[b.ID]) == 0 {
 			continue
 		}
-		remove, err := d.uncoverBead(ctx, r, b.ID, brief)
+		remove, err := d.uncoverBead(ctx, r, b.ID)
 		if err != nil {
 			if !errors.Is(err, beads.ErrGuard) {
 				d.logf("%s %s: uncover: %v", r.Name, b.ID, err)
@@ -707,11 +707,11 @@ func (d *Dispatcher) uncover(ctx context.Context, r *Repo, notClosed []beads.Bea
 	}
 }
 
-// uncoverBead removes from bead id the covered marks brief no longer backs,
-// guarded on its status, and returns them. It holds the Backlog lock from
-// its own read to the write and judges the bead as it is then: a spec that
-// refinement or the planner wrote since has its own quotes.
-func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string, brief contract.Brief) ([]string, error) {
+// uncoverBead removes from bead id the covered marks the stored brief no
+// longer backs, and returns them. It holds the Backlog lock from its own
+// read to the write: brief only chose the bead, and a spec that refinement
+// or the planner wrote since is judged on its own quotes.
+func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string) ([]string, error) {
 	unlock, err := r.lockBacklog()
 	if err != nil {
 		return nil, err
@@ -721,18 +721,34 @@ func (d *Dispatcher) uncoverBead(ctx context.Context, r *Repo, id string, brief 
 	if err != nil {
 		return nil, err
 	}
-	remove := pipeline.StaleCovered([]beads.Bead{*cur}, map[string]pipeline.State{id: s}, brief)[id]
+	return uncoverHeld(ctx, r, cur, s)
+}
+
+// uncoverHeld removes from b, read with its state s under the Backlog lock
+// the caller holds, the covered marks the brief as stored now no longer
+// backs (pipeline.StaleCovered), guarded on its status, logs the bead as
+// uncovered and returns the marks. The brief is read under the lock too, so
+// a spec written to the words the lead just saved is held against them.
+func uncoverHeld(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State) ([]string, error) {
+	if len(beadtype.GoalCovered(b.Labels)) == 0 {
+		return nil, nil
+	}
+	brief, err := LoadBrief(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	remove := pipeline.StaleCovered([]beads.Bead{*b}, map[string]pipeline.State{b.ID: s}, brief)[b.ID]
 	if len(remove) == 0 {
 		return nil, nil
 	}
 	// bd refuses a guard on a write of labels alone: the status is written as it is.
-	if err := r.BD.Update(ctx, id, actorDispatcher, beads.Update{IfStatus: cur.Status, Status: cur.Status, Remove: remove}); err != nil {
+	if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{IfStatus: b.Status, Status: b.Status, Remove: remove}); err != nil {
 		return nil, err
 	}
-	risks := slices.DeleteFunc(beadtype.GoalCovered(cur.Labels), func(risk string) bool {
+	risks := slices.DeleteFunc(beadtype.GoalCovered(b.Labels), func(risk string) bool {
 		return !slices.Contains(remove, beadtype.CoveredLabel(risk))
 	})
-	_ = r.Log.Add(events.Event{Bead: id, Title: cur.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.BeadUncovered, Detail: strings.Join(risks, ", ")})
 	return remove, nil
 }
 
