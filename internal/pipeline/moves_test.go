@@ -515,6 +515,7 @@ func TestLegacyLater(t *testing.T) {
 		bead   beadtype.Bead
 		state  State
 		old    bool
+		write  bool // the update changes the stored state
 		status string
 		remove []string
 	}{
@@ -522,26 +523,37 @@ func TestLegacyLater(t *testing.T) {
 		{name: "the-one-encoding", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.SetAside)},
 		{name: "closed", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.SetAside), old: true, status: beadtype.StatusClosed, remove: []string{beadtype.SetAside}},
 		{name: "closed-without-set-aside", bead: lifecycleFixture(beadtype.StatusClosed)},
-		{name: "taken-back", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), old: true, status: beadtype.StatusDeferred},
-		{name: "taken-back-keeps-its-shape", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Ready, Refined), old: true, status: beadtype.StatusDeferred},
-		{name: "taken-back-with-leftovers", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Replan, RefineSent, QueueRequest), old: true, status: beadtype.StatusDeferred, remove: []string{beadtype.Replan, RefineSent, QueueRequest, Refined}},
-		{name: "taken-back-with-the-planner's-questions", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: asks, old: true, status: beadtype.StatusDeferred},
-		{name: "taken-back-before-its-replan-failed", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{ReplanFailed: "no"}, old: true, status: beadtype.StatusDeferred},
+		{name: "taken-back", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), old: true, write: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-keeps-its-shape", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Ready, Refined), old: true, write: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-with-leftovers", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Replan, RefineSent, QueueRequest), old: true, write: true, status: beadtype.StatusDeferred, remove: []string{beadtype.Replan, RefineSent, QueueRequest, Refined}},
+		{name: "taken-back-with-the-planner's-questions", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: asks, old: true, write: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-before-its-replan-failed", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{ReplanFailed: "no"}, old: true, write: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-with-nothing-to-clear", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{V: StateVersion, LeadAnswers: []contract.LeadAnswer{{Text: "kept"}}}, old: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-with-an-empty-question-list", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{V: StateVersion, Planning: []contract.Question{}}, old: true, write: true, status: beadtype.StatusDeferred},
 		{name: "staged", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.SetAside, Refined, beadtype.StageImplement), old: true, status: beadtype.StatusInProgress, remove: []string{beadtype.SetAside}},
-		{name: "taken-back-while-blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside), old: true, status: beadtype.StatusDeferred},
-		{name: "taken-back-while-blocked-with-a-request", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, QueueRequest, RefineSent), old: true, status: beadtype.StatusDeferred, remove: []string{QueueRequest, RefineSent}},
+		{name: "taken-back-while-blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside), old: true, write: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-while-blocked-with-a-request", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, QueueRequest, RefineSent), old: true, write: true, status: beadtype.StatusDeferred, remove: []string{QueueRequest, RefineSent}},
 		{name: "blocked-and-claimed", bead: beadtype.Bead{Status: beadtype.StatusBlocked, Assignee: "run-1", Labels: []string{beadtype.SetAside, Refined, beadtype.StageCI}}, old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
-		{name: "taken-back-while-held", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman), state: asks, old: true, status: beadtype.StatusDeferred, remove: []string{beadtype.NeedsHuman}},
+		{name: "taken-back-while-held", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman), state: asks, old: true, write: true, status: beadtype.StatusDeferred, remove: []string{beadtype.NeedsHuman}},
 		{name: "held-at-a-stage", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, beadtype.NeedsHuman, Refined, beadtype.StageCI), old: true, status: beadtype.StatusBlocked, remove: []string{beadtype.SetAside}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := LifecycleInput{Bead: tc.bead, State: tc.state}
-			u, old := LegacyLater(&tc.bead, tc.state)
-			if old != tc.old {
-				t.Fatalf("old = %v, want %v", old, tc.old)
+			u, write, old := LegacyLater(&tc.bead, tc.state)
+			if old != tc.old || write != tc.write {
+				t.Fatalf("old = %v, write state = %v; want %v, %v", old, write, tc.old, tc.write)
 			}
 			if !old {
+				if !reflect.DeepEqual(u, LifecycleUpdate{}) {
+					t.Errorf("update = %+v, want none", u)
+				}
 				return
+			}
+			if write && u.State.Planning != nil {
+				t.Errorf("planning = %#v, want it cleared", u.State.Planning)
+			}
+			if write == reflect.DeepEqual(u.State, tc.state) {
+				t.Errorf("write state = %v, with state %+v from %+v", write, u.State, tc.state)
 			}
 			next := replayLifecycle(in, u)
 			if next.Bead.Status != tc.status {
@@ -556,7 +568,7 @@ func TestLegacyLater(t *testing.T) {
 			if tc.status == beadtype.StatusDeferred && (!next.Bead.Has(beadtype.SetAside) || len(next.State.Planning) != 0 || next.State.ReplanFailed != "") {
 				t.Errorf("migrated to %v with %d questions, want Not now's encoding", next.Bead.Labels, len(next.State.Planning))
 			}
-			if _, again := LegacyLater(&next.Bead, next.State); again {
+			if _, _, again := LegacyLater(&next.Bead, next.State); again {
 				t.Error("the migrated bead still reads as the old encoding")
 			}
 		})
