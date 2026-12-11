@@ -225,12 +225,6 @@ type Update struct {
 	State any
 	// Priority, when set, is the bead's new priority, over Text's.
 	Priority *int
-	// Reason, when set, closes the bead with it as the close reason, so
-	// Status must be StatusClosed. bd has no guarded close that takes a
-	// reason: the guarded write gives the bead to the actor, which no other
-	// guarded writer gets past, and bd close follows. A close that fails
-	// gives the bead back, with the rest of the update written.
-	Reason string
 }
 
 // Text is a bead's planning fields. An empty Type or Parent leaves the
@@ -246,9 +240,6 @@ func Ptr(s string) *string { return &s }
 
 // Update applies u. A guard that does not hold returns ErrGuard.
 func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
-	if u.Reason != "" {
-		return c.closeIf(ctx, id, actor, u)
-	}
 	args := []string{}
 	if actor != "" {
 		args = append(args, "--actor", actor)
@@ -295,23 +286,6 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 	}
 	_, err := c.bd(ctx, args...)
 	return err
-}
-
-// closeIf is Update for an update that closes with a reason (Update.Reason).
-func (c *Client) closeIf(ctx context.Context, id, actor string, u Update) error {
-	if u.Status != StatusClosed || u.Assignee != nil || actor == "" {
-		return fmt.Errorf("bd update %s: a close reason needs the closed status, an actor and no new assignee", id)
-	}
-	reason, status := u.Reason, u.IfStatus
-	u.Reason, u.Status, u.Assignee = "", "", &actor
-	if err := c.Update(ctx, id, actor, u); err != nil {
-		return err
-	}
-	if err := c.Close(ctx, id, actor, reason); err != nil {
-		back := Update{IfAssignee: &actor, IfStatus: status, Assignee: Ptr("")}
-		return errors.Join(err, c.Update(ctx, id, actor, back))
-	}
-	return nil
 }
 
 // Close closes a bead with a reason.

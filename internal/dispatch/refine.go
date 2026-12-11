@@ -419,7 +419,6 @@ func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable b
 		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineDefer})
 	case "close":
 		u, s, err = lifecycleMove(cur, s, pipeline.LifecycleAction{Kind: pipeline.MoveRefineClose, EligibleToClose: closable})
-		u.Reason = pipeline.RefineClosedReason(m.Reason)
 	case "update":
 		if spec == nil {
 			return beads.Update{}, s, fmt.Errorf("update requires a spec")

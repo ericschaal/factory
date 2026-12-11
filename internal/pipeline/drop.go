@@ -139,7 +139,6 @@ const (
 	mergedPrefix      = "Merged in "
 	alreadyDonePrefix = "Already done: "
 	cannotReproPrefix = "Cannot reproduce: "
-	refinedPrefix     = "Closed by refinement: "
 )
 
 // The bead.closed details of a bead an implement run closed.
@@ -150,10 +149,6 @@ const (
 
 // DroppedReason is the close reason of a bead dropped for why.
 func DroppedReason(why string) string { return droppedPrefix + why }
-
-// RefineClosedReason is the close reason of a bead refinement closed for why
-// (MoveRefineClose).
-func RefineClosedReason(why string) string { return refinedPrefix + strings.TrimSpace(why) }
 
 // AlreadyDoneReason is the close reason of a bead whose work is already on
 // the base branch, citing evidence.

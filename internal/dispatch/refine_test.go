@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
+	"github.com/ericschaal/factory/internal/runrec"
 )
 
 // waitRefine waits for the refinement round going in the background to end.
@@ -765,7 +767,6 @@ func TestRefineUpdateMoves(t *testing.T) {
 		refused  bool
 		want     string // the status after
 		has, not []string
-		reason   string
 	}{
 		{name: "ready", status: beads.StatusOpen, move: contract.Move{Action: "ready", Spec: spec}, want: beads.StatusOpen,
 			has: []string{beads.Ready, pipeline.Refined, "size:s", pipeline.UrgentNo}},
@@ -787,7 +788,7 @@ func TestRefineUpdateMoves(t *testing.T) {
 			want: beads.StatusDeferred, not: []string{pipeline.QueueRequest}},
 		{name: "defer in Later", status: beads.StatusDeferred, move: contract.Move{Action: "defer"}, refused: true},
 		{name: "close", status: beads.StatusDeferred, labels: []string{beads.Ready, "size:s"}, move: contract.Move{Action: "close", Reason: " repeats t-1 "}, closable: true,
-			want: beads.StatusClosed, has: []string{"size:s"}, not: []string{beads.Ready}, reason: "Closed by refinement: repeats t-1"},
+			want: beads.StatusClosed, has: []string{"size:s"}, not: []string{beads.Ready}},
 		{name: "close what is not refinement's to close", status: beads.StatusOpen, move: contract.Move{Action: "close", Reason: "why"}, refused: true},
 		{name: "update", status: beads.StatusDeferred, labels: []string{beads.Ready, risky, approved}, move: contract.Move{Action: "update", Spec: spec},
 			want: beads.StatusDeferred, has: []string{beads.Ready, "size:s"}, not: []string{risky, approved, pipeline.Refined}},
@@ -825,15 +826,12 @@ func TestRefineUpdateMoves(t *testing.T) {
 					t.Errorf("%s is still on: %v", l, after.Labels)
 				}
 			}
-			if u.Reason != c.reason {
-				t.Errorf("close reason %q, want %q", u.Reason, c.reason)
-			}
 		})
 	}
 }
 
 // Applying a round writes each allowed move once, guarded: a deferred bead
-// loses its queue request and its event says so, a closed one carries
+// loses its queue request and its event says so, a closed one records
 // refinement's reason, and a move the table refuses writes nothing.
 func TestApplyRefineThroughTheMoveTable(t *testing.T) {
 	h := newHarness(t, 1, false)
@@ -884,8 +882,20 @@ func TestApplyRefineThroughTheMoveTable(t *testing.T) {
 	if b := h.show(plain); b.Status != beads.StatusDeferred || details[plain] != "defer: not now either" {
 		t.Errorf("deferred without a request: %s, event %q", b.Status, details[plain])
 	}
-	if b := h.show(dup); b.Status != beads.StatusClosed || b.CloseReason != pipeline.RefineClosedReason("repeats "+plain) || b.Has(beads.Ready) {
-		t.Errorf("closed: %s, reason %q, labels %v", b.Status, b.CloseReason, b.Labels)
+	// Closed in the one guarded write, so nobody holds it; refinement's
+	// reason is in the move's record, its comment and its event.
+	why := "repeats " + plain
+	if b := h.show(dup); b.Status != beads.StatusClosed || b.Assignee != "" || b.Has(beads.Ready) {
+		t.Errorf("closed: %s, assignee %q, labels %v", b.Status, b.Assignee, b.Labels)
+	}
+	if recs := h.records(dup); len(recs) != 1 || recs[0].Skill != runrec.SkillRefine || recs[0].Mode != "close" || !strings.HasPrefix(recs[0].Handoff, why) {
+		t.Errorf("the close's record: %+v, want refinement's close with its reason", recs)
+	}
+	if notes, err := h.bd.Comments(h.ctx, dup); err != nil || len(notes) != 1 || !strings.Contains(notes[0].Text, why) {
+		t.Errorf("the close's comment: %+v, %v", notes, err)
+	}
+	if details[dup] != "close: "+why {
+		t.Errorf("the close's event says %q", details[dup])
 	}
 	if b := h.show(sent); b.Status != beads.StatusOpen || !b.Has(beads.Replan) || !b.Has(pipeline.RefineSent) {
 		t.Errorf("sent to the planner: %s %v", b.Status, b.Labels)
@@ -906,5 +916,65 @@ func TestApplyRefineThroughTheMoveTable(t *testing.T) {
 	}
 	if len(rw.writes) != 4 || rw.outdated {
 		t.Errorf("round writes %+v, want the four allowed moves and nothing outdated", rw)
+	}
+}
+
+// A close whose guard no longer holds writes nothing: the bead keeps its
+// status, its labels with the lead's queue request, its state and whoever
+// took it, and has no record of a close.
+func TestApplyRefineCloseRefusedWritesNothing(t *testing.T) {
+	h := newHarness(t, 1, false)
+	for _, c := range []struct {
+		name   string
+		change beads.Update
+	}{
+		{"status", beads.Update{Status: beads.StatusDeferred}},
+		{"assignee", beads.Update{Assignee: beads.Ptr("eric")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, err := h.bd.Create(h.ctx, "eric", "Changed before its close: "+c.name, "task", "3", "desc", []string{"discovered-from:" + h.source()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Queue(h.ctx, h.r, id, ""); err != nil { // the lead's request, and a state
+				t.Fatal(err)
+			}
+			all, err := h.bd.ListFull(h.ctx, "open,in_progress,blocked,deferred", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := contract.RefineInput{Backlog: pipeline.Backlog(all)}
+			out := contract.Refine{Moves: []contract.Move{{ID: id, Action: "close", Reason: "a duplicate"}}}
+			if err := out.Check(in); err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			var changed *beads.Bead
+			h.setBD(&changedAfterShow{beadStore: h.bd, change: func() {
+				if err := h.bd.Update(h.ctx, id, "eric", c.change); err != nil {
+					t.Error(err)
+				}
+				changed = h.show(id)
+			}})
+			defer h.setBD(h.bd)
+			_, rw := h.d.applyRefine(h.ctx, h.r, h.d.Now, "r-close-"+c.name, in, out, "claude:sonnet", "s-1")
+
+			b := h.show(id)
+			if changed == nil {
+				t.Fatal("the bead was not changed before the write")
+			}
+			if b.Status != changed.Status || b.Assignee != changed.Assignee || b.CloseReason != "" || !b.Has(pipeline.QueueRequest) ||
+				!slices.Equal(b.Labels, changed.Labels) || !reflect.DeepEqual(b.Metadata, changed.Metadata) {
+				t.Errorf("after the refused close: %s, assignee %q, labels %v, metadata %s\nwant it as the other writer left it: %s, assignee %q, labels %v, metadata %s",
+					b.Status, b.Assignee, b.Labels, b.Metadata, changed.Status, changed.Assignee, changed.Labels, changed.Metadata)
+			}
+			for _, r := range h.records(id) {
+				if r.Skill == runrec.SkillRefine {
+					t.Errorf("a refinement record was written: %+v", r)
+				}
+			}
+			if len(rw.writes) != 0 || !rw.outdated {
+				t.Errorf("round writes %+v, want none and the round outdated", rw)
+			}
+		})
 	}
 }
