@@ -741,7 +741,10 @@ esac
 	b := boardRepo{&Repo{BD: &beads.Client{Dir: dir, Bin: bin}}}
 	now := time.Now()
 	all := []beads.Bead{
-		{ID: "broken", Status: beads.StatusClosed, UpdatedAt: now, Labels: []string{"source:follow-up"}},
+		{
+			ID: "broken", Status: beads.StatusClosed, UpdatedAt: now,
+			Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "origin"}},
+		},
 		{
 			ID: "good", Status: beads.StatusClosed, UpdatedAt: now,
 			Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "origin"}},
@@ -753,10 +756,39 @@ esac
 		t.Fatalf("cards = %+v, want the good card's recorded PR and origin", cards)
 	}
 
+	if broken := cards[0]; broken.From == nil || broken.From.Title != "Origin" || broken.FromPRResolved {
+		t.Errorf("broken card = %+v, want resolved origin and incomplete PR provenance", broken)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if got := (boardRepo{}).readProvenance(ctx, []string{"good", "origin"}); len(got) != 0 {
 		t.Fatalf("canceled read = %+v", got)
+	}
+}
+
+func TestBoardProvenanceDoesNotRetryMissingIDs(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	calls := filepath.Join(dir, "calls")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> calls
+echo '{"error":"no issues found matching the provided IDs"}'
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := boardRepo{&Repo{BD: &beads.Client{Dir: dir, Bin: bin}}}
+	if found := b.readProvenance(t.Context(), []string{"missing-1", "missing-2", "missing-3"}); len(found) != 0 {
+		t.Fatalf("found = %+v, want no beads", found)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "show missing-1 missing-2 missing-3 --json --readonly\n"; string(got) != want {
+		t.Errorf("calls = %q, want %q", got, want)
 	}
 }
 

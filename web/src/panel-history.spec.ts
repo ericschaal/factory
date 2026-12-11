@@ -309,6 +309,15 @@ for (const resolvedInDetail of [false, true]) {
       panel.refresh(complete);
       await tick();
       assert.equal(originLinks()[0].href, fromPR);
+
+      const descriptionUnread = { ...followUp, fromPRResolved: false };
+      panel.refresh(descriptionUnread);
+      await tick();
+      assert.deepEqual(originLinks().map((a) => [a.textContent, a.getAttribute("href")]), [
+        ["#349", fromPR],
+        ["b-origin", "#key=&bead=app/b-origin"],
+      ]);
+      assert.equal(originLinks()[1].title, "Original work");
     }
     const mountCard = (bead: typeof followUp) => mount(BeadCard, {
       target,
@@ -317,6 +326,7 @@ for (const resolvedInDetail of [false, true]) {
         mark: undefined, onopen() {}, onhover: () => ({ destroy() {} }),
       },
     });
+    panel.refresh(complete);
     let card = mountCard(complete);
     onTestFinished(() => unmount(card));
     await tick();

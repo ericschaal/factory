@@ -196,7 +196,8 @@ type BoardBead struct {
 	// Illegal is why its labels and status are a state no move makes.
 	Illegal string `json:"-"`
 
-	planEditConflict string
+	descriptionUnread bool
+	planEditConflict  string
 }
 
 // The stages of a Building bead.
@@ -326,6 +327,13 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	return boardWith(b, col, s, err == nil, now)
 }
 
+// BoardFromBrief builds a card whose follow-up description has not been read.
+func BoardFromBrief(b *beadtype.Bead, col string, now time.Time) BoardBead {
+	v := Board(b, col, now)
+	v.descriptionUnread = SourceOf(b) == beadtype.FollowUp
+	return v
+}
+
 // boardWith is Board with b's state s; readable says s could be read.
 func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
@@ -442,8 +450,8 @@ func (v *BoardBead) SetOrigin(b *beadtype.Bead) {
 	v.From = &Ref{ID: b.ID, Title: b.Title}
 	if v.FromPR == "" || strings.HasPrefix(v.FromPR, "#") {
 		s, _, err := LoadState(b)
-		v.FromPRResolved = err == nil
-		if v.FromPRResolved && originPR.MatchString(s.PR) &&
+		v.FromPRResolved = err == nil && !v.descriptionUnread
+		if err == nil && originPR.MatchString(s.PR) &&
 			(v.FromPR == "" || strings.HasSuffix(s.PR, "/"+strings.TrimPrefix(v.FromPR, "#"))) {
 			v.FromPR = s.PR
 		}

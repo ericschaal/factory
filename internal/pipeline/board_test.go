@@ -978,17 +978,23 @@ func TestBoardOriginPRResolution(t *testing.T) {
 		name     string
 		origin   []beadtype.Bead
 		resolved bool
+		brief    bool
 	}{
 		{name: "missing origin"},
-		{name: "origin has no recorded PR", origin: []beadtype.Bead{{ID: "origin"}}, resolved: true},
+		{name: "read empty description and origin has no PR", origin: []beadtype.Bead{{ID: "origin"}}, resolved: true},
+		{name: "unread description and origin has no PR", origin: []beadtype.Bead{{ID: "origin"}}, brief: true},
 		{
 			name:   "unreadable origin metadata",
 			origin: []beadtype.Bead{{ID: "origin", Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cards := []BoardBead{{ID: "follow-up", From: &Ref{ID: "origin"}}}
-			got := BoardDeps(cards, tc.origin)[0]
+			b := &beadtype.Bead{ID: "follow-up", Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: "origin"}}}
+			build := Board
+			if tc.brief {
+				build = BoardFromBrief
+			}
+			got := BoardDeps([]BoardBead{build(b, ColDone, time.Time{})}, tc.origin)[0]
 			if got.FromPR != "" || got.FromPRResolved != tc.resolved {
 				t.Errorf("origin PR = %q, resolved = %v, want empty PR and resolved = %v",
 					got.FromPR, got.FromPRResolved, tc.resolved)

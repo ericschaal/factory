@@ -69,9 +69,10 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 		titles[x.ID] = x.Title
 	}
 	type visibleBead struct {
-		index      int
-		column     string
-		dropFailed bool
+		index            int
+		column           string
+		dropFailed       bool
+		needsDescription bool
 	}
 	var visible []visibleBead
 	lookup := map[string]struct{}{}
@@ -83,8 +84,9 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 		if col == "" {
 			continue
 		}
-		visible = append(visible, visibleBead{i, col, dropFailed})
-		if x.Status == beads.StatusClosed && pipeline.SourceOf(x) == beadtype.FollowUp && x.Description == "" {
+		needsDescription := x.Status == beads.StatusClosed && pipeline.SourceOf(x) == beadtype.FollowUp && x.Description == ""
+		visible = append(visible, visibleBead{i, col, dropFailed, needsDescription})
+		if needsDescription {
 			lookup[x.ID] = struct{}{}
 		}
 		if id := pipeline.OriginID(x); id != "" {
@@ -102,10 +104,16 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 	out := make([]pipeline.BoardBead, 0, len(visible))
 	for _, row := range visible {
 		x := all[row.index]
-		if full := byID[x.ID]; full != nil && x.Description == "" {
-			x.Description = full.Description
+		full := byID[x.ID]
+		var v pipeline.BoardBead
+		if row.needsDescription && full == nil {
+			v = pipeline.BoardFromBrief(&x, row.column, now)
+		} else {
+			if row.needsDescription {
+				x.Description = full.Description
+			}
+			v = pipeline.Board(&x, row.column, now)
 		}
-		v := pipeline.Board(&x, row.column, now)
 		if v.From != nil {
 			if origin := byID[v.From.ID]; origin != nil {
 				v.SetOrigin(origin)
@@ -126,7 +134,7 @@ func (b boardRepo) readProvenance(ctx context.Context, ids []string) []beads.Bea
 		return nil
 	}
 	found, err := b.BD.ShowMany(ctx, ids...)
-	if err == nil || len(ids) == 1 {
+	if err == nil || errors.Is(err, beads.ErrNotFound) || len(ids) == 1 {
 		return found
 	}
 	mid := len(ids) / 2
