@@ -70,24 +70,30 @@ func (CoveredRisks) JSONSchema() map[string]any {
 // goal's own words: its goal or its done line, whatever the case, spacing
 // and commas or periods after each word.
 func (g Goal) Says(quote string) bool {
-	q := phrase(quote)
-	if len(strings.Fields(q)) < 2 {
+	q, n := phrase(quote)
+	if n < 2 {
 		return false
 	}
-	return strings.Contains(" "+phrase(g.Goal)+" ", " "+q+" ") || strings.Contains(" "+phrase(g.Done)+" ", " "+q+" ")
+	goal, _ := phrase(g.Goal)
+	done, _ := phrase(g.Done)
+	return strings.Contains(" "+goal+" ", " "+q+" ") || strings.Contains(" "+done+" ", " "+q+" ")
 }
 
 // phrase is s as words, each without the commas and periods that end it in
 // a sentence, so a quote matches the goal's words where a sentence puts one
-// after them. Other punctuation stays part of the word.
-func phrase(s string) string {
+// after them. Other punctuation stays part of the word, and a run of only
+// commas and periods, such as an ellipsis, stays as it is between the
+// words around it. n counts the words that are more than such a run.
+func phrase(s string) (p string, n int) {
 	var out []string
 	for _, w := range strings.Fields(words(s)) {
-		if w = strings.TrimRight(w, ",."); w != "" {
-			out = append(out, w)
+		if t := strings.TrimRight(w, ",."); t != "" {
+			w = t
+			n++
 		}
+		out = append(out, w)
 	}
-	return strings.Join(out, " ")
+	return strings.Join(out, " "), n
 }
 
 // words is s in lower case with single spaces, and without the quotation
