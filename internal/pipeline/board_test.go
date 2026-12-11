@@ -122,6 +122,68 @@ func TestBoard(t *testing.T) {
 	}
 }
 
+func TestBoardPlanQuestion(t *testing.T) {
+	q := contract.Question{Ask: "Which path?", Pick: "B", Options: []contract.Option{
+		{Choice: "Take the short path", Consequence: "Arrive sooner"},
+		{Choice: "Take the scenic path", Consequence: "See the lake"},
+	}}
+	for _, tt := range []struct {
+		name       string
+		questions  []contract.Question
+		replanning bool
+		want       bool
+	}{
+		{name: "none"},
+		{name: "one", questions: []contract.Question{q}, want: true},
+		{name: "two", questions: []contract.Question{q, q}},
+		{name: "replanning", questions: []contract.Question{q}, replanning: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Now()
+			b := beadtype.Bead{ID: "b-1", Status: beadtype.StatusOpen}
+			if tt.replanning {
+				b.Labels = append(b.Labels, beadtype.Replan)
+			}
+			s := State{V: StateVersion, Planning: tt.questions}
+			raw, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
+			col := Column(&b, s, false, now)
+			entry := Board(&b, col, now)
+			raw, err = json.Marshal(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			field, ok := wire["planQuestion"]
+			if ok != tt.want || entry.Questions != len(tt.questions) {
+				t.Fatalf("planQuestion = %s, questions = %d", field, entry.Questions)
+			}
+			if !tt.want {
+				return
+			}
+			var got BoardQuestion
+			if err := json.Unmarshal(field, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Ask != q.Ask || got.Pick != "B" || !slices.Equal(got.Options, []BoardOption{
+				{Letter: "A", Choice: "Take the short path", Consequence: "Arrive sooner"},
+				{Letter: "B", Choice: "Take the scenic path", Consequence: "See the lake"},
+			}) {
+				t.Errorf("planQuestion = %+v", got)
+			}
+			if entry.Seen != Hash(&b) {
+				t.Errorf("seen = %q, want replan guard %q", entry.Seen, Hash(&b))
+			}
+		})
+	}
+}
+
 // Every bead in Later or Shaping may be queued (DecideQueue): a shaped one
 // joins the queue now, and one that is not shaped asks for it once it is.
 func TestBoardCanQueue(t *testing.T) {
@@ -650,32 +712,33 @@ func TestBuildStage(t *testing.T) {
 
 func TestBoardBuildTracker(t *testing.T) {
 	const pr = "https://example.com/pull/1"
-	changes := Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 1, Items: make([]contract.Item, 3)}
+	changes := Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 1, Items: make([]contract.Item, 2)}
 	approved := Review{PR: pr, Verdict: contract.VerdictMerge, Changes: 1, Since: time.Unix(1, 0)}
 	for _, tt := range []struct {
 		name, current, reason string
 		review                Review
-		stage, rework         string
+		stage, rework, signal string
 		rounds, items         int
 	}{
-		{"first build", beadtype.StageImplement, "", Review{}, BuildBuild, "", 0, 0},
-		{"first CI", beadtype.StageCI, "", Review{}, BuildCI, "", 0, 0},
-		{"first CI failure", beadtype.StageChanges, ChangesCI, Review{}, BuildCI, "Fixing CI", 0, 0},
-		{"updating branch before first review", beadtype.StageChanges, ChangesUpdate, Review{}, BuildCI, "Updating branch", 0, 0},
-		{"first review", beadtype.StageReview, "", Review{}, BuildReview, "", 0, 0},
-		{"review fixes", beadtype.StageChanges, ChangesReview, changes, BuildReview, "Fixing 3 items", 1, 3},
-		{"review fixes with no items", beadtype.StageChanges, ChangesReview, Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 2}, BuildReview, "Fixing", 2, 0},
-		{"review fix with one item", beadtype.StageChanges, ChangesReview, Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 1, Items: []contract.Item{{N: 1}}}, BuildReview, "Fixing 1 item", 1, 1},
-		{"fixes in CI", beadtype.StageCI, "", changes, BuildReview, "Round 2 · CI", 1, 3},
-		{"CI failure after review", beadtype.StageChanges, ChangesCI, changes, BuildReview, "Round 2 · Fixing CI", 1, 3},
-		{"next review", beadtype.StageReview, "", changes, BuildReview, "Round 2 · Reviewing", 1, 3},
-		{"updating approved branch", beadtype.StageChanges, ChangesUpdate, approved, BuildMerge, "Updating branch", 1, 0},
-		{"CI after branch update", beadtype.StageCI, "", approved, BuildMerge, "Round 2 · CI", 1, 0},
-		{"re-review after branch update", beadtype.StageReview, "", approved, BuildMerge, "Round 2 · Reviewing", 1, 0},
-		{"merging after changes", beadtype.StageMerge, "", approved, BuildMerge, "", 1, 0},
-		{"merging first pass", beadtype.StageMerge, "", Review{PR: pr, Verdict: contract.VerdictMerge}, BuildMerge, "", 0, 0},
-		{"new PR after review", beadtype.StageCI, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictChanges, Changes: 2, Items: changes.Items}, BuildCI, "", 0, 0},
-		{"new PR after approval", beadtype.StageReview, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictMerge, Since: approved.Since}, BuildReview, "", 0, 0},
+		{"first build", beadtype.StageImplement, "", Review{}, BuildBuild, "", "Implementing", 0, 0},
+		{"first CI", beadtype.StageCI, "", Review{}, BuildCI, "", "In CI", 0, 0},
+		{"first CI failure", beadtype.StageChanges, ChangesCI, Review{}, BuildCI, "Fixing CI", "Fixing CI", 0, 0},
+		{"updating branch before first review", beadtype.StageChanges, ChangesUpdate, Review{}, BuildCI, "Updating branch", "Updating branch", 0, 0},
+		{"first review", beadtype.StageReview, "", Review{}, BuildReview, "", "In review", 0, 0},
+		{"review changes without history", beadtype.StageChanges, ChangesReview, Review{}, BuildBuild, "Fixing", "Fixing", 0, 0},
+		{"review fixes", beadtype.StageChanges, ChangesReview, changes, BuildBuild, "Fixing 2 items", "Fixing 2 items", 1, 2},
+		{"review fixes with no items", beadtype.StageChanges, ChangesReview, Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 2}, BuildBuild, "Fixing", "Fixing", 2, 0},
+		{"review fix with one item", beadtype.StageChanges, ChangesReview, Review{PR: pr, Verdict: contract.VerdictChanges, Changes: 1, Items: []contract.Item{{N: 1}}}, BuildBuild, "Fixing 1 item", "Fixing 1 item", 1, 1},
+		{"fixes in CI", beadtype.StageCI, "", changes, BuildCI, "", "In CI", 1, 2},
+		{"CI failure after review", beadtype.StageChanges, ChangesCI, changes, BuildCI, "Fixing CI", "Fixing CI", 1, 2},
+		{"next review", beadtype.StageReview, "", changes, BuildReview, "", "In review", 1, 2},
+		{"updating approved branch", beadtype.StageChanges, ChangesUpdate, approved, BuildMerge, "Updating branch", "Updating branch", 1, 0},
+		{"CI after branch update", beadtype.StageCI, "", approved, BuildCI, "", "In CI", 1, 0},
+		{"re-review after branch update", beadtype.StageReview, "", approved, BuildReview, "", "In review", 1, 0},
+		{"merging after changes", beadtype.StageMerge, "", approved, BuildMerge, "", "Merging", 1, 0},
+		{"merging first pass", beadtype.StageMerge, "", Review{PR: pr, Verdict: contract.VerdictMerge}, BuildMerge, "", "Merging", 0, 0},
+		{"new PR after review", beadtype.StageCI, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictChanges, Changes: 2, Items: changes.Items}, BuildCI, "", "In CI", 0, 0},
+		{"new PR after approval", beadtype.StageReview, "", Review{PR: "https://example.com/pull/0", Verdict: contract.VerdictMerge, Since: approved.Since}, BuildReview, "", "In review", 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := beadtype.Bead{Labels: []string{tt.current}, Assignee: "run-1"}
@@ -685,7 +748,9 @@ func TestBoardBuildTracker(t *testing.T) {
 				t.Errorf("tracker = (%q, %q, %d, %d), want (%q, %q, %d, %d)",
 					v.Stage, v.Rework, v.Rounds, v.Items, tt.stage, tt.rework, tt.rounds, tt.items)
 			}
-			// Only a bead at stage:merge is in the merge line, whatever stage it shows.
+			if v.Signal != tt.signal || v.Tone != ToneQuiet || v.Needs {
+				t.Errorf("signal = (%q, %q, %v), want (%q, %q, false)", v.Signal, v.Tone, v.Needs, tt.signal, ToneQuiet)
+			}
 			if want := tt.current == beadtype.StageMerge; v.AtMerge != want {
 				t.Errorf("at merge = %v, want %v", v.AtMerge, want)
 			}
