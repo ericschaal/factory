@@ -35,7 +35,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
 		Planning: d.planningCount(r) > 0,
-		Forced:   slices.Contains(ctrl.Audit, auditKey(r)),
+		Forced:   slices.Contains(ctrl.Audit, controlKey(r)),
 		Now:      d.Now(),
 	}
 	// The event log is read only when nothing else rules the audit out.
@@ -69,7 +69,7 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 	// cannot write does not spend a run every tick.
 	if n.Forced {
 		if _, err := d.Control.Update(func(c *config.Control) {
-			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == auditKey(r) })
+			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == controlKey(r) })
 		}); err != nil {
 			d.logf("%s: audit: clearing the request: %v", r.Name, err)
 			return
@@ -178,9 +178,9 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 	return b.String()
 }
 
-// auditKey is r's entry in config.Control.Audit: its checkout path, cleaned
+// controlKey identifies a checkout in the control file by its path, cleaned
 // so two spellings of one checkout are one request.
-func auditKey(r *Repo) string { return filepath.Clean(r.Path) }
+func controlKey(r *Repo) string { return filepath.Clean(r.Path) }
 
 // RequestAudit asks the dispatcher for a code audit in r without waiting
 // for pipeline.AuditMerges merges. It still waits for the audit's open
@@ -191,8 +191,8 @@ func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string
 		return "", err
 	}
 	if _, err := ctrl.Update(func(c *config.Control) {
-		if !slices.Contains(c.Audit, auditKey(r)) {
-			c.Audit = append(c.Audit, auditKey(r))
+		if !slices.Contains(c.Audit, controlKey(r)) {
+			c.Audit = append(c.Audit, controlKey(r))
 		}
 	}); err != nil {
 		return "", err

@@ -455,8 +455,7 @@ type Control struct {
 	// Limits are the usage limits, by quota scope (see Limit). The old
 	// limit_until key held one time for every provider and is ignored.
 	Limits map[string]Limit `json:"limits,omitempty"`
-	// Refine lists the repos `factory refine` asked a refinement round for;
-	// the dispatcher clears a repo when it starts the round.
+	// Refine lists the checkout paths with pending `factory refine` requests.
 	Refine []string `json:"refine,omitempty"`
 	// Audit lists the checkout paths of the repos `factory audit` asked a
 	// code audit for; the dispatcher clears a repo when it starts the audit.
