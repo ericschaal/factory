@@ -100,6 +100,9 @@ func InstallHook(file string) error {
 		if err := json.Unmarshal(b, &hooks); err != nil {
 			return fmt.Errorf("%s: %w (fix it, then the factory adds its hook)", file, err)
 		}
+		if hooks == nil {
+			return fmt.Errorf("%s: hooks must be a JSON object", file)
+		}
 	}
 	if old, ok := hooks[hookName]; ok {
 		var a, b any

@@ -98,13 +98,14 @@ func TestInstallHook(t *testing.T) {
 		t.Fatalf("after replacing a stale entry:\n%s", got)
 	}
 
-	// A file that is not JSON is left alone.
-	writeFile(t, file, "{not json")
-	if err := InstallHook(file); err == nil {
-		t.Fatal("no error on a broken hooks file")
-	}
-	if got, _ := os.ReadFile(file); string(got) != "{not json" {
-		t.Fatal("a broken hooks file was overwritten")
+	for _, invalid := range []string{"{not json", "null"} {
+		writeFile(t, file, invalid)
+		if err := InstallHook(file); err == nil {
+			t.Errorf("InstallHook accepted %q", invalid)
+		}
+		if got, _ := os.ReadFile(file); string(got) != invalid {
+			t.Errorf("InstallHook rewrote invalid file containing %q", invalid)
+		}
 	}
 }
 

@@ -5,7 +5,7 @@
 # Downloads pick their architecture from dpkg, as in container/Dockerfile.
 
 # Must match the go directive in go.mod.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 # Its major version must match node-version in .github/workflows/ci.yml.
 ARG NODE_VERSION=26.15.0
 ARG DEBIAN=trixie
