@@ -17,7 +17,8 @@ type ReviewInput struct {
 	PR        PR          `json:"pr"`
 	Round     int         `json:"round"`
 	MaxRounds int         `json:"max_rounds"`
-	Checks    []string    `json:"checks"` // the checks that passed at PR.Head
+	LastRound int         `json:"last_round"` // the hard cap on rounds
+	Checks    []string    `json:"checks"`     // the checks that passed at PR.Head
 	Worktree  string      `json:"worktree"`
 	Changed   []string    `json:"changed"` // files the PR changes
 	// On a re-review: the last reviewed head, the files the PR itself changed
@@ -368,7 +369,7 @@ func (in ReviewInput) anchored() bool {
 func (in ReviewInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
-	fmt.Fprintf(&b, "- Round %d of %d.\n", in.Round, in.MaxRounds)
+	fmt.Fprintf(&b, "- Round %d of %d.\n", in.Round, in.LastRound)
 	if in.Bead.Type != "" {
 		fmt.Fprintf(&b, "- Bead type: %s.\n", in.Bead.Type)
 	}

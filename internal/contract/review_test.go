@@ -9,7 +9,7 @@ func input(round int) ReviewInput {
 	in := ReviewInput{
 		Criteria: []Criterion{{1, "a"}, {2, "b"}},
 		PR:       PR{Head: "abc"},
-		Round:    round, MaxRounds: 3, NextItem: 4,
+		Round:    round, MaxRounds: 3, LastRound: 6, NextItem: 4,
 	}
 	if round > 1 {
 		in = anchored(in)
@@ -281,6 +281,26 @@ func TestReviewBriefSinceDiff(t *testing.T) {
 			}
 			if strings.Contains(brief, "Last reviewed head: .") {
 				t.Errorf("brief has an empty last reviewed head:\n%s", brief)
+			}
+		})
+	}
+}
+
+// The brief counts rounds against the hard cap, so a round past the budget
+// never reads "Round 4 of 3".
+func TestReviewBriefRound(t *testing.T) {
+	cases := []struct {
+		name  string
+		round int
+		want  string
+	}{
+		{"first round", 1, "- Round 1 of 6.\n"},
+		{"past the budget", 4, "- Round 4 of 6.\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if brief := input(c.round).Brief(); !strings.Contains(brief, c.want) {
+				t.Errorf("brief lacks %q:\n%s", c.want, brief)
 			}
 		})
 	}

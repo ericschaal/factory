@@ -101,6 +101,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		PR:        contract.PR{Number: pr.Number, URL: pr.URL, Title: pr.Title, Body: pr.Body, Base: r.Branch(), Head: head},
 		Round:     rh.Round,
 		MaxRounds: rh.MaxRounds,
+		LastRound: rh.LastRound,
 		Checks:    passed(pr.Checks, r.RequiredChecks()),
 		Worktree:  d.Workspace.RepoDir(ws),
 		Changed:   changed,

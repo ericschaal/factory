@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,12 @@ func TestReviews(t *testing.T) {
 	if again := Reviews(fold(h...), "https://github.com/o/r/pull/6", 3); again.Round != 1 {
 		t.Errorf("an earlier PR's reviews are gone once another PR is reviewed: %+v", again)
 	}
+	if rh.MaxRounds != 3 || rh.LastRound != 6 {
+		t.Errorf("budget %d, cap %d, want 3 and 6 with no answer", rh.MaxRounds, rh.LastRound)
+	}
+	if a := Reviews(fold(append(h, answer("OK"))...), prURL, 3); a.MaxRounds != 5 || a.LastRound != 8 {
+		t.Errorf("after an answer at 2 changes: budget %d, cap %d, want 5 and 8", a.MaxRounds, a.LastRound)
+	}
 	if first := Reviews(st(), prURL, 3); first.Round != 1 || first.NextItem != 1 || first.LastReviewed != "" {
 		t.Errorf("first review: %+v", first)
 	}
@@ -52,35 +59,57 @@ func TestReviews(t *testing.T) {
 // The lead's answer starts the round budget over, so a review past the
 // configured rounds does not ask the lead again each round. factory-7k0.4
 // (PR 90): the lead answered a round-3 escalation, and rounds 4 and 5 each
-// asked "one more round?" again.
+// asked "one more round?" again. Past the budget, a round that fixes an
+// earlier item goes on without the lead up to twice the budget
+// (factory-mlpo).
 func TestReviewBudgetAfterAnswer(t *testing.T) {
 	changes := func(run string) Event {
 		return reviewRec(run, "h"+run, contract.ReviewRecord{Verdict: "changes"})
 	}
 	impl := rec(t0, "run: i", "skill: implement-bead")
-	fix := contract.Review{Verdict: "changes", Changes: []contract.Change{{Kind: "bug", Problem: "p", Fix: "f"}}}
+	// rounds are n changes verdicts, each followed by the author's run.
+	rounds := func(from, n int) []Event {
+		var h []Event
+		for i := from; i < from+n; i++ {
+			h = append(h, changes(fmt.Sprint(i)), impl)
+		}
+		return h
+	}
+	answered := append(rounds(1, 2), reviewRec("e", "he", contract.ReviewRecord{Verdict: "escalate"}), answer("OK"))
+	after := func(n int) []Event { return append(slices.Clone(answered), rounds(3, n)...) }
+	stuck := contract.Review{Verdict: "changes", Changes: []contract.Change{{Kind: "bug", Problem: "p", Fix: "f"}}}
+	progress := stuck
+	progress.Earlier = []contract.EarlierCheck{{N: 1, Fixed: true}, {N: 2}}
 	cases := []struct {
-		name string
-		h    []Event
-		want string
+		name   string
+		h      []Event
+		review contract.Review
+		round  int
+		want   string
 	}{
-		{"last round asks", hist(changes("1"), impl, changes("2"), impl), "Escalate"},
-		{"right after the answer", hist(changes("1"), impl, changes("2"),
-			reviewRec("3", "h3", contract.ReviewRecord{Verdict: "escalate"}), answer("OK")), "Move:stage:changes"},
-		{"the round after the answer", hist(changes("1"), impl, changes("2"),
-			reviewRec("3", "h3", contract.ReviewRecord{Verdict: "escalate"}), answer("OK"),
-			changes("3"), impl), "Move:stage:changes"},
-		{"budget spent again", hist(changes("1"), impl, changes("2"),
-			reviewRec("3", "h3", contract.ReviewRecord{Verdict: "escalate"}), answer("OK"),
-			changes("3"), impl, changes("4"), impl), "Escalate"},
+		{"before the budget", rounds(1, 1), stuck, 2, "Move:stage:changes"},
+		{"last round asks", rounds(1, 2), stuck, 3, "Escalate"},
+		{"budgeted round with a fix goes on", rounds(1, 2), progress, 3, "Move:stage:changes"},
+		{"round 5 with a fix goes on", rounds(1, 4), progress, 5, "Move:stage:changes"},
+		{"round 5 without a fix asks", rounds(1, 4), stuck, 5, "Escalate"},
+		{"round 6 asks even with a fix", rounds(1, 5), progress, 6, "Escalate"},
+		{"right after the answer", answered, stuck, 3, "Move:stage:changes"},
+		{"the round after the answer", after(1), stuck, 4, "Move:stage:changes"},
+		{"budget spent again", after(2), stuck, 5, "Escalate"},
+		{"budget spent again with a fix", after(2), progress, 5, "Move:stage:changes"},
+		{"cap counted from the answer", after(4), progress, 7, "Move:stage:changes"},
+		{"cap reached again", after(5), progress, 8, "Escalate"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := fold(c.h...)
 			rh := Reviews(s, prURL, 3)
-			in := contract.ReviewInput{Round: rh.Round, MaxRounds: rh.MaxRounds, NextItem: rh.NextItem, Answer: s.Answer}
-			if _, act := DecideReview(in, fix); !strings.HasPrefix(describe(act), c.want) {
-				t.Errorf("round %d of %d: %s, want %s", rh.Round, rh.MaxRounds, describe(act), c.want)
+			if rh.Round != c.round {
+				t.Fatalf("round %d, want %d", rh.Round, c.round)
+			}
+			in := contract.ReviewInput{Round: rh.Round, MaxRounds: rh.MaxRounds, LastRound: rh.LastRound, NextItem: rh.NextItem, Answer: s.Answer}
+			if _, act := DecideReview(in, c.review); !strings.HasPrefix(describe(act), c.want) {
+				t.Errorf("round %d of %d (cap %d): %s, want %s", rh.Round, rh.MaxRounds, rh.LastRound, describe(act), c.want)
 			}
 		})
 	}
@@ -125,18 +154,43 @@ func TestDecideReview(t *testing.T) {
 		t.Errorf("items %+v", rr.Items)
 	}
 
-	in.Round = 3
-	rr, act = DecideReview(in, changes)
-	if _, ok := act.(Escalate); !ok || rr.Verdict != "escalate" || rr.Question == nil || len(rr.Items) != 3 {
-		t.Fatalf("round limit: %#v %+v", act, rr)
+	stuck := changes
+	stuck.Earlier = []contract.EarlierCheck{{N: 2}, {N: 5}}
+	past := []struct {
+		name   string
+		round  int
+		answer string
+		review contract.Review
+		ask    string // "" for a move to changes
+	}{
+		{"budgeted round with a fix goes to the author", 3, "", changes, ""},
+		{"budgeted round without a fix asks", 3, "", stuck, "Review round 3 fixed none of the earlier items"},
+		{"round 5 with a fix goes to the author", 5, "", changes, ""},
+		{"cap asks even with a fix", 6, "", changes, "Review round 6 reached the cap of 6 rounds"},
+		{"past the cap asks", 7, "", changes, "Review round 7 reached the cap of 6 rounds"},
+		// The lead answered the limit escalation: the items go to the author.
+		{"answer without a fix", 3, "Go on, one more round.", stuck, ""},
+		{"answer at the cap", 6, "Go on, one more round.", stuck, ""},
 	}
-
-	// The lead answered the limit escalation: the items go to the author.
-	in.Answer = "Go on, one more round."
-	if _, act = DecideReview(in, changes); describe(act) != "Move:stage:changes" {
-		t.Fatalf("after the lead's answer: %#v", act)
+	for _, c := range past {
+		t.Run(c.name, func(t *testing.T) {
+			in := in
+			in.Round, in.MaxRounds, in.LastRound, in.Answer = c.round, 3, 6, c.answer
+			rr, act := DecideReview(in, c.review)
+			if c.ask == "" {
+				if describe(act) != "Move:stage:changes" || rr.Verdict != "changes" || rr.Question != nil {
+					t.Fatalf("want a move to changes: %#v %+v", act, rr)
+				}
+				return
+			}
+			if _, ok := act.(Escalate); !ok || rr.Verdict != "escalate" || rr.Question == nil || len(rr.Items) == 0 {
+				t.Fatalf("want an escalation: %#v %+v", act, rr)
+			}
+			if q := rr.Question; !strings.HasPrefix(q.Ask, c.ask) || len(q.Options) != 2 || q.Options[0].Choice != "Another round" || q.Pick != "A" {
+				t.Errorf("question %+v, want an ask starting %q", q, c.ask)
+			}
+		})
 	}
-	in.Answer = ""
 
 	rr, act = DecideReview(in, contract.Review{Verdict: "merge"})
 	if m, ok := act.(Move); !ok || m.To != beadtype.StageMerge || len(rr.Items) != 0 {

@@ -28,9 +28,14 @@ type ReviewHistory struct {
 	// Reviews that ended in merge or escalate (a re-review after a conflict
 	// fix, an update or an answer) do not spend a round.
 	Round int
-	// MaxRounds is the last round before the lead hears of open items: the
-	// budget, counted from the lead's latest answer.
+	// MaxRounds is the round from which the lead hears of open items unless
+	// the round fixed an earlier one: the budget, counted from the lead's
+	// latest answer.
 	MaxRounds int
+	// LastRound is the hard cap: from it on the lead hears of open items
+	// even when the latest round fixed some. Twice the budget, counted from
+	// the lead's latest answer.
+	LastRound int
 	// LastReviewed is the head of the latest review, "" before the first.
 	LastReviewed string
 	// Earlier are the latest review's open items, with their numbers.
@@ -43,7 +48,7 @@ type ReviewHistory struct {
 // budget of budget rounds.
 func Reviews(s State, prURL string, budget int) ReviewHistory {
 	r := s.ReviewOf(prURL)
-	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
+	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastRound: r.Answered + 2*budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
 }
 
 // ToFile is a bead to file, and the merge it escaped from (see Trace), or
@@ -115,10 +120,18 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 		if in.Round < in.MaxRounds || strings.TrimSpace(in.Answer) != "" {
 			return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 		}
+		// Past the budget, a round that fixed an item still makes progress.
+		ask := fmt.Sprintf("Review round %d reached the cap of %d rounds and still has open items.", in.Round, in.LastRound)
+		if in.Round < in.LastRound {
+			if slices.ContainsFunc(r.Earlier, func(e contract.EarlierCheck) bool { return e.Fixed }) {
+				return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
+			}
+			ask = fmt.Sprintf("Review round %d fixed none of the earlier items and still has open items.", in.Round)
+		}
 		rr.Verdict = contract.VerdictEscalate
 		rr.Question = &contract.Question{
 			Proposal: "I'll give the author one more round on the open review items, since each one can be fixed in this pull request.",
-			Ask:      fmt.Sprintf("Review round %d of %d still has open items.", in.Round, in.MaxRounds),
+			Ask:      ask,
 			Options: []contract.Option{
 				{Choice: "Another round", Consequence: "the author works through the listed items, with a fresh round budget before you hear of open items again."},
 				{Choice: "Take it over", Consequence: "fix or close the PR by hand, then move the bead on.", Lead: contract.LeadTakes},
