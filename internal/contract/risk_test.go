@@ -47,7 +47,7 @@ func TestCheckCovered(t *testing.T) {
 }
 
 func TestGoalSays(t *testing.T) {
-	g := Goal{ID: "fast-board", Goal: "Make it fast, and add a dependency.", Done: "The board loads in under a second."}
+	g := Goal{ID: "fast-board", Goal: "Make it fast, and add a dependency.", Done: "The board loads in under a second, and the CLI may support --force."}
 	cases := []struct {
 		name  string
 		quote string
@@ -64,6 +64,8 @@ func TestGoalSays(t *testing.T) {
 		{"done line's phrase", "loads in under", true},
 		{"across goal and done line", "dependency the board", false},
 		{"quoted, odd case and spacing", "  “Make   IT  fast” ", true},
+		{"words inside other punctuation", "support force", false},
+		{"words with their own punctuation", "support --force", true},
 		{"words not in order", "fast it make", false},
 		{"blank", " \"\" ", false},
 	}

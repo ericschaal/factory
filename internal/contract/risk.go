@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
@@ -69,7 +68,7 @@ func (CoveredRisks) JSONSchema() map[string]any {
 
 // Says reports whether quote is a run of two or more whole words of the
 // goal's own words: its goal or its done line, whatever the case, spacing
-// and punctuation around each word.
+// and commas or periods after each word.
 func (g Goal) Says(quote string) bool {
 	q := phrase(quote)
 	if len(strings.Fields(q)) < 2 {
@@ -78,13 +77,13 @@ func (g Goal) Says(quote string) bool {
 	return strings.Contains(" "+phrase(g.Goal)+" ", " "+q+" ") || strings.Contains(" "+phrase(g.Done)+" ", " "+q+" ")
 }
 
-// phrase is s as words, each without the punctuation that ends or opens it
-// in a sentence, so a quote matches the goal's words where a sentence puts
-// a comma or a period after them.
+// phrase is s as words, each without the commas and periods that end it in
+// a sentence, so a quote matches the goal's words where a sentence puts one
+// after them. Other punctuation stays part of the word.
 func phrase(s string) string {
 	var out []string
 	for _, w := range strings.Fields(words(s)) {
-		if w = strings.TrimFunc(w, unicode.IsPunct); w != "" {
+		if w = strings.TrimRight(w, ",."); w != "" {
 			out = append(out, w)
 		}
 	}
