@@ -547,8 +547,8 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 		}
 		closed := fmt.Sprintf(`[
   {"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"},
-  {"id":"b-done","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","updated_at":"%s"},
-  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal"],"updated_at":"%s"}
+  {"id":"b-done","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","dependencies":[{"id":"b-epic","dependency_type":"discovered-from"}],"updated_at":"%s"},
+  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal","source:follow-up"],"updated_at":"%s"}
 ]`, oldAt, recentAt, oldAt)
 		if err := os.WriteFile(closedJSON, []byte(closed), 0o644); err != nil {
 			t.Fatal(err)
@@ -570,6 +570,10 @@ case "$1" in
         cat %q
         ;;
     esac
+    ;;
+  show)
+    [ "$2" = b-done ] || exit 1
+    echo '[{"id":"b-done","description":"Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."}]'
     ;;
   kv)
     [ "$3" = factory.brief ] || { echo '{"found":false}'; exit 0; }
@@ -634,7 +638,8 @@ esac
 
 	wantCalls := []string{
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
-		"list --json -n 0 --status closed",
+		"list --json --brief -n 0 --status closed",
+		"show b-done --json",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 	}
@@ -652,7 +657,7 @@ esac
 		if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" {
 			t.Errorf("b-stale = %+v, want StaleLater with Seen", b)
 		}
-		if b, ok := byID["b-done"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" {
+		if b, ok := byID["b-done"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" || b.FromPR != "https://github.com/acme/project/pull/17" {
 			t.Errorf("b-done = %+v (present=%v), want recent Done with closed epic title", b, ok)
 		}
 		if _, ok := byID["b-ancient"]; ok {
@@ -1329,7 +1334,7 @@ func TestBoardBeadsKeepsIllegalClosed(t *testing.T) {
 		{ID: "a-1", Status: beads.StatusClosed, UpdatedAt: old, Labels: []string{beads.SetAside}},
 		{ID: "a-2", Status: beads.StatusClosed, UpdatedAt: old, Labels: []string{beads.StageMerge, pipeline.Refined}},
 	}
-	got := b.boardBeads(all, now)
+	got := b.boardBeads(t.Context(), all, now)
 	if len(got) != 1 || got[0].ID != "a-1" || got[0].Column != pipeline.ColNeedsYou || !strings.Contains(got[0].Signal, "set-aside") {
 		t.Errorf("board = %+v, want only a-1 in Needs you with why", got)
 	}

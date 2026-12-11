@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, test, vi } from "vitest";
 import { mount, tick, unmount } from "svelte";
 import Panel from "./Panel.svelte";
+import PanelHarness from "./PanelHarness.svelte";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -256,24 +257,43 @@ for (const initial of [merged, []]) {
   });
 }
 
-test("the panel links to the origin bead and PR", async ({ onTestFinished }) => {
+test("the open panel shows origin links from a newer board read at the same revision", async ({ onTestFinished }) => {
   const fromPR = "https://github.com/acme/project/pull/349";
-  vi.stubGlobal("fetch", (path: string) => Promise.resolve(Response.json(path === detailPath ? {
+  const followUp = {
     ...detail,
     source: "follow-up",
     sourceMeans: "Filed off another bead’s work.",
     from: { id: "b-origin", title: "Original work" },
-    fromPR,
+  };
+  const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
+    ...followUp, read: 1,
   } : [])));
+  vi.stubGlobal("fetch", fetch);
 
-  const { target, close } = openPanel();
-  onTestFinished(close);
+  const media = window.matchMedia.bind(window);
+  const motion = vi.spyOn(window, "matchMedia").mockImplementation((query) => media(query.includes("reduce") ? "all" : query));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const panel = mount(PanelHarness, { target, props: { repo: "app", onsaid() {}, onmove() {} } });
+  onTestFinished(async () => {
+    await unmount(panel);
+    target.remove();
+    motion.mockRestore();
+  });
+  const originLinks = () => [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")];
+
+  panel.open(detail.id, followUp);
   await setImmediate();
   await tick();
-  const links = [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")];
+  assert.deepEqual(originLinks().map((a) => a.textContent), ["b-origin"]);
+
+  panel.refresh({ ...followUp, fromPR });
+  await tick();
+  const links = originLinks();
   assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [
     ["#349", fromPR],
     ["b-origin", "#key=&bead=app/b-origin"],
   ]);
   assert.equal(links[0].parentElement?.textContent?.trim(), "Filed off another bead’s work. From #349 (b-origin).");
+  assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
 });

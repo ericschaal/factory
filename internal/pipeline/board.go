@@ -399,6 +399,7 @@ func unstaged(b *beadtype.Bead, col string) bool {
 const pullRequestURL = `https?://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`
 
 var (
+	flakyOriginPR     = regexp.MustCompile(`^CI check "(?:[^"\\]|\\.)*" failed on (` + pullRequestURL + `) at `)
 	originPR          = regexp.MustCompile(`^` + pullRequestURL + `$`)
 	describedOriginPR = regexp.MustCompile(`(?m)^(?:Escaped from |Follow-up from (?:the review of )?)(` + pullRequestURL + `|(?:PR )?#[0-9]+)(?:[ :.,)]|$)`)
 )
@@ -420,6 +421,8 @@ func (v *BoardBead) setSource(b *beadtype.Bead) {
 	if source == beadtype.FollowUp {
 		if match := describedOriginPR.FindStringSubmatch(b.Description); match != nil {
 			v.FromPR = strings.TrimPrefix(match[1], "PR ")
+		} else if match := flakyOriginPR.FindStringSubmatch(b.Description); match != nil {
+			v.FromPR = match[1]
 		}
 	}
 }

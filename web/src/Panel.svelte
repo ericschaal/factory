@@ -69,6 +69,7 @@
   let active: AbortController | undefined;
   let activeFor = "";
   let linksRead = $state(0);
+  const boardNewer = $derived(boardRead > linksRead);
   let commentsRead: AbortController | undefined;
   let closed = false;
   onDestroy(() => {
@@ -438,7 +439,7 @@
     {/if}
   {:else}
     <h2 class="name">{d.title}</h2>
-    {@render sourceLine(d)}
+    {@render sourceLine(boardNewer && onBoard ? onBoard : d)}
     {#if opening.get || opening.watch}
       <dl class="intro">
         {#if opening.get}<dt>You get</dt><dd>{@html markdown(opening.get, true)}</dd>{/if}
@@ -552,7 +553,7 @@
 
     {#if d.pr}<p class="pr"><a href={d.pr} target="_blank" rel="noreferrer">{d.pr.replace(/^https:\/\/github\.com\//, "")}</a></p>{/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {@render dependencies(links(d, onBoard, boardRead > linksRead))}
+    {@render dependencies(links(d, onBoard, boardNewer))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}

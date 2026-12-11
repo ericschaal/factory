@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -940,6 +941,33 @@ func TestDetailFollowUpDescription(t *testing.T) {
 			d := Detail(&b, ColShaping, State{PR: "https://github.com/acme/project/pull/19"}, time.Now(), func(string) string { return "" })
 			if d.Source != "follow-up" || d.From == nil || d.From.ID != "b-origin" || d.FromPR != tc.want {
 				t.Errorf("source = (%q, %+v, %q), want follow-up from b-origin with PR %q", d.Source, d.From, d.FromPR, tc.want)
+			}
+		})
+	}
+}
+
+func TestFlakyFollowUpOriginPR(t *testing.T) {
+	const recorded = "https://github.com/acme/project/pull/17"
+	for _, tc := range []struct{ name, current string }{
+		{"no current PR", ""},
+		{"replacement PR", "https://github.com/acme/project/pull/19"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			origin := beadtype.Bead{
+				ID: "b-origin", Title: "Original work",
+				Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(fmt.Sprintf(`{"v":1,"pr":%q}`, tc.current))},
+			}
+			b := beadtype.Bead{
+				ID:           "b-found",
+				Description:  fmt.Sprintf("CI check %q failed on %s at abcdef0, and the author judged it flaky and unrelated to the change:", `test "macOS"`, recorded),
+				Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: origin.ID}},
+			}
+			card := BoardDeps([]BoardBead{Board(&b, ColShaping, now)}, []beadtype.Bead{b, origin})[0]
+			detail := Detail(&b, ColShaping, State{}, now, func(string) string { return "" })
+			detail.SetOrigin(&origin)
+			if card.FromPR != recorded || detail.FromPR != recorded {
+				t.Errorf("origin PR: board = %q, detail = %q, want %q", card.FromPR, detail.FromPR, recorded)
 			}
 		})
 	}

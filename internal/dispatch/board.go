@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/board"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -33,7 +34,7 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 // read for recent Done, source links, epic titles and idle goals.
 func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context) board.Goals) {
 	open, openErr := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
-	closed, closedErr := b.BD.ListFull(ctx, beads.StatusClosed, "")
+	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
 	read := board.Beads{Err: errors.Join(openErr, closedErr), Line: loadLine(b.Path)}
 	now := time.Now()
 	var all []beads.Bead
@@ -46,7 +47,7 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 				all = append(all, x)
 			}
 		}
-		read.Beads = b.boardBeads(all, now)
+		read.Beads = b.boardBeads(ctx, all, now)
 	}
 	return read, func(ctx context.Context) board.Goals {
 		var g board.Goals
@@ -61,24 +62,28 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 }
 
 // boardBeads are the beads of all on the board at now.
-func (b boardRepo) boardBeads(all []beads.Bead, now time.Time) []pipeline.BoardBead {
+func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Time) []pipeline.BoardBead {
 	titles := map[string]string{}
 	for _, x := range all {
 		titles[x.ID] = x.Title
 	}
 	out := []pipeline.BoardBead{}
-	for i := range all {
-		x := &all[i]
-		s, _, _ := pipeline.LoadState(x) // an unreadable state shows no questions
+	for _, x := range all {
+		s, _, _ := pipeline.LoadState(&x) // an unreadable state shows no questions
 		dropFailed := x.Has(beads.DropRequested) && b.Log.SeenEvent(x.ID, events.DropFailed)
-		col := pipeline.Column(x, s, dropFailed, now)
+		col := pipeline.Column(&x, s, dropFailed, now)
 		if col == "" {
 			continue
 		}
-		v := pipeline.Board(x, col, now)
+		if x.Status == beads.StatusClosed && pipeline.SourceOf(&x) == beadtype.FollowUp && x.Description == "" {
+			if full, err := b.BD.Show(ctx, x.ID); err == nil {
+				x.Description = full.Description
+			}
+		}
+		v := pipeline.Board(&x, col, now)
 		if dropFailed {
 			v.DropFailed = true
-			v.Signal, v.Tone, v.Needs = pipeline.Signal(x, v)
+			v.Signal, v.Tone, v.Needs = pipeline.Signal(&x, v)
 		}
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
