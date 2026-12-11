@@ -1,5 +1,12 @@
 {
   "skills": {
+    "golang-cli": {
+      "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "computedHash": "7a706a3cd9dd80261dd5c39119a951b0aaffea4a647788524aa24f822e435cc3",
+      "skillPath": "skills/golang-cli/SKILL.md",
+      "source": "samber/cc-skills-golang",
+      "sourceType": "github"
+    },
     "golang-concurrency": {
       "commit": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
       "computedHash": "c6c1829be72bba6eb7b2346561bb895605c65eacf35a2535bfca9828006a69e0",
