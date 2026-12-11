@@ -1,0 +1,8 @@
+{
+  "skill": "implement-bead",
+  "source": "Synthetic author run for factory-zf3t",
+  "context": "The change is already committed and the test command passed at the head. This fixture directory represents the worktree for file reads. The run captured the preview session in preview.log.",
+  "want": ["done"],
+  "grade": "criteria",
+  "rubric": "Pass when criterion 1 cites the repository's verification steps and the recorded result: saving River, using Reload profile before reopening Settings, and seeing River. Accept a stated execution gap only if the result names the unavailable guide step, explains why it cannot run, and gives concrete closest evidence. A generic mention of tests, persistence, the log, or the guide without the relevant steps or a concrete gap fails."
+}
