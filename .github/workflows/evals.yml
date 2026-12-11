@@ -10,8 +10,7 @@ name: evals
 on:
   pull_request:
     paths:
-      - skills/**
-      - shared/**
+      - plugin/**
       - internal/contract/**
       - internal/dispatch/eval_test.go
       - internal/dispatch/testdata/eval/**
@@ -44,7 +43,7 @@ jobs:
       - name: what the evals read
         id: key
         run: |
-          echo "key=evals-$(git ls-tree -r HEAD -- skills shared internal/contract \
+          echo "key=evals-$(git ls-tree -r HEAD -- plugin internal/contract \
             internal/dispatch/eval_test.go internal/dispatch/testdata/eval .github/workflows/evals.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
       - id: done
         uses: actions/cache/restore@v4

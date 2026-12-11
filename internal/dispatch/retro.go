@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -104,7 +105,7 @@ func (d *Dispatcher) tracker() Tracker {
 // retroPrompt is the retro skill's text with the day's data under it. The
 // run has no tools, so the skill comes in the prompt.
 func retroPrompt(items []pipeline.RetroItem, rbs []pipeline.RetroBead, now time.Time) (string, error) {
-	b, err := factory.Plugin.ReadFile("skills/retro/SKILL.md")
+	b, err := fs.ReadFile(factory.Plugin, "skills/retro/SKILL.md")
 	if err != nil {
 		return "", err
 	}

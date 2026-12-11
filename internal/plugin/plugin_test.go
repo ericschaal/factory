@@ -63,7 +63,7 @@ func TestRelativeLinksResolve(t *testing.T) {
 		if !strings.HasSuffix(p, ".md") {
 			return nil
 		}
-		b, err := factory.Plugin.ReadFile(p)
+		b, err := fs.ReadFile(factory.Plugin, p)
 		if err != nil {
 			return err
 		}
@@ -127,7 +127,7 @@ func TestMaterializeWritesEmbeddedPlugin(t *testing.T) {
 			return err
 		}
 		n++
-		want, err := factory.Plugin.ReadFile(p)
+		want, err := fs.ReadFile(factory.Plugin, p)
 		if err != nil {
 			return err
 		}
@@ -180,7 +180,7 @@ func TestMaterializeOverridesSkills(t *testing.T) {
 		})
 	}
 	t.Run("other skills shipped", func(t *testing.T) {
-		want, err := factory.Plugin.ReadFile("skills/implement-bead/SKILL.md")
+		want, err := fs.ReadFile(factory.Plugin, "skills/implement-bead/SKILL.md")
 		if err != nil {
 			t.Fatal(err)
 		}

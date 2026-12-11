@@ -10,20 +10,20 @@ well, such as its built-in code review, and adds only what the CLI cannot
 know: the beads, the lead's answers and the risks. There are fewer skills to
 maintain, and each vendor's tuning comes for free.
 
-- [plan-beads](skills/plan-beads/SKILL.md) is the product owner: it runs with
+- [plan-beads](plugin/skills/plan-beads/SKILL.md) is the product owner: it runs with
   you, files beads, and keeps each repo's product brief (what the repo is for
   and its goals), which you change by telling it.
-- [refine-backlog](skills/refine-backlog/SKILL.md) is the product owner's
+- [refine-backlog](plugin/skills/refine-backlog/SKILL.md) is the product owner's
   backlog refinement, run headless by the dispatcher when the backlog or the
   brief changes (or now, with `factory refine`).
-- [audit](skills/audit/SKILL.md) reads what merged on a repo's default
+- [audit](plugin/skills/audit/SKILL.md) reads what merged on a repo's default
   branch after enough merges, and files at most three proposals for
   refinement to shape.
-- [implement-bead](skills/implement-bead/SKILL.md) and
-  [review-pr](skills/review-pr/SKILL.md) run headless, under the dispatcher
+- [implement-bead](plugin/skills/implement-bead/SKILL.md) and
+  [review-pr](plugin/skills/review-pr/SKILL.md) run headless, under the dispatcher
   only. review-pr turns the CLI's built-in code review into the factory's
   verdict.
-- [shared/team-lead.md](shared/team-lead.md) says when an agent asks you.
+- [shared/team-lead.md](plugin/shared/team-lead.md) says when an agent asks you.
 
 How it fits together: [docs/dispatcher.md](docs/dispatcher.md). Implement,
 review and refinement runs work in containers: [docs/containers.md](docs/containers.md).

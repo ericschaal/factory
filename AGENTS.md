@@ -1,7 +1,7 @@
 # factory
 
 A Go dispatcher and CLI (`cmd/factory`, `internal/…`) plus the skills its
-agents run (`skills/`, `shared/`). How it fits together is in
+agents run (`plugin/skills/`, `plugin/shared/`). How it fits together is in
 [docs/dispatcher.md](docs/dispatcher.md).
 
 - Check: `gofmt -l .` prints nothing, `go vet ./...`,
@@ -25,7 +25,7 @@ agents run (`skills/`, `shared/`). How it fits together is in
 - Commits: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`), one
   logical change each.
 - Docs and comments follow
-  [shared/source-of-truth.md](shared/source-of-truth.md): code is the source
+  [plugin/shared/source-of-truth.md](plugin/shared/source-of-truth.md): code is the source
   of truth; never restate it in docs or assume in a comment what it could
   check.
 

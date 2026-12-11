@@ -1,7 +1,6 @@
 ---
 name: implement-bead
 description: Implement one factory bead, or rework it after a review, a CI failure or a conflict with the base branch, and return a typed result (done, flaky, reshape, already-done, cannot-reproduce, escalate or advanced). Started by the dispatcher with the path of an implement brief; it runs headless in the bead's worktree, commits there and runs the tests. The dispatcher pushes and opens or updates the PR.
-argument-hint: "<brief path>"
 ---
 
 # implement-bead

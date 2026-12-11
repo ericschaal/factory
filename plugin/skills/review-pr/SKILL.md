@@ -1,7 +1,6 @@
 ---
 name: review-pr
 description: Turn the provider's built-in code review of one bead's PR into the factory's typed verdict (merge, changes or escalate), with every acceptance criterion and earlier item answered. Started by the dispatcher with the path of a review brief, after the built-in review has run; it runs headless in a clone of the PR head and changes nothing.
-argument-hint: "<brief path>"
 ---
 
 # review-pr

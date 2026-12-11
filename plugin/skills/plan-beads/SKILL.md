@@ -1,7 +1,6 @@
 ---
 name: plan-beads
 description: "Plan work with the team lead and file it as beads in the Backlog, change existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, changed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
-argument-hint: "[plan <goal or notes> | adopt <branch> | replan <brief>]"
 ---
 
 # plan-beads
