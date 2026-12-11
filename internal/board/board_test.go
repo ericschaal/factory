@@ -924,7 +924,7 @@ func TestFailedReadKeepsTheLastGoodBeads(t *testing.T) {
 		return []pipeline.BoardBead{{ID: "a-1", Title: fmt.Sprintf("read %d", n)}}, nil
 	}}
 	never := &fakeRepo{name: "never", beadsErr: errors.New("no database")}
-	s, err := New([]Repo{f, never}, fstest.MapFS{})
+	s, err := New([]Repo{f, never, &fakeRepo{name: "healthy"}}, fstest.MapFS{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -936,18 +936,24 @@ func TestFailedReadKeepsTheLastGoodBeads(t *testing.T) {
 	l.Close()
 	run(t, s)
 	awaitVersion(t, s, 1)
-	for _, tt := range []struct{ name, title, err string }{
-		{"past the deadline", "read 1", context.DeadlineExceeded.Error()},
-		{"failed", "read 1", "bd locked"},
-		{"read again", "read 4", ""},
+	for _, tt := range []struct {
+		name, title, err string
+		read             uint64
+	}{
+		{"past the deadline", "read 1", context.DeadlineExceeded.Error(), 1},
+		{"failed", "read 1", "bd locked", 1},
+		{"read again", "read 4", "", 4},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v := awaitVersion(t, s, s.changed())
-			if r := v.Repos[0]; len(r.Beads) != 1 || r.Beads[0].Title != tt.title || r.Error != tt.err {
-				t.Errorf("repo %+v, want the beads of %q and error %q", r, tt.title, tt.err)
+			if r := v.Repos[0]; len(r.Beads) != 1 || r.Beads[0].Title != tt.title || r.Error != tt.err || r.Read != tt.read {
+				t.Errorf("repo %+v, want the beads of %q, error %q and read version %d", r, tt.title, tt.err, tt.read)
 			}
-			if r := v.Repos[1]; r.Beads == nil || len(r.Beads) != 0 || r.Error != "no database" {
-				t.Errorf("repo never read %+v, want no beads and its error", r)
+			if r := v.Repos[1]; r.Beads == nil || len(r.Beads) != 0 || r.Error != "no database" || r.Read != 0 {
+				t.Errorf("repo never read %+v, want no beads, its error and read version 0", r)
+			}
+			if r := v.Repos[2]; r.Read != v.Version || r.Error != "" {
+				t.Errorf("repo %+v, want read version %d and no error", r, v.Version)
 			}
 		})
 	}

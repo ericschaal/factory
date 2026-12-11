@@ -92,7 +92,7 @@ export type LeadAnswer = { choice: string; text: string };
 export type Goal = { id: string; goal: string };
 // goals are the repo's brief's, the focus first; idle are the ids of those whose
 // work has all closed, none for a week, which the lead is asked about.
-export type RepoBeads = { name: string; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
+export type RepoBeads = { name: string; read: number; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
 
 // The merge line as the dispatcher last decided it (pipeline.LineSnapshot).
 export type LineRow = {
