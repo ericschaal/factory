@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -644,11 +645,9 @@ func (l *codexLog) used() agentrun.Usage {
 // fields dropped, or nil. A strict schema makes an optional field nullable,
 // where the dispatcher's own schema leaves it out.
 func typedResult(text string) []byte {
-	var v any
-	if json.Unmarshal([]byte(strings.TrimSpace(text)), &v) != nil {
-		return nil
-	}
-	if _, ok := v.(map[string]any); !ok {
+	// Reject duplicate fields before normalizing the object.
+	var v map[string]any
+	if jsonv2.Unmarshal([]byte(text), &v) != nil || v == nil {
 		return nil
 	}
 	b, err := json.Marshal(dropNulls(v))
