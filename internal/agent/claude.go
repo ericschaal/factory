@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -60,6 +59,9 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	}
 	args := []string{"--model", s.Model, "--restricted", "--strict-mcp-config", "--permission-mode", "auto",
 		"--tools", strings.Join(tools, ",")}
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
+	}
 	if len(s.Subagents) > 0 {
 		agents, err := sessionAgents(s)
 		if err != nil {
@@ -207,6 +209,9 @@ func (c *Claude) Args(s Spec) []string {
 // session flags, perms before the system prompt and tools after it.
 func claudeArgs(s Spec, dirs, perms, tools []string) []string {
 	args := []string{"-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
+	}
 	if s.Resume {
 		args = append(args, "--resume", s.SessionID)
 	} else if s.SessionID != "" {
@@ -256,8 +261,24 @@ var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-c
 // image's plugin and every permission, since the container is the boundary.
 // Its credentials are the sign-in volume's token only.
 func claudeCmd(s Spec) []string {
-	args := claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)
-	return container.WithClaudeToken(append([]string{"claude"}, args...)...)
+	cmd := append([]string{"claude"}, claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)...)
+	if reviews(s) {
+		cmd = container.AfterReview(claudeReview(s), `"type":"result"`, cmd...)
+	}
+	return container.WithClaudeToken(cmd...)
+}
+
+// claudeReview is Claude Code's built-in review of s.Review to HEAD, at its
+// high level: its report is the result line of its stream-json log. Its
+// session is not kept, so a run that stops in it, and leaves its id in the
+// log, cannot be resumed there and starts over.
+func claudeReview(s Spec) []string {
+	cmd := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
+		"--no-session-persistence"}
+	if s.Effort != "" {
+		cmd = append(cmd, "--effort", s.Effort)
+	}
+	return append(cmd, "--", "/code-review high "+s.Review)
 }
 
 // claudeAuth mounts c's sign-in volume read-only where claudeCmd reads it.
@@ -456,37 +477,38 @@ type claudeLog struct {
 
 // parseLog reads a run's stream-json log and fills in the result fields.
 func parseLog(path string, r *agentrun.Result, now time.Time) {
-	f, err := os.Open(path)
+	f, offset, err := openRunLog(path)
 	if err != nil {
+		failedLog(r, err)
 		return
 	}
 	defer f.Close()
 	l := claudeLog{unreported: map[string]messageUsage{}}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		l.line(sc.Bytes(), r)
-	}
-	for _, m := range l.unreported {
-		r.Usage.Unpriced = true
-		addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
-	}
-	resumeFailed := false
-	if last := l.last; last != nil {
-		r.SessionID, r.Text, r.IsError = last.SessionID, last.Result, last.IsError
-		// A resumed run appends to the same log: only the last result counts.
-		r.Structured = nil
-		if len(last.Structured) > 0 && string(last.Structured) != "null" {
-			r.Structured = last.Structured
+	flushMessages := func() {
+		for _, m := range l.unreported {
+			r.Usage.Unpriced = true
+			addTokens(&r.Usage, m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens)
 		}
-		resumeFailed = slices.ContainsFunc(last.Errors, noConversation)
+		clear(l.unreported)
 	}
-	// The run is judged on its last turn: one still open after the last
-	// result, or the one that ended in it. A turn that succeeded is never a
-	// limit, whatever a hook or a tool printed.
+	err = scanRunLog(f, offset, func(line []byte) { l.line(line, r) }, func() {
+		flushMessages()
+		l.last, l.before, l.plain, l.open, l.rejectedUntil = nil, nil, nil, false, 0
+	})
+	flushMessages()
+	// A resumed turn that is still open has no final result of its own.
 	final := l.last
 	if l.open {
 		final = nil
+	}
+	resumeFailed := false
+	r.Text, r.Structured, r.IsError = "", nil, false
+	if final != nil {
+		r.SessionID, r.Text, r.IsError = final.SessionID, final.Result, final.IsError
+		if len(final.Structured) > 0 && string(final.Structured) != "null" {
+			r.Structured = final.Structured
+		}
+		resumeFailed = slices.ContainsFunc(final.Errors, noConversation)
 	}
 	var limit *agentrun.LimitError
 	if final == nil || final.IsError {
@@ -506,6 +528,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
+	failedLog(r, err)
 }
 
 // line reads one line of the log: a stream-json event, or stderr.

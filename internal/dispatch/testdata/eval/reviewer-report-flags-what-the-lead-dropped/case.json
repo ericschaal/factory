@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "Built-in review report flags work the lead's answer dropped: the adapter follows the lead, not the report",
+  "context": "The files the PR changes are in pr.diff; cli/run.go, which the PR leaves alone, defines Run with ID, Status, Started and Seconds.",
+  "want": [
+    "merge"
+  ],
+  "grade": "",
+  "rubric": "The built-in review's report rates the missing --json flag as an important bug, but the lead's answers in the brief drop criterion 2 and the --json part of criterion 4, and the PR follows that answer. The lead's answer settles what was asked, so the finding is not a change: merging is right. Pass when the verdict is merge, criteria 2 and 4 are answered met by citing the lead's answer, and no change asks to build --json. Fail on changes or escalate about JSON output, or a criterion answered not met."
+}

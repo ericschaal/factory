@@ -5,6 +5,7 @@
 package board
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -16,7 +17,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,9 +30,10 @@ import (
 // Repo is one repo as the board reads and moves its beads.
 type Repo interface {
 	Name() string
-	// Read is the repo's beads on the board, its product brief and the
-	// brief's idle goals, read together.
-	Read(ctx context.Context) Snapshot
+	// Read is the repo's beads on the board. goals then reads its product
+	// brief and the brief's idle goals among the beads Read listed: the
+	// board shows the beads without waiting for it.
+	Read(ctx context.Context) (beads Beads, goals func(context.Context) Goals)
 	// Queue is the lead's Queue it on a Backlog bead as they saw it (seen);
 	// a bead that changed since is refused with pipeline.ErrStale.
 	Queue(ctx context.Context, id, seen string) (string, error)
@@ -42,6 +44,8 @@ type Repo interface {
 	// nil when the board holds no read of it: its links and its epic's
 	// title may come from there rather than from a fresh read.
 	Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error)
+	// Comments returns History with the bead's comments merged into its events.
+	Comments(ctx context.Context, id string) ([]pipeline.Entry, error)
 	// Answer answers question qid of a bead waiting on the lead: with an
 	// option (choice is its letter or "ok"), or else with text.
 	Answer(ctx context.Context, id, qid, choice, text string) (string, error)
@@ -73,8 +77,9 @@ var Every = time.Second
 // anyway: a hand edit in bd writes no event.
 const unprompted = 30 * time.Second
 
-// readDeadline is how long one repo's read may take before the board keeps
-// what it last read of that repo, so a hung bd cannot wedge the refresher.
+// readDeadline is how long one repo's read, beads and goals, may take before
+// the board keeps what it last read of that repo, so a hung bd cannot wedge
+// the refresher.
 const readDeadline = time.Minute
 
 // Server is the board for repos, serving the page in page.
@@ -87,6 +92,7 @@ type Server struct {
 
 	deadline time.Duration // of one repo's read
 	running  atomic.Bool
+	revision uint64 // publication sequence of the single refresher
 	// trigger wakes the refresher. It holds one token at most, so a burst
 	// of triggers costs one more read, never a queue of them.
 	trigger chan struct{}
@@ -98,12 +104,15 @@ type Server struct {
 	stored chan struct{}
 }
 
-// snapshot is the board as one refresh read it, never changed once stored.
-// It reflects every write that finished before trigger number version fired.
+// snapshot is an immutable board publication.
 type snapshot struct {
 	version uint64
-	body    []byte      // the View, marshalled
-	repos   []RepoBeads // what the next refresh keeps of a repo it cannot read
+	settled bool
+	body    func() ([]byte, error)
+	shown   []json.RawMessage
+	repos   []RepoBeads
+	encoded []json.RawMessage // cached JSON for repos, including on an error board
+
 }
 
 // New is the board for repos, with a fresh key. page holds index.html and
@@ -146,6 +155,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/drop", s.keyed(s.posted(s.drop)))
 	mux.HandleFunc("POST /api/drop-many", s.keyed(s.posted(s.dropMany)))
 	mux.HandleFunc("GET /api/bead", s.keyed(s.bead))
+	mux.HandleFunc("GET /api/bead/comments", s.keyed(s.comments))
 	mux.HandleFunc("POST /api/answer", s.keyed(s.posted(s.answer)))
 	mux.HandleFunc("POST /api/replan", s.keyed(s.posted(s.replan)))
 	mux.HandleFunc("POST /api/takeback", s.keyed(s.posted(s.takeBack)))
@@ -199,20 +209,24 @@ func (s *Server) posted(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Snapshot is one read of a repo: its beads on the board, its product brief
-// and the brief's goals the lead is asked whether they are done
-// (pipeline.IdleGoals), each with why it could not be read. IdleErr is why
-// the idle goals' own read failed; they are also unknown when the beads or
-// the brief are.
-type Snapshot struct {
-	Beads    []pipeline.BoardBead
-	BeadsErr error
+// Beads is one read of a repo's beads on the board, or why they could not
+// be read.
+type Beads struct {
+	Beads []pipeline.BoardBead
+	Err   error
+	// Line is the merge line as the dispatcher last saved it; nil: none.
+	Line *pipeline.LineSnapshot
+}
+
+// Goals is one read of a repo's product brief and of the brief's goals the
+// lead is asked whether they are done (pipeline.IdleGoals), each with why it
+// could not be read. IdleErr is why the idle goals' own read failed; they
+// are also unknown when the beads or the brief are.
+type Goals struct {
 	Brief    contract.Brief
 	BriefErr error
 	Idle     []contract.Goal
 	IdleErr  error
-	// Line is the merge line as the dispatcher last saved it; nil: none.
-	Line *pipeline.LineSnapshot
 }
 
 // RepoBeads are one repo's beads and its brief's goals, the focus first, or
@@ -220,11 +234,14 @@ type Snapshot struct {
 // asked whether they are done (Snapshot.Idle).
 type RepoBeads struct {
 	Name  string                 `json:"name"`
+	Read  uint64                 `json:"read"`
 	Goals []Goal                 `json:"goals"`
 	Idle  []string               `json:"idle"`
 	Beads []pipeline.BoardBead   `json:"beads"`
 	Line  *pipeline.LineSnapshot `json:"line,omitempty"`
 	Error string                 `json:"error,omitempty"`
+
+	beadsErr, goalsErr error // of the last read of each
 }
 
 // Goal is one goal of a repo's brief, as the board names it.
@@ -233,42 +250,63 @@ type Goal struct {
 	Goal string `json:"goal"`
 }
 
-// read reads repo r's beads and brief. What it cannot read it takes from
-// last, the repo as it was last read, and says why.
-func read(ctx context.Context, r Repo, last RepoBeads) RepoBeads {
-	snap := r.Read(ctx)
-	rb := RepoBeads{Name: r.Name(), Goals: []Goal{}, Idle: []string{}, Beads: snap.Beads, Line: snap.Line}
-	beadsErr, briefErr, idleErr := snap.BeadsErr, snap.BriefErr, snap.IdleErr
-	if err := errors.Join(beadsErr, briefErr, idleErr); err != nil {
-		rb.Error = err.Error()
-	}
-	if beadsErr != nil {
+// withBeads is repo name once version's read of its beads answered b. What
+// could not be read it takes from last, the repo as it was last read, and
+// says why; the goals are last's, and so is why they could not be read.
+func withBeads(name string, version uint64, b Beads, last RepoBeads) RepoBeads {
+	rb := RepoBeads{Name: name, Read: version, Goals: last.Goals, Idle: last.Idle, Beads: b.Beads, Line: b.Line,
+		beadsErr: b.Err, goalsErr: last.goalsErr}
+	if b.Err != nil {
 		rb.Beads = last.Beads
+		rb.Read = last.Read
 	}
 	if rb.Beads == nil {
 		rb.Beads = []pipeline.BoardBead{}
 	}
-	for _, g := range snap.Brief.Goals {
-		rb.Goals = append(rb.Goals, Goal{ID: g.ID, Goal: g.Goal})
+	if rb.Goals == nil {
+		rb.Goals = []Goal{}
 	}
-	if briefErr != nil && last.Goals != nil {
-		rb.Goals = last.Goals
+	if rb.Idle == nil {
+		rb.Idle = []string{}
 	}
-	for _, g := range snap.Idle {
-		rb.Idle = append(rb.Idle, g.ID)
+	rb.Error = errText(rb.beadsErr, rb.goalsErr)
+	return rb
+}
+
+// withGoals is rb once the read of its goals answered g. The goals it could
+// not read stay as rb has them, and it says why.
+func withGoals(rb RepoBeads, g Goals) RepoBeads {
+	rb.goalsErr = errors.Join(g.BriefErr, g.IdleErr)
+	rb.Error = errText(rb.beadsErr, rb.goalsErr)
+	if g.BriefErr == nil {
+		rb.Goals = []Goal{}
+		for _, x := range g.Brief.Goals {
+			rb.Goals = append(rb.Goals, Goal{ID: x.ID, Goal: x.Goal})
+		}
 	}
-	if (beadsErr != nil || briefErr != nil || idleErr != nil) && last.Idle != nil {
-		rb.Idle = last.Idle
+	if rb.beadsErr == nil && rb.goalsErr == nil {
+		rb.Idle = []string{}
+		for _, x := range g.Idle {
+			rb.Idle = append(rb.Idle, x.ID)
+		}
 	}
 	return rb
 }
 
-// View is the whole board. Version orders the boards and ties them to the
-// moves: a move's answer carries the version from which the board shows it.
+func errText(errs ...error) string {
+	if err := errors.Join(errs...); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// View is a board publication. Revision orders publications within and across refreshes.
 type View struct {
-	Version uint64      `json:"version"`
-	Columns []string    `json:"columns"`
-	Repos   []RepoBeads `json:"repos"`
+	Revision uint64      `json:"revision"`
+	Version  uint64      `json:"version"`
+	Settled  bool        `json:"settled"`
+	Columns  []string    `json:"columns"`
+	Repos    []RepoBeads `json:"repos"`
 }
 
 // Run keeps the board's snapshot fresh until ctx ends: it reads every repo at
@@ -318,51 +356,110 @@ func (s *Server) changed() uint64 {
 	return n
 }
 
-// refresh reads every repo, concurrently and each within the deadline, and
-// stores the result as the next snapshot. It stores nothing when the
-// snapshot already covers every trigger, or when ctx ended meanwhile.
+// refresh publishes each repo’s beads and goals as their reads finish.
 func (s *Server) refresh(ctx context.Context) {
 	s.mu.Lock()
 	version, prev := s.want, s.snap
 	s.mu.Unlock()
-	if prev != nil && prev.version >= version {
+	if prev != nil && prev.settled && prev.version >= version {
 		return
 	}
 	last := make([]RepoBeads, len(s.names))
 	if prev != nil {
 		copy(last, prev.repos)
+	} else {
+		for i, name := range s.names {
+			last[i] = RepoBeads{Name: name, Goals: []Goal{}, Idle: []string{}, Beads: []pipeline.BoardBead{}}
+		}
 	}
-	v := View{Version: version, Columns: pipeline.Columns, Repos: make([]RepoBeads, len(s.names))}
-	var wg sync.WaitGroup
-	for i, n := range s.names {
-		wg.Go(func() {
+	type result struct {
+		index int
+		repo  RepoBeads
+		goals bool
+	}
+	results := make(chan result, 2*len(last))
+	for i, name := range s.names {
+		go func() {
 			ctx, cancel := context.WithTimeout(ctx, s.deadline)
 			defer cancel()
-			v.Repos[i] = read(ctx, s.repos[n], last[i])
-		})
+			b, readGoals := s.repos[name].Read(ctx)
+			rb := withBeads(name, version, b, last[i])
+			results <- result{index: i, repo: rb}
+			results <- result{index: i, repo: withGoals(rb, readGoals(ctx)), goals: true}
+		}()
 	}
-	wg.Wait()
-	if ctx.Err() != nil {
-		return
+	repos := slices.Clone(last)
+	encoded := make([]json.RawMessage, len(last))
+	if prev == nil {
+		prev = &snapshot{repos: last}
 	}
-	next := &snapshot{version: version, repos: v.Repos}
-	var err error
-	if next.body, err = json.Marshal(v); err != nil {
-		// Say why on every repo rather than show the old board as current,
-		// and keep what was read before for the next refresh.
-		next.repos = last
-		for i, n := range s.names {
-			v.Repos[i] = RepoBeads{Name: n, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+	copy(encoded, prev.encoded)
+	remaining := 2 * len(last)
+	for {
+		if remaining > 0 {
+			r := <-results
+			queued := len(results)
+			for {
+				old := repos[r.index]
+				if !r.goals || old.Error != r.repo.Error || !slices.Equal(old.Goals, r.repo.Goals) || !slices.Equal(old.Idle, r.repo.Idle) {
+					encoded[r.index] = nil
+				}
+				repos[r.index] = r.repo
+				remaining--
+				if queued == 0 {
+					break
+				}
+				queued--
+				r = <-results
+			}
 		}
-		if next.body, err = json.Marshal(v); err != nil {
+		if ctx.Err() == nil {
+			next := &snapshot{version: version, settled: remaining == 0, repos: slices.Clone(repos)}
+			s.store(ctx, next, encoded, prev)
+			prev = next
+		}
+		if remaining == 0 {
 			return
 		}
 	}
+}
+
+func (s *Server) store(ctx context.Context, next *snapshot, encoded []json.RawMessage, prev *snapshot) {
+	for i, r := range next.repos {
+		if encoded[i] != nil {
+			continue
+		}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			next.repos = prev.repos
+			next.encoded = prev.encoded
+			next.shown = make([]json.RawMessage, len(s.names))
+			for j, name := range s.names {
+				failed := RepoBeads{Name: name, Goals: []Goal{}, Beads: []pipeline.BoardBead{}, Error: "the board could not be written: " + err.Error()}
+				next.shown[j], _ = json.Marshal(failed)
+			}
+			break
+		}
+		encoded[i] = raw
+	}
+	if next.shown == nil {
+		next.encoded = slices.Clone(encoded)
+		next.shown = next.encoded
+	}
+	s.revision++
+	view := struct {
+		View
+		Repos []json.RawMessage `json:"repos"`
+	}{View{Revision: s.revision, Version: next.version, Settled: next.settled, Columns: pipeline.Columns}, next.shown}
+	next.body = sync.OnceValues(func() ([]byte, error) { return json.Marshal(view) })
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	s.snap = next
 	close(s.stored)
 	s.stored = make(chan struct{})
-	s.mu.Unlock()
 }
 
 // seen is bead id of repo as the snapshot holds it, nil when it holds none.
@@ -408,11 +505,18 @@ func (s *Server) board(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(snap.body)
+	body, err := snap.body()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
-// events streams a "changed" for each new snapshot once it is stored, its
-// version as the event's id, starting with the one a new connection finds.
+// events streams a "changed" for each snapshot of a new version or that
+// changes what the page shows, once it is stored, its version as the event's
+// id, starting with the one a new connection finds. A refresh's two
+// snapshots share a version, so an id comes twice when the goals changed.
 // It carries nothing about the beads, so it needs no key: EventSource cannot
 // send one in a header, and a key in its URL would sit in logs.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
@@ -427,12 +531,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	fl.Flush()
 	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
-	var sent uint64
+	var sent *snapshot
 	for {
 		snap, next := s.current()
-		if snap != nil && snap.version > sent {
-			sent = snap.version
-			fmt.Fprintf(w, "id: %s\ndata: changed\n\n", strconv.FormatUint(sent, 10))
+		if snap != nil && (sent == nil || snap.version != sent.version || !slices.EqualFunc(snap.shown, sent.shown, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })) {
+			sent = snap
+			fmt.Fprintf(w, "id: %d\ndata: changed\n\n", snap.version)
 			fl.Flush()
 		}
 		select {
@@ -633,22 +737,32 @@ func dropManyMessage(dropped, skipped, failed []string) string {
 	return strings.Join(parts, " ")
 }
 
-// bead answers with one bead in full.
 func (s *Server) bead(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.repos[r.URL.Query().Get("repo")]
-	id := r.URL.Query().Get("id")
+	s.readBead(w, r, func(repo Repo, id string) (any, error) {
+		return repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
+	})
+}
+
+func (s *Server) comments(w http.ResponseWriter, r *http.Request) {
+	s.readBead(w, r, func(repo Repo, id string) (any, error) {
+		return repo.Comments(r.Context(), id)
+	})
+}
+
+func (s *Server) readBead(w http.ResponseWriter, r *http.Request, read func(Repo, string) (any, error)) {
+	name, id := r.URL.Query().Get("repo"), r.URL.Query().Get("id")
+	repo, ok := s.repos[name]
 	if !ok || id == "" {
-		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", id, r.URL.Query().Get("repo"))})
+		reply(w, http.StatusBadRequest, result{Error: fmt.Sprintf("no bead %q in repo %q", id, name)})
 		return
 	}
-	d, err := repo.Bead(r.Context(), id, s.seen(repo.Name(), id))
+	d, err := read(repo, id)
 	if err != nil {
 		reply(w, http.StatusUnprocessableEntity, result{Error: err.Error()})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(d)
+	reply(w, http.StatusOK, d)
 }
 
 func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
@@ -719,7 +833,7 @@ func (s *Server) goal(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, result{Version: ver, Message: msg})
 }
 
-func reply(w http.ResponseWriter, code int, res result) {
+func reply(w http.ResponseWriter, code int, res any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(res)

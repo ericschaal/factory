@@ -23,7 +23,9 @@ import (
 // waitRefine waits for the refinement round going in the background to end.
 // A round that never ends is caught by the test timeout.
 func (h *harness) waitRefine() {
-	h.d.planningWG.Wait()
+	for _, pr := range h.d.planningRuns() {
+		<-pr.done
+	}
 }
 
 func (h *harness) refineEvents(name string) []events.Event {
@@ -632,6 +634,27 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 	})
 	if rounds != 2 {
 		t.Errorf("%d rounds, want 2", rounds)
+	}
+}
+
+func TestE2ERefineChangesRating(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.setBD(h.bd.Client)
+	id, err := h.r.BD.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
+		Title: "Rate me", Type: "task", Labels: []string{pipeline.UrgentNo},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		return refineResult(contract.Refine{Moves: []contract.Move{{
+			ID: id, Action: "rate", Reason: "now urgent", Rating: &contract.Rating{Urgent: "yes"},
+		}}})
+	}
+	h.tick()
+	h.waitRefine()
+	if b := h.show(id); !b.Has(pipeline.UrgentYes) || b.Has(pipeline.UrgentNo) || b.Status != beads.StatusOpen {
+		t.Fatalf("want an open bead rerated to urgent: %+v\n%s", b, h.out.String())
 	}
 }
 

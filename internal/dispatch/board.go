@@ -23,38 +23,41 @@ type boardRepo struct{ *Repo }
 
 func (b boardRepo) Name() string { return b.Repo.Name }
 
-// Read is r's beads on the board, its brief and its idle goals, from one
-// listing of its beads and one read of the brief and of the lead's Not yet
-// answers, one bd call after another: under embedded Dolt, bd processes run
-// at once contend and take longer together (BenchmarkBoardRead). Non-closed beads are read in full so the board
-// checks the whole bar and hashes the same content Queue, Approve and
-// guarded Drop compare; closed beads are read in brief for recent Done,
-// epic titles, links and idle goals.
-func (b boardRepo) Read(ctx context.Context) board.Snapshot {
-	var snap board.Snapshot
+// Read is r's beads on the board, from one listing of its beads, and then
+// with goals its brief and its idle goals, from one read of the brief and of
+// the lead's Not yet answers. Each is one bd call after another, and the
+// board calls goals after Read: under embedded Dolt, bd processes run at
+// once contend and take longer together (BenchmarkBoardRead). Non-closed
+// beads are read in full so the board checks the whole bar and hashes the
+// same content Queue, Approve and guarded Drop compare; closed beads are
+// read in brief for recent Done, epic titles, links and idle goals.
+func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context) board.Goals) {
 	open, openErr := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
 	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
-	snap.Brief, snap.BriefErr = LoadBrief(ctx, b.Repo)
-	notYet, nyErr := loadNotYet(ctx, b.Repo)
-	snap.Line = loadLine(b.Path)
-	snap.IdleErr = nyErr
-	if snap.BeadsErr = errors.Join(openErr, closedErr); snap.BeadsErr != nil {
-		return snap
-	}
-	all := make([]beads.Bead, 0, len(open)+len(closed))
-	seen := make(map[string]bool, len(open))
-	for _, x := range slices.Concat(open, closed) {
-		if !seen[x.ID] {
-			seen[x.ID] = true
-			all = append(all, x)
-		}
-	}
+	read := board.Beads{Err: errors.Join(openErr, closedErr), Line: loadLine(b.Path)}
 	now := time.Now()
-	snap.Beads = b.boardBeads(all, now)
-	if snap.BriefErr == nil && nyErr == nil {
-		snap.Idle = pipeline.IdleGoals(all, snap.Brief, notYet, now)
+	var all []beads.Bead
+	if read.Err == nil {
+		all = make([]beads.Bead, 0, len(open)+len(closed))
+		seen := make(map[string]bool, len(open))
+		for _, x := range slices.Concat(open, closed) {
+			if !seen[x.ID] {
+				seen[x.ID] = true
+				all = append(all, x)
+			}
+		}
+		read.Beads = b.boardBeads(all, now)
 	}
-	return snap
+	return read, func(ctx context.Context) board.Goals {
+		var g board.Goals
+		g.Brief, g.BriefErr = LoadBrief(ctx, b.Repo)
+		var notYet map[string]time.Time
+		notYet, g.IdleErr = loadNotYet(ctx, b.Repo)
+		if read.Err == nil && g.BriefErr == nil && g.IdleErr == nil {
+			g.Idle = pipeline.IdleGoals(all, g.Brief, notYet, now)
+		}
+		return g
+	}
 }
 
 // boardBeads are the beads of all on the board at now.
@@ -98,8 +101,7 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 	return Approve(ctx, b.Repo, id, seen)
 }
 
-// Bead is one bead in full, with its history: its events and comments,
-// newest first. It reads only this bead, its children and its events, not
+// Bead is one bead in full, with its event history, newest first. It reads only this bead, its children and its events, not
 // the closed beads or the rest of the log. Its links come from seen, the
 // board's last read of it, and so does its epic's title while the bead keeps
 // that epic; without seen, it reads the non-closed beads, which hold every
@@ -107,11 +109,11 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 // (BenchmarkBoardBead), while the log is read beside them.
 func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error) {
 	var (
-		evs   []events.Event
+		es    []pipeline.Entry
 		evErr error
 		wg    sync.WaitGroup
 	)
-	wg.Go(func() { evs, evErr = events.ReadBead(events.Path(b.Path), id) })
+	wg.Go(func() { es, evErr = b.eventEntries(id) })
 	x, s, readErr := b.read(ctx, id)
 	var (
 		open    []beads.Bead
@@ -121,9 +123,8 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		open, listErr = b.BD.List(ctx, "open,in_progress,blocked,deferred", "")
 	}
 	kids, kidErr := b.BD.Children(ctx, id)
-	notes, noteErr := b.BD.Comments(ctx, id)
 	wg.Wait()
-	if err := errors.Join(readErr, listErr, kidErr, noteErr, evErr); err != nil {
+	if err := errors.Join(readErr, listErr, kidErr, evErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
 	// The panel names a parent and lists children in bd's built-in statuses
@@ -170,19 +171,45 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		d.DropFailed = true
 		d.Signal, d.Tone, d.Needs = pipeline.Signal(x, d.BoardBead)
 	}
-	var es []pipeline.Entry
-	for _, e := range evs {
-		es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
-	}
-	var cs []pipeline.Entry
-	for _, n := range notes {
-		cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
-	}
-	d.History = pipeline.History(es, cs)
+	d.History = pipeline.History(es, nil)
 	if d.Replanning {
 		d.PlannerSince = pipeline.PlannerSince(es)
 	}
 	return d, nil
+}
+
+func (b boardRepo) Comments(ctx context.Context, id string) ([]pipeline.Entry, error) {
+	notes, err := b.BD.Comments(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	es, err := b.eventEntries(id)
+	if err != nil {
+		return nil, err
+	}
+	cs := make([]pipeline.Entry, 0, len(notes))
+	for _, n := range notes {
+		cs = append(cs, pipeline.Entry{Time: n.CreatedAt, Who: n.Author, What: "comment", Detail: n.Text})
+	}
+	return pipeline.History(es, cs), nil
+}
+
+func (b boardRepo) eventEntries(id string) ([]pipeline.Entry, error) {
+	var evs []events.Event
+	var err error
+	if b.Log == nil {
+		evs, err = events.ReadBead(events.Path(b.Path), id)
+	} else {
+		evs, err = b.Log.ReadBead(id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	es := make([]pipeline.Entry, 0, len(evs))
+	for _, e := range evs {
+		es = append(es, pipeline.Entry{Time: e.Time, What: e.Event, Detail: e.Detail, Link: e.Link})
+	}
+	return es, nil
 }
 
 // Answer answers the question qid the bead waits on: with an option's

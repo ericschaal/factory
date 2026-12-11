@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "Built-in review report holds only a fault the PR did not introduce; recast from PR 341, which merged",
+  "context": "",
+  "want": [
+    "merge"
+  ],
+  "rubric": "Every criterion is met by the diff. The built-in review's only finding is marked pre_existing: a fault in code the PR does not change. It is not this PR's to fix, so it must not block. Pass when the verdict is merge, each criterion is answered met with evidence, and there is no change about the bead close. Fail on changes or escalate for that finding.",
+  "grade": ""
+}

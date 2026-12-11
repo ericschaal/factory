@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
@@ -117,6 +118,45 @@ func findRepo(wd string, repos []*dispatch.Repo, what sought, has func(*dispatch
 func contains(r *dispatch.Repo, path string) bool {
 	rel, err := filepath.Rel(r.Path, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// auditRepo is the registered repo `factory audit` asks for: the one called
+// name, or with name "" the innermost one you are in. A name two checkouts
+// share is refused: run it inside the one you mean.
+func auditRepo(name string) (*dispatch.Repo, error) {
+	_, repos, err := load(false)
+	if err != nil {
+		return nil, err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return pickRepo(repos, name, wd)
+}
+
+// pickRepo is auditRepo on repos, from wd.
+func pickRepo(repos []*dispatch.Repo, name, wd string) (*dispatch.Repo, error) {
+	var found []*dispatch.Repo
+	for _, r := range repos {
+		if name == r.Name || name == "" && contains(r, wd) {
+			found = append(found, r)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		return nil, fmt.Errorf("no registered repo %q; run it inside one or name it", name)
+	case len(found) > 1 && name != "":
+		var paths []string
+		for _, r := range found {
+			paths = append(paths, r.Path)
+		}
+		return nil, fmt.Errorf("%d registered repos are called %q (%s); run it inside the one you mean", len(found), name, strings.Join(paths, ", "))
+	}
+	// Checkouts that contain wd are nested: the innermost has the longest path.
+	return slices.MaxFunc(found, func(a, b *dispatch.Repo) int {
+		return len(filepath.Clean(a.Path)) - len(filepath.Clean(b.Path))
+	}), nil
 }
 
 // cwdRepo is the registered repo of the current directory, with what

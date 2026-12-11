@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -104,7 +105,7 @@ func (d *Dispatcher) tracker() Tracker {
 // retroPrompt is the retro skill's text with the day's data under it. The
 // run has no tools, so the skill comes in the prompt.
 func retroPrompt(items []pipeline.RetroItem, rbs []pipeline.RetroBead, now time.Time) (string, error) {
-	b, err := factory.Plugin.ReadFile("skills/retro/SKILL.md")
+	b, err := fs.ReadFile(factory.Plugin, "skills/retro/SKILL.md")
 	if err != nil {
 		return "", err
 	}
@@ -226,9 +227,8 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	// window still gives context but only what came since is new.
 	since := now.Add(-pipeline.RetroWindow)
 	var repos []pipeline.RetroRepo
-	model := target.Config().Models.Plan.First()
 	for _, r := range d.Repos {
-		evs, err := events.Read(events.Path(r.Path))
+		evs, err := r.Log.Read()
 		if err != nil {
 			return time.Time{}, fmt.Errorf("%s events: %w", r.Name, err)
 		}
@@ -239,6 +239,17 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if !pipeline.AnyNew(items) {
 		d.logf("retro: no new friction")
 		return next, nil
+	}
+	ctrl, err := d.Control.Load()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("control state: %w", err)
+	}
+	if ctrl.Paused {
+		return now, nil
+	}
+	model, limited := d.pickModel(ctrl, target.Config().Models.Retro, d.lastStartsOf(events.RetroStarted))
+	if limited {
+		return time.Time{}, errors.New("every retro model is at a usage limit")
 	}
 	be, id, err := d.backend(model)
 	if err != nil {
@@ -252,6 +263,11 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	prompt, err := retroPrompt(items, rbs, now)
 	if err != nil {
 		return time.Time{}, err
+	}
+	// The start spreads the next retros over the list; failing to log it
+	// is no reason to skip this one.
+	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
+		d.logf("retro: logging its start: %v", err)
 	}
 	answer, err := be.Ask(ctx, dir, id, prompt, pipeline.RetroSchema)
 	if err != nil {

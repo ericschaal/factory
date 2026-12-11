@@ -36,6 +36,12 @@ func PickModel(list []string, paused map[string]config.Limit, lastStart map[stri
 	return best, true
 }
 
+// AllPaused reports whether a limit in paused stops every model of list
+// (see PausedBy); false for an empty list, which has no model to stop.
+func AllPaused(list []string, paused map[string]config.Limit) bool {
+	return len(list) > 0 && !slices.ContainsFunc(list, func(m string) bool { return PausedBy(paused, m) == "" })
+}
+
 // ImplementModel picks the implementer: the bead's model: label, else from
 // its tier's list. ok is false when every model of the list is paused.
 func ImplementModel(v View, m config.Models) (model string, ok bool) {

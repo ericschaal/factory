@@ -53,6 +53,28 @@ func TestPickModel(t *testing.T) {
 	}
 }
 
+func TestAllPaused(t *testing.T) {
+	const a, b = "claude:a", "agy:b"
+	for _, tc := range []struct {
+		name   string
+		list   []string
+		paused map[string]config.Limit
+		want   bool
+	}{
+		{"none paused", []string{a, b}, nil, false},
+		{"the first paused, another free", []string{a, b}, map[string]config.Limit{"claude": {}}, false},
+		{"every one paused", []string{a, b}, map[string]config.Limit{"claude": {}, "agy": {}}, true},
+		{"one model, paused", []string{a}, map[string]config.Limit{"claude": {}}, true},
+		{"empty list", nil, map[string]config.Limit{"claude": {}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AllPaused(tc.list, tc.paused); got != tc.want {
+				t.Errorf("AllPaused = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestImplementModel(t *testing.T) {
 	m := policy().Models
 	m.Implement, m.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}

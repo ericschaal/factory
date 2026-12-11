@@ -2,11 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/github"
 )
@@ -118,4 +121,45 @@ func TestLoadRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestE2EUnreadableControlHoldsNewRuns(t *testing.T) {
+	h := newHarness(t, 1, false)
+	first := h.bead("Already started", "first.txt", "first\n")
+	h.tick()
+	if len(h.starts(first, "implement-bead new")) != 1 {
+		t.Fatal("the first bead did not start")
+	}
+	second := h.bead("Waiting to start", "second.txt", "second\n")
+	if err := h.d.Control.Save(&config.Control{Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"truncated JSON", `{"paused":`},
+		{"null in place of state", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(string(h.d.Control), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h.tick()
+			if got := h.show(first).Stage(); got == "" || got == beads.StageImplement {
+				t.Errorf("the completed run was not applied: stage %q", got)
+			}
+			if got := h.starts(second, "implement-bead new"); len(got) != 0 {
+				t.Errorf("the second bead started with unreadable control: %+v", got)
+			}
+			if got := Status(h.ctx, h.global, h.d.Control, nil, h.d.Now()); !strings.Contains(got, "control state unreadable, new runs held") {
+				t.Errorf("status did not report the control failure: %s", got)
+			}
+		})
+	}
+	if err := h.d.Control.Save(&config.Control{}); err != nil {
+		t.Fatal(err)
+	}
+	h.until("second bead starts with readable control", 5, func() bool {
+		return len(h.starts(second, "implement-bead new")) == 1
+	})
 }

@@ -4,6 +4,7 @@ import { answeredMany, clear, dismiss, label, markKey, shown, step, type Marks, 
 
 const k = markKey("factory", "b-1");
 const other = markKey("factory", "b-2");
+const reads = (version: number) => new Map([["factory", version]]);
 
 test("step", async (t) => {
   const cases: [string, Marks, Step, number, Marks][] = [
@@ -19,7 +20,7 @@ test("step", async (t) => {
     ["other beads are untouched", { [other]: { act: "drop" } }, { act: "later" }, 5, { [other]: { act: "drop" }, [k]: { act: "later" } }],
   ];
   for (const [name, marks, s, at, want] of cases) {
-    await t.test(name, () => assert.deepEqual(step(marks, k, s, at), want));
+    await t.test(name, () => assert.deepEqual(step(marks, k, s, reads(at)), want));
   }
 });
 
@@ -31,10 +32,10 @@ test("shown", async (t) => {
     ["a higher version clears it", 8, { [other]: { act: "drop" } }],
   ];
   for (const [name, version, want] of cases) {
-    await t.test(name, () => assert.deepEqual(shown(marks, version), want));
+    await t.test(name, () => assert.deepEqual(shown(marks, reads(version)), want));
   }
-  await t.test("a move still out stays", () => assert.deepEqual(shown({ [k]: { act: "send" } }, 100), { [k]: { act: "send" } }));
-  await t.test("a refusal stays", () => assert.deepEqual(shown({ [k]: { refused: "no" } }, 100), { [k]: { refused: "no" } }));
+  await t.test("a move still out stays", () => assert.deepEqual(shown({ [k]: { act: "send" } }, reads(100)), { [k]: { act: "send" } }));
+  await t.test("a refusal stays", () => assert.deepEqual(shown({ [k]: { refused: "no" } }, reads(100)), { [k]: { refused: "no" } }));
 });
 
 test("dismiss and clear", async (t) => {
@@ -68,6 +69,28 @@ test("answeredMany", async (t) => {
     ["an error clears them all", { version: 7, error: "none dropped", skipped: ["b-1", "b-2"] }, false, {}],
   ];
   for (const [name, r, many, want] of cases) {
-    await t.test(name, () => assert.deepEqual(answeredMany(out, refs, r, many, 5), want));
+    await t.test(name, () => assert.deepEqual(answeredMany(out, refs, r, many, reads(5)), want));
   }
+});
+
+test("only a successful read of the bead's repo clears its mark", () => {
+  const healthy = markKey("org/healthy", "b-1");
+  const refs = [{ repo: "factory", id: "b-1" }, { repo: "org/healthy", id: "b-1" }];
+  const going: Marks = { [k]: { act: "drop" }, [healthy]: { act: "drop" } };
+  const answered: Marks = { [k]: { act: "drop", version: 7 }, [healthy]: { act: "drop", version: 7 } };
+  const readVersions = new Map([["factory", 6], ["org/healthy", 7]]);
+  const kept = { [k]: answered[k] };
+
+  assert.deepEqual(shown(answered, readVersions), kept);
+  assert.deepEqual(answeredMany(going, refs, { version: 7, dropped: [k, healthy] }, true, readVersions), kept);
+  assert.deepEqual(shown(kept, new Map([["factory", 8], ["org/healthy", 8]])), {});
+});
+
+test("a partial board keeps a move answered before its repo finishes reading", () => {
+  const view = { version: 8, repos: [{ name: "factory", read: 6 }, { name: "fast", read: 8 }] };
+  const versions = () => new Map(view.repos.map(r => [r.name, r.read]));
+  const marks = step({ [k]: { act: "approve" } }, k, { answer: { version: 7 } }, versions());
+  assert.deepEqual(shown(marks, versions()), { [k]: { act: "approve", version: 7 } });
+  view.repos[0].read = view.version;
+  assert.deepEqual(shown(marks, versions()), {});
 });

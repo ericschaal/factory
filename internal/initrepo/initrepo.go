@@ -61,6 +61,9 @@ func Run(ctx context.Context, dir string, io IO) error {
 	if err != nil {
 		return err
 	}
+	if _, err := g.CheckRepoPath(repo); err != nil {
+		return err
+	}
 	registered := false
 	for _, e := range g.Repos {
 		if filepath.Clean(e.Path) == filepath.Clean(repo) && e.Test != "" {
@@ -75,7 +78,7 @@ func Run(ctx context.Context, dir string, io IO) error {
 	}
 	say("Test command:    %s", d.Test)
 
-	if err := ignore(repo, ".factory/events.jsonl", ".factory/mergeline.json*", ".factory/digests/", ".factory/runs/"); err != nil {
+	if err := ignoreRuntimeFiles(repo); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".beads")); errors.Is(err, os.ErrNotExist) {
@@ -176,8 +179,7 @@ func packageManager(repo string) string {
 	return "npm"
 }
 
-// ignore adds lines to .gitignore that are not there yet.
-func ignore(repo string, lines ...string) error {
+func ignoreRuntimeFiles(repo string) error {
 	p := filepath.Join(repo, ".gitignore")
 	b, _ := os.ReadFile(p)
 	have := map[string]bool{}
@@ -185,7 +187,13 @@ func ignore(repo string, lines ...string) error {
 		have[strings.TrimSpace(l)] = true
 	}
 	var add []string
-	for _, l := range lines {
+	for _, l := range []string{
+		".factory/events.jsonl",
+		".factory/events.jsonl.lock",
+		".factory/mergeline.json*",
+		".factory/digests/",
+		".factory/runs/",
+	} {
 		if !have[l] {
 			add = append(add, l)
 		}

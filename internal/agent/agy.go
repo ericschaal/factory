@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -235,7 +234,13 @@ func agyHome(c *Container) []container.SubpathMount {
 // agyCmd is the command a container run starts, sent prompt: agy with every
 // permission, since the container is the boundary.
 func agyCmd(s Spec, prompt string) []string {
-	return append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	cmd := append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	if reviews(s) {
+		review := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions",
+			"-p=/review-agent Review the changes from commit " + s.Review + " to HEAD (git diff " + s.Review + "...HEAD). Change nothing."}
+		cmd = container.AfterReview(review, `"event":"result"`, cmd...)
+	}
+	return cmd
 }
 
 // ContainerArgs is the docker command line of a run in the container name,
@@ -281,20 +286,27 @@ func (c *Container) seedAgy(ctx context.Context) error {
 // the log is left to the run's exit, which looks up the quota.
 func (a *Agy) Parse(logPath string, _ time.Time) agentrun.Result {
 	var r agentrun.Result
-	if f, err := os.Open(logPath); err == nil {
-		parseAgyLog(f, &r)
-		f.Close()
-	}
+	parseAgyFile(logPath, &r)
 	return r
+}
+
+func parseAgyFile(path string, r *agentrun.Result) {
+	f, offset, err := openRunLog(path)
+	if err != nil {
+		failedLog(r, err)
+		return
+	}
+	defer f.Close()
+	parseAgyLogFrom(f, offset, r)
 }
 
 // exited reads a finished run's log and, when the run failed, agy's quota
 // for s's model: agy's own errors do not say a limit stopped the run. A run
 // in a container asks agy there, signed in as the run was.
 func (a *Agy) exited(path string, r *agentrun.Result, s Spec) {
-	if f, err := os.Open(path); err == nil {
-		parseAgyLog(f, r)
-		f.Close()
+	parseAgyFile(path, r)
+	if errors.Is(r.Err, agentrun.ErrLogRead) {
+		return
 	}
 	if r.ExitCode == 0 && !r.IsError && (r.Text != "" || r.Structured != nil) {
 		return
@@ -375,12 +387,13 @@ type agyStep struct {
 // usage adds up the whole conversation, including turns of earlier runs
 // whose logs this is not. agy reports no cost, so usage is marked NoPrice.
 func parseAgyLog(in io.Reader, r *agentrun.Result) {
+	parseAgyLogFrom(in, 0, r)
+}
+
+func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 	var last *agyLine
 	steps := map[agyStep]agyTokens{}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		ln := sc.Bytes()
+	err := scanRunLog(in, offset, func(ln []byte) {
 		var l agyLine
 		if len(ln) > 0 && ln[0] == '{' && json.Unmarshal(ln, &l) == nil {
 			switch {
@@ -396,7 +409,7 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = *l.Step.Usage
 			}
 		}
-	}
+	}, func() { last = nil })
 	var u agentrun.Usage
 	for _, s := range steps {
 		u.Input += s.Input
@@ -423,6 +436,7 @@ func parseAgyLog(in io.Reader, r *agentrun.Result) {
 			r.Err = agentrun.ErrSessionNotFound
 		}
 	}
+	failedLog(r, err)
 }
 
 // agyUsage is agy usage --json: each quota group, the models in it, and

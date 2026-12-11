@@ -206,11 +206,10 @@ func TestPlanningTurns(t *testing.T) {
 				}
 			}
 			d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
-			d.planning[r.Name] = &planningRun{}
 
 			acceptCalls := 0
 			var gotSession string
-			res, end, err := d.planningTurns(context.Background(), r, tc.model, agent.Spec{Skill: "refine-backlog", Prompt: "initial"},
+			res, end, err := d.planningTurns(context.Background(), tc.model, agent.Spec{Skill: "refine-backlog", Prompt: "initial"},
 				func(raw []byte, session string) (bool, error) {
 					acceptCalls++
 					gotSession = session
@@ -264,8 +263,8 @@ func TestStartAndStopPlanning(t *testing.T) {
 	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": be}, nil, nil)
 
 	var gotEnd planningEnd
-	d.startPlanning(r, func(ctx context.Context) {
-		_, gotEnd, _ = d.planningTurns(ctx, r, "claude:sonnet", agent.Spec{Skill: "refine-backlog"}, func([]byte, string) (bool, error) {
+	d.startPlanning(t.Context(), r, func(ctx context.Context) {
+		_, gotEnd, _ = d.planningTurns(ctx, "claude:sonnet", agent.Spec{Skill: "refine-backlog"}, func([]byte, string) (bool, error) {
 			return true, nil
 		})
 	})
@@ -273,7 +272,9 @@ func TestStartAndStopPlanning(t *testing.T) {
 	if d.planningCount(r) != 1 || d.planningCount(nil) != 1 {
 		t.Fatalf("planningCount while running: repo=%d all=%d, want 1", d.planningCount(r), d.planningCount(nil))
 	}
-	d.stopPlanning()
+	if err := d.stopPlanning(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if gotEnd != planningKilled {
 		t.Errorf("end = %v, want planningKilled", gotEnd)
 	}
@@ -369,10 +370,49 @@ func TestReplanFailedUsesDispatcherNow(t *testing.T) {
 	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
 	d.SetNow(func() time.Time { return fixed })
 
-	if err := d.replanFailed(context.Background(), r, "t-1", "run-replan-1", "plan did not hold"); err != nil {
+	if err := d.replanFailed(context.Background(), r, "t-1", "run-replan-1", r.Config().Models.Plan.First(), "plan did not hold"); err != nil {
 		t.Fatalf("replanFailed: %v", err)
 	}
 	if !recorded.Started.Equal(fixed) || !recorded.Ended.Equal(fixed) {
 		t.Errorf("record times = (%v, %v), want both %v", recorded.Started, recorded.Ended, fixed)
+	}
+}
+
+type planningStartFunc struct {
+	agent.Backend
+	start func(context.Context, agent.Spec) (agent.Run, error)
+}
+
+func (b planningStartFunc) Start(ctx context.Context, spec agent.Spec) (agent.Run, error) {
+	return b.start(ctx, spec)
+}
+
+func TestStopPlanningDuringStart(t *testing.T) {
+	r := &Repo{Name: "demo"}
+	starting := make(chan struct{})
+	run := &fakeRun{done: make(chan struct{}), killed: make(chan struct{})}
+	backend := planningStartFunc{start: func(ctx context.Context, _ agent.Spec) (agent.Run, error) {
+		close(starting)
+		<-ctx.Done()
+		// The backend reached the process launch just as shutdown arrived.
+		go func() {
+			<-run.killed
+			close(run.done)
+		}()
+		return run, nil
+	}}
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, map[string]agent.Backend{"claude": backend}, nil, nil)
+	var end planningEnd
+	d.startPlanning(t.Context(), r, func(ctx context.Context) {
+		_, end, _ = d.planningTurns(ctx, "claude:sonnet", agent.Spec{}, nil)
+	})
+	<-starting
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := d.stopPlanning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if end != planningKilled || run.kills.Load() != 1 || d.planningCount(r) != 0 {
+		t.Fatalf("end=%v, kills=%d, rounds=%d; want stopped and cleaned up", end, run.kills.Load(), d.planningCount(r))
 	}
 }

@@ -49,8 +49,6 @@ type State struct {
 	Changes string `json:"changes,omitempty"`
 	// Review is the review history of one PR.
 	Review Review `json:"review"`
-	// Followups are the latest merge review's follow-ups, filed after the merge.
-	Followups []contract.Followup `json:"followups,omitempty"`
 	// Reruns are the CI reruns at one head.
 	Reruns Reruns `json:"reruns"`
 	// Merges are the merges asked at one head that left the PR open, and
@@ -75,6 +73,9 @@ type State struct {
 	Reshaped string `json:"reshaped,omitempty"`
 	// Answer is what the lead wrote since the last skill run, for its brief.
 	Answer string `json:"answer,omitempty"`
+	// LeadAnswers holds committed answers since queueing. Nil means the
+	// bead still reads its legacy answer history from the event log.
+	LeadAnswers []contract.LeadAnswer `json:"lead_answers,omitzero"`
 	// Question is the latest question asked of the lead.
 	Question *contract.Question `json:"question,omitempty"`
 	// Planning are the questions the planner asks the lead before the bead
@@ -88,6 +89,8 @@ type State struct {
 	// ReplanFailed is why the latest replan failed, "" when it did not.
 	PlanRounds   int    `json:"plan_rounds,omitempty"`
 	ReplanFailed string `json:"replan_failed,omitempty"`
+
+	PlanEdit *PlanEdit `json:"plan_edit,omitempty"`
 	// Updated is the time of the latest record.
 	Updated time.Time `json:"updated"`
 }
@@ -225,9 +228,6 @@ func Step(s State, e Event) State {
 	case runrec.SkillReview:
 		s.Changes = ChangesReview
 		s.Review = stepReview(s.Review, d, e.At)
-		if d.Review != nil && d.Review.Verdict == contract.VerdictMerge {
-			s.Followups = d.Review.Followups
-		}
 	case runrec.SkillDispatch:
 		return stepDispatch(s, d)
 	}

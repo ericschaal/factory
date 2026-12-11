@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/agent"
@@ -27,24 +29,26 @@ import (
 // the tick's starts and refinement, so it takes a slot only nothing else
 // wanted.
 func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Control, fetched bool) {
+	model, limited := d.pickModel(ctrl, r.Config().Models.Audit, d.lastStartsOf(events.AuditStarted))
 	n := pipeline.AuditNow{
 		Fetched:  fetched,
-		Paused:   d.paused(ctrl, r.Config().Models.Plan.First()) != "",
+		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
 		Planning: d.planningCount(r) > 0,
+		Forced:   slices.Contains(ctrl.Audit, auditKey(r)),
 		Now:      d.Now(),
 	}
 	// The event log is read only when nothing else rules the audit out.
 	if !n.Possible() {
 		return
 	}
-	evs, err := events.Read(events.Path(r.Path))
+	evs, err := r.Log.Read()
 	if err != nil {
 		d.logf("%s: audit: %v", r.Name, err)
 		return
 	}
 	n.Last = pipeline.ReadLastAudit(evs)
-	if !n.Possible() || len(n.Last.Merged) < pipeline.AuditMerges {
+	if !n.Possible() || !n.Forced && len(n.Last.Merged) < pipeline.AuditMerges {
 		return
 	}
 	own, err := listSource(ctx, r.BD, beadtype.Audit, pipeline.AuditLabel)
@@ -60,11 +64,25 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		d.logf("%s: audit: %v", r.Name, err)
 		return
 	}
+	// The request is used once: the next audit waits for its merges again.
+	// It does not start until the request is cleared, so a control file it
+	// cannot write does not spend a run every tick.
+	if n.Forced {
+		if _, err := d.Control.Update(func(c *config.Control) {
+			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == auditKey(r) })
+		}); err != nil {
+			d.logf("%s: audit: clearing the request: %v", r.Name, err)
+			return
+		}
+	}
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
-	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Time: n.Now})
+	if err := r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now}); err != nil {
+		d.logf("%s: record audit start: %v", r.Name, err)
+		return
+	}
 	clock := d.Now
-	d.startPlanning(r, func(ctx context.Context) {
-		res, err := d.audit(ctx, r, id, n.Last, head, own)
+	d.startPlanning(ctx, r, func(ctx context.Context) {
+		res, err := d.audit(ctx, r, id, model, n.Last, head, own)
 		detail := head
 		if err != nil {
 			detail = pipeline.AuditFailedDetail(oneLine(err.Error(), 400))
@@ -74,10 +92,12 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		if res.Usage != (agentrun.Usage{}) {
 			ev.Usage = &res.Usage
 		}
-		_ = r.Log.Add(ev)
+		if err := r.Log.Add(ev); err != nil {
+			d.logf("%s: record audit end %s: %v", r.Name, id, err)
+		}
 		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
-			d.pauseForLimit(r.Config().Models.Plan.First(), limit)
+			d.pauseForLimit(model, limit)
 		}
 	})
 }
@@ -85,27 +105,22 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 // audit runs the audit on head in a fresh planning workspace and files what
 // it proposes. It returns the run's last result, and an error when it
 // filed nothing it was meant to.
-func (d *Dispatcher) audit(ctx context.Context, r *Repo, id string, last pipeline.LastAudit, head string, own []beads.Bead) (agentrun.Result, error) {
+func (d *Dispatcher) audit(ctx context.Context, r *Repo, id, model string, last pipeline.LastAudit, head string, own []beads.Bead) (agentrun.Result, error) {
 	ws, err := d.preparePlanningWS(ctx, r)
 	if err != nil {
 		return agentrun.Result{}, err
 	}
-	defer func() {
-		if err := d.Workspace.Remove(context.WithoutCancel(ctx), ws); err != nil {
-			d.logf("%s: removing the audit's workspace: %v", r.Name, err)
-		}
-	}()
+	defer d.removePlanningWS(ctx, r, ws)
 	if err := writeRunFiles(r, id, map[string]string{"brief.md": auditBrief(r, last, head, own)}); err != nil {
 		return agentrun.Result{}, err
 	}
-	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: "audit", Prompt: d.Workspace.InputPath(ws, briefPath(r, id)),
 		JSONSchema: pipeline.AuditSchema, PluginDir: r.PluginDir, LogPath: logPath(r, id), PIDPath: pidPath(r, id)}
 	if err := d.prepareSpec(ctx, r, id, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return agentrun.Result{}, err
 	}
 	var problem string
-	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, _ string) (bool, error) {
+	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, _ string) (bool, error) {
 		reportProblem(r, events.Event{Run: id, Link: logPath(r, id)}, raw, &problem)
 		specs, dropped, err := pipeline.PlanAudit(raw, last.Commit, head)
 		if err != nil {
@@ -161,4 +176,29 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 		}
 	}
 	return b.String()
+}
+
+// auditKey is r's entry in config.Control.Audit: its checkout path, cleaned
+// so two spellings of one checkout are one request.
+func auditKey(r *Repo) string { return filepath.Clean(r.Path) }
+
+// RequestAudit asks the dispatcher for a code audit in r without waiting
+// for pipeline.AuditMerges merges. It still waits for the audit's open
+// beads, and the message says how many there are.
+func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string, error) {
+	own, err := listSource(ctx, r.BD, beadtype.Audit, pipeline.AuditLabel)
+	if err != nil {
+		return "", err
+	}
+	if _, err := ctrl.Update(func(c *config.Control) {
+		if !slices.Contains(c.Audit, auditKey(r)) {
+			c.Audit = append(c.Audit, auditKey(r))
+		}
+	}); err != nil {
+		return "", err
+	}
+	if open := pipeline.AuditOpen(own); open > 0 {
+		return fmt.Sprintf("Audit queued for %s: it waits until the %d bead(s) the last audit filed are closed or set aside, then starts at the next eligible tick.", r.Name, open), nil
+	}
+	return "Audit queued for " + r.Name + ": it starts at the next eligible tick.", nil
 }

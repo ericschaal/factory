@@ -223,10 +223,6 @@ func (s *httpBeads) Update(ctx context.Context, id, actor string, u beads.Update
 	if u.State != nil {
 		patch["metadata"] = map[string]any{"merge": map[string]any{beads.MetaKey: u.State}}
 	}
-	// The CLI rejects guards on label-only edits before testing the guard.
-	if len(patch) == 0 && (u.IfStatus != "" || u.IfAssignee != nil) {
-		return s.Client.Update(ctx, id, actor, u)
-	}
 	if len(u.Add) > 0 {
 		patch["add_labels"] = u.Add
 	}
@@ -391,26 +387,50 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 	assertBDReadMatch(t, got, want)
 
 	t.Run("guarded update", func(t *testing.T) {
-		labelsOnly := beads.Update{IfStatus: beads.StatusBlocked, Add: []string{"rejected"}}
+		stale := beads.Update{IfStatus: beads.StatusOpen, Add: []string{"stale"}, Remove: []string{"parity"}}
 		for _, update := range []func(context.Context, string, string, beads.Update) error{cli.Update, server.Update} {
-			err := update(t.Context(), first, "eric", labelsOnly)
-			if err == nil || errors.Is(err, beads.ErrGuard) || !strings.Contains(err.Error(), "require at least one field update") {
-				t.Fatalf("matching guard with only a label edit: %v", err)
+			if err := update(t.Context(), first, "eric", stale); !errors.Is(err, beads.ErrGuard) {
+				t.Fatalf("stale labels-only update: %v", err)
 			}
+			unchanged, err := cli.Show(t.Context(), first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertBDReadMatch(t, unchanged, want)
 		}
 
-		stale := beads.Update{IfStatus: beads.StatusOpen, Status: beads.StatusBlocked, Add: []string{"stale"}}
-		if err := cli.Update(t.Context(), first, "eric", stale); !errors.Is(err, beads.ErrGuard) {
-			t.Fatalf("stale CLI update: %v", err)
+		labelsOnly := beads.Update{IfStatus: beads.StatusBlocked, Add: []string{"rated"}}
+		if err := server.Update(t.Context(), first, "eric", labelsOnly); err != nil {
+			t.Fatal(err)
 		}
-		if err := server.Update(t.Context(), first, "eric", stale); !errors.Is(err, beads.ErrGuard) {
-			t.Fatalf("stale HTTP update: %v", err)
-		}
-		unchanged, err := cli.Show(t.Context(), first)
+		rated, err := cli.Show(t.Context(), first)
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertBDReadMatch(t, unchanged, want)
+		if rated.Status != beads.StatusBlocked || !rated.Has("rated") {
+			t.Fatalf("CLI read after HTTP labels-only update: %+v", rated)
+		}
+
+		assigneeGuard := beads.Update{IfAssignee: beads.Ptr("worker"), Add: []string{"assigned-rating"}}
+		if err := cli.Update(t.Context(), first, "eric", assigneeGuard); !errors.Is(err, beads.ErrGuard) {
+			t.Fatalf("stale assignee on a labels-only update: %v", err)
+		}
+		stillRated, err := cli.Show(t.Context(), first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertBDReadMatch(t, stillRated, rated)
+		assigneeGuard.IfAssignee = beads.Ptr("")
+		if err := cli.Update(t.Context(), first, "eric", assigneeGuard); err != nil {
+			t.Fatal(err)
+		}
+		assignedRating, err := cli.Show(t.Context(), first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if assignedRating.Assignee != "" || assignedRating.Status != beads.StatusBlocked || !assignedRating.Has("assigned-rating") {
+			t.Fatalf("CLI read after assignee-guarded labels-only update: %+v", assignedRating)
+		}
 
 		priority := 1
 		update := beads.Update{

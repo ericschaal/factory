@@ -1,0 +1,6 @@
+PruneDigests skips every second expired digest, so old digests stay on disk.
+
+Full review comments:
+
+- [P1] Stop skipping the digest after each removal — /work/repo/internal/pipeline/prune.go:14-18
+  PruneDigests deletes ds[i] and then increments i, so the element that shifts into position i is never checked. listDigests returns digests oldest first, so two expired digests in a row are the normal case, and every second one survives. The table test only has one expired digest. Build a new slice of the kept digests (or use slices.DeleteFunc) and add a case with two adjacent expired digests.

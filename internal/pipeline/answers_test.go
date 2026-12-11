@@ -1,11 +1,13 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 )
@@ -83,6 +85,33 @@ func TestAnswerHistory(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := AnswerHistory(c.evs); !reflect.DeepEqual(got, c.want) {
 				t.Errorf("AnswerHistory =\n%+v\nwant\n%+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestQueueResetsLeadAnswerHistory(t *testing.T) {
+	in := LifecycleInput{
+		Bead:  lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined),
+		State: State{V: StateVersion, LeadAnswers: []contract.LeadAnswer{{Text: "Previous answer"}}},
+	}
+	for _, kind := range []MoveKind{MoveQueue, MoveLeadQueue} {
+		t.Run(string(kind), func(t *testing.T) {
+			u, err := Apply(in, LifecycleAction{Kind: kind})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(u.State)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := &beadtype.Bead{Metadata: map[string]json.RawMessage{beadtype.MetaKey: raw}}
+			s, ok, err := LoadState(b)
+			if err != nil || !ok {
+				t.Fatalf("load state: %v, %v", ok, err)
+			}
+			if s.LeadAnswers == nil || len(s.LeadAnswers) != 0 {
+				t.Errorf("queue did not persist an empty history: %+v", s.LeadAnswers)
 			}
 		})
 	}

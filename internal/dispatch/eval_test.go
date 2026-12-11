@@ -16,6 +16,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/container"
 	"github.com/ericschaal/factory/internal/pipeline"
 	"github.com/ericschaal/factory/internal/plugin"
 )
@@ -112,6 +113,53 @@ func evalGraderModel() string {
 	return model
 }
 
+func evalClaudeToken(path string) (string, bool) {
+	if os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
+		return "", false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	token := strings.TrimSpace(string(data))
+	return token, token != ""
+}
+
+func TestEvalClaudeToken(t *testing.T) {
+	const fakeToken = "fixture-token"
+	for _, tt := range []struct {
+		name, oauthToken, apiKey string
+		file                     *string
+		wantToken                bool
+	}{
+		{name: "OAuth token configured", oauthToken: fakeToken, file: new(fakeToken)},
+		{name: "API key configured", apiKey: fakeToken, file: new(fakeToken)},
+		{name: "missing file"},
+		{name: "empty file", file: new("")},
+		{name: "whitespace only", file: new(" \n\t")},
+		{name: "trimmed token", file: new(fakeToken + "\n"), wantToken: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", tt.oauthToken)
+			t.Setenv("ANTHROPIC_API_KEY", tt.apiKey)
+			path := filepath.Join(t.TempDir(), "token")
+			if tt.file != nil {
+				if err := os.WriteFile(path, []byte(*tt.file), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := ""
+			if tt.wantToken {
+				want = fakeToken
+			}
+			got, ok := evalClaudeToken(path)
+			if got != want || ok != tt.wantToken {
+				t.Fatal("unexpected token result")
+			}
+		})
+	}
+}
+
 // TestEval replays each case on the embedded skills with evalModel, or the
 // model FACTORY_EVAL_MODELS names for that skill,
 // through that model's provider's backend. It checks the decision, and has a
@@ -124,6 +172,9 @@ func TestEval(t *testing.T) {
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude not installed")
+	}
+	if token, ok := evalClaudeToken(container.ClaudeTokenFile); ok {
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
 	}
 	models, err := evalModels(os.Getenv("FACTORY_EVAL_MODELS"))
 	if err != nil {
@@ -178,11 +229,18 @@ func TestEvalCases(t *testing.T) {
 	}
 	for _, dir := range evalCaseDirs(t) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
-			if _, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil}); err != nil {
-				t.Error(err)
+			p, err := prepareEval(dir, "", evalRig{models, agent.Backends(), nil})
+			if err != nil {
+				t.Fatal(err)
 			}
 			if _, err := os.Stat(filepath.Join(dir, "brief.md")); err != nil {
 				t.Error(err)
+			}
+			// A review runs after the built-in review, whose report its brief names.
+			if p.c.Skill == "review-pr" {
+				if _, err := os.Stat(filepath.Join(dir, "review-report")); err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}
@@ -262,7 +320,7 @@ func (p *preparedEval) replay(t *testing.T) string {
 	}
 	tools := []string{"Read", "Grep", "Glob"}
 	spec := agent.Spec{
-		Dir: dir, Model: p.model, Skill: p.c.Skill, Prompt: p.sk.mode + filepath.Join(dir, "brief.md"),
+		Dir: dir, Model: p.model, Effort: agentrun.Effort(p.pinned), Skill: p.c.Skill, Prompt: p.sk.mode + filepath.Join(dir, "brief.md"),
 		JSONSchema: p.sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{p.pluginDir}, PluginDir: p.pluginDir,
 		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: p.sys,
 		LogPath: filepath.Join(t.TempDir(), "run.log"),

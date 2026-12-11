@@ -80,7 +80,7 @@ func DiscoveredFrom(id string) string { return "discovered-from:" + id }
 // writes the words, not the agents, so a risk cannot be softened in the
 // telling.
 var Risks = []struct{ Name, Words, Means string }{
-	{"factory-rules", "changes agent instructions, the environment agents run in, or the rules for approval and merge", "changes the instructions agents read (skills/, shared/, AGENTS.md, CLAUDE.md, .claude/, .factory/), the text of the briefs or contracts agents receive, sandbox or container settings, or code that decides which risks need the lead’s approval, handles those approvals, or gates merges"},
+	{"factory-rules", "changes agent instructions, the environment agents run in, or the rules for approval and merge", "changes the instructions agents read (plugin/, AGENTS.md, CLAUDE.md, .claude/, .factory/), the text of the briefs or contracts agents receive, sandbox or container settings, or code that decides which risks need the lead’s approval, handles those approvals, or gates merges"},
 	{"ci-workflows", "changes CI workflows, which run with the repository's secrets", "edits .github/"},
 	{"stored-data", "changes or migrates stored data", "changes or migrates stored data or a stored format"},
 	{"dependency", "adds or upgrades a dependency", "adds or upgrades one"},
@@ -223,6 +223,7 @@ type Bead struct {
 	CreatedAt          time.Time `json:"created_at"`
 	CreatedBy          string    `json:"created_by"`
 	UpdatedAt          time.Time `json:"updated_at"`
+	Revision           string    `json:"revision,omitempty"`
 	StartedAt          time.Time `json:"started_at"`
 	ClosedAt           time.Time `json:"closed_at"`
 	CloseReason        string    `json:"close_reason"`
@@ -305,6 +306,7 @@ type Spec struct {
 	Priority                                     int
 	Labels, Deps                                 []string
 	Parent                                       string
+	Metadata                                     map[string]json.RawMessage
 }
 
 func (s Spec) FiledLabels() []string {

@@ -402,7 +402,7 @@ func RetroBeadsSummary(rbs []RetroBead, now time.Time) string {
 	return b.String()
 }
 
-// RetroFinding is one pattern as the model reports it (skills/retro). An
+// RetroFinding is one pattern as the model reports it (plugin/skills/retro). An
 // empty Bead files a new bead from the rest; otherwise the finding adds its
 // items to that bead and the rest is ignored.
 type RetroFinding struct {

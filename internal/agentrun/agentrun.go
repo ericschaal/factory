@@ -10,15 +10,39 @@ import (
 	"time"
 )
 
-// Split reads a pinned model id, <provider>:<model> such as
-// "claude:claude-opus-5-5", into its provider and the provider's own model id.
-// An id with no provider gives provider "".
+// Split reads a pinned model id, <provider>:<model>[@<effort>] such as
+// "claude:claude-opus-5-5" or "codex:gpt-6.2-sol@high", into its provider and
+// the provider's own model id, without the effort (see Effort). An id with no
+// provider gives provider "".
 func Split(id string) (provider, model string) {
+	id, _, _ = strings.Cut(id, "@")
 	provider, model, ok := strings.Cut(id, ":")
 	if !ok {
 		return "", id
 	}
 	return provider, model
+}
+
+// Effort is the reasoning effort a pinned model id asks for after its "@",
+// such as "high" in "codex:gpt-6.2-sol@high"; "" for the provider's default.
+func Effort(id string) string {
+	_, effort, _ := strings.Cut(id, "@")
+	return effort
+}
+
+// Efforts are the effort levels each provider's command line takes. A
+// provider not listed takes none.
+var Efforts = map[string][]string{
+	"claude": {"low", "medium", "high", "xhigh", "max"},
+	"codex":  {"low", "medium", "high", "xhigh", "max"},
+}
+
+// SameModel reports whether pinned ids a and b name the same model of the
+// same provider, whatever effort each asks for.
+func SameModel(a, b string) bool {
+	pa, ma := Split(a)
+	pb, mb := Split(b)
+	return pa == pb && ma == mb
 }
 
 // Result is how a run ended.
@@ -30,13 +54,18 @@ type Result struct {
 	Text       string // the agent's final message
 	Structured []byte // the typed result, nil if the run returned none
 	IsError    bool
-	// Err is why the run failed, when the adapter can tell: a *LimitError,
-	// ErrSessionNotFound, or both joined. Callers test it with errors.As and
-	// errors.Is.
+	// Err carries provider errors, log read errors and cleanup failures.
+	// Callers test it with errors.As and errors.Is.
 	Err    error
 	Killed bool  // stopped by Kill
 	Usage  Usage // what every turn in the log used
 }
+
+// ErrCleanup leaves the run's ownership record for another cleanup attempt.
+var ErrCleanup = errors.New("agent teardown could not be confirmed")
+
+// ErrLogRead means the provider's log could not be read to completion.
+var ErrLogRead = errors.New("agent log could not be read")
 
 // ErrSessionNotFound: the session to resume does not exist.
 var ErrSessionNotFound = errors.New("the session to resume was not found")

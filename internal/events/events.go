@@ -1,18 +1,17 @@
 // Package events writes and reads the live event log, .factory/events.jsonl in
-// each repo. Only the dispatcher writes it, one line per transition it sees.
+// each repo.
 package events
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +28,7 @@ const (
 	BeadApproved   = "bead.approved"  // the lead approved the risks a shaped bead names; Detail lists them
 	QueueRefused   = "queue.refused"  // a shaped bead could not join the queue; Detail says why
 	BeadLeveled    = "bead.leveled"   // code computed a new priority for a rated bead; Detail is the move
+	BeadUncovered  = "bead.uncovered" // the brief no longer backs risks a Backlog bead had as covered by its goal, so they wait for the lead; Detail lists them
 	BriefUpdated   = "brief.updated"  // the product owner changed the product brief, or the lead said a goal is done; Detail is the new one
 	GoalNotYet     = "goal.notyet"    // the lead said a goal with no open work is not done yet; Detail is its id
 	BriefMigrated  = "brief.migrated" // .factory/charter.md became the product brief's purpose
@@ -86,6 +86,7 @@ const (
 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
 	AuditStarted    = "audit.started"  // a code audit started
 	AuditEnded      = "audit.ended"    // it ended; Detail is the commit it read, or why it failed
+	RetroStarted    = "retro.started"  // the daily retro asked its model, logged in the factory's repo
 	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
 )
 
@@ -160,19 +161,20 @@ func Path(repo string) string { return filepath.Join(repo, ".factory", "events.j
 
 // Log appends events to one repo's log.
 type Log struct {
-	mu   sync.Mutex
-	path string
-	repo string
-	now  func() time.Time
+	mu        sync.Mutex
+	path      string
+	repo      string
+	now       func() time.Time
+	oversized sync.Once
 	// Tee, when set, also receives every event (the dispatcher's stdout).
 	Tee io.Writer
 	// seen indexes bead/event/detail for Once, seeded from the file.
 	seen map[string]bool
 	// seenEvent indexes bead/event (any detail) for SeenEvent, seeded from the file.
 	seenEvent map[string]bool
-	// starts is the time of each model's latest run.started, seeded from
-	// the file.
-	starts map[string]time.Time
+	// starts is, by start event (startEvents), the time of each model's
+	// latest such event, seeded from the file.
+	starts map[string]map[string]time.Time
 	// First is the time of the oldest event, or when the log was opened.
 	First time.Time
 }
@@ -182,8 +184,11 @@ func eventKey(bead, ev string) string { return bead + "\x00" + ev }
 
 // Open returns the log for a repo.
 func Open(repoPath, repoName string) *Log {
-	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
-	evs, _ := Read(l.path)
+	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]map[string]time.Time{}, First: time.Now()}
+	evs, err := l.Read()
+	if err != nil {
+		slog.Warn("read event journal", "repo", repoName, "error", err)
+	}
 	for i, e := range evs {
 		if i == 0 {
 			l.First = e.Time
@@ -198,16 +203,33 @@ func Open(repoPath, repoName string) *Log {
 func (l *Log) index(e Event) {
 	l.seen[key(e)] = true
 	l.seenEvent[eventKey(e.Bead, e.Event)] = true
-	if e.Event == RunStarted && e.Model != "" && e.Time.After(l.starts[e.Model]) {
-		l.starts[e.Model] = e.Time
+	if e.Model == "" || !slices.Contains(startEvents, e.Event) {
+		return
+	}
+	s := l.starts[e.Event]
+	if s == nil {
+		s = map[string]time.Time{}
+		l.starts[e.Event] = s
+	}
+	if e.Time.After(s[e.Model]) {
+		s[e.Model] = e.Time
 	}
 }
 
-// LastStarts is, by model, the time of its latest run.started in the log.
-func (l *Log) LastStarts() map[string]time.Time {
+// startEvents start a run on a model. Each keeps its own history, so one
+// role's starts do not shift another role's rotation over its models.
+var startEvents = []string{RunStarted, RefineStarted, AuditStarted, RetroStarted, ReplanStarted}
+
+// LastStarts is, by model, the time of its latest event of kind start (one
+// of startEvents) in the log.
+func (l *Log) LastStarts(start string) map[string]time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return maps.Clone(l.starts)
+	out := maps.Clone(l.starts[start])
+	if out == nil {
+		out = map[string]time.Time{}
+	}
+	return out
 }
 
 // Seen reports whether an event with the same bead, name and detail is in the log.
@@ -229,17 +251,25 @@ func (l *Log) SeenEvent(bead, event string) bool {
 // reports whether e was added: one-shot notices are deduplicated against the
 // log, so a restart does not repeat them.
 func (l *Log) Once(e Event) (bool, error) {
-	if l.Seen(e.Bead, e.Event, e.Detail) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen[key(e)] {
 		return false, nil
 	}
-	return true, l.Add(e)
+	if err := l.append(e); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// Add appends one event. Errors are returned but callers usually only report
-// them: a lost log line must not stop the factory.
+// Add appends one event and updates the in-memory indexes after the write.
 func (l *Log) Add(e Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.append(e)
+}
+
+func (l *Log) append(e Event) error {
 	if e.Time.IsZero() {
 		e.Time = l.now()
 	}
@@ -247,64 +277,18 @@ func (l *Log) Add(e Event) error {
 	if e.Version == "" {
 		e.Version = Build
 	}
-	l.index(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
+	if err := appendRecord(l.path, b); err != nil {
+		return err
+	}
+	l.index(e)
 	if l.Tee != nil {
 		fmt.Fprintln(l.Tee, Format(e))
 	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write(append(b, '\n'))
-	return err
-}
-
-// Read returns every event in a log file. A missing file is empty.
-func Read(path string) ([]Event, error) {
-	return read(path, func([]byte) bool { return true }, func(Event) bool { return true })
-}
-
-// ReadBead returns bead id's events in a log file, without decoding the
-// lines that do not mention id. A missing file is empty.
-func ReadBead(path, id string) ([]Event, error) {
-	key := []byte(id)
-	return read(path,
-		func(line []byte) bool { return bytes.Contains(line, key) },
-		func(e Event) bool { return e.Bead == id })
-}
-
-// read returns the events in a log file whose line passes scan and whose
-// decoded event passes keep, skipping lines that do not parse.
-func read(path string, scan func([]byte) bool, keep func(Event) bool) ([]Event, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []Event
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		if !scan(sc.Bytes()) {
-			continue
-		}
-		var e Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil && keep(e) {
-			out = append(out, e)
-		}
-	}
-	return out, sc.Err()
+	return nil
 }
 
 // Format renders one event for a terminal:
@@ -350,16 +334,4 @@ func (f Filter) Match(e Event) bool {
 		return false
 	}
 	return true
-}
-
-// Decode parses JSON lines, skipping any that do not parse.
-func Decode(b []byte) []Event {
-	var out []Event
-	for _, ln := range strings.Split(string(b), "\n") {
-		var e Event
-		if strings.TrimSpace(ln) != "" && json.Unmarshal([]byte(ln), &e) == nil {
-			out = append(out, e)
-		}
-	}
-	return out
 }

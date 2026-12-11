@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
-	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -111,7 +111,7 @@ func (d *Dispatcher) digestBeads(ctx context.Context, r *Repo, now time.Time) ([
 // writeDigest writes a repo's digest file and returns the digest, or nil if
 // it could not.
 func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *pipeline.Digest {
-	evs, err := events.Read(events.Path(r.Path))
+	evs, err := r.Log.Read()
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
 		return nil
@@ -134,7 +134,18 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 	if len(lines) == 0 {
 		lines = append(lines, "(no events today)")
 	}
-	be, model, err := d.backend(r.Config().Models.Helper.First())
+	// The limits only steer the choice of model, as for the retro.
+	ctrl, err := d.Control.Load()
+	if err != nil {
+		d.logf("%s digest: control state: %v", r.Name, err)
+		ctrl = &config.Control{}
+	}
+	model, limited := d.pickModel(ctrl, r.Config().Models.Helper, nil)
+	if limited {
+		d.logf("%s digest: every helper model is at a usage limit", r.Name)
+		return nil
+	}
+	be, model, err := d.backend(model)
 	var prose string
 	if err == nil {
 		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")), "")

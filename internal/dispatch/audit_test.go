@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -181,4 +183,159 @@ func TestE2EAuditRetry(t *testing.T) {
 	}
 	clock.Add(time.Minute)
 	h.until("an audit an hour after the failure", 5, func() bool { h.waitRefine(); return runs == 2 })
+}
+
+// The audit picks from its own list: with its first model at a usage limit
+// it runs on the next, a limit it hits pauses that model, and with every
+// model of its list paused it does not start.
+func TestE2EAuditModels(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	cfg := defaultRepo()
+	cfg.Models.Audit = config.ModelList{"codex:gpt-5.5-codex", "claude:claude-opus-5-5"}
+	h.r.SetConfig(cfg)
+	if _, err := h.d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"codex": {Until: clock.Now().Add(24 * time.Hour)}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	var briefs []string
+	h.auditScript(&runs, &briefs, func() agentrun.Result {
+		return agentrun.Result{Err: &agentrun.LimitError{Reset: clock.Now().Add(24 * time.Hour)}}
+	})
+	h.merged(pipeline.AuditMerges, "m", clock.Now())
+	h.until("an audit", 5, func() bool { h.waitRefine(); return runs == 1 })
+	var started []events.Event
+	evs, _ := events.Read(events.Path(h.repo))
+	for _, e := range evs {
+		if e.Event == events.AuditStarted {
+			started = append(started, e)
+		}
+	}
+	if len(started) != 1 || started[0].Model != "claude:claude-opus-5-5" {
+		t.Fatalf("audit.started %+v, want one on claude:claude-opus-5-5", started)
+	}
+	c, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipeline.PausedBy(pipeline.InForce(c.Limits, clock.Now()), "claude:claude-opus-5-5") == "" {
+		t.Errorf("limits %+v: the audit's limit did not pause its model", c.Limits)
+	}
+
+	clock.Add(pipeline.AuditRetry + time.Minute)
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 1 {
+		t.Errorf("%d audits with every model of its list paused", runs)
+	}
+}
+
+// `factory audit` starts one with few merges, waits while one of its beads
+// is open and says so, and is used once: the next waits for its merges.
+func TestE2EAuditForced(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	runs := 0
+	var briefs []string
+	h.auditScript(&runs, &briefs, func() agentrun.Result {
+		return result(map[string]any{"findings": []map[string]any{
+			{"title": "Drop helper a", "type": "chore", "problem": "nothing calls it", "evidence": []string{"README:1"}, "proposal": "delete it"}}})
+	})
+	h.merged(1, "m", clock.Now())
+	// A request from another checkout of the same name does not force it.
+	other := &Repo{Name: h.r.Name, Path: filepath.Join(t.TempDir(), h.r.Name), BD: h.r.BD}
+	if _, err := RequestAudit(h.ctx, h.d.Control, other); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 0 {
+		t.Fatalf("another checkout's request forced an audit here")
+	}
+	if _, err := h.d.Control.Update(func(c *config.Control) { c.Audit = nil }); err != nil {
+		t.Fatal(err)
+	}
+	// Another spelling of this checkout's path is the same request.
+	msg, err := RequestAudit(h.ctx, h.d.Control, &Repo{Name: h.r.Name, Path: h.r.Path + "/", BD: h.r.BD})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(msg, "waits") {
+		t.Errorf("message with no open audit beads: %q", msg)
+	}
+	h.until("a forced audit", 5, func() bool { h.waitRefine(); return runs == 1 })
+	if c, _ := h.d.Control.Load(); len(c.Audit) != 0 {
+		t.Errorf("request not cleared: %v", c.Audit)
+	}
+
+	// Its bead is open: a request waits for it, and says so.
+	msg, err = RequestAudit(h.ctx, h.d.Control, h.r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "waits until the 1 bead(s)") || !strings.Contains(msg, "queued") {
+		t.Errorf("message with an open audit bead: %q", msg)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 1 {
+		t.Fatalf("a forced audit ran while its bead was open")
+	}
+	own, _ := h.bd.ListFull(h.ctx, beads.StatusAll, beadtype.SourceLabel(beadtype.Audit))
+	for _, b := range own {
+		if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A control file it cannot write keeps it from starting: the request
+	// stays queued, and starts one audit once writes work again.
+	tmp := string(h.d.Control) + ".tmp"
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 1 {
+		t.Fatalf("%d audits: one started with its request not cleared", runs)
+	}
+	if c, _ := h.d.Control.Load(); len(c.Audit) != 1 {
+		t.Fatalf("request %v, want it still queued", c.Audit)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	h.until("the waiting forced audit", 5, func() bool { h.waitRefine(); return runs == 2 })
+	if c, _ := h.d.Control.Load(); len(c.Audit) != 0 {
+		t.Errorf("request not cleared: %v", c.Audit)
+	}
+
+	// Used once: with its beads closed and few merges, no other starts.
+	own, _ = h.bd.ListFull(h.ctx, beads.StatusAll, beadtype.SourceLabel(beadtype.Audit))
+	for _, b := range own {
+		if b.Status != beads.StatusClosed {
+			if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.merged(1, "n", clock.Now())
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 2 {
+		t.Errorf("%d audits: the request was used more than once", runs)
+	}
 }

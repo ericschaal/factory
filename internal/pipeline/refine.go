@@ -73,7 +73,7 @@ func Backlog(all []beadtype.Bead) []contract.BacklogBead {
 func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 	var out []contract.InFlightBead
 	for _, b := range all {
-		if b.Status == beadtype.StatusClosed || b.Type == "epic" || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
+		if b.Status == beadtype.StatusClosed || b.Type == "epic" || b.Has(PlanEditPending) || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
 			continue
 		}
 		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b)})

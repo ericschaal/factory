@@ -92,7 +92,7 @@ export type LeadAnswer = { choice: string; text: string };
 export type Goal = { id: string; goal: string };
 // goals are the repo's brief's, the focus first; idle are the ids of those whose
 // work has all closed, none for a week, which the lead is asked about.
-export type RepoBeads = { name: string; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
+export type RepoBeads = { name: string; read: number; goals: Goal[]; idle: string[]; beads: Bead[]; line?: LineSnapshot; error?: string };
 
 // The merge line as the dispatcher last decided it (pipeline.LineSnapshot).
 export type LineRow = {
@@ -115,8 +115,7 @@ export type LineSnapshot = {
   line: LineRow[];
   outside: LineRow[];
 };
-// version orders the boards: a later read never has a lower one.
-export type View = { version: number; columns: string[]; repos: RepoBeads[] };
+export type View = { revision: number; version: number; settled: boolean; columns: string[]; repos: RepoBeads[] };
 export type DropTarget = { repo: string; id: string; seen: string };
 // version is the board's version from which it shows the move.
 export type Result = { version?: number; message?: string; error?: string; stale?: boolean; dropped?: string[]; skipped?: string[]; failed?: string[] };
@@ -129,9 +128,12 @@ export async function board(): Promise<View> {
   return r.json();
 }
 
-export async function bead(repo: string, id: string): Promise<Detail> {
+export const bead = (repo: string, id: string, signal: AbortSignal) => readBead<Detail>("/api/bead", repo, id, signal);
+export const comments = (repo: string, id: string, signal: AbortSignal) => readBead<Entry[]>("/api/bead/comments", repo, id, signal);
+
+async function readBead<T>(path: string, repo: string, id: string, signal: AbortSignal): Promise<T> {
   const q = new URLSearchParams({ repo, id });
-  const r = await fetch(`/api/bead?${q}`, { headers: { "X-Factory-Key": key } });
+  const r = await fetch(`${path}?${q}`, { headers: { "X-Factory-Key": key }, signal });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
     try {

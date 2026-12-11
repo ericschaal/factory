@@ -122,25 +122,6 @@ func TestReviewCheck(t *testing.T) {
 			r.Verdict = "changes"
 			r.Changes = []Change{{Kind: "structure", File: "new.go", Problem: "p", Fix: "f"}}
 		}, ""},
-		{"duplicate follow-up", input(1), func(r *Review) {
-			r.Followups = []Followup{{Title: "X", Type: "improvement", Priority: 2, Why: "w"}, {Title: "x ", Type: "bug", Priority: 1, Why: "w"}}
-		}, "listed twice"},
-		{"follow-ups only on merge", input(1), func(r *Review) {
-			r.Verdict = "changes"
-			r.Changes = []Change{{Kind: "tests", File: "new.go", Problem: "p", Fix: "f"}}
-			r.Followups = []Followup{{Title: "X", Type: "bug", Priority: 2, Why: "w"}}
-		}, "only a merge verdict names follow-ups"},
-		{"too many improvements", input(1), func(r *Review) {
-			for _, t := range []string{"A", "B", "C"} {
-				r.Followups = append(r.Followups, Followup{Title: t, Type: "improvement", Priority: 3, Why: "w"})
-			}
-		}, "3 improvements; name at most 2"},
-		{"bugs are not limited", input(1), func(r *Review) {
-			for _, t := range []string{"A", "B", "C", "D"} {
-				r.Followups = append(r.Followups, Followup{Title: t, Type: "bug", Priority: 3, Why: "w"})
-			}
-			r.Followups = append(r.Followups, Followup{Title: "E", Type: "improvement", Priority: 3, Why: "w"}, Followup{Title: "F", Type: "improvement", Priority: 4, Why: "w"})
-		}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -201,13 +182,12 @@ func TestSection(t *testing.T) {
 func TestBodyAndHandoff(t *testing.T) {
 	in := input(2)
 	rr := ReviewRecord{Verdict: "changes", Round: 2,
-		Criteria:  []CriterionCheck{{1, true, "test A"}, {2, false, "no test"}},
-		Earlier:   []EarlierCheck{{3, false, "still there"}},
-		Items:     []Item{in.Earlier[0], {N: 4, Change: Change{Kind: "tests", File: "new.go", Line: 7, Problem: "untested", Fix: "add a test"}}},
-		Followups: []Followup{{Title: "Later", Type: "improvement", Priority: 3, Why: "w"}}}
+		Criteria: []CriterionCheck{{1, true, "test A"}, {2, false, "no test"}},
+		Earlier:  []EarlierCheck{{3, false, "still there"}},
+		Items:    []Item{in.Earlier[0], {N: 4, Change: Change{Kind: "tests", File: "new.go", Line: 7, Problem: "untested", Fix: "add a test"}}}}
 	body := rr.Body(in, "<!-- m -->")
 	for _, w := range []string{"**Factory review: CHANGES** (round 2)", "Reviewed head: abc", "- [x] a — test A", "- [ ] b — no test",
-		"- 3. still open — still there", "4. `new.go:7` — untested → add a test", "- Later (improvement, P3): w", "<!-- m -->"} {
+		"- 3. still open — still there", "4. `new.go:7` — untested → add a test", "<!-- m -->"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("body lacks %q:\n%s", w, body)
 		}
@@ -249,6 +229,14 @@ func TestQuestionCheck(t *testing.T) {
 			t.Errorf("errors %q", got)
 		}
 	})
+	t.Run("options that say the same thing", func(t *testing.T) {
+		q := Question{Proposal: "I'll keep it.", Ask: "?", Options: []Option{{Choice: "Placeholder", Consequence: "x"}, {Choice: "placeholder ", Consequence: "y"}}, Pick: "A", Why: "w"}
+		var errs []string
+		q.check("/question", nil, &errs)
+		if got := strings.Join(errs, "; "); !strings.Contains(got, "/options/1/choice") {
+			t.Errorf("errors %q", got)
+		}
+	})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: c.pick, Why: "w"}
@@ -281,6 +269,23 @@ func TestReviewBriefSinceDiff(t *testing.T) {
 			}
 			if strings.Contains(brief, "Last reviewed head: .") {
 				t.Errorf("brief has an empty last reviewed head:\n%s", brief)
+			}
+		})
+	}
+}
+
+// The brief points at the built-in review's report when the run has one.
+func TestReviewBriefReport(t *testing.T) {
+	for _, from := range []string{"", "abc123"} {
+		t.Run("from "+from, func(t *testing.T) {
+			in := input(1)
+			in.From = from
+			brief := in.Brief()
+			if got := strings.Contains(brief, "`review-report`"); got != (from != "") {
+				t.Errorf("brief names the report: %v, want %v:\n%s", got, from != "", brief)
+			}
+			if from != "" && !strings.Contains(brief, "changes from abc123 to the head") {
+				t.Errorf("brief lacks the review's base:\n%s", brief)
 			}
 		})
 	}

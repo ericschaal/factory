@@ -136,6 +136,16 @@ func (q Question) check(path string, allow []string, errs *[]string) {
 		}
 		then[o.Then] = true
 	}
+	// A question whose options say the same thing has nothing to decide:
+	// a model that finished the work has been seen to fill one in instead
+	// of returning done.
+	for i, o := range q.Options {
+		for _, p := range q.Options[:i] {
+			if strings.EqualFold(strings.TrimSpace(o.Choice), strings.TrimSpace(p.Choice)) {
+				*errs = append(*errs, fmt.Sprintf("%s/options/%d/choice: %q is another option's choice too; give distinct paths, or, if there is nothing for the lead to decide, do not ask", path, i, o.Choice))
+			}
+		}
+	}
 	if _, ok := q.Choice(q.Pick); len(q.Pick) == 1 && !ok {
 		*errs = append(*errs, fmt.Sprintf("%s/pick: %s is not one of the %d options", path, q.Pick, len(q.Options)))
 	}
@@ -147,45 +157,6 @@ func (q Question) check(path string, allow []string, errs *[]string) {
 	}
 	if w != "" {
 		*errs = append(*errs, fmt.Sprintf("%s/proposal: %q reads as code; say it in plain words and keep code names for ask and options", path, w))
-	}
-}
-
-// Followup is work that does not block the change, named by the merge
-// verdict. The dispatcher files it as a bead after the merge: a bug open,
-// an improvement deferred until the lead or a planning pass promotes it.
-// Older records may carry task, feature or chore; those file as
-// improvements.
-type Followup struct {
-	Title    string `json:"title" min:"1" desc:"Says the change, not the area."`
-	Type     string `json:"type" enum:"bug,improvement" desc:"bug: a defect this PR leaves in place. improvement: worthwhile work that is not a defect."`
-	Priority int    `json:"priority" min:"0" max:"4" desc:"0 urgent (something broken or work blocked right now, with no way around it) while main is red; 1 urgent; 2 serves the product brief's focus goal; 3 serves another goal, or is a bug; 4 the rest."`
-	Why      string `json:"why" min:"1" desc:"A bug: the input or state and the wrong result, checked at the head. An improvement: who gains what."`
-	Commit   string `json:"commit,omitempty" pattern:"^([0-9a-f]{7,40})?$" desc:"Optional, a bug only, and only when you traced it: the sha of the base branch commit that introduced it, as git blame --first-parent shows. Leave it out when you did not trace it."`
-}
-
-// MaxImprovements is how many improvements one review may name: the
-// reviewer ranks, as a person does before filing a ticket. Bugs are not
-// limited.
-const MaxImprovements = 2
-
-// Bug reports whether the follow-up is a defect, filed open.
-func (f Followup) Bug() bool { return f.Type == "bug" }
-
-func checkFollowups(fs []Followup, errs *[]string) {
-	seen := map[string]bool{}
-	improvements := 0
-	for i, f := range fs {
-		if !f.Bug() {
-			improvements++
-		}
-		k := strings.ToLower(strings.TrimSpace(f.Title))
-		if seen[k] {
-			*errs = append(*errs, fmt.Sprintf("/followups/%d/title: %q is listed twice", i, f.Title))
-		}
-		seen[k] = true
-	}
-	if improvements > MaxImprovements {
-		*errs = append(*errs, fmt.Sprintf("/followups: %d improvements; name at most %d, the ones that matter most, and put the rest in notes", improvements, MaxImprovements))
 	}
 }
 

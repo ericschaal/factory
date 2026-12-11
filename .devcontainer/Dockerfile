@@ -5,7 +5,7 @@
 # Downloads pick their architecture from dpkg, as in container/Dockerfile.
 
 # Must match the go directive in go.mod.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 # Its major version must match node-version in .github/workflows/ci.yml.
 ARG NODE_VERSION=26.15.0
 ARG DEBIAN=trixie
@@ -16,9 +16,9 @@ FROM golang:${GO_VERSION}-${DEBIAN}
 ARG GOLANGCI_LINT_VERSION=2.15.0
 # Must match BD_VERSION and BD_SHA256 in .github/workflows/ci.yml; ci.yml
 # has the amd64 sum only.
-ARG BD_VERSION=1.3.4
-ARG BD_SHA256_AMD64=175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a
-ARG BD_SHA256_ARM64=f4ee6eb3ec79bb2d7eb9d717c73efbcb6fa763cc70f726b4d055b72afdd68ad5
+ARG BD_VERSION=1.4.0
+ARG BD_SHA256_AMD64=aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d
+ARG BD_SHA256_ARM64=aeeb3adf3bec5d6d85a682d6e45db42f674d0f874e4dd17b8cc75047dd233ad0
 # Must match DOLT_VERSION and DOLT_SHA256 in .github/workflows/ci.yml; ci.yml
 # has the amd64 sum only.
 ARG DOLT_VERSION=2.7.8

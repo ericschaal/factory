@@ -14,6 +14,7 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -392,6 +393,113 @@ func TestE2ELaterHasOneEncoding(t *testing.T) {
 	}
 }
 
+// start runs the dispatcher until stop says so, or 20 seconds passed.
+func (h *harness) start(stop func() bool) {
+	h.t.Helper()
+	ctx, cancel := context.WithCancel(h.ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.d.Run(ctx) }()
+	for deadline := time.Now().Add(20 * time.Second); !stop() && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// A closed bead that still carries pending markers (sent to the planner,
+// with the planner's questions) loses them when the dispatcher starts, once,
+// and leaves the board's Needs you.
+func TestE2EClearClosedLeftovers(t *testing.T) {
+	h := newHarness(t, 0, false)
+	h.d.Interval = time.Hour
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Closed while it asked", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := pipeline.State{V: pipeline.StateVersion, Planning: []contract.Question{{Proposal: "p", Ask: "a"}}, Answer: "A"}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.RefineSent}, State: asks}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, id, "eric", "not wanted"); err != nil {
+		t.Fatal(err)
+	}
+	// One the dispatcher never wrote: it has no stored state to rewrite.
+	bare, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Closed with a request", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, bare, "eric", beads.Update{Add: []string{pipeline.QueueRequest}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, bare, "eric", "not wanted"); err != nil {
+		t.Fatal(err)
+	}
+	column := func() string {
+		t.Helper()
+		bs, err := readBeads(h.ctx, BoardRepo(h.r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range bs {
+			if b.ID == id {
+				return b.Column
+			}
+		}
+		return ""
+	}
+	if col := column(); col != pipeline.ColNeedsYou {
+		t.Fatalf("closed with leftovers: column %q, want %q", col, pipeline.ColNeedsYou)
+	}
+	legal := func() bool {
+		b := h.show(id)
+		s, err := h.r.state(h.ctx, b)
+		if err != nil {
+			return false
+		}
+		phase, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b, State: s})
+		return err == nil && phase == pipeline.LifecycleClosed
+	}
+	h.start(func() bool { return legal() && !h.show(bare).Has(pipeline.QueueRequest) })
+	if b := h.show(bare); b.Has(pipeline.QueueRequest) {
+		t.Errorf("swept: %v, want the request off", b.Labels)
+	} else if _, stored, err := pipeline.LoadState(b); err != nil || stored {
+		t.Errorf("swept a bead with no state: stored %v, %v; want it still without one", stored, err)
+	}
+	b := h.show(id)
+	s, err := h.r.state(h.ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !legal() || b.Status != beads.StatusClosed || b.CloseReason != "not wanted" || s.Answer != "A" {
+		t.Fatalf("swept: %s (%q) %v, %d questions, answer %q; want it closed as it was, without the markers\n%s", b.Status, b.CloseReason, b.Labels, len(s.Planning), s.Answer, h.out.String())
+	}
+	if col := column(); col == pipeline.ColNeedsYou {
+		t.Errorf("swept: still in %q", col)
+	}
+	// The sweep's write moves a bead's last update; its close date, which
+	// pipeline.IdleGoals counts from, is read from the same list.
+	closed, err := h.r.BD.List(h.ctx, beads.StatusClosed, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range closed {
+		if c.ClosedAt.IsZero() || c.ClosedAt.After(c.UpdatedAt) {
+			t.Errorf("%s: closed at %v, updated at %v; want the close dated, before the sweep's write", c.ID, c.ClosedAt, c.UpdatedAt)
+		}
+	}
+	const cleared = "cleared 2 closed beads of their pending markers"
+	ticked := time.Now().Add(time.Second)
+	h.start(func() bool { return time.Now().After(ticked) })
+	if after := h.show(id); pipeline.Hash(after) != pipeline.Hash(b) {
+		t.Errorf("second start changed it: %s %v", after.Status, after.Labels)
+	}
+	if out := h.out.String(); strings.Count(out, cleared) != 1 {
+		t.Errorf("want one sweep at the first start and none at the second:\n%s", out)
+	}
+}
+
 // A bead taken back before Later had one encoding (set-aside, still open,
 // with the planner's questions it was sent with) is rewritten to Not now's
 // encoding when the dispatcher starts, once.
@@ -406,20 +514,7 @@ func TestE2EMigrateLater(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.SetAside, pipeline.QueueRequest}, State: asks}); err != nil {
 		t.Fatal(err)
 	}
-	start := func(stop func() bool) {
-		t.Helper()
-		ctx, cancel := context.WithCancel(h.ctx)
-		stopped := make(chan error, 1)
-		go func() { stopped <- h.d.Run(ctx) }()
-		for deadline := time.Now().Add(20 * time.Second); !stop() && time.Now().Before(deadline); {
-			time.Sleep(50 * time.Millisecond)
-		}
-		cancel()
-		if err := <-stopped; err != nil {
-			t.Fatal(err)
-		}
-	}
-	start(func() bool { return h.show(id).Status == beads.StatusDeferred })
+	h.start(func() bool { return h.show(id).Status == beads.StatusDeferred })
 	b := h.show(id)
 	s, err := h.r.state(h.ctx, b)
 	if err != nil {
@@ -433,12 +528,42 @@ func TestE2EMigrateLater(t *testing.T) {
 	}
 	const rewrote = "rewrote 1 beads set for later"
 	ticked := time.Now().Add(time.Second)
-	start(func() bool { return time.Now().After(ticked) })
+	h.start(func() bool { return time.Now().After(ticked) })
 	if after := h.show(id); pipeline.Hash(after) != pipeline.Hash(b) {
 		t.Errorf("second start changed it: %s %v", after.Status, after.Labels)
 	}
 	if out := h.out.String(); strings.Count(out, rewrote) != 1 || strings.Contains(out, "rewriting beads set for later") {
 		t.Errorf("want one rewrite at the first start and none at the second:\n%s", out)
+	}
+}
+
+// A closed bead left with set-aside and no factory state loses only the
+// label at the migration, and stays readable: no state is written for it.
+func TestE2EMigrateLaterClosedWithoutState(t *testing.T) {
+	h := newHarness(t, 0, false)
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Closed while set aside", Type: "task", Description: "why", Priority: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.SetAside}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bd.Close(h.ctx, id, "eric", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := migrateLater(h.ctx, h.r); err != nil || n != 1 {
+		t.Fatalf("migrateLater = %d, %v; want 1 rewrite", n, err)
+	}
+	b := h.show(id)
+	if b.Status != beads.StatusClosed || b.Has(beads.SetAside) {
+		t.Fatalf("migrated: %s %v; want closed without set-aside", b.Status, b.Labels)
+	}
+	s, err := h.r.state(h.ctx, b)
+	if err != nil {
+		t.Fatalf("state after the migration: %v", err)
+	}
+	if _, err := pipeline.Lifecycle(pipeline.LifecycleInput{Bead: *b, State: s}); err != nil {
+		t.Errorf("migrated: %v", err)
 	}
 }
 
@@ -473,7 +598,7 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 	if err := h.bd.Update(h.ctx, id, pipeline.ActorRefine, beads.Update{Status: beads.StatusDeferred, Add: []string{beads.Replan, pipeline.RefineSent}, State: kept}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); err != nil {
+	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", h.r.Config().Models.Plan.First(), "the planner crashed"); err != nil {
 		t.Fatal(err)
 	}
 	b := h.show(id)
@@ -486,6 +611,64 @@ func TestE2ERetryReplanFailedInLater(t *testing.T) {
 	b = h.show(id)
 	if s, err := h.r.state(h.ctx, b); err != nil || !b.Has(beads.Replan) || s.ReplanFailed != "" || s.Answer != kept.Answer {
 		t.Errorf("retried: %s %v, failure %q, answer %q (%v); want it with the planner, with the kept answer", b.Status, b.Labels, s.ReplanFailed, s.Answer, err)
+	}
+}
+
+// A replan runs on a model of plan's list not at a usage limit, logs its
+// start on that model, and a limit it hits pauses that model.
+func TestE2EReplanModels(t *testing.T) {
+	h := newHarness(t, 2, false)
+	clock := newFakeClock(time.Now())
+	h.d.SetNow(clock.Now)
+	cfg := defaultRepo()
+	cfg.Models.Plan = config.ModelList{"codex:gpt-5.5-codex", "claude:claude-opus-5-5"}
+	h.r.SetConfig(cfg)
+	if _, err := h.d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"codex": {Until: clock.Now().Add(24 * time.Hour)}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{asking("x", "Export run history")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ids["Export run history"]
+	d, err := BoardRepo(h.r).Bead(h.ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RequestReplan(h.ctx, h.r, id, d.Hash, []pipeline.LeadAnswer{{Choice: "B"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var models []string
+	h.be.script = func(s agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			models = append(models, s.Model)
+			return agentrun.Result{Err: &agentrun.LimitError{Reset: clock.Now().Add(24 * time.Hour)}}
+		}
+	}
+	h.tick()
+	h.waitRefine()
+	if !slices.Equal(models, []string{"claude-opus-5-5"}) {
+		t.Fatalf("replan ran on %q, want claude-opus-5-5", models)
+	}
+	evs, _ := events.Read(events.Path(h.repo))
+	for _, e := range evs {
+		if e.Event == events.ReplanStarted && e.Model != "claude:claude-opus-5-5" {
+			t.Errorf("replan.started on %q, want claude:claude-opus-5-5", e.Model)
+		}
+	}
+	c, err := h.d.Control.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipeline.PausedBy(pipeline.InForce(c.Limits, clock.Now()), "claude:claude-opus-5-5") == "" {
+		t.Errorf("limits %+v: the replan's limit did not pause its model", c.Limits)
+	}
+	h.tick()
+	h.waitRefine()
+	if len(models) != 1 {
+		t.Errorf("%d replans with every model of plan's list paused", len(models))
 	}
 }
 
@@ -503,7 +686,7 @@ func TestE2EReplanFailingAfterTakeBackStaysInLater(t *testing.T) {
 	if _, err := CancelReplan(h.ctx, h.r, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); err != nil {
+	if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", h.r.Config().Models.Plan.First(), "the planner crashed"); err != nil {
 		t.Fatal(err)
 	}
 	b := h.show(id)
@@ -638,7 +821,7 @@ func TestE2EReplanFailedIsGuarded(t *testing.T) {
 				}
 			}})
 			defer h.setBD(h.bd)
-			if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", "the planner crashed"); !errors.Is(err, beads.ErrGuard) {
+			if err := h.d.replanFailed(h.ctx, h.r, id, "run-replan-1", h.r.Config().Models.Plan.First(), "the planner crashed"); !errors.Is(err, beads.ErrGuard) {
 				t.Fatalf("replanFailed = %v, want the guard to refuse", err)
 			}
 			b := h.show(id)

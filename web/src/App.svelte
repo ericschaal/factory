@@ -26,7 +26,7 @@
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
-  import { boardTitle, connectionLabel } from "./board-status";
+  import { boardTitle, connectionLabel, outdated } from "./board-status";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
@@ -41,6 +41,7 @@
 
   const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
+  const readVersions = $derived(new Map(view?.repos.map((r) => [r.name, r.read])));
   const repoBeads = $derived(new Map(view?.repos.map((r) =>
     [r.name, new Map(r.beads.map((b) => [b.id, b]))],
   )));
@@ -162,7 +163,7 @@
   }
 
   function moved(r: string, id: string, s: Step) {
-    marks = step(marks, markKey(r, id), s, view?.version ?? 0);
+    marks = step(marks, markKey(r, id), s, readVersions);
   }
 
   // A move from a card: the card is marked at once, and shows the refusal
@@ -202,9 +203,9 @@
     if (!view) failed = "";
     try {
       const v = await board();
-      if (view && v.version < view.version) return;
+      if (view && outdated(v, view)) return;
       view = v;
-      marks = shownMarks(marks, v.version);
+      marks = shownMarks(marks, readVersions);
       if (n === reads) failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
@@ -232,6 +233,7 @@
   });
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
+  const loadingRepos = $derived(shown.filter((r) => r.read === 0 && !r.error));
   const found = $derived(
     searching
       ? shown.map((r) => ({
@@ -354,7 +356,7 @@
       res = { error: String(e) };
     }
     const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
-    marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
+    marks = answeredMany(marks, refs, res, many, readVersions);
     staleError = res.error ?? (res.failed?.length || res.skipped?.length ? res.message ?? "" : "");
     busyStale = false;
     if (!staleError) droppingStale = false;
@@ -420,7 +422,9 @@
 {/snippet}
 
 {#snippet empty(hint: string)}
-  <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+  {#if !loadingRepos.length}
+    <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+  {/if}
 {/snippet}
 
 {#snippet shapingList(items: Item[])}
@@ -583,12 +587,15 @@
             </div>
           </div>
         {/each}
-      {:else if searching}
+      {:else if searching && !loadingRepos.length}
         {@render empty("")}
-      {:else}
+      {:else if !loadingRepos.length}
         <p class="empty-state">
           Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
         </p>
+      {/if}
+      {#if loadingRepos.length}
+        <p class="empty-state" role="status">Loading {loadingRepos.map((r) => r.name).join(", ")}…</p>
       {/if}
     </section>
 

@@ -2,12 +2,17 @@ package dispatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -122,7 +127,7 @@ func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.Vi
 // mergedPRs are the factory's merge records in r, for pipeline.Trace; none
 // when the event log cannot be read, so no bug counts as an escape.
 func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
-	evs, err := events.Read(events.Path(r.Path))
+	evs, err := r.Log.Read()
 	if err != nil {
 		d.logf("%s: merge records: %v", r.Name, err)
 	}
@@ -142,10 +147,18 @@ func isConflict(err error) bool {
 // is replaced.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, pending string) {
 	b := v.Bead
+	lock, err := r.tryMergeDrop(b.ID)
+	if err != nil {
+		if !errors.Is(err, filelock.ErrLocked) {
+			d.logf("%s %s: merge lock: %v", r.Name, b.ID, err)
+		}
+		return
+	}
+	defer lock.Close()
 	if d.dropRequestedNow(ctx, r, b.ID) {
 		return
 	}
-	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
+	err = r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
 	switch {
 	case err != nil && github.Transient(err):
 		d.logf("%s %s: merge: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
@@ -196,6 +209,13 @@ func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pi
 	d.merge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, events.MergeQueued)
 }
 
+// tryMergeDrop serializes the final drop check and merge with drop requests
+// from other processes in this checkout. id is the bead's canonical ID.
+func (r *Repo) tryMergeDrop(id string) (*os.File, error) {
+	name := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(id)))
+	return filelock.TryLock(filepath.Join(runsDir(r), "merge-drop", name))
+}
+
 // dropRequestedNow reads bead id again and says whether it must be left
 // alone: it has a drop request, or cannot be read. factory drop writes its
 // request from another process, maybe after this tick listed the bead, so
@@ -207,7 +227,7 @@ func (d *Dispatcher) dropRequestedNow(ctx context.Context, r *Repo, id string) b
 }
 
 // postMerge closes out a merged bead: files the beads its state holds to
-// file and the merge review's follow-ups, removes the workspace and branch,
+// file, removes the workspace and branch,
 // closes the bead; the tick closes its epic (closeDoneEpics). Each step can
 // run twice; the bead is closed last so a tick that dies halfway is finished
 // by the next one.
@@ -218,49 +238,14 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		sha = pr.MergeCommit.Oid
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
-	var followups []pipeline.ToFile
-	if len(v.State.Followups) > 0 {
-		followups = pipeline.MergeFollowups(v.State, b.ID, pr.URL, d.mergedPRs(r))
+	if !d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}) {
+		return // Keep the bead open until the merge evidence can be saved.
 	}
-	n := notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}
-	if k := len(followups); k == 1 {
-		n.Line = "1 follow-up filed."
-	} else if k > 1 {
-		n.Line = fmt.Sprintf("%d follow-ups filed.", k)
-	}
-	d.noticeOnce(ctx, r, ev, n)
 
 	var filed bool
 	if v.State, filed = d.fileFound(ctx, r, v); !filed {
 		return // the bead stays open, so a later tick files them
 	}
-	if len(followups) > 0 {
-		existing := map[string]bool{}
-		if all, err := r.BD.List(ctx, beads.StatusAll, ""); err == nil {
-			for _, x := range all {
-				existing[x.Title] = true
-			}
-		} else {
-			// Cannot check for duplicates; try again next tick.
-			d.logf("%s %s: follow-ups: list beads: %v", r.Name, b.ID, err)
-			return
-		}
-		for _, f := range followups {
-			if existing[f.Spec.Title] {
-				continue
-			}
-			id, err := r.BD.File(ctx, actorDispatcher, f.Spec)
-			if err != nil {
-				d.logf("%s %s: follow-up %q: %v", r.Name, b.ID, f.Spec.Title, err)
-				return
-			}
-			_ = r.Log.Add(events.Event{Bead: id, Title: f.Spec.Title, Event: events.BeadFiled, Detail: "follow-up of " + b.ID})
-			if f.Escape != nil {
-				_ = r.Log.Add(pipeline.EscapeEvent(id, f.Spec.Title, *f.Escape))
-			}
-		}
-	}
-
 	if err := d.removeBead(ctx, r, b.ID, pr.HeadRefName); err != nil {
 		d.logf("%s %s: cleanup: %v", r.Name, b.ID, err)
 	}

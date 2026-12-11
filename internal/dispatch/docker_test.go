@@ -40,7 +40,14 @@ func TestSignIn(t *testing.T) {
 const fakeDocker = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
-  build*"--tag $FAKE_FAIL "*) echo "the build failed" >&2; exit 1 ;;
+  "build "*"--tag $FAKE_FAIL "*) echo "the build failed" >&2; exit 1 ;;
+  image\ inspect*)
+    if [ -n "$FAKE_MISSING" ] && [ -f "$FAKE_MISSING" ]; then
+      rm "$FAKE_MISSING"
+      exit 1
+    fi ;;
+  "build "*" BASE="*) printf 'sha256:%064d\n' 2 ;;
+  "build "*) printf 'sha256:%064d\n' 1 ;;
   *" prune "*) [ -n "$FAKE_FAIL_PRUNE" ] && { echo "the prune failed" >&2; exit 1; } ;;
 esac
 exit 0
@@ -190,8 +197,8 @@ func TestBuildRecipe(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if img != "factory-repo-acme-app" {
-					t.Errorf("image %q, want factory-repo-acme-app", img)
+				if want := fmt.Sprintf("sha256:%064d", 2); img != want {
+					t.Errorf("image %q, want %q", img, want)
 				}
 			} else if err == nil {
 				t.Fatal("the build succeeded, want an error")
@@ -233,4 +240,63 @@ func builds(log string) []string {
 		got = append(got, strings.Join(b, " "))
 	}
 	return got
+}
+
+func TestImageAfterBranchRollback(t *testing.T) {
+	r, original := recipeRepo(t, map[string]string{"README": "default image"})
+	r.SetFacts(Facts{Branch: "main"})
+	dir := r.Git.Dir
+	recipe := filepath.Join(dir, container.RecipePath)
+	if err := os.MkdirAll(filepath.Dir(recipe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipe, []byte(`{"image":"node:26-alpine"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "add recipe"}} {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	withRecipe, err := r.Git.Head(t.Context(), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(bin, []byte(fakeDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	log, missing := filepath.Join(state, "log"), filepath.Join(state, "missing")
+	w := &DockerWorkspace{Docker: container.Docker{Bin: bin, Env: []string{"FAKE_LOG=" + log, "FAKE_MISSING=" + missing}}}
+	for _, c := range []struct {
+		head string
+		id   int
+	}{{original, 1}, {withRecipe, 2}, {original, 1}} {
+		if err := r.Git.UpdateRef(t.Context(), "refs/remotes/origin/main", c.head); err != nil {
+			t.Fatal(err)
+		}
+		got, err := w.Image(t.Context(), r)
+		if want := fmt.Sprintf("sha256:%064d", c.id); err != nil || got != want {
+			t.Fatalf("Image at %s = %q, %v; want %q", c.head, got, err, want)
+		}
+	}
+	if got := len(w.images); got != 1 {
+		t.Errorf("cached images = %d, want 1", got)
+	}
+	if err := os.WriteFile(missing, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.Image(t.Context(), r)
+	if err != nil || got != fmt.Sprintf("sha256:%064d", 1) {
+		t.Fatalf("rebuilding a deleted image = %q, %v", got, err)
+	}
+	recorded, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(recorded), "--target default"); got != 3 {
+		t.Errorf("default builds = %d, want the initial build, rollback build and rebuild after pruning", got)
+	}
 }

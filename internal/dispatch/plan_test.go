@@ -287,7 +287,7 @@ func TestE2EDropBacklogBead(t *testing.T) {
 // into the Backlog.
 func TestE2EDoorFiles(t *testing.T) {
 	h := newHarness(t, 0, true)
-	s, err := Door(h.r, nil)
+	s, err := Door(h.r, "claude:claude-opus-5-5", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func TestE2EApplyChangeWaitsForRefinement(t *testing.T) {
 	}
 	id := ids[a.Title]
 	// Refinement is between its read and its write.
-	unlock, err := h.r.lockBacklog()
+	unlock, err := h.r.lockBacklog(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +747,7 @@ func TestE2EApplyChangeWaitsForRefinement(t *testing.T) {
 // call's error.
 func (h *harness) overlapChange(id string, call func() error) error {
 	h.t.Helper()
-	unlock, err := h.r.lockBacklog()
+	unlock, err := h.r.lockBacklog(h.ctx)
 	if err != nil {
 		h.t.Fatal(err)
 	}

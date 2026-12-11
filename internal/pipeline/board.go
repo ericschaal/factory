@@ -45,10 +45,14 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested),
 		illegal(b, s) != "":
 		return ColNeedsYou
-	case b.Status == beadtype.StatusClosed && now.Sub(b.UpdatedAt) > DoneFor:
+	case b.Status == beadtype.StatusClosed && now.Sub(closedAt(b)) > DoneFor:
 		return ""
 	case b.Status == beadtype.StatusClosed:
 		return ColDone
+	case s.PlanEdit != nil && s.PlanEdit.Conflict != "":
+		return ColNeedsYou
+	case b.Has(PlanEditPending):
+		return ColShaping
 	}
 	switch b.Stage() {
 	case "":
@@ -185,6 +189,8 @@ type BoardBead struct {
 	Question *BoardQuestion `json:"question,omitempty"`
 	// Illegal is why its labels and status are a state no move makes.
 	Illegal string `json:"-"`
+
+	planEditConflict string
 }
 
 // The stages of a Building bead.
@@ -253,6 +259,10 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return v.Illegal, ToneAlarm, true
 	case v.Dropping:
 		return "Dropping", ToneQuiet, false
+	case v.planEditConflict != "":
+		return "Plan edit conflict · " + v.planEditConflict, ToneAlarm, true
+	case b.Has(PlanEditPending):
+		return "Applying plan edit", ToneQuiet, false
 	case v.Waiting:
 		return "Answer needed", ToneAlarm, true
 	case v.ReplanFailed != "":
@@ -316,6 +326,9 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
+	if s.PlanEdit != nil {
+		v.planEditConflict = s.PlanEdit.Conflict
+	}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, c := range CoveredRisks(b, s) {
 		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))
@@ -575,6 +588,8 @@ func boardQuestion(q contract.Question) BoardQuestion {
 // is planned through its beads.
 func Replannable(b *beadtype.Bead) error {
 	switch {
+	case b.Has(PlanEditPending):
+		return errPlanEditPending
 	case b.Type == "epic":
 		return errors.New("an epic is planned through its beads")
 	case b.Status == beadtype.StatusClosed:
@@ -704,7 +719,7 @@ func PlannerSince(evs []Entry) time.Time {
 
 // said is an event in the lead's words.
 var said = map[string]string{
-	events.BeadFiled: "Filed", events.BeadSelected: "You queued it", events.BeadQueued: "Joined the queue", events.QueueAsked: "You queued it, to join once shaped", events.BeadApproved: "You approved its risks", events.BeadLeveled: "Priority computed", events.RunStarted: "A run started",
+	events.BeadFiled: "Filed", events.BeadSelected: "You queued it", events.BeadQueued: "Joined the queue", events.QueueAsked: "You queued it, to join once shaped", events.BeadApproved: "You approved its risks", events.BeadLeveled: "Priority computed", events.BeadUncovered: "Its goal no longer covers a risk", events.RunStarted: "A run started",
 	events.RunEnded: "The run ended", events.BranchPushed: "Pushed its branch", events.PROpened: "Opened a PR",
 	events.CIPassed: "CI passed", events.CIFailed: "CI failed", events.CIPending: "CI running", events.CIRerun: "CI ran again",
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",

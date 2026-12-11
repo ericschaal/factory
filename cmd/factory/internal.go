@@ -14,17 +14,19 @@ import (
 )
 
 type mcpCmd struct {
-	Repo string `required:"" help:"The repo's path, fixed for the server's life."`
+	Repo  string `required:"" help:"The repo's path, fixed for the server's life."`
+	Model string `required:"" help:"The pinned id of the session's model, recorded on what it files."`
 }
 
 // Run serves the door on stdin and stdout until the session ends. The repo
-// comes from the command line factory plan wrote, never from a tool call.
+// and model come from the command line factory plan wrote, never from a
+// tool call.
 func (c mcpCmd) Run(ctx context.Context) error {
 	r, err := repoAt(ctx, c.Repo)
 	if err != nil {
 		return err
 	}
-	s, err := dispatch.Door(r, &github.Client{Dir: c.Repo})
+	s, err := dispatch.Door(r, c.Model, &github.Client{Dir: c.Repo})
 	if err != nil {
 		return err
 	}

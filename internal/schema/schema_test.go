@@ -57,6 +57,8 @@ func TestDecode(t *testing.T) {
 		want     []string // substrings of the errors; none for a valid document
 	}{
 		{"valid", ok, nil},
+		{"duplicate property", `{"kind":"a","kind":"b","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true}`, []string{`duplicate object member name "kind"`}},
+		{"duplicate nested property", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x","note":"y"}],"flag":true}`, []string{`duplicate object member name "note"`, "/items/0"}},
 		{"optional present", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"opt":{"n":2,"note":"y"}}`, nil},
 		{"slice items in the enum", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"tags":["x","y"]}`, nil},
 		{"slice item outside the enum", `{"kind":"a","prio":2,"code":"AB","items":[{"n":1,"note":"x"}],"flag":true,"tags":["x","z"]}`, []string{`/tags/1: must be one of x, y, got "z"`}},

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -153,18 +155,26 @@ retro = false
 [models]
 # Each model is pinned as <provider>:<exact model id>; the provider picks the
 # agent backend: claude (Claude Code), agy (Antigravity, for Gemini models)
-# or codex. Each key takes one id or a list of them. implement,
-# implement_advanced and review spread their runs over the list and skip a
-# provider at its usage limit; the review prefers a model that did not write
-# the code. plan and helper run the first. These are the defaults.
+# or codex. An "@" after the id sets the reasoning effort for claude and
+# codex, as in "codex:gpt-6.2-sol@high"; without it the provider's default
+# applies. Each key takes one id or a list of them. Every role skips a model
+# at its usage limit. implement, implement_advanced and review spread their
+# runs over the list; the review prefers a model that did not write the code.
+# plan runs replans the same way, and factory plan on its first model with an
+# interactive session. helper runs its first. These are the defaults.
 # plan = "claude:claude-opus-5-5"
 # implement = "claude:claude-opus-5-5"
 # For beads labelled tier:advanced: the planner marks a bead it judges hard,
 # and an implementer may hand a bead up once. A model: label overrides both.
 # implement_advanced = "claude:claude-fable-5-2"
-# review = "claude:claude-opus-5-5"
+# review = "claude:claude-opus-5-5@high"
 # Cheap helpers, such as CI log summaries.
 # helper = "claude:claude-haiku-5-5"
+# Backlog refinement, the code audit and the daily retro spread over their
+# list like review; each one left out takes plan's list.
+# refine = "claude:claude-opus-5-5"
+# audit = "claude:claude-opus-5-5"
+# retro = "claude:claude-opus-5-5"
 
 [containers]
 # Agent runs run in containers (docs/containers.md). These are the defaults.
@@ -206,10 +216,11 @@ func LoadGlobal() (*Global, error) {
 
 // ReadGlobal reads the config at p over the defaults and checks it.
 func ReadGlobal(p string) (*Global, error) {
-	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: DefaultModels()}
+	g := &Global{Cap: 1, RepoCap: 1, DigestAt: "18:00", Models: baseModels()}
 	if err := decodeFile(p, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
+	g.Models.planFollowers()
 	if err := g.Models.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
@@ -219,6 +230,9 @@ func ReadGlobal(p string) (*Global, error) {
 	if g.RepoCap < 1 {
 		g.RepoCap = 1
 	}
+	if err := validateRepoPaths(g.Repos); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
 	g.Containers.defaults()
 	return g, nil
 }
@@ -227,14 +241,17 @@ func ReadGlobal(p string) (*Global, error) {
 // the file so comments and hand edits survive. It does nothing if the path is
 // registered.
 func AddRepo(path, test string) (bool, error) {
+	lock, err := filelock.Lock(GlobalPath() + ".lock")
+	if err != nil {
+		return false, fmt.Errorf("lock repo registration: %w", err)
+	}
+	defer lock.Close()
 	g, err := LoadGlobal()
 	if err != nil {
 		return false, err
 	}
-	for _, r := range g.Repos {
-		if filepath.Clean(r.Path) == filepath.Clean(path) {
-			return false, nil
-		}
+	if registered, err := g.CheckRepoPath(path); registered || err != nil {
+		return false, err
 	}
 	f, err := os.OpenFile(GlobalPath(), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -256,6 +273,11 @@ type Models struct {
 	ImplementAdvanced ModelList `toml:"implement_advanced"`
 	Review            ModelList `toml:"review"`
 	Helper            ModelList `toml:"helper"`
+	// Refine, Audit and Retro take plan's list when the config leaves them
+	// out (planFollowers).
+	Refine ModelList `toml:"refine"`
+	Audit  ModelList `toml:"audit"`
+	Retro  ModelList `toml:"retro"`
 }
 
 // roles are the models keys with their field, for the defaults and the checks.
@@ -269,6 +291,17 @@ func (m *Models) roles() []struct {
 	}{
 		{"plan", &m.Plan}, {"implement", &m.Implement}, {"implement_advanced", &m.ImplementAdvanced},
 		{"review", &m.Review}, {"helper", &m.Helper},
+		{"refine", &m.Refine}, {"audit", &m.Audit}, {"retro", &m.Retro},
+	}
+}
+
+// planFollowers fills each of refine, audit and retro the config left out
+// with plan's list.
+func (m *Models) planFollowers() {
+	for _, l := range []*ModelList{&m.Refine, &m.Audit, &m.Retro} {
+		if *l == nil {
+			*l = m.Plan
+		}
 	}
 }
 
@@ -308,7 +341,27 @@ func (m *Models) check() error {
 			if p, model := agentrun.Split(id); p == "" || model == "" {
 				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
 			}
+			if err := checkEffort(id); err != nil {
+				return fmt.Errorf("models.%s: %w", r.key, err)
+			}
 		}
+	}
+	return nil
+}
+
+// checkEffort rejects an effort, after "@" in a pinned id, that the id's
+// provider does not take.
+func checkEffort(id string) error {
+	if !strings.Contains(id, "@") {
+		return nil
+	}
+	p, _ := agentrun.Split(id)
+	e, levels := agentrun.Effort(id), agentrun.Efforts[p]
+	switch {
+	case len(levels) == 0:
+		return fmt.Errorf("%q sets an effort, and %s takes none; drop the @%s", id, p, e)
+	case !slices.Contains(levels, e):
+		return fmt.Errorf("%q: %s takes the efforts %s", id, p, strings.Join(levels, ", "))
 	}
 	return nil
 }
@@ -355,12 +408,20 @@ const (
 
 // DefaultModels are the models of a config with no [models] table.
 func DefaultModels() Models {
+	m := baseModels()
+	m.planFollowers()
+	return m
+}
+
+// baseModels are the defaults a config is read over: without the keys that
+// follow plan, so they follow the config's plan.
+func baseModels() Models {
 	return Models{
 		Backend:           "claude",
 		Plan:              ModelList{Opus},
 		Implement:         ModelList{Opus},
 		ImplementAdvanced: ModelList{Fable},
-		Review:            ModelList{Opus},
+		Review:            ModelList{Opus + "@high"},
 		Helper:            ModelList{Haiku},
 	}
 }
@@ -394,6 +455,9 @@ type Control struct {
 	// Refine lists the repos `factory refine` asked a refinement round for;
 	// the dispatcher clears a repo when it starts the round.
 	Refine []string `json:"refine,omitempty"`
+	// Audit lists the checkout paths of the repos `factory audit` asked a
+	// code audit for; the dispatcher clears a repo when it starts the audit.
+	Audit []string `json:"audit,omitempty"`
 }
 
 // Limit is a usage limit on one quota scope: a provider ("claude"), or one
@@ -436,24 +500,27 @@ func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl()
 // Load reads the control state. Missing: running. The cap key that files
 // written before the cap moved to the config hold is ignored.
 func (p ControlFile) Load() (*Control, error) {
-	c := &Control{}
 	b, err := os.ReadFile(string(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return c, nil
+		return &Control{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, c); err != nil {
+	var c *Control
+	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if c == nil {
+		return nil, fmt.Errorf("%s: expected a control object", p)
 	}
 	return c, nil
 }
 
 // lock takes the exclusive lock that serializes writes to the control state,
 // across goroutines and processes: each call opens its own descriptor.
-func (p ControlFile) lock() (unlock func(), err error) {
-	f, err := filelock.Lock(string(p) + ".lock")
+func (p ControlFile) lock(ctx context.Context) (unlock func(), err error) {
+	f, err := filelock.LockContext(ctx, string(p)+".lock")
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +529,7 @@ func (p ControlFile) lock() (unlock func(), err error) {
 
 // Save writes the control state atomically, under the control lock.
 func (p ControlFile) Save(c *Control) error {
-	unlock, err := p.lock()
+	unlock, err := p.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -486,7 +553,12 @@ func (p ControlFile) save(c *Control) error {
 // Update loads, changes and saves the control state under the control lock,
 // so concurrent updates from this or another process lose nothing.
 func (p ControlFile) Update(f func(*Control)) (*Control, error) {
-	unlock, err := p.lock()
+	return p.UpdateContext(context.Background(), f)
+}
+
+// UpdateContext stops waiting for the control lock when ctx ends.
+func (p ControlFile) UpdateContext(ctx context.Context, f func(*Control)) (*Control, error) {
+	unlock, err := p.lock(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -54,7 +54,7 @@ func Settled() []string { return beadtype.Settled() }
 // AdoptLabel is beadtype.AdoptLabel.
 func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }
 
-// ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
+// ErrGuard is bd's exit 13: a guarded precondition did not hold
 // and nothing was written.
 var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
 
@@ -214,6 +214,7 @@ func (c *Client) Comment(ctx context.Context, id, actor, text string) error {
 type Update struct {
 	IfAssignee *string // nil: no guard; "" requires unassigned
 	IfStatus   string
+	IfRevision string // from Show; empty leaves the revision unchecked
 	Status     string
 	Assignee   *string
 	Add        []string
@@ -240,6 +241,16 @@ func Ptr(s string) *string { return &s }
 
 // Update applies u. A guard that does not hold returns ErrGuard.
 func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
+	// bd requires an issue field for a guarded edit. Reassert a guarded
+	// value so the same command can apply the labels.
+	if len(u.Add)+len(u.Remove) > 0 && u.Status == "" && u.Assignee == nil && u.Text == nil && u.Priority == nil && u.State == nil {
+		if u.IfStatus != "" {
+			u.Status = u.IfStatus
+		} else {
+			u.Assignee = u.IfAssignee
+		}
+	}
+
 	args := []string{}
 	if actor != "" {
 		args = append(args, "--actor", actor)
@@ -250,6 +261,9 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 	}
 	if u.IfStatus != "" {
 		args = append(args, "--if-status", u.IfStatus)
+	}
+	if u.IfRevision != "" {
+		args = append(args, "--if-revision", u.IfRevision)
 	}
 	if u.Status != "" {
 		args = append(args, "--status", u.Status)
@@ -278,11 +292,12 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 		args = append(args, "--add-label", l)
 	}
 	if u.State != nil {
-		js, err := json.Marshal(map[string]any{MetaKey: u.State})
+		path, err := writeMetadata(map[string]any{MetaKey: u.State})
 		if err != nil {
 			return err
 		}
-		args = append(args, "--metadata", string(js))
+		defer os.Remove(path)
+		args = append(args, "--metadata", "@"+path)
 	}
 	_, err := c.bd(ctx, args...)
 	return err
@@ -324,8 +339,31 @@ func (c *Client) File(ctx context.Context, actor string, s Spec) (string, error)
 	if len(s.Deps) > 0 {
 		args = append(args, "--deps", strings.Join(s.Deps, ","))
 	}
+	if len(s.Metadata) > 0 {
+		path, err := writeMetadata(s.Metadata)
+		if err != nil {
+			return "", fmt.Errorf("file %q: %w", s.Title, err)
+		}
+		defer os.Remove(path)
+		args = append(args, "--metadata", "@"+path)
+	}
 	out, err := c.bd(ctx, args...)
 	return strings.TrimSpace(string(out)), err
+}
+
+// Passing the metadata by file keeps accumulated state out of the command
+// line and avoids the operating system's argument length limit.
+func writeMetadata(metadata any) (string, error) {
+	file, err := os.CreateTemp("", "factory-metadata-*.json")
+	if err != nil {
+		return "", fmt.Errorf("create bead metadata file: %w", err)
+	}
+	name := file.Name()
+	if err := errors.Join(json.NewEncoder(file).Encode(metadata), file.Close()); err != nil {
+		os.Remove(name)
+		return "", fmt.Errorf("write bead metadata: %w", err)
+	}
+	return name, nil
 }
 
 // BlockOn makes id blocked by each of deps, replacing a link of another type

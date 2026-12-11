@@ -22,7 +22,7 @@ func TestCodexArgs(t *testing.T) {
 	c := &Codex{}
 	s := Spec{Dir: "/w/wt", Model: "gpt-5.5-codex", AddDirs: []string{"/w/repo", "/w/wts"}, Confined: true, SessionID: "t1"}
 	head := []string{"exec", "--json", "-m", "gpt-5.5-codex", "--ignore-user-config", "--skip-git-repo-check",
-		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
+		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "allow_login_shell=false", "--add-dir", "/w/repo", "--add-dir", "/w/wts", "-C", "/w/wt"}
 	cases := []struct {
 		name   string
 		resume bool
@@ -41,6 +41,25 @@ func TestCodexArgs(t *testing.T) {
 				t.Fatalf("Args =\n%q\nwant\n%q", got, c2.want)
 			}
 		})
+	}
+}
+
+func TestCodexEffort(t *testing.T) {
+	want := []string{"-c", `model_reasoning_effort="high"`}
+	s := Spec{Dir: "/w/wt", Model: "gpt-6.2-sol", Effort: "high"}
+	for name, args := range map[string][]string{
+		"host":      (&Codex{}).Args(s, "go", ""),
+		"container": codexCmd(s, "go", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := slices.Index(args, want[1])
+			if i < 1 || args[i-1] != want[0] {
+				t.Errorf("want %q in %q", want, args)
+			}
+		})
+	}
+	if args := (&Codex{}).Args(Spec{Model: "gpt-6.2-sol"}, "go", ""); slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "model_reasoning_effort") }) {
+		t.Errorf("no effort asked, but got %q", args)
 	}
 }
 
@@ -500,6 +519,17 @@ func TestCodexTypedResultPassesTheDispatcherCheck(t *testing.T) {
 				t.Fatalf("%s: %v", got, err)
 			}
 		})
+	}
+}
+
+func TestCodexTypedResultRejectsDuplicateProperties(t *testing.T) {
+	for _, input := range []string{
+		`{"label":"one","label":"two"}`,
+		`{"nested":{"label":"one","label":"two"},"optional":null}`,
+	} {
+		if got := typedResult(input); got != nil {
+			t.Errorf("typedResult(%s) = %s, want no result", input, got)
+		}
 	}
 }
 

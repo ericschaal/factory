@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
+	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
@@ -82,18 +83,21 @@ func (f *fakeBacklog) Comment(_ context.Context, id, actor, text string) error {
 	return nil
 }
 
-// askBackend answers Ask with answer and records the prompts.
+// askBackend answers Ask with answer and records the prompts and the
+// models asked.
 type askBackend struct {
 	fakeBackend
 	answer  string
 	prompts []string
+	models  []string
 }
 
-func (a *askBackend) Ask(_ context.Context, _, _, prompt, schema string) (string, error) {
+func (a *askBackend) Ask(_ context.Context, _, model, prompt, schema string) (string, error) {
 	if schema != pipeline.RetroSchema {
 		return "", errors.New("the retro asks without its schema")
 	}
 	a.prompts = append(a.prompts, prompt)
+	a.models = append(a.models, model)
 	return a.answer, nil
 }
 
@@ -117,12 +121,91 @@ func retroRig(t *testing.T, answer string) (*Dispatcher, *fakeBacklog, *askBacke
 	be := &askBackend{answer: answer}
 	d := New(&config.Global{Retro: true}, repos, map[string]agent.Backend{"claude": be}, nil, nil)
 	d.Tracker = tr
+	d.Control = config.ControlFile(filepath.Join(t.TempDir(), "state.json"))
 	d.factorySlug = "o/factory"
 	bl := &fakeBacklog{}
 	d.retroBeads = bl
 	clock := newFakeClock(now)
 	d.SetNow(clock.Now)
 	return d, bl, be, clock
+}
+
+// The retro picks from its own list, not plan's: it skips a model at a usage
+// limit and rotates over the others from one retro to the next, across a
+// restart of the dispatcher, as it reads its starts from the event log.
+func TestRetroModels(t *testing.T) {
+	d, _, be, clock := retroRig(t, `{"findings":[]}`)
+	cfg := defaultRepo()
+	cfg.Models.Plan = config.ModelList{"claude:plan-model"}
+	cfg.Models.Retro = config.ModelList{"codex:limited", "claude:first", "claude:second"}
+	d.Repos[0].SetConfig(cfg)
+	if _, err := d.Control.Update(func(c *config.Control) {
+		c.Limits = map[string]config.Limit{"codex": {Until: d.Now().Add(24 * time.Hour)}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// With no findings the retro files no marker, so each run is due again.
+	for range 3 {
+		if _, err := d.runRetro(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		clock.Add(time.Minute)
+		d = restarted(d)
+	}
+	if want := []string{"first", "second", "first"}; !slices.Equal(be.models, want) {
+		t.Errorf("retro asked %q, want %q", be.models, want)
+	}
+}
+
+// A log the retro cannot append its start to does not stop it asking.
+func TestRetroUnloggedStart(t *testing.T) {
+	d, _, be, _ := retroRig(t, `{"findings":[]}`)
+	if err := os.Chmod(events.Path(d.Repos[0].Path), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.runRetro(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(be.models) != 1 {
+		t.Errorf("retro asked %d times with its start unlogged, want 1", len(be.models))
+	}
+}
+
+func TestRetroUnreadableControl(t *testing.T) {
+	d, _, be, _ := retroRig(t, `{"findings":[]}`)
+	if err := os.WriteFile(string(d.Control), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.runRetro(t.Context()); err == nil || !strings.Contains(err.Error(), "control state") {
+		t.Fatalf("runRetro with unreadable control = %v, want a control state error", err)
+	}
+	if len(be.models) != 0 {
+		t.Errorf("retro asked %q with unreadable control, want no model call", be.models)
+	}
+
+	if err := d.Control.Save(&config.Control{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.runRetro(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, want := agentrun.Split(config.DefaultModels().Retro.First())
+	if !slices.Equal(be.models, []string{want}) {
+		t.Errorf("retro asked %q, want %q", be.models, want)
+	}
+}
+
+// restarted is a new dispatcher on d's repos, config and fakes, with their
+// event logs read again from disk and nothing kept in memory.
+func restarted(d *Dispatcher) *Dispatcher {
+	var repos []*Repo
+	for _, r := range d.Repos {
+		repos = append(repos, testRepo(&Repo{Name: r.Name, Path: r.Path, Log: events.Open(r.Path, r.Name)}, r.Config()))
+	}
+	n := New(d.Global(), repos, d.Backends, nil, nil)
+	n.Tracker, n.Control, n.factorySlug, n.retroBeads = d.Tracker, d.Control, d.factorySlug, d.retroBeads
+	n.SetNow(d.Now)
+	return n
 }
 
 func TestRetro(t *testing.T) {

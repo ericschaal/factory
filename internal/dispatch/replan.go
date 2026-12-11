@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -87,12 +88,16 @@ func RequestReplan(ctx context.Context, r *Repo, id, seen string, answers []pipe
 // when a run slot is free. A repo runs one planning round at a time,
 // refinement or replan, and the lead's answers go first.
 func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Control) {
-	model := r.Config().Models.Plan.First()
-	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) || d.paused(ctrl, model) != "" {
+	model, limited := d.pickModel(ctrl, r.Config().Models.Plan, d.lastStartsOf(events.ReplanStarted))
+	if d.planningCount(r) > 0 || !d.hasFreeSlot(r) || ctrl.Paused || limited {
 		return
 	}
 	waiting, err := r.BD.List(ctx, "open,blocked,deferred", beads.Replan)
-	if err != nil || len(waiting) == 0 {
+	if err != nil {
+		return
+	}
+	waiting = slices.DeleteFunc(waiting, func(b beads.Bead) bool { return b.Has(pipeline.PlanEditPending) })
+	if len(waiting) == 0 {
 		return
 	}
 	b := pipeline.NextReplan(waiting)
@@ -102,20 +107,18 @@ func (d *Dispatcher) maybeReplan(ctx context.Context, r *Repo, ctrl *config.Cont
 		return
 	}
 	id := newID(runrec.RunPrefix+"replan-", d.Now())
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Link: logPath(r, id)})
-	d.startPlanning(r, func(ctx context.Context) {
-		d.replan(ctx, r, id, ws, b.ID)
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.ReplanStarted, Run: id, Model: model, Link: logPath(r, id)})
+	d.startPlanning(ctx, r, func(ctx context.Context) {
+		d.replan(ctx, r, id, ws, b.ID, model)
 	})
 }
 
 // replan runs the planner on bead, applies its plan, and ends the replan in
-// the event log. A failure keeps the lead's answers on the bead and says
+// the event log, on model, a pinned id. A failure keeps the lead's answers on the bead and says
 // why, for the lead to send it again.
-func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) {
-	failure, res := d.replanRound(ctx, r, run, ws, bead)
-	if err := d.Workspace.Remove(ctx, ws); err != nil {
-		d.logf("%s: removing the replan's workspace: %v", r.Name, err)
-	}
+func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead, model string) {
+	failure, res := d.replanRound(ctx, r, run, ws, bead, model)
+	d.removePlanningWS(ctx, r, ws)
 	ev := events.Event{Bead: bead, Event: events.ReplanEnded, Run: run, Detail: "replanned"}
 	if res.Usage != (agentrun.Usage{}) {
 		ev.Usage = &res.Usage
@@ -125,12 +128,14 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) 
 		// It stays marked, and starts again once the limit ends.
 		ev.Detail = "usage limit"
 		_ = r.Log.Add(ev)
-		d.pauseForLimit(r.Config().Models.Plan.First(), limit)
+		d.pauseForLimit(model, limit)
 		return
 	}
 	if failure != "" {
 		ev.Detail = "failed: " + oneLine(failure, 200)
-		if err := d.replanFailed(ctx, r, bead, run, failure); err != nil {
+		if ctx.Err() != nil {
+			ev.Detail = "interrupted"
+		} else if err := d.replanFailed(ctx, r, bead, run, model, failure); err != nil {
 			d.logf("%s %s: replan failed (%s), and recording it failed: %v", r.Name, bead, failure, err)
 		}
 	}
@@ -140,8 +145,8 @@ func (d *Dispatcher) replan(ctx context.Context, r *Repo, run, ws, bead string) 
 // replanFailed takes the replan mark off the bead and records why, unless
 // the lead took the bead back while the run was going (CancelReplan): it is
 // then no longer the planner's, and stays as they left it.
-func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why string) error {
-	unlock, err := r.lockBacklog() // from the read through the write, as CancelReplan
+func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, model, why string) error {
+	unlock, err := r.lockBacklog(ctx) // from the read through the write, as CancelReplan
 	if err != nil {
 		return err
 	}
@@ -150,11 +155,11 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why str
 	if err != nil {
 		return err
 	}
-	if !b.Has(beads.Replan) {
+	if !b.Has(beads.Replan) || s.PlanEdit != nil {
 		return nil
 	}
 	now := d.Now()
-	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: r.Config().Models.Plan.First(), Started: now, Ended: now,
+	w := runrec.Write{Run: run, Mode: runrec.ModeReplan, Model: model, Started: now, Ended: now,
 		Outcome: "backlog", Handoff: why}
 	u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveReplanFail, Failure: why})
 	if err != nil {
@@ -167,7 +172,7 @@ func (d *Dispatcher) replanFailed(ctx context.Context, r *Repo, id, run, why str
 // replanRound briefs and runs the planner, repairs a rejected plan in the
 // same session, and applies a valid one. It returns why it failed, "" when
 // it applied a plan, and the run's last result.
-func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id string) (string, agentrun.Result) {
+func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id, model string) (string, agentrun.Result) {
 	in, err := replanInput(ctx, r, id)
 	if err != nil {
 		return "the planner could not be briefed: " + err.Error(), agentrun.Result{}
@@ -176,14 +181,13 @@ func (d *Dispatcher) replanRound(ctx context.Context, r *Repo, run, ws, id strin
 	if err := writeRunFiles(r, run, map[string]string{"brief.md": in.Brief()}); err != nil {
 		return err.Error(), agentrun.Result{}
 	}
-	model := r.Config().Models.Plan.First()
 	spec := agent.Spec{Dir: d.Workspace.RepoDir(ws), Skill: runrec.SkillPlan, Prompt: "replan " + d.Workspace.InputPath(ws, briefPath(r, run)),
 		JSONSchema: PlanSchema, PluginDir: r.PluginDir, LogPath: logPath(r, run), PIDPath: pidPath(r, run)}
 	if err := d.prepareSpec(ctx, r, run, ws, model, &spec, []string{"brief.md"}); err != nil {
 		return "the planner could not start: " + err.Error(), agentrun.Result{}
 	}
 	var problem string
-	res, end, err := d.planningTurns(ctx, r, model, spec, func(raw []byte, session string) (bool, error) {
+	res, end, err := d.planningTurns(ctx, model, spec, func(raw []byte, session string) (bool, error) {
 		reportProblem(r, events.Event{Bead: id, Run: run, Link: logPath(r, run)}, raw, &problem)
 		p, err := schema.Decode[contract.Plan](raw)
 		if err != nil {
@@ -295,7 +299,7 @@ func (d *Dispatcher) migrateLater(ctx context.Context) {
 			d.logf("%s: rewriting beads set for later: %v", r.Name, err)
 		}
 		if n > 0 {
-			d.logf("%s: rewrote %d beads set for later to deferred", r.Name, n)
+			d.logf("%s: rewrote %d beads set for later", r.Name, n)
 		}
 	}
 }
@@ -303,7 +307,7 @@ func (d *Dispatcher) migrateLater(ctx context.Context) {
 // migrateLater is Dispatcher.migrateLater for repo r: it returns how many
 // beads it rewrote.
 func migrateLater(ctx context.Context, r *Repo) (int, error) {
-	unlock, err := r.lockBacklog() // from the read through the guarded writes
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
 	if err != nil {
 		return 0, err
 	}
@@ -325,7 +329,69 @@ func migrateLater(ctx context.Context, r *Repo) (int, error) {
 		if !old {
 			continue
 		}
-		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Add: m.Add, Remove: m.Remove, State: m.State}
+		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Add: m.Add, Remove: m.Remove}
+		if !reflect.DeepEqual(m.State, s) {
+			// Only a state the migration changed: writing back the empty
+			// state of a bead with none would store an unreadable version.
+			u.State = m.State
+		}
+		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
+			continue
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
+// clearClosedLeftovers takes the pending markers a close left
+// (pipeline.ClosedLeftovers) off every closed bead of every repo, each in a
+// write guarded on the status and assignee it was read with: a bead that
+// moved meanwhile is left as it is. It runs when the dispatcher starts; a
+// repo it cannot read is logged and left as it is.
+func (d *Dispatcher) clearClosedLeftovers(ctx context.Context) {
+	for _, r := range d.Repos {
+		n, err := clearClosedLeftovers(ctx, r)
+		if err != nil {
+			d.logf("%s: clearing closed beads' pending markers: %v", r.Name, err)
+		}
+		if n > 0 {
+			d.logf("%s: cleared %d closed beads of their pending markers", r.Name, n)
+		}
+	}
+}
+
+// clearClosedLeftovers is Dispatcher.clearClosedLeftovers for repo r: it
+// returns how many beads it cleared.
+func clearClosedLeftovers(ctx context.Context, r *Repo) (int, error) {
+	unlock, err := r.lockBacklog(ctx) // from the read through the guarded writes
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	bs, err := r.BD.List(ctx, beads.StatusClosed, "")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for i := range bs {
+		b := &bs[i]
+		s, err := r.state(ctx, b)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", b.ID, err))
+			continue
+		}
+		m, writeState, left := pipeline.ClosedLeftovers(b, s)
+		if !left {
+			continue
+		}
+		u := beads.Update{IfAssignee: beads.Ptr(b.Assignee), IfStatus: b.Status, Status: m.Status, Remove: m.Remove}
+		if writeState {
+			u.State = m.State
+		}
 		if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
 			continue
 		} else if err != nil {
@@ -362,7 +428,7 @@ func Later(ctx context.Context, r *Repo, id, seen string) (string, error) {
 // leaves a bead (pipeline.MoveReplanCancel). A replan already running still
 // files its plan.
 func CancelReplan(ctx context.Context, r *Repo, id string) (string, error) {
-	unlock, err := r.lockBacklog() // from the read through the write, as replanFailed
+	unlock, err := r.lockBacklog(ctx) // from the read through the write, as replanFailed
 	if err != nil {
 		return "", err
 	}

@@ -30,8 +30,8 @@ jobs:
     env:
       BD_DISABLE_METRICS: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -43,7 +43,7 @@ jobs:
         if: matrix.suite == 'packages'
       - run: go tool staticcheck ./...
         if: matrix.suite == 'packages'
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: matrix.suite == 'packages'
         with:
           version: v2.15.0
@@ -52,8 +52,8 @@ jobs:
       # commits need an identity.
       - name: install bd and dolt
         env:
-          BD_VERSION: 1.3.4
-          BD_SHA256: 175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a
+          BD_VERSION: 1.4.0
+          BD_SHA256: aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d
           DOLT_VERSION: 2.7.8
           DOLT_SHA256: 65d157750ba0d44e88baa16c675d34cdc8489cba2e17d656fb1a671d8213469d
         run: |
@@ -121,8 +121,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: npm

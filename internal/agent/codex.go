@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +50,8 @@ func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
 func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
 		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`}
+	args = append(args, codexShell...)
+	args = append(args, codexEffort(s)...)
 	for _, d := range s.AddDirs {
 		args = append(args, "--add-dir", d)
 	}
@@ -60,6 +63,20 @@ func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 		args = append(args, "resume", s.SessionID)
 	}
 	return append(args, "--", prompt)
+}
+
+// codexShell runs the agent's commands in a plain shell, not a login one: a
+// login shell reads /etc/profile, which resets the PATH an image sets, so
+// tools such as go vanish from a run in a container.
+var codexShell = []string{"-c", "allow_login_shell=false"}
+
+// codexEffort is the config override that sets s's reasoning effort, none
+// for the model's default.
+func codexEffort(s Spec) []string {
+	if s.Effort == "" {
+		return nil
+	}
+	return []string{"-c", fmt.Sprintf("model_reasoning_effort=%q", s.Effort)}
 }
 
 // schemaPath is where a run's strict result schema is written: next to its
@@ -129,15 +146,64 @@ func codexHome(c *Container) []container.SubpathMount {
 // permission, since the container is the boundary. resume <id> comes last,
 // as in Args.
 func codexCmd(s Spec, prompt, schemaFile string) []string {
-	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
-		"--skip-git-repo-check", "-C", container.RepoDir}
+	cmd := codexExec(s)
 	if schemaFile != "" {
 		cmd = append(cmd, "--output-schema", schemaFile)
 	}
 	if s.Resume {
 		cmd = append(cmd, "resume", s.SessionID)
 	}
-	return append(cmd, "--", prompt)
+	cmd = append(cmd, "--", prompt)
+	if reviews(s) {
+		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
+		cmd = container.AfterReview(codexReviewUsage(container.ReviewReport, review), "", cmd...)
+	}
+	return cmd
+}
+
+// reviewUsageEvent is the line the factory writes in a run's log for each
+// thread of Codex's built-in review, with the thread's total: the review
+// runs in a thread of its own, whose turns the JSON output reports with no
+// usage.
+const reviewUsageEvent = "factory.review_usage"
+
+// codexReviewUsage is review, Codex's built-in review, followed by a
+// reviewUsageEvent line for each thread it began in CODEX_HOME, taken from
+// the thread's last token count; it ends as review did. A review that
+// stopped before its assessment still writes a report, saying so, and exits
+// 0: that one fails.
+func codexReviewUsage(report string, review []string) []string {
+	script := `report=$1
+shift
+rollouts() { find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' 2>/dev/null; }
+before=$(mktemp) || exit
+rollouts > "$before"
+"$@"
+rc=$?
+for f in $(rollouts | grep -vxF -f "$before"); do
+  u=$(grep '"type":"token_count"' "$f" | tail -n 1 | sed -n 's/.*"total_token_usage":\({[^}]*}\).*/\1/p')
+  [ -n "$u" ] && printf '{"type":"` + reviewUsageEvent + `","thread_id":"%s","usage":%s}\n' "${f##*/}" "$u"
+done
+rm -f "$before"
+if [ "$rc" -eq 0 ] && grep -qF '` + codexReviewInterrupted + `' "$report" 2>/dev/null; then
+  echo "factory: Codex's built-in review was interrupted" >&2
+  exit 1
+fi
+exit "$rc"`
+	return append([]string{"sh", "-c", script, "sh", report}, review...)
+}
+
+// codexReviewInterrupted is how Codex's review report begins when the review
+// stopped before its assessment.
+const codexReviewInterrupted = "Review was interrupted"
+
+// codexExec is codex exec as a container run starts it, before its
+// subcommand and prompt.
+func codexExec(s Spec) []string {
+	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check", "-C", container.RepoDir}
+	cmd = append(cmd, codexShell...)
+	return append(cmd, codexEffort(s)...)
 }
 
 // inContainer is what a container run of s starts: its command, sent the
@@ -261,12 +327,13 @@ func (c *Codex) Parse(logPath string, now time.Time) agentrun.Result {
 }
 
 func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
-	f, err := os.Open(path)
+	f, offset, err := openRunLog(path)
 	if err != nil {
+		failedLog(r, err)
 		return
 	}
 	defer f.Close()
-	parseCodexLog(f, r, now)
+	parseCodexLogFrom(f, offset, r, now)
 }
 
 // confinedRun runs a one-shot confined run of s in a temporary directory
@@ -348,9 +415,9 @@ func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 // codexEvent is a line of codex exec --json.
 type codexEvent struct {
 	Type     string      `json:"type"`
-	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent
+	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent, reviewUsageEvent
 	Message  string      `json:"message,omitempty"`   // error
-	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent
+	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent, reviewUsageEvent
 	Error    *struct {
 		Message string `json:"message"`
 	} `json:"error"` // turn.failed
@@ -469,20 +536,22 @@ const noRollout = "no rollout found for thread id"
 // less its total before the log, which markThreadTotal wrote.
 // Codex reports no cost, so usage is marked NoPrice.
 func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
+	parseCodexLogFrom(in, 0, r, now)
+}
+
+func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.Time) {
 	l := codexLog{usage: map[string]codexUsage{}, before: map[string]codexUsage{}}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		ln := sc.Bytes()
+	err := scanRunLog(in, offset, func(ln []byte) {
 		var e codexEvent
 		if len(ln) == 0 || ln[0] != '{' || json.Unmarshal(ln, &e) != nil {
 			if s := strings.TrimSpace(string(ln)); s != "" && !strings.HasPrefix(s, factoryNote) {
 				l.since = append(l.since, s)
 			}
-			continue
+			return
 		}
 		l.event(e, r)
-	}
+	}, func() { l.text, l.failed, l.turned, l.since = "", "", false, nil })
+
 	r.Usage = l.used()
 	r.IsError = l.failed != ""
 	r.Text, r.Structured = l.text, nil
@@ -509,6 +578,7 @@ func parseCodexLog(in io.Reader, r *agentrun.Result, now time.Time) {
 		errs = append(errs, limit)
 	}
 	r.Err = errors.Join(errs...)
+	failedLog(r, err)
 }
 
 // codexLog is what parseCodexLog has read of a log so far.
@@ -539,6 +609,10 @@ func (l *codexLog) event(e codexEvent, r *agentrun.Result) {
 		l.turned, l.since = true, nil
 		if e.Usage != nil {
 			l.usage[l.thread] = *e.Usage
+		}
+	case reviewUsageEvent:
+		if e.Usage != nil {
+			l.usage[e.ThreadID] = *e.Usage
 		}
 	case threadTotalEvent:
 		if _, ok := l.before[e.ThreadID]; !ok && e.Usage != nil {
@@ -575,11 +649,9 @@ func (l *codexLog) used() agentrun.Usage {
 // fields dropped, or nil. A strict schema makes an optional field nullable,
 // where the dispatcher's own schema leaves it out.
 func typedResult(text string) []byte {
-	var v any
-	if json.Unmarshal([]byte(strings.TrimSpace(text)), &v) != nil {
-		return nil
-	}
-	if _, ok := v.(map[string]any); !ok {
+	// Reject duplicate fields before normalizing the object.
+	var v map[string]any
+	if jsonv2.Unmarshal([]byte(text), &v) != nil || v == nil {
 		return nil
 	}
 	b, err := json.Marshal(dropNulls(v))

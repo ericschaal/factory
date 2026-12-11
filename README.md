@@ -5,19 +5,25 @@ through plan → implement → review, and the `factory` dispatcher that runs th
 moves beads between stages, keeps PRs up to date and merges them. Beads hold
 the queue and all state.
 
-- [plan-beads](skills/plan-beads/SKILL.md) is the product owner: it runs with
+The factory uses what each agent CLI (Claude Code, Codex, agy) already does
+well, such as its built-in code review, and adds only what the CLI cannot
+know: the beads, the lead's answers and the risks. There are fewer skills to
+maintain, and each vendor's tuning comes for free.
+
+- [plan-beads](plugin/skills/plan-beads/SKILL.md) is the product owner: it runs with
   you, files beads, and keeps each repo's product brief (what the repo is for
   and its goals), which you change by telling it.
-- [refine-backlog](skills/refine-backlog/SKILL.md) is the product owner's
+- [refine-backlog](plugin/skills/refine-backlog/SKILL.md) is the product owner's
   backlog refinement, run headless by the dispatcher when the backlog or the
   brief changes (or now, with `factory refine`).
-- [audit](skills/audit/SKILL.md) reads what merged on a repo's default
+- [audit](plugin/skills/audit/SKILL.md) reads what merged on a repo's default
   branch after enough merges, and files at most three proposals for
   refinement to shape.
-- [implement-bead](skills/implement-bead/SKILL.md) and
-  [review-pr](skills/review-pr/SKILL.md) run headless, under the dispatcher
-  only.
-- [shared/team-lead.md](shared/team-lead.md) says when an agent asks you.
+- [implement-bead](plugin/skills/implement-bead/SKILL.md) and
+  [review-pr](plugin/skills/review-pr/SKILL.md) run headless, under the dispatcher
+  only. review-pr turns the CLI's built-in code review into the factory's
+  verdict.
+- [shared/team-lead.md](plugin/shared/team-lead.md) says when an agent asks you.
 
 How it fits together: [docs/dispatcher.md](docs/dispatcher.md). Implement,
 review and refinement runs work in containers: [docs/containers.md](docs/containers.md).
@@ -42,6 +48,12 @@ or the models: the dispatcher picks an edit up without a restart. Nothing
 factory-specific is committed to the repo. The skills hold no project facts; those
 come from the repo's `CLAUDE.md` / `AGENTS.md`. A repo can override a skill
 with its own copy in `.factory/skills/<name>/`.
+
+A repo's own skills reach its runs when they are committed where each agent
+looks for a project's skills: `.claude/skills/` for Claude Code,
+`.agents/skills/` for Codex and agy. `npx skills add` writes both when
+Claude Code is one of its targets. `factory plan` starts Claude Code in
+restricted mode, which loads no project skills.
 
 ## Run
 
