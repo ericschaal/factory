@@ -44,10 +44,11 @@ code { font-size: var(--text-s); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-5) var(--space-7); padding: var(--space-6) var(--space-8); border-bottom: 1px solid var(--line); }
+.header-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); max-width: 100%; }
 h1 { font-size: var(--text-l); margin: 0; white-space: nowrap; }
 .header-right { margin-inline-start: auto; max-width: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-4) var(--space-7); }
-label { display: flex; gap: var(--space-3); align-items: center; color: var(--muted); }
-input.search { font: inherit; width: 220px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-2) var(--space-5); background: var(--panel); color: var(--ink); }
+input.search, select.repo-picker { font: inherit; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-2) var(--space-5); background: var(--panel); color: var(--ink); }
+input.search { width: 220px; }
 input.search::placeholder { color: var(--muted); }
 .live { color: var(--muted); font-size: var(--text-s); display: flex; align-items: center; gap: var(--space-3); white-space: nowrap; }
 .live .dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--muted); }

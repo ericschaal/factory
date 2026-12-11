@@ -62,3 +62,59 @@ test("partial boards show loaded cards and the repos still loading, even with ov
   assert.doesNotMatch(document.body.textContent!, /Loading slow/);
   assert.match(document.body.textContent!, /Nothing needs you/);
 });
+
+const pickerRepos = ["alpha", "beta"].map((name) => ({
+  name,
+  read: 1,
+  goals: [{ id: `${name}-goal`, goal: `${name} goal` }],
+  idle: [],
+  beads: [
+    { id: `${name}-card`, title: `Card from ${name}`, column: "needs-you", type: "task", priority: 2, updated: "" },
+  ],
+}));
+
+for (const count of [1, 2]) {
+  test(`the header repo picker with ${count} configured repos`, async (t) => {
+    location.hash = count === 2 ? "#key=test&repo=alpha" : "#key=test";
+    class Events {
+      close() {}
+    }
+    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: Events });
+    Object.defineProperty(globalThis, "history", { configurable: true, value: window.history });
+    t.after(() => Reflect.deleteProperty(globalThis, "history"));
+    t.mock.method(globalThis, "fetch", async () => Response.json({
+      version: 1, revision: 1, columns: [], repos: pickerRepos.slice(0, count),
+    }));
+    const app = mount(App, { target: document.body });
+    t.after(() => unmount(app));
+    flushSync();
+    await setImmediate();
+
+    const header = document.querySelector("header")!;
+    const picker = header.querySelector("select");
+    assert.match(document.body.textContent!, /Card from alpha/);
+    if (count === 1) {
+      assert.equal(picker, null);
+      return;
+    }
+
+    assert.ok(picker);
+    const title = header.querySelector("h1")!;
+    assert.equal(title.textContent, "Factory board");
+    assert.equal(title.nextElementSibling, picker);
+    assert.equal(picker.parentElement?.nextElementSibling, header.querySelector(".goals"));
+    assert.equal(picker.closest(".header-right"), null);
+    assert.equal(picker.getAttribute("aria-label"), "Show repo");
+    assert.deepEqual(Array.from(picker.options, (option) => option.text), ["All", "alpha", "beta"]);
+    assert.equal(picker.value, "alpha");
+    assert.doesNotMatch(document.body.textContent!, /Card from beta/);
+
+    picker.value = "beta";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+
+    assert.match(document.body.textContent!, /Card from beta/);
+    assert.doesNotMatch(document.body.textContent!, /Card from alpha/);
+    assert.equal(new URLSearchParams(location.hash.slice(1)).get("repo"), "beta");
+  });
+}
