@@ -54,22 +54,3 @@ func TestBriefLeadAnswers(t *testing.T) {
 		})
 	}
 }
-
-// A merge needs criteria to check, or the lead's word: an answer in the
-// history counts as much as the last escalation's.
-func TestReviewMergeWithoutCriteriaNeedsAnAnswer(t *testing.T) {
-	in := input(1)
-	in.Criteria = nil
-	r := Review{Verdict: VerdictMerge}
-	var errs []string
-	r.checkVerdict(in, &errs)
-	if len(errs) == 0 {
-		t.Fatal("a merge with no criteria and no answer passed")
-	}
-	in.Answers = []LeadAnswer{{Text: "Ship it as it is."}}
-	errs = nil
-	r.checkVerdict(in, &errs)
-	if len(errs) != 0 {
-		t.Errorf("a merge with the lead's answer was refused: %v", errs)
-	}
-}

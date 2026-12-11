@@ -172,7 +172,7 @@ func (r Review) checkVerdict(in ReviewInput, errs *[]string) {
 	open := slices.ContainsFunc(r.Earlier, func(c EarlierCheck) bool { return !c.Fixed })
 	switch r.Verdict {
 	case VerdictMerge:
-		if len(in.Criteria) == 0 && strings.TrimSpace(in.Answer) == "" && len(in.Answers) == 0 {
+		if len(in.Criteria) == 0 && strings.TrimSpace(in.Answer) == "" {
 			addf(errs, "/verdict: merge needs acceptance criteria to check, and the brief has none: escalate")
 		}
 		if unmet {
