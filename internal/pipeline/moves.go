@@ -53,13 +53,16 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	replan, sent := b.Has(beadtype.Replan), b.Has(RefineSent)
 	queue, hold, drop := b.Has(QueueRequest), b.Has(beadtype.NeedsHuman), b.Has(beadtype.DropRequested)
 	failed, questions := s.ReplanFailed != "", len(s.Planning) != 0
+	pending := replan || sent || queue || hold || drop || failed || questions
 	switch b.Status {
-	case "", beadtype.StatusClosed:
-		if ready || refined || replan || sent || queue || hold || drop || stage != "" || failed || questions {
-			return illegalLifecycle("new and closed beads carry no active lifecycle markers")
+	case "":
+		if ready || refined || stage != "" || pending {
+			return illegalLifecycle("new beads carry no lifecycle markers")
 		}
-		if b.Status == "" {
-			return LifecycleNew, nil
+		return LifecycleNew, nil
+	case beadtype.StatusClosed:
+		if pending {
+			return illegalLifecycle("closed beads carry no pending lifecycle markers")
 		}
 		return LifecycleClosed, nil
 	case beadtype.StatusDeferred:
