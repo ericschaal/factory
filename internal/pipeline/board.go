@@ -166,8 +166,7 @@ type BoardBead struct {
 	// bead that waits on an open bead has none.
 	Place int    `json:"place,omitempty"`
 	Stage string `json:"stage,omitempty"`
-	// AtMerge: the bead is at stage:merge, in the merge line. Stage shows a
-	// bead approved and back in CI or review at merge too.
+	// AtMerge identifies beads in the merge line.
 	AtMerge bool   `json:"atMerge,omitempty"`
 	Rework  string `json:"rework,omitempty"`
 	Rounds  int    `json:"rounds,omitempty"`
@@ -190,10 +189,10 @@ func buildStage(b *beadtype.Bead, s State) (stage, rework string, rounds, items 
 	review := s.ReviewOf(s.PR)
 	rounds, items = review.Changes, len(review.Items)
 	switch {
-	case current == beadtype.StageMerge, !review.Since.IsZero(),
-		review.Verdict == contract.VerdictMerge && s.Changes == ChangesUpdate:
+	case current == beadtype.StageMerge,
+		current == beadtype.StageChanges && s.Changes == ChangesUpdate && review.Verdict == contract.VerdictMerge:
 		stage = BuildMerge
-	case current == beadtype.StageReview, review.Verdict != "":
+	case current == beadtype.StageReview:
 		stage = BuildReview
 	case current == beadtype.StageCI,
 		current == beadtype.StageChanges && (s.Changes == ChangesCI || s.Changes == ChangesUpdate):
@@ -202,8 +201,7 @@ func buildStage(b *beadtype.Bead, s State) (stage, rework string, rounds, items 
 		stage = BuildBuild
 	}
 
-	switch current {
-	case beadtype.StageChanges:
+	if current == beadtype.StageChanges {
 		switch s.Changes {
 		case ChangesReview:
 			rework = "Fixing"
@@ -214,19 +212,8 @@ func buildStage(b *beadtype.Bead, s State) (stage, rework string, rounds, items 
 			}
 		case ChangesCI:
 			rework = "Fixing CI"
-			if rounds > 0 {
-				rework = fmt.Sprintf("Round %d · Fixing CI", rounds+1)
-			}
 		case ChangesUpdate:
 			rework = "Updating branch"
-		}
-	case beadtype.StageCI:
-		if rounds > 0 {
-			rework = fmt.Sprintf("Round %d · CI", rounds+1)
-		}
-	case beadtype.StageReview:
-		if rounds > 0 {
-			rework = fmt.Sprintf("Round %d · Reviewing", rounds+1)
 		}
 	}
 	return stage, rework, rounds, items
@@ -277,6 +264,9 @@ func Signal(b *beadtype.Bead, v BoardBead) (signal, tone string, needs bool) {
 		return "Waits for room", ToneQuiet, false
 	case v.Column == ColShaping && b.Has(QueueRequest):
 		return "You queued it · once shaped", ToneQuiet, false
+	}
+	if v.Column == ColBuilding && v.Rework != "" {
+		return v.Rework, ToneQuiet, false
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
