@@ -24,7 +24,6 @@ func planEditUpdate(b *beads.Bead, s pipeline.State, spec beads.Spec, w runrec.W
 	u.IfStatus, u.IfAssignee, u.IfRevision = b.Status, beads.Ptr(""), b.Revision
 	u.Text = &beads.Text{Title: spec.Title, Description: spec.Description, Acceptance: spec.Acceptance, Design: spec.Design,
 		Priority: spec.Priority, Type: spec.Type, Parent: spec.Parent}
-	s.WritePaths = nil
 	return u, s, pipeline.Respec(b, next), nil
 }
 
