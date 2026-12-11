@@ -110,6 +110,10 @@
 
   const view = $derived(shown(d, onBoard));
 
+  $effect(() => {
+    if (rereads(untrack(() => d), onBoard)) untrack(read);
+  });
+
   let previousCardMove: Act | null = null;
   $effect(() => {
     const answered = previousCardMove !== null && cardPending === null && (!mark || !("refused" in mark));
@@ -120,7 +124,7 @@
       refused = "";
       untrack(reset);
     }
-    if (rereads(untrack(() => d), onBoard) || answered) untrack(read);
+    if (answered) untrack(read);
   });
 
   // The escalation's answer: an option's letter, or "own" for words.
@@ -257,7 +261,8 @@
     message={`This drops “${bead.title}” and stops all work on it.`}
     label={what === "deny" ? "Deny" : "Drop bead"}
     loading={shownPending === what}
-    disabled={busy || (what === "drop" && dropNeedsRefresh)}
+    disabled={busy}
+    confirmDisabled={what === "drop" && dropNeedsRefresh}
     error={refused}
     onconfirm={() => act(what, () => drop(repo, bead))}
     oncancel={() => { confirming = null; refused = ""; }}

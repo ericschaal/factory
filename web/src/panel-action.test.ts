@@ -2,19 +2,19 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Detail } from "./api.ts";
 import type { Mark } from "./pending.ts";
-import "./dom.ts";
+import { window } from "./dom.ts";
 
 const { flushSync, mount, unmount } = await import("svelte");
 const { fromStore, writable } = await import("svelte/store");
 const { default: Panel } = await import("./Panel.svelte");
 
-async function openPanel(t: TestContext, fields: Partial<Detail>) {
+async function openPanel(t: TestContext, fields: Partial<Detail>, initialRead?: Promise<Response>) {
   const detail: Detail = {
     id: "b-1", title: "Bead", type: "task", priority: 2,
     column: "needs-you", updated: "", hash: "h1", ...fields,
   };
   let reads = 0;
-  let respond = () => Promise.resolve(Response.json(detail));
+  let respond = () => initialRead ?? Promise.resolve(Response.json(detail));
   t.mock.method(globalThis, "fetch", async (path: string) => {
     if (path.startsWith("/api/bead/comments?")) return Response.json([]);
     assert.match(path, /^\/api\/bead\?/);
@@ -46,6 +46,7 @@ async function openPanel(t: TestContext, fields: Partial<Detail>) {
     detail,
     respondWith(next: () => Promise<Response>) { respond = next; },
     setMark(value: Mark | undefined) { flushSync(() => mark.set(value)); },
+    confirmation: () => target.querySelector(".confirm"),
     button(label: string) {
       const match = Array.from(target.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
       assert.ok(match, `missing button: ${label}`);
@@ -62,6 +63,19 @@ async function settle() {
   await new Promise<void>((resolve) => setImmediate(resolve));
   flushSync();
 }
+
+test("starting and refusing a card move does not restart the initial detail read", async (t) => {
+  const initial = Promise.withResolvers<Response>();
+  const panel = await openPanel(t, { canQueue: true, ready: true }, initial.promise);
+  assert.equal(panel.reads(), 1);
+  panel.setMark({ act: "queue" });
+  assert.equal(panel.reads(), 1);
+  panel.setMark({ refused: "It changed" });
+  assert.equal(panel.reads(), 1);
+  initial.resolve(Response.json(panel.detail));
+  await settle();
+  assert.equal(panel.button("Queue it").disabled, false);
+});
 
 test("a card answer shows neutral progress and leaves a different panel draft disabled", async (t) => {
   const panel = await openPanel(t, {
@@ -135,3 +149,24 @@ test("a changed bead resets the preserved bulk-drop confirmation", async (t) => 
   assert.equal(panel.reads(), 2);
   assert.equal(panel.button("Drop this bead").disabled, false);
 });
+
+for (const method of ["Keep it", "Escape"]) {
+  test(`${method} dismisses a stale drop confirmation after the reread fails`, async (t) => {
+    const panel = await openPanel(t, { ready: true });
+    flushSync(() => panel.button("Drop this bead").click());
+    panel.respondWith(async () => Response.json({ error: "Try again" }, { status: 500 }));
+    panel.setMark({ act: "drop" });
+    panel.setMark(undefined);
+    await settle();
+    assert.equal(panel.button("Drop bead").disabled, true);
+    const keep = panel.button("Keep it");
+    assert.equal(keep.disabled, false);
+    flushSync(() => {
+      if (method === "Keep it") keep.click();
+      else window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    assert.equal(panel.confirmation(), null);
+    assert.equal(panel.button("Drop this bead").disabled, true);
+    assert.equal(panel.button("Retry").disabled, false);
+  });
+}
