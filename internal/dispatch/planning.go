@@ -130,7 +130,7 @@ func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent
 		if errors.As(res.Err, &limit) {
 			return res, planningLimit, res.Err
 		}
-		if errors.Is(res.Err, agentrun.ErrLogRead) {
+		if errors.Is(res.Err, agentrun.ErrLogRead) || errors.Is(res.Err, agentrun.ErrCleanup) {
 			return res, planningRejected, res.Err
 		}
 		err = errNoResult

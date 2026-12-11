@@ -249,10 +249,8 @@ func (d *Dispatcher) retryCompletion(lr *liveRun, e pipeline.Exit) {
 	d.mu.Unlock()
 }
 
-// cleanupRun removes what a finished run leaves behind: its pid file and
-// what its job set up.
+// cleanupRun removes the job's resources. The runner owns its PID record.
 func (d *Dispatcher) cleanupRun(lr *liveRun) {
-	_ = os.Remove(pidPath(lr.repo, lr.id))
 	if lr.job != nil {
 		lr.job.cleanup(d, lr.repo)
 	}

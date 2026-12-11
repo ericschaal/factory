@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,92 +18,153 @@ import (
 // writePID writes a run's pid file: its pid, then the binary the adapter
 // started, so KillStale knows the process to look for whatever the adapter,
 // then the run's container when it has one.
-func writePID(path string, pid int, bin, ctr string) {
+func writePID(path string, pid int, bin, ctr string) error {
 	b := fmt.Sprintf("%d\n%s\n", pid, filepath.Base(bin))
 	if ctr != "" {
 		b += ctr + "\n"
 	}
-	_ = os.WriteFile(path, []byte(b), 0o644)
+	return writeRunFile(path, []byte(b))
 }
 
 // KillStale stops a run left behind by an earlier dispatcher, from its pid
 // file, and removes its container. It reports whether a process or a
 // container was found.
 func KillStale(pidPath string) bool {
+	found, _ := CleanupStale(context.Background(), pidPath)
+	return found
+}
+
+// CleanupStale stops the recorded process or container. An error leaves its
+// record in place and means the caller cannot yet assume the run has stopped.
+func CleanupStale(ctx context.Context, pidPath string) (bool, error) {
 	b, err := os.ReadFile(pidPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	lines := strings.SplitN(strings.TrimSpace(string(b)), "\n", 3)
 	for len(lines) < 3 {
 		lines = append(lines, "")
 	}
 	pidLine, bin, ctr := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2])
-	// A pid file from before adapters recorded their binary was Claude's.
 	if bin == "" {
-		bin = "claude"
+		bin = "claude" // a record from before adapters wrote their binary
 	}
-	found := false
-	if pid, err := strconv.Atoi(pidLine); err == nil && pid > 0 {
-		found = killStale(pidPath, pid, bin)
+	pid, err := strconv.Atoi(pidLine)
+	if err != nil || pid < 0 {
+		return false, fmt.Errorf("invalid pid in %s", pidPath)
 	}
-	if ctr == "" {
-		if found {
-			_ = os.Remove(pidPath)
+	var found bool
+	if pid > 0 {
+		found, err = stopStaleGroup(ctx, pidPath, pid, bin)
+		if err != nil {
+			return found, err
 		}
-		return found
+		if !found && ctr == "" {
+			err := syscall.Kill(-pid, 0)
+			if !errors.Is(err, syscall.ESRCH) {
+				return false, fmt.Errorf("cannot verify ownership of process group %d", pid)
+			}
+		}
 	}
-	// The container may outlive its docker CLI, so it goes whether or not
-	// the CLI was found, and the pid file stays until it has: a later call
-	// tries again.
-	removed, err := removeContainer(ctr)
-	if err == nil {
-		_ = os.Remove(pidPath)
+	if ctr != "" {
+		removed, err := removeContainer(ctx, ctr)
+		if err != nil {
+			return found, err
+		}
+		found = found || removed
 	}
-	return found || removed
+	if found || ctr != "" {
+		if err := os.Remove(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return found, err
+		}
+	}
+	return found, nil
 }
 
-// killStale stops the process pid of a run's pid file if it is still that
-// run, and reports whether it was.
-func killStale(pidPath string, pid int, bin string) bool {
-	// After a reboot the pid may belong to something else: only signal it if
-	// it is still that run, a process of the adapter's binary that started
-	// when the pid file was written.
+func stopStaleGroup(ctx context.Context, pidPath string, pid int, bin string) (bool, error) {
 	st, err := os.Stat(pidPath)
 	if err != nil {
-		return false
+		return false, err
 	}
-	written := st.ModTime()
-	if !isRun(pid, bin, written) {
-		return false
+	found, err := checkRun(ctx, pid, bin, st.ModTime())
+	if err != nil || !found {
+		return found, err
 	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	for i := 0; i < 20 && isRun(pid, bin, written); i++ {
-		time.Sleep(500 * time.Millisecond)
+	if err := signalGroup(pid, syscall.SIGTERM); err != nil {
+		return true, err
 	}
-	if isRun(pid, bin, written) {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	grace, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err = waitGroup(grace, pid)
+	cancel()
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if err := signalGroup(pid, syscall.SIGKILL); err != nil {
+			return true, err
+		}
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		err = waitGroup(wait, pid)
 	}
-	return true
+	return true, err
+}
+
+func signalGroup(pgid int, signal syscall.Signal) error {
+	err := syscall.Kill(-pgid, signal)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
+}
+
+func waitGroup(ctx context.Context, pgid int) error {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := syscall.Kill(-pgid, 0)
+		switch {
+		case errors.Is(err, syscall.ESRCH):
+			return nil
+		case err != nil:
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // isRun reports whether pid is a live process whose command names bin and
 // that started within a minute before its pid file was written.
 func isRun(pid int, bin string, written time.Time) bool {
-	cmd := sh.Command(context.Background(), "ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid))
+	ok, _ := checkRun(context.Background(), pid, bin, written)
+	return ok
+}
+
+func checkRun(ctx context.Context, pid int, bin string, written time.Time) (bool, error) {
+	cmd := sh.Command(ctx, "ps", "-o", "lstart=,command=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C") // lstart in the layout parsed below, whatever the locale
 	out, err := cmd.Output()
 	if err != nil {
-		return false
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if status, ok := errors.AsType[*exec.ExitError](err); ok && status.ExitCode() == 1 && len(out) == 0 && len(status.Stderr) == 0 {
+			return false, nil // ps found no matching process
+		}
+		return false, fmt.Errorf("check run process %d: %w", pid, err)
 	}
 	line := strings.TrimSpace(string(out))
 	if len(line) < 24 || !strings.Contains(line[24:], bin) {
-		return false
+		return false, nil
 	}
 	started, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(line[:24]), " "), time.Local)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	d := written.Sub(started)
-	return d > -5*time.Second && d < time.Minute
+	return d > -5*time.Second && d < time.Minute, nil
 }

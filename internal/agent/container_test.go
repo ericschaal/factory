@@ -522,7 +522,9 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 				pid = gone(t)
 			}
 			pidPath := filepath.Join(t.TempDir(), "run.pid")
-			writePID(pidPath, pid, c.bin, c.ctr)
+			if err := writePID(pidPath, pid, c.bin, c.ctr); err != nil {
+				t.Fatal(err)
+			}
 			if got := KillStale(pidPath); got != c.want {
 				t.Errorf("KillStale = %v, want %v", got, c.want)
 			}

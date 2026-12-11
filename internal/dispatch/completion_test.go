@@ -3,6 +3,8 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,5 +103,34 @@ func TestShutdownAppliesCompletedResultBeforeNotification(t *testing.T) {
 				t.Errorf("apply called %d times, want %d", j.calls, want)
 			}
 		})
+	}
+}
+
+func TestJobCleanupPreservesRunnerOwnershipRecord(t *testing.T) {
+	r := NewRepo(t.TempDir(), nil)
+	l := &liveRun{id: "factory-cleanup", repo: r}
+	path := pidPath(r, l.id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("123\ndocker\nfactory-audit-run-agent-mock\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	new(Dispatcher).cleanupRun(l)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("job cleanup deleted the runner's ownership record: %v", err)
+	}
+}
+
+func TestRecoveryKeepsClaimWhenCleanupIsUncertain(t *testing.T) {
+	const run = "factory-recovery"
+	r := NewRepo(t.TempDir(), nil)
+	if err := os.MkdirAll(pidPath(r, run), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+	b := beads.Bead{ID: "test-1", Status: beads.StatusInProgress, Assignee: run, Labels: []string{beads.StageImplement}}
+	if d.recover(t.Context(), r, []beads.Bead{b}) {
+		t.Error("recovery advanced despite an unreadable PID record")
 	}
 }

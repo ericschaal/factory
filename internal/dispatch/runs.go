@@ -207,7 +207,11 @@ func (d *Dispatcher) recover(ctx context.Context, r *Repo, inProgress []beads.Be
 		if !strings.HasPrefix(b.Assignee, runrec.RunPrefix) || live[b.Assignee] {
 			continue
 		}
-		killed := agent.KillStale(pidPath(r, b.Assignee))
+		killed, err := agent.CleanupStale(ctx, pidPath(r, b.Assignee))
+		if err != nil {
+			d.logf("%s %s: cannot confirm that leftover run %s stopped: %v", r.Name, b.ID, b.Assignee, err)
+			continue
+		}
 		if killed {
 			d.logf("%s %s: stopped leftover run %s", r.Name, b.ID, b.Assignee)
 		}
@@ -322,6 +326,15 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.retryCompletion(lr, e)
 		return
 	}
+	if errors.Is(e.Result.Err, agentrun.ErrCleanup) {
+		if _, err := agent.CleanupStale(ctx, pidPath(r, lr.id)); err != nil {
+			d.logf("%s %s: waiting for run %s teardown: %v", r.Name, lr.bead.ID, lr.id, err)
+			d.retryCompletion(lr, e)
+			return
+		}
+		e.Lost = true
+	}
+
 	if after.Has(beads.DropRequested) {
 		d.finishDropped(ctx, lr)
 		return
@@ -377,7 +390,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		why := "the dispatcher stopped while it ran"
 		if isLimit {
 			why = "usage limit: " + limit.Line
-		} else if errors.Is(e.Result.Err, agentrun.ErrLogRead) {
+		} else if errors.Is(e.Result.Err, agentrun.ErrLogRead) || errors.Is(e.Result.Err, agentrun.ErrCleanup) {
 			why = oneLine(e.Result.Err.Error(), 300)
 		}
 		d.releaseRun(ctx, lr, s, beads.StatusOpen, runrec.ModeInterrupted, "interrupted ("+why+"); not counted as a failure", nil, false)
@@ -442,8 +455,11 @@ func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
 // Otherwise the run failed: why says what the dispatcher was doing.
 func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit, why string, err error) {
 	r := lr.repo
-	defer d.cleanupRun(lr)
 	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
+	if errors.Is(err, agentrun.ErrCleanup) {
+		return // recovery can proceed when the runner's ownership record is cleared
+	}
+	defer d.cleanupRun(lr)
 	if pipeline.LaunchFailure(err) != pipeline.Interrupted {
 		d.finishFailed(ctx, lr, e, why+": "+err.Error())
 		return

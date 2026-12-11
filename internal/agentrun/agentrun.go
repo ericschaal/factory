@@ -54,13 +54,15 @@ type Result struct {
 	Text       string // the agent's final message
 	Structured []byte // the typed result, nil if the run returned none
 	IsError    bool
-	// Err is why the run failed, when the adapter can tell: a *LimitError,
-	// ErrSessionNotFound, or both joined. Callers test it with errors.As and
-	// errors.Is.
+	// Err carries provider errors, log read errors and cleanup failures.
+	// Callers test it with errors.As and errors.Is.
 	Err    error
 	Killed bool  // stopped by Kill
 	Usage  Usage // what every turn in the log used
 }
+
+// ErrCleanup leaves the run's ownership record for another cleanup attempt.
+var ErrCleanup = errors.New("agent teardown could not be confirmed")
 
 // ErrLogRead means the provider's log could not be read to completion.
 var ErrLogRead = errors.New("agent log could not be read")
