@@ -47,10 +47,12 @@
   const cardPending = $derived(pending === null ? inFlight(mark) : null);
   const shownPending = $derived(pending ?? cardPending);
   const busy = $derived(shownPending !== null);
+  const cardProgress = $derived(cardPending === "send" ? "Sending answer…" : cardPending ? label({ act: cardPending }).text : "");
   let refused = $state("");
 
   let reads = 0;
   let shownRead = 0;
+  let dropRead = $state(0);
   async function read() {
     const n = ++reads;
     reading = true;
@@ -62,6 +64,7 @@
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
+      if (n >= dropRead) dropRead = 0;
       failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
@@ -77,6 +80,7 @@
     const answered = previousCardMove !== null && cardPending === null && (!mark || !("refused" in mark));
     const clearedDrop = previousCardMove === "drop" && !mark;
     previousCardMove = cardPending;
+    if (clearedDrop) dropRead = reads + 1;
     if (answered && !clearedDrop) {
       refused = "";
       untrack(reset);
@@ -114,7 +118,7 @@
   // The controls wait for the move only: the bead is read again, and the
   // board shows the move, in the background.
   async function act(what: Act | "retry" | "parkPlan", move: () => Promise<Result>) {
-    if (busy) return;
+    if (busy || (what === "drop" && dropRead)) return;
     pending = what;
     refused = "";
     onmove({ act: what === "retry" ? "send" : what === "parkPlan" ? "later" : what });
@@ -218,7 +222,7 @@
     message={`This drops “${bead.title}” and stops all work on it.`}
     label={what === "deny" ? "Deny" : "Drop bead"}
     loading={shownPending === what}
-    disabled={busy}
+    disabled={busy || (what === "drop" && dropRead !== 0)}
     error={refused}
     onconfirm={() => act(what, () => drop(repo, bead))}
     oncancel={() => { confirming = null; refused = ""; }}
@@ -295,6 +299,7 @@
   </div>
 {/snippet}
 
+<p class="sr" role="status">{cardProgress}</p>
 <aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
@@ -304,8 +309,8 @@
   </div>
 
   {#if cardPending}
-    <p class="status card-progress" role="status"><span class="spin" aria-hidden="true"></span>
-      {cardPending === "send" ? "Sending answer…" : label({ act: cardPending }).text}
+    <p class="status card-progress" aria-hidden="true"><span class="spin"></span>
+      {cardProgress}
     </p>
   {/if}
 
@@ -489,7 +494,7 @@
         {#if confirming === "drop"}
           {@render dropConfirm("drop", d)}
         {:else if !confirming}
-          <Button variant="quiet" bind:element={dropButton} disabled={busy} onclick={() => askToDrop("drop")}>Drop this bead</Button>
+          <Button variant="quiet" bind:element={dropButton} disabled={busy || dropRead !== 0} onclick={() => askToDrop("drop")}>Drop this bead</Button>
         {/if}
       </div>
     {/if}

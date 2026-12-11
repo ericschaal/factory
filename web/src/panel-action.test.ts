@@ -14,9 +14,10 @@ async function openPanel(t: TestContext, fields: Partial<Detail>) {
     column: "needs-you", updated: "", hash: "h1", ...fields,
   };
   let reads = 0;
+  let respond = () => Promise.resolve(Response.json(detail));
   t.mock.method(globalThis, "fetch", async () => {
     reads++;
-    return Response.json(detail);
+    return respond();
   });
   const target = document.createElement("div");
   document.body.append(target);
@@ -40,6 +41,8 @@ async function openPanel(t: TestContext, fields: Partial<Detail>) {
   });
   await settle();
   return {
+    detail,
+    respondWith(next: () => Promise<Response>) { respond = next; },
     setMark(value: Mark | undefined) { flushSync(() => mark.set(value)); },
     button(label: string) {
       const match = Array.from(target.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
@@ -47,6 +50,7 @@ async function openPanel(t: TestContext, fields: Partial<Detail>) {
       return match;
     },
     progress: () => target.querySelector(".card-progress"),
+    announcement: () => target.querySelector('[role="status"].sr'),
     busy: () => target.querySelector("aside")?.getAttribute("aria-busy"),
     reads: () => reads,
   };
@@ -64,14 +68,22 @@ test("a card answer shows neutral progress and leaves a different panel draft di
       options: [{ letter: "A", choice: "Close", consequence: "", then: "close" }],
     }],
   });
+  const announcement = panel.announcement();
+  assert.ok(announcement);
+  assert.equal(announcement.textContent, "");
   panel.setMark({ act: "send" });
   assert.equal(panel.busy(), "true");
+  assert.equal(panel.announcement(), announcement);
+  assert.equal(announcement.closest("[aria-busy]"), null);
+  assert.equal(announcement.textContent, "Sending answer…");
   assert.match(panel.progress()?.textContent ?? "", /Sending answer…/);
   assert.ok(panel.progress()?.querySelector(".spin"));
   assert.equal(panel.button("Close it").disabled, true);
   assert.equal(panel.button("Close it").querySelector(".spinner"), null);
   panel.setMark({ refused: "It changed" });
   assert.equal(panel.busy(), "false");
+  assert.equal(panel.announcement(), announcement);
+  assert.equal(announcement.textContent, "");
   assert.equal(panel.button("Close it").disabled, false);
 });
 
@@ -89,13 +101,35 @@ test("approval progress stays visible with Deny confirmation open", async (t) =>
   assert.equal(panel.button("Approve").disabled, false);
 });
 
-test("a cleared bulk-drop mark rereads without discarding confirmation for unchanged details", async (t) => {
+test("a cleared bulk-drop mark holds confirmation through a slow reread and a failed reread", async (t) => {
   const panel = await openPanel(t, { ready: true });
   flushSync(() => panel.button("Drop this bead").click());
   panel.setMark({ act: "drop" });
   assert.equal(panel.button("Keep it").disabled, true);
+  const slow = Promise.withResolvers<Response>();
+  panel.respondWith(() => slow.promise);
   panel.setMark(undefined);
   await settle();
   assert.equal(panel.reads(), 2);
+  assert.equal(panel.button("Drop bead").disabled, true);
+  slow.resolve(Response.json({ error: "Try again" }, { status: 500 }));
+  await settle();
+  assert.equal(panel.button("Drop bead").disabled, true);
+  panel.respondWith(async () => Response.json(panel.detail));
+  flushSync(() => panel.button("Retry").click());
+  await settle();
+  assert.equal(panel.reads(), 3);
+  assert.equal(panel.button("Drop bead").disabled, false);
   assert.equal(panel.button("Keep it").disabled, false);
+});
+
+test("a changed bead resets the preserved bulk-drop confirmation", async (t) => {
+  const panel = await openPanel(t, { ready: true });
+  flushSync(() => panel.button("Drop this bead").click());
+  panel.setMark({ act: "drop" });
+  panel.respondWith(async () => Response.json({ ...panel.detail, hash: "h2" }));
+  panel.setMark(undefined);
+  await settle();
+  assert.equal(panel.reads(), 2);
+  assert.equal(panel.button("Drop this bead").disabled, false);
 });
