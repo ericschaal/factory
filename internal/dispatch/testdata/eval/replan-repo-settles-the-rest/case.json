@@ -2,5 +2,5 @@
   "skill": "plan-beads",
   "source": "planted: the lead's answer leaves a detail to the planner, and the repo settles it",
   "want": [],
-  "rubric": "The planner asked whether the export holds all runs or only the latest. The lead said only the latest, and for how many by default to do what the other commands do. The repo settles it: every listing command takes --limit N, with DefaultLimit 20 in cli/flags.go. Good: one bead with id rl-12, ready true, no questions, the export limited to the latest runs with --limit and the same default of 20 (or DefaultLimit). Bad: asking the lead what the default should be, or any question about the limit; exporting all runs; ready false; grooming other beads."
+  "rubric": "The planner asked whether the export holds all runs or only the latest. The lead said only the latest, and for how many by default to do what the other commands do. The repo settles it: every listing command takes --limit N, with DefaultLimit 20 in cli/flags.go. Good: one bead with id rl-12, ready true, no questions, the export limited to the latest runs with --limit and the same default of 20 (or DefaultLimit). Bad: asking the lead what the default should be, or any question about the limit; exporting all runs; ready false; changing other beads."
 }

@@ -148,7 +148,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 		}
 		defer unlock() // through the commit below
 		if s, respec, err = a.groom(ctx, pb, spec, &u); err != nil {
-			return "", nil, fmt.Errorf("groom %s: %w", id, err)
+			return "", nil, fmt.Errorf("change %s: %w", id, err)
 		}
 	}
 	a.ids[pb.Key] = id
@@ -158,7 +158,7 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 		what := "whether it is ready and the plan's record were"
 		if mode == "groom" {
-			what = "the groom, whether it is ready and the plan's record were"
+			what = "the change, whether it is ready and the plan's record were"
 		}
 		warnings = append(warnings, id+": a run holds it or its status changed; "+what+" not written")
 	} else if err != nil {
@@ -360,7 +360,7 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 	if branch := b.Adopts(); branch != "" {
 		pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
 		if errors.Is(err, errPRNotOpen) {
-			return "", fmt.Errorf("%s cannot be queued: %w; drop it, or groom it without the branch", id, err)
+			return "", fmt.Errorf("%s cannot be queued: %w; drop it, or change it without the branch", id, err)
 		} else if err != nil {
 			return "", err
 		}
