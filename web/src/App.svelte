@@ -41,6 +41,7 @@
 
   const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
+  const readVersions = $derived(new Map(view?.repos.map((r) => [r.name, r.read])));
   const repoBeads = $derived(new Map(view?.repos.map((r) =>
     [r.name, new Map(r.beads.map((b) => [b.id, b]))],
   )));
@@ -162,7 +163,7 @@
   }
 
   function moved(r: string, id: string, s: Step) {
-    marks = step(marks, markKey(r, id), s, view?.version ?? 0);
+    marks = step(marks, markKey(r, id), s, readVersions);
   }
 
   // A move from a card: the card is marked at once, and shows the refusal
@@ -204,7 +205,7 @@
       const v = await board();
       if (view && v.version < view.version) return;
       view = v;
-      marks = shownMarks(marks, v.version);
+      marks = shownMarks(marks, readVersions);
       if (n === reads) failed = "";
     } catch (e) {
       if (n === reads) failed = String(e);
@@ -354,7 +355,7 @@
       res = { error: String(e) };
     }
     const refs = stale.map((it) => ({ repo: it.repo, id: it.bead.id }));
-    marks = answeredMany(marks, refs, res, many, view?.version ?? 0);
+    marks = answeredMany(marks, refs, res, many, readVersions);
     staleError = res.error ?? (res.failed?.length || res.skipped?.length ? res.message ?? "" : "");
     busyStale = false;
     if (!staleError) droppingStale = false;
