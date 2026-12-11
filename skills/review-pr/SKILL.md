@@ -178,7 +178,8 @@ Then sort what is left:
   always a change. A PR that leaves the code healthier than it found it is
   ready to merge even when it is not the change you would have written.
 
-Raise every change in this round. Each round sends the PR back to the
+Raise every change in this round: do not stop at the first one, and keep
+going until you have listed them all. Each round sends the PR back to the
 author and then to a fresh review, so a finding you could raise now and
 raise next round costs a whole extra round. Before you write the result,
 make sure you went through the whole diff, not only the part where the
