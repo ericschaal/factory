@@ -295,7 +295,7 @@ func (d *Dispatcher) migrateLater(ctx context.Context) {
 			d.logf("%s: rewriting beads set for later: %v", r.Name, err)
 		}
 		if n > 0 {
-			d.logf("%s: rewrote %d beads set for later to deferred", r.Name, n)
+			d.logf("%s: rewrote %d beads set for later", r.Name, n)
 		}
 	}
 }
