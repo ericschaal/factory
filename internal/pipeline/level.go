@@ -105,7 +105,7 @@ const GoalIdleFor = 7 * 24 * time.Hour
 // whether they are done at now: at least one bead in all was tagged with the
 // goal, none of them is still open, the last of them closed GoalIdleFor ago
 // or more, and the lead did not say Not yet to it (notYet, by goal id) within
-// GoalIdleFor. A closed bead's last update is when it closed.
+// GoalIdleFor.
 func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time.Time, now time.Time) []contract.Goal {
 	type work struct {
 		open       bool
@@ -124,8 +124,8 @@ func IdleGoals(all []beadtype.Bead, brief contract.Brief, notYet map[string]time
 		}
 		if all[i].Status != beadtype.StatusClosed {
 			w.open = true
-		} else if all[i].UpdatedAt.After(w.lastClosed) {
-			w.lastClosed = all[i].UpdatedAt
+		} else if c := all[i].Closed(); c.After(w.lastClosed) {
+			w.lastClosed = c
 		}
 	}
 	var idle []contract.Goal

@@ -235,6 +235,15 @@ func (b *Bead) Has(label string) bool {
 	return false
 }
 
+// Closed is when the bead closed: its ClosedAt, or for a record without one
+// its last update.
+func (b *Bead) Closed() time.Time {
+	if b.ClosedAt.IsZero() {
+		return b.UpdatedAt
+	}
+	return b.ClosedAt
+}
+
 // Stage returns the bead's stage label, "" if none.
 func (b *Bead) Stage() string { return b.prefixed("stage:") }
 

@@ -45,7 +45,7 @@ func Column(b *beadtype.Bead, s State, dropFailed bool, now time.Time) string {
 	case dropFailed, b.Has(beadtype.NeedsHuman) && !b.Has(beadtype.DropRequested),
 		illegal(b, s) != "":
 		return ColNeedsYou
-	case b.Status == beadtype.StatusClosed && now.Sub(b.UpdatedAt) > DoneFor:
+	case b.Status == beadtype.StatusClosed && now.Sub(b.Closed()) > DoneFor:
 		return ""
 	case b.Status == beadtype.StatusClosed:
 		return ColDone
