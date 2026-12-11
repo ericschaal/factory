@@ -154,18 +154,19 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 	case pipeline.ChoiceNoted:
 		return c.Step, "noted already.", nil
 	case pipeline.ChoiceNote:
-		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked, State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
-		if err := answered(ctx, r, b, u, c.Text); err != nil {
+		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked}
+		s = pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})
+		if err := answered(ctx, r, b, s, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, "noted; it waits for you.", nil
 	case pipeline.ChoiceHold:
-		u, _, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveTakeOver})
+		u, s, err := lifecycleMove(b, s, pipeline.LifecycleAction{Kind: pipeline.MoveTakeOver})
 		if err != nil {
 			return 0, "", err
 		}
 		u.IfStatus = beads.StatusBlocked
-		if err := answered(ctx, r, b, u, c.Text); err != nil {
+		if err := answered(ctx, r, b, s, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
@@ -179,19 +180,17 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 	return c.Step, msg, err
 }
 
-// answered records text, the lead's answer on bead b, as an answered event,
-// then writes u in a write guarded on b still being blocked, and leaves the
-// answer as a comment for people. The event comes first, so a run prepared
-// once u reopens the bead finds the answer in the bead's history
-// (Repo.answers), and an answer that could not be recorded leaves the bead
-// waiting. The caller holds the repo's answers lock from reading b, so no
-// other answer comes between.
-func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
-	if err := r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120), Text: text}); err != nil {
-		return fmt.Errorf("could not record your answer, so it still waits for you: %w", err)
+// answered writes the answer and its lifecycle move together. A run can
+// prepare its brief as soon as the bead reopens.
+func answered(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, u beads.Update, text string) error {
+	history, err := r.answers(b.ID, s)
+	if err != nil {
+		return fmt.Errorf("read previous answers: %w", err)
 	}
+	s.Answers = history
+	now := time.Now()
+	u.State = pipeline.RecordLeadAnswer(s, text, now)
 	if err := r.BD.Update(ctx, b.ID, "", u); err != nil {
-		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.AnswerVoided})
 		if errors.Is(err, beads.ErrGuard) {
 			return errors.New("not waiting on you any more: answered already?")
 		}
@@ -200,6 +199,7 @@ func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text 
 	if r.onAnswerWritten != nil {
 		r.onAnswerWritten(b.ID)
 	}
+	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Answered, Time: now, Detail: oneLine(text, 120), Text: text})
 	_ = r.BD.Comment(ctx, b.ID, "", text)
 	return nil
 }
@@ -302,8 +302,9 @@ func answer(ctx context.Context, r *Repo, id, text string, grants []string, to s
 	if err != nil {
 		return "", err
 	}
-	u.IfStatus, u.State = beads.StatusBlocked, pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})
-	if err := answered(ctx, r, b, u, text); err != nil {
+	u.IfStatus = beads.StatusBlocked
+	s = pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})
+	if err := answered(ctx, r, b, s, u, text); err != nil {
 		return "", err
 	}
 	return notify.Tag(r.Name, id) + " answered; back to work.", nil
@@ -520,9 +521,12 @@ func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string
 	}
 }
 
-// answers are the lead's answers on bead id since it was last queued,
-// oldest first, from its event log (pipeline.AnswerHistory).
-func (r *Repo) answers(id string) ([]contract.LeadAnswer, error) {
+// answers reads the decision history, falling back to the event log for
+// beads that still use the legacy history.
+func (r *Repo) answers(id string, s pipeline.State) ([]contract.LeadAnswer, error) {
+	if s.Answers != nil {
+		return s.Answers, nil
+	}
 	evs, err := events.ReadBead(events.Path(r.Path), id)
 	if err != nil {
 		return nil, err

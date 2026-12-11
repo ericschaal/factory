@@ -101,10 +101,12 @@ type Event struct {
 	Event  string    `json:"event"`
 	Detail string    `json:"detail,omitempty"`
 	// Text is an answered event's answer in full; Detail cuts it to a line.
-	Text  string `json:"text,omitempty"`
-	Link  string `json:"link,omitempty"`
-	Run   string `json:"run,omitempty"`
-	Model string `json:"model,omitempty"`
+	Text string `json:"text,omitempty"`
+	Link string `json:"link,omitempty"`
+	Run  string `json:"run,omitempty"`
+	// NoticeID distinguishes separate notices with identical event details.
+	NoticeID string `json:"notice_id,omitempty"`
+	Model    string `json:"model,omitempty"`
 	// Usage is what the run used, on the one event that ends it.
 	Usage *agentrun.Usage `json:"usage,omitempty"`
 	// Version is the factory build that wrote the event (Build), so friction
@@ -180,7 +182,15 @@ type Log struct {
 	First time.Time
 }
 
-func key(e Event) string              { return e.Bead + "\x00" + e.Event + "\x00" + e.Detail }
+// DedupKey identifies an event within one repo for recording and delivery.
+func (e Event) DedupKey() string {
+	key := e.Bead + "\x00" + e.Event + "\x00" + e.Detail
+	if e.NoticeID != "" {
+		key += "\x00" + e.NoticeID
+	}
+	return key
+}
+
 func eventKey(bead, ev string) string { return bead + "\x00" + ev }
 
 // Open returns the log for a repo.
@@ -199,7 +209,11 @@ func Open(repoPath, repoName string) *Log {
 // index records e in the in-memory indexes. l.mu is held, or l is not
 // shared yet.
 func (l *Log) index(e Event) {
-	l.seen[key(e)] = true
+	l.seen[e.DedupKey()] = true
+	if e.NoticeID != "" {
+		e.NoticeID = ""
+		l.seen[e.DedupKey()] = true
+	}
 	l.seenEvent[eventKey(e.Bead, e.Event)] = true
 	if e.Model == "" || !slices.Contains(startEvents, e.Event) {
 		return
@@ -234,7 +248,7 @@ func (l *Log) LastStarts(start string) map[string]time.Time {
 func (l *Log) Seen(bead, event, detail string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.seen[key(Event{Bead: bead, Event: event, Detail: detail})]
+	return l.seen[(Event{Bead: bead, Event: event, Detail: detail}).DedupKey()]
 }
 
 // SeenEvent reports whether an event with the same bead and name is in the
@@ -245,14 +259,16 @@ func (l *Log) SeenEvent(bead, event string) bool {
 	return l.seenEvent[eventKey(bead, event)]
 }
 
-// Once adds e unless the log already has the same bead, name and detail. It
-// reports whether e was added: one-shot notices are deduplicated against the
-// log, so a restart does not repeat them.
+// Once adds e unless the log already has its deduplication key.
+// It reports whether the event was added.
 func (l *Log) Once(e Event) (bool, error) {
-	if l.Seen(e.Bead, e.Event, e.Detail) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen[e.DedupKey()] {
 		return false, nil
 	}
-	return true, l.Add(e)
+	err := l.append(e)
+	return err == nil, err
 }
 
 // Add appends one event. Errors are returned but callers usually only report
@@ -260,6 +276,11 @@ func (l *Log) Once(e Event) (bool, error) {
 func (l *Log) Add(e Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.append(e)
+}
+
+// append writes and indexes e with l.mu held.
+func (l *Log) append(e Event) error {
 	if e.Time.IsZero() {
 		e.Time = l.now()
 	}
@@ -267,13 +288,9 @@ func (l *Log) Add(e Event) error {
 	if e.Version == "" {
 		e.Version = Build
 	}
-	l.index(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
-	}
-	if l.Tee != nil {
-		fmt.Fprintln(l.Tee, Format(e))
 	}
 	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
 		return err
@@ -283,8 +300,14 @@ func (l *Log) Add(e Event) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.Write(append(b, '\n'))
-	return err
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	l.index(e)
+	if l.Tee != nil {
+		fmt.Fprintln(l.Tee, Format(e))
+	}
+	return nil
 }
 
 // Read returns every event in a log file. A missing file is empty.

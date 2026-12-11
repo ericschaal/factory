@@ -73,6 +73,11 @@ type State struct {
 	Reshaped string `json:"reshaped,omitempty"`
 	// Answer is what the lead wrote since the last skill run, for its brief.
 	Answer string `json:"answer,omitempty"`
+	// Answers is the committed lead history for this queue entry. A nil
+	// history belongs to a bead written before this field was kept.
+	Answers []contract.LeadAnswer `json:"answers"`
+	// AnsweredQuestion identifies the question already represented in Answers.
+	AnsweredQuestion string `json:"answered_question,omitempty"`
 	// Question is the latest question asked of the lead.
 	Question *contract.Question `json:"question,omitempty"`
 	// Planning are the questions the planner asks the lead before the bead

@@ -446,6 +446,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	// Runs that ended are applied first: a usage limit one hit must hold
 	// in the control state the starts below read.
 	d.superviseRuns(ctx)
+	d.retryNotices(ctx)
 	d.reload()
 	ctrl, err := d.Control.Load()
 	if err != nil {
@@ -678,13 +679,6 @@ func (d *Dispatcher) start(ctx context.Context, model string, spec agent.Spec) (
 func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 	if err := d.Notifier.Send(ctx, m); err != nil {
 		d.logf("notify: %v", err)
-	}
-}
-
-// noticeOnce logs ev once and sends n only the first time.
-func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) {
-	if ok, _ := r.Log.Once(ev); ok {
-		d.send(ctx, n.Message())
 	}
 }
 

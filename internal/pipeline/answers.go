@@ -1,9 +1,31 @@
 package pipeline
 
 import (
+	"slices"
+	"time"
+
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 )
+
+// BeginAnswerHistory starts the history for a new queue entry.
+func BeginAnswerHistory(s State) State {
+	s.Answers = []contract.LeadAnswer{}
+	s.AnsweredQuestion = s.QuestionID()
+	return s
+}
+
+// RecordLeadAnswer adds a decision to the current queue entry's history.
+func RecordLeadAnswer(s State, text string, at time.Time) State {
+	a := contract.LeadAnswer{At: at, Text: text}
+	if q := s.Question; q != nil && q.ID != s.AnsweredQuestion {
+		a.Question = q.Ask
+		s.AnsweredQuestion = q.ID
+	}
+	s.V = StateVersion
+	s.Answers = slices.Concat(s.Answers, []contract.LeadAnswer{a})
+	return s
+}
 
 // AnswerHistory is the lead's answers on a bead since it last joined the
 // queue, oldest first, from its events evs (oldest first). An answered event
