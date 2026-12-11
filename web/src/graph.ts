@@ -242,3 +242,51 @@ export function selectedGoals(repos: readonly RepoBeads[], selected: string): Go
   const shown = repos.filter((r) => selected === "all" || r.name === selected);
   return shown.length === 1 ? shown[0].goals : [];
 }
+
+export type ChainStep = { id: string; title: string; state: string };
+
+export type Chain = { up: ChainStep[]; self: ChainStep; down: ChainStep[] };
+
+// The open beads a bead waits on, directly or through others, in the order
+// they must merge (each after what it waits on), and the beads that wait on
+// it directly. Null when it neither waits on nor unlocks anything. A bead
+// that is not on the board shows by its ref's title and ends its branch.
+export function chainOf(bead: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">, beads: BeadLookup | undefined): Chain | null {
+  const self = beads?.get(bead.id) ?? bead;
+  const waitsOn = self.waitsOn ?? [];
+  const unlocks = self.unlocks ?? [];
+  if (!waitsOn.length && !unlocks.length) return null;
+  const step = (ref: Ref): ChainStep => ({ id: ref.id, title: ref.title || ref.id, state: depState(ref, beads) });
+
+  const up: ChainStep[] = [];
+  const seen = new Set([self.id]);
+  const visit = (ref: Ref) => {
+    if (seen.has(ref.id)) return;
+    seen.add(ref.id);
+    const on = beads?.get(ref.id);
+    for (const r of on?.waitsOn ?? []) visit(r);
+    up.push(step(on ?? ref));
+  };
+  waitsOn.forEach(visit);
+  const down = unlocks.filter((r) => !seen.has(r.id)).map(step);
+  return { up, self: step(self), down };
+}
+
+export type Folded<T> = { step: T } | { more: T[] };
+
+// A chain longer than max steps keeps its ends and the given step, and folds
+// the rest of the middle into runs.
+export function foldChain<T>(steps: readonly T[], keep: T, max = 8): Folded<T>[] {
+  if (steps.length <= max) return steps.map((step) => ({ step }));
+  const ends = Math.floor((max - 2) / 2);
+  const out: Folded<T>[] = [];
+  let run: T[] = [];
+  steps.forEach((step, i) => {
+    if (i < ends || i >= steps.length - ends || step === keep) {
+      if (run.length) out.push({ more: run });
+      run = [];
+      out.push({ step });
+    } else run.push(step);
+  });
+  return out;
+}
