@@ -54,7 +54,7 @@ func Settled() []string { return beadtype.Settled() }
 // AdoptLabel is beadtype.AdoptLabel.
 func AdoptLabel(branch string) string { return beadtype.AdoptLabel(branch) }
 
-// ErrGuard is bd's exit 13: an --if-assignee / --if-status guard did not hold
+// ErrGuard is bd's exit 13: a guarded precondition did not hold
 // and nothing was written.
 var ErrGuard = fmt.Errorf("bd guard did not hold (exit 13)")
 
@@ -214,6 +214,7 @@ func (c *Client) Comment(ctx context.Context, id, actor, text string) error {
 type Update struct {
 	IfAssignee *string // nil: no guard; "" requires unassigned
 	IfStatus   string
+	IfRevision string // from Show; empty leaves the revision unchecked
 	Status     string
 	Assignee   *string
 	Add        []string
@@ -260,6 +261,9 @@ func (c *Client) Update(ctx context.Context, id, actor string, u Update) error {
 	}
 	if u.IfStatus != "" {
 		args = append(args, "--if-status", u.IfStatus)
+	}
+	if u.IfRevision != "" {
+		args = append(args, "--if-revision", u.IfRevision)
 	}
 	if u.Status != "" {
 		args = append(args, "--status", u.Status)

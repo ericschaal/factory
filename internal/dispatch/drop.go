@@ -55,10 +55,9 @@ func Drop(ctx context.Context, r *Repo, id, seen string) (string, error) {
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
 // request on it in one update and logs drop.requested when it was not already
-// requested. When seen is non-empty, a bead whose content (pipeline.Hash)
-// differs, or whose status or assignee changes before the write, is refused
-// with pipeline.ErrStale. live says whether a claim is a live run of the
-// caller. It returns the bead as read and what DropRequest decided.
+// requested. The display hash catches changes before the read and the
+// revision guard catches concurrent edits before the write. live reports
+// whether the caller is running the bead's claim.
 func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -90,18 +89,18 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 	if err != nil {
 		return b, 0, fmt.Errorf("%s: %w", id, err)
 	}
-	if seen != "" {
-		// bd's guards need a field to write: the move's status, unchanged.
-		u.IfAssignee, u.IfStatus = beads.Ptr(b.Assignee), b.Status
+	if len(u.Add) == 0 {
+		return b, step, nil
+	}
+	guarded := seen != "" || b.Revision != ""
+	if guarded {
+		u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(b.Assignee), b.Status, b.Revision
 	} else {
-		// Unguarded, a status write could undo a claim made since the read.
+		// With no guard, a status write could undo a concurrent claim.
 		u.Status = ""
-		if len(u.Add) == 0 {
-			return b, step, nil // requested already
-		}
 	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
-		if seen != "" && errors.Is(err, beads.ErrGuard) {
+		if guarded && errors.Is(err, beads.ErrGuard) {
 			return b, 0, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
 		}
 		return nil, 0, err

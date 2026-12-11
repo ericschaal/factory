@@ -51,6 +51,26 @@ func TestUpdateTextType(t *testing.T) {
 	}
 }
 
+func TestUpdateRevisionGuard(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bd")
+	script := `#!/bin/sh
+if [ "$*" = "update t-x --if-status open --if-revision 7807276303063335893 --status open --add-label checked" ]; then
+	exit 13
+fi
+printf '%s\n' "$*"
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := (&Client{Bin: bin}).Update(t.Context(), "t-x", "", Update{
+		IfStatus: StatusOpen, IfRevision: "7807276303063335893", Add: []string{"checked"},
+	})
+	if !errors.Is(err, ErrGuard) {
+		t.Fatalf("Update with stale revision = %v, want ErrGuard", err)
+	}
+}
+
 // TestShowNotFound runs Show on a stand-in bd that replays recorded output.
 // testdata/show-not-found.json is the stdout of `bd show <unknown id> --json`
 // at bd v1.3.4, which exits 1.
@@ -103,6 +123,9 @@ func TestShowDeps(t *testing.T) {
 	b, err := (&Client{Bin: bin}).Show(t.Context(), "t-zir")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if b.Revision != "7807276303063335893" {
+		t.Errorf("Show revision = %q, want recorded revision", b.Revision)
 	}
 	if want := []Dep{{DependsOn: "t-z4r", Type: "blocks"}}; !slices.Equal(b.Dependencies, want) {
 		t.Errorf("Show dependencies = %+v, want %+v", b.Dependencies, want)

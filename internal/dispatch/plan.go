@@ -290,9 +290,9 @@ func requestQueue(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State)
 	if err != nil {
 		return "", fmt.Errorf("%s cannot be queued: %w", b.ID, err)
 	}
-	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), b.Status, b.Revision
 	if err := r.BD.Update(ctx, b.ID, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", b.ID)
+		return "", fmt.Errorf("%s: %w; queue request was skipped", b.ID, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
@@ -339,9 +339,9 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s cannot be approved: %w", id, err)
 	}
-	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), b.Status, b.Revision
 	if err := r.BD.Update(ctx, id, "", u); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed while it was being approved; nothing was written, try again", id)
+		return "", fmt.Errorf("%s: %w; approval was skipped", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
@@ -401,7 +401,7 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 	if !slices.Contains(u.Add, stage) {
 		return "", fmt.Errorf("%s cannot be queued: the move gives it %v, not %s", id, u.Add, stage)
 	}
-	u.IfAssignee, u.IfStatus = beads.Ptr(""), b.Status
+	u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(""), b.Status, b.Revision
 	if branch := b.Adopts(); branch != "" {
 		pr, err := adopt(ctx, r, branch, b.ID, b.Title, b.Description, b.AcceptanceCriteria)
 		if errors.Is(err, errPRNotOpen) {
@@ -413,7 +413,7 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 		w.Handoff = "the lead queued it; adopted branch " + branch
 	}
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
-		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", id)
+		return "", fmt.Errorf("%s: %w; bead was not queued", id, pipeline.ErrStale)
 	} else if err != nil {
 		return "", err
 	}
