@@ -191,6 +191,7 @@ func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text 
 		return fmt.Errorf("could not record your answer, so it still waits for you: %w", err)
 	}
 	if err := r.BD.Update(ctx, b.ID, "", u); err != nil {
+		_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.AnswerVoided})
 		if errors.Is(err, beads.ErrGuard) {
 			return errors.New("not waiting on you any more: answered already?")
 		}

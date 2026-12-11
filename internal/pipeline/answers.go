@@ -32,6 +32,10 @@ func AnswerHistory(evs []events.Event) []contract.LeadAnswer {
 			}
 			out = append(out, contract.LeadAnswer{At: e.Time, Text: text, Question: question})
 			question = ""
+		case events.AnswerVoided:
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
 		}
 	}
 	return out
