@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 )
 
 type httpBeads struct {
@@ -355,13 +356,13 @@ func TestBDReadServerMatchesCLI(t *testing.T) {
 	server := startBDServer(t, repo)
 	cli := &beads.Client{Dir: repo}
 
-	first, err := cli.File(t.Context(), "eric", beads.Spec{
+	first, err := cli.File(t.Context(), "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "First", Description: "Full planning text", Type: "task", Labels: []string{"parity"}, Priority: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := cli.File(t.Context(), "eric", beads.Spec{Title: "Second", Type: "task", Priority: 2})
+	second, err := cli.File(t.Context(), "eric", beads.Spec{Source: beadtype.Planned, Title: "Second", Type: "task", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

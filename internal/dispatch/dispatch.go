@@ -171,7 +171,7 @@ const (
 	MaxReviewRounds = 6               // review rounds on one PR before the bead goes to the lead
 	LimitProbe      = time.Hour       // retry after a usage limit with no reset time
 	LimitCheck      = 5 * time.Minute // probe a provider at its usage limit for an early reset
-	actorDispatcher = "factory-dispatcher"
+	actorDispatcher = pipeline.ActorDispatcher
 )
 
 // Dispatcher runs the loop.

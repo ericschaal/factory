@@ -351,13 +351,13 @@ func TestRoundFingerprint(t *testing.T) {
 	shaped := b("a", "A, shaped", beadtype.Ready, Refined, "size:s")
 	ratedNow := b("r", "Rated", UrgentYes)
 	updated := beadtype.Bead{ID: "u", Title: "Later, sharper", Status: beadtype.StatusDeferred, Labels: []string{"size:m"}}
-	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine}
+	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{beadtype.SourceLabel(beadtype.Refine)}}
 	writes := []RoundWrite{
 		{ID: "a", Text: &beadtype.Spec{Title: "A, shaped"}, Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined, "size:s"}},
 		{ID: "d", Status: beadtype.StatusClosed}, // not listed after
 		{ID: "r", Add: []string{UrgentYes}},
 		{ID: "u", Text: &beadtype.Spec{Title: "Later, sharper"}, Add: []string{"size:m"}},
-		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Source: beadtype.Refine, Title: "Idea", Status: beadtype.StatusDeferred}},
 	}
 	ownAfter := []beadtype.Bead{shaped, lead, ratedNow, updated, idea}
 	retitled := func(x beadtype.Bead, title string) beadtype.Bead { x.Title = title; return x }
@@ -408,12 +408,12 @@ func TestRefineRoundsSettle(t *testing.T) {
 	after := []beadtype.Bead{
 		{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready, Refined}},
 		{ID: "b", Title: "B", Status: beadtype.StatusOpen, Priority: 3, Labels: []string{UrgentYes}},
-		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{UrgentNo}},
+		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{UrgentNo, beadtype.SourceLabel(beadtype.Refine)}},
 	}
 	writes := []RoundWrite{
 		{ID: "a", Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined}},
 		{ID: "b", Add: []string{UrgentYes}},
-		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{UrgentNo}}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Source: beadtype.Refine, Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{UrgentNo}}},
 	}
 	// The ticks after it: code recomputes the priorities, then a joins the
 	// queue.

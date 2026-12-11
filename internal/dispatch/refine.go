@@ -11,6 +11,7 @@ import (
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
@@ -304,7 +305,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 		}
 	}
 	for _, idea := range out.Ideas {
-		spec := beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
+		spec := beads.Spec{Source: beadtype.Refine, Title: idea.Title, Type: idea.Type, Description: idea.Description,
 			Priority: pipeline.Level(idea.Urgent == "yes", idea.Type == "bug", idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
 			Labels: ideaLabels(idea.Rating)}
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, spec)
@@ -424,7 +425,7 @@ func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable b
 	if rs := m.Spec; rs != nil {
 		// The priority stays until the next tick computes it from the rating.
 		text = &beads.Text{Title: rs.Title, Description: rs.Description, Acceptance: rs.Acceptance(), Design: rs.Design, Priority: cur.Priority}
-		if cur.Has(pipeline.RetroLabel) {
+		if pipeline.SourceOf(cur) == beadtype.Retro {
 			text.Description = pipeline.KeepRetroTrail(cur.Description, rs.Description)
 		}
 		spec = &beads.Bead{Title: text.Title, Description: text.Description, AcceptanceCriteria: text.Acceptance, Design: text.Design}

@@ -204,7 +204,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **The factory looks back at itself, if asked.** With `retro = true` in
   the config and the factory's own checkout registered, a daily retro
   reads every repo's event log for friction that recurs and files it as
-  beads in the factory's backlog, labelled `retro` and not ready, so
+  beads with the retro as their source in the factory's backlog, where
   refinement shapes, rates and queues them like any other bead
   ([internal/dispatch/retro.go](../internal/dispatch/retro.go)). The
   [retro skill](../plugin/skills/retro/SKILL.md) is a process engineer's kaizen: it
