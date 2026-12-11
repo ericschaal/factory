@@ -121,8 +121,8 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 			return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 		}
 		// Past the budget, a round that fixed an item still makes progress.
-		ask := fmt.Sprintf("Review round %d reached the cap of %d rounds and still has open items.", in.Round, in.LastRound)
-		if in.Round < in.LastRound {
+		ask := fmt.Sprintf("Review round %d reached the cap of %d rounds and still has open items.", in.Round, in.Cap())
+		if in.Round < in.Cap() {
 			if slices.ContainsFunc(r.Earlier, func(e contract.EarlierCheck) bool { return e.Fixed }) {
 				return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 			}

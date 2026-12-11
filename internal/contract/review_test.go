@@ -292,14 +292,18 @@ func TestReviewBriefRound(t *testing.T) {
 	cases := []struct {
 		name  string
 		round int
+		cap   int // 0 for an input saved before last_round existed
 		want  string
 	}{
-		{"first round", 1, "- Round 1 of 6.\n"},
-		{"past the budget", 4, "- Round 4 of 6.\n"},
+		{"first round", 1, 6, "- Round 1 of 6.\n"},
+		{"past the budget", 4, 6, "- Round 4 of 6.\n"},
+		{"saved input without a cap", 3, 0, "- Round 3 of 3.\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if brief := input(c.round).Brief(); !strings.Contains(brief, c.want) {
+			in := input(c.round)
+			in.LastRound = c.cap
+			if brief := in.Brief(); !strings.Contains(brief, c.want) {
 				t.Errorf("brief lacks %q:\n%s", c.want, brief)
 			}
 		})

@@ -115,6 +115,37 @@ func TestReviewBudgetAfterAnswer(t *testing.T) {
 	}
 }
 
+// Rounds that each fix an earlier item reach the cap before the lead hears
+// of them: every round's record goes into the next round's history.
+func TestReviewRoundsThatFix(t *testing.T) {
+	impl := rec(t0, "run: i", "skill: implement-bead")
+	var h []Event
+	for round := 1; round <= 6; round++ {
+		rh := Reviews(fold(h...), prURL, 3)
+		if rh.Round != round {
+			t.Fatalf("round %d, want %d", rh.Round, round)
+		}
+		in := contract.ReviewInput{Round: rh.Round, MaxRounds: rh.MaxRounds, LastRound: rh.LastRound, Earlier: rh.Earlier, NextItem: rh.NextItem}
+		// The review fixes the oldest open item and raises a new one.
+		r := contract.Review{Verdict: "changes", Changes: []contract.Change{{Kind: "bug", Problem: fmt.Sprint("p", round), Fix: "f"}}}
+		for i, it := range in.Earlier {
+			r.Earlier = append(r.Earlier, contract.EarlierCheck{N: it.N, Fixed: i == 0})
+		}
+		if round > 1 && len(r.Earlier) == 0 {
+			t.Fatalf("round %d has no open item to fix", round)
+		}
+		rr, act := DecideReview(in, r)
+		want := "Move:stage:changes"
+		if round == 6 {
+			want = "Escalate"
+		}
+		if describe(act) != want {
+			t.Fatalf("round %d of %d (cap %d): %s, want %s", rh.Round, rh.MaxRounds, rh.LastRound, describe(act), want)
+		}
+		h = append(h, reviewRec(fmt.Sprint(round), fmt.Sprint("h", round), rr), impl)
+	}
+}
+
 func TestLeadAnswer(t *testing.T) {
 	lead := answer
 	h := hist(
@@ -159,23 +190,27 @@ func TestDecideReview(t *testing.T) {
 	past := []struct {
 		name   string
 		round  int
+		cap    int
 		answer string
 		review contract.Review
 		ask    string // "" for a move to changes
 	}{
-		{"budgeted round with a fix goes to the author", 3, "", changes, ""},
-		{"budgeted round without a fix asks", 3, "", stuck, "Review round 3 fixed none of the earlier items"},
-		{"round 5 with a fix goes to the author", 5, "", changes, ""},
-		{"cap asks even with a fix", 6, "", changes, "Review round 6 reached the cap of 6 rounds"},
-		{"past the cap asks", 7, "", changes, "Review round 7 reached the cap of 6 rounds"},
+		{"budgeted round with a fix goes to the author", 3, 6, "", changes, ""},
+		{"budgeted round without a fix asks", 3, 6, "", stuck, "Review round 3 fixed none of the earlier items"},
+		{"round 5 with a fix goes to the author", 5, 6, "", changes, ""},
+		{"cap asks even with a fix", 6, 6, "", changes, "Review round 6 reached the cap of 6 rounds"},
+		{"past the cap asks", 7, 6, "", changes, "Review round 7 reached the cap of 6 rounds"},
 		// The lead answered the limit escalation: the items go to the author.
-		{"answer without a fix", 3, "Go on, one more round.", stuck, ""},
-		{"answer at the cap", 6, "Go on, one more round.", stuck, ""},
+		{"answer without a fix", 3, 6, "Go on, one more round.", stuck, ""},
+		{"answer at the cap", 6, 6, "Go on, one more round.", stuck, ""},
+		// A review input saved before last_round existed: its cap is the
+		// budget, as it was then.
+		{"saved input without a cap", 3, 0, "", changes, "Review round 3 reached the cap of 3 rounds"},
 	}
 	for _, c := range past {
 		t.Run(c.name, func(t *testing.T) {
 			in := in
-			in.Round, in.MaxRounds, in.LastRound, in.Answer = c.round, 3, 6, c.answer
+			in.Round, in.MaxRounds, in.LastRound, in.Answer = c.round, 3, c.cap, c.answer
 			rr, act := DecideReview(in, c.review)
 			if c.ask == "" {
 				if describe(act) != "Move:stage:changes" || rr.Verdict != "changes" || rr.Question != nil {

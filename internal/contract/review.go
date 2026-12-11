@@ -357,6 +357,15 @@ func (rr ReviewRecord) Body(in ReviewInput, marker string) string {
 	return b.String()
 }
 
+// Cap is the hard cap on rounds. An input saved before last_round existed
+// has none, and its cap is the budget, as it was then.
+func (in ReviewInput) Cap() int {
+	if in.LastRound == 0 {
+		return in.MaxRounds
+	}
+	return in.LastRound
+}
+
 // anchored reports whether the review follows an earlier one: a later round,
 // or a re-review after a merge or escalate verdict, which spends no round.
 func (in ReviewInput) anchored() bool {
@@ -369,7 +378,7 @@ func (in ReviewInput) anchored() bool {
 func (in ReviewInput) Brief() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review brief: %s — %s\n\n", in.Bead.ID, in.Bead.Title)
-	fmt.Fprintf(&b, "- Round %d of %d.\n", in.Round, in.LastRound)
+	fmt.Fprintf(&b, "- Round %d of %d.\n", in.Round, in.Cap())
 	if in.Bead.Type != "" {
 		fmt.Fprintf(&b, "- Bead type: %s.\n", in.Bead.Type)
 	}
