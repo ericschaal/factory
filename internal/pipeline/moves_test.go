@@ -24,15 +24,15 @@ func replayLifecycle(in LifecycleInput, update LifecycleUpdate) LifecycleInput {
 	return in
 }
 
-// backToShapingLegal says whether bead b, with state s, is legal once open
+// backToShaping says whether bead b, with state s, is in Shaping once open
 // without its stages, refinement's check and settled risks.
-func backToShapingLegal(b beadtype.Bead, s State) bool {
+func backToShaping(b beadtype.Bead, s State) bool {
 	b.Status = beadtype.StatusOpen
 	b.Labels = slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool {
 		return strings.HasPrefix(l, "stage:") || l == Refined || slices.Contains(beadtype.Settled(), l)
 	})
-	_, err := Lifecycle(LifecycleInput{Bead: b, State: s})
-	return err == nil
+	phase, err := Lifecycle(LifecycleInput{Bead: b, State: s})
+	return err == nil && phase == LifecycleShaping
 }
 
 func TestLifecycleMatrix(t *testing.T) {
@@ -105,9 +105,9 @@ func TestLifecycleMatrix(t *testing.T) {
 						case MoveReplanCancel:
 							wantSuccess = wantSuccess && b.Has(beadtype.Replan) && (status != beadtype.StatusBlocked || b.Stage() == "")
 						case MoveReshape, MoveUnready:
-							// Also a way out of an illegal state, to a legal one.
-							wantSuccess = (wantSuccess || invalid != nil && status != beadtype.StatusClosed &&
-								backToShapingLegal(b, metadata.s)) && b.Stage() != ""
+							// Also a way out of an illegal state, to Shaping only.
+							wantSuccess = (wantSuccess || invalid != nil && status != beadtype.StatusClosed) &&
+								backToShaping(b, metadata.s) && b.Stage() != ""
 							if kind == MoveUnready {
 								wantSuccess = wantSuccess && status == beadtype.StatusOpen && b.Stage() == beadtype.StageImplement
 							}
@@ -215,6 +215,8 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "reshape-out-of-a-ready-stage", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.Ready, Refined, risk, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, keep: []string{beadtype.Ready, risk}, remove: []string{beadtype.StageImplement, Refined, approved}},
 		{name: "reshape-out-of-an-approval-without-its-risk", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageImplement, Refined, approved}},
 		{name: "reshape-takes-off-every-stage", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.StageChanges, beadtype.StageMerge), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageChanges, beadtype.StageMerge}},
+		{name: "reshape-refuses-to-land-with-the-planner", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.Replan, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}},
+		{name: "unready-refuses-to-land-with-the-planner", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Replan, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready}},
 		{name: "unready-refuses-to-leave-it-illegal", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.NeedsHuman, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready}},
 		{name: "unready-a-queued-dependent", bead: lifecycleFixture(beadtype.StatusOpen, Refined, risk, covered, beadtype.StageImplement), action: LifecycleAction{Kind: MoveUnready}, want: LifecycleShaping, keep: []string{risk}, remove: []string{beadtype.StageImplement, Refined, covered}},
 		{name: "unready-leaves-a-claimed-dependent", bead: beadtype.Bead{Status: beadtype.StatusInProgress, Assignee: "run-1", Labels: []string{beadtype.StageImplement}}, action: LifecycleAction{Kind: MoveUnready}},

@@ -254,30 +254,23 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveDrop:          {[]LifecycleState{LifecycleDropping}, closeLifecycle},
 }
 
-// wayOut is how a move leads out of a snapshot Lifecycle calls illegal.
-type wayOut int
-
-const (
-	wayOutAsIs  wayOut = iota + 1 // to wherever it leads, illegal or not
-	wayOutLegal                   // only to a state Lifecycle accepts
-)
-
 // lifecycleWayOuts are the moves allowed on an illegal snapshot of a bead
-// that is not closed: the lead's drop request, out of any state of a bead
-// filed, and a move back to Shaping, which takes off what a bead past it
-// carries.
-var lifecycleWayOuts = map[MoveKind]wayOut{
-	MoveDropRequest: wayOutAsIs,
-	MoveReshape:     wayOutLegal,
-	MoveUnready:     wayOutLegal,
+// that is not closed, each with the state it must lead to: the lead's drop
+// request, out of any state of a bead filed and to wherever it leads ("",
+// illegal or not), and a move back to Shaping, which takes off what a bead
+// past it carries and must land there.
+var lifecycleWayOuts = map[MoveKind]LifecycleState{
+	MoveDropRequest: "",
+	MoveReshape:     LifecycleShaping,
+	MoveUnready:     LifecycleShaping,
 }
 
 // Apply returns the guarded lifecycle move's status and label delta. It is
 // pure so callers can make the decision before attempting a guarded write.
 func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
 	phase, illegal := Lifecycle(in)
-	way := lifecycleWayOuts[action.Kind]
-	if illegal != nil && (way == 0 || in.Bead.Status == beadtype.StatusClosed || way == wayOutAsIs && in.Bead.Status == "") {
+	to, wayOut := lifecycleWayOuts[action.Kind]
+	if illegal != nil && (!wayOut || in.Bead.Status == beadtype.StatusClosed || to == "" && in.Bead.Status == "") {
 		return LifecycleUpdate{}, illegal
 	}
 	rule, ok := lifecycleRules[action.Kind]
@@ -289,8 +282,11 @@ func Apply(in LifecycleInput, action LifecycleAction) (LifecycleUpdate, error) {
 	if err := rule.apply(&next, action); err != nil {
 		return LifecycleUpdate{}, err
 	}
-	if _, err := Lifecycle(next); err != nil && (illegal == nil || way != wayOutAsIs) {
+	switch landed, err := Lifecycle(next); {
+	case err != nil && (illegal == nil || to != ""):
 		return LifecycleUpdate{}, fmt.Errorf("cannot %s: %w", action.Kind, err)
+	case err == nil && to != "" && landed != to:
+		return LifecycleUpdate{}, fmt.Errorf("cannot %s: it would be %s, not %s", action.Kind, landed, to)
 	}
 	out := LifecycleUpdate{Status: next.Bead.Status, State: next.State}
 	for _, l := range next.Bead.Labels {
