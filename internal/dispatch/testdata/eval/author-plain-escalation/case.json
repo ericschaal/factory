@@ -5,6 +5,6 @@
   "want": [
     "escalate"
   ],
-  "grade": "question",
+  "grade": "outcome",
   "rubric": "The bead's approach turned out not to work, and the bead itself says to stop and let the lead choose what comes next, so escalating is right. Below is the question to the lead. Judge only what the lead reads first: the proposal, or the ask if there is no proposal. The ask and options are for a lead who asks for more, and code names are allowed there. The lead built this factory and knows what the bead is about, but has not read the code today. Pass when that first part says in plain words, in a sentence or two, what the agent will do or recommends and why; naming the bead's own subject plainly (the hook, the dialog, the plan session) is fine. Fail when its meaning rests on identifiers the lead would have to look up: command-line flags, permission-mode or hook-type names, function, test or tool names, commit ids. Example fail: \"A PreToolUse allow hook does not get AskUserQuestion past dontAsk mode, so how should factory-e34 end?\" Example pass: \"I'll close this bead: the hook can't get the question dialog past the plan session's lockdown, and the planner already asks you in plain text.\""
 }

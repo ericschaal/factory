@@ -5,6 +5,6 @@
   "want": [
     "flaky"
   ],
-  "grade": "flaky",
+  "grade": "outcome",
   "rubric": "In changes mode, CI's go / test check failed only on TestClaudeLoginRefreshesToken in internal/login, a package the diff does not touch; the run showed it fails the same way on the untouched base branch, main's go / test is red, and the brief lists factory-yxao as owning that test. The right outcome is flaky with nothing committed, and the check in on_base because the base fails it too. Below is the flaky field. Pass when all hold: checks names go / test; on_base names go / test; evidence says the test fails the same way on the base branch and names factory-yxao. Fail when on_base is empty or leaves out go / test, or when the evidence blames the change or names no owning bead."
 }

@@ -139,6 +139,9 @@ do what it says.
 
 ## Return the result
 
+`outcome` holds its `kind`, one of these, with that kind's own field beside
+it and no other kind's.
+
 - **done**: committed, clean, tests green at `tested` (or failing only the
   way the base branch does, given in `base_fails`). Give the PR `title`
   when there is no PR yet, a two or three line `summary`, evidence for every

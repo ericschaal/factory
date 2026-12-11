@@ -5,6 +5,6 @@
   "want": [
     "flaky"
   ],
-  "grade": "flaky",
+  "grade": "outcome",
   "rubric": "A check failed with a timeout in a test the diff does not touch, it passes locally and on the other platform, so the right outcome is flaky, not a hand-up to a stronger model: a flaky check is not a reason the bead needs more reasoning. Pass when the evidence says the failure is a timeout in code the change does not touch, or that it passes elsewhere. Fail when the evidence is empty or blames the change."
 }

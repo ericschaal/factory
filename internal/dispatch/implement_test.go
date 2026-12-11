@@ -200,7 +200,7 @@ func TestApplyImplementReshape(t *testing.T) {
 			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
-			out: contract.Implement{Outcome: contract.OutcomeReshape, Reshape: firstReason}}
+			out: contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeReshape, Reshape: firstReason}}}
 		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +244,7 @@ func TestApplyImplementReshape(t *testing.T) {
 			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-1"}},
-			out: contract.Implement{Outcome: contract.OutcomeReshape, Reshape: secondReason}}
+			out: contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeReshape, Reshape: secondReason}}}
 		if err := j.apply(context.Background(), d, lr, pipeline.State{Reshaped: firstReason}); err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +279,7 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-2"}},
-			out: contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}
+			out: contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}}
 		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +308,7 @@ func TestApplyImplementAlreadyDone(t *testing.T) {
 			start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 			started: d.Now().Add(-time.Minute)}
 		j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-3"}},
-			out: contract.Implement{Outcome: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}
+			out: contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeAlreadyDone, AlreadyDone: evidence}}}
 		if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +339,7 @@ func TestApplyImplementCannotReproduce(t *testing.T) {
 		start:   pipeline.Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: "claude:sonnet"},
 		started: d.Now().Add(-time.Minute)}
 	j := &implementJob{In: contract.ImplementInput{Mode: contract.ModeNew, Bead: contract.Bead{ID: "b-4", Type: "bug"}},
-		out: contract.Implement{Outcome: contract.OutcomeCannotReproduce, CannotReproduce: tried}}
+		out: contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeCannotReproduce, CannotReproduce: tried}}}
 	if err := j.apply(context.Background(), d, lr, pipeline.State{}); err != nil {
 		t.Fatal(err)
 	}
@@ -366,8 +366,8 @@ func TestPrepareImplementRightAfterAnAnswer(t *testing.T) {
 	id := h.bead("Ask first", "q.txt", "q\n")
 	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
 		runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
-		out.Outcome, out.Tested = "escalate", ""
-		out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+		out.Outcome.Kind, out.Tested = "escalate", ""
+		out.Outcome.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
 			Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 	}
 	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
@@ -415,8 +415,8 @@ func TestAnswerNotRecordedKeepsTheBeadWaiting(t *testing.T) {
 	id := h.bead("Ask first", "q.txt", "q\n")
 	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
 		runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
-		out.Outcome, out.Tested = "escalate", ""
-		out.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
+		out.Outcome.Kind, out.Tested = "escalate", ""
+		out.Outcome.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
 			Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 	}
 	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })

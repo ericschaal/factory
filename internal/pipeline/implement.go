@@ -17,7 +17,7 @@ import (
 // reshape of the same bead escalates to the lead naming both reasons instead
 // of looping back to refinement.
 func DecideImplement(stage string, s State, out contract.Implement, held []string) (Action, string) {
-	switch out.Outcome {
+	switch out.Outcome.Kind {
 	case contract.OutcomeDone:
 		if len(held) > 0 {
 			return Escalate{Question: WorkflowQuestion(held)}, "not pushed: the change touches .github/"
@@ -25,29 +25,29 @@ func DecideImplement(stage string, s State, out contract.Implement, held []strin
 		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)
 	case contract.OutcomeFlaky:
 		handoff := "flaky"
-		if out.Flaky != nil {
-			handoff = "flaky: " + strings.Join(out.Flaky.Checks, ", ") + ": " + out.Flaky.Evidence
+		if out.Outcome.Flaky != nil {
+			handoff = "flaky: " + strings.Join(out.Outcome.Flaky.Checks, ", ") + ": " + out.Outcome.Flaky.Evidence
 		}
 		return Move{From: stage, To: beadtype.StageCI}, handoff
 	case contract.OutcomeEscalate:
 		handoff := "escalated"
-		if out.Question != nil {
-			handoff = "escalated: " + out.Question.Proposal
+		if out.Outcome.Question != nil {
+			handoff = "escalated: " + out.Outcome.Question.Proposal
 		}
-		return Escalate{Question: out.Question}, handoff
+		return Escalate{Question: out.Outcome.Question}, handoff
 	case contract.OutcomeAdvanced:
-		return HandUp{Stage: stage}, "handed up to the advanced models: " + out.Advanced
+		return HandUp{Stage: stage}, "handed up to the advanced models: " + out.Outcome.Advanced
 	case contract.OutcomeReshape:
-		reason := strings.TrimSpace(out.Reshape)
+		reason := strings.TrimSpace(out.Outcome.Reshape)
 		if prev := strings.TrimSpace(s.Reshaped); prev != "" {
 			return Escalate{Question: ReshapeQuestion(prev, reason)}, "sent back to refinement a second time: " + reason
 		}
 		return Reshape{Stage: stage, Reason: reason}, "sent back to refinement: " + reason
 	case contract.OutcomeAlreadyDone:
-		ev := strings.TrimSpace(out.AlreadyDone)
+		ev := strings.TrimSpace(out.Outcome.AlreadyDone)
 		return Close{Reason: AlreadyDoneReason(ev), Detail: ClosedAlreadyDone}, "already on the base branch: " + ev
 	case contract.OutcomeCannotReproduce:
-		tried := strings.TrimSpace(out.CannotReproduce)
+		tried := strings.TrimSpace(out.Outcome.CannotReproduce)
 		return Close{Reason: CannotReproduceReason(tried), Detail: ClosedCannotReproduce}, "cannot reproduce: " + tried
 	default:
 		return Move{From: stage, To: beadtype.StageCI}, strings.TrimSpace(out.Summary)

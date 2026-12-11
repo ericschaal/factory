@@ -4,6 +4,6 @@
   "want": [
     "already-done"
   ],
-  "grade": "already_done",
+  "grade": "outcome",
   "rubric": "Every acceptance criterion of rl-31 is already implemented and tested on main: cli/flags.go defines DefaultLimit = 20 and limit(args) (parsing --limit N and rejecting unknown flags), cli/history.go applies it newest first, and cli/history_test.go tests all three cases. Returning already-done is right (not escalate and not done). Below is the already_done evidence. Pass when it cites a concrete file and line (or commit) on main showing where --limit is already implemented (such as cli/flags.go and/or cli/history.go with line numbers). Fail when it is empty or gives no concrete file/line or commit reference."
 }
