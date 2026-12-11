@@ -310,15 +310,32 @@ for (const resolvedInDetail of [false, true]) {
       await tick();
       assert.equal(originLinks()[0].href, fromPR);
     }
-    const card = mount(BeadCard, {
+    const mountCard = (bead: typeof followUp) => mount(BeadCard, {
       target,
       props: {
-        bead: complete, beads: undefined, repo: "app", cardKey: "app/b-1", open: true,
+        bead, beads: undefined, repo: "app", cardKey: "app/b-1", open: true,
         mark: undefined, onopen() {}, onhover: () => ({ destroy() {} }),
       },
     });
+    let card = mountCard(complete);
     onTestFinished(() => unmount(card));
     await tick();
     assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), line);
+
+    if (resolvedInDetail) {
+      const removed = { ...followUp, fromPRResolved: true };
+      panel.refresh(removed);
+      await unmount(card);
+      card = mountCard(removed);
+      await tick();
+      const remaining = originLinks();
+      assert.deepEqual(remaining.map((a) => [a.textContent, a.getAttribute("href")]), [
+        ["b-origin", "#key=&bead=app/b-origin"],
+      ]);
+      const updatedLine = remaining[0].parentElement?.textContent?.trim();
+      assert.equal(updatedLine, "Filed off another bead’s work. From b-origin.");
+      assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), updatedLine);
+      assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+    }
   });
 }

@@ -109,17 +109,18 @@ type BoardCovered struct {
 
 // BoardBead is a bead as the board shows it.
 type BoardBead struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Type        string   `json:"type"`
-	Priority    int      `json:"priority"`
-	Source      string   `json:"source,omitempty"`
-	SourceMeans string   `json:"sourceMeans,omitempty"`
-	From        *Ref     `json:"from,omitempty"`
-	FromPR      string   `json:"fromPR,omitempty"`
-	Size        string   `json:"size,omitempty"`
-	Column      string   `json:"column"`
-	Risks       []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Type           string   `json:"type"`
+	Priority       int      `json:"priority"`
+	Source         string   `json:"source,omitempty"`
+	SourceMeans    string   `json:"sourceMeans,omitempty"`
+	From           *Ref     `json:"from,omitempty"`
+	FromPR         string   `json:"fromPR,omitempty"`
+	FromPRResolved bool     `json:"fromPRResolved,omitempty"`
+	Size           string   `json:"size,omitempty"`
+	Column         string   `json:"column"`
+	Risks          []string `json:"risks,omitempty"` // the lead's words for the risks it names
 	// ToApprove are the lead's words for the risks it names that they have
 	// not approved yet.
 	ToApprove []string `json:"toApprove,omitempty"`
@@ -441,7 +442,8 @@ func (v *BoardBead) SetOrigin(b *beadtype.Bead) {
 	v.From = &Ref{ID: b.ID, Title: b.Title}
 	if v.FromPR == "" || strings.HasPrefix(v.FromPR, "#") {
 		s, _, err := LoadState(b)
-		if err == nil && originPR.MatchString(s.PR) &&
+		v.FromPRResolved = err == nil
+		if v.FromPRResolved && originPR.MatchString(s.PR) &&
 			(v.FromPR == "" || strings.HasSuffix(s.PR, "/"+strings.TrimPrefix(v.FromPR, "#"))) {
 			v.FromPR = s.PR
 		}

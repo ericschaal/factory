@@ -248,6 +248,14 @@ func TestShowNotFoundRealBD(t *testing.T) {
 	if want := []Dep{{DependsOn: id, Type: "blocks"}}; !slices.Equal(b.Dependencies, want) {
 		t.Errorf("Show dependencies = %+v, want %+v", b.Dependencies, want)
 	}
+	batch, err := c.ShowMany(t.Context(), id, dep)
+	if err != nil || len(batch) != 2 || batch[0].ID != id || batch[1].ID != dep {
+		t.Fatalf("ShowMany = %+v, %v, want %s and %s", batch, err, id, dep)
+	}
+	lastTouched, err := os.ReadFile(filepath.Join(dir, ".beads", "last-touched"))
+	if err != nil || strings.TrimSpace(string(lastTouched)) != dep {
+		t.Errorf("last-touched after ShowMany = %q, %v, want %s from Show", lastTouched, err, dep)
+	}
 }
 
 func TestBlockOn(t *testing.T) {

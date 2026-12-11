@@ -972,3 +972,27 @@ func TestFlakyFollowUpOriginPR(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardOriginPRResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		origin   []beadtype.Bead
+		resolved bool
+	}{
+		{name: "missing origin"},
+		{name: "origin has no recorded PR", origin: []beadtype.Bead{{ID: "origin"}}, resolved: true},
+		{
+			name:   "unreadable origin metadata",
+			origin: []beadtype.Bead{{ID: "origin", Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":99}`)}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cards := []BoardBead{{ID: "follow-up", From: &Ref{ID: "origin"}}}
+			got := BoardDeps(cards, tc.origin)[0]
+			if got.FromPR != "" || got.FromPRResolved != tc.resolved {
+				t.Errorf("origin PR = %q, resolved = %v, want empty PR and resolved = %v",
+					got.FromPR, got.FromPRResolved, tc.resolved)
+			}
+		})
+	}
+}

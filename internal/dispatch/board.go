@@ -94,10 +94,7 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 		}
 	}
 
-	var extras []beads.Bead
-	if len(lookup) > 0 {
-		extras, _ = b.BD.ShowMany(ctx, slices.Sorted(maps.Keys(lookup))...)
-	}
+	extras := b.readProvenance(ctx, slices.Sorted(maps.Keys(lookup)))
 	byID := make(map[string]*beads.Bead, len(extras))
 	for i := range extras {
 		byID[extras[i].ID] = &extras[i]
@@ -122,6 +119,18 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 		out = append(out, v)
 	}
 	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all), all)
+}
+
+func (b boardRepo) readProvenance(ctx context.Context, ids []string) []beads.Bead {
+	if len(ids) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	found, err := b.BD.ShowMany(ctx, ids...)
+	if err == nil || len(ids) == 1 {
+		return found
+	}
+	mid := len(ids) / 2
+	return append(b.readProvenance(ctx, ids[:mid]), b.readProvenance(ctx, ids[mid:])...)
 }
 
 func (b boardRepo) AnswerGoal(ctx context.Context, id string, done bool) (string, error) {
@@ -229,6 +238,7 @@ func (b boardRepo) readOrigin(ctx context.Context, card, seen *pipeline.BoardBea
 		card.From = seen.From
 		if card.FromPR == "" || (strings.HasPrefix(card.FromPR, "#") && strings.HasSuffix(seen.FromPR, "/"+card.FromPR[1:])) {
 			card.FromPR = seen.FromPR
+			card.FromPRResolved = seen.FromPRResolved
 		}
 	default:
 		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == id })

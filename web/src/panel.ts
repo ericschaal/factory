@@ -66,7 +66,7 @@ export function provenance(d: Detail, onBoard: Bead | undefined, boardNewer: boo
     source: onBoard.source,
     sourceMeans: onBoard.sourceMeans,
     from: { id: onBoard.from.id, title: onBoard.from.title || d.from.title },
-    fromPR: !fromPR || matchingNumber ? d.fromPR : fromPR,
+    fromPR: !onBoard.fromPRResolved && (!fromPR || matchingNumber) ? d.fromPR : fromPR,
   };
 }
 

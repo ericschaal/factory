@@ -655,7 +655,7 @@ esac
 	wantCalls := []string{
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
 		"list --json --brief -n 0 --status closed",
-		"show b-done-1 b-origin --json",
+		"show b-done-1 b-origin --json --readonly",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 	}
@@ -700,7 +700,7 @@ esac
 		var byID map[string]pipeline.BoardBead
 		callsFive, byID, _ = runRead(t, 5, 5)
 		wantFive := slices.Clone(wantCalls)
-		wantFive[2] = "show b-done-1 b-done-2 b-done-3 b-done-4 b-done-5 b-origin --json"
+		wantFive[2] = "show b-done-1 b-done-2 b-done-3 b-done-4 b-done-5 b-origin --json --readonly"
 		if !slices.Equal(callsFive, wantFive) {
 			t.Errorf("5-ready calls = %q, want %q", callsFive, wantFive)
 		}
@@ -717,6 +717,46 @@ esac
 	})
 	if len(callsOne) > 0 && len(callsFive) > 0 && len(callsFive) != len(callsOne) {
 		t.Errorf("5-ready calls = %q, want same as 1-ready (%q)", callsFive, callsOne)
+	}
+}
+
+func TestBoardRecoversProvenanceFromFailedBatch(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	script := `#!/bin/sh
+case "$*" in
+  "show broken good origin --json --readonly"|"show broken --json --readonly")
+    echo 'detail failed for broken' >&2
+    exit 1
+    ;;
+  "show good origin --json --readonly")
+    echo '[{"id":"good","description":"Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."},{"id":"origin","title":"Origin"}]'
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := boardRepo{&Repo{BD: &beads.Client{Dir: dir, Bin: bin}}}
+	now := time.Now()
+	all := []beads.Bead{
+		{ID: "broken", Status: beads.StatusClosed, UpdatedAt: now, Labels: []string{"source:follow-up"}},
+		{
+			ID: "good", Status: beads.StatusClosed, UpdatedAt: now,
+			Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "origin"}},
+		},
+	}
+	cards := b.boardBeads(t.Context(), all, now)
+	if len(cards) != 2 || cards[1].FromPR != "https://github.com/acme/project/pull/17" ||
+		cards[1].From == nil || cards[1].From.Title != "Origin" {
+		t.Fatalf("cards = %+v, want the good card's recorded PR and origin", cards)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := (boardRepo{}).readProvenance(ctx, []string{"good", "origin"}); len(got) != 0 {
+		t.Fatalf("canceled read = %+v", got)
 	}
 }
 

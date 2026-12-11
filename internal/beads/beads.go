@@ -95,7 +95,7 @@ var ErrNotFound = errors.New("no such bead")
 
 // Show returns one bead.
 func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
-	bs, err := c.ShowMany(ctx, id)
+	bs, err := c.show(ctx, []string{id})
 	if err != nil {
 		return nil, err
 	}
@@ -105,13 +105,18 @@ func (c *Client) Show(ctx context.Context, id string) (*Bead, error) {
 	return &bs[0], nil
 }
 
-// ShowMany returns the beads found for ids in one call.
+// ShowMany returns the beads found for ids without changing the last-touched bead.
 func (c *Client) ShowMany(ctx context.Context, ids ...string) ([]Bead, error) {
+	return c.show(ctx, ids, "--readonly")
+}
+
+func (c *Client) show(ctx context.Context, ids []string, flags ...string) ([]Bead, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	args := append([]string{"show"}, ids...)
-	out, err := c.bd(ctx, append(args, "--json")...)
+	args = append(args, "--json")
+	out, err := c.bd(ctx, append(args, flags...)...)
 	if err != nil && showNotFound(out) {
 		return nil, fmt.Errorf("bd show %s: %w", strings.Join(ids, " "), ErrNotFound)
 	}
