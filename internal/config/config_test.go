@@ -38,6 +38,12 @@ func TestModels(t *testing.T) {
 				return m
 			}()},
 		{"backend claude", "[models]\nbackend = \"claude\"\n", def},
+		{"an effort", "[models]\nreview = [\"claude:claude-opus-5-5@high\", \"codex:gpt-6.2-sol@xhigh\"]\n",
+			func() Models {
+				m := def
+				m.Review = ModelList{"claude:claude-opus-5-5@high", "codex:gpt-6.2-sol@xhigh"}
+				return m
+			}()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, err := readConfig(t, c.body)
@@ -59,6 +65,9 @@ func TestModelsRejected(t *testing.T) {
 		{"implement_advanced", "[models]\nimplement_advanced = \"claude-opus-5-5\"\n", "models.implement_advanced"},
 		{"implement_retry renamed", "[models]\nimplement_retry = \"claude:claude-opus-5-5\"\n", "unknown key models.implement_retry"},
 		{"empty list", "[models]\nimplement = []\n", "models.implement"},
+		{"an effort the provider does not take", "[models]\nreview = \"codex:gpt-6.2-sol@minimal\"\n", "codex takes the efforts"},
+		{"an effort on a provider with none", "[models]\nimplement = \"agy:gemini-4-neon@high\"\n", "agy takes none"},
+		{"an empty effort", "[models]\nplan = \"claude:claude-opus-5-5@\"\n", "claude takes the efforts"},
 		{"another backend", "[models]\nbackend = \"codex\"\n", "models.backend"},
 		{"empty backend", "[models]\nbackend = \"\"\n", "models.backend"},
 	} {

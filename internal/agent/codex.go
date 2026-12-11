@@ -49,6 +49,7 @@ func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
 func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
 		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`}
+	args = append(args, codexEffort(s)...)
 	for _, d := range s.AddDirs {
 		args = append(args, "--add-dir", d)
 	}
@@ -60,6 +61,15 @@ func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 		args = append(args, "resume", s.SessionID)
 	}
 	return append(args, "--", prompt)
+}
+
+// codexEffort is the config override that sets s's reasoning effort, none
+// for the model's default.
+func codexEffort(s Spec) []string {
+	if s.Effort == "" {
+		return nil
+	}
+	return []string{"-c", fmt.Sprintf("model_reasoning_effort=%q", s.Effort)}
 }
 
 // schemaPath is where a run's strict result schema is written: next to its
@@ -131,6 +141,7 @@ func codexHome(c *Container) []container.SubpathMount {
 func codexCmd(s Spec, prompt, schemaFile string) []string {
 	cmd := []string{"codex", "exec", "--json", "-m", s.Model, "--dangerously-bypass-approvals-and-sandbox",
 		"--skip-git-repo-check", "-C", container.RepoDir}
+	cmd = append(cmd, codexEffort(s)...)
 	if schemaFile != "" {
 		cmd = append(cmd, "--output-schema", schemaFile)
 	}

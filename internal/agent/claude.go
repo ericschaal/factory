@@ -60,6 +60,9 @@ func (c *Claude) InteractiveArgs(s Spec) ([]string, error) {
 	}
 	args := []string{"--model", s.Model, "--restricted", "--strict-mcp-config", "--permission-mode", "auto",
 		"--tools", strings.Join(tools, ",")}
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
+	}
 	if len(s.Subagents) > 0 {
 		agents, err := sessionAgents(s)
 		if err != nil {
@@ -207,6 +210,9 @@ func (c *Claude) Args(s Spec) []string {
 // session flags, perms before the system prompt and tools after it.
 func claudeArgs(s Spec, dirs, perms, tools []string) []string {
 	args := []string{"-p", "--model", s.Model, "--output-format", "stream-json", "--verbose"}
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
+	}
 	if s.Resume {
 		args = append(args, "--resume", s.SessionID)
 	} else if s.SessionID != "" {

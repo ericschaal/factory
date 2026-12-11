@@ -234,6 +234,23 @@ func TestArgs(t *testing.T) {
 	}
 }
 
+func TestArgsEffort(t *testing.T) {
+	if a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p"}); slices.Contains(a, "--effort") {
+		t.Errorf("no effort asked, but got %q", a)
+	}
+	a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p", Effort: "high"})
+	if i := slices.Index(a, "--effort"); i < 0 || a[i+1] != "high" {
+		t.Errorf("want --effort high, got %q", a)
+	}
+	a, err := (&Claude{}).InteractiveArgs(Spec{Dir: "/repo", Model: "m", Effort: "max", Sandbox: &Sandbox{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.Index(a, "--effort"); i < 0 || a[i+1] != "max" {
+		t.Errorf("interactive: want --effort max, got %q", a)
+	}
+}
+
 func TestArgsMaxTurns(t *testing.T) {
 	if a := (&Claude{}).Args(Spec{Model: "m", Prompt: "p"}); slices.Contains(a, "--max-turns") {
 		t.Errorf("no limit asked, but got %q", a)
