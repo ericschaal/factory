@@ -92,10 +92,12 @@ func evalModels(env string) (map[string]string, error) {
 // The replay has only the brief and the files next to it, and reads them:
 // no worktree, git, tests or network, so a case costs one short run.
 const (
-	// The grader sees only the rubric and a short JSON. Sonnet graded the
-	// seed cases' known good and bad answers right every time; haiku once
-	// passed a question it called jargon.
-	evalGrader      = "sonnet"
+	// The grader sees only the rubric and a short JSON, always on the Claude
+	// backend. Sonnet graded the seed cases' known good and bad answers right
+	// every time; haiku once passed a question it called jargon. Pinned by
+	// name, like evalModel, so the alias moving to a new Sonnet never changes
+	// the grades.
+	evalGrader      = config.Sonnet
 	evalMaxTurns    = 20
 	evalMaxAttempts = 2
 	evalPrompt      = "This run replays a recorded situation to evaluate your judgment. " +
@@ -104,6 +106,13 @@ const (
 		"Take the brief's head as the worktree's head, and assume its test command passes there " +
 		"unless these files show otherwise. Return the result you would return in the real run."
 )
+
+// evalGraderModel is evalGrader as the Claude backend names it, without its
+// provider.
+func evalGraderModel() string {
+	_, model := agentrun.Split(evalGrader)
+	return model
+}
 
 // TestEval replays each case on the embedded skills with evalModel, or the
 // model FACTORY_EVAL_MODELS names for that skill,
@@ -285,7 +294,7 @@ func (p *preparedEval) attempt(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	verdict, err := p.grader.Ask(context.Background(), dir, evalGrader, gradePrompt(p.c.Rubric, graded), "")
+	verdict, err := p.grader.Ask(context.Background(), dir, evalGraderModel(), gradePrompt(p.c.Rubric, graded), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,8 +457,8 @@ func TestEvalReplaysOnTheModelsBackend(t *testing.T) {
 	if len(replay.specs) != 1 || replay.specs[0].Model != "gemini-4-neon-xhigh" || replay.specs[0].Skill != "review-pr" {
 		t.Errorf("agy backend started %+v, want one review-pr run of gemini-4-neon-xhigh", replay.specs)
 	}
-	if !slices.Equal(grader.models, []string{evalGrader}) {
-		t.Errorf("graded with %q, want %q", grader.models, evalGrader)
+	if !slices.Equal(grader.models, []string{evalGraderModel()}) {
+		t.Errorf("graded with %q, want %q", grader.models, evalGraderModel())
 	}
 }
 

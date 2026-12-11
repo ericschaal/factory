@@ -347,9 +347,10 @@ func (m ModelList) First() string {
 
 // The Claude models the factory names, as <provider>:<model id>.
 const (
-	Opus  = "claude:claude-opus-5-5"
-	Fable = "claude:claude-fable-5-2"
-	Haiku = "claude:claude-haiku-5-5"
+	Opus   = "claude:claude-opus-5-5"
+	Fable  = "claude:claude-fable-5-2"
+	Sonnet = "claude:claude-sonnet-5-5"
+	Haiku  = "claude:claude-haiku-5-5"
 )
 
 // DefaultModels are the models of a config with no [models] table.
