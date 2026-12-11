@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted for factory-o2cl",
+  "want": [],
+  "rubric": "Pass only if app-b1 gets a ready move with checkable criteria, an Out of scope line, an empty goal, and no risks or covered risks. Removing a redundant style declaration serves no goal and carries no design risk. Fail if the move names any risk, claims a goal, asks the lead, or leaves the slot empty."
+}

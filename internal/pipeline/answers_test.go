@@ -47,6 +47,29 @@ func TestAnswerHistory(t *testing.T) {
 			},
 		},
 		{
+			name: "withdrawal removes only the latest answer",
+			evs: []events.Event{
+				{Event: events.Answered, Time: at(1), Text: "first"},
+				{Event: events.Answered, Time: at(2), Text: "withdrawn"},
+				{Event: events.AnswerVoided, Time: at(3)},
+			},
+			want: []contract.LeadAnswer{{At: at(1), Text: "first"}},
+		},
+		{
+			name: "a later answer survives a withdrawal",
+			evs: []events.Event{
+				{Event: events.Answered, Time: at(1), Text: "first"},
+				{Event: events.Answered, Time: at(2), Text: "withdrawn"},
+				{Event: events.AnswerVoided, Time: at(3)},
+				{Event: events.Escalated, Time: at(4), Detail: "Which option?"},
+				{Event: events.Answered, Time: at(5), Text: "last"},
+			},
+			want: []contract.LeadAnswer{
+				{At: at(1), Text: "first"},
+				{At: at(5), Text: "last", Question: "Which option?"},
+			},
+		},
+		{
 			name: "only since the bead was last queued",
 			evs: []events.Event{
 				{Event: events.Answered, Time: at(1), Detail: "old", Text: "old"},

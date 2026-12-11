@@ -123,6 +123,12 @@ The brief says why the bead is back:
 
 ## Run the tests
 
+If the worktree has `.claude/skills/verify/SKILL.md`, follow its relevant
+steps to prove criteria about running behaviour. Cite the steps and what
+they showed in your evidence. For any relevant step the container cannot
+run, give the closest proof and report the gap as described in
+`../../shared/team-lead.md`.
+
 Run the brief's test command, all of it, until it passes at the head you hand
 over, and give that head's full sha in `tested`. The dispatcher compares it
 with the worktree, so a check you did not run cannot pass as one. Escalate

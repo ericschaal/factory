@@ -56,6 +56,12 @@ the change suggests. Section 3 decides which findings you keep.
   command that shows it. A ticked box in the PR description is the author's
   claim, not evidence, so check it yourself. An unmet criterion is also a
   finding, with the fix that would meet it.
+- If the worktree has `.claude/skills/verify/SKILL.md`, use its relevant
+  steps to judge the author's proof of running behaviour. Follow those
+  steps yourself only when reading the proof and code cannot settle a
+  criterion. Never require the guide for changes it does not cover. If the
+  container cannot run a relevant step, give the closest proof and report
+  the gap under the rule below.
 - A criterion the PR says it could not prove in its container, with a
   closer proof and the gap stated, is judged by "Don't ask: a check your
   container cannot run" in `../../shared/team-lead.md` (relative to this

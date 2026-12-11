@@ -45,7 +45,7 @@ func TestPlanCheck(t *testing.T) {
 	}{
 		{"epic with children", Plan{Beads: []PlannedBead{bead("e", epic), bead("a", func(b *PlannedBead) { b.Parent = "e" }),
 			bead("b", func(b *PlannedBead) { b.Parent = "e"; b.Deps = []string{"a"} })}}, ""},
-		{"groom", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
+		{"change", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-1"; b.Title = "Old one" })}}, ""},
 		{"existing parent and dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"b-1"} })}}, ""},
 		{"not ready may lack the bar", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) { b.Criteria, b.Design = nil, "" })}}, ""},
 		{"not ready asks nothing", Plan{Beads: []PlannedBead{bead("a", asks(0))}}, "asks the lead what would make it ready"},
@@ -66,14 +66,14 @@ func TestPlanCheck(t *testing.T) {
 		{"an option with no such effect", Plan{Beads: []PlannedBead{bead("a", asks(1), func(b *PlannedBead) {
 			b.Questions[0].Options = []Option{{Choice: "Ship it", Consequence: "x", Then: "ship"}, {Choice: "Wait", Consequence: "y"}}
 		})}}, "neither park nor close"},
-		{"groom being replanned", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-5" })}}, "being replanned"},
+		{"change being replanned", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-5" })}}, "being replanned"},
 		{"filed twice", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Title = "old ONE" })}}, "already filed as b-1"},
 		{"duplicate key", Plan{Beads: []PlannedBead{bead("a"), bead("a", func(b *PlannedBead) { b.Title = "Other" })}}, `"a" is used twice`},
 		{"duplicate title", Plan{Beads: []PlannedBead{bead("a"), bead("b", func(b *PlannedBead) { b.Title = "Do a" })}}, "in the plan twice"},
-		{"groom unknown", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
-		{"groom busy", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
-		{"groom queued work", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-4" })}}, "was queued"},
-		{"groom past planning", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "was queued"},
+		{"change unknown", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-9" })}}, "no bead b-9"},
+		{"change busy", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-2" })}}, "nobody is working on"},
+		{"change queued work", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-4" })}}, "was queued"},
+		{"change past planning", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-3" })}}, "was queued"},
 		{"ready without criteria", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Criteria = nil })}}, "needs acceptance criteria"},
 		{"ready without out of scope", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Design = "x.go" })}}, "out of scope"},
 		{"advanced", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) {
@@ -93,9 +93,9 @@ func TestPlanCheck(t *testing.T) {
 			byID["b-1"] = Existing{ID: "b-1", Status: "open", Type: "task"}
 		})}}, "b-1 is not an epic"},
 		{"self dep", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "depend on itself"},
-		{"groom dep on existing parent", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"e-1"} })}}, `/beads/0/deps/0: "e-1" is the bead's parent epic, not a dep`},
-		{"groom dep on existing parent at index 1", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"b-1", "e-1"} })}}, `/beads/0/deps/1: "e-1" is the bead's parent epic, not a dep`},
-		{"groom dep on existing parent via plan key", Plan{Beads: []PlannedBead{
+		{"change dep on existing parent", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"e-1"} })}}, `/beads/0/deps/0: "e-1" is the bead's parent epic, not a dep`},
+		{"change dep on existing parent at index 1", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"b-1", "e-1"} })}}, `/beads/0/deps/1: "e-1" is the bead's parent epic, not a dep`},
+		{"change dep on existing parent via plan key", Plan{Beads: []PlannedBead{
 			bead("e", epic, func(b *PlannedBead) { b.ID = "e-1" }),
 			bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"e"} }),
 		}}, `/beads/1/deps/0: "e" is the bead's parent epic, not a dep`},
@@ -104,7 +104,7 @@ func TestPlanCheck(t *testing.T) {
 			bead("a", func(b *PlannedBead) { b.Parent = "e"; b.Deps = []string{"e"} }),
 		}}, `/beads/1/deps/0: "e" is the bead's parent epic, not a dep`},
 		{"new bead dep on existing parent", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Parent = "e-1"; b.Deps = []string{"e-1"} })}}, `/beads/0/deps/0: "e-1" is the bead's parent epic, not a dep`},
-		{"groom dep on unrelated bead", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"b-1"} })}}, ""},
+		{"change dep on unrelated bead", Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) { b.ID = "b-6"; b.Deps = []string{"b-1"} })}}, ""},
 		{"cycle", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.Deps = []string{"b"} }), bead("b", func(b *PlannedBead) { b.Deps = []string{"a"} })}}, "a → b → a"},
 		{"adopt", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "a"}}, ""},
 		{"adopt unknown key", Plan{Beads: []PlannedBead{bead("a")}, Adopt: &Adopt{Branch: "x", Key: "q"}}, "not a key"},
@@ -222,7 +222,7 @@ func TestPlanLint(t *testing.T) {
 			want: []string{`a: description does not start with "You get:"`},
 		},
 		{
-			name: "groomed bead missing You get",
+			name: "changed bead missing You get",
 			p: Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) {
 				b.ID = "b-1"
 				b.Description = "Internals first."
@@ -230,7 +230,7 @@ func TestPlanLint(t *testing.T) {
 			want: []string{`b-1: description does not start with "You get:"`},
 		},
 		{
-			name: "groomed bead starts with You get",
+			name: "changed bead starts with You get",
 			p: Plan{Beads: []PlannedBead{bead("g", func(b *PlannedBead) {
 				b.ID = "b-1"
 				b.Description = "You get: clearer errors.\nWatch out: nothing notable."
@@ -261,11 +261,11 @@ func TestReplanScope(t *testing.T) {
 		p    Plan
 		want string
 	}{
-		{"groom it", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" })}}, ""},
+		{"change it", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" })}}, ""},
 		{"split it", Plan{Beads: []PlannedBead{bead("e", epic, func(b *PlannedBead) { b.ID = "b-1" }),
 			bead("x", func(b *PlannedBead) { b.Parent = "e" })}}, ""},
-		{"leave it", Plan{Beads: []PlannedBead{bead("a")}}, "does not groom b-1"},
-		{"groom another", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" }), bead("o", func(b *PlannedBead) { b.ID = "b-2" })}}, "groom only b-1"},
+		{"leave it", Plan{Beads: []PlannedBead{bead("a")}}, "does not change b-1"},
+		{"change another", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" }), bead("o", func(b *PlannedBead) { b.ID = "b-2" })}}, "change only b-1"},
 		{"file beside it", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" }), bead("x")}}, "goes under b-1"},
 		{"adopt", Plan{Beads: []PlannedBead{bead("a", func(b *PlannedBead) { b.ID = "b-1" })}, Adopt: &Adopt{Branch: "x", Key: "a"}}, "adopts no branch"},
 	} {

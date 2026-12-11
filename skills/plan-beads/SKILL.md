@@ -1,7 +1,7 @@
 ---
 name: plan-beads
-description: "Plan work with the team lead and file it as beads in the Backlog, groom existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, groomed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
-argument-hint: "[plan <goal or notes> | groom <bead id…|all> | adopt <branch> | replan <brief>]"
+description: "Plan work with the team lead and file it as beads in the Backlog, change existing beads, or prepare an existing branch for adoption. Use whenever the lead wants something built, fixed, cleaned up, broken down, changed or adopted, however it is worded; every request becomes beads that the factory's implementers build."
+argument-hint: "[plan <goal or notes> | adopt <branch> | replan <brief>]"
 ---
 
 # plan-beads
@@ -31,8 +31,8 @@ becomes a bead.
 Before you ask or plan anything, read: the repo's `CLAUDE.md` or `AGENTS.md`
 (your clone is checked out at the default branch's tip), the product brief
 (`show_brief`), the code the request touches,
-the beads already in the Backlog (`list_beads`, so you groom a bead that
-covers this instead of filing a twin), and any PR or issue the lead names.
+the beads already in the Backlog (`list_beads`, to find any bead that
+already covers the request), and any PR or issue the lead names.
 Most questions answer themselves here. Keep it proportional: you are
 planning, not implementing, and for an open-ended "find work" request look at
 a few likely areas and stop at the number of beads asked for.
@@ -157,12 +157,8 @@ plan's schema says what each field holds; on top of that:
 
 ## Risks
 
-Name every risk a bead needs, from the fixed list in the schema: the rules
-the agents follow, CI workflows (anything under `.github/`), stored data or
-a stored format, a new or upgraded dependency, security, deleting data, and
-design (a drift from the product brief's goals, or a restructure no goal
-covers). A bead that names one
-waits for the lead's yes, which allows exactly those. The reviewer names the risks
+Name every risk a bead needs from the fixed definitions in the schema.
+A bead that names one waits for the lead's yes, which allows exactly those. The reviewer names the risks
 the finished change carries, so a missing one stops the work before merge
 and waits for the lead.
 
@@ -204,11 +200,8 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
 
 ## Modes
 
-- **plan**: from a goal, notes or a problem list.
-- **groom**: bring existing beads up to the bar, in place, by giving each
-  bead's `id` in the plan. Arguments are bead ids, or `all` for the Backlog.
-  A bead that is queued or being built is past grooming; the tool refuses
-  it.
+- **plan**: from a goal, notes or a problem list. To change an existing bead,
+  give its `id` in the plan.
 - **adopt**: bring work done outside the factory, on its own branch, into
   the pipeline. Find its PR with `list_prs` (state `all`, matching the
   branch); if it is merged or closed, stop and say so. Read it with `show_pr`
@@ -229,12 +222,12 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
   epic and its children. Read the
   checkout as usual; you have no factory tools, so the brief stays as it is. Return the plan as your
   result, in the plan's schema, and the factory files it.
-  - Groom only that bead, by its `id`. If the answers make it too big for
+  - Change only that bead, by its `id`. If the answers make it too big for
     one PR, make it an epic and file the slices under it; touch no other
     bead.
   - Its children, open or closed, are slices already filed or built: never
     file a bead that one of them covers. File only what no child covers; if
-    they cover it all, groom the bead to say so, or ask whether to close it.
+    they cover it all, change the bead to say so, or ask whether to close it.
   - Record each answer where it shapes the bead (description, design or
     criteria), so the implementer never needs the questions, and drop the
     question.

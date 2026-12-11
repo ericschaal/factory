@@ -159,6 +159,8 @@ type BoardBead struct {
 	Unlocks []Ref `json:"unlocks,omitempty"`
 	// Goal is the brief's goal refinement rated it as serving (GoalOf).
 	Goal string `json:"goal,omitempty"`
+	// Urgent: refinement rated it urgent (Urgent).
+	Urgent bool `json:"urgent,omitempty"`
 	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces); a
 	// bead that waits on an open bead has none.
 	Place  int    `json:"place,omitempty"`
@@ -304,7 +306,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
-		Goal: GoalOf(b)}
+		Goal: GoalOf(b), Urgent: Urgent(b)}
 	v.ToApprove = beadtype.RiskWords(riskLabels(beadtype.Unapproved(b.Labels)))
 	for _, c := range CoveredRisks(b, s) {
 		words := beadtype.RiskWords(riskLabels([]string{string(c.Risk)}))
@@ -694,7 +696,8 @@ var said = map[string]string{
 	events.CIRestart: "CI restarted", events.CINone: "No CI checks", events.CIWaiting: "CI waits for your approval", events.ReviewVerdict: "Reviewed",
 	events.ReviewStale: "The review is out of date", events.PRConflict: "The PR conflicts", events.PRUpdated: "Updated the PR",
 	events.PRMissing: "The PR is missing", events.PRMerged: "Merged", events.BeadClosed: "Closed", events.Escalated: "Asked you",
-	events.Answered: "You answered", events.HandedUp: "Handed up to the advanced models", events.BeadReshaped: "Sent back to Shaping", events.BeadRespecced: "Its spec changed: back to Shaping", events.RunRetried: "Ran again",
+	events.Answered: "You answered", events.AnswerVoided: "Your answer was withdrawn",
+	events.HandedUp: "Handed up to the advanced models", events.BeadReshaped: "Sent back to Shaping", events.BeadRespecced: "Its spec changed: back to Shaping", events.RunRetried: "Ran again",
 	events.RunCrashed: "The run crashed", events.ReadyToMerge: "Ready to merge", events.MergeQueued: "Queued to merge",
 	events.MergePending: "Merging", events.MergeRefused: "The merge was refused", events.MergeStuck: "The merge is stuck",
 	events.MergeHeld: "Merges held", events.StateUnreadable: "Its state could not be read", events.DropRequested: "You asked to drop it",

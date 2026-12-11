@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -361,6 +362,9 @@ func writeSignIn(t *testing.T, dir, body string) string {
 // The save step replaces the volume's sign-in only with one the run
 // refreshed later, and never with a file that is no sign-in.
 func TestCodexSaveScript(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the save script calls GNU stat -c, which only the Linux container has")
+	}
 	const then, later = "2026-12-01T10:00:00Z", "2026-12-08T09:30:00.123456789Z"
 	volume := signIn("old", then)
 	ahead := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)

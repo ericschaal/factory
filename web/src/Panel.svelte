@@ -1,10 +1,11 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Chain from "./Chain.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
-  import { intro } from "./card";
-  import { depState, waitSentence, type BeadLookup } from "./graph";
+  import { headerFacts, intro } from "./card";
+  import { chainOf, depState, waitSentence, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
@@ -224,12 +225,15 @@
   </div>
 {/snippet}
 
-{#snippet dependencies({ waitsOn, unlocks }: Pick<Bead, "waitsOn" | "unlocks">)}
+{#snippet dependencies(b: Pick<Bead, "id" | "title" | "waitsOn" | "unlocks">)}
+  {@const { waitsOn, unlocks } = b}
+  {@const chain = chainOf(b, beads)}
   {#if waitsOn?.length}
     <p class="lede dependency-summary">{waitSentence(waitsOn, beads)}</p>
     {@render refs("Waits on", waitsOn, true)}
   {/if}
   {#if unlocks?.length}{@render refs("Unlocks", unlocks, true)}{/if}
+  {#if chain}<Chain {chain} {onopen} />{/if}
 {/snippet}
 
 {#snippet covered(b: Pick<Bead, "covered">)}
@@ -281,7 +285,7 @@
 <aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
-      {#if view.bead}{@const b = view.bead}{repo} · {id} · {b.type} · P{b.priority}{b.size ? ` · size ${b.size}` : ""}{:else}{repo} · {id}{/if}
+      {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
     </span>
     <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close">✕</Button>
   </div>
