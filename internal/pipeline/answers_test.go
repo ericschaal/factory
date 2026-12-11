@@ -10,6 +10,28 @@ import (
 	"github.com/ericschaal/factory/internal/events"
 )
 
+func TestRecordLeadAnswer(t *testing.T) {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	s := State{Question: &contract.Question{ID: "1", Ask: "Use CSV?"}}
+	queued := BeginAnswerHistory(s)
+	first := RecordLeadAnswer(queued, "Keep it small.", at)
+	secondState := first
+	secondState.Question = &contract.Question{ID: "2", Ask: "Which delimiter?"}
+	second := RecordLeadAnswer(secondState, "Comma.", at)
+	third := RecordLeadAnswer(second, "Double quote each value.", at)
+	want := []contract.LeadAnswer{
+		{At: at, Text: "Keep it small."},
+		{At: at, Text: "Comma.", Question: "Which delimiter?"},
+		{At: at, Text: "Double quote each value."},
+	}
+	if !reflect.DeepEqual(third.Answers, want) {
+		t.Errorf("answers = %+v, want %+v", third.Answers, want)
+	}
+	if requeued := BeginAnswerHistory(third); requeued.Answers == nil || len(requeued.Answers) != 0 {
+		t.Errorf("requeued answers = %#v, want an empty authoritative history", requeued.Answers)
+	}
+}
+
 func TestAnswerHistory(t *testing.T) {
 	at := func(m int) time.Time { return time.Date(2026, 12, 1, 12, m, 0, 0, time.UTC) }
 	long := "Go with A: " + strings.Repeat("drop the lookup criteria ", 8) + "\nand keep the rest."

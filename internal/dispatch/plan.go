@@ -382,6 +382,7 @@ func giveStage(ctx context.Context, r *Repo, b *beads.Bead, s pipeline.State, ki
 		w.Mode, w.PR, w.Head = "adopt", pr.URL, pr.HeadRefOid
 		w.Handoff = "the lead queued it; adopted branch " + branch
 	}
+	s = pipeline.BeginAnswerHistory(s)
 	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
 		return "", fmt.Errorf("%s changed while it was being queued; nothing was written, try again", id)
 	} else if err != nil {

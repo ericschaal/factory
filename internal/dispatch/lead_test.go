@@ -490,14 +490,14 @@ func TestAnsweredFailedUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen}
-			err := answered(t.Context(), r, b, u, "Go with A")
+			err := answered(t.Context(), r, b, pipeline.State{}, u, "Go with A")
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("answered error = %v, want %q", err, c.want)
 			}
 			if errors.Is(c.err, updateErr) && !errors.Is(err, updateErr) {
 				t.Errorf("answered did not return the original update error: %v", err)
 			}
-			history, err := r.answers(b.ID)
+			history, err := r.answers(b.ID, pipeline.State{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -508,9 +508,72 @@ func TestAnsweredFailedUpdate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(evs) != 3 || evs[1].Event != events.Answered || evs[2].Event != events.AnswerVoided {
-				t.Errorf("want escalation, answer and withdrawal, got %+v", evs)
+			if len(evs) != 1 || evs[0].Event != events.Escalated {
+				t.Errorf("want only the escalation, got %+v", evs)
 			}
 		})
+	}
+}
+
+type interruptedAnswerUpdate struct{ beadStore }
+
+func (interruptedAnswerUpdate) Update(context.Context, string, string, beads.Update) error {
+	panic("interrupted before the bead update")
+}
+
+func TestInterruptedAnswerDoesNotReachTheNextProcess(t *testing.T) {
+	dir := t.TempDir()
+	r := &Repo{Path: dir, BD: interruptedAnswerUpdate{}, Log: events.Open(dir, "demo")}
+	b := &beads.Bead{ID: "demo-1"}
+	u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen}
+	func() {
+		defer func() {
+			if got := recover(); got != "interrupted before the bead update" {
+				t.Fatalf("interrupted write returned %v", got)
+			}
+		}()
+		_ = answered(t.Context(), r, b, pipeline.State{}, u, "Go with A")
+	}()
+	restarted := &Repo{Path: dir}
+	got, err := restarted.answers(b.ID, pipeline.State{})
+	if err != nil || len(got) > 0 {
+		t.Errorf("after interruption, answer history = %+v, %v", got, err)
+	}
+}
+
+type recordingAnswerUpdate struct {
+	beadStore
+	update beads.Update
+}
+
+func (s *recordingAnswerUpdate) Update(_ context.Context, _, _ string, u beads.Update) error {
+	s.update = u
+	return nil
+}
+
+func (*recordingAnswerUpdate) Comment(context.Context, string, string, string) error {
+	return nil
+}
+
+func TestFirstAnswerMigratesLegacyHistory(t *testing.T) {
+	dir := t.TempDir()
+	bd := &recordingAnswerUpdate{}
+	r := &Repo{Path: dir, BD: bd, Log: events.Open(dir, "demo")}
+	b := &beads.Bead{ID: "demo-1"}
+	legacy := events.Event{Bead: b.ID, Event: events.Answered, Text: "Keep it small."}
+	if err := r.Log.Add(legacy); err != nil {
+		t.Fatal(err)
+	}
+	s := pipeline.State{Question: &contract.Question{ID: "2", Ask: "Use CSV?"}}
+	u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusOpen}
+	if err := answered(t.Context(), r, b, s, u, "Yes."); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := bd.update.State.(pipeline.State)
+	if !ok || bd.update.Status != beads.StatusOpen || len(got.Answers) != 2 {
+		t.Fatalf("want history in the guarded reopen, got %+v", bd.update)
+	}
+	if got.Answers[0].Text != legacy.Text || got.Answers[1].Text != "Yes." || got.Answers[1].Question != s.Question.Ask {
+		t.Errorf("answers = %+v, want the legacy decision followed by the new answer", got.Answers)
 	}
 }

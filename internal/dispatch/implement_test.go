@@ -360,9 +360,7 @@ func TestApplyImplementCannotReproduce(t *testing.T) {
 	}
 }
 
-// A run prepared as soon as an answer reopens the bead, before its comment
-// is written, finds the answer in the bead's history: the answer is
-// recorded before the bead reopens.
+// The job brief can read the committed answer before the event is written.
 func TestPrepareImplementRightAfterAnAnswer(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Ask first", "q.txt", "q\n")
@@ -379,6 +377,9 @@ func TestPrepareImplementRightAfterAnAnswer(t *testing.T) {
 	}
 	done := make(chan prepared, 1)
 	h.r.onAnswerWritten = func(id string) {
+		if evs := h.beadEvents(id, events.Answered); len(evs) != 0 {
+			t.Fatalf("answer was logged before the guarded write: %+v", evs)
+		}
 		go func() {
 			b, s, err := h.r.read(h.ctx, id)
 			if err != nil {
@@ -409,12 +410,21 @@ func TestPrepareImplementRightAfterAnAnswer(t *testing.T) {
 	}
 }
 
-// An answer whose event cannot be written leaves the bead waiting on the
-// lead, so no run starts without it in the bead's history; once the log
-// takes it, the answer goes through.
-func TestAnswerNotRecordedKeepsTheBeadWaiting(t *testing.T) {
+func TestAnswerCommitsWhenEventLogIsUnavailable(t *testing.T) {
 	h := newHarness(t, 1, false)
-	id := h.bead("Ask first", "q.txt", "q\n")
+	id, err := h.bd.createFixture(h.ctx, beads.Spec{
+		Title: "Ask first", Type: "task", Priority: 2, Description: "test bead",
+		Acceptance: "- [ ] q.txt holds the new content\n- [ ] nothing else changes",
+		Design:     "Out of scope: any other file",
+		Labels:     []string{beads.Ready, pipeline.Refined, "size:s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.files[id] = [2]string{"q.txt", "q\n"}
+	if _, err := Queue(h.ctx, h.r, id, ""); err != nil {
+		t.Fatal(err)
+	}
 	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
 		runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
 		out.Outcome.Kind, out.Tested = "escalate", ""
@@ -423,34 +433,25 @@ func TestAnswerNotRecordedKeepsTheBeadWaiting(t *testing.T) {
 	}
 	h.until("escalated", 30, func() bool { return h.show(id).Has(beads.NeedsHuman) })
 	log := events.Path(h.r.Path)
-	kept, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A directory where the log file was: appending to it fails.
+	// A directory where the log file was makes appends fail.
 	if err := os.Remove(log); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(log, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Answer(h.ctx, h.r, id, "Go with A: drop criterion 1."); err == nil {
-		t.Fatal("an answer that could not be recorded was taken")
-	}
-	if b := h.show(id); b.Status != beads.StatusBlocked || !b.Has(beads.NeedsHuman) {
-		t.Fatalf("after an unrecorded answer: status %s, labels %v", b.Status, b.Labels)
-	}
-	if err := os.Remove(log); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(log, kept, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := Answer(h.ctx, h.r, id, "Go with A: drop criterion 1."); err != nil {
 		t.Fatal(err)
 	}
-	got, err := h.r.answers(id)
+	b, s, err := h.r.read(h.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Status != beads.StatusOpen || b.Has(beads.NeedsHuman) {
+		t.Fatalf("after the answer: status %s, labels %v", b.Status, b.Labels)
+	}
+	got, err := h.r.answers(id, s)
 	if err != nil || len(got) != 1 || got[0].Text != "Go with A: drop criterion 1." {
-		t.Errorf("answers after the log took it: %+v, %v", got, err)
+		t.Errorf("answers with the log unavailable: %+v, %v", got, err)
 	}
 }
