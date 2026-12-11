@@ -270,4 +270,5 @@ type Spec struct {
 	Priority                                     int
 	Labels, Deps                                 []string
 	Parent                                       string
+	Metadata                                     map[string]json.RawMessage
 }
