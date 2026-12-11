@@ -144,15 +144,12 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 
 .bead .stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2); margin-top: var(--space-2); }
 .bead .step { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
-.bead .step .bar { height: 4px; border-radius: var(--radius-s); background: var(--line); }
+.bead .step .bar { height: 4px; border-radius: var(--radius-s); background: var(--line); transition: background-color 160ms ease; }
 .bead .step.done .bar { background: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .bead .step.now .bar { background: var(--accent); }
 .bead .step-label { font-size: var(--text-xs); line-height: 1.1; color: var(--muted); }
 .bead .step.now .step-label { color: var(--ink); font-weight: 600; }
-.bead .round-dots { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); vertical-align: middle; }
-.bead .round-dot { width: 5px; height: 5px; border-radius: var(--radius-pill); background: var(--accent); }
-.bead .round-dot.changes { background: var(--ask); }
-.bead .rework { margin-top: var(--space-2); color: var(--ask); font-size: var(--text-xs); }
+.bead .round-mark { color: var(--ask); font-size: var(--text-xs); }
 
 .skeleton { background: linear-gradient(90deg, var(--panel), var(--raise), var(--panel)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; border-color: transparent; }
 .bead.skeleton { height: 46px; cursor: default; }
@@ -234,7 +231,7 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .panel .skeleton.block { height: 140px; border-radius: var(--radius-l); }
 .spin { width: 12px; height: 12px; border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: var(--radius-pill); animation: spin 0.8s linear infinite; display: inline-block; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .skeleton, .spin { animation: none; } .bead, .bead .step .bar { transition: none; } }
 @media (max-width: 900px) { main.board.narrow, .strip.narrow { margin-inline-end: 0; } .panel { width: 100%; } }
 /* Narrow windows: Needs you stacks above the rail, and the board scrolls as one column. */
 @media (max-width: 720px) {

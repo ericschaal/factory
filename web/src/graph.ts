@@ -73,23 +73,19 @@ export function stageIndex(stage: Bead["stage"]): number {
   return buildStages.findIndex((s) => s.key === stage);
 }
 
-export function stageTracker({ stage, rework = "", rounds = 0 }: Pick<Bead, "stage" | "rework" | "rounds">) {
+export function stageTracker({ stage, signal = "", rounds = 0 }: Pick<Bead, "stage" | "signal" | "rounds">) {
   const index = stageIndex(stage);
   if (index < 0) return null;
 
   const steps = buildStages.map((step, i) => ({ ...step, done: i < index, current: i === index }));
-  const reviewed = index >= stageIndex("review");
-  const dots = reviewed ? [...Array<string>(rounds).fill("changes"), "current"] : [];
+  const round = rounds > 0 ? rounds + 1 : null;
   const passed = steps.filter((step) => step.done).map((step) => step.label);
   let label: string = steps[index].label;
-  if (reviewed) label += `, round ${rounds + 1}`;
-  if (rework) {
-    const activity = rework.replace(/^Round \d+ · /, "");
-    label += `: ${activity.replace(/^[A-Z][a-z]/, (letter) => letter.toLowerCase())}`;
-  }
+  if (round !== null || index >= stageIndex("review")) label += `, round ${round ?? 1}`;
+  if (signal) label += `: ${signal.replace(/^[A-Z][a-z]/, (start) => start.toLowerCase())}`;
   label += ".";
   if (passed.length) label += ` ${new Intl.ListFormat("en").format(passed)} passed.`;
-  return { steps, dots, rework, label };
+  return { steps, round, label };
 }
 
 export type Tracker = NonNullable<ReturnType<typeof stageTracker>>;
