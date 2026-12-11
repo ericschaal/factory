@@ -12,6 +12,7 @@ on:
     paths:
       - plugin/**
       - internal/contract/**
+      - internal/schema/**
       - internal/dispatch/eval_test.go
       - internal/dispatch/testdata/eval/**
       - .github/workflows/evals.yml
@@ -22,19 +23,23 @@ concurrency:
 
 permissions:
   contents: read
-  # GitHub's OIDC token, traded below for an Anthropic token.
-  id-token: write
 
 jobs:
   evals:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     # The environment's name is in the OIDC token's subject, which the
     # Anthropic federation rule matches.
     environment: evals
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      # Keep in step with the paths above. The key is a hash of everything
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Keep in step with the paths above and the Go module files. The key is a hash of everything
       # the evals read at this head; a cache entry under it means a run
       # already passed on exactly these files in this PR, so a
       # push that changed none of them, such as a fix round in Go code or a
@@ -43,21 +48,21 @@ jobs:
       - name: what the evals read
         id: key
         run: |
-          echo "key=evals-$(git ls-tree -r HEAD -- plugin internal/contract \
+          echo "key=evals-$(git ls-tree -r HEAD -- plugin go.mod go.sum internal/contract internal/schema \
             internal/dispatch/eval_test.go internal/dispatch/testdata/eval .github/workflows/evals.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
       - id: done
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .evals-passed
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         if: steps.done.outputs.cache-hit != 'true'
         with:
           go-version-file: go.mod
       - name: install claude
         if: steps.done.outputs.cache-hit != 'true'
-        run: npm install -g @anthropic-ai/claude-code && claude --version
+        run: npm install -g @anthropic-ai/claude-code@2.1.336 && claude --version
       # Workload identity federation: the job's short-lived GitHub OIDC token
       # buys a short-lived Anthropic token for the factory-evals service
       # account, so CI holds no Anthropic secret. The exchange runs in this
@@ -93,7 +98,7 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         run: touch .evals-passed
       - if: steps.done.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .evals-passed
           key: ${{ steps.key.outputs.key }}
