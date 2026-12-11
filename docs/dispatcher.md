@@ -76,6 +76,13 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   stuck on main stops holding PRs, and the lead hears of it
   ([`waitChecks`](../internal/pipeline/nochecks.go),
   [`waitForMain`](../internal/pipeline/ci.go)).
+- **The review is the provider's own.** A review run first runs its CLI's
+  built-in code review on the PR's changes (Claude Code's `/code-review`,
+  `codex exec review` or agy's `/review-agent`), and
+  [review-pr](../skills/review-pr/SKILL.md) turns its report into the
+  factory's verdict, adding what only the factory knows: the criteria, the
+  lead's answers, the scope and the risks
+  ([`container.AfterReview`](../internal/container/args.go)).
 - **The reviewer checks the risks on the real change.** It names every
   risk the change at the PR's head carries, from the [same definitions](../internal/beads/beadtype/beadtype.go) the
   planner uses; one the bead was not allowed stops the merge and asks the lead,
@@ -83,8 +90,9 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   drops the bead ([`pipeline.RiskQuestion`](../internal/pipeline/review.go)).
   The review reads its rules from the base branch, so a PR cannot rewrite
   its own review's: the brief quotes `AGENTS.md` from there, and every
-  `CLAUDE.md`, `AGENTS.md` and `.claude/` file in its clone is put back as
-  the base has it ([`container.PinRulesScript`](../internal/container/args.go)).
+  rule file the agents read by themselves in its clone (`CLAUDE.md`,
+  `AGENTS.md`, `REVIEW.md`, `.claude/` and the like) is put back as the
+  base has it ([`container.PinRulesScript`](../internal/container/args.go)).
 - **Runs spread over a stage's models, across providers.** So one
   provider's usage limit slows the factory instead of stopping it, and a
   review by another model than the author's is a second opinion. That is a
