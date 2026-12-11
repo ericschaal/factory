@@ -193,19 +193,15 @@ const (
 	MoveReplanCancel  MoveKind = "replan-cancel"  // Take work back from the planner, set aside for the lead.
 	MoveAnswer        MoveKind = "answer"         // Release a hold after the lead answers.
 	MoveTakeOver      MoveKind = "take-over"      // Leave the stage blocked in the lead's hands.
-	MoveRelease       MoveKind = "release"        // Return a stage the lead took over to the pipeline.
 	MoveReshape       MoveKind = "reshape"        // A run sends its stale spec back to Shaping.
 	MoveUnready       MoveKind = "unready"        // Take a queued bead, nobody's yet, back to Shaping.
-	MoveHold          MoveKind = "hold"           // Block work until the lead answers.
 	MoveDropRequest   MoveKind = "drop-request"   // Ask the dispatcher to clean up and close.
-	MoveDrop          MoveKind = "drop"           // Close after cleanup.
 )
 
 // LifecycleAction carries the inputs specific to a move. Spec holds the
 // proposed planning fields and labels. Planning carries the questions from a
 // file or change. EligibleToClose is the refinement
-// caller's ownership and dependency check. Drop callers release claims and
-// finish external cleanup before applying the close. Planning fields in the result can
+// caller's ownership and dependency check. Planning fields in the result can
 // be persisted with the caller's run record.
 type LifecycleAction struct {
 	Kind            MoveKind
@@ -249,12 +245,9 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
-	MoveRelease:       {[]LifecycleState{LifecycleTakenOver}, releaseLifecycle},
 	MoveReshape:       {[]LifecycleState{LifecycleStaged}, reshapeLifecycle},
 	MoveUnready:       {[]LifecycleState{LifecycleStaged}, unreadyLifecycle},
-	MoveHold:          {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleStaged}, holdLifecycle},
 	MoveDropRequest:   {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning, LifecycleStaged, LifecycleHeld, LifecycleTakenOver, LifecycleDropping}, requestLifecycleDrop},
-	MoveDrop:          {[]LifecycleState{LifecycleDropping}, closeLifecycle},
 }
 
 // lifecycleWayOuts are the moves allowed on an illegal snapshot of a bead
@@ -424,7 +417,9 @@ func closeRefinement(in *LifecycleInput, a LifecycleAction) error {
 	if in.Bead.Has(beadtype.SetAside) {
 		return errSetAside
 	}
-	return closeLifecycle(in, a)
+	in.Bead.Status, in.State = beadtype.StatusClosed, Later(in.State)
+	in.change(append(slices.Clone(lifecycleMarkers), in.Bead.Stage()))
+	return nil
 }
 
 func approveLifecycle(in *LifecycleInput, _ LifecycleAction) error {
@@ -549,11 +544,6 @@ func takeOverLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	return nil
 }
 
-func releaseLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status = beadtype.StatusOpen
-	return nil
-}
-
 // reshapeLifecycle takes the stage off, every one on an illegal snapshot,
 // and with it refinement's check and the settled risks, so refinement
 // shapes the spec again.
@@ -585,21 +575,8 @@ func unreadyLifecycle(in *LifecycleInput, a LifecycleAction) error {
 	return reshapeLifecycle(in, a)
 }
 
-func holdLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status = beadtype.StatusBlocked
-	in.change(nil, beadtype.NeedsHuman)
-	return nil
-}
-
 func requestLifecycleDrop(in *LifecycleInput, _ LifecycleAction) error {
 	in.change(nil, beadtype.DropRequested)
-	return nil
-}
-
-func closeLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status, in.State = beadtype.StatusClosed, Later(in.State)
-	remove := append(slices.Clone(lifecycleMarkers), in.Bead.Stage())
-	in.change(remove)
 	return nil
 }
 

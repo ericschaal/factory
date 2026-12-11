@@ -73,15 +73,15 @@ func TestLifecycleMatrix(t *testing.T) {
 	// This is the expected action matrix, independent of the production table.
 	allowed := map[LifecycleState][]MoveKind{
 		LifecycleNew:        {MoveFile},
-		LifecycleShaping:    {MoveChange, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
-		LifecycleShaped:     {MoveChange, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveHold, MoveDropRequest},
+		LifecycleShaping:    {MoveChange, MoveRefineShape, MoveRefineSend, MoveRefineDefer, MoveRefineClose, MoveLeadQueue, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
+		LifecycleShaped:     {MoveChange, MoveApprove, MoveQueue, MoveLeadQueue, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleLater:      {MoveChange, MoveQueue, MoveLeadQueue, MoveRefineShape, MoveRefineSend, MoveRefineClose, MoveQueueRequest, MoveLater, MoveReplanRequest, MoveDropRequest},
 		LifecycleReplanning: {MoveChange, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
 		LifecyclePlanning:   {MoveLater, MoveReplanRequest, MoveDropRequest},
-		LifecycleStaged:     {MoveReshape, MoveUnready, MoveHold, MoveDropRequest},
+		LifecycleStaged:     {MoveReshape, MoveUnready, MoveDropRequest},
 		LifecycleHeld:       {MoveAnswer, MoveTakeOver, MoveLater, MoveReplanRequest, MoveReplanFail, MoveReplanCancel, MoveDropRequest},
-		LifecycleTakenOver:  {MoveRelease, MoveLater, MoveReplanRequest, MoveDropRequest},
-		LifecycleDropping:   {MoveDrop, MoveDropRequest},
+		LifecycleTakenOver:  {MoveLater, MoveReplanRequest, MoveDropRequest},
+		LifecycleDropping:   {MoveDropRequest},
 		LifecycleClosed:     {},
 	}
 	var actions []MoveKind
@@ -162,7 +162,8 @@ func TestLifecycleMatrix(t *testing.T) {
 						}
 						hasExit = hasExit || to != phase
 					}
-					if invalid == nil && phase != LifecycleClosed && !hasExit {
+					// The dispatcher finishes drops outside the move table.
+					if invalid == nil && phase != LifecycleClosed && phase != LifecycleDropping && !hasExit {
 						t.Errorf("%s with %v has no exit", phase, b.Labels)
 					}
 				})
@@ -174,7 +175,6 @@ func TestLifecycleMatrix(t *testing.T) {
 func TestLifecycleMoves(t *testing.T) {
 	riskName := beadtype.Risks[0].Name
 	risk, approved, covered := beadtype.RiskLabel(riskName), beadtype.ApprovedLabel(riskName), beadtype.CoveredLabel(riskName)
-	shaped := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined)
 	approvedSpec := lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved)
 	heldStage := lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI, beadtype.NeedsHuman)
 	takenOverStage := lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI)
@@ -196,7 +196,6 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "approve-checked-risk", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk), action: LifecycleAction{Kind: MoveApprove}, want: LifecycleShaped, keep: []string{risk, approved}},
 		{name: "defer-clears-request", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest), action: LifecycleAction{Kind: MoveRefineDefer}, want: LifecycleLater, remove: []string{QueueRequest, beadtype.SetAside}},
 		{name: "cancel-replan-defers", bead: lifecycleFixture(beadtype.StatusOpen, QueueRequest, beadtype.Replan, RefineSent), action: LifecycleAction{Kind: MoveReplanCancel}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{QueueRequest, beadtype.Replan, RefineSent}},
-		{name: "hold-sets-needs-human", bead: shaped, action: LifecycleAction{Kind: MoveHold}, want: LifecycleHeld, keep: []string{beadtype.NeedsHuman}},
 		{name: "answer-releases-hold", bead: lifecycleFixture(beadtype.StatusBlocked, Refined, beadtype.StageCI, beadtype.NeedsHuman), action: LifecycleAction{Kind: MoveAnswer}, want: LifecycleStaged, keep: []string{Refined, beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
 		{name: "later-keeps-readiness-and-settlements", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined, risk, approved, covered, QueueRequest, RefineSent), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.Ready, Refined, risk, approved, covered, beadtype.SetAside}, remove: []string{QueueRequest, RefineSent}},
 		{name: "later-on-a-deferred-bead-sets-it-aside", bead: lifecycleFixture(beadtype.StatusDeferred, QueueRequest), action: LifecycleAction{Kind: MoveLater}, want: LifecycleLater, keep: []string{beadtype.SetAside}, remove: []string{QueueRequest}},
@@ -239,13 +238,12 @@ func TestLifecycleMoves(t *testing.T) {
 		{name: "queue-approved-work-from-later", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready, Refined, risk, approved), action: LifecycleAction{Kind: MoveQueue}, want: LifecycleStaged, keep: []string{Refined, approved, beadtype.StageImplement}, remove: []string{beadtype.Ready}},
 		{name: "later-still-requires-refined-to-queue", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.Ready), action: LifecycleAction{Kind: MoveQueue}},
 		{name: "take-over-keeps-stage-blocked", bead: heldStage, action: LifecycleAction{Kind: MoveTakeOver}, want: LifecycleTakenOver, keep: []string{Refined, beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
-		{name: "release-taken-over-stage", bead: takenOverStage, action: LifecycleAction{Kind: MoveRelease}, want: LifecycleStaged, keep: []string{Refined, beadtype.StageCI}},
 		{name: "request-drop-while-taken-over", bead: takenOverStage, action: LifecycleAction{Kind: MoveDropRequest}, want: LifecycleDropping, keep: []string{beadtype.StageCI, beadtype.DropRequested}},
 		{name: "answer-grants-risk-and-redirects-stage", bead: heldStage, action: LifecycleAction{Kind: MoveAnswer, Grants: []string{risk}, To: beadtype.StageMerge}, want: LifecycleStaged, keep: []string{risk, approved, beadtype.StageMerge}, remove: []string{beadtype.NeedsHuman, beadtype.StageCI}},
 		{name: "answer-can-grant-without-redirect", bead: heldStage, action: LifecycleAction{Kind: MoveAnswer, Grants: []string{beadtype.AllowWorkflows}}, want: LifecycleStaged, keep: []string{beadtype.AllowWorkflows, beadtype.ApprovedLabel("ci-workflows"), beadtype.StageCI}, remove: []string{beadtype.NeedsHuman}},
 		{name: "reshape-a-run-back-to-shaping", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, risk, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, keep: []string{risk}, remove: []string{beadtype.StageImplement, Refined, approved}},
 		{name: "reshape-from-changes", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, beadtype.StageChanges), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageChanges, Refined}},
-		{name: "reshape-needs-a-stage", bead: shaped, action: LifecycleAction{Kind: MoveReshape}},
+		{name: "reshape-needs-a-stage", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready, Refined), action: LifecycleAction{Kind: MoveReshape}},
 		{name: "reshape-out-of-a-ready-stage", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.Ready, Refined, risk, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, keep: []string{beadtype.Ready, risk}, remove: []string{beadtype.StageImplement, Refined, approved}},
 		{name: "reshape-out-of-an-approval-without-its-risk", bead: lifecycleFixture(beadtype.StatusInProgress, Refined, approved, beadtype.StageImplement), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageImplement, Refined, approved}},
 		{name: "reshape-takes-off-every-stage", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.StageChanges, beadtype.StageMerge), action: LifecycleAction{Kind: MoveReshape}, want: LifecycleShaping, remove: []string{beadtype.StageChanges, beadtype.StageMerge}},
