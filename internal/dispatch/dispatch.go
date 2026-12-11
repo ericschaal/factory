@@ -205,6 +205,7 @@ type Dispatcher struct {
 	runs     map[string]*liveRun
 	exited   chan struct{} // a run's process ended: tick now, not at the next interval
 	lastTick time.Time
+	stopping bool                 // the dispatcher is draining bead results
 	digestAt map[string]time.Time // last digest attempt per repo
 	// unobservedLast is, by repo, the stage:merge beads that failed to
 	// observe on its last tick (pipeline.MergeHeldNotice).

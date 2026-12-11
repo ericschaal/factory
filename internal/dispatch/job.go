@@ -164,7 +164,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 	_, readFailed := errors.AsType[reviewTreeErr](err)
 	_, harvestFailed := errors.AsType[harvestErr](err)
 	if readFailed || (harvestFailed && pipeline.RetryHarvest(err)) {
-		d.retryApply(lr, e.Result, err)
+		d.retryApply(lr, e, err)
 		return
 	}
 	if err == nil {
@@ -177,8 +177,13 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 			d.finishFailed(ctx, lr, e, fail.why)
 			d.cleanupRun(lr)
 		default:
-			d.retryApply(lr, e.Result, err)
+			d.retryApply(lr, e, err)
 		}
+		return
+	}
+	if d.stopping {
+		e.Lost = true
+		d.finish(ctx, lr, e)
 		return
 	}
 	if lr.repairs < pipeline.MaxRepairs {
@@ -229,13 +234,16 @@ func reportProblem(r *Repo, ev events.Event, raw []byte, last *string) {
 
 // retryApply puts a run whose result could not be applied back, to be
 // applied on the next tick.
-func (d *Dispatcher) retryApply(lr *liveRun, res agentrun.Result, err error) {
+func (d *Dispatcher) retryApply(lr *liveRun, e pipeline.Exit, err error) {
 	d.logf("%s %s: could not apply the result, retrying next tick: %v", lr.repo.Name, lr.bead.ID, err)
+	d.retryCompletion(lr, e)
+}
+
+func (d *Dispatcher) retryCompletion(lr *liveRun, e pipeline.Exit) {
 	if lr.run == nil {
-		return // rebuilt after a restart: the bead stays claimed, and recover applies the log again
+		return // rebuilt after a restart: recovery retries while the bead stays claimed
 	}
-	lr.done = make(chan agentrun.Result, 1)
-	lr.done <- res
+	lr.pending = &e
 	d.mu.Lock()
 	d.runs[lr.id] = lr
 	d.mu.Unlock()
