@@ -114,7 +114,9 @@ const RunPrefix = "factory-"
 func (d Doc) WritesSpec() bool {
 	switch d.Skill {
 	case SkillPlan:
-		return d.Mode == "plan" || d.Mode == "groom"
+		// "groom" is the mode of plan records written before it was
+		// renamed "change".
+		return d.Mode == "plan" || d.Mode == "change" || d.Mode == "groom"
 	case SkillRefine:
 		return d.Mode == "ready" || d.Mode == "update"
 	}

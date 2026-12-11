@@ -59,19 +59,19 @@ func stages(b *beads.Bead) []string {
 	return slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return !strings.HasPrefix(l, "stage:") })
 }
 
-// Filing never queues: what apply files or grooms waits in the Backlog
+// Filing never queues: what apply files or changes waits in the Backlog
 // with no stage, marked ready when it meets the bar, and no run takes it.
 func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 	h := newHarness(t, 1, true)
 	old, _ := h.bd.Create(h.ctx, "eric", "Old idea", "task", "3", "rough", nil)
-	g := readyBead("g", "Groomed idea")
+	g := readyBead("g", "Changed idea")
 	g.ID = old
 	later := asking("l", "Ready later")
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "New A"), g, later}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for title, ready := range map[string]bool{"New A": true, "Groomed idea": true, "Ready later": false} {
+	for title, ready := range map[string]bool{"New A": true, "Changed idea": true, "Ready later": false} {
 		b := h.show(ids[title])
 		if b.Stage() != "" || b.Has(beads.Ready) != ready {
 			t.Errorf("%s: labels %v, want no stage and ready %v", title, b.Labels, ready)
@@ -86,13 +86,13 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 		!strings.Contains(st, "1 bead(s) with no stage, waiting for planning") {
 		t.Errorf("status:\n%s", st)
 	}
-	// Groomed back to not ready, it is not ready any more.
+	// Changed back to not ready, it is not ready any more.
 	g.Ready, g.Questions = false, []contract.Question{csvOrJSON}
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
 		t.Fatal(err)
 	}
 	if b := h.show(old); b.Has(beads.Ready) {
-		t.Errorf("groomed not ready: %v", b.Labels)
+		t.Errorf("changed not ready: %v", b.Labels)
 	}
 	if out, err := ReadyBeads(h.ctx, h.r); err != nil || !strings.Contains(out, ids["New A"]) || strings.Contains(out, old) {
 		t.Errorf("ready beads: %q, %v", out, err)
@@ -101,7 +101,7 @@ func TestE2EApplyFilesIntoBacklog(t *testing.T) {
 
 // Queueing is the lead's yes: a shaped bead takes its stage once, opens if
 // deferred, and says the risks it allows; after that the planner cannot
-// groom it.
+// change it.
 func TestE2ESelect(t *testing.T) {
 	h := newHarness(t, 0, true)
 	a := readyBead("a", "New A")
@@ -138,7 +138,7 @@ func TestE2ESelect(t *testing.T) {
 	}
 	a.ID = id
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err == nil || !strings.Contains(err.Error(), "was queued") {
-		t.Errorf("groom after queue: %v", err)
+		t.Errorf("change after queue: %v", err)
 	}
 }
 
@@ -345,9 +345,9 @@ func TestE2EApplyPlanLint(t *testing.T) {
 	}
 }
 
-// Grooming a bead that was discovered from another bead with a blocks
+// Changing a bead that was discovered from another bead with a blocks
 // dependency on that bead replaces the discovered-from link instead of
-// failing, and grooming it again leaves the blocks link as is.
+// failing, and changing it again leaves the blocks link as is.
 func TestE2EApplyReplacesDiscoveredFromWithBlocks(t *testing.T) {
 	h := newHarness(t, 0, true)
 	source, err := h.bd.Create(h.ctx, "eric", "Source bead", "task", "2", "original work", nil)
@@ -382,15 +382,15 @@ func TestE2EApplyReplacesDiscoveredFromWithBlocks(t *testing.T) {
 			t.Errorf("%s: blocks(%s) = %+v, want [%s]", when, source, blocked, found)
 		}
 		if b := h.show(found); !b.Has(beads.Ready) {
-			t.Errorf("%s: groomed bead not ready: %v", when, b.Labels)
+			t.Errorf("%s: changed bead not ready: %v", when, b.Labels)
 		}
 	}
 	checkBlocked("after replacing discovered-from")
-	// Grooming again when the blocks link already exists leaves it as is.
+	// Changing again when the blocks link already exists leaves it as is.
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{g}}); err != nil {
 		t.Fatal(err)
 	}
-	checkBlocked("after grooming again")
+	checkBlocked("after changing again")
 }
 
 func TestCheckPlanParentDep(t *testing.T) {
@@ -428,7 +428,7 @@ func TestCheckPlanParentDep(t *testing.T) {
 	}
 }
 
-// A groom that makes a bead in Later ready takes it out of Later; one that
+// A change that makes a bead in Later ready takes it out of Later; one that
 // leaves it not ready keeps it in Later (factory-bcuq).
 func TestE2EApplyReadiesAParkedBead(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -571,7 +571,7 @@ func TestE2EApproveNothingYet(t *testing.T) {
 	}
 }
 
-// A groom that changes a shaped, approved bead's spec sends it back to
+// A change that rewrites a shaped, approved bead's spec sends it back to
 // Shaping and takes back the lead's approvals, in the same commit; one that
 // changes nothing of the spec but its priority keeps both (factory-958r).
 func TestE2EApplyRespecResetsShaping(t *testing.T) {
@@ -600,7 +600,7 @@ func TestE2EApplyRespecResetsShaping(t *testing.T) {
 				t.Fatal(err)
 			}
 			if b := h.show(id); !pipeline.Shaped(b) || !b.Has(beadtype.ApprovedLabel("design")) {
-				t.Fatalf("before the groom: %v", b.Labels)
+				t.Fatalf("before the change: %v", b.Labels)
 			}
 			a.ID = id
 			c.edit(&a)
@@ -611,7 +611,7 @@ func TestE2EApplyRespecResetsShaping(t *testing.T) {
 			if c.respecs {
 				if pipeline.Shaped(b) || !pipeline.Unrefined(b) || b.Has(pipeline.Refined) || b.Has(beadtype.ApprovedLabel("design")) ||
 					!b.Has(beadtype.RiskLabel("design")) {
-					t.Errorf("after a groom of its spec: %v, want ready and the risk, not refined nor approved", b.Labels)
+					t.Errorf("after a change of its spec: %v, want ready and the risk, not refined nor approved", b.Labels)
 				}
 				if evs := slices.DeleteFunc(h.refineEvents(events.BeadRespecced), func(e events.Event) bool { return e.Bead != id }); len(evs) != 1 ||
 					!strings.Contains(evs[0].Detail, pipeline.Refined) {
@@ -621,18 +621,18 @@ func TestE2EApplyRespecResetsShaping(t *testing.T) {
 				return
 			}
 			if !pipeline.Shaped(b) || !b.Has(beadtype.ApprovedLabel("design")) {
-				t.Errorf("after a groom that keeps its spec: %v, want refined and approved", b.Labels)
+				t.Errorf("after a change that keeps its spec: %v, want refined and approved", b.Labels)
 			}
 		})
 	}
 }
 
-// A groom whose guarded write is refused writes none of it: the bead keeps
-// its old spec, its checks and its approvals, so the same groom applied
+// A change whose guarded write is refused writes none of it: the bead keeps
+// its old spec, its checks and its approvals, so the same change applied
 // again still sees the spec change and takes them back (factory-958r).
-func TestE2EApplyRefusedGroomKeepsTheOldSpec(t *testing.T) {
+func TestE2EApplyRefusedChangeKeepsTheOldSpec(t *testing.T) {
 	h := newHarness(t, 0, true)
-	a := readyBead("a", "Held while groomed")
+	a := readyBead("a", "Held while changed")
 	a.Risks = []string{"design"}
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
 	if err != nil {
@@ -643,7 +643,7 @@ func TestE2EApplyRefusedGroomKeepsTheOldSpec(t *testing.T) {
 	if _, err := Approve(h.ctx, h.r, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	// A run holds it: the groom's guard refuses the write.
+	// A run holds it: the change's guard refuses the write.
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Assignee: beads.Ptr("a-run")}); err != nil {
 		t.Fatal(err)
 	}
@@ -655,13 +655,13 @@ func TestE2EApplyRefusedGroomKeepsTheOldSpec(t *testing.T) {
 	b := h.show(id)
 	if b.Design != "x.go. Out of scope: the rest." || strings.Contains(b.AcceptanceCriteria, "says why") ||
 		!b.Has(pipeline.Refined) || !b.Has(beadtype.ApprovedLabel("design")) {
-		t.Fatalf("after a refused groom: design %q, criteria %q, labels %v; want the old spec, refined and approved",
+		t.Fatalf("after a refused change: design %q, criteria %q, labels %v; want the old spec, refined and approved",
 			b.Design, b.AcceptanceCriteria, b.Labels)
 	}
 	if evs := slices.DeleteFunc(h.refineEvents(events.BeadRespecced), func(e events.Event) bool { return e.Bead != id }); len(evs) != 0 {
-		t.Errorf("a refused groom logged a respec: %+v", evs)
+		t.Errorf("a refused change logged a respec: %+v", evs)
 	}
-	// Free again, the same groom writes the new spec and takes the checks back.
+	// Free again, the same change writes the new spec and takes the checks back.
 	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Assignee: beads.Ptr("")}); err != nil {
 		t.Fatal(err)
 	}
@@ -693,13 +693,13 @@ func (h *harness) inRefinement(id string, pb contract.PlannedBead) {
 	}
 }
 
-// Refinement that shapes a bead while the planner grooms its spec cannot
-// slip its check in between the groom's read and its write: the groom waits
+// Refinement that shapes a bead while the planner changes its spec cannot
+// slip its check in between the change's read and its write: the change waits
 // for refinement's write, then sees the check and takes it back
 // (factory-958r).
-func TestE2EApplyGroomWaitsForRefinement(t *testing.T) {
+func TestE2EApplyChangeWaitsForRefinement(t *testing.T) {
 	h := newHarness(t, 0, true)
-	a := readyBead("a", "Groomed while refined")
+	a := readyBead("a", "Changed while refined")
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
 	if err != nil {
 		t.Fatal(err)
@@ -717,35 +717,35 @@ func TestE2EApplyGroomWaitsForRefinement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	groomed := make(chan error, 1)
+	changed := make(chan error, 1)
 	go func() {
 		_, err := ApplyPlan(h.ctx, h.r, p, "opus", "interactive")
-		groomed <- err
+		changed <- err
 	}()
 	select {
-	case err := <-groomed:
-		t.Fatalf("the groom did not wait for refinement: %v", err)
+	case err := <-changed:
+		t.Fatalf("the change did not wait for refinement: %v", err)
 	case <-time.After(2 * time.Second):
 	}
 	if b := h.show(id); b.Design != "x.go. Out of scope: the rest." {
-		t.Errorf("the groom wrote %q while refinement held the bead", b.Design)
+		t.Errorf("the change wrote %q while refinement held the bead", b.Design)
 	}
 	h.refine(id) // refinement shapes the spec it read
 	unlock()
-	if err := <-groomed; err != nil {
+	if err := <-changed; err != nil {
 		t.Fatal(err)
 	}
 	if b := h.show(id); b.Design != a.Design || b.Has(pipeline.Refined) || pipeline.Shaped(b) {
-		t.Errorf("after the groom: design %q, labels %v; want the new design, not refined", b.Design, b.Labels)
+		t.Errorf("after the change: design %q, labels %v; want the new design, not refined", b.Design, b.Labels)
 	}
 	h.inRefinement(id, a)
 }
 
-// overlapGroom runs call while a groom holds bead id between its read and
-// its write: call must wait for the groom, which writes a new design and
-// takes off refined and the approvals as pipeline.Groom does. It returns
+// overlapChange runs call while a change holds bead id between its read and
+// its write: call must wait for the change, which writes a new design and
+// takes off refined and the approvals as pipeline.Change does. It returns
 // call's error.
-func (h *harness) overlapGroom(id string, call func() error) error {
+func (h *harness) overlapChange(id string, call func() error) error {
 	h.t.Helper()
 	unlock, err := h.r.lockBacklog()
 	if err != nil {
@@ -756,7 +756,7 @@ func (h *harness) overlapGroom(id string, call func() error) error {
 	select {
 	case err := <-done:
 		unlock()
-		h.t.Fatalf("it did not wait for the groom: %v", err)
+		h.t.Fatalf("it did not wait for the change: %v", err)
 	case <-time.After(2 * time.Second):
 	}
 	text := beads.Text{Title: h.show(id).Title, Description: "why it matters", Acceptance: "- [ ] it works\n", Design: "y.go. Out of scope: the rest.", Priority: 2}
@@ -767,36 +767,36 @@ func (h *harness) overlapGroom(id string, call func() error) error {
 	return <-done
 }
 
-// The dispatcher's queueing of a shaped bead waits for a groom that holds
-// it, and then leaves the bead the groom sent back to Shaping (factory-958r).
-func TestE2EAutoQueueWaitsForAGroom(t *testing.T) {
+// The dispatcher's queueing of a shaped bead waits for a change that holds
+// it, and then leaves the bead the change sent back to Shaping (factory-958r).
+func TestE2EAutoQueueWaitsForAChange(t *testing.T) {
 	h := newHarness(t, 0, true)
-	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "Queued while groomed")}})
+	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{readyBead("a", "Queued while changed")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := ids["Queued while groomed"]
+	id := ids["Queued while changed"]
 	h.refine(id)
 	if b := h.show(id); !pipeline.Queueable(b) {
-		t.Fatalf("not queueable before the groom: %v", b.Labels)
+		t.Fatalf("not queueable before the change: %v", b.Labels)
 	}
-	if err := h.overlapGroom(id, func() error {
+	if err := h.overlapChange(id, func() error {
 		_, err := queueBead(h.ctx, h.r, id, time.Now(), "shaped, with no risk: it joined the queue")
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if b := h.show(id); b.Stage() != "" || b.Has(pipeline.Refined) {
-		t.Errorf("after the groom: %v; want no stage and not refined", b.Labels)
+		t.Errorf("after the change: %v; want no stage and not refined", b.Labels)
 	}
 }
 
-// The lead's Approve of a bead a groom holds waits for the groom, and then
-// refuses the bead the groom sent back to Shaping, though it names the same
+// The lead's Approve of a bead a change holds waits for the change, and then
+// refuses the bead the change sent back to Shaping, though it names the same
 // risk (factory-958r).
-func TestE2EApproveWaitsForAGroom(t *testing.T) {
+func TestE2EApproveWaitsForAChange(t *testing.T) {
 	h := newHarness(t, 0, true)
-	a := readyBead("a", "Approved while groomed")
+	a := readyBead("a", "Approved while changed")
 	a.Risks = []string{"design"}
 	ids, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}})
 	if err != nil {
@@ -805,7 +805,7 @@ func TestE2EApproveWaitsForAGroom(t *testing.T) {
 	id := ids[a.Title]
 	h.refine(id)
 	seen := pipeline.Hash(h.show(id))
-	err = h.overlapGroom(id, func() error {
+	err = h.overlapChange(id, func() error {
 		_, err := Approve(h.ctx, h.r, id, seen)
 		return err
 	})
@@ -813,15 +813,15 @@ func TestE2EApproveWaitsForAGroom(t *testing.T) {
 		t.Errorf("approve of the old spec: %v, want it refused as stale", err)
 	}
 	if b := h.show(id); b.Has(beadtype.ApprovedLabel("design")) || !b.Has(beadtype.RiskLabel("design")) {
-		t.Errorf("after the groom: %v; want the risk, not approved", b.Labels)
+		t.Errorf("after the change: %v; want the risk, not approved", b.Labels)
 	}
 	// From the board without a view to check: it is refused as unshaped.
 	if _, err := Approve(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "refinement has not checked it") {
-		t.Errorf("approve after the groom: %v", err)
+		t.Errorf("approve after the change: %v", err)
 	}
 }
 
-// A groom that drops a risk from the spec takes the lead's approval of it
+// A change that drops a risk from the spec takes the lead's approval of it
 // off with it.
 func TestE2EApplyDroppingARiskDropsItsApproval(t *testing.T) {
 	h := newHarness(t, 0, true)
@@ -837,13 +837,13 @@ func TestE2EApplyDroppingARiskDropsItsApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b := h.show(id); !b.Has(beadtype.RiskLabel("design")) || !b.Has(beadtype.ApprovedLabel("design")) {
-		t.Fatalf("before the groom: %v", b.Labels)
+		t.Fatalf("before the change: %v", b.Labels)
 	}
 	a.ID, a.Risks = id, nil
 	if _, err := h.apply(contract.Plan{Beads: []contract.PlannedBead{a}}); err != nil {
 		t.Fatal(err)
 	}
 	if b := h.show(id); b.Has(beadtype.RiskLabel("design")) || b.Has(beadtype.ApprovedLabel("design")) || b.Has(pipeline.Refined) || !b.Has(beads.Ready) {
-		t.Errorf("after the groom: %v, want ready, with neither the risk, its approval nor refinement's check", b.Labels)
+		t.Errorf("after the change: %v, want ready, with neither the risk, its approval nor refinement's check", b.Labels)
 	}
 }

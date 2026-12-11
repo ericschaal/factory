@@ -291,7 +291,7 @@ func (r RefineNow) Possible() bool {
 
 // RefineDue reports whether a refinement round should start now: when the
 // backlog changed since the last round, whatever the queue's room, since a
-// round with none still closes, rates and grooms. Rounds that applied nothing
+// round with none still closes, rates and updates. Rounds that applied nothing
 // back off (RefineRetry), so a usage limit or a bad answer cannot trigger a
 // run every tick.
 func RefineDue(r RefineNow) bool {
