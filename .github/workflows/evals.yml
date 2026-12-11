@@ -4,8 +4,9 @@ name: evals
 # (TestEval in internal/dispatch), so they cost tokens: they run only on PRs
 # that change what the agents read, and a push reruns them only when those
 # files differ from the last ones they passed on (the cache steps below). A
-# newer push cancels the run of an older one. They run on Sonnet, not the
-# models the factory pins, for the same reason.
+# newer push cancels the run of an older one. They run on the factory's
+# cheapest model (evalModel in eval_test.go, Haiku), not the ones it pins, for the
+# same reason.
 on:
   pull_request:
     paths:
@@ -66,7 +67,6 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         env:
           FACTORY_EVAL: "1"
-          FACTORY_EVAL_MODELS: implement-bead=claude:claude-sonnet-5-5,review-pr=claude:claude-sonnet-5-5,refine-backlog=claude:claude-sonnet-5-5,plan-beads=claude:claude-sonnet-5-5,retro=claude:claude-sonnet-5-5
         run: |
           set -euo pipefail
           jwt=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \

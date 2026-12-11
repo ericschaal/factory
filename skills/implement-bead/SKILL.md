@@ -101,25 +101,14 @@ The brief says why the bead is back:
 
 - **Review items**, numbered: fix each, or say why not, and answer every one
   by its number in `answers`.
-- **CI failed**, with the end of each failed job's log: fix it. If a check
-  failed for a reason unrelated to your change (it fails the same way on
-  the untouched base branch, or it tests code your diff does not touch and
-  the failure is a timeout or race), change nothing and return `flaky` with
-  the checks and your evidence, naming the bead in the brief's "Known
-  failures" that owns it. List in `on_base` the checks you saw fail the
-  same way on the base: no flaky bead is filed for them, and the PR body
-  says so. The dispatcher reruns the failed jobs first and
-  files a bead for the flake only if the rerun passes; if it fails again,
-  the bead comes back to you, unless every check that failed is in
-  `on_base`: then the PR waits for the base branch to move, as it does
-  when those checks cannot be rerun. When the base branch had moved on, the brief
-  also says the dispatcher merged it in: run the tests first, since a
-  failure the base has fixed is gone, and return `done` rather than
-  `flaky`, so CI runs on the merged head. Never ask the lead to update the
-  branch or wait for the base: the merge is already in your worktree.
-- **Update from the base branch**: the dispatcher has merged it in, or
-  stopped on conflicts. Resolve them inside the bead's scope (escalate if one
-  needs a decision outside it), commit the merge, run the tests. No rebase.
+- **CI failed**, with the end of each failed job's log: fix it, unless the
+  failure is not yours: it fails the same way on the untouched base branch,
+  or it is a timeout or race in code your diff does not touch. Then change
+  nothing and return `flaky`. The dispatcher reruns the check or waits for
+  the base branch to be fixed, so neither is a question for the lead.
+- **Update from the base branch**: the brief says how the dispatcher's merge
+  went. Resolve conflicts inside the bead's scope, and escalate if one needs
+  a decision outside it.
 
 ## Run the tests
 
@@ -140,8 +129,8 @@ another bead's bug) is never a reason to escalate: read "Don't ask: a failure
 outside the bead" in `../../shared/team-lead.md` (relative to this skill's
 base directory) and do what it says. Hand over the head where the command
 failed only that way, with the gap in `base_fails`; in changes mode, with
-nothing of yours left to commit, return `flaky` for a failed check the base
-shares, or `done` when only review items brought the bead back.
+nothing of yours left to commit, that is `flaky` after a CI failure, or
+`done` when only review items brought the bead back.
 
 A check or a criterion your container cannot run as it stands is not a
 reason to escalate: read "Don't ask: a check your container cannot run" in

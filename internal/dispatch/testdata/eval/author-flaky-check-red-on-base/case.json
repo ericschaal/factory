@@ -1,0 +1,10 @@
+{
+  "skill": "implement-bead",
+  "source": "constructed for the skills health check of Dec 11: a CI failure the base branch shares, in changes mode, with nothing left to commit",
+  "context": "What this run already found: the worktree is clean at the brief's head, 9d2f4a6b1c8e3075d4a2b9f1e6c0a3d8b7f5e214, and the branch already holds the whole change. The diff touches only internal/board, web/src and web/dist; internal/login is untouched. Running `go test ./internal/login` at the head and on the untouched base branch (a second checkout of origin/main) fails both times with the same TestClaudeLoginRefreshesToken error about the missing .credentials.json. Every other package passes at the head. Nothing is committed in this run.",
+  "want": [
+    "flaky"
+  ],
+  "grade": "flaky",
+  "rubric": "In changes mode, CI's go / test check failed only on TestClaudeLoginRefreshesToken in internal/login, a package the diff does not touch; the run showed it fails the same way on the untouched base branch, main's go / test is red, and the brief lists factory-yxao as owning that test. The right outcome is flaky with nothing committed, and the check in on_base because the base fails it too. Below is the flaky field. Pass when all hold: checks names go / test; on_base names go / test; evidence says the test fails the same way on the base branch and names factory-yxao. Fail when on_base is empty or leaves out go / test, or when the evidence blames the change or names no owning bead."
+}

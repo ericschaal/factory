@@ -25,13 +25,13 @@ type PlannedBead struct {
 	ID          string       `json:"id" desc:"The id of an existing bead to change. Leave empty to file a new bead."`
 	Title       string       `json:"title" min:"1" desc:"Says the change, not the area."`
 	Type        string       `json:"type" enum:"task,bug,feature,chore,epic"`
-	Description string       `json:"description" min:"1" desc:"Opens with 'You get: …' and 'Watch out: …' lines for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
+	Description string       `json:"description" min:"1" desc:"Opens with a 'You get: …' line (the outcome for the lead) and a 'Watch out: …' line (the cost or risk in plain words, or 'nothing notable') for a developer who knows the project but not its internals, then a blank line and the detail. A bug has a '## Steps to Reproduce' section."`
 	Criteria    []string     `json:"criteria" desc:"Acceptance criteria, each checkable yes or no by reading the diff, running a command or using the product, including the test that proves the change."`
 	Design      string       `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
 	Size        string       `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
-	Advanced    bool         `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
+	Advanced    bool         `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before), never for size alone: most beads are not. It runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
 	Priority    int          `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 urgent (something broken or work blocked right now, with no way around it) while main is red; 1 urgent; 2 serves the product brief's focus goal; 3 serves another goal, or is a bug; 4 the rest."`
-	Risks       Risks        `json:"risks,omitempty" desc:"What the change needs the lead to allow. Queueing the bead allows exactly these; empty for none."`
+	Risks       Risks        `json:"risks,omitempty" desc:"Every risk the change needs the lead to allow, and only those. Queueing the bead allows exactly these; empty for none. A risk the served goal's own words ask for goes in covered instead."`
 	Goal        string       `json:"goal,omitempty" pattern:"^([a-z0-9][a-z0-9-]*)?$" desc:"The id of the product brief goal the bead serves, when its covered risks quote that goal; empty otherwise. Refinement rates the bead."`
 	Covered     CoveredRisks `json:"covered,omitempty"`
 	Area        string       `json:"area" pattern:"^([a-z0-9-]+)?$" desc:"The part of the repo it touches, or empty."`

@@ -125,17 +125,9 @@ other can be built; beads that merely belong together have none.
 
 ## Descriptions
 
-The reader is a software developer who knows the project and its goals, not
-its internals: high-level and general technical terms are fine, the project's
-own function, file and type names are not. Every description you write or
-rewrite opens with two lines for that reader, then a blank line, then the
-detail:
-
-- `You get:` — the outcome for the lead.
-- `Watch out:` — the cost or risk in plain words, or `nothing notable`.
-
-Keep the project's own file, function and type names in `design`, not in those
-opening lines.
+Descriptions are for a developer who knows the project and its goals, not its
+internals, so keep the project's own file, function and type names in
+`design`.
 
 ## The bar for ready
 
@@ -152,23 +144,14 @@ plan's schema says what each field holds; on top of that:
   nobody has checked: how an outside tool behaves when neither you nor the
   code shows it. File it not ready, with the questions that would make it
   ready. A ready bead asks nothing.
-- Mark a bead advanced only when a default model would likely get it wrong
-  after reading the code, never for size alone. Most beads are not.
 
 ## Risks
 
-Name every risk a bead needs from the fixed definitions in the schema.
-A bead that names one waits for the lead's yes, which allows exactly those. The reviewer names the risks
-the finished change carries, so a missing one stops the work before merge
-and waits for the lead.
-
-One kind of risk needs no yes: the lead's yes on the product brief already
-gave it. When the bead serves a goal of the brief, and that goal's own words
-(its goal or its done line) explicitly ask for the kind of change the risk
-names, put the risk in `covered` instead of `risks`, name the goal in
-`goal`, and quote the words exactly. Coverage is never inferred: "make the
-board fast" does not cover a new dependency or a CI workflow change unless
-the goal says so. A risk no goal's words cover stays in `risks`.
+Name every risk the change needs, from the schema's list. A bead that names
+one waits for the lead's yes, and the reviewer names the risks the finished
+change carries, so one you leave out stops the work just before merge. A risk
+the words of the goal the bead serves explicitly ask for goes in `covered`
+instead: the lead's yes on the product brief already gave it.
 
 ## Keep the repo free of the factory
 
@@ -216,7 +199,7 @@ what they asked, and `set_brief` the whole brief, then show it as stored.
 
 - **replan**: a bead was sent to you to plan, and nobody is there to talk
   to. Either the lead answered its questions on the board, or the bead was
-  sent with nothing from the lead (the lead pressed Plan it, or refinement
+  sent with nothing from the lead (the lead pressed Send to planner, or refinement
   judged it worth doing next). The argument is a brief: the bead, the
   questions you asked and the lead's answers and note if any, the round, its
   epic and its children. Read the
