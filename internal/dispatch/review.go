@@ -134,13 +134,32 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 		if sinceDiff, err = r.Git.Diff(ctx, since, head); err != nil {
 			return nil, nil, err
 		}
-		in.LastReviewed, in.From = rh.LastReviewed, since
+		in.LastReviewed = rh.LastReviewed
+		if in.From, err = reReviewFrom(ctx, r, rh.LastReviewed, head, from, in.ChangedSince); err != nil {
+			return nil, nil, err
+		}
 	}
 	files := map[string]string{"brief.md": in.Brief(), "pr.diff": prDiff}
 	if in.LastReviewed != "" {
 		files["since.diff"] = sinceDiff
 	}
 	return &reviewJob{In: in}, files, nil
+}
+
+// reReviewFrom is the commit a re-review's built-in review starts from: none
+// when the PR has not changed since the last reviewed head, so there is
+// nothing new for it; that head when the PR still builds on it; else the
+// PR's base from, after a force-push. A tree, as Since may give, is no
+// commit the built-in can name.
+func reReviewFrom(ctx context.Context, r *Repo, reviewed, head, from string, changed []string) (string, error) {
+	if len(changed) == 0 {
+		return "", nil
+	}
+	ok, err := r.Git.IsAncestor(ctx, reviewed, head)
+	if err != nil || !ok {
+		return from, err
+	}
+	return reviewed, nil
 }
 
 // cloneReview makes ws a new workspace cloned at head: the mirror gets head

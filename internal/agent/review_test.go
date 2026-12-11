@@ -18,7 +18,7 @@ func TestReviewFirst(t *testing.T) {
 	}
 	review := map[string]string{
 		"claude": "/code-review high abc123",
-		"codex":  "'review' '--base' 'abc123' '-o' '" + container.ReviewReport + "'",
+		"codex":  "'review' '--ephemeral' '--base' 'abc123' '-o' '" + container.ReviewReport + "'",
 		"agy":    "-p=/review-agent Review the changes from commit abc123 to HEAD",
 	}
 	for provider, build := range args {

@@ -148,7 +148,9 @@ func codexCmd(s Spec, prompt, schemaFile string) []string {
 	}
 	cmd = append(cmd, "--", prompt)
 	if reviews(s) {
-		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
+		// An ephemeral thread: a run that stops in the review, and leaves its
+		// id in the log, cannot be resumed there and starts over.
+		review := append(codexExec(s), "review", "--ephemeral", "--base", s.Review, "-o", container.ReviewReport)
 		cmd = container.AfterReview(review, "", cmd...)
 	}
 	return cmd

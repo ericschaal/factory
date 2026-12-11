@@ -270,9 +270,12 @@ func claudeCmd(s Spec) []string {
 }
 
 // claudeReview is Claude Code's built-in review of s.Review to HEAD, at its
-// high level: its report is the result line of its stream-json log.
+// high level: its report is the result line of its stream-json log. Its
+// session is not kept, so a run that stops in it, and leaves its id in the
+// log, cannot be resumed there and starts over.
 func claudeReview(s Spec) []string {
-	cmd := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"}
+	cmd := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
+		"--no-session-persistence"}
 	if s.Effort != "" {
 		cmd = append(cmd, "--effort", s.Effort)
 	}

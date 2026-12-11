@@ -28,7 +28,7 @@ type ReviewInput struct {
 	Earlier      []Item   `json:"earlier,omitempty"`
 	NextItem     int      `json:"next_item"` // number of the first new item
 	// From is the commit the provider's built-in review compared the head
-	// with: the merge base, or on a re-review the start of since.diff.
+	// with, "" when it did not run: a re-review with nothing new.
 	From   string `json:"from,omitempty"`
 	Answer string `json:"answer,omitempty"` // the lead's answer since the last review
 	// Answers are all the lead's answers since the bead was queued, oldest

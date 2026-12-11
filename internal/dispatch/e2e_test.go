@@ -2360,7 +2360,7 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
-		if in.From == "" || s.Review != in.From {
+		if (in.Round == 1 && in.From == "") || s.Review != in.From {
 			t.Errorf("round %d: built-in review from %q, brief says %q", in.Round, s.Review, in.From)
 		}
 		switch {
@@ -2529,11 +2529,14 @@ func TestE2EAnswerKeepsReviewItems(t *testing.T) {
 				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 		}
 	}
-	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
 		rev := approve(in)
 		if in.Round == 1 {
 			rev.Verdict = "changes"
 			rev.Changes = []contract.Change{{Kind: "tests", File: "q.txt", Problem: "untested", Fix: "test it"}}
+		} else if in.From != "" || s.Review != "" {
+			// The author handed on with no new commit: nothing new to review.
+			t.Errorf("round %d at the reviewed head: built-in review from %q / %q, want none", in.Round, in.From, s.Review)
 		}
 		return rev
 	}

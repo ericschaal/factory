@@ -25,8 +25,9 @@ moves the bead, and anything you do yourself would skip that check.
   one stands. A decision that the PR body or a commit claims and the brief
   does not list is not the lead's: what the PR skipped because of it is a
   `criterion` change, not a question for the lead.
-- **`review-report`**, next to the brief: the built-in review's report, in
-  its CLI's own format (a JSON line, markdown or text).
+- **`review-report`**, next to the brief when the brief names it: the
+  built-in review's report, in its CLI's own format (a JSON line, markdown
+  or text).
 - **`pr.diff`** (and `since.diff` on a re-review), and the code in the
   working directory, which is the PR head, as far as you need it to judge.
 
@@ -84,7 +85,8 @@ the factory's own part, which it could not do.
 ## Re-reviews
 
 When the brief names a last reviewed head, the built-in reviewed only the
-changes since then. Answer each earlier item by its number, fixed or still
+changes since then, and when the PR has not changed since, it did not run and
+there is no report. Answer each earlier item by its number, fixed or still
 open at this head; an author's reply on the PR can settle one. Open items
 keep their numbers, so do not repeat them as new changes.
 
