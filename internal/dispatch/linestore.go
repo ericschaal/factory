@@ -15,14 +15,14 @@ func linePath(repo string) string {
 }
 
 // loadLine reads repo's merge line snapshot; nil when there is none, it
-// cannot be read, or it is of another version.
+// cannot be read, or it is not a whole snapshot of this version.
 func loadLine(repo string) *pipeline.LineSnapshot {
 	b, err := os.ReadFile(linePath(repo))
 	if err != nil {
 		return nil
 	}
 	var s pipeline.LineSnapshot
-	if json.Unmarshal(b, &s) != nil || s.V != pipeline.LineVersion {
+	if json.Unmarshal(b, &s) != nil || !s.Valid() {
 		return nil
 	}
 	return &s

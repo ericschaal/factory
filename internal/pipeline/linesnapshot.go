@@ -163,6 +163,12 @@ func lineNext(v View, i int, a Action, held bool, p Policy) (string, string) {
 	return StepOther, ""
 }
 
+// Valid reports whether s is a whole snapshot of this version: its time and
+// both row lists set, as SnapshotLine makes it.
+func (s LineSnapshot) Valid() bool {
+	return s.V == LineVersion && !s.Time.IsZero() && s.Line != nil && s.Outside != nil
+}
+
 // Same reports whether s and o hold the same line, whatever their times.
 func (s LineSnapshot) Same(o LineSnapshot) bool {
 	s.Time, o.Time = time.Time{}, time.Time{}

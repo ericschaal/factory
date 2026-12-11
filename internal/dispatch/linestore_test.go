@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -52,11 +53,40 @@ func TestSaveLine(t *testing.T) {
 	if b.Stamp() == stamp {
 		t.Error("stamp did not move with the snapshot")
 	}
+}
 
-	if err := os.WriteFile(linePath(dir), []byte(`{"v":99}`), 0o644); err != nil {
+// A file that is not a whole snapshot of this version is not read: the
+// board shows no block rather than rows it cannot draw.
+func TestLoadLineRejects(t *testing.T) {
+	cases := []struct{ name, file string }{
+		{"another version", `{"v":99,"time":"2026-12-01T12:00:00Z","line":[],"outside":[]}`},
+		{"no time", `{"v":1,"line":[],"outside":[]}`},
+		{"null line", `{"v":1,"time":"2026-12-01T12:00:00Z","line":null,"outside":[]}`},
+		{"no outside", `{"v":1,"time":"2026-12-01T12:00:00Z","line":[]}`},
+		{"not JSON", `{"v":1,`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Dir(linePath(dir)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(linePath(dir), []byte(c.file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := loadLine(dir); got != nil {
+				t.Errorf("read %+v", got)
+			}
+		})
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(linePath(dir)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if loadLine(dir) != nil {
-		t.Error("a snapshot of another version is read")
+	if err := os.WriteFile(linePath(dir), []byte(`{"v":1,"time":"2026-12-01T12:00:00Z","line":[],"outside":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loadLine(dir) == nil {
+		t.Error("a whole empty snapshot is not read")
 	}
 }
