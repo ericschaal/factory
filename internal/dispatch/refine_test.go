@@ -14,6 +14,7 @@ import (
 	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
+	"github.com/ericschaal/factory/internal/config"
 	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -236,6 +237,53 @@ func TestE2ERefine(t *testing.T) {
 	h.waitRefine()
 	if !strings.Contains(briefs[len(briefs)-1], "up to 2 bead(s) ready without the lead's approval") {
 		t.Errorf("the round after it does not offer both slots again:\n%s", briefs[len(briefs)-1])
+	}
+}
+
+func TestE2ERefineForcedByCheckout(t *testing.T) {
+	h := newHarness(t, 2, false)
+	h.tick()
+	h.waitRefine()
+	if n := len(h.refineEvents(events.RefineStarted)); n != 1 {
+		t.Fatalf("initial rounds = %d, want 1", n)
+	}
+
+	other := testRepo(&Repo{
+		Name: h.r.Name,
+		Path: filepath.Join(t.TempDir(), h.r.Name),
+		BD:   h.r.BD,
+	}, h.r.Config())
+	other.Log = events.Open(other.Path, other.Name)
+	load := func() *config.Control {
+		t.Helper()
+		c, err := h.d.Control.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	if _, err := RequestRefine(h.d.Control, other); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := load()
+	if due := h.d.refineDue(h.ctx, h.r, ctrl, true); due != nil {
+		t.Errorf("request for %s made a round due in %s (forced=%t)", other.Path, h.r.Path, due.forced)
+	}
+	if due := h.d.refineDue(h.ctx, other, ctrl, true); due == nil || !due.forced {
+		t.Errorf("request did not force a round in %s", other.Path)
+	}
+
+	if _, err := RequestRefine(h.d.Control, h.r); err != nil {
+		t.Fatal(err)
+	}
+	h.tick()
+	h.waitRefine()
+	if n := len(h.refineEvents(events.RefineStarted)); n != 2 {
+		t.Errorf("rounds after own request = %d, want 2", n)
+	}
+	if got := load().Refine; !slices.Equal(got, []string{other.Path}) {
+		t.Errorf("pending requests = %v, want [%s]", got, other.Path)
 	}
 }
 
