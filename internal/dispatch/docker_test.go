@@ -40,14 +40,14 @@ func TestSignIn(t *testing.T) {
 const fakeDocker = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
-  build*"--tag $FAKE_FAIL "*) echo "the build failed" >&2; exit 1 ;;
+  "build "*"--tag $FAKE_FAIL "*) echo "the build failed" >&2; exit 1 ;;
   image\ inspect*)
     if [ -n "$FAKE_MISSING" ] && [ -f "$FAKE_MISSING" ]; then
       rm "$FAKE_MISSING"
       exit 1
     fi ;;
-  build*" BASE="*) printf 'sha256:%064d\n' 2 ;;
-  build*) printf 'sha256:%064d\n' 1 ;;
+  "build "*" BASE="*) printf 'sha256:%064d\n' 2 ;;
+  "build "*) printf 'sha256:%064d\n' 1 ;;
   *" prune "*) [ -n "$FAKE_FAIL_PRUNE" ] && { echo "the prune failed" >&2; exit 1; } ;;
 esac
 exit 0
