@@ -390,7 +390,8 @@ func TestLegacyLater(t *testing.T) {
 	}{
 		{name: "not-set-aside", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.Ready)},
 		{name: "the-one-encoding", bead: lifecycleFixture(beadtype.StatusDeferred, beadtype.SetAside)},
-		{name: "closed", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.SetAside)},
+		{name: "closed", bead: lifecycleFixture(beadtype.StatusClosed, beadtype.SetAside), old: true, status: beadtype.StatusClosed, remove: []string{beadtype.SetAside}},
+		{name: "closed-without-set-aside", bead: lifecycleFixture(beadtype.StatusClosed)},
 		{name: "taken-back", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), old: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-keeps-its-shape", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Ready, Refined), old: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-with-leftovers", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside, beadtype.Replan, RefineSent, QueueRequest), old: true, status: beadtype.StatusDeferred, remove: []string{beadtype.Replan, RefineSent, QueueRequest, Refined}},
