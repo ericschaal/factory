@@ -49,8 +49,6 @@ type State struct {
 	Changes string `json:"changes,omitempty"`
 	// Review is the review history of one PR.
 	Review Review `json:"review"`
-	// Followups are the latest merge review's follow-ups, filed after the merge.
-	Followups []contract.Followup `json:"followups,omitempty"`
 	// Reruns are the CI reruns at one head.
 	Reruns Reruns `json:"reruns"`
 	// Merges are the merges asked at one head that left the PR open, and
@@ -225,9 +223,6 @@ func Step(s State, e Event) State {
 	case runrec.SkillReview:
 		s.Changes = ChangesReview
 		s.Review = stepReview(s.Review, d, e.At)
-		if d.Review != nil && d.Review.Verdict == contract.VerdictMerge {
-			s.Followups = d.Review.Followups
-		}
 	case runrec.SkillDispatch:
 		return stepDispatch(s, d)
 	}

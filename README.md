@@ -5,6 +5,11 @@ through plan → implement → review, and the `factory` dispatcher that runs th
 moves beads between stages, keeps PRs up to date and merges them. Beads hold
 the queue and all state.
 
+The factory uses what each agent CLI (Claude Code, Codex, agy) already does
+well, such as its built-in code review, and adds only what the CLI cannot
+know: the beads, the lead's answers and the risks. There are fewer skills to
+maintain, and each vendor's tuning comes for free.
+
 - [plan-beads](skills/plan-beads/SKILL.md) is the product owner: it runs with
   you, files beads, and keeps each repo's product brief (what the repo is for
   and its goals), which you change by telling it.
@@ -16,7 +21,8 @@ the queue and all state.
   refinement to shape.
 - [implement-bead](skills/implement-bead/SKILL.md) and
   [review-pr](skills/review-pr/SKILL.md) run headless, under the dispatcher
-  only.
+  only. review-pr turns the CLI's built-in code review into the factory's
+  verdict.
 - [shared/team-lead.md](shared/team-lead.md) says when an agent asks you.
 
 How it fits together: [docs/dispatcher.md](docs/dispatcher.md). Implement,

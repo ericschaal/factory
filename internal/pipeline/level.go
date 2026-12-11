@@ -72,6 +72,30 @@ func CoveredRisks(b *beadtype.Bead, s State) []contract.Covered {
 	return out
 }
 
+// StaleCovered are the covered marks to remove from the Backlog beads of
+// all, by bead id: those of the risks CoveredRisks lists (states holds each
+// bead's state, by id) whose quote brief's goal no longer says, or whose
+// goal brief no longer has. The cover was checked against the brief when the
+// spec was written; the lead rewording or removing the goal since withdraws
+// the yes it stood for, so the risk waits for their Approve. A bead with a
+// stage keeps the mark, as in RerateLabels.
+func StaleCovered(all []beadtype.Bead, states map[string]State, brief contract.Brief) map[string][]string {
+	out := map[string][]string{}
+	for i := range all {
+		b := &all[i]
+		if b.Status == beadtype.StatusClosed || b.Stage() != "" {
+			continue
+		}
+		for _, c := range CoveredRisks(b, states[b.ID]) {
+			l := beadtype.CoveredLabel(string(c.Risk))
+			if g := brief.Goal(c.Goal); (g == nil || !g.Says(c.Quote)) && !slices.Contains(out[b.ID], l) {
+				out[b.ID] = append(out[b.ID], l)
+			}
+		}
+	}
+	return out
+}
+
 // GoalIdleFor is how long a goal's work must have all been closed, or since
 // the lead last said Not yet to it, before the lead is asked whether it is
 // done.

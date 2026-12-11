@@ -13,10 +13,15 @@ import (
 
 // Spec is one run to start.
 type Spec struct {
-	Dir          string   // working directory
-	Model        string   // the provider's model id, without the provider prefix
-	Skill        string   // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
-	Prompt       string   // the skill's arguments, or the whole prompt when Skill is ""
+	Dir    string // working directory
+	Model  string // the provider's model id, without the provider prefix
+	Effort string // the reasoning effort, one of agentrun.Efforts for the provider; "" for its default
+	Skill  string // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
+	Prompt string // the skill's arguments, or the whole prompt when Skill is ""
+	// Review is a commit: a container run that is not a resume first runs
+	// the provider's built-in code review of the changes from it to HEAD,
+	// which leaves its report in container.ReviewReport for the skill.
+	Review       string
 	SessionID    string   // the session to resume; for a new one the adapter may take it or pick its own
 	Resume       bool     // resume SessionID instead of creating it
 	AddDirs      []string // more directories the agent may use

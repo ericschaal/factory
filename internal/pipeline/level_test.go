@@ -257,6 +257,64 @@ func TestCoveredRisks(t *testing.T) {
 	}
 }
 
+func TestStaleCovered(t *testing.T) {
+	sound := contract.Goal{ID: "sound-code", Goal: "Restructure code that fights its model.", Done: "No append-only workarounds."}
+	speed := contract.Goal{ID: "speed", Goal: "Make the board fast.", Done: "It loads in a second."}
+	covered := []string{"goal:sound-code", "risk:design", "covered:design"}
+	design := []contract.Covered{{Risk: "design", Goal: "sound-code", Quote: "restructure code"}}
+	for _, c := range []struct {
+		name    string
+		status  string
+		labels  []string
+		covered []contract.Covered
+		goals   []contract.Goal
+		want    []string
+	}{
+		{"quote still present: kept", beadtype.StatusOpen, covered, design, []contract.Goal{speed, sound}, nil},
+		{"quote in the done line: kept", beadtype.StatusOpen, covered,
+			[]contract.Covered{{Risk: "design", Goal: "sound-code", Quote: "append-only workarounds"}}, []contract.Goal{sound}, nil},
+		{"goal reworded, the quote is gone: removed", beadtype.StatusOpen, covered, design,
+			[]contract.Goal{{ID: "sound-code", Goal: "Keep the code sound.", Done: sound.Done}}, []string{"covered:design"}},
+		{"goal removed from the brief: removed", beadtype.StatusOpen, covered, design, []contract.Goal{speed}, []string{"covered:design"}},
+		{"no goals left: removed", beadtype.StatusDeferred, covered, design, nil, []string{"covered:design"}},
+		{"only the stale one of two: removed", beadtype.StatusOpen, append(slices.Clone(covered), "risk:dependency", "covered:dependency"),
+			append(slices.Clone(design), contract.Covered{Risk: "dependency", Goal: "sound-code", Quote: "add a dependency"}),
+			[]contract.Goal{sound}, []string{"covered:dependency"}},
+		{"a bead with a stage, goal reworded: kept", beadtype.StatusOpen, append(slices.Clone(covered), beadtype.StageImplement), design, []contract.Goal{speed}, nil},
+		{"in review, goal removed: kept", beadtype.StatusInProgress, append(slices.Clone(covered), beadtype.StageReview), design, nil, nil},
+		{"closed: kept", beadtype.StatusClosed, covered, design, nil, nil},
+		{"no covered risks: nothing", beadtype.StatusOpen, []string{"goal:sound-code", "risk:design"}, nil, nil, nil},
+		{"a risk the lead approved: nothing", beadtype.StatusOpen, []string{"goal:sound-code", "risk:design", "approved:design"}, design, nil, nil},
+		{"no state read for it: kept", beadtype.StatusOpen, covered, nil, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			all := []beadtype.Bead{{ID: "f-1", Status: c.status, Labels: c.labels}, {ID: "f-2", Status: beadtype.StatusOpen}}
+			states := map[string]State{}
+			if c.covered != nil {
+				states["f-1"] = State{Covered: c.covered}
+			}
+			got := StaleCovered(all, states, contract.Brief{Goals: c.goals})
+			if !slices.Equal(got["f-1"], c.want) || len(got["f-2"]) != 0 || len(got) > 1 {
+				t.Fatalf("remove %v, want %v for f-1 only", got, c.want)
+			}
+			// What the write leaves: the board asks for the Approve.
+			b := all[0]
+			b.Labels = slices.DeleteFunc(slices.Clone(b.Labels), func(l string) bool { return slices.Contains(got["f-1"], l) })
+			for _, l := range c.want {
+				risk := strings.TrimPrefix(l, "covered:")
+				if !slices.Contains(beadtype.Unapproved(b.Labels), risk) {
+					t.Errorf("%s is not left to approve: %v", risk, b.Labels)
+				}
+				for _, cr := range CoveredRisks(&b, states["f-1"]) {
+					if string(cr.Risk) == risk {
+						t.Errorf("%s is still listed as covered", risk)
+					}
+				}
+			}
+		})
+	}
+}
+
 // A shaped bead whose only risk its goal covers joins the queue by itself,
 // and the board shows the cover instead of asking for an Approve.
 func TestCoveredRiskNeedsNoApprove(t *testing.T) {

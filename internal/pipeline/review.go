@@ -46,38 +46,13 @@ func Reviews(s State, prURL string, budget int) ReviewHistory {
 	return ReviewHistory{Round: r.Changes + 1, MaxRounds: r.Answered + budget, LastReviewed: r.Head, Earlier: r.Items, NextItem: r.LastItem + 1}
 }
 
-// ToFile is a bead to file, and the merge it escaped from (see Trace), or
-// nil.
-type ToFile struct {
-	Spec   beadtype.Spec
-	Escape *Merged
-}
-
-// MergeFollowups are the beads to file for the latest merge review's
-// follow-ups: a bug open, anything else deferred as a task until the lead or
-// a planning pass promotes it, each bug traced through ms. Only a merge
-// verdict names follow-ups, judged once at the final head.
-func MergeFollowups(s State, beadID, prURL string, ms []Merged) []ToFile {
-	var out []ToFile
-	for _, f := range s.Followups {
-		sp := beadtype.Spec{Title: f.Title, Type: "bug", Priority: f.Priority,
-			Description: f.Why + "\n\nFollow-up from the review of " + prURL + ".", Deps: []string{"discovered-from:" + beadID}}
-		if !f.Bug() {
-			sp.Type, sp.Status = "task", beadtype.StatusDeferred
-		}
-		m := Trace(&sp, f.Commit, ms)
-		out = append(out, ToFile{Spec: sp, Escape: m})
-	}
-	return out
-}
-
 // DecideReview turns a checked review into the record to keep and what
 // happens to the bead. Open earlier items keep their numbers; new items take
 // the next ones. A changes verdict in the last allowed round goes to the lead
 // instead.
 func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRecord, Action) {
 	rr := contract.ReviewRecord{Verdict: r.Verdict, Round: in.Round, Criteria: r.Criteria, Earlier: r.Earlier,
-		Followups: r.Followups, Question: r.Question, Notes: r.Notes, Risks: r.Risks}
+		Question: r.Question, Notes: r.Notes, Risks: r.Risks}
 	if in.Goal != nil {
 		rr.Covered = contract.Recorded(in.Goal.ID, r.Covered)
 	}
@@ -115,12 +90,14 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 		if in.Round < in.MaxRounds || strings.TrimSpace(in.Answer) != "" {
 			return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 		}
-		rr.Verdict = contract.VerdictEscalate
+		// The verdict stays changes, spending the round, and Another round
+		// sends the items straight to the author: a review of the same head
+		// after the answer would only repeat them.
 		rr.Question = &contract.Question{
 			Proposal: "I'll give the author one more round on the open review items, since each one can be fixed in this pull request.",
 			Ask:      fmt.Sprintf("Review round %d of %d still has open items.", in.Round, in.MaxRounds),
 			Options: []contract.Option{
-				{Choice: "Another round", Consequence: "the author works through the listed items, with a fresh round budget before you hear of open items again."},
+				{Choice: "Another round", Consequence: "the author works through the listed items, with a fresh round budget before you hear of open items again.", To: beadtype.StageChanges},
 				{Choice: "Take it over", Consequence: "fix or close the PR by hand, then move the bead on.", Lead: contract.LeadTakes},
 			},
 			Pick: "A", Why: "the open items are listed and each is fixable in this PR.",
@@ -163,4 +140,21 @@ func RiskQuestion(risks []string) *contract.Question {
 		Pick: "A",
 		Why:  "the review found nothing else to change.",
 	}
+}
+
+// ReReviewFrom is the commit a re-review's built-in review starts from: none
+// when the PR has not changed since the last reviewed head, so there is
+// nothing new for it; that head when the PR still builds on it and has
+// merged nothing from its base since; else prBase, the PR's base, so that a
+// force-push or a merge from the base, whose changes are not the PR's, has
+// the whole PR reviewed. The built-in takes a commit, never the tree the
+// re-review's own diff starts from.
+func ReReviewFrom(reviewed, prBase string, changed, ancestor, mergedBase bool) string {
+	switch {
+	case !changed:
+		return ""
+	case !ancestor || mergedBase:
+		return prBase
+	}
+	return reviewed
 }

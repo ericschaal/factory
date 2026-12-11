@@ -79,7 +79,7 @@ func Covers(scope string, l config.Limit, model string) bool {
 	if p != provider {
 		return false
 	}
-	return quota == "" || model == l.Model || agentrun.InQuota(id, l.Models)
+	return quota == "" || agentrun.SameModel(model, l.Model) || agentrun.InQuota(id, l.Models)
 }
 
 // PausedBy is the scope in paused whose limit stops model, a pinned id; ""

@@ -202,9 +202,7 @@ func TestStepReview(t *testing.T) {
 		}
 		return ev(m, runrec.Doc{Skill: runrec.SkillReview, PR: pr, Head: head, Review: rr})
 	}
-	fs := []contract.Followup{{Title: "F"}}
 	merge := rev(3, "p1", "h2", "merge")
-	merge.Record.Review.Followups = fs
 	s := fold(rev(1, "p1", "h1", "changes", 1, 4), merge, rev(5, "p1", "h3", "changes", 4), rev(6, "p1", "h3", "none"), rev(7, "", "h3", "changes"))
 	r := s.ReviewOf("p1")
 	if r.Changes != 2 || r.Head != "h3" || r.Verdict != "changes" || r.LastItem != 4 || len(r.Items) != 1 || !r.Since.Equal(t0.Add(3*time.Minute)) {
@@ -212,9 +210,6 @@ func TestStepReview(t *testing.T) {
 	}
 	if a := ReviewApproval(s, "p1"); a.Reviewed != "" || !a.Since.Equal(t0.Add(3*time.Minute)) {
 		t.Errorf("sent back after approval: %+v", a)
-	}
-	if len(s.Followups) != 1 || len(MergeFollowups(s, "b", "p1", nil)) != 1 {
-		t.Errorf("followups %+v", s.Followups)
 	}
 	s = Step(s, rev(8, "p1", "h4", "merge"))
 	if a := ReviewApproval(s, "p1"); a.Reviewed != "h4" || !a.Since.Equal(t0.Add(3*time.Minute)) {

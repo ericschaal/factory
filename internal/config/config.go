@@ -10,6 +10,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -153,7 +154,9 @@ retro = false
 [models]
 # Each model is pinned as <provider>:<exact model id>; the provider picks the
 # agent backend: claude (Claude Code), agy (Antigravity, for Gemini models)
-# or codex. Each key takes one id or a list of them. implement,
+# or codex. An "@" after the id sets the reasoning effort for claude and
+# codex, as in "codex:gpt-6.2-sol@high"; without it the provider's default
+# applies. Each key takes one id or a list of them. implement,
 # implement_advanced and review spread their runs over the list and skip a
 # provider at its usage limit; the review prefers a model that did not write
 # the code. plan and helper run the first. These are the defaults.
@@ -162,7 +165,7 @@ retro = false
 # For beads labelled tier:advanced: the planner marks a bead it judges hard,
 # and an implementer may hand a bead up once. A model: label overrides both.
 # implement_advanced = "claude:claude-fable-5-2"
-# review = "claude:claude-opus-5-5"
+# review = "claude:claude-opus-5-5@high"
 # Cheap helpers, such as CI log summaries.
 # helper = "claude:claude-haiku-5-5"
 # Backlog refinement, the code audit and the daily retro spread over their
@@ -330,7 +333,27 @@ func (m *Models) check() error {
 			if p, model := agentrun.Split(id); p == "" || model == "" {
 				return fmt.Errorf("models.%s: %q has no provider; write it as <provider>:<model id>, such as \"claude:claude-opus-5-5\"", r.key, id)
 			}
+			if err := checkEffort(id); err != nil {
+				return fmt.Errorf("models.%s: %w", r.key, err)
+			}
 		}
+	}
+	return nil
+}
+
+// checkEffort rejects an effort, after "@" in a pinned id, that the id's
+// provider does not take.
+func checkEffort(id string) error {
+	if !strings.Contains(id, "@") {
+		return nil
+	}
+	p, _ := agentrun.Split(id)
+	e, levels := agentrun.Effort(id), agentrun.Efforts[p]
+	switch {
+	case len(levels) == 0:
+		return fmt.Errorf("%q sets an effort, and %s takes none; drop the @%s", id, p, e)
+	case !slices.Contains(levels, e):
+		return fmt.Errorf("%q: %s takes the efforts %s", id, p, strings.Join(levels, ", "))
 	}
 	return nil
 }
@@ -390,7 +413,7 @@ func baseModels() Models {
 		Plan:              ModelList{Opus},
 		Implement:         ModelList{Opus},
 		ImplementAdvanced: ModelList{Fable},
-		Review:            ModelList{Opus},
+		Review:            ModelList{Opus + "@high"},
 		Helper:            ModelList{Haiku},
 	}
 }

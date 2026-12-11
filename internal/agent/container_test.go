@@ -132,7 +132,7 @@ func TestCodexContainerArgs(t *testing.T) {
 	env := []string{"--env", "CODEX_HOME",
 		"--mount", "type=volume,src=run-r1,dst=/home/agent/.codex,volume-subpath=codex-home",
 		"--workdir", "/work/repo", "factory-default",
-		"codex", "exec", "--json", "-m", "gpt-5.5-codex", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", "/work/repo"}
+		"codex", "exec", "--json", "-m", "gpt-5.5-codex", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", "/work/repo", "-c", "allow_login_shell=false"}
 	for name, c := range map[string]struct {
 		edit func(*Spec)
 		want []string

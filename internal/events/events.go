@@ -30,6 +30,7 @@ const (
 	BeadApproved   = "bead.approved"  // the lead approved the risks a shaped bead names; Detail lists them
 	QueueRefused   = "queue.refused"  // a shaped bead could not join the queue; Detail says why
 	BeadLeveled    = "bead.leveled"   // code computed a new priority for a rated bead; Detail is the move
+	BeadUncovered  = "bead.uncovered" // the brief no longer backs risks a Backlog bead had as covered by its goal, so they wait for the lead; Detail lists them
 	BriefUpdated   = "brief.updated"  // the product owner changed the product brief, or the lead said a goal is done; Detail is the new one
 	GoalNotYet     = "goal.notyet"    // the lead said a goal with no open work is not done yet; Detail is its id
 	BriefMigrated  = "brief.migrated" // .factory/charter.md became the product brief's purpose

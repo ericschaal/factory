@@ -5,6 +5,7 @@
 - Head under review: ecb57b8743a52f30dc34ad25e8f1829f79e1239197837747180166f6289051ee, on base main. It is checked out in the working directory /work/repo, on a branch of its own.
 - CI: every required check passed at the head (go).
 - The PR's diff against its base is `pr.diff`, next to this brief.
+- Your CLI's built-in code review has reviewed the changes from the last reviewed head to the head. Its report is `review-report`, next to this brief.
 - Last reviewed head: 11a3636807b3d19d2a6d412f830fe8eabac85581179ba402a731e03b29edeafd. The PR's own changes since then are `since.diff` (a merge of main is left out). Files: internal/events/tail_test.go.
 
 ## Bead

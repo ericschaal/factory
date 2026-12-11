@@ -321,7 +321,8 @@ func Approve(ctx context.Context, r *Repo, id, seen string) (string, error) {
 }
 
 // queueBead puts shaped bead id in the queue by itself, if it still may
-// (pipeline.Queueable, and the bar QueueStage checks): it takes its stage in
+// (pipeline.Queueable, its covered risks still backed by the stored brief,
+// and the bar QueueStage checks): it takes its stage in
 // the same guarded write Queue makes, with no risk to allow, recorded with
 // handoff.
 func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff string) (string, error) {
@@ -339,6 +340,13 @@ func queueBead(ctx context.Context, r *Repo, id string, now time.Time, handoff s
 		return "", err
 	}
 	if !pipeline.Queueable(b) {
+		return "", nil
+	}
+	// Past the stage nothing takes a stale covered mark off, and the tick's
+	// own removal may have failed: the cover is held against the brief here.
+	if lost, err := uncoverHeld(ctx, r, b, s); err != nil {
+		return "", fmt.Errorf("%s cannot join the queue: its covered risks: %w", id, err)
+	} else if len(lost) > 0 {
 		return "", nil
 	}
 	stage, err := pipeline.QueueStage(b)

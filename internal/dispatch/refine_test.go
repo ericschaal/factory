@@ -635,6 +635,27 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 	}
 }
 
+func TestE2ERefineChangesRating(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.setBD(h.bd.Client)
+	id, err := h.r.BD.File(h.ctx, "eric", beads.Spec{
+		Title: "Rate me", Type: "task", Labels: []string{pipeline.UrgentNo},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.be.refine = func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+		return refineResult(contract.Refine{Moves: []contract.Move{{
+			ID: id, Action: "rate", Reason: "now urgent", Rating: &contract.Rating{Urgent: "yes"},
+		}}})
+	}
+	h.tick()
+	h.waitRefine()
+	if b := h.show(id); !b.Has(pipeline.UrgentYes) || b.Has(pipeline.UrgentNo) || b.Status != beads.StatusOpen {
+		t.Fatalf("want an open bead rerated to urgent: %+v\n%s", b, h.out.String())
+	}
+}
+
 // The lead's Queue it on a ready bead during a round whose result leaves
 // that bead out: the round did not see the request, so the next round
 // shapes it with no other backlog edit.

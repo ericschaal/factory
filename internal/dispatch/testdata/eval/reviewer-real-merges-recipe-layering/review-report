@@ -1,0 +1,1 @@
+{"type": "result", "subtype": "success", "is_error": false, "result": "```json\n[\n  {\n    \"file\": \"README.md\",\n    \"line\": 0,\n    \"summary\": \"The new section's second sentence repeats the first. Fix: drop it.\",\n    \"failure_scenario\": \"A reader reads the same point twice.\",\n    \"severity\": \"nit\"\n  }\n]\n```"}
