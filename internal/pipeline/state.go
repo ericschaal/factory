@@ -310,7 +310,7 @@ func stepAttempt(s State, d *runrec.Doc) State {
 
 // handedUp reports whether the record is an implement run's hand-up.
 func handedUp(d *runrec.Doc) bool {
-	return d.Implement != nil && d.Implement.Outcome == contract.OutcomeAdvanced
+	return d.Implement != nil && d.Implement.Outcome.Kind == contract.OutcomeAdvanced
 }
 
 func stepImplement(s State, d *runrec.Doc) State {
@@ -322,14 +322,14 @@ func stepImplement(s State, d *runrec.Doc) State {
 	}
 	s.HandedUp = ""
 	if up {
-		s.HandedUp = d.Implement.Advanced
+		s.HandedUp = d.Implement.Outcome.Advanced
 	}
-	if d.Implement != nil && d.Implement.Outcome == contract.OutcomeReshape && d.Outcome != beadtype.NeedsHuman {
-		s.Reshaped = strings.TrimSpace(d.Implement.Reshape)
+	if d.Implement != nil && d.Implement.Outcome.Kind == contract.OutcomeReshape && d.Outcome != beadtype.NeedsHuman {
+		s.Reshaped = strings.TrimSpace(d.Implement.Outcome.Reshape)
 	}
 	a := &Author{Model: d.Model, Head: d.Head}
 	if d.Implement != nil {
-		a.Flaky = d.Implement.Flaky
+		a.Flaky = d.Implement.Outcome.Flaky
 		if d.Session != "none" {
 			a.Session = d.Session
 		}

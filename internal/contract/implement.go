@@ -2,9 +2,12 @@ package contract
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ericschaal/factory/internal/schema"
 )
 
 // ImplementInput is what the dispatcher gathers before an implement run, new
@@ -72,25 +75,70 @@ type CIFailed struct {
 
 // Implement is an implement run's result.
 type Implement struct {
-	Outcome         string         `json:"outcome" enum:"done,flaky,escalate,advanced,reshape,already-done,cannot-reproduce" desc:"done: committed, tests pass at the head. flaky: changes mode after a CI failure that is not yours, because it fails the same way on the untouched base branch or is a timeout or race in code the diff does not touch; nothing committed. escalate: the lead must decide (question required). advanced: only when the brief allows it; the bead needs a stronger model (advanced required). reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement (reshape required). already-done: before a PR is open, the base branch already does what the bead asks (already_done required). cannot-reproduce: before a PR is open, a bug bead whose bug you could not reproduce (cannot_reproduce required)."`
-	Title           string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
-	Summary         string         `json:"summary" desc:"Two or three lines: what changed and why."`
-	Criteria        []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
-	Derived         []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
-	Choices         []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
-	Answers         []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
-	Tested          string         `json:"tested" desc:"The full sha of the head you hand over, at which you ran the test command in this run: it passed, or failed only the way it fails on the untouched base branch (then give base_fails). Empty unless done."`
-	BaseFails       string         `json:"base_fails,omitempty" desc:"Only when the test command failed at tested, and only the way it fails on the untouched base branch: the failing tests, the listed bead that owns them (or the one you put in discovered), and how you showed the base fails the same."`
-	Flaky           *Flaky         `json:"flaky,omitempty" desc:"Only with outcome flaky."`
-	Question        *Question      `json:"question,omitempty" desc:"Only with outcome escalate."`
-	Advanced        string         `json:"advanced,omitempty" desc:"Only with outcome advanced: the difficulty you found in the code that needs more reasoning, and what you tried."`
-	Reshape         string         `json:"reshape,omitempty" desc:"Only with outcome reshape: one line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
-	AlreadyDone     string         `json:"already_done,omitempty" desc:"Only with outcome already-done: the commit, or file and line, on the base branch that already does what the bead asks."`
-	Reproduced      string         `json:"reproduced,omitempty" desc:"Only for a bug, with outcome done: the test that reproduces it, and the end of its run failing on the base branch and passing at the head; or, when no test can show the bug, why."`
-	CannotReproduce string         `json:"cannot_reproduce,omitempty" desc:"Required with outcome cannot-reproduce, and only then: what you tried, the steps you followed and what happened instead of the bug, so a later report can start from there. The bead is closed with this text, so the trace goes here, not in notes."`
-	Discovered      []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
-	Notes           string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
+	Outcome    Outcome        `json:"outcome" desc:"How the run ends: its kind, with that kind's own field and no other. done: committed, tests pass at the head. flaky: changes mode after a CI failure that is not yours, because it fails the same way on the untouched base branch or is a timeout or race in code the diff does not touch; nothing committed. escalate: the lead must decide. advanced: only when the brief allows it; the bead needs a stronger model. reshape: before a PR is open, the spec no longer fits the base branch and must go back to refinement. already-done: before a PR is open, the base branch already does what the bead asks. cannot-reproduce: before a PR is open, a bug bead whose bug you could not reproduce."`
+	Title      string         `json:"title" desc:"The PR title in the repo's commit style, mentioning the bead id. Needed when there is no PR yet."`
+	Summary    string         `json:"summary" desc:"Two or three lines: what changed and why."`
+	Criteria   []Evidence     `json:"criteria" desc:"One entry per numbered criterion in the brief: how it is met."`
+	Derived    []Derived      `json:"derived" desc:"Only when the brief has no criteria: the criteria you derived, each with how it is met."`
+	Choices    []string       `json:"choices" desc:"Reversible decisions you made, one line each."`
+	Answers    []EarlierCheck `json:"answers" desc:"One entry per review item in the brief: fixed, or why not."`
+	Tested     string         `json:"tested" desc:"The full sha of the head you hand over, at which you ran the test command in this run: it passed, or failed only the way it fails on the untouched base branch (then give base_fails). Empty unless done."`
+	Reproduced string         `json:"reproduced,omitempty" desc:"Only for a bug, with outcome done: the test that reproduces it, and the end of its run failing on the base branch and passing at the head; or, when no test can show the bug, why."`
+	Discovered []BeadSpec     `json:"discovered" desc:"Problems outside this bead's scope, to file as new beads."`
+	Notes      string         `json:"notes" desc:"Anything else the reviewer or lead should know. May be empty."`
 	Problem
+}
+
+// Outcome is how an implement run ends: Kind, one of the Outcome constants,
+// and the one field that kind gives. Its schema is a union, so a result
+// cannot name a kind without its field, or give another kind's.
+type Outcome struct {
+	Kind            string    `json:"kind"`
+	BaseFails       string    `json:"base_fails,omitempty"`
+	Flaky           *Flaky    `json:"flaky,omitempty"`
+	Question        *Question `json:"question,omitempty"`
+	Advanced        string    `json:"advanced,omitempty"`
+	Reshape         string    `json:"reshape,omitempty"`
+	AlreadyDone     string    `json:"already_done,omitempty"`
+	CannotReproduce string    `json:"cannot_reproduce,omitempty"`
+}
+
+// The shapes of Outcome, one per kind, as the agent fills them.
+type (
+	doneOutcome struct {
+		BaseFails string `json:"base_fails,omitempty" desc:"Only when the test command failed at tested, and only the way it fails on the untouched base branch: the failing tests, the listed bead that owns them (or the one you put in discovered), and how you showed the base fails the same."`
+	}
+	flakyOutcome struct {
+		Flaky Flaky `json:"flaky"`
+	}
+	escalateOutcome struct {
+		Question Question `json:"question"`
+	}
+	advancedOutcome struct {
+		Advanced string `json:"advanced" pattern:"\\S" desc:"The difficulty you found in the code that needs more reasoning, and what you tried."`
+	}
+	reshapeOutcome struct {
+		Reshape string `json:"reshape" pattern:"\\S" desc:"One line saying what in the spec no longer fits the base branch, so refinement knows what to fix."`
+	}
+	alreadyDoneOutcome struct {
+		AlreadyDone string `json:"already_done" pattern:"\\S" desc:"The commit, or file and line, on the base branch that already does what the bead asks."`
+	}
+	cannotReproduceOutcome struct {
+		CannotReproduce string `json:"cannot_reproduce" pattern:"\\S" desc:"What you tried, the steps you followed and what happened instead of the bug, so a later report can start from there. The bead is closed with this text."`
+	}
+)
+
+// JSONSchema is Outcome's union, one shape per kind.
+func (Outcome) JSONSchema() map[string]any {
+	return schema.Union("kind",
+		schema.Variant{Tag: OutcomeDone, Fields: reflect.TypeFor[doneOutcome]()},
+		schema.Variant{Tag: OutcomeFlaky, Fields: reflect.TypeFor[flakyOutcome]()},
+		schema.Variant{Tag: OutcomeEscalate, Fields: reflect.TypeFor[escalateOutcome]()},
+		schema.Variant{Tag: OutcomeAdvanced, Fields: reflect.TypeFor[advancedOutcome]()},
+		schema.Variant{Tag: OutcomeReshape, Fields: reflect.TypeFor[reshapeOutcome]()},
+		schema.Variant{Tag: OutcomeAlreadyDone, Fields: reflect.TypeFor[alreadyDoneOutcome]()},
+		schema.Variant{Tag: OutcomeCannotReproduce, Fields: reflect.TypeFor[cannotReproduceOutcome]()},
+	)
 }
 
 // Evidence is how one numbered criterion is met.
@@ -136,31 +184,11 @@ type Worktree struct {
 // worktree after the run.
 func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	var errs []string
-	if (r.Outcome == OutcomeFlaky) != (r.Flaky != nil) {
-		addf(&errs, "/flaky: give flaky with outcome flaky, and only then")
+	// The schema's union already ties each kind to its own field.
+	if q := r.Outcome.Question; q != nil {
+		q.check("/outcome/question", []string{ThenClose}, &errs)
 	}
-	if (r.Outcome == OutcomeEscalate) != (r.Question != nil) {
-		addf(&errs, "/question: give a question with outcome escalate, and only then")
-	}
-	if r.Question != nil {
-		r.Question.check("/question", []string{ThenClose}, &errs)
-	}
-	if (r.Outcome == OutcomeAdvanced) != (strings.TrimSpace(r.Advanced) != "") {
-		addf(&errs, "/advanced: give the reason with outcome advanced, and only then")
-	}
-	if (r.Outcome == OutcomeReshape) != (strings.TrimSpace(r.Reshape) != "") {
-		addf(&errs, "/reshape: give the reason with outcome reshape, and only then")
-	}
-	if (r.Outcome == OutcomeAlreadyDone) != (strings.TrimSpace(r.AlreadyDone) != "") {
-		addf(&errs, "/already_done: give the evidence (a commit, or a file and line) with outcome already-done, and only then")
-	}
-	if (r.Outcome == OutcomeCannotReproduce) != (strings.TrimSpace(r.CannotReproduce) != "") {
-		addf(&errs, "/cannot_reproduce: say what you tried with outcome cannot-reproduce, and only then")
-	}
-	if r.Outcome != OutcomeDone && strings.TrimSpace(r.BaseFails) != "" {
-		addf(&errs, "/base_fails: give it only with outcome done")
-	}
-	switch r.Outcome {
+	switch r.Outcome.Kind {
 	case OutcomeDone:
 		r.checkDone(in, wt, &errs)
 	case OutcomeAdvanced:
@@ -253,21 +281,21 @@ func (r Implement) checkFlaky(in ImplementInput, wt Worktree, errs *[]string) {
 	} else if wt.Head != in.Start || !wt.Clean {
 		addf(errs, "/outcome: flaky changes nothing, but the worktree moved from %s; reset it, or fix the failure and return done", short(in.Start))
 	}
-	if r.Flaky == nil {
+	if r.Outcome.Flaky == nil {
 		return
 	}
 	failed := make([]string, len(in.Failed))
 	for i, f := range in.Failed {
 		failed[i] = f.Check
 	}
-	for i, c := range r.Flaky.Checks {
+	for i, c := range r.Outcome.Flaky.Checks {
 		if !slices.Contains(failed, c) {
-			addf(errs, "/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
+			addf(errs, "/outcome/flaky/checks/%d: %q did not fail; the failed checks are %s", i, c, strings.Join(failed, ", "))
 		}
 	}
-	for i, c := range r.Flaky.OnBase {
-		if !slices.Contains(r.Flaky.Checks, c) {
-			addf(errs, "/flaky/on_base/%d: %q is not in checks", i, c)
+	for i, c := range r.Outcome.Flaky.OnBase {
+		if !slices.Contains(r.Outcome.Flaky.Checks, c) {
+			addf(errs, "/outcome/flaky/on_base/%d: %q is not in checks", i, c)
 		}
 	}
 }
@@ -276,10 +304,10 @@ func (r Implement) checkFlaky(in ImplementInput, wt Worktree, errs *[]string) {
 // failed checks fail only the way the base branch's do, from a flaky
 // result; "" when the result names none.
 func (r Implement) FlakyBody(in ImplementInput) string {
-	if in.PR == nil || r.Flaky == nil || len(r.Flaky.OnBase) == 0 {
+	if in.PR == nil || r.Outcome.Flaky == nil || len(r.Outcome.Flaky.OnBase) == 0 {
 		return ""
 	}
-	checks := fmt.Sprintf("CI at %s: %s fail only the way they fail on %s: %s", short(in.Start), strings.Join(r.Flaky.OnBase, ", "), in.Base, oneLine(r.Flaky.Evidence))
+	checks := fmt.Sprintf("CI at %s: %s fail only the way they fail on %s: %s", short(in.Start), strings.Join(r.Outcome.Flaky.OnBase, ", "), in.Base, oneLine(r.Outcome.Flaky.Evidence))
 	return ReplaceSection(in.PR.Body, "Checks", checks)
 }
 
@@ -330,7 +358,7 @@ func (r Implement) PRBody(in ImplementInput, filed []string) string {
 	if in.Test != "" {
 		test = "`" + in.Test + "`"
 	}
-	if bf := strings.TrimSpace(r.BaseFails); bf != "" {
+	if bf := strings.TrimSpace(r.Outcome.BaseFails); bf != "" {
 		fmt.Fprintf(&b, "\n## Checks\n%s: at %s, fails only the way it fails on %s: %s\n", test, short(r.Tested), in.Base, oneLine(bf))
 	} else {
 		fmt.Fprintf(&b, "\n## Checks\n%s: passed locally at %s\n", test, short(r.Tested))

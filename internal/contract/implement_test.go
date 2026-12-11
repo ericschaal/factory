@@ -19,7 +19,7 @@ func implementInput(mode string) ImplementInput {
 }
 
 func done(in ImplementInput, head string) Implement {
-	r := Implement{Outcome: "done", Title: "feat: b-1", Summary: "did it", Tested: head}
+	r := Implement{Outcome: Outcome{Kind: "done"}, Title: "feat: b-1", Summary: "did it", Tested: head}
 	for _, c := range in.Criteria {
 		r.Criteria = append(r.Criteria, Evidence{N: c.N, Evidence: "TestA"})
 	}
@@ -79,112 +79,88 @@ func TestImplementCheck(t *testing.T) {
 		{"flaky", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.Items, r.Answers = nil, nil
 			in.Failed = []CIFailed{{Check: "test"}}
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "red on main"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "red on main"}}}
 		}, ""},
 		{"flaky: fails the same on the base branch, no new commit", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.Items, r.Answers = nil, nil
 			in.Failed = []CIFailed{{Check: "test"}}
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"},
-				Evidence: "TestLogin fails the same way on the untouched base branch; b-7 owns it"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"test"},
+				Evidence: "TestLogin fails the same way on the untouched base branch; b-7 owns it"}}}
 		}, ""},
 		{"flaky on the base, a check it did not name", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.Items, r.Answers = nil, nil
 			in.Failed = []CIFailed{{Check: "test"}, {Check: "lint"}}
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, OnBase: []string{"lint"}, Evidence: "e"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"test"}, OnBase: []string{"lint"}, Evidence: "e"}}}
 		}, `/flaky/on_base/0: "lint" is not in checks`},
 		{"done, failing only as the base branch does", "new", moved, func(_ *ImplementInput, r *Implement) {
-			r.BaseFails = "TestLogin fails the same on main at s0; b-7 owns it"
+			r.Outcome.BaseFails = "TestLogin fails the same on main at s0; b-7 owns it"
 		}, ""},
-		{"base failures on an escalation", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: "escalate", Question: q, BaseFails: "TestLogin"}
-		}, "/base_fails: give it only with outcome done"},
 		{"done, failing as the base does, tested elsewhere", "new", moved, func(_ *ImplementInput, r *Implement) {
-			r.Tested, r.BaseFails = "s0", "TestLogin fails the same on main"
+			r.Tested, r.Outcome.BaseFails = "s0", "TestLogin fails the same on main"
 		}, `"s0" is not the head h1`},
 		{"flaky without a failure", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}}
 		}, "no check failed"},
 		{"flaky names a passing check", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.Failed = []CIFailed{{Check: "test"}}
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"lint"}, Evidence: "e"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"lint"}, Evidence: "e"}}}
 		}, `"lint" did not fail`},
 		{"flaky with changes made", "changes", moved, func(in *ImplementInput, r *Implement) {
 			in.Failed = []CIFailed{{Check: "test"}}
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}}
 		}, "the worktree moved"},
 		{"flaky after the base was merged in", "changes", Worktree{Head: "m1", Clean: true, Ahead: 2}, func(in *ImplementInput, r *Implement) {
 			in.Items, r.Answers = nil, nil
 			in.Failed, in.Merge = []CIFailed{{Check: "test"}}, "clean"
-			*r = Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}
+			*r = Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"test"}, Evidence: "e"}}}
 		}, "return done to push the merge"},
 		{"CI failure, done with only the base merged in", "changes", Worktree{Head: "m1", Clean: true, Ahead: 2}, func(in *ImplementInput, r *Implement) {
 			in.Items, r.Answers, r.Tested = nil, nil, "m1"
 			in.Failed, in.Merge = []CIFailed{{Check: "test"}}, "clean"
 		}, ""},
-		{"flaky field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Flaky = &Flaky{Checks: []string{"t"}, Evidence: "e"} }, "give flaky with outcome flaky"},
 		{"escalate", "new", Worktree{Head: "s0", Clean: false}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: "escalate", Question: q}
+			*r = Implement{Outcome: Outcome{Kind: "escalate", Question: q}}
 		}, ""},
 		{"escalate with then close", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: "escalate", Question: &Question{Ask: "?",
+			*r = Implement{Outcome: Outcome{Kind: "escalate", Question: &Question{Ask: "?",
 				Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "Close it", Consequence: "nothing to build", Then: ThenClose}},
-				Pick:    "B", Why: "already on main"}}
+				Pick:    "B", Why: "already on main"}}}
 		}, ""},
 		{"escalate with two then close", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: "escalate", Question: &Question{Ask: "?",
+			*r = Implement{Outcome: Outcome{Kind: "escalate", Question: &Question{Ask: "?",
 				Options: []Option{{Choice: "a", Consequence: "x", Then: ThenClose}, {Choice: "b", Consequence: "y", Then: ThenClose}},
-				Pick:    "A", Why: "w"}}
+				Pick:    "A", Why: "w"}}}
 		}, "another option already does close"},
 		{"escalate with then park", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: "escalate", Question: &Question{Ask: "?",
+			*r = Implement{Outcome: Outcome{Kind: "escalate", Question: &Question{Ask: "?",
 				Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "Park it", Consequence: "later", Then: ThenPark}},
-				Pick:    "A", Why: "w"}}
+				Pick:    "A", Why: "w"}}}
 		}, "only the planner's questions park a bead"},
-		{"escalate without question", "new", moved, func(_ *ImplementInput, r *Implement) { *r = Implement{Outcome: "escalate"} }, "give a question"},
 		{"hand-up", "changes", Worktree{Head: "s1", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.HandUp = true
-			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "the lock order spans three packages"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeAdvanced, Advanced: "the lock order spans three packages"}}
 		}, ""},
 		{"hand-up not allowed", "new", moved, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "hard"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeAdvanced, Advanced: "hard"}}
 		}, "does not allow a hand-up"},
-		{"hand-up without a reason", "new", moved, func(in *ImplementInput, r *Implement) {
-			in.HandUp = true
-			*r = Implement{Outcome: OutcomeAdvanced}
-		}, "give the reason"},
 		{"hand-up with uncommitted work", "new", Worktree{Head: "s0", Clean: false}, func(in *ImplementInput, r *Implement) {
 			in.HandUp = true
-			*r = Implement{Outcome: OutcomeAdvanced, Advanced: "hard"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeAdvanced, Advanced: "hard"}}
 		}, "commit or discard"},
-		{"reason on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Advanced = "hard" }, "give the reason with outcome advanced"},
 		{"reshape", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeReshape, Reshape: "store/sqlite.go was replaced by store/jsonfile.go"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeReshape, Reshape: "store/sqlite.go was replaced by store/jsonfile.go"}}
 		}, ""},
-		{"reshape missing reason", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeReshape}
-		}, "/reshape: give the reason"},
-		{"reshape whitespace reason", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeReshape, Reshape: "   "}
-		}, "/reshape: give the reason"},
-		{"reshape field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.Reshape = "stale" }, "give the reason with outcome reshape"},
 		{"reshape with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeReshape, Reshape: "stale"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeReshape, Reshape: "stale"}}
 		}, "PR #7 is open"},
 		{"already-done with commit", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "commit 0de3360 already adds --limit"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeAlreadyDone, AlreadyDone: "commit 0de3360 already adds --limit"}}
 		}, ""},
 		{"already-done with file and line", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12 already parses --limit"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12 already parses --limit"}}
 		}, ""},
-		{"already-done missing evidence", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeAlreadyDone}
-		}, "/already_done: give the evidence"},
-		{"already-done whitespace evidence", "new", Worktree{Head: "s0", Clean: true}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: " \t "}
-		}, "/already_done: give the evidence"},
-		{"already-done field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.AlreadyDone = "cli/flags.go:12" }, "give the evidence"},
 		{"already-done with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(_ *ImplementInput, r *Implement) {
-			*r = Implement{Outcome: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeAlreadyDone, AlreadyDone: "cli/flags.go:12"}}
 		}, "PR #7 is open"},
 		{"bug done with reproduction", "new", moved, func(in *ImplementInput, r *Implement) {
 			in.Bead.Type = "bug"
@@ -195,20 +171,15 @@ func TestImplementCheck(t *testing.T) {
 		{"task done without reproduction", "new", moved, func(in *ImplementInput, _ *Implement) { in.Bead.Type = "task" }, ""},
 		{"cannot-reproduce on a bug", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
 			in.Bead.Type = "bug"
-			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "followed the steps on main at s0; the list paginates"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeCannotReproduce, CannotReproduce: "followed the steps on main at s0; the list paginates"}}
 		}, ""},
-		{"cannot-reproduce missing what was tried", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
-			in.Bead.Type = "bug"
-			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "  "}
-		}, "/cannot_reproduce: say what you tried"},
-		{"cannot-reproduce field on done", "new", moved, func(_ *ImplementInput, r *Implement) { r.CannotReproduce = "tried" }, "/cannot_reproduce: say what you tried"},
 		{"cannot-reproduce on a task", "new", Worktree{Head: "s0", Clean: true}, func(in *ImplementInput, r *Implement) {
 			in.Bead.Type = "task"
-			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "tried"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeCannotReproduce, CannotReproduce: "tried"}}
 		}, "only for a bead of type bug"},
 		{"cannot-reproduce with open PR", "changes", Worktree{Head: "s0", Clean: true, Ahead: 1}, func(in *ImplementInput, r *Implement) {
 			in.Bead.Type = "bug"
-			*r = Implement{Outcome: OutcomeCannotReproduce, CannotReproduce: "tried"}
+			*r = Implement{Outcome: Outcome{Kind: OutcomeCannotReproduce, CannotReproduce: "tried"}}
 		}, "PR #7 is open"},
 		{"duplicate discovered", "new", moved, func(_ *ImplementInput, r *Implement) {
 			r.Discovered = []BeadSpec{{Title: "Fix X"}, {Title: "fix x"}}
@@ -392,8 +363,8 @@ func TestFlakyBody(t *testing.T) {
 	if !strings.Contains(in.PR.Body, "passed locally") {
 		t.Fatalf("the starting body does not say the tests passed:\n%s", in.PR.Body)
 	}
-	r := Implement{Outcome: "flaky", Flaky: &Flaky{Checks: []string{"go / test", "e2e"}, OnBase: []string{"go / test"},
-		Evidence: "TestLogin fails the same on main at s0; b-7 owns it"}}
+	r := Implement{Outcome: Outcome{Kind: "flaky", Flaky: &Flaky{Checks: []string{"go / test", "e2e"}, OnBase: []string{"go / test"},
+		Evidence: "TestLogin fails the same on main at s0; b-7 owns it"}}}
 	body := r.FlakyBody(in)
 	want := "CI at s0: go / test fail only the way they fail on main: TestLogin fails the same on main at s0; b-7 owns it"
 	if got := Section(body, "Checks"); got != want {
@@ -402,10 +373,10 @@ func TestFlakyBody(t *testing.T) {
 	if strings.Contains(body, "passed locally") || Section(body, "Filed") != "b-9" || !strings.HasPrefix(body, "Bead: b-1") {
 		t.Errorf("body lost its other sections or kept the pass:\n%s", body)
 	}
-	if again := (Implement{Outcome: "flaky", Flaky: r.Flaky}).FlakyBody(ImplementInput{PR: &PR{Body: body}, Base: "main", Start: "s0"}); again != body {
+	if again := (Implement{Outcome: Outcome{Kind: "flaky", Flaky: r.Outcome.Flaky}}).FlakyBody(ImplementInput{PR: &PR{Body: body}, Base: "main", Start: "s0"}); again != body {
 		t.Errorf("not stable on a second apply:\n%s\n---\n%s", body, again)
 	}
-	r.Flaky.OnBase = nil
+	r.Outcome.Flaky.OnBase = nil
 	if got := r.FlakyBody(in); got != "" {
 		t.Errorf("a flake not on the base rewrote the body:\n%s", got)
 	}
@@ -429,7 +400,7 @@ func TestReplaceSection(t *testing.T) {
 func TestPRBodyBaseFails(t *testing.T) {
 	in := implementInput("new")
 	r := done(in, "0123456789abcdef")
-	r.BaseFails = "TestLogin fails the same on main; b-7 owns it"
+	r.Outcome.BaseFails = "TestLogin fails the same on main; b-7 owns it"
 	body := r.PRBody(in, nil)
 	want := "`go test ./...`: at 0123456789ab, fails only the way it fails on main: TestLogin fails the same on main; b-7 owns it"
 	if !strings.Contains(body, want) || strings.Contains(body, "passed locally") {
@@ -510,6 +481,41 @@ func TestCommitOptional(t *testing.T) {
 			f := `{"title":"T","type":"bug","priority":2,"why":"W"` + tc.field + `}`
 			if _, err := schema.Decode[Followup]([]byte(f)); (err == nil) != tc.ok {
 				t.Errorf("Followup: err %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestImplementOutcomeSchema(t *testing.T) {
+	cases := []struct {
+		name    string
+		outcome string
+		want    string // part of the error; "" for none
+	}{
+		{"done", `{"kind":"done"}`, ""},
+		{"done failing as the base does", `{"kind":"done","base_fails":"TestLogin fails the same on main"}`, ""},
+		{"flaky", `{"kind":"flaky","flaky":{"checks":["test"],"on_base":[],"evidence":"red on main"}}`, ""},
+		{"advanced", `{"kind":"advanced","advanced":"the lock order spans packages"}`, ""},
+		{"reshape", `{"kind":"reshape","reshape":"sqlite.go is gone"}`, ""},
+		{"already-done", `{"kind":"already-done","already_done":"cli/flags.go:12"}`, ""},
+		{"cannot-reproduce", `{"kind":"cannot-reproduce","cannot_reproduce":"followed the steps"}`, ""},
+		{"no kind", `{"advanced":"hard"}`, "kind"},
+		{"unknown kind", `{"kind":"finished"}`, "one of its kinds"},
+		{"kind without its field", `{"kind":"reshape"}`, "reshape"},
+		{"blank field", `{"kind":"already-done","already_done":"  "}`, "already_done"},
+		{"escalate without question", `{"kind":"escalate"}`, "question"},
+		{"another kind's field", `{"kind":"done","advanced":"hard"}`, "advanced"},
+		{"base failures on an escalation", `{"kind":"advanced","advanced":"hard","base_fails":"TestLogin"}`, "base_fails"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"outcome":` + tc.outcome + `,"title":"","summary":"","criteria":[],"derived":[],"choices":[],"answers":[],"tested":"","discovered":[],"notes":""}`
+			_, err := schema.Decode[Implement]([]byte(raw))
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("got %v, want no error", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("got %v, want an error naming %q", err, tc.want)
 			}
 		})
 	}

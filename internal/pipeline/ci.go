@@ -178,13 +178,14 @@ func MainStalledNotice(main ghtype.CI, age time.Duration) []string {
 // created yet). It also waits when main's checks
 // were not read this tick: a failed read is never a transition. A check main
 // does not report once its CI has settled, or by MainChecksAfter, is the PR's
-// own: some checks never run on main.
-func waitForMain(v View, base string) (string, bool) {
+// own: some checks never run on main. allRed: every failed check was seen
+// failing on main, rather than still running there or not read.
+func waitForMain(v View, base string) (why string, allRed, ok bool) {
 	if len(v.CI.Failed) == 0 {
-		return "", false
+		return "", false, false
 	}
 	if v.Main.State == "" {
-		return "the checks on " + base + " were not read", true
+		return "the checks on " + base + " were not read", false, true
 	}
 	const red, running = 1, 2
 	on := map[ghtype.CheckKey]int{}
@@ -200,25 +201,25 @@ func waitForMain(v View, base string) (string, bool) {
 		case red:
 		case running:
 			if v.MainAge > MainRunLimit {
-				return "", false
+				return "", false, false
 			}
 			waitRun = true
 		default:
 			if v.Main.State != ghtype.CIPending || v.MainAge > MainChecksAfter {
-				return "", false
+				return "", false, false
 			}
 			waitRun = true
 		}
 	}
 	names := strings.Join(checkNames(v.CI.Failed), ", ")
 	if waitRun {
-		return names + " still running on " + base, true
+		return names + " still running on " + base, false, true
 	}
-	return names + " fail on " + base + " too", true
+	return names + " fail on " + base + " too", true, true
 }
 
 func waitsForMain(v View, p Policy) bool {
-	_, ok := waitForMain(v, p.DefaultBranch)
+	_, _, ok := waitForMain(v, p.DefaultBranch)
 	return ok
 }
 
@@ -230,7 +231,7 @@ func waitsForMain(v View, p Policy) bool {
 // base fails too (OnBase), once they cannot be rerun or failed again after
 // a rerun.
 func TriageCI(v View, from string, p Policy) Action {
-	if why, ok := waitForMain(v, p.DefaultBranch); ok {
+	if why, _, ok := waitForMain(v, p.DefaultBranch); ok {
 		return Wait{Reason: why}
 	}
 	head := v.PR.HeadRefOid

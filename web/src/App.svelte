@@ -20,6 +20,8 @@
   } from "./graph";
   import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Act, type Marks, type Step } from "./pending";
   import BeadCard from "./BeadCard.svelte";
+  import MergeLine from "./MergeLine.svelte";
+  import { linePlaces, showLine } from "./mergeline";
   import CardAct from "./CardAct.svelte";
   import Panel from "./Panel.svelte";
   import { fly } from "svelte/transition";
@@ -282,6 +284,12 @@
   const later = $derived(itemsOf("later").sort((a, b) => compareBeads(a.bead, b.bead)));
   const done = $derived(itemsOf("done").sort((a, b) => b.bead.updated.localeCompare(a.bead.updated)));
   const next = $derived(nextToLand(building, queued));
+  // Each repo's merge line, shown while it has beads at the merge stage, and
+  // each bead's place in it by markKey.
+  const lines = $derived(found.flatMap((r) => (showLine(r.line, r.beads) ? [{ repo: r.name, line: r.line }] : [])));
+  const places = $derived(
+    new Map(lines.flatMap(({ repo: r, line }) => [...linePlaces(line)].map(([id, n]) => [markKey(r, id), n] as const))),
+  );
 
   const active = $derived.by(() => {
     const ref = opened ?? hovered;
@@ -386,10 +394,15 @@
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
+    linePlace={bead.atMerge ? places.get(markKey(r, bead.id)) : undefined}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(node) => trackHover(node, { repo: r, id: bead.id })}
     onopen={() => open(r, bead.id)}
   />
+{/snippet}
+
+{#snippet mergeLines()}
+  {#each lines as l (l.repo)}<MergeLine line={l.line} repo={showRepo ? l.repo : ""} />{/each}
 {/snippet}
 
 {#snippet youCard(it: Item)}
@@ -596,6 +609,7 @@
       {:else if !picked}
         <div class="band">
           <h2>Building <span class="count">{building.length}</span></h2>
+          {@render mergeLines()}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
           {#if !building.length}{@render empty("Nothing being built")}{/if}
         </div>
@@ -617,6 +631,7 @@
           <Button variant="quiet" class="back" onclick={() => setStage(null)}>Overview</Button>
         </div>
         {#if picked === "building"}
+          {@render mergeLines()}
           {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
           {#if !building.length}{@render empty("Nothing being built")}{/if}
         {:else if picked === "queued"}
