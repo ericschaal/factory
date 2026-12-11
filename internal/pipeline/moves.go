@@ -708,6 +708,6 @@ func LegacyLater(b *beadtype.Bead, s State) (u LifecycleUpdate, writeState, old 
 		return LifecycleUpdate{Status: b.Status, Remove: []string{beadtype.SetAside}, State: s}, false, true
 	}
 	// The fields Later changes.
-	writeState = s.V != StateVersion || len(s.Planning) != 0 || s.Answer != "" || s.ReplanFailed != "" || s.PlanRounds != 0
+	writeState = s.V != StateVersion || s.Planning != nil || s.Answer != "" || s.ReplanFailed != "" || s.PlanRounds != 0
 	return LifecycleUpdate{Status: beadtype.StatusDeferred, Remove: append(SetAsideRemoves(b), beadtype.NeedsHuman), State: Later(s)}, writeState, true
 }

@@ -529,6 +529,7 @@ func TestLegacyLater(t *testing.T) {
 		{name: "taken-back-with-the-planner's-questions", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: asks, old: true, write: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-before-its-replan-failed", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{ReplanFailed: "no"}, old: true, write: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-with-nothing-to-clear", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{V: StateVersion, LeadAnswers: []contract.LeadAnswer{{Text: "kept"}}}, old: true, status: beadtype.StatusDeferred},
+		{name: "taken-back-with-an-empty-question-list", bead: lifecycleFixture(beadtype.StatusOpen, beadtype.SetAside), state: State{V: StateVersion, Planning: []contract.Question{}}, old: true, write: true, status: beadtype.StatusDeferred},
 		{name: "staged", bead: lifecycleFixture(beadtype.StatusInProgress, beadtype.SetAside, Refined, beadtype.StageImplement), old: true, status: beadtype.StatusInProgress, remove: []string{beadtype.SetAside}},
 		{name: "taken-back-while-blocked", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside), old: true, write: true, status: beadtype.StatusDeferred},
 		{name: "taken-back-while-blocked-with-a-request", bead: lifecycleFixture(beadtype.StatusBlocked, beadtype.SetAside, QueueRequest, RefineSent), old: true, write: true, status: beadtype.StatusDeferred, remove: []string{QueueRequest, RefineSent}},
@@ -547,6 +548,9 @@ func TestLegacyLater(t *testing.T) {
 					t.Errorf("update = %+v, want none", u)
 				}
 				return
+			}
+			if write && u.State.Planning != nil {
+				t.Errorf("planning = %#v, want it cleared", u.State.Planning)
 			}
 			if write == reflect.DeepEqual(u.State, tc.state) {
 				t.Errorf("write state = %v, with state %+v from %+v", write, u.State, tc.state)
