@@ -118,7 +118,9 @@ split it by:
 
 Put the beads under an epic only when they make one result together, so that
 dropping any one of them leaves the request unmet; an epic is never ready
-itself. Add a dependency only when one bead's code must merge before the
+itself. Pick each bead's type by what it does: `bug` fixes wrong behaviour,
+with `## Steps to Reproduce`; `feature` is something new for users; `task` or
+`chore` improves what exists. Add a dependency only when one bead's code must merge before the
 other can be built; beads that merely belong together have none.
 
 ## Descriptions

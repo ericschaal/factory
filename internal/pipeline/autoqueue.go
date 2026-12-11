@@ -105,14 +105,27 @@ func notClosed(all []beadtype.Bead) map[string]bool {
 
 // QueueRoom is how many beads refinement may make ready now: the repo's run
 // slots, less the beads in the queue that could start and the shaped beads
-// waiting to join it or for the lead's yes. A bead that waits on another
+// with no risk left for the lead to approve. A bead that waits on another
 // does not count. A shaped bead joining the queue leaves it as it was; a
 // start frees one.
 func QueueRoom(all []beadtype.Bead, slots int) int {
 	open, n := notClosed(all), 0
 	for i := range all {
 		b := &all[i]
-		if (queued(b, open) || Shaped(b)) && !waitsOnOpen(b, open) {
+		if queued(b, open) || Shaped(b) && len(beadtype.Unapproved(b.Labels)) == 0 && !waitsOnOpen(b, open) {
+			n++
+		}
+	}
+	return max(0, slots-n)
+}
+
+// ApprovalRoom is how many more beads refinement may shape to wait for the
+// lead's approval of their risks.
+func ApprovalRoom(all []beadtype.Bead, slots int) int {
+	n := 0
+	for i := range all {
+		b := &all[i]
+		if Shaped(b) && len(beadtype.Unapproved(b.Labels)) > 0 {
 			n++
 		}
 	}

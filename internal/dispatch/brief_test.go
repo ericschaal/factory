@@ -63,7 +63,7 @@ func TestE2EBrief(t *testing.T) {
 	}
 }
 
-// Code writes the priority a rated bead's severity and goal give it, and
+// Code writes the priority a rated bead's urgency and goal give it, and
 // rewrites it when the lead reorders the brief's goals.
 func TestE2ERelevel(t *testing.T) {
 	h := newHarness(t, 1, false)
@@ -78,7 +78,7 @@ func TestE2ERelevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.SeverityNone, pipeline.GoalPrefix + "export"}}); err != nil {
+	if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.UrgentNo, pipeline.GoalPrefix + "export"}}); err != nil {
 		t.Fatal(err)
 	}
 	h.tick()
@@ -113,7 +113,7 @@ func TestE2EIdleGoal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.SeverityNone, pipeline.GoalPrefix + goal}}); err != nil {
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{pipeline.UrgentNo, pipeline.GoalPrefix + goal}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := h.bd.Close(h.ctx, id, "eric", "done"); err != nil {

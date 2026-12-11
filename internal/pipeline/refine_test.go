@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -130,14 +129,15 @@ func TestKnownBroken(t *testing.T) {
 		b    beadtype.Bead
 		want bool
 	}{
-		{"broken", beadtype.Bead{ID: "x-1", Status: "open", Labels: []string{SeverityBroken}}, true},
-		{"blocker in a stage", beadtype.Bead{ID: "x-1", Status: "in_progress", Labels: []string{SeverityBlocker, beadtype.StageImplement}}, true},
-		{"deferred broken", beadtype.Bead{ID: "x-1", Status: "deferred", Labels: []string{SeverityBroken}}, true},
-		{"workaround", beadtype.Bead{ID: "x-1", Status: "open", Labels: []string{SeverityWorkaround}}, false},
+		{"urgent", beadtype.Bead{ID: "x-1", Status: "open", Labels: []string{UrgentYes}}, true},
+		{"urgent in a stage", beadtype.Bead{ID: "x-1", Status: "in_progress", Labels: []string{UrgentYes, beadtype.StageImplement}}, true},
+		{"deferred urgent", beadtype.Bead{ID: "x-1", Status: "deferred", Labels: []string{UrgentYes}}, true},
+		{"not urgent", beadtype.Bead{ID: "x-1", Status: "open", Labels: []string{UrgentNo}}, false},
+		{"a bug not urgent", beadtype.Bead{ID: "x-1", Status: "open", Type: "bug", Labels: []string{UrgentNo}}, false},
 		{"not rated", beadtype.Bead{ID: "x-1", Status: "open"}, false},
-		{"closed broken", beadtype.Bead{ID: "x-1", Status: "closed", Labels: []string{SeverityBroken}}, false},
-		{"broken epic", beadtype.Bead{ID: "x-1", Status: "open", Type: "epic", Labels: []string{SeverityBroken}}, false},
-		{"the bead itself", beadtype.Bead{ID: "self", Status: "open", Labels: []string{SeverityBroken}}, false},
+		{"closed urgent", beadtype.Bead{ID: "x-1", Status: "closed", Labels: []string{UrgentYes}}, false},
+		{"urgent epic", beadtype.Bead{ID: "x-1", Status: "open", Type: "epic", Labels: []string{UrgentYes}}, false},
+		{"the bead itself", beadtype.Bead{ID: "self", Status: "open", Labels: []string{UrgentYes}}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -146,25 +146,11 @@ func TestKnownBroken(t *testing.T) {
 			if c.want != (len(got) == 1) {
 				t.Fatalf("got %v, want included=%v", got, c.want)
 			}
-			if c.want && (got[0].ID != "x-1" || got[0].Title != "T" || got[0].Severity == "") {
-				t.Errorf("got %+v, want id, title and severity", got[0])
+			if c.want && (got[0].ID != "x-1" || got[0].Title != "T" || got[0].Urgent != "yes") {
+				t.Errorf("got %+v, want id, title and urgent yes", got[0])
 			}
 		})
 	}
-	t.Run("worst first", func(t *testing.T) {
-		got := KnownBroken([]beadtype.Bead{
-			{ID: "a", Status: "open", Labels: []string{SeverityBlocker}},
-			{ID: "b", Status: "open", Labels: []string{SeverityBroken}},
-			{ID: "c", Status: "open", Labels: []string{SeverityBlocker}},
-		}, "")
-		var ids []string
-		for _, k := range got {
-			ids = append(ids, k.ID)
-		}
-		if strings.Join(ids, ",") != "b,a,c" {
-			t.Errorf("got %v, want b,a,c", ids)
-		}
-	})
 }
 
 func TestHashAndFingerprint(t *testing.T) {
@@ -248,6 +234,14 @@ func TestFingerprintFollowsQueueRoom(t *testing.T) {
 	}
 	if Fingerprint([]beadtype.Bead{shaped}, 3, "") == Fingerprint([]beadtype.Bead{shaped}, 3, `{"purpose":"x"}`) {
 		t.Error("a new product brief kept the fingerprint")
+	}
+}
+
+func TestFingerprintFollowsApprovalRoom(t *testing.T) {
+	queued := beadtype.Bead{ID: "q", Status: "open", Labels: []string{beadtype.StageImplement}}
+	waiting := beadtype.Bead{ID: "r", Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security"}}
+	if Fingerprint([]beadtype.Bead{queued}, 1, "") == Fingerprint([]beadtype.Bead{queued, waiting}, 1, "") {
+		t.Error("filling the approval list while the queue was full kept the fingerprint")
 	}
 }
 
@@ -355,13 +349,13 @@ func TestRoundFingerprint(t *testing.T) {
 	later := beadtype.Bead{ID: "u", Title: "Later", Status: beadtype.StatusDeferred}
 	before := []beadtype.Bead{a, dup, lead, rated, later}
 	shaped := b("a", "A, shaped", beadtype.Ready, Refined, "size:s")
-	ratedNow := b("r", "Rated", SeverityBlocker)
+	ratedNow := b("r", "Rated", UrgentYes)
 	updated := beadtype.Bead{ID: "u", Title: "Later, sharper", Status: beadtype.StatusDeferred, Labels: []string{"size:m"}}
 	idea := beadtype.Bead{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine}
 	writes := []RoundWrite{
 		{ID: "a", Text: &beadtype.Spec{Title: "A, shaped"}, Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined, "size:s"}},
 		{ID: "d", Status: beadtype.StatusClosed}, // not listed after
-		{ID: "r", Add: []string{SeverityBlocker}},
+		{ID: "r", Add: []string{UrgentYes}},
 		{ID: "u", Text: &beadtype.Spec{Title: "Later, sharper"}, Add: []string{"size:m"}},
 		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred}},
 	}
@@ -413,13 +407,13 @@ func TestRefineRoundsSettle(t *testing.T) {
 	// A round makes a ready, rates b and files an idea.
 	after := []beadtype.Bead{
 		{ID: "a", Title: "A", Status: beadtype.StatusOpen, Labels: []string{beadtype.Ready, Refined}},
-		{ID: "b", Title: "B", Status: beadtype.StatusOpen, Priority: 3, Labels: []string{SeverityBlocker}},
-		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{SeverityPrefix + "none"}},
+		{ID: "b", Title: "B", Status: beadtype.StatusOpen, Priority: 3, Labels: []string{UrgentYes}},
+		{ID: "i", Title: "Idea", Status: beadtype.StatusDeferred, CreatedBy: ActorRefine, Labels: []string{UrgentNo}},
 	}
 	writes := []RoundWrite{
 		{ID: "a", Status: beadtype.StatusOpen, Add: []string{beadtype.Ready, Refined}},
-		{ID: "b", Add: []string{SeverityBlocker}},
-		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{SeverityPrefix + "none"}}},
+		{ID: "b", Add: []string{UrgentYes}},
+		{ID: "i", Filed: true, Text: &beadtype.Spec{Title: "Idea", Status: beadtype.StatusDeferred, Labels: []string{UrgentNo}}},
 	}
 	// The ticks after it: code recomputes the priorities, then a joins the
 	// queue.

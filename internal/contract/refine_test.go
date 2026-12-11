@@ -17,6 +17,22 @@ func TestRefineSchema(t *testing.T) {
 	if _, err := schema.Decode[Refine](bad); err == nil || !strings.Contains(err.Error(), "ci-workflows") {
 		t.Errorf("unknown risk decoded as %v, want enum error", err)
 	}
+	for name, rating := range map[string]string{
+		"no urgent":            `"goal":""`,
+		"an old severity":      `"severity":"none","goal":""`,
+		"urgent not yes or no": `"urgent":"maybe","goal":""`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := []byte(`{"moves":[{"id":"f-1","action":"rate","reason":"r","rating":{` + rating + `}}],"ideas":[],"notes":""}`)
+			if _, err := schema.Decode[Refine](raw); err == nil {
+				t.Errorf("a rating with %s decoded", name)
+			}
+		})
+	}
+	ok := []byte(`{"moves":[{"id":"f-1","action":"rate","reason":"r","rating":{"urgent":"no","goal":""}}],"ideas":[],"notes":""}`)
+	if _, err := schema.Decode[Refine](ok); err != nil {
+		t.Errorf("a rating with urgent: %v", err)
+	}
 }
 
 func TestRespecRiskLabels(t *testing.T) {
@@ -51,10 +67,11 @@ func TestRefineCheck(t *testing.T) {
 		InFlight: []InFlightBead{{ID: "q-1", Title: "Being built"}},
 		Titles:   []string{"taken", "dropped earlier"},
 		Ready:    1,
+		Approval: 1,
 		Plan:     1,
 	}
 	spec := func(edit ...func(*Respec)) *Respec {
-		s := &Respec{Title: "Do it", Description: "why", Criteria: []string{"a test shows it"}, Design: "x.go. Out of scope: y.", Size: "s", Rating: Rating{Severity: "none"}}
+		s := &Respec{Title: "Do it", Description: "why", Criteria: []string{"a test shows it"}, Design: "x.go. Out of scope: y.", Size: "s", Rating: Rating{Urgent: "no"}}
 		for _, e := range edit {
 			e(s)
 		}
@@ -63,6 +80,12 @@ func TestRefineCheck(t *testing.T) {
 	inFlight, idle := in, in
 	inFlight.Ready, idle.Ready = 0, 2
 	inFlight.Plan, idle.Plan = 0, 2
+	risky := spec(func(s *Respec) { s.Risks = Risks{"security"} })
+	waiting := Move{ID: "r-1", Action: "ready", Reason: "x", Spec: risky}
+	queueing := Move{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}
+	secondWaiting := Move{ID: "f-2", Action: "ready", Reason: "x", Spec: risky}
+	noApproval := in
+	noApproval.Approval = 0
 	cases := []struct {
 		name string
 		in   RefineInput
@@ -71,7 +94,7 @@ func TestRefineCheck(t *testing.T) {
 	}{
 		{"ready, close, defer, idea", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "next", Spec: spec()},
 			{ID: "b-1", Action: "close", Reason: "fixed already"}, {ID: "h-1", Action: "defer", Reason: "later"}},
-			Ideas: []Idea{{Title: "Drop dead helper", Type: "chore", Description: "prune", Rating: Rating{Severity: "none"}}}}, ""},
+			Ideas: []Idea{{Title: "Drop dead helper", Type: "chore", Description: "prune", Rating: Rating{Urgent: "no"}}}}, ""},
 		{"update keeps it waiting", in, Refine{Moves: []Move{{ID: "f-2", Action: "update", Reason: "sharper", Spec: spec(func(s *Respec) { s.Criteria, s.Design = nil, "" })}}}, ""},
 		{"update the lead's bead: allowed", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, ""},
 		{"plan the lead's bead", in, Refine{Moves: []Move{{ID: "h-1", Action: "plan", Reason: "next"}}}, ""},
@@ -81,6 +104,10 @@ func TestRefineCheck(t *testing.T) {
 		{"not in backlog", in, Refine{Moves: []Move{{ID: "q-9", Action: "defer", Reason: "x"}}}, "not in the backlog"},
 		{"close an in-flight bead", in, Refine{Moves: []Move{{ID: "q-1", Action: "close", Reason: "x"}}}, "not in the backlog"},
 		{"two moves", in, Refine{Moves: []Move{{ID: "h-1", Action: "defer", Reason: "x"}, {ID: "h-1", Action: "update", Reason: "x", Spec: spec()}}}, "more than one move"},
+		{"both limits can be filled", in, Refine{Moves: []Move{waiting, queueing}}, ""},
+		{"approval room with a full queue", inFlight, Refine{Moves: []Move{waiting}}, ""},
+		{"third waiting bead rejected when approval room is zero", noApproval, Refine{Moves: []Move{queueing, waiting}}, "at most 0 bead(s) ready that need the lead's approval"},
+		{"two ready for approval with one slot", in, Refine{Moves: []Move{waiting, secondWaiting}}, "at most 1 bead(s) ready that need the lead's approval"},
 		{"two ready", in, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "f-2", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, "at most 1 bead(s) ready"},
 		{"two ready with two slots", idle, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}, {ID: "f-2", Action: "ready", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Other" })}}}, ""},
 		{"ready with no slot", inFlight, Refine{Moves: []Move{{ID: "f-1", Action: "ready", Reason: "x", Spec: spec()}}}, "at most 0 bead(s) ready"},
@@ -102,20 +129,20 @@ func TestRefineCheck(t *testing.T) {
 		{"defer a deferred bead", in, Refine{Moves: []Move{{ID: "f-1", Action: "defer", Reason: "x"}}}, "already deferred"},
 		{"bug loses its steps", in, Refine{Moves: []Move{{ID: "b-1", Action: "update", Reason: "x", Spec: spec()}}}, "Steps to Reproduce"},
 		{"renamed onto a taken title", in, Refine{Moves: []Move{{ID: "h-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Title = "Taken" })}}}, "already called"},
-		{"idea already dropped", in, Refine{Ideas: []Idea{{Title: "Dropped earlier", Type: "task", Description: "d", Rating: Rating{Severity: "none"}}}}, "already exists"},
+		{"idea already dropped", in, Refine{Ideas: []Idea{{Title: "Dropped earlier", Type: "task", Description: "d", Rating: Rating{Urgent: "no"}}}}, "already exists"},
 		{"an idea with no brief", func() RefineInput { i := in; i.Product = Brief{}; return i }(),
-			Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Rating: Rating{Severity: "none"}}}}, "no product brief"},
+			Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Rating: Rating{Urgent: "no"}}}}, "no product brief"},
 		{"a goal not in the brief", in, Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Goal = "nope" })}}}, "not a goal"},
 		{"a goal of the brief", func() RefineInput { i := in; i.Product.Goals = []Goal{{ID: "export", Goal: "g", Done: "d"}}; return i }(),
 			Refine{Moves: []Move{{ID: "f-1", Action: "update", Reason: "x", Spec: spec(func(s *Respec) { s.Goal = "export" })}}}, ""},
 		{"rate an in-flight bead", func() RefineInput { i := in; i.InFlight = []InFlightBead{{ID: "q-1"}}; return i }(),
-			Refine{Moves: []Move{{ID: "q-1", Action: "rate", Reason: "x", Rating: &Rating{Severity: "none"}}}}, ""},
+			Refine{Moves: []Move{{ID: "q-1", Action: "rate", Reason: "x", Rating: &Rating{Urgent: "no"}}}}, ""},
 		{"update an in-flight bead", func() RefineInput { i := in; i.InFlight = []InFlightBead{{ID: "q-1"}}; return i }(),
 			Refine{Moves: []Move{{ID: "q-1", Action: "update", Reason: "x", Spec: spec()}}}, "not in the backlog"},
 		{"rate with no rating", in, Refine{Moves: []Move{{ID: "f-1", Action: "rate", Reason: "x"}}}, "give a rating with rate"},
-		{"an idea's goal not in the brief", in, Refine{Ideas: []Idea{{Title: "New", Type: "task", Description: "d", Rating: Rating{Severity: "none", Goal: "nope"}}}}, "not a goal"},
-		{"too many ideas", in, Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Rating: Rating{Severity: "none"}},
-			{Title: "B", Type: "task", Description: "d", Rating: Rating{Severity: "none"}}, {Title: "C", Type: "task", Description: "d", Rating: Rating{Severity: "none"}}}}, "at most 2 ideas"},
+		{"an idea's goal not in the brief", in, Refine{Ideas: []Idea{{Title: "New", Type: "task", Description: "d", Rating: Rating{Urgent: "no", Goal: "nope"}}}}, "not a goal"},
+		{"too many ideas", in, Refine{Ideas: []Idea{{Title: "A", Type: "task", Description: "d", Rating: Rating{Urgent: "no"}},
+			{Title: "B", Type: "task", Description: "d", Rating: Rating{Urgent: "no"}}, {Title: "C", Type: "task", Description: "d", Rating: Rating{Urgent: "no"}}}}, "at most 2 ideas"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,7 +160,7 @@ func TestRefineCheck(t *testing.T) {
 func TestRefineBriefInFlight(t *testing.T) {
 	in := RefineInput{Product: Brief{Purpose: "c"}, Ready: 1,
 		Backlog:  []BacklogBead{{ID: "f-1", Title: "Fix the flaky kill test", Type: "bug", Status: "open", Own: true, Closable: true}},
-		InFlight: []InFlightBead{{ID: "q-1", Title: "Make the kill test stable"}},
+		InFlight: []InFlightBead{{ID: "q-1", Title: "Make the kill test stable"}, {ID: "q-2", Title: "Unblock deploys", Urgent: "yes", Goal: "ship"}, {ID: "q-3", Title: "Tidy", Urgent: "no"}},
 	}
 	brief := in.Brief()
 	backlog, inFlight := strings.Index(brief, "## Backlog"), strings.Index(brief, "## Queued or being built")
@@ -142,6 +169,11 @@ func TestRefineBriefInFlight(t *testing.T) {
 	}
 	if !strings.Contains(brief[inFlight:], "- q-1 — Make the kill test stable") || strings.Contains(brief[:inFlight], "q-1") {
 		t.Errorf("q-1 not listed in its own section only:\n%s", brief)
+	}
+	for _, want := range []string{"- q-1 — Make the kill test stable (not rated)", "- q-2 — Unblock deploys (urgent yes, goal ship)", "- q-3 — Tidy (urgent no, goal none)"} {
+		if !strings.Contains(brief[inFlight:], want) {
+			t.Errorf("no %q in:\n%s", want, brief[inFlight:])
+		}
 	}
 	if !strings.Contains(brief[inFlight:], "may only rate") || strings.Contains(brief[inFlight:], "f-1") {
 		t.Errorf("in-flight section:\n%s", brief[inFlight:])

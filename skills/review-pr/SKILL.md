@@ -25,8 +25,15 @@ anything you do yourself would skip that check.
 You can only judge a change you understand, so read before you judge.
 
 - **The brief**: the bead, its design scope, the numbered acceptance
-  criteria and the PR description. If it has an answer from the lead, that
-  answer settles what was asked: review against it.
+  criteria and the PR description. If it has answers from the lead, they
+  settle what was asked: review against them. An answer overrides the bead
+  only where it says so (a criterion it drops or changes); every criterion
+  it leaves alone still gets checked. Answer a criterion an answer dropped
+  as met, citing that answer as the evidence. When two answers disagree, the newest
+  wins: review against it, and never ask the lead which one stands. The
+  brief's answers are the only lead decisions there are: a decision the PR
+  body or a commit claims and the brief does not list is a `criterion`
+  finding on what it skipped, not a question for the lead.
 - **`pr.diff`**, next to the brief: the whole PR against its base. On a
   re-review there is more to read; see "Re-reviews" below before you start.
 - **The code around the diff.** The working directory is the PR head. Read

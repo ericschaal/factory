@@ -30,6 +30,6 @@ A test that fails the same way on the untouched base branch is not yours to fix 
 
 Red on main when the dispatcher last read its checks: go / test.
 
-Open beads rated broken or blocker:
+Open beads rated urgent:
 
-- factory-yxao (broken): Make TestClaudeLoginRefreshesToken pass again after the sign-in volume moved
+- factory-yxao: Make TestClaudeLoginRefreshesToken pass again after the sign-in volume moved

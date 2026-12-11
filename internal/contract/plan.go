@@ -30,7 +30,7 @@ type PlannedBead struct {
 	Design      string       `json:"design" desc:"Likely files or modules, the approach if one is clearly right, and an 'Out of scope:' line."`
 	Size        string       `json:"size" enum:"s,m,none" desc:"s: one focused change. m: a few files, still one PR. none: an epic."`
 	Advanced    bool         `json:"advanced" desc:"True only for a bead a default model would likely get wrong (subtle concurrency, a data migration, security, an area that broke before); it runs on the advanced models. Say why in the design, on a line starting 'Advanced:'."`
-	Priority    int          `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 main or the factory is broken; 1 blocks work people rely on now, with no way around it; 2 serves the product brief's focus goal; 3 serves another goal, or costs something now with a way around it; 4 the rest."`
+	Priority    int          `json:"priority" min:"0" max:"4" desc:"Where it stands until refinement rates it, after which code computes it: 0 urgent (something broken or work blocked right now, with no way around it) while main is red; 1 urgent; 2 serves the product brief's focus goal; 3 serves another goal, or is a bug; 4 the rest."`
 	Risks       Risks        `json:"risks,omitempty" desc:"What the change needs the lead to allow. Queueing the bead allows exactly these; empty for none."`
 	Goal        string       `json:"goal,omitempty" pattern:"^([a-z0-9][a-z0-9-]*)?$" desc:"The id of the product brief goal the bead serves, when its covered risks quote that goal; empty otherwise. Refinement rates the bead."`
 	Covered     CoveredRisks `json:"covered,omitempty"`

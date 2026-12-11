@@ -114,7 +114,8 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 	if !pipeline.RefineDue(n) {
 		return nil
 	}
-	return &dueRound{forced: n.Forced, room: pipeline.QueueRoom(all, slots) > 0, all: all, brief: brief, slots: slots}
+	room := pipeline.QueueRoom(all, slots) > 0 || pipeline.ApprovalRoom(all, slots) > 0
+	return &dueRound{forced: n.Forced, room: room, all: all, brief: brief, slots: slots}
 }
 
 // maybeRefine starts the due round when a slot is still free after the
@@ -191,7 +192,11 @@ func (d *Dispatcher) refine(ctx context.Context, r *Repo, clock func() time.Time
 // when the round changed nothing), why the round failed if it did, the run's
 // last result, whether a result was applied, and what applying it wrote.
 func (d *Dispatcher) refineRound(ctx context.Context, r *Repo, clock func() time.Time, id, ws string, brief contract.Brief, all []beads.Bead, slots int) (*notify.Notice, string, agentrun.Result, bool, roundWrites) {
-	in := contract.RefineInput{Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all), Ready: pipeline.QueueRoom(all, slots), Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout}
+	in := contract.RefineInput{
+		Product: brief, Backlog: pipeline.Backlog(all), InFlight: pipeline.InFlight(all),
+		Ready: pipeline.QueueRoom(all, slots), Approval: pipeline.ApprovalRoom(all, slots),
+		Plan: pipeline.PlanSlots(all, slots), Limit: d.Timeout,
+	}
 	closed, err := r.BD.List(ctx, beads.StatusClosed, "")
 	if err != nil {
 		return nil, "Backlog refinement failed: bd list: " + err.Error(), agentrun.Result{}, false, roundWrites{}
@@ -281,7 +286,7 @@ func (d *Dispatcher) applyRefine(ctx context.Context, r *Repo, clock func() time
 	}
 	for _, idea := range out.Ideas {
 		spec := beads.Spec{Title: idea.Title, Type: idea.Type, Description: idea.Description,
-			Priority: pipeline.Level(idea.Severity, idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
+			Priority: pipeline.Level(idea.Urgent == "yes", idea.Type == "bug", idea.Goal, in.Product.GoalIDs(), false), Status: beads.StatusDeferred,
 			Labels: ideaLabels(idea.Rating)}
 		bid, err := r.BD.File(ctx, pipeline.ActorRefine, spec)
 		if err != nil {
@@ -321,7 +326,7 @@ func roundWrite(id string, u beads.Update) pipeline.RoundWrite {
 
 // ideaLabels are a new idea's rating labels.
 func ideaLabels(rt contract.Rating) []string {
-	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Severity, rt.Goal)
+	add, _ := pipeline.RatingLabels(&beads.Bead{}, rt.Urgent, rt.Goal)
 	return add
 }
 
@@ -333,7 +338,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 	if err != nil || cur.Status == beads.StatusClosed {
 		return pipeline.RoundWrite{}, false
 	}
-	add, remove := pipeline.RerateLabels(cur, m.Rating.Severity, m.Rating.Goal)
+	add, remove := pipeline.RerateLabels(cur, m.Rating.Urgent, m.Rating.Goal)
 	w := pipeline.RoundWrite{ID: m.ID, Add: add, Remove: remove}
 	if len(add)+len(remove) == 0 {
 		return w, true
@@ -445,11 +450,11 @@ func refineUpdate(cur *beads.Bead, s pipeline.State, m contract.Move, closable b
 // size, tier and risks, with the risks its goal covers. unrated are the
 // rating labels of cur they replace.
 func specLabels(cur *beads.Bead, rs *contract.Respec) (labels, unrated []string) {
-	labels = []string{pipeline.SeverityPrefix + rs.Severity}
+	labels = []string{pipeline.UrgentPrefix + rs.Urgent}
 	if rs.Goal != "" {
 		labels = append(labels, pipeline.GoalPrefix+rs.Goal)
 	}
-	_, unrated = pipeline.RatingLabels(cur, rs.Severity, rs.Goal)
+	_, unrated = pipeline.RatingLabels(cur, rs.Urgent, rs.Goal)
 	labels = append(labels, "size:"+rs.Size)
 	if rs.Advanced {
 		labels = append(labels, beads.TierAdvanced)

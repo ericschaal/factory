@@ -75,26 +75,22 @@ func InFlight(all []beadtype.Bead) []contract.InFlightBead {
 		if b.Status == beadtype.StatusClosed || b.Type == "epic" || (!b.Has(beadtype.Ready) || !b.Has(Refined)) && b.Stage() == "" && b.Assignee == "" {
 			continue
 		}
-		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Severity: Severity(&b), Goal: GoalOf(&b)})
+		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b)})
 	}
 	return out
 }
 
-// KnownBroken lists the open beads other than self rated broken or blocker,
-// worst first, as InFlight lists them: what an implement run checks a
-// failure against before taking it for its own.
+// KnownBroken lists the open beads other than self rated urgent, as
+// InFlight lists them: what an implement run checks a failure against
+// before taking it for its own.
 func KnownBroken(all []beadtype.Bead, self string) []contract.InFlightBead {
 	var out []contract.InFlightBead
 	for _, b := range all {
-		sev := Severity(&b)
-		if b.ID == self || b.Status == beadtype.StatusClosed || b.Type == "epic" || sev != "broken" && sev != "blocker" {
+		if b.ID == self || b.Status == beadtype.StatusClosed || b.Type == "epic" || !Urgent(&b) {
 			continue
 		}
-		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Severity: sev, Goal: GoalOf(&b)})
+		out = append(out, contract.InFlightBead{ID: b.ID, Title: b.Title, Urgent: Urgency(&b), Goal: GoalOf(&b)})
 	}
-	slices.SortStableFunc(out, func(a, b contract.InFlightBead) int {
-		return slices.Index(Severities, a.Severity) - slices.Index(Severities, b.Severity)
-	})
 	return out
 }
 
@@ -132,12 +128,17 @@ func Hash(b *beadtype.Bead) string {
 // start one, but a queued bead starting does: the queue has room again.
 func Fingerprint(all []beadtype.Bead, slots int, brief string) string {
 	backlog := Backlog(all)
-	keys := make([]string, 0, len(backlog)+1)
+	keys := make([]string, 0, len(backlog)+4)
 	for _, b := range backlog {
 		keys = append(keys, b.ID+"="+b.Hash)
 	}
 	slices.Sort(keys)
-	keys = append(keys, fmt.Sprintf("queue-room=%d", QueueRoom(all, slots)), fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)), "brief="+brief)
+	keys = append(keys,
+		fmt.Sprintf("queue-room=%d", QueueRoom(all, slots)),
+		fmt.Sprintf("approval-room=%d", ApprovalRoom(all, slots)),
+		fmt.Sprintf("plan-slots=%d", PlanSlots(all, slots)),
+		"brief="+brief,
+	)
 	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:])[:16]
 }
@@ -198,9 +199,8 @@ type RoundWrite struct {
 // RoundFingerprint is the fingerprint of the backlog a round was briefed on
 // (before) plus its own writes, replayed on it with the values they wrote.
 // Whatever someone else filed or changed while it ran, even on a bead the
-// round wrote, stays out or as before, so the next round sees it; the queue
-// room and plan slots its own moves took are in, so they start no other
-// round.
+// round wrote, stays out or as before, so the next round sees it. The room
+// and plan slots its own moves took are included so they start no other round.
 func RoundFingerprint(before []beadtype.Bead, writes []RoundWrite, slots int, brief string) string {
 	own := slices.Clone(before)
 	at := map[string]int{}

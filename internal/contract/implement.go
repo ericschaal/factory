@@ -27,8 +27,11 @@ type ImplementInput struct {
 	Failed []CIFailed `json:"failed,omitempty"`
 	Merge  string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
 	Answer string     `json:"answer,omitempty"`
-	Test   string     `json:"test"` // the repo's test command
-	Rules  string     `json:"rules,omitempty"`
+	// Answers are all the lead's answers since the bead was queued, oldest
+	// first.
+	Answers []LeadAnswer `json:"answers,omitempty"`
+	Test    string       `json:"test"` // the repo's test command
+	Rules   string       `json:"rules,omitempty"`
 	// HandUp: the run may hand the bead up to the advanced models.
 	HandUp bool `json:"hand_up,omitempty"`
 	// HandedUp is why the run before handed the bead up to this run's models.
@@ -39,8 +42,8 @@ type ImplementInput struct {
 	// Limit is the run's time limit; 0 for none.
 	Limit time.Duration `json:"limit,omitempty"`
 	// MainRed is the checks that had failed at the base branch's head when
-	// the dispatcher last read them (pipeline.MainFailed); Known the open beads rated broken or
-	// blocker. With them the run tells a failure the factory already knows
+	// the dispatcher last read them (pipeline.MainFailed); Known the open beads rated
+	// urgent. With them the run tells a failure the factory already knows
 	// from one its change made.
 	MainRed []string       `json:"main_red,omitempty"`
 	Known   []InFlightBead `json:"known,omitempty"`
@@ -472,9 +475,9 @@ func (in ImplementInput) briefKnown(b *strings.Builder) {
 		fmt.Fprintf(b, "\nRed on %s when the dispatcher last read its checks: %s.\n", in.Base, strings.Join(in.MainRed, ", "))
 	}
 	if len(in.Known) > 0 {
-		b.WriteString("\nOpen beads rated broken or blocker:\n\n")
+		b.WriteString("\nOpen beads rated urgent:\n\n")
 		for _, k := range in.Known {
-			fmt.Fprintf(b, "- %s (%s): %s\n", k.ID, k.Severity, oneLine(k.Title))
+			fmt.Fprintf(b, "- %s: %s\n", k.ID, oneLine(k.Title))
 		}
 	}
 }
@@ -490,6 +493,7 @@ func (in ImplementInput) briefNotes(b *strings.Builder) {
 	if a := strings.TrimSpace(in.Answer); a != "" {
 		fmt.Fprintf(b, "\n## The lead's answer\n\nIt overrides your own reading of the bead.\n\n%s\n", a)
 	}
+	briefAnswers(b, in.Answers)
 	if r := strings.TrimSpace(in.Rules); r != "" {
 		fmt.Fprintf(b, "\n## AGENTS.md\n\n%s\n", r)
 	}

@@ -168,9 +168,7 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .chev.shut { transform: rotate(-90deg); }
 .fold .name + button { font-size: var(--text-s); flex: none; }
 .stale { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-s); }
-.stale p { margin: 0; }
 .stale > button.is-quiet { align-self: flex-start; }
-.stale .actions { display: flex; gap: var(--space-4); }
 
 /* The panel: the title, one action, a short summary, the rest folded. */
 .panel { position: fixed; inset-block: 0; inset-inline-end: 0; width: 420px; overflow-y: auto; background: var(--panel); border-inline-start: 1px solid var(--line); padding: var(--space-6) var(--space-8) var(--space-9); box-sizing: border-box; box-shadow: var(--shadow-panel); display: flex; flex-direction: column; gap: var(--space-6); }
@@ -186,18 +184,6 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .panel .act h3 { font-size: var(--text-l); margin: 0; display: flex; align-items: center; gap: var(--space-4); }
 .panel .act p { margin: 0; }
 .panel .lede { color: var(--soft); }
-.panel fieldset { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
-.panel .question legend { font-weight: 600; margin-bottom: var(--space-3); padding: 0; }
-.panel .option { display: flex; align-items: flex-start; gap: var(--space-4); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-4) var(--space-5); cursor: pointer; background: var(--panel); }
-.panel .option input { margin: var(--space-2) 0 0; accent-color: var(--accent); }
-.panel .option.on { border-color: var(--accent); }
-.panel .option:hover { border-color: var(--hover-line); }
-.panel .option.on:hover { border-color: var(--accent); background: var(--on-hover); }
-.panel .option:active, .panel .option.on:active { background: var(--press); }
-.panel .option > span { display: flex; flex-direction: column; }
-.panel .head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-4); }
-.panel .choice { font-weight: 500; }
-.panel .rec { color: var(--accent); font-size: var(--text-xs); font-weight: 500; }
 .panel .why { color: var(--muted); font-size: var(--text-s); }
 .panel textarea { font: inherit; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--space-4) var(--space-5); background: var(--panel); color: var(--ink); resize: vertical; }
 .panel .actions { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; }
@@ -239,7 +225,6 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .panel .history .what { font-weight: 500; }
 .panel .history .time { color: var(--muted); font-size: var(--text-s); margin-inline-start: var(--space-3); }
 .panel .danger { border-top: 1px solid var(--line); padding-top: var(--space-5); margin-top: auto; display: flex; flex-direction: column; gap: var(--space-4); }
-.panel .danger p { margin: 0; }
 .panel .danger > button.is-quiet { align-self: flex-start; padding-inline: 0; }
 .panel .read-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); overflow-wrap: anywhere; }
 .panel .skeleton { border-radius: var(--radius-m); }
@@ -268,10 +253,4 @@ h2 { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; let
 .card-act { border: 1px solid var(--line); border-top: none; border-radius: 0 0 var(--radius-m) var(--radius-m); padding: var(--space-4) var(--space-5); background: var(--raise); display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-s); color: var(--ink); }
 .card-act p { margin: 0; }
 .card-act .risks { margin: 0; padding-inline-start: var(--space-8); }
-.card-act fieldset { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.card-act .option { gap: var(--space-3); color: var(--ink); cursor: pointer; border-radius: var(--radius-s); }
-.card-act .option:hover { color: var(--accent); }
-.card-act .option:active { background: var(--press); }
-.card-act .option input { margin: 0; accent-color: var(--accent); }
-.card-act .rec { color: var(--accent); font-size: var(--text-xs); font-weight: 500; }
 .card-act .actions { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; }

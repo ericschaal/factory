@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
@@ -134,6 +137,11 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string
 // asks the lead to act first or closes the bead does not reopen it
 // (pipeline.Choose).
 func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.ChoiceStep, string, error) {
+	unlock, err := r.lockAnswers()
+	if err != nil {
+		return 0, "", err
+	}
+	defer unlock()
 	b, s, err := r.question(ctx, id, qid)
 	if err != nil {
 		return 0, "", err
@@ -147,7 +155,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 		return c.Step, "noted already.", nil
 	case pipeline.ChoiceNote:
 		u := beads.Update{IfStatus: beads.StatusBlocked, Status: beads.StatusBlocked, State: pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: c.Text})}
-		if err := chosen(ctx, r, b, u, c.Text); err != nil {
+		if err := answered(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, "noted; it waits for you.", nil
@@ -157,7 +165,7 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 			return 0, "", err
 		}
 		u.IfStatus = beads.StatusBlocked
-		if err := chosen(ctx, r, b, u, c.Text); err != nil {
+		if err := answered(ctx, r, b, u, c.Text); err != nil {
 			return 0, "", err
 		}
 		return c.Step, fmt.Sprintf("%s is yours: it stays blocked and nothing runs on it. When you are done, close it, or set it open (bd update %s --status open) for the factory to go on from %s.",
@@ -171,17 +179,27 @@ func Choose(ctx context.Context, r *Repo, id, qid, choice string) (pipeline.Choi
 	return c.Step, msg, err
 }
 
-// chosen writes u, the lead's choice text that does not reopen bead b, in a
-// write guarded on b still being blocked, then leaves the choice as a comment.
-func chosen(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
+// answered records text, the lead's answer on bead b, as an answered event,
+// then writes u in a write guarded on b still being blocked, and leaves the
+// answer as a comment for people. The event comes first, so a run prepared
+// once u reopens the bead finds the answer in the bead's history
+// (Repo.answers), and an answer that could not be recorded leaves the bead
+// waiting. The caller holds the repo's answers lock from reading b, so no
+// other answer comes between.
+func answered(ctx context.Context, r *Repo, b *beads.Bead, u beads.Update, text string) error {
+	if err := r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120), Text: text}); err != nil {
+		return fmt.Errorf("could not record your answer, so it still waits for you: %w", err)
+	}
 	if err := r.BD.Update(ctx, b.ID, "", u); err != nil {
 		if errors.Is(err, beads.ErrGuard) {
 			return errors.New("not waiting on you any more: answered already?")
 		}
 		return err
 	}
+	if r.onAnswerWritten != nil {
+		r.onAnswerWritten(b.ID)
+	}
 	_ = r.BD.Comment(ctx, b.ID, "", text)
-	_ = r.Log.Add(events.Event{Bead: b.ID, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
 	return nil
 }
 
@@ -256,12 +274,17 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 // press of the same answer finds it open and writes nothing. The answer is
 // then left as a comment, for people.
 func Answer(ctx context.Context, r *Repo, id, text string) (string, error) {
+	unlock, err := r.lockAnswers()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	return answer(ctx, r, id, text, nil, "")
 }
 
 // answer is Answer, adding the labels grants to the bead and moving it to
 // stage to (if any) in the same write: an option the factory carries out
-// for the lead.
+// for the lead. The caller holds the repo's answers lock.
 func answer(ctx context.Context, r *Repo, id, text string, grants []string, to string) (string, error) {
 	b, err := r.BD.Show(ctx, id)
 	if err != nil {
@@ -279,14 +302,9 @@ func answer(ctx context.Context, r *Repo, id, text string, grants []string, to s
 		return "", err
 	}
 	u.IfStatus, u.State = beads.StatusBlocked, pipeline.Step(s, pipeline.Event{At: time.Now(), Answer: text})
-	if err := r.BD.Update(ctx, id, "", u); err != nil {
-		if errors.Is(err, beads.ErrGuard) {
-			return "", fmt.Errorf("not waiting on you any more: answered already?")
-		}
+	if err := answered(ctx, r, b, u, text); err != nil {
 		return "", err
 	}
-	_ = r.BD.Comment(ctx, id, "", text)
-	_ = r.Log.Add(events.Event{Bead: id, Title: b.Title, Event: events.Answered, Detail: oneLine(text, 120)})
 	return notify.Tag(r.Name, id) + " answered; back to work.", nil
 }
 
@@ -500,4 +518,27 @@ func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string
 	if st.Unplanned > 0 {
 		fmt.Fprintf(w, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
 	}
+}
+
+// answers are the lead's answers on bead id since it was last queued,
+// oldest first, from its event log (pipeline.AnswerHistory).
+func (r *Repo) answers(id string) ([]contract.LeadAnswer, error) {
+	evs, err := events.ReadBead(events.Path(r.Path), id)
+	if err != nil {
+		return nil, err
+	}
+	return pipeline.AnswerHistory(evs), nil
+}
+
+// lockAnswers takes repo r's lock on answering the lead's questions, held
+// from reading a waiting bead to writing the answer, so two answers (one may
+// come from `factory answer`, a process of its own) never both pass the
+// check and record an answer only one of them applies. Release it with
+// unlock.
+func (r *Repo) lockAnswers() (unlock func(), err error) {
+	f, err := filelock.Lock(filepath.Join(runsDir(r), "answers.lock"))
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }

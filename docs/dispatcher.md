@@ -149,10 +149,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   ([`contract.Brief`](../internal/contract/brief.go),
   [`LoadBrief`](../internal/dispatch/brief.go)). With none, refinement still
   runs and files no ideas; a repo's old `.factory/charter.md` becomes the
-  brief's purpose once. Refinement rates each bead it shapes with its
-  severity and the goal it serves, and code computes its priority from them
-  each tick: broken while main is red P0, broken or a blocker P1, the focus
-  goal P2, another goal or a cost with a way around it P3, the rest P4; a
+  brief's purpose once. Refinement rates each bead it shapes with
+  whether it is urgent (`urgent:yes` or `urgent:no`) and the goal it serves,
+  and code computes its priority from them and whether it is a bug each
+  tick: urgent while main is red P0, urgent P1, the focus goal P2, another
+  goal or a bug P3, the rest P4; a
   bead takes the best level of what it blocks, and a `priority:pinned` bead
   or one nobody rated keeps its own ([`pipeline.Levels`](../internal/pipeline/level.go)).
   Reordering the goals relevels every bead at once. A goal whose beads have
@@ -168,10 +169,10 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   rating, so it can close a follow-up that repeats one
   ([`pipeline.InFlight`](../internal/pipeline/refine.go)). It closes only
   beads the factory filed itself (follow-ups and its own ideas), and makes
-  ready no more than the queue has room for: one bead that could start per
-  run slot, less those queued or shaped, so a spec is written against main
-  as it is when the bead is built
+  beads ready within separate limits for queue room and for beads awaiting
+  the lead's Approve, whose limit is the repo's run-slot count
   ([`pipeline.QueueRoom`](../internal/pipeline/autoqueue.go),
+  [`pipeline.ApprovalRoom`](../internal/pipeline/autoqueue.go),
   [`contract.Refine.Check`](../internal/contract/refine.go)). A round runs,
   with a free run slot, full queue or not, whenever the backlog or the brief
   differs from what the last round read plus its own writes, and rounds that
