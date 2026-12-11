@@ -123,8 +123,9 @@ export type Result = { version?: number; message?: string; error?: string; stale
 
 export const key = parse(location.hash).key;
 
-export async function board(): Promise<View> {
-  const r = await fetch("/api/board", { headers: { "X-Factory-Key": key } });
+// signal aborts the read, its body included.
+export async function board(signal?: AbortSignal): Promise<View> {
+  const r = await fetch("/api/board", { headers: { "X-Factory-Key": key }, signal });
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).trim()}`);
   return r.json();
 }

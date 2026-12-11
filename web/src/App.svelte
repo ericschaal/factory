@@ -27,7 +27,7 @@
   import { fly } from "svelte/transition";
   import { toastTimeout } from "./toast";
   import { boardTitle, connectionLabel } from "./board-status";
-  import { announcedVersion, onAnnounce } from "./reads";
+  import { announcedVersion, onAnnounce, readTimeout } from "./reads";
   import { inTextField, matches } from "./search";
 
   import { format, parse, type Stage } from "./route";
@@ -206,7 +206,7 @@
     reading = true;
     if (!view) failed = "";
     try {
-      const v = await board();
+      const v = await board(AbortSignal.timeout(readTimeout));
       if (view && v.version < view.version) return;
       view = v;
       marks = shownMarks(marks, readVersions);

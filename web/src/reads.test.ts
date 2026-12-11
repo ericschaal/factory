@@ -33,3 +33,20 @@ test("a missing or invalid id is read", () => {
   assert.equal(onAnnounce(undefined, 5, false), "read");
   assert.equal(onAnnounce(undefined, 5, true), "read");
 });
+
+test("a read deadline aborts a response whose body stalls", async () => {
+  const { createServer } = await import("node:http");
+  const server = createServer((_, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write("{");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as { port: number };
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(50) });
+    await assert.rejects(r.json(), { name: "TimeoutError" });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
