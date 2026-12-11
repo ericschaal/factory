@@ -69,6 +69,22 @@ func ReshapeQuestion(first, second string) *contract.Question {
 	}
 }
 
+// ReshapeRefused is what an implement run's reshape does when the move
+// table refuses it (why), say for a marker put on the bead during the run:
+// it goes to the lead, with the run's reason and the refusal.
+func ReshapeRefused(reason string, why error) (Escalate, string) {
+	return Escalate{Question: &contract.Question{
+		Proposal: "The implementer sent this back to refinement, but the bead cannot go back to Shaping as it stands. Fix the bead, then answer, or drop it.",
+		Ask:      fmt.Sprintf("The implementer sent this bead back to refinement:\n%s\n\nIt could not go: %v", reason, why),
+		Options: []contract.Option{
+			{Choice: "Fix the bead's labels or spec, then answer", Consequence: "the implementer tries again following your words.", Lead: contract.LeadActs},
+			{Choice: "Drop this bead", Consequence: "the bead closes so you can re-plan it when ready.", Then: contract.ThenClose},
+		},
+		Pick: "A",
+		Why:  "something changed on the bead while it was being built, and only you know which of the two stands.",
+	}}, "sent back to refinement, refused: " + reason
+}
+
 // Why a bead is at stage:changes, read from the record that sent it there.
 const (
 	ChangesReview = "review" // the review asked for changes

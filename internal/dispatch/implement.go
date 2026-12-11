@@ -314,6 +314,11 @@ func (j *implementJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b 
 		held = pipeline.GuardWorkflows(touched, lr.bead.Labels)
 	}
 	act, handoff := pipeline.DecideImplement(lr.bead.Stage(), s, out, held)
+	if rs, ok := act.(pipeline.Reshape); ok {
+		if _, err := actionUpdate(b, s, rs); err != nil {
+			act, handoff = pipeline.ReshapeRefused(rs.Reason, err)
+		}
+	}
 	question := out.Outcome.Question
 	if e, ok := act.(pipeline.Escalate); ok {
 		question = e.Question

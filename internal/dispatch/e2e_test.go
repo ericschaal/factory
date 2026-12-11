@@ -3216,6 +3216,45 @@ func TestE2EReshapeTakesOffAStageAddedDuringTheRun(t *testing.T) {
 	}
 }
 
+// A reshape the move table refuses, here for a replan asked for during the
+// run, goes to the lead with why, and the finished run lets go of the bead.
+func TestE2EReshapeRefusedEscalates(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.bead("Stale spec", "s.txt", "s\n", pipeline.Refined)
+	// The planner the replan starts leaves no result: this test is about
+	// the run.
+	implement := h.be.script
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema == PlanSchema {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result { return agentrun.Result{} }
+		}
+		return implement(s)
+	}
+	var ran atomic.Bool
+	h.tweak = func(_ contract.ImplementInput, _ agent.Spec, out *contract.Implement) {
+		if err := h.bd.Update(h.ctx, id, "eric", beads.Update{Add: []string{beads.Replan}}); err != nil {
+			t.Error(err)
+		}
+		out.Outcome, out.Tested = contract.Outcome{Kind: contract.OutcomeReshape, Reshape: "the spec is stale"}, ""
+		ran.Store(true)
+	}
+	h.until("released", 20, func() bool {
+		b := h.show(id)
+		return ran.Load() && b.Assignee == ""
+	})
+	b := h.show(id)
+	if b.Status != beads.StatusBlocked || !b.Has(beads.NeedsHuman) {
+		t.Errorf("status %s, labels %v; want blocked with needs-human", b.Status, b.Labels)
+	}
+	s, _, err := pipeline.LoadState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Question == nil || !strings.Contains(s.Question.Ask, "the spec is stale") || !strings.Contains(s.Question.Ask, "replanning") {
+		t.Errorf("question = %+v, want the reason and the refusal", s.Question)
+	}
+}
+
 func TestE2EReshapeBackToShapingAndSecondEscalates(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.bead("Stale spec", "s.txt", "s\n", beads.Ready, pipeline.Refined,

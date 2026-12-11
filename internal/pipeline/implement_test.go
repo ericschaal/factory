@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -137,5 +138,21 @@ func TestReshapeQuestion(t *testing.T) {
 	r := contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeEscalate, Question: q}}
 	if err := r.Check(contract.ImplementInput{Mode: contract.ModeNew, Base: "main"}, contract.Worktree{Clean: true}); err != nil {
 		t.Errorf("ReshapeQuestion failed contract.Implement.Check: %v", err)
+	}
+}
+
+func TestReshapeRefused(t *testing.T) {
+	reason := "store/sqlite.go was replaced by store/jsonfile.go"
+	why := errors.New("cannot reshape: it would be replanning, not shaping")
+	e, handoff := ReshapeRefused(reason, why)
+	if !strings.Contains(e.Question.Ask, reason) || !strings.Contains(e.Question.Ask, why.Error()) {
+		t.Errorf("Ask = %q, want %q and %q", e.Question.Ask, reason, why)
+	}
+	if !strings.Contains(handoff, reason) {
+		t.Errorf("handoff = %q, want %q", handoff, reason)
+	}
+	r := contract.Implement{Outcome: contract.Outcome{Kind: contract.OutcomeEscalate, Question: e.Question}}
+	if err := r.Check(contract.ImplementInput{Mode: contract.ModeNew, Base: "main"}, contract.Worktree{Clean: true}); err != nil {
+		t.Errorf("ReshapeRefused's question failed contract.Implement.Check: %v", err)
 	}
 }
