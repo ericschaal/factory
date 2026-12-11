@@ -324,3 +324,20 @@ test("a drop failure on the board shows over an older read at the same revision"
   assert.match(text(), /The drop failed/);
   assert.doesNotMatch(text(), /Being dropped/);
 });
+
+test("a drop failure on the board shows while a read without a hash refreshes", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a", { seen: undefined, column: "queued", dropping: true }));
+  flushSync();
+  reads()[0].answer(Response.json(detail("a", { hash: undefined, column: "queued", dropping: true })));
+  await settle();
+  assert.match(text(), /Being dropped/);
+
+  // The drop fails: the card moves to Needs you with a hash, at the same time.
+  h.refresh(entry("a", { seen: "h9", column: "needs-you", dropping: true, dropFailed: true }));
+  await settle();
+  assert.equal(reads().length, 2);
+  assert.match(text(), /The drop failed/);
+});

@@ -121,7 +121,9 @@ test("dropFailed", async (t) => {
     ["the board's failure, no hash on the board", dropping, onBoard({ dropping: true, dropFailed: true }), true],
     ["the board at another revision", dropping, onBoard({ updated: "2026-12-08T11:00:00Z", dropFailed: true }), false],
     ["off the board, the read's", { ...dropping, dropFailed: true }, undefined, true],
-    ["the board has it still being dropped", { ...dropping, dropFailed: true }, onBoard({ dropping: true }), false],
+    ["the read saw the failure first", { ...dropping, dropFailed: true }, onBoard({ seen: "h1", dropping: true }), true],
+    ["the read has no hash, the board one", { ...dropping, hash: undefined }, onBoard({ seen: "h2", dropping: true, dropFailed: true }), true],
+    ["the board at another hash", dropping, onBoard({ seen: "h2", dropping: true, dropFailed: true }), false],
   ];
   for (const [name, d, b, want] of cases) {
     await t.test(name, () => assert.equal(dropFailed(d, b), want));

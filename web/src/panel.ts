@@ -11,10 +11,13 @@ export function sameRevision(shown: Detail, onBoard: Bead): boolean {
   return onBoard.updated === shown.updated && (!onBoard.seen || onBoard.seen === shown.hash);
 }
 
-// Whether the bead's drop failed: the dispatcher records that without changing
-// the bead, so the board's entry, when at the read's revision, is the newer.
+// Whether the bead's drop failed, as the read or the board saw it: the
+// dispatcher records a failure without changing the bead, so either may have
+// seen it first. A read without a hash leaves the board's hash unchecked.
 export function dropFailed(shown: Detail, onBoard: Bead | undefined): boolean {
-  return onBoard && sameRevision(shown, onBoard) ? !!onBoard.dropFailed : !!shown.dropFailed;
+  if (shown.dropFailed) return true;
+  if (!onBoard?.dropFailed || onBoard.updated !== shown.updated) return false;
+  return !onBoard.seen || !shown.hash || onBoard.seen === shown.hash;
 }
 
 // Whether the panel reads its bead again after a board reload: when it has
