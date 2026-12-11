@@ -548,14 +548,17 @@ func BeadLinks(id string, all []beadtype.Bead) (waitsOn, unlocks []Ref) {
 	return w[id], u[id]
 }
 
-// BoardDeps fills each open bead's WaitsOn and Unlocks from the blocks links
-// among open beads in all.
-func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
+// BoardDeps fills the dependency links and resolves origins, preferring the
+// later provenance reads over the listing.
+func BoardDeps(board []BoardBead, all, provenance []beadtype.Bead) []BoardBead {
 	res := slices.Clone(board)
 	open, waitsOn, unlocks := boardLinks(all)
-	byID := make(map[string]*beadtype.Bead, len(all))
+	byID := make(map[string]*beadtype.Bead, len(all)+len(provenance))
 	for i := range all {
 		byID[all[i].ID] = &all[i]
+	}
+	for i := range provenance {
+		byID[provenance[i].ID] = &provenance[i]
 	}
 	for i := range res {
 		if from := res[i].From; from != nil {

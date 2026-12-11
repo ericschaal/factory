@@ -634,7 +634,7 @@ func TestBoardDepsLinks(t *testing.T) {
 		}
 		board = append(board, Board(&all[i], col, t0))
 	}
-	got := BoardDeps(board, all)
+	got := BoardDeps(board, all, nil)
 	byID := map[string]BoardBead{}
 	for _, b := range got {
 		byID[b.ID] = b
@@ -904,7 +904,7 @@ func TestBoardSources(t *testing.T) {
 		cards = append(cards, Board(&b, ColShaping, now))
 	}
 	cards = append(cards, Board(&beadtype.Bead{ID: "unknown"}, ColShaping, now))
-	got := BoardDeps(cards, all)
+	got := BoardDeps(cards, all, nil)
 	for i, entry := range beadtype.Sources {
 		t.Run(entry.Name, func(t *testing.T) {
 			card := got[i]
@@ -963,7 +963,7 @@ func TestFlakyFollowUpOriginPR(t *testing.T) {
 				Description:  fmt.Sprintf("CI check %q failed on %s at abcdef0, and the author judged it flaky and unrelated to the change:", `test "macOS"`, recorded),
 				Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: origin.ID}},
 			}
-			card := BoardDeps([]BoardBead{Board(&b, ColShaping, now)}, []beadtype.Bead{b, origin})[0]
+			card := BoardDeps([]BoardBead{Board(&b, ColShaping, now)}, []beadtype.Bead{b, origin}, nil)[0]
 			detail := Detail(&b, ColShaping, State{}, now, func(string) string { return "" })
 			detail.SetOrigin(&origin)
 			if card.FromPR != recorded || detail.FromPR != recorded ||
@@ -995,7 +995,7 @@ func TestBoardOriginPRResolution(t *testing.T) {
 			if tc.brief {
 				build = BoardFromBrief
 			}
-			got := BoardDeps([]BoardBead{build(b, ColDone, time.Time{})}, tc.origin)[0]
+			got := BoardDeps([]BoardBead{build(b, ColDone, time.Time{})}, tc.origin, nil)[0]
 			if got.FromPR != "" || got.FromOriginRead != tc.originRead || got.FromDescriptionUnread != tc.brief {
 				t.Errorf("origin PR = %q, origin read = %v, description unread = %v; want empty PR, origin read = %v, description unread = %v",
 					got.FromPR, got.FromOriginRead, got.FromDescriptionUnread, tc.originRead, tc.brief)
@@ -1021,5 +1021,37 @@ func TestBoardOriginPRNumberSurvivesURLRemoval(t *testing.T) {
 	card.SetOrigin(&beadtype.Bead{ID: "origin"})
 	if card.FromPR != "#349" || card.FromPRSource != prFromDescription {
 		t.Errorf("provenance after removal = (%q, %q), want #349 from description", card.FromPR, card.FromPRSource)
+	}
+}
+
+func TestBoardDepsPrefersLaterOriginRead(t *testing.T) {
+	const url = "https://github.com/acme/project/pull/349"
+	withPR := beadtype.Bead{
+		ID:       "origin",
+		Metadata: map[string]json.RawMessage{beadtype.MetaKey: json.RawMessage(`{"v":1,"pr":"` + url + `"}`)},
+	}
+	withoutPR := beadtype.Bead{ID: "origin"}
+	b := &beadtype.Bead{
+		ID: "follow-up", Description: "Follow-up from the review of PR #349.",
+		Dependencies: []beadtype.Dep{{Type: "discovered-from", DependsOn: "origin"}},
+	}
+	for _, tc := range []struct {
+		name   string
+		listed beadtype.Bead
+		later  []beadtype.Bead
+		want   string
+	}{
+		{"matching URL added", withoutPR, []beadtype.Bead{withPR}, url},
+		{"matching URL removed", withPR, []beadtype.Bead{withoutPR}, "#349"},
+		{"no later result", withPR, nil, url},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := Board(b, ColDone, time.Time{})
+			got := BoardDeps([]BoardBead{card}, []beadtype.Bead{tc.listed}, tc.later)[0]
+			if got.FromPR != tc.want || got.FromPRNumber != "#349" || !got.FromOriginRead {
+				t.Errorf("origin PR = %q, number = %q, read = %v; want %q, #349, true",
+					got.FromPR, got.FromPRNumber, got.FromOriginRead, tc.want)
+			}
+		})
 	}
 }

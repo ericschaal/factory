@@ -114,11 +114,6 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 			}
 			v = pipeline.Board(&x, row.column, now)
 		}
-		if v.From != nil {
-			if origin := byID[v.From.ID]; origin != nil {
-				v.SetOrigin(origin)
-			}
-		}
 		if row.dropFailed {
 			v.DropFailed = true
 			v.Signal, v.Tone, v.Needs = pipeline.Signal(&x, v)
@@ -126,7 +121,7 @@ func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Ti
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
-	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all), all)
+	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all, extras), all)
 }
 
 func (b boardRepo) readProvenance(ctx context.Context, ids []string) []beads.Bead {

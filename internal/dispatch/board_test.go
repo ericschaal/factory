@@ -808,6 +808,54 @@ exit 1
 	}
 }
 
+func TestBoardAndDetailUseLaterOriginPR(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	recent := time.Now().UTC().Format(time.RFC3339)
+	const pr = "https://github.com/acme/project/pull/349"
+	const followUp = `[{"id":"follow-up","status":"open","description":"Follow-up from the review of PR #349.","dependencies":[{"id":"origin","dependency_type":"discovered-from"}]}]`
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "list --json -n 0 --status open,in_progress,blocked,deferred"|"show follow-up --json")
+    echo '%s'
+    ;;
+  "list --json --brief -n 0 --status closed")
+    echo '[{"id":"origin","title":"Original work","status":"closed","labels":["source:follow-up"],"updated_at":"%s"}]'
+    ;;
+  "show origin --json --readonly")
+    echo '[{"id":"origin","title":"Original work","status":"closed","metadata":{"factory":{"v":1,"pr":"%s"}}}]'
+    ;;
+  "list --parent follow-up --status all --json --brief -n 0")
+    echo '[]'
+    ;;
+  *) echo "unexpected bd call: $*" >&2; exit 1 ;;
+esac
+`, followUp, recent, pr)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+	cards, err := readBeads(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(cards, func(card pipeline.BoardBead) bool { return card.ID == "follow-up" })
+	if i < 0 {
+		t.Fatal("follow-up missing from board")
+	}
+	card := &cards[i]
+	if card.From == nil || card.From.Title != "Original work" || card.FromPR != pr {
+		t.Fatalf("board origin = (%+v, %q), want Original work with matching PR", card.From, card.FromPR)
+	}
+	detail, err := r.Bead(t.Context(), card.ID, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.From == nil || *detail.From != *card.From || detail.FromPR != pr {
+		t.Errorf("detail origin = (%+v, %q), want the board's origin and PR", detail.From, detail.FromPR)
+	}
+}
+
 func TestBoardParityWithShowFakeBD(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
