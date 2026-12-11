@@ -9,7 +9,7 @@
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
-  import { inFlight, type Act, type Mark, type Step } from "./pending";
+  import { inFlight, label, type Act, type Mark, type Step } from "./pending";
   import { onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
@@ -75,8 +75,9 @@
   let previousCardMove: Act | null = null;
   $effect(() => {
     const answered = previousCardMove !== null && cardPending === null && (!mark || !("refused" in mark));
+    const clearedDrop = previousCardMove === "drop" && !mark;
     previousCardMove = cardPending;
-    if (answered) {
+    if (answered && !clearedDrop) {
       refused = "";
       untrack(reset);
     }
@@ -288,7 +289,7 @@
     <textarea rows="3" bind:value={note} disabled={busy} placeholder="A note for the planner"></textarea>
   {/if}
   <div class="actions">
-    <Button variant={primary ? "primary" : "secondary"} loading={shownPending === action || cardPending === "send"} disabled={busy || ownMissing || spent} onclick={() => d && act(action, () => replan(repo, d!, leadAnswers(qs), note))}>{sendLabel[decision]}</Button>
+    <Button variant={primary ? "primary" : "secondary"} loading={pending === action} disabled={busy || ownMissing || spent} onclick={() => d && act(action, () => replan(repo, d!, leadAnswers(qs), note))}>{sendLabel[decision]}</Button>
     {#if !noting && !d?.lastRound}<Button variant="quiet" disabled={busy} onclick={() => (noting = true)}>Add a note</Button>{/if}
     {#if changed}<Button variant="quiet" disabled={busy} onclick={() => (picks = {})}>Use the recommendations</Button>{/if}
   </div>
@@ -301,6 +302,12 @@
     </span>
     <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close">✕</Button>
   </div>
+
+  {#if cardPending}
+    <p class="status card-progress" role="status"><span class="spin" aria-hidden="true"></span>
+      {cardPending === "send" ? "Sending answer…" : label({ act: cardPending }).text}
+    </p>
+  {/if}
 
   {#if !view.acts && view.bead}
     {@const b = view.bead}
@@ -488,3 +495,7 @@
     {/if}
   {/if}
 </aside>
+
+<style>
+  .panel:has(:global(button.loading)) .card-progress { display: none; }
+</style>
