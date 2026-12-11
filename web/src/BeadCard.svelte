@@ -94,6 +94,9 @@
     {#if marked}
       <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
     {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
+    {#if tracker && tracker.round !== null}
+      <span class="round-mark" role="img" aria-label={`Round ${tracker.round}`}>↻{tracker.round}</span>
+    {/if}
     {#if waiting && unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
   </span>
   {#if tracker}<StageTracker {tracker} />{/if}
