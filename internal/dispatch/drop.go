@@ -89,7 +89,7 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 	if err != nil {
 		return b, 0, fmt.Errorf("%s: %w", id, err)
 	}
-	if len(u.Add) == 0 {
+	if seen == "" && len(u.Add) == 0 {
 		return b, step, nil
 	}
 	guarded := seen != "" || b.Revision != ""
