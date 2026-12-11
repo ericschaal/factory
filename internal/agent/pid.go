@@ -57,24 +57,23 @@ func CleanupStale(ctx context.Context, pidPath string) (bool, error) {
 		return false, fmt.Errorf("invalid pid in %s", pidPath)
 	}
 	var found bool
+	var groupErr error
 	if pid > 0 {
-		found, err = stopStaleGroup(ctx, pidPath, pid, bin)
-		if err != nil {
-			return found, err
-		}
-		if !found && ctr == "" {
-			err := syscall.Kill(-pid, 0)
-			if !errors.Is(err, syscall.ESRCH) {
-				return false, fmt.Errorf("cannot verify ownership of process group %d", pid)
+		found, groupErr = stopStaleGroup(ctx, pidPath, pid, bin)
+		if !found && groupErr == nil && ctr == "" {
+			if err := syscall.Kill(-pid, 0); !errors.Is(err, syscall.ESRCH) {
+				groupErr = fmt.Errorf("cannot verify ownership of process group %d", pid)
 			}
 		}
 	}
+	var containerErr error
 	if ctr != "" {
-		removed, err := removeContainer(ctx, ctr)
-		if err != nil {
-			return found, err
-		}
+		var removed bool
+		removed, containerErr = removeContainer(ctx, ctr)
 		found = found || removed
+	}
+	if err := errors.Join(groupErr, containerErr); err != nil {
+		return found, err
 	}
 	if found || ctr != "" {
 		if err := os.Remove(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -126,11 +125,16 @@ func waitGroup(ctx context.Context, pgid int) error {
 		switch {
 		case errors.Is(err, syscall.ESRCH):
 			return nil
-		case err != nil:
+		case err != nil && !errors.Is(err, syscall.EPERM):
 			return err
 		}
+		// macOS can return EPERM between signalling a group and its exit.
+		// Wait for disappearance and keep the error if it never arrives.
 		select {
 		case <-ctx.Done():
+			if err != nil {
+				return fmt.Errorf("confirm process group %d exited: %w", pgid, err)
+			}
 			return ctx.Err()
 		case <-ticker.C:
 		}

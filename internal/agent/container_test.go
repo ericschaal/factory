@@ -525,8 +525,9 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 			if err := writePID(pidPath, pid, c.bin, c.ctr); err != nil {
 				t.Fatal(err)
 			}
-			if got := KillStale(pidPath); got != c.want {
-				t.Errorf("KillStale = %v, want %v", got, c.want)
+			got, cleanupErr := CleanupStale(t.Context(), pidPath)
+			if got != c.want {
+				t.Errorf("cleanup = %v, %v; want found %v", got, cleanupErr, c.want)
 			}
 			if c.live {
 				select {
@@ -540,7 +541,7 @@ func TestKillStaleRemovesTheContainer(t *testing.T) {
 				t.Errorf("docker rm called: %v, want %v", rm, c.wantRm)
 			}
 			if _, err := os.Stat(pidPath); (err == nil) != c.keepFile {
-				t.Errorf("pid file kept: %v, want %v", err == nil, c.keepFile)
+				t.Errorf("pid file kept: %v, want %v (cleanup error: %v)", err == nil, c.keepFile, cleanupErr)
 			}
 		})
 	}
@@ -898,4 +899,28 @@ func TestContainerRun(t *testing.T) {
 			t.Errorf("the agent's container %v outlived Kill", left)
 		}
 	})
+}
+
+func TestCleanupStaleTriesContainerWhenProcessCheckFails(t *testing.T) {
+	calls, _ := standInDocker(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	path := filepath.Join(dir, "run.pid")
+	const ctr = "factory-recovery-agent-0123abcd"
+	if err := writePID(path, 1, "audit-helper", ctr); err != nil {
+		t.Fatal(err)
+	}
+	found, err := CleanupStale(t.Context(), path)
+	if !found || err == nil {
+		t.Fatalf("cleanup returned found=%v, error=%v; want container removed with a process check error", found, err)
+	}
+	if !slices.Contains(readLines(t, calls), "rm --force "+ctr) {
+		t.Fatal("container removal was skipped after the process check failed")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("cleanup lost the ownership record: %v", err)
+	}
 }
