@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +88,7 @@ const (
 	BeadParked      = "bead.parked"    // the lead said Not now on a Backlog bead
 	AuditStarted    = "audit.started"  // a code audit started
 	AuditEnded      = "audit.ended"    // it ended; Detail is the commit it read, or why it failed
+	RetroStarted    = "retro.started"  // the daily retro asked its model, logged in the factory's repo
 	BugEscaped      = "bug.escaped"    // a filed bug traced to a PR the factory merged; Link is that PR, Detail the commit
 )
 
@@ -171,9 +173,9 @@ type Log struct {
 	seen map[string]bool
 	// seenEvent indexes bead/event (any detail) for SeenEvent, seeded from the file.
 	seenEvent map[string]bool
-	// starts is the time of each model's latest run.started, seeded from
-	// the file.
-	starts map[string]time.Time
+	// starts is, by start event (startEvents), the time of each model's
+	// latest such event, seeded from the file.
+	starts map[string]map[string]time.Time
 	// First is the time of the oldest event, or when the log was opened.
 	First time.Time
 }
@@ -183,7 +185,7 @@ func eventKey(bead, ev string) string { return bead + "\x00" + ev }
 
 // Open returns the log for a repo.
 func Open(repoPath, repoName string) *Log {
-	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
+	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]map[string]time.Time{}, First: time.Now()}
 	evs, _ := Read(l.path)
 	for i, e := range evs {
 		if i == 0 {
@@ -199,16 +201,33 @@ func Open(repoPath, repoName string) *Log {
 func (l *Log) index(e Event) {
 	l.seen[key(e)] = true
 	l.seenEvent[eventKey(e.Bead, e.Event)] = true
-	if e.Event == RunStarted && e.Model != "" && e.Time.After(l.starts[e.Model]) {
-		l.starts[e.Model] = e.Time
+	if e.Model == "" || !slices.Contains(startEvents, e.Event) {
+		return
+	}
+	s := l.starts[e.Event]
+	if s == nil {
+		s = map[string]time.Time{}
+		l.starts[e.Event] = s
+	}
+	if e.Time.After(s[e.Model]) {
+		s[e.Model] = e.Time
 	}
 }
 
-// LastStarts is, by model, the time of its latest run.started in the log.
-func (l *Log) LastStarts() map[string]time.Time {
+// startEvents start a run on a model. Each keeps its own history, so one
+// role's starts do not shift another role's rotation over its models.
+var startEvents = []string{RunStarted, RefineStarted, AuditStarted, RetroStarted}
+
+// LastStarts is, by model, the time of its latest event of kind start (one
+// of startEvents) in the log.
+func (l *Log) LastStarts(start string) map[string]time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return maps.Clone(l.starts)
+	out := maps.Clone(l.starts[start])
+	if out == nil {
+		out = map[string]time.Time{}
+	}
+	return out
 }
 
 // Seen reports whether an event with the same bead, name and detail is in the log.

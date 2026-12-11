@@ -44,6 +44,20 @@ func TestModels(t *testing.T) {
 				m.Review = ModelList{"claude:claude-opus-5-5@high", "codex:gpt-6.2-sol@xhigh"}
 				return m
 			}()},
+		{"refine, audit and retro left out take plan", "[models]\nplan = [\"claude:claude-sonnet-5-5\", \"codex:gpt-5.5-codex\"]\n",
+			func() Models {
+				m := def
+				m.Plan = ModelList{"claude:claude-sonnet-5-5", "codex:gpt-5.5-codex"}
+				m.Refine, m.Audit, m.Retro = m.Plan, m.Plan, m.Plan
+				return m
+			}()},
+		{"a set refine is kept", "[models]\nplan = \"claude:claude-sonnet-5-5\"\nrefine = [\"agy:gemini-4-neon-high\", \"claude:claude-opus-5-5\"]\n",
+			func() Models {
+				m := def
+				m.Plan = ModelList{"claude:claude-sonnet-5-5"}
+				m.Refine, m.Audit, m.Retro = ModelList{"agy:gemini-4-neon-high", "claude:claude-opus-5-5"}, m.Plan, m.Plan
+				return m
+			}()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, err := readConfig(t, c.body)
@@ -63,6 +77,10 @@ func TestModelsRejected(t *testing.T) {
 		{"no provider in a list", "[models]\nreview = [\"claude:claude-opus-5-5\", \"fable\"]\n", "models.review"},
 		{"no model after the provider", "[models]\nhelper = \"claude:\"\n", "models.helper"},
 		{"implement_advanced", "[models]\nimplement_advanced = \"claude-opus-5-5\"\n", "models.implement_advanced"},
+		{"retro", "[models]\nretro = \"gemini\"\n", "models.retro"},
+		{"an empty refine", "[models]\nrefine = []\n", "models.refine: no model"},
+		{"an empty audit", "[models]\naudit = []\n", "models.audit: no model"},
+		{"an empty retro", "[models]\nretro = []\n", "models.retro: no model"},
 		{"implement_retry renamed", "[models]\nimplement_retry = \"claude:claude-opus-5-5\"\n", "unknown key models.implement_retry"},
 		{"empty list", "[models]\nimplement = []\n", "models.implement"},
 		{"an effort the provider does not take", "[models]\nreview = \"codex:gpt-6.2-sol@minimal\"\n", "codex takes the efforts"},
