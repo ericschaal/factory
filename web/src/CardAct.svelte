@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
   import { answer, approve, drop, later, queue, type Bead, type Result } from "./api";
   import { cardAct } from "./card";
@@ -52,19 +53,9 @@
       {@const q = act.question}
       {@const pick = picked?.id === q.id ? picked.letter : q.pick}
       <p class="ask">{@html markdown(q.ask, true)}</p>
-      <fieldset disabled={pending !== null}>
-        <legend class="sr">Your answer</legend>
-        {#each q.options as o (o.letter)}
-          <label class="option" class:on={pick === o.letter}>
-            <input type="radio" name="card-{repo}-{bead.id}" checked={pick === o.letter} onchange={() => (picked = { id: q.id, letter: o.letter })} />
-            <span class="choice">{@html markdown(o.choice, true)}</span>
-            {#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}
-          </label>
-        {/each}
-      </fieldset>
+      <Choices options={q.options} pick={q.pick} bind:value={() => pick, (v) => (picked = { id: q.id, letter: v ?? q.pick })} name="card-{repo}-{bead.id}" own={onopen} compact disabled={pending !== null} />
       <div class="actions">
         <Button loading={pending === "send"} disabled={pending !== null} onclick={() => move("send", () => answer(repo, bead.id, q.id, pick))}>Send</Button>
-        <Button variant="quiet" disabled={pending !== null} onclick={onopen}>Something else…</Button>
       </div>
     {:else if act.kind === "approve"}
       {#if denying}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
   import { answer, approve, bead, drop, later, queue, replan, takeBack, type Bead, type Detail, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { intro } from "./card";
@@ -263,25 +264,7 @@
   {@const decision = outcome(qs)}
   {@const action = decision === "later" ? "parkPlan" : "send"}
   {#each qs as q, i (i)}
-    <fieldset class="question" disabled={busy}>
-      <legend>{@html markdown(q.ask, true)}</legend>
-      {#each q.options as o (o.letter)}
-        <label class="option" class:on={pickOf(i, q) === o.letter}>
-          <input type="radio" name="q{i}" checked={pickOf(i, q) === o.letter} onchange={() => (picks = { ...picks, [i]: o.letter })} />
-          <span>
-            <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
-            <span class="why">{@html markdown(o.consequence, true)}</span>
-          </span>
-        </label>
-      {/each}
-      <label class="option" class:on={pickOf(i, q) === "own"}>
-        <input type="radio" name="q{i}" checked={pickOf(i, q) === "own"} onchange={() => (picks = { ...picks, [i]: "own" })} />
-        <span class="choice">Something else</span>
-      </label>
-      {#if pickOf(i, q) === "own"}
-        <textarea rows="2" bind:value={owns[i]} placeholder="Your answer"></textarea>
-      {/if}
-    </fieldset>
+    <Choices options={q.options} pick={q.pick} bind:value={() => pickOf(i, q), (v) => (picks = { ...picks, [i]: v ?? q.pick })} bind:text={() => owns[i] ?? "", (v) => (owns[i] = v)} name="q{i}" own="text" legend={q.ask} disabled={busy} />
   {/each}
   {#if spent}
     <p class="lede">The planner has asked twice already. Pick an answer that says not now or closes it, drop it, or work it out with the planner in your terminal.</p>
@@ -352,23 +335,7 @@
           {@const q = d.question}
           <h3><span>{@html markdown(q.ask, true)}</span></h3>
           <p class="lede">{@html markdown(q.proposal, true)}</p>
-          <fieldset disabled={busy}>
-            <legend class="sr">Your answer</legend>
-            {#each q.options as o (o.letter)}
-              <label class="option" class:on={(chosen || q.pick) === o.letter}>
-                <input type="radio" name="answer" checked={(chosen || q.pick) === o.letter} onchange={() => (chosen = o.letter)} />
-                <span>
-                  <span class="head"><span class="choice">{@html markdown(o.choice, true)}</span>{#if o.letter === q.pick}<span class="rec">Recommended</span>{/if}</span>
-                  <span class="why">{@html markdown(o.consequence, true)}{o.waits ? " It keeps waiting for you." : ""}</span>
-                </span>
-              </label>
-            {/each}
-            <label class="option" class:on={chosen === "own"}>
-              <input type="radio" name="answer" checked={chosen === "own"} onchange={() => (chosen = "own")} />
-              <span class="choice">Something else</span>
-            </label>
-          </fieldset>
-          {#if chosen === "own"}<textarea rows="3" bind:value={words} disabled={busy} placeholder="Say what to do instead"></textarea>{/if}
+          <Choices options={q.options} pick={q.pick} bind:value={chosen} bind:text={words} name="answer" own="text" disabled={busy} />
           <p class="why">Recommended because {@html markdown(q.why, true)}</p>
         {:else}
           <h3>It waits for your answer</h3>
