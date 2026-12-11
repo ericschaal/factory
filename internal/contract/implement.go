@@ -128,17 +128,20 @@ type (
 	}
 )
 
+// outcomeVariants are Outcome's shapes, one per kind.
+var outcomeVariants = []schema.Variant{
+	{Tag: OutcomeDone, Fields: reflect.TypeFor[doneOutcome]()},
+	{Tag: OutcomeFlaky, Fields: reflect.TypeFor[flakyOutcome]()},
+	{Tag: OutcomeEscalate, Fields: reflect.TypeFor[escalateOutcome]()},
+	{Tag: OutcomeAdvanced, Fields: reflect.TypeFor[advancedOutcome]()},
+	{Tag: OutcomeReshape, Fields: reflect.TypeFor[reshapeOutcome]()},
+	{Tag: OutcomeAlreadyDone, Fields: reflect.TypeFor[alreadyDoneOutcome]()},
+	{Tag: OutcomeCannotReproduce, Fields: reflect.TypeFor[cannotReproduceOutcome]()},
+}
+
 // JSONSchema is Outcome's union, one shape per kind.
 func (Outcome) JSONSchema() map[string]any {
-	return schema.Union("kind",
-		schema.Variant{Tag: OutcomeDone, Fields: reflect.TypeFor[doneOutcome]()},
-		schema.Variant{Tag: OutcomeFlaky, Fields: reflect.TypeFor[flakyOutcome]()},
-		schema.Variant{Tag: OutcomeEscalate, Fields: reflect.TypeFor[escalateOutcome]()},
-		schema.Variant{Tag: OutcomeAdvanced, Fields: reflect.TypeFor[advancedOutcome]()},
-		schema.Variant{Tag: OutcomeReshape, Fields: reflect.TypeFor[reshapeOutcome]()},
-		schema.Variant{Tag: OutcomeAlreadyDone, Fields: reflect.TypeFor[alreadyDoneOutcome]()},
-		schema.Variant{Tag: OutcomeCannotReproduce, Fields: reflect.TypeFor[cannotReproduceOutcome]()},
-	)
+	return schema.Union("kind", outcomeVariants...)
 }
 
 // Evidence is how one numbered criterion is met.

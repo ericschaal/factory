@@ -53,13 +53,16 @@ func Lifecycle(in LifecycleInput) (LifecycleState, error) {
 	replan, sent := b.Has(beadtype.Replan), b.Has(RefineSent)
 	queue, hold, drop := b.Has(QueueRequest), b.Has(beadtype.NeedsHuman), b.Has(beadtype.DropRequested)
 	failed, questions := s.ReplanFailed != "", len(s.Planning) != 0
+	pending := replan || sent || queue || hold || drop || failed || questions
 	switch b.Status {
-	case "", beadtype.StatusClosed:
-		if ready || refined || replan || sent || queue || hold || drop || stage != "" || failed || questions {
-			return illegalLifecycle("new and closed beads carry no active lifecycle markers")
+	case "":
+		if ready || refined || stage != "" || pending {
+			return illegalLifecycle("new beads carry no lifecycle markers")
 		}
-		if b.Status == "" {
-			return LifecycleNew, nil
+		return LifecycleNew, nil
+	case beadtype.StatusClosed:
+		if pending {
+			return illegalLifecycle("closed beads carry no pending lifecycle markers")
 		}
 		return LifecycleClosed, nil
 	case beadtype.StatusDeferred:
@@ -190,17 +193,13 @@ const (
 	MoveReplanCancel  MoveKind = "replan-cancel"  // Take work back from the planner, set aside for the lead.
 	MoveAnswer        MoveKind = "answer"         // Release a hold after the lead answers.
 	MoveTakeOver      MoveKind = "take-over"      // Leave the stage blocked in the lead's hands.
-	MoveRelease       MoveKind = "release"        // Return a stage the lead took over to the pipeline.
-	MoveHold          MoveKind = "hold"           // Block work until the lead answers.
 	MoveDropRequest   MoveKind = "drop-request"   // Ask the dispatcher to clean up and close.
-	MoveDrop          MoveKind = "drop"           // Close after cleanup.
 )
 
 // LifecycleAction carries the inputs specific to a move. Spec holds the
 // proposed planning fields and labels. Planning carries the questions from a
 // file or change. EligibleToClose is the refinement
-// caller's ownership and dependency check. Drop callers release claims and
-// finish external cleanup before applying the close. Planning fields in the result can
+// caller's ownership and dependency check. Planning fields in the result can
 // be persisted with the caller's run record.
 type LifecycleAction struct {
 	Kind            MoveKind
@@ -244,10 +243,7 @@ var lifecycleRules = map[MoveKind]lifecycleRule{
 	MoveReplanCancel:  {[]LifecycleState{LifecycleReplanning, LifecycleHeld}, cancelLifecycleReplan},
 	MoveAnswer:        {[]LifecycleState{LifecycleHeld}, answerLifecycle},
 	MoveTakeOver:      {[]LifecycleState{LifecycleHeld}, takeOverLifecycle},
-	MoveRelease:       {[]LifecycleState{LifecycleTakenOver}, releaseLifecycle},
-	MoveHold:          {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleStaged}, holdLifecycle},
 	MoveDropRequest:   {[]LifecycleState{LifecycleShaping, LifecycleShaped, LifecycleLater, LifecyclePlanning, LifecycleReplanning, LifecycleStaged, LifecycleHeld, LifecycleTakenOver, LifecycleDropping}, requestLifecycleDrop},
-	MoveDrop:          {[]LifecycleState{LifecycleDropping}, closeLifecycle},
 }
 
 // Apply returns the guarded lifecycle move's status and label delta. It is
@@ -407,7 +403,9 @@ func closeRefinement(in *LifecycleInput, a LifecycleAction) error {
 	if in.Bead.Has(beadtype.SetAside) {
 		return errSetAside
 	}
-	return closeLifecycle(in, a)
+	in.Bead.Status, in.State = beadtype.StatusClosed, Later(in.State)
+	in.change(append(slices.Clone(lifecycleMarkers), in.Bead.Stage()))
+	return nil
 }
 
 func approveLifecycle(in *LifecycleInput, _ LifecycleAction) error {
@@ -532,26 +530,8 @@ func takeOverLifecycle(in *LifecycleInput, _ LifecycleAction) error {
 	return nil
 }
 
-func releaseLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status = beadtype.StatusOpen
-	return nil
-}
-
-func holdLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status = beadtype.StatusBlocked
-	in.change(nil, beadtype.NeedsHuman)
-	return nil
-}
-
 func requestLifecycleDrop(in *LifecycleInput, _ LifecycleAction) error {
 	in.change(nil, beadtype.DropRequested)
-	return nil
-}
-
-func closeLifecycle(in *LifecycleInput, _ LifecycleAction) error {
-	in.Bead.Status, in.State = beadtype.StatusClosed, Later(in.State)
-	remove := append(slices.Clone(lifecycleMarkers), in.Bead.Stage())
-	in.change(remove)
 	return nil
 }
 
