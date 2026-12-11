@@ -2,10 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, RepoBeads } from "./api.ts";
 import {
+  chainOf,
   compareBeads,
   compareBuilding,
   compareQueued,
   depState,
+  foldChain,
   groupShaping,
   nextToLand,
   orderLater,
@@ -275,4 +277,71 @@ test("selectedGoals shows the selected repo's goals and hides them when All cove
   assert.deepEqual(selectedGoals(repos, "all"), []);
   assert.deepEqual(selectedGoals(repos, "beta"), repos[1].goals);
   assert.deepEqual(selectedGoals([], "all"), []);
+});
+
+test("chainOf walks a bead's waits upstream and its direct unlocks", async (t) => {
+  const ref = (id: string) => ({ id, title: id.toUpperCase() });
+  const on = (id: string, waits: string[], unlocks: string[] = [], over: Partial<Bead> = {}) =>
+    bead(id, { title: id.toUpperCase(), column: "shaping", waitsOn: waits.map(ref), unlocks: unlocks.map(ref), ...over });
+  const board = (...list: Bead[]) => new Map(list.map((b) => [b.id, b]));
+  const ids = (steps: { id: string }[]) => steps.map((s) => s.id);
+
+  await t.test("straight chain", () => {
+    const beads = board(on("a", [], ["b"], { column: "building", stage: "ci" }), on("b", ["a"], ["c"]), on("c", ["b"], ["d"]), on("d", ["c"]));
+    const chain = chainOf(beads.get("c")!, beads)!;
+    assert.deepEqual(chain.up, [
+      { id: "a", title: "A", state: "in CI" },
+      { id: "b", title: "B", state: "shaping" },
+    ]);
+    assert.deepEqual(chain.self, { id: "c", title: "C", state: "shaping" });
+    assert.deepEqual(chain.down, [{ id: "d", title: "D", state: "shaping" }]);
+  });
+
+  await t.test("the board's copy of the bead wins over the one given", () => {
+    const beads = board(on("a", []), on("b", ["a"]));
+    assert.deepEqual(ids(chainOf({ id: "b", title: "B" }, beads)!.up), ["a"]);
+  });
+
+  await t.test("diamond lists each bead once, each after what it waits on", () => {
+    const beads = board(on("a", []), on("b", ["a"]), on("c", ["a", "b"]), on("d", ["b", "c"]));
+    assert.deepEqual(ids(chainOf(beads.get("d")!, beads)!.up), ["a", "b", "c"]);
+  });
+
+  await t.test("cycle ends the walk", () => {
+    const beads = board(on("a", ["c"], ["b"]), on("b", ["a"], ["c"]), on("c", ["b"], ["a"]));
+    const chain = chainOf(beads.get("c")!, beads)!;
+    assert.deepEqual(ids(chain.up), ["a", "b"]);
+    assert.deepEqual(chain.down, []);
+  });
+
+  await t.test("a bead not on the board shows by its title without state", () => {
+    const beads = board(on("b", ["x"]), on("c", ["b"]));
+    assert.deepEqual(chainOf(beads.get("c")!, beads)!.up, [
+      { id: "x", title: "X", state: "" },
+      { id: "b", title: "B", state: "shaping" },
+    ]);
+    assert.deepEqual(chainOf(on("c", ["b"]), undefined)!.up, [{ id: "b", title: "B", state: "" }]);
+  });
+
+  await t.test("no waits and no unlocks has no chain", () => {
+    assert.equal(chainOf(on("a", []), board(on("a", []))), null);
+  });
+});
+
+test("foldChain folds the middle of a long chain but keeps the given step", async (t) => {
+  const steps = Array.from({ length: 12 }, (_, i) => i);
+  const shown = (f: ReturnType<typeof foldChain<number>>) => f.map((x) => ("step" in x ? x.step : `+${x.more.length}`));
+
+  await t.test("eight steps or fewer show whole", () => {
+    assert.deepEqual(shown(foldChain(steps.slice(0, 8), 4)), [0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+  await t.test("kept step at an end leaves one fold", () => {
+    assert.deepEqual(shown(foldChain(steps, 11)), [0, 1, 2, "+6", 9, 10, 11]);
+  });
+  await t.test("kept step in the middle splits the fold", () => {
+    assert.deepEqual(shown(foldChain(steps, 5)), [0, 1, 2, "+2", 5, "+3", 9, 10, 11]);
+  });
+  await t.test("the folds hold the hidden steps", () => {
+    assert.deepEqual(foldChain(steps, 0)[3], { more: [3, 4, 5, 6, 7, 8] });
+  });
 });
