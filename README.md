@@ -7,22 +7,47 @@ the queue and all state.
 
 ## Motto
 
-- **Sound:** idempotent, safe to retry, only legal state changes,
-  assumptions checked in code, not comments.
-- **Simple:** lean, few skills, no config nobody asked for, generic for any
-  repo.
-- **Fast:** work flows without a human; the human is asked only about risk
-  or an unclear goal.
-- **Built-ins first:** trust each provider's tuning (Anthropic, OpenAI,
-  Google). The factory uses what each agent CLI (Claude Code, Codex, agy)
-  already does well, such as its built-in code review, and adds a thin
-  adapter for what the CLI cannot know: the beads, the lead's answers and
-  the risks.
-- **Models judge, code enforces:** models make the judgement calls; code
-  owns the workflow, the states and the rules.
-- **Full power, boxed in:** agents run with full permissions, never
-  crippled; containers keep them from breaking anything outside what the
-  factory's code does.
+Six rules. Everything else is detail.
+
+**Sound.** Idempotent, safe to retry, only legal state changes, assumptions
+checked in code, not in comments. Agents crash, retry and race each other.
+When we dug through our review rounds, most of the bugs found late were two
+writers at once, an old stored state, or a restart. So the code has to
+survive all three.
+
+**Simple.** Few skills, no config nobody asked for, works on any repo.
+Anthropic's own advice for agents is to
+[find the simplest solution possible](https://www.anthropic.com/engineering/building-effective-agents)
+and add complexity only when needed. We took that literally.
+
+**Fast.** Work flows without a human. The human gets asked about risk or an
+unclear goal, and that's it. Anthropic's PRs
+[doubled every 45 days](https://claude.dev/blog/our-prs-doubled-every-45-days/),
+and an AI reviewer alone didn't help: if a person still approves every
+change, the person is the bottleneck.
+
+**Built-ins first.** Anthropic, OpenAI and Google tune their CLIs on far more
+evidence than we'll ever have. So we use what Claude Code, Codex and agy
+already do well, like their built-in code review, and add a thin adapter for
+what they can't know: the beads, the lead's answers and the risks. Codex's
+[review rubric](https://github.com/openai/codex/blob/main/codex-rs/prompts/templates/review/rubric.md)
+and Google's
+[review standard](https://google.github.io/eng-practices/review/reviewer/standard.html)
+already say how to review. We don't rewrite them. Where the built-ins agree
+with each other and disagree with us, we change.
+
+**Models judge, code enforces.** Models make the judgement calls. Code owns
+the workflow, the states and the rules. Anthropic calls the code part a
+[workflow](https://www.anthropic.com/engineering/building-effective-agents):
+predefined code paths. A reviewer model gives the verdict; a pure function
+with a table test decides what that verdict lets happen next.
+
+**Full power, boxed in.** No crippled agents and no permission prompts.
+Implement, review and refinement runs get full permissions inside a
+container, so an accident stays in the box. Anthropic found
+[sandboxing cut permission prompts by 84%](https://www.anthropic.com/engineering/claude-code-sandboxing),
+and its [dev container guide](https://code.claude.com/docs/en/devcontainer)
+is what makes skipping prompts OK for unattended runs.
 
 ## Skills
 
