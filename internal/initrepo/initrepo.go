@@ -75,7 +75,7 @@ func Run(ctx context.Context, dir string, io IO) error {
 	}
 	say("Test command:    %s", d.Test)
 
-	if err := ignore(repo, ".factory/events.jsonl", ".factory/digests/", ".factory/runs/"); err != nil {
+	if err := ignore(repo, ".factory/events.jsonl", ".factory/mergeline.json*", ".factory/digests/", ".factory/runs/"); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".beads")); errors.Is(err, os.ErrNotExist) {

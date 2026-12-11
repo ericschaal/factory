@@ -163,12 +163,15 @@ type BoardBead struct {
 	Urgent bool `json:"urgent,omitempty"`
 	// Place is a Queued bead's 1-based place in StartOrder (BoardPlaces); a
 	// bead that waits on an open bead has none.
-	Place  int    `json:"place,omitempty"`
-	Stage  string `json:"stage,omitempty"`
-	Rework string `json:"rework,omitempty"`
-	Rounds int    `json:"rounds,omitempty"`
-	Items  int    `json:"items,omitempty"`
-	PR     string `json:"pr,omitempty"`
+	Place int    `json:"place,omitempty"`
+	Stage string `json:"stage,omitempty"`
+	// AtMerge: the bead is at stage:merge, in the merge line. Stage shows a
+	// bead approved and back in CI or review at merge too.
+	AtMerge bool   `json:"atMerge,omitempty"`
+	Rework  string `json:"rework,omitempty"`
+	Rounds  int    `json:"rounds,omitempty"`
+	Items   int    `json:"items,omitempty"`
+	PR      string `json:"pr,omitempty"`
 	// Question is what it asks while it waits for the lead's answer.
 	Question *BoardQuestion `json:"question,omitempty"`
 }
@@ -321,6 +324,7 @@ func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Ti
 	case ColNeedsYou:
 		v.Seen = Hash(b)
 	case ColBuilding:
+		v.AtMerge = b.Stage() == beadtype.StageMerge
 		if readable {
 			v.Stage, v.Rework, v.Rounds, v.Items = buildStage(b, s)
 			v.PR = s.PR

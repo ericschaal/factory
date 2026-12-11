@@ -3338,3 +3338,26 @@ func (h *harness) setImplement(m config.ModelList) {
 	c.Models.Implement = m
 	h.r.SetConfig(&c)
 }
+
+// While the tick's fetch fails, the merge line saved before stands: its
+// rows and time stay as they were, so the board shows it ageing.
+func TestE2EFailedFetchKeepsMergeLine(t *testing.T) {
+	h := newHarness(t, 1, true)
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	before := pipeline.LineSnapshot{V: pipeline.LineVersion, Time: at,
+		Line: []pipeline.LineRow{{ID: "x-1", PR: 3, Next: pipeline.StepMerge}}, Outside: []pipeline.LineRow{}}
+	if err := saveLine(h.repo, before); err != nil {
+		t.Fatal(err)
+	}
+	restore := h.breakFetch()
+	h.tick()
+	got := loadLine(h.repo)
+	if got == nil || !got.Same(before) || !got.Time.Equal(at) {
+		t.Fatalf("merge line after a failed fetch = %+v, want %+v", got, before)
+	}
+	restore()
+	h.tick()
+	if got := loadLine(h.repo); got == nil || got.Same(before) {
+		t.Fatalf("merge line after a good fetch = %+v, want the line seen now", got)
+	}
+}
