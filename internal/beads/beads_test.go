@@ -1,6 +1,7 @@
 package beads
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -69,6 +70,73 @@ exit 1
 	if !errors.Is(err, ErrGuard) {
 		t.Fatalf("Update with stale revision = %v, want ErrGuard", err)
 	}
+}
+
+func TestMetadataUsesPrivateFile(t *testing.T) {
+	dir := t.TempDir()
+	pathRecord := filepath.Join(dir, "metadata-path")
+	payloadRecord := filepath.Join(dir, "metadata")
+	bin := filepath.Join(dir, "bd")
+	script := `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = "--metadata" ]; then
+		case "$2" in
+			@*) file=${2#@} ;;
+			*) echo "metadata must be an @file" >&2; exit 1 ;;
+		esac
+		test -n "$(find "$file" -perm 0600 -print)"
+		printf '%s' "$file" >metadata-path
+		cat "$file" >metadata
+		echo sample-1
+		exit 0
+	fi
+	shift
+done
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("x", 300<<10)
+	raw, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Dir: dir, Bin: bin}
+	check := func(t *testing.T) {
+		t.Helper()
+		written, err := os.ReadFile(payloadRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(written, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload[MetaKey] != text {
+			t.Errorf("metadata payload length = %d, want %d", len(payload[MetaKey]), len(text))
+		}
+		path, err := os.ReadFile(pathRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(string(path)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("metadata file after command: %v, want file removed", err)
+		}
+	}
+	t.Run("update", func(t *testing.T) {
+		if err := c.Update(t.Context(), "sample-1", "", Update{State: text}); err != nil {
+			t.Fatal(err)
+		}
+		check(t)
+	})
+	t.Run("create", func(t *testing.T) {
+		if _, err := c.File(t.Context(), "", Spec{Title: "Test bead", Metadata: map[string]json.RawMessage{MetaKey: raw}}); err != nil {
+			t.Fatal(err)
+		}
+		check(t)
+	})
 }
 
 // TestShowNotFound runs Show on a stand-in bd that replays recorded output.
