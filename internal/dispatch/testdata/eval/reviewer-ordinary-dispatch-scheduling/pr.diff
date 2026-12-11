@@ -1,0 +1,11 @@
+diff --git a/internal/dispatch/dispatch.go b/internal/dispatch/dispatch.go
+--- a/internal/dispatch/dispatch.go
++++ b/internal/dispatch/dispatch.go
+@@ -344,6 +344,7 @@
+ 		case <-d.exited:
+ 			if ctx.Err() == nil { // stopping: Shutdown applies what ended
+ 				d.Tick(ctx)
++				t.Reset(d.Interval)
+ 			}
+ 		}
+ 	}

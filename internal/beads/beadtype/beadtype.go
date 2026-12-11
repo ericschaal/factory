@@ -46,13 +46,13 @@ const (
 // writes the words, not the agents, so a risk cannot be softened in the
 // telling.
 var Risks = []struct{ Name, Words, Means string }{
-	{"factory-rules", "changes the rules the agents follow", "changes what the agents read and follow: skills, AGENTS.md, CLAUDE.md, .claude/, .factory/, or the code that runs them"},
+	{"factory-rules", "changes agent instructions, the environment agents run in, or the rules for approval and merge", "changes the instructions agents read (skills/, shared/, AGENTS.md, CLAUDE.md, .claude/, .factory/), the text of the briefs or contracts agents receive, sandbox or container settings, or code that decides which risks need the lead’s approval, handles those approvals, or gates merges"},
 	{"ci-workflows", "changes CI workflows, which run with the repository's secrets", "edits .github/"},
 	{"stored-data", "changes or migrates stored data", "changes or migrates stored data or a stored format"},
 	{"dependency", "adds or upgrades a dependency", "adds or upgrades one"},
 	{"security", "touches security: auth, secrets or permissions", "auth, secrets, permissions"},
 	{"deletes-data", "deletes data", "removes something that cannot come back"},
-	{"design", "drifts from the product brief's goals, or restructures code in a way no goal covers", "drifts from the product brief's goals, or restructures code in a way no goal covers"},
+	{"design", "works against a product goal or restructures code without a goal that calls for it", "works against a goal of the product brief, or restructures code (moves, splits or merges packages, or introduces a new architecture) in a way no goal asks for. A small fix or cleanup that serves no goal is not design"},
 }
 
 // GoalPrefix labels the product brief goal a bead serves, by the goal's id.

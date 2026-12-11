@@ -120,7 +120,7 @@ func Server(b Backlog, gh GitHub, planSchema, briefSchema string) (*mcp.Server, 
 		return nil, fmt.Errorf("the plan's schema: %w", err)
 	}
 	s.AddTool(&mcp.Tool{Name: "file_beads", InputSchema: schema,
-		Description: "File and groom beads into the Backlog: the plan is checked whole against the bar and the beads that exist, and a rejected plan writes nothing; its errors say what to fix. Filing never queues a bead: refinement does, and the lead approves its risks."},
+		Description: "File and change beads in the Backlog: the plan is checked whole against the bar and the beads that exist, and a rejected plan writes nothing; its errors say what to fix. Filing never queues a bead: refinement does, and the lead approves its risks."},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			out, err := b.File(ctx, req.Params.Arguments)
 			if err != nil {

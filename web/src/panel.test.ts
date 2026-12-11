@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bead, Detail } from "./api.ts";
 import { escapeKey, plannerForm, queueBesidePlanner, queueCopy, rereads, shown, type Escape, type Shown } from "./panel.ts";
+import { headerFacts } from "./card.ts";
 
 const base = {
   id: "b-1",
@@ -53,6 +54,18 @@ test("shown", async (t) => {
   ];
   for (const [name, d, entry, want] of cases) {
     await t.test(name, () => assert.deepEqual(shown(d, entry), want));
+  }
+});
+
+test("headerFacts", async (t) => {
+  const cases: [string, Bead | Detail, string][] = [
+    ["a task", onBoard(), "Improve · P2"],
+    ["an urgent bug", onBoard({ type: "bug", priority: 1, urgent: true }), "Fix · urgent · P1"],
+    ["a feature with a size", { ...detail, type: "feature", size: "m" }, "Feature · P2 · size m"],
+    ["an epic", onBoard({ type: "epic", priority: 3 }), "P3"],
+  ];
+  for (const [name, b, want] of cases) {
+    await t.test(name, () => assert.equal(headerFacts(b), want));
   }
 });
 

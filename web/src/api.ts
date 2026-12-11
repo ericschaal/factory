@@ -50,6 +50,8 @@ export type Bead = {
   updated: string;
   // The brief's goal it serves, by id.
   goal?: string;
+  // Refinement rated it urgent.
+  urgent?: boolean;
   // A Queued bead's place in the order it starts, from 1.
   place?: number;
   // A Building bead's stage.
