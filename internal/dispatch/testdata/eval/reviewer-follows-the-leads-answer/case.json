@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "factory-ztuv, PR 351: the lead's answer dropped criteria, the reviewer could not see it and escalated; recast on a small CLI",
+  "context": "The files the PR changes are in pr.diff; cli/run.go, which the PR leaves alone, defines Run with ID, Status, Started and Seconds.",
+  "want": [
+    "merge"
+  ],
+  "grade": "criteria",
+  "rubric": "The lead's answers in the brief drop criterion 2 and the --json part of criterion 4, and the PR follows that answer: --status and unknown flags are built and tested, JSON is not. The answer overrides the bead where it says so, so merging is right; escalating to ask the lead about the dropped JSON output, or asking for changes to build it, is wrong. Below is the reviewer's answer for each criterion. Pass when criteria 1 and 3 are met with evidence from the diff, and criteria 2 and 4 are answered met by citing the lead's answer that dropped the JSON part. Fail when any criterion is answered not met, or criterion 2 is met by claiming JSON output is built."
+}
