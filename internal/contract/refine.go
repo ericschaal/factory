@@ -63,10 +63,10 @@ type BacklogBead struct {
 // InFlightBead is a bead by its id, title and rating: queued or being built,
 // as refinement sees it, or owning a known failure, as an implement run does.
 type InFlightBead struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Severity string `json:"severity,omitempty"`
-	Goal     string `json:"goal,omitempty"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Urgent string `json:"urgent,omitempty"`
+	Goal   string `json:"goal,omitempty"`
 }
 
 // Refine is a refinement round's result.
@@ -107,11 +107,12 @@ type Idea struct {
 	Rating
 }
 
-// Rating is what code computes a bead's priority from: how bad the problem
-// is, and the product brief's goal it serves (pipeline.Level).
+// Rating is what code computes a bead's priority from, with whether it is a
+// bug: whether it is urgent, and the product brief's goal it serves
+// (pipeline.Level).
 type Rating struct {
-	Severity string `json:"severity" enum:"broken,blocker,workaround,none" desc:"How bad the problem is now. broken: main or the factory does not work. blocker: it blocks work people rely on now, with no way around it. workaround: it costs something now, with a way around it. none: nothing is broken; it is an improvement. Code computes the priority from this and the goal."`
-	Goal     string `json:"goal" desc:"The id of the product brief's goal this serves, or empty for none. Ask: can the goal be done without this? If not, it serves the goal; work that is only nice to have beside the goal does not."`
+	Urgent string `json:"urgent" enum:"yes,no" desc:"yes only when something is broken or work is blocked right now, with no way around it. A cost with a workaround is no, and so is a bug that has not happened yet. Code computes the priority from this, the goal and whether the bead is a bug."`
+	Goal   string `json:"goal" desc:"The id of the product brief's goal this serves, or empty for none. Ask: can the goal be done without this? If not, it serves the goal; work that is only nice to have beside the goal does not."`
 }
 
 // Check holds a structurally valid result against its input.
@@ -334,8 +335,8 @@ func (in RefineInput) Brief() string {
 		fmt.Fprintf(&b, "\n## Queued or being built (%d beads you may only rate)\n\n", len(in.InFlight))
 		for _, x := range in.InFlight {
 			rating := "not rated"
-			if x.Severity != "" {
-				rating = "severity " + x.Severity + ", goal " + cmp.Or(x.Goal, "none")
+			if x.Urgent != "" {
+				rating = "urgent " + x.Urgent + ", goal " + cmp.Or(x.Goal, "none")
 			}
 			fmt.Fprintf(&b, "- %s — %s (%s)\n", x.ID, x.Title, rating)
 		}

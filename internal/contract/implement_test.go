@@ -355,10 +355,10 @@ func TestImplementBriefKnownFailures(t *testing.T) {
 		want  []string // "": no section
 	}{
 		{"none", nil, nil, nil},
-		{"main red and beads", []string{"test", "lint"}, []InFlightBead{{ID: "b-7", Title: "Fix the sign-in test", Severity: "broken"}},
-			[]string{"Red on main when the dispatcher last read its checks: test, lint.", "- b-7 (broken): Fix the sign-in test\n"}},
-		{"only beads", nil, []InFlightBead{{ID: "b-8", Title: "Unblock deploys", Severity: "blocker"}},
-			[]string{"- b-8 (blocker): Unblock deploys\n"}},
+		{"main red and beads", []string{"test", "lint"}, []InFlightBead{{ID: "b-7", Title: "Fix the sign-in test", Urgent: "yes"}},
+			[]string{"Red on main when the dispatcher last read its checks: test, lint.", "Open beads rated urgent:", "- b-7: Fix the sign-in test\n"}},
+		{"only beads", nil, []InFlightBead{{ID: "b-8", Title: "Unblock deploys", Urgent: "yes"}},
+			[]string{"- b-8: Unblock deploys\n"}},
 		{"only main red", []string{"test"}, nil, []string{"Red on main when the dispatcher last read its checks: test."}},
 	}
 	for _, c := range cases {
