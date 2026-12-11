@@ -8,7 +8,7 @@
 # It uses nothing BuildKit alone has (TARGETARCH included): downloads pick
 # their architecture from dpkg, so the legacy builder and amd64 hosts work.
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG UV_VERSION=0.13.12
 FROM golang:${GO_VERSION} AS go
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv

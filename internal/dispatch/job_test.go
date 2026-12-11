@@ -36,17 +36,12 @@ func TestActionUpdate(t *testing.T) {
 			act:  pipeline.Reshape{Stage: beads.StageImplement, Reason: "spec is stale"},
 			want: beads.Update{Status: "open", Remove: append([]string{beads.StageImplement, pipeline.Refined}, beads.Settled()...)},
 		},
-		{
-			name: "wait",
-			act:  pipeline.Wait{},
-			want: beads.Update{Status: "open"},
-		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			// The bead as an implement run claimed it.
 			b := &beads.Bead{Status: beads.StatusInProgress, Assignee: "run-1", Labels: []string{beads.StageImplement, pipeline.Refined}}
-			got, err := actionUpdate(b, pipeline.State{}, c.act)
+			got, _, err := actionUpdate(b, pipeline.State{}, c.act)
 			if err != nil {
 				t.Fatal(err)
 			}

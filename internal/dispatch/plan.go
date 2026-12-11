@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -121,11 +122,7 @@ func (a *planApply) spec(pb contract.PlannedBead) beads.Spec {
 	return spec
 }
 
-// apply files or changes one bead, then writes its gate and the plan's run
-// record in one guarded commit, as the move table decides them
-// (pipeline.MoveFile, pipeline.MoveChange). It returns the bead's id and the
-// warnings to show the planner.
-func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec beads.Spec) (id string, warnings []string, err error) {
+func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec beads.Spec) (string, []string, error) {
 	r := a.r
 	branch := "" // the branch this bead adopts when queued
 	if a.plan.Adopt != nil && a.plan.Adopt.Key == pb.Key {
@@ -134,50 +131,83 @@ func (a *planApply) apply(ctx context.Context, pb contract.PlannedBead, spec bea
 	next := &beads.Bead{Title: spec.Title, Description: spec.Description, Design: spec.Design, AcceptanceCriteria: spec.Acceptance,
 		Labels: append(slices.Clone(spec.Labels), pb.Gate(branch)...)}
 	move := pipeline.LifecycleAction{Kind: pipeline.MoveFile, Spec: next, Planning: pb.Questions}
-	var u beads.Update
-	var s pipeline.State
-	var respec []string // the labels a change takes off because the spec changed
-	mode := "plan"
-	if id = pb.ID; id == "" {
-		if u, s, err = lifecycleMove(&beads.Bead{}, s, move); err != nil {
-			return "", nil, fmt.Errorf("file %q: %w", pb.Title, err)
-		}
-		if id, err = r.BD.File(ctx, actorDispatcher, spec); err != nil {
-			return "", nil, fmt.Errorf("file %q: %w", pb.Title, err)
-		}
-		// Filed with the spec's labels: the commit adds the gate.
-		u.Add = slices.DeleteFunc(u.Add, func(l string) bool { return slices.Contains(spec.Labels, l) })
-		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
-	} else {
-		mode, move.Kind = "change", pipeline.MoveChange
-		var unlock func()
-		if unlock, err = r.lockBacklog(); err != nil {
-			return "", nil, err
-		}
-		defer unlock() // through the commit below
-		if u, s, respec, err = a.change(ctx, pb, spec, move); err != nil {
-			return "", nil, fmt.Errorf("change %s: %w", id, err)
-		}
-	}
-	u.IfAssignee = beads.Ptr("") // not while a run holds it
-	a.ids[pb.Key] = id
-	w := runrec.Write{Run: a.run, Skill: runrec.SkillPlan, Mode: mode, Model: a.model, Session: a.session,
-		Started: time.Now(), Ended: time.Now(), Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions,
+	now := time.Now()
+	w := runrec.Write{Run: a.run, Skill: runrec.SkillPlan, Mode: "plan", Model: a.model, Session: a.session,
+		Started: now, Ended: now, Outcome: "backlog", Handoff: strings.TrimSpace(a.plan.Notes), Planning: pb.Questions,
 		Covered: contract.Recorded(pb.Goal, pb.Covered)}
-	if _, err := r.commit(ctx, id, actorDispatcher, s, &w, u, time.Now(), func(error) {}); errors.Is(err, beads.ErrGuard) {
-		what := "whether it is ready and the plan's record were"
-		if mode == "change" {
-			what = "the change, whether it is ready and the plan's record were"
-		}
-		warnings = append(warnings, id+": a run holds it or its status changed; "+what+" not written")
-	} else if err != nil {
+	id, warnings, err := a.write(ctx, pb, spec, move, w, now)
+	if err != nil {
 		return "", nil, err
-	} else if len(respec) > 0 {
-		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")})
 	}
+	a.ids[pb.Key] = id
 	if lint := r.BD.Lint(ctx, id); lint != "" {
 		warnings = append(warnings, lint)
 	}
+	return id, warnings, nil
+}
+
+func (a *planApply) write(ctx context.Context, pb contract.PlannedBead, spec beads.Spec, move pipeline.LifecycleAction, w runrec.Write, now time.Time) (string, []string, error) {
+	if pb.ID == "" {
+		id, warnings, err := a.file(ctx, spec, move, w, now)
+		if err != nil {
+			return "", nil, fmt.Errorf("file %q: %w", pb.Title, err)
+		}
+		return id, warnings, nil
+	}
+	r, id := a.r, pb.ID
+	w.Mode, move.Kind = "change", pipeline.MoveChange
+	unlock, err := r.lockBacklog()
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+	u, s, respec, err := a.change(ctx, pb, spec, move)
+	if err != nil {
+		return "", nil, fmt.Errorf("change %s: %w", id, err)
+	}
+	u.IfAssignee = beads.Ptr("")
+	var warnings []string
+	_, err = r.commit(ctx, id, actorDispatcher, s, &w, u, now, func(err error) {
+		warnings = append(warnings, fmt.Sprintf("%s: record comment: %v", id, err))
+	})
+	switch {
+	case errors.Is(err, beads.ErrGuard):
+		warnings = append(warnings, id+": a run holds it or its status changed, so the plan change was skipped")
+	case err != nil:
+		return "", nil, err
+	case len(respec) > 0:
+		_ = r.Log.Add(events.Event{Bead: id, Title: pb.Title, Event: events.BeadRespecced, Detail: strings.Join(respec, " ")})
+	}
+	return id, warnings, nil
+}
+
+// The initial spec and gate land in one create, so a failed comment or
+// interrupted plan cannot leave a new bead waiting without its questions.
+func (a *planApply) file(ctx context.Context, spec beads.Spec, move pipeline.LifecycleAction, w runrec.Write, now time.Time) (string, []string, error) {
+	u, s, err := lifecycleMove(&beads.Bead{}, pipeline.State{}, move)
+	if err != nil {
+		return "", nil, err
+	}
+	doc := w.Doc()
+	state, err := json.Marshal(pipeline.Step(s, pipeline.Event{At: now, Record: &doc}))
+	if err != nil {
+		return "", nil, err
+	}
+	spec.Status, spec.Labels = u.Status, u.Add
+	spec.Metadata = map[string]json.RawMessage{beads.MetaKey: state}
+	r := a.r
+	id, err := r.BD.File(ctx, actorDispatcher, spec)
+	if err != nil {
+		return "", nil, err
+	}
+	if r.onRecord != nil {
+		r.onRecord(id, doc)
+	}
+	var warnings []string
+	if err := r.BD.Comment(ctx, id, actorDispatcher, w.String()); err != nil {
+		warnings = append(warnings, fmt.Sprintf("%s: record comment: %v", id, err))
+	}
+	_ = r.Log.Add(events.Event{Bead: id, Title: spec.Title, Event: events.BeadFiled, Detail: strings.Join(spec.Labels, " ")})
 	return id, warnings, nil
 }
 

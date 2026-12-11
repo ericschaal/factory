@@ -521,12 +521,12 @@ func (d *Dispatcher) releaseRun(ctx context.Context, lr *liveRun, s pipeline.Sta
 	r := lr.repo
 	w := runrec.Write{Run: lr.id, Mode: mode, Model: lr.start.Model, Session: lr.session, Outcome: mode,
 		PR: s.PR, Started: lr.started, Ended: d.Now(), Handoff: handoff, Question: question, Infra: infra}
-	var act pipeline.Action = pipeline.Wait{}
+	kind := pipeline.MoveRelease
 	if status == beads.StatusBlocked {
 		w.Outcome = beads.NeedsHuman
-		act = pipeline.Escalate{Question: question}
+		kind = pipeline.MoveEscalate
 	}
-	u, err := actionUpdate(lr.bead, s, act)
+	u, _, err := lifecycleMove(lr.bead, s, pipeline.LifecycleAction{Kind: kind})
 	if err != nil {
 		d.logf("%s %s: release: %v", r.Name, lr.bead.ID, err)
 		return w.Question
@@ -609,7 +609,9 @@ func (d *Dispatcher) Shutdown() {
 		d.mu.Unlock()
 		d.finish(ctx, lr, pipeline.Exit{Result: res, Lost: true})
 	}
-	d.stopPlanning()
+	if err := d.stopPlanning(ctx); err != nil {
+		d.logf("waiting for planning rounds to stop: %v", err)
+	}
 	d.stopProbes()
 }
 

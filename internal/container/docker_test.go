@@ -104,7 +104,7 @@ func TestRunSteps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(testDockerfile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+	if _, err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -219,7 +219,7 @@ func TestSeedAndInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(testDockerfile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+	if _, err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	b := make([]byte, 4)
@@ -409,7 +409,7 @@ func TestMergeStep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(testDockerfile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
+	if _, err := d.Build(ctx, testImage, filepath.Join(build, "Dockerfile"), build, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	host := filepath.Join(t.TempDir(), "host")

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,6 +46,50 @@ func TestOnceDeduplicatesAcrossReopen(t *testing.T) {
 	evs, err := Read(Path(repo))
 	if err != nil {
 		t.Fatalf("Read: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Errorf("log has %d events; want 1", len(evs))
+	}
+}
+
+func TestOnceRetriesAfterAppendFailure(t *testing.T) {
+	repo := t.TempDir()
+	l := Open(repo, "demo")
+	path := Path(repo)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := Event{Bead: "demo-1", Event: PRMerged, Detail: "example"}
+	if added, err := l.Once(e); added || err == nil {
+		t.Fatalf("Once while path is a directory = %v, %v; want false and an error", added, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := l.Once(e); !added || err != nil {
+		t.Fatalf("Once after append failure = %v, %v; want true, nil", added, err)
+	}
+}
+
+func TestOnceConcurrent(t *testing.T) {
+	repo := t.TempDir()
+	l := Open(repo, "demo")
+	e := Event{Bead: "demo-1", Event: PRMerged, Detail: "example"}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 32 {
+		wg.Go(func() {
+			<-start
+			if _, err := l.Once(e); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	evs, err := Read(Path(repo))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if len(evs) != 1 {
 		t.Errorf("log has %d events; want 1", len(evs))

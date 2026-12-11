@@ -92,7 +92,7 @@ func (d *Dispatcher) prepareReview(ctx context.Context, lr *liveRun, s pipeline.
 	if err != nil {
 		return nil, nil, err
 	}
-	answers, err := r.answers(b.ID)
+	answers, err := r.answers(b.ID, s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -209,26 +209,38 @@ func (j *reviewJob) check(ctx context.Context, _ *Dispatcher, r *Repo, raw []byt
 	if err != nil {
 		return err
 	}
-	if err := rev.Check(j.In, atHead(ctx, r, j.In.PR.Head)); err != nil {
-		return err
+	var readErr error
+	checkErr := rev.Check(j.In, func(path string) bool {
+		if readErr != nil || strings.Contains(path, "..") {
+			return false
+		}
+		var found bool
+		found, readErr = r.Git.PathExists(ctx, j.In.PR.Head, path)
+		return found
+	})
+	if readErr != nil {
+		return reviewTreeErr{readErr}
+	}
+	if checkErr != nil {
+		return checkErr
 	}
 	j.rev = rev
 	return nil
 }
 
-// atHead reports whether a repo-relative path exists at head, in the host
-// repo.
-func atHead(ctx context.Context, r *Repo, head string) func(string) bool {
-	return func(f string) bool {
-		return !strings.Contains(f, "..") && r.Git.HasPath(ctx, head, f)
-	}
-}
+type reviewTreeErr struct{ error }
+
+func (e reviewTreeErr) Unwrap() error { return e.error }
 
 // apply posts the GitHub review (marked with the run id, so it is posted
 // once), writes the record, and releases the bead.
 func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *beads.Bead, s pipeline.State) error {
 	r, in := lr.repo, j.In
 	rr, act := pipeline.DecideReview(in, j.rev)
+	u, outcome, err := actionUpdate(b, s, act)
+	if err != nil {
+		return err
+	}
 	marker := "<!-- factory-run: " + lr.id + " -->"
 	bodies, err := r.GH.ReviewBodies(ctx, in.PR.Number)
 	if err != nil {
@@ -240,9 +252,9 @@ func (j *reviewJob) apply(ctx context.Context, d *Dispatcher, lr *liveRun, b *be
 		}
 	}
 	w := runrec.Write{Run: lr.id, Skill: runrec.SkillReview, Mode: contract.ModeReview, Model: lr.start.Model, Session: lr.session,
-		Started: lr.started, Ended: d.Now(), Outcome: outcome(act), PR: in.PR.URL, Head: in.PR.Head,
+		Started: lr.started, Ended: d.Now(), Outcome: outcome, PR: in.PR.URL, Head: in.PR.Head,
 		Handoff: rr.Handoff(), Question: rr.Question, Review: &rr}
-	if _, err := d.releaseTo(ctx, lr, b, s, act, &w); err != nil {
+	if _, err := d.releaseTo(ctx, lr, s, u, &w); err != nil {
 		return err
 	}
 	d.ended(ctx, lr, w, fmt.Sprintf("%s (round %d)", rr.Verdict, rr.Round))

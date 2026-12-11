@@ -23,7 +23,9 @@ import (
 // waitRefine waits for the refinement round going in the background to end.
 // A round that never ends is caught by the test timeout.
 func (h *harness) waitRefine() {
-	h.d.planningWG.Wait()
+	for _, pr := range h.d.planningRuns() {
+		<-pr.done
+	}
 }
 
 func (h *harness) refineEvents(name string) []events.Event {

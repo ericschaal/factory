@@ -365,14 +365,14 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 	switch a := a.(type) {
 	case pipeline.Wait:
 	case pipeline.Move:
-		u, err := actionUpdate(b, v.State, a)
+		u, outcome, err := actionUpdate(b, v.State, a)
 		if err != nil {
 			d.logf("%s %s: move %s → %s: %v", r.Name, b.ID, a.From, a.To, err)
 			return
 		}
 		u.IfAssignee, u.IfStatus = beads.Ptr(""), beads.StatusOpen
 		if a.Handoff != "" {
-			w := d.dispatcherRecord(v, a.Mode, a.To, a.Handoff, nil)
+			w := d.dispatcherRecord(v, a.Mode, outcome, a.Handoff, nil)
 			err = d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u)
 		} else {
 			err = r.BD.Update(ctx, b.ID, actorDispatcher, u)
@@ -386,13 +386,13 @@ func (d *Dispatcher) act(ctx context.Context, r *Repo, v pipeline.View, a pipeli
 			_ = r.Log.Add(ev)
 		}
 	case pipeline.Escalate:
-		w := d.dispatcherRecord(v, a.Mode, beads.NeedsHuman, a.Handoff, a.Question)
-		u, err := actionUpdate(b, v.State, a)
+		u, outcome, err := actionUpdate(b, v.State, a)
 		if err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return
 		}
 		u.IfAssignee, u.IfStatus = beads.Ptr(""), beads.StatusOpen
+		w := d.dispatcherRecord(v, a.Mode, outcome, a.Handoff, a.Question)
 		if err := d.commit(ctx, r, b.ID, actorDispatcher, v.State, &w, u); err != nil {
 			d.logf("%s %s: escalate: %v", r.Name, b.ID, err)
 			return

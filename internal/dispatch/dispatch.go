@@ -176,10 +176,8 @@ const (
 
 // Dispatcher runs the loop.
 type Dispatcher struct {
-	global atomic.Pointer[config.Global]
-	// ConfigFile, when set, is read again on a tick after it changes
-	// (reload); "" keeps the config the dispatcher was made with.
-	ConfigFile   string
+	global       atomic.Pointer[config.Global]
+	configFile   string
 	configStamp  time.Time
 	configFailed string // the last reload error, logged once
 	Repos        []*Repo
@@ -221,7 +219,6 @@ type Dispatcher struct {
 	// each repo's last refinement round.
 	planning   map[string]*planningRun
 	refineLast map[string]pipeline.LastRefine
-	planningWG sync.WaitGroup
 	// Usage-limit probes, by scope: when each was last probed (or paused),
 	// and the probes going.
 	probedAt map[string]time.Time
@@ -451,8 +448,8 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.reload()
 	ctrl, err := d.Control.Load()
 	if err != nil {
-		d.logf("control state: %v", err)
-		ctrl = &config.Control{}
+		d.logf("control state: new runs held: %v", err)
+		ctrl = &config.Control{Paused: true}
 	}
 	d.probeLimits(ctx, ctrl)
 	d.resumeAfterLimit(ctrl)
@@ -463,7 +460,9 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 		d.tickRepo(ctx, r, ctrl)
 	}
 	d.maybeDigest(ctx)
-	d.maybeRetro(ctx)
+	if !ctrl.Paused {
+		d.maybeRetro(ctx)
+	}
 }
 
 // resumeAfterLimit clears each scope's usage limit once it has reset. The
@@ -682,10 +681,16 @@ func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 }
 
 // noticeOnce logs ev once and sends n only the first time.
-func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) {
-	if ok, _ := r.Log.Once(ev); ok {
+func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) bool {
+	added, err := r.Log.Once(ev)
+	if err != nil {
+		d.logf("%s %s: record %s: %v", r.Name, ev.Bead, ev.Event, err)
+		return false
+	}
+	if added {
 		d.send(ctx, n.Message())
 	}
+	return true
 }
 
 func newID(prefix string, now time.Time) string {
