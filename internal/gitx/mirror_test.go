@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,8 +106,12 @@ func TestPushRef(t *testing.T) {
 	if err := r.UpdateRef(ctx, "refs/factory/b-1", base); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.PushRef(ctx, "refs/factory/b-1", "bead/b-1"); err == nil {
-		t.Error("a push that rewinds the branch went through")
+	if err := r.PushRef(ctx, "refs/factory/b-1", "bead/b-1"); !errors.Is(err, ErrNonFastForward) {
+		t.Errorf("push that rewinds the branch: %v, want ErrNonFastForward", err)
+	}
+	run(t, host, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
+	if err := r.PushRef(ctx, "refs/factory/b-1", "bead/b-1"); err == nil || errors.Is(err, ErrNonFastForward) {
+		t.Errorf("push to an unreachable repo: %v, want a transport error", err)
 	}
 }
 
@@ -129,9 +134,12 @@ func TestShowAndTouched(t *testing.T) {
 		t.Errorf("Show of a missing file = %q, %v, %v", got, ok, err)
 	}
 	for path, want := range map[string]bool{".github": true, ".github/ci.yml": true, "ci.yml": false, "/etc/passwd": false, "": false, "../x": false} {
-		if got := r.HasPath(ctx, from, path); got != want {
-			t.Errorf("HasPath(%q) = %v, want %v", path, got, want)
+		if got, err := r.PathExists(ctx, from, path); err != nil || got != want {
+			t.Errorf("PathExists(%q) = %v, %v; want %v, nil", path, got, err, want)
 		}
+	}
+	if _, found, err := r.Show(ctx, "missing-revision", "AGENTS.md"); err == nil || found {
+		t.Errorf("Show at a missing revision = %v, %v; want false and an error", found, err)
 	}
 	got, err := r.Touched(ctx, from, to)
 	if err != nil || !slices.Equal(got, []string{".github/ci.yml", "ci.yml"}) {

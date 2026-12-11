@@ -56,6 +56,10 @@ func TestReload(t *testing.T) {
 				}
 			}
 			write(start, time.Unix(1000, 0))
+			st, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
 			g, err := config.ReadGlobal(p)
 			if err != nil {
 				t.Fatal(err)
@@ -67,11 +71,17 @@ func TestReload(t *testing.T) {
 			var out bytes.Buffer
 			r := testRepo(&Repo{Name: "app", Path: "/src/app"}, cfg)
 			d := New(g, []*Repo{r}, map[string]agent.Backend{"claude": &fakeBackend{}}, nil, &out)
-			d.ConfigFile = p
-			d.reload() // the file as it started
-			write(c.body, time.Unix(2000, 0))
+			d.SetConfigFile(p, st.ModTime())
+			editedAt := time.Unix(2000, 0)
+			write(c.body, editedAt)
 			d.reload()
-			d.reload() // unchanged: nothing more
+			log := out.String()
+			current := d.Global()
+			write("cap = 99\n", editedAt)
+			d.reload()
+			if d.Global() != current || out.String() != log {
+				t.Fatal("reload with the same mtime changed the config or wrote a log")
+			}
 			if got := d.Global().Cap; got != c.wantCap {
 				t.Errorf("cap %d, want %d", got, c.wantCap)
 			}
@@ -81,7 +91,6 @@ func TestReload(t *testing.T) {
 			if got := r.Config().Models.Plan.First(); got != c.wantPlan {
 				t.Errorf("plan model %q, want %q", got, c.wantPlan)
 			}
-			log := out.String()
 			if !strings.Contains(log, c.wantLog) {
 				t.Errorf("log %q, want it to say %q", log, c.wantLog)
 			}

@@ -229,6 +229,14 @@ func TestQuestionCheck(t *testing.T) {
 			t.Errorf("errors %q", got)
 		}
 	})
+	t.Run("options that say the same thing", func(t *testing.T) {
+		q := Question{Proposal: "I'll keep it.", Ask: "?", Options: []Option{{Choice: "Placeholder", Consequence: "x"}, {Choice: "placeholder ", Consequence: "y"}}, Pick: "A", Why: "w"}
+		var errs []string
+		q.check("/question", nil, &errs)
+		if got := strings.Join(errs, "; "); !strings.Contains(got, "/options/1/choice") {
+			t.Errorf("errors %q", got)
+		}
+	})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			q := Question{Proposal: c.proposal, Ask: "?", Options: []Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: c.pick, Why: "w"}

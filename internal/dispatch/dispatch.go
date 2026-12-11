@@ -176,10 +176,8 @@ const (
 
 // Dispatcher runs the loop.
 type Dispatcher struct {
-	global atomic.Pointer[config.Global]
-	// ConfigFile, when set, is read again on a tick after it changes
-	// (reload); "" keeps the config the dispatcher was made with.
-	ConfigFile   string
+	global       atomic.Pointer[config.Global]
+	configFile   string
 	configStamp  time.Time
 	configFailed string // the last reload error, logged once
 	Repos        []*Repo
@@ -207,6 +205,7 @@ type Dispatcher struct {
 	runs     map[string]*liveRun
 	exited   chan struct{} // a run's process ended: tick now, not at the next interval
 	lastTick time.Time
+	stopping bool                 // the dispatcher is draining bead results
 	digestAt map[string]time.Time // last digest attempt per repo
 	// unobservedLast is, by repo, the stage:merge beads that failed to
 	// observe on its last tick (pipeline.MergeHeldNotice).
@@ -221,7 +220,6 @@ type Dispatcher struct {
 	// each repo's last refinement round.
 	planning   map[string]*planningRun
 	refineLast map[string]pipeline.LastRefine
-	planningWG sync.WaitGroup
 	// Usage-limit probes, by scope: when each was last probed (or paused),
 	// and the probes going.
 	probedAt map[string]time.Time
@@ -324,6 +322,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		return nil // stopped while waiting
 	}
 	d.migrateLater(ctx)
+	d.clearClosedLeftovers(ctx)
 	replies := d.Notifier.Replies(ctx)
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()
@@ -450,11 +449,11 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	d.reload()
 	ctrl, err := d.Control.Load()
 	if err != nil {
-		d.logf("control state: %v", err)
-		ctrl = &config.Control{}
+		d.logf("control state: new runs held: %v", err)
+		ctrl = &config.Control{Paused: true}
 	}
 	d.probeLimits(ctx, ctrl)
-	d.resumeAfterLimit(ctrl)
+	d.resumeAfterLimit(ctx, ctrl)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
@@ -462,19 +461,21 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 		d.tickRepo(ctx, r, ctrl)
 	}
 	d.maybeDigest(ctx)
-	d.maybeRetro(ctx)
+	if !ctrl.Paused {
+		d.maybeRetro(ctx)
+	}
 }
 
 // resumeAfterLimit clears each scope's usage limit once it has reset. The
 // snapshot c only says whether to look: a run may have set a later limit
 // since, so the limits to clear are chosen again from the state being
 // updated.
-func (d *Dispatcher) resumeAfterLimit(c *config.Control) {
+func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	if len(pipeline.ExpiredLimits(c.Limits, d.Now())) == 0 {
 		return
 	}
 	var reset []string
-	if _, err := d.Control.Update(func(c *config.Control) {
+	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 		reset = pipeline.ExpiredLimits(c.Limits, d.Now())
 		for _, s := range reset {
 			delete(c.Limits, s)
@@ -567,7 +568,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 		return
 	}
 	lifted := false
-	if _, err := d.Control.Update(func(c *config.Control) {
+	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 		if ctx.Err() == nil && c.Limits[scope].Until.Equal(probed) {
 			delete(c.Limits, scope)
 			lifted = true
@@ -681,10 +682,16 @@ func (d *Dispatcher) send(ctx context.Context, m notify.Message) {
 }
 
 // noticeOnce logs ev once and sends n only the first time.
-func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) {
-	if ok, _ := r.Log.Once(ev); ok {
+func (d *Dispatcher) noticeOnce(ctx context.Context, r *Repo, ev events.Event, n notify.Notice) bool {
+	added, err := r.Log.Once(ev)
+	if err != nil {
+		d.logf("%s %s: record %s: %v", r.Name, ev.Bead, ev.Event, err)
+		return false
+	}
+	if added {
 		d.send(ctx, n.Message())
 	}
+	return true
 }
 
 func newID(prefix string, now time.Time) string {

@@ -18,7 +18,7 @@ Each tick ([internal/dispatch/tick.go](../internal/dispatch/tick.go))
 observes every pipeline bead, asks pure functions in
 [internal/pipeline](../internal/pipeline) what to do, and acts. Agents decide how to
 build things themselves; only goal, scope or risk decisions escalate to the
-lead ([shared/team-lead.md](../shared/team-lead.md)). An escalation leads
+lead ([shared/team-lead.md](../plugin/shared/team-lead.md)). An escalation leads
 with the recommended path, and the bead (`needs-human`) waits until the lead
 answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 
@@ -33,14 +33,13 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **Decide pure, act idempotent.** Decisions are pure functions with table
   tests; every action can repeat safely, so a tick that dies halfway is
   finished by the next.
-- **A drop is a request on the bead.** `/drop`, Stop and `factory drop` only
-  label it; the tick carries the drop out before it decides anything
-  ([`dropRequested`](../internal/dispatch/drop.go),
-  [`pipeline.DropRequest`](../internal/pipeline/drop.go)), in the goroutine
-  that claims and merges, so a drop never races either. `factory drop`
-  writes from another process, mid-tick too, so a merge or a merge-queue
-  entry reads the bead again before it asks GitHub
-  ([`dropRequestedNow`](../internal/dispatch/merge.go)).
+- **A drop is a request on the bead.** The tick carries out drop requests
+  before making its pipeline decisions. In the same checkout, `tryMergeDrop`
+  serializes drop requests with automatic merges and merge-queue entries.
+  If a merge is in flight, Drop asks the lead to retry. When it processes the
+  request, the tick checks GitHub for a merge that already landed
+  ([`requestDrop` and `dropBead`](../internal/dispatch/drop.go),
+  [`tryMergeDrop`](../internal/dispatch/merge.go)).
   Closing a bead satisfies its blocking deps in bd, so before it closes the
   drop takes the queued beads it blocks out of the pipeline and names them to
   the lead to re-plan
@@ -79,7 +78,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
 - **The review is the provider's own.** A review run first runs its CLI's
   built-in code review on the PR's changes (Claude Code's `/code-review`,
   `codex exec review` or agy's `/review-agent`), and
-  [review-pr](../skills/review-pr/SKILL.md) turns its report into the
+  [review-pr](../plugin/skills/review-pr/SKILL.md) turns its report into the
   factory's verdict, adding what only the factory knows: the criteria, the
   lead's answers, the scope and the risks
   ([`container.AfterReview`](../internal/container/args.go)).
@@ -147,7 +146,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   that sets the bead for later or closes it does so on the board, and the rounds of
   questions are capped ([`pipeline.PlanSend`](../internal/pipeline/board.go)).
   It keeps the backlog in shape
-  ([refine-backlog](../skills/refine-backlog/SKILL.md)): a round triages,
+  ([refine-backlog](../plugin/skills/refine-backlog/SKILL.md)): a round triages,
   closes stale review follow-ups, shapes what should come next, whoever
   filed it (the planner's ready beads too), sends what only the lead can
   settle to the planner, and adds ideas within the repo's product brief.
@@ -208,7 +207,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   beads in the factory's backlog, labelled `retro` and not ready, so
   refinement shapes, rates and queues them like any other bead
   ([internal/dispatch/retro.go](../internal/dispatch/retro.go)). The
-  [retro skill](../skills/retro/SKILL.md) is a process engineer's kaizen: it
+  [retro skill](../plugin/skills/retro/SKILL.md) is a process engineer's kaizen: it
   ranks the friction, keeps what recurs and says how to check it is gone.
   It sees the logs, not the source, so it reports what happened and names
   no cause or fix; each event carries the factory commit that wrote it, and
@@ -229,7 +228,7 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
   audited and files at most three proposals as unready beads labelled
   `audit`, which refinement shapes and rates like any found work
   ([internal/dispatch/audit.go](../internal/dispatch/audit.go),
-  [audit skill](../skills/audit/SKILL.md)). It must not chase its own tail:
+  [audit skill](../plugin/skills/audit/SKILL.md)). It must not chase its own tail:
   merges of its own beads do not count, and it waits while one of them is
   open, unless the lead set it aside
   ([`pipeline.AuditDue`](../internal/pipeline/audit.go)). It is a planning

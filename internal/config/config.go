@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -229,6 +230,9 @@ func ReadGlobal(p string) (*Global, error) {
 	if g.RepoCap < 1 {
 		g.RepoCap = 1
 	}
+	if err := validateRepoPaths(g.Repos); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
 	g.Containers.defaults()
 	return g, nil
 }
@@ -237,14 +241,17 @@ func ReadGlobal(p string) (*Global, error) {
 // the file so comments and hand edits survive. It does nothing if the path is
 // registered.
 func AddRepo(path, test string) (bool, error) {
+	lock, err := filelock.Lock(GlobalPath() + ".lock")
+	if err != nil {
+		return false, fmt.Errorf("lock repo registration: %w", err)
+	}
+	defer lock.Close()
 	g, err := LoadGlobal()
 	if err != nil {
 		return false, err
 	}
-	for _, r := range g.Repos {
-		if filepath.Clean(r.Path) == filepath.Clean(path) {
-			return false, nil
-		}
+	if registered, err := g.CheckRepoPath(path); registered || err != nil {
+		return false, err
 	}
 	f, err := os.OpenFile(GlobalPath(), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -490,24 +497,27 @@ func UpdateControl(f func(*Control)) (*Control, error) { return DefaultControl()
 // Load reads the control state. Missing: running. The cap key that files
 // written before the cap moved to the config hold is ignored.
 func (p ControlFile) Load() (*Control, error) {
-	c := &Control{}
 	b, err := os.ReadFile(string(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return c, nil
+		return &Control{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, c); err != nil {
+	var c *Control
+	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if c == nil {
+		return nil, fmt.Errorf("%s: expected a control object", p)
 	}
 	return c, nil
 }
 
 // lock takes the exclusive lock that serializes writes to the control state,
 // across goroutines and processes: each call opens its own descriptor.
-func (p ControlFile) lock() (unlock func(), err error) {
-	f, err := filelock.Lock(string(p) + ".lock")
+func (p ControlFile) lock(ctx context.Context) (unlock func(), err error) {
+	f, err := filelock.LockContext(ctx, string(p)+".lock")
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +526,7 @@ func (p ControlFile) lock() (unlock func(), err error) {
 
 // Save writes the control state atomically, under the control lock.
 func (p ControlFile) Save(c *Control) error {
-	unlock, err := p.lock()
+	unlock, err := p.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -540,7 +550,12 @@ func (p ControlFile) save(c *Control) error {
 // Update loads, changes and saves the control state under the control lock,
 // so concurrent updates from this or another process lose nothing.
 func (p ControlFile) Update(f func(*Control)) (*Control, error) {
-	unlock, err := p.lock()
+	return p.UpdateContext(context.Background(), f)
+}
+
+// UpdateContext stops waiting for the control lock when ctx ends.
+func (p ControlFile) UpdateContext(ctx context.Context, f func(*Control)) (*Control, error) {
+	unlock, err := p.lock(ctx)
 	if err != nil {
 		return nil, err
 	}

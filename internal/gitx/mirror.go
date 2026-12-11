@@ -2,9 +2,11 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/sh"
@@ -82,31 +84,57 @@ func (r *Repo) DeleteRef(ctx context.Context, ref string) error {
 	return err
 }
 
-// PushRef pushes rev, a commit id or a ref of this repository, to origin's
-// branch, never forced: a rejection (the remote has commits rev lacks) is an
-// error.
+// ErrNonFastForward means Git refused a push because the remote branch has
+// commits the local revision lacks.
+var ErrNonFastForward = errors.New("non-fast-forward push")
+
+// PushRef pushes rev to origin's branch without forcing the update.
 func (r *Repo) PushRef(ctx context.Context, rev, branch string) error {
-	_, err := r.git(ctx, "push", "--quiet", "origin", rev+":refs/heads/"+branch)
+	// Git's porcelain flags and separators are stable, but the reason text
+	// can be translated.
+	stable := *r
+	stable.env = append(slices.Clone(r.env), "LC_ALL=C")
+	out, err := stable.gitRaw(ctx, "push", "--porcelain", "origin", rev+":refs/heads/"+branch)
+	if err != nil {
+		for line := range strings.Lines(out) {
+			status, ok := strings.CutPrefix(strings.TrimSpace(line), "!\t")
+			if !ok {
+				continue
+			}
+			_, reason, _ := strings.Cut(status, "\t")
+			if reason == "[rejected] (non-fast-forward)" || reason == "[rejected] (fetch first)" {
+				return fmt.Errorf("%w: %w", ErrNonFastForward, err)
+			}
+		}
+	}
 	return err
 }
 
 // Show returns the file at path in rev, and whether rev has it.
 func (r *Repo) Show(ctx context.Context, rev, path string) (string, bool, error) {
-	if !r.HasPath(ctx, rev, path) {
-		return "", false, nil
+	found, err := r.PathExists(ctx, rev, path)
+	if err != nil || !found {
+		return "", false, err
 	}
-	out, err := r.gitRaw(ctx, "cat-file", "blob", rev+":"+path)
+	out, err := r.gitRaw(ctx, "cat-file", "blob", rev+":"+filepath.ToSlash(filepath.Clean(path)))
 	return out, err == nil, err
 }
 
-// HasPath reports whether rev has path, a file or a folder, relative to the
-// repository's root.
-func (r *Repo) HasPath(ctx context.Context, rev, path string) bool {
+// PathExists reports whether rev has a file or directory at a path relative
+// to the repository's root. A missing path is a successful empty listing.
+func (r *Repo) PathExists(ctx context.Context, rev, path string) (bool, error) {
 	if path == "" || filepath.IsAbs(path) {
-		return false
+		return false, nil
 	}
-	_, err := r.git(ctx, "cat-file", "-e", rev+":"+filepath.ToSlash(filepath.Clean(path)))
-	return err == nil
+	path = filepath.Clean(path)
+	if path == "." || path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator)) {
+		return false, nil
+	}
+	out, err := r.gitRaw(ctx, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "--end-of-options", rev, "--", filepath.ToSlash(path))
+	if err != nil {
+		return false, fmt.Errorf("lookup %q at %s: %w", path, rev, err)
+	}
+	return out != "", nil
 }
 
 // Touched lists the files that differ between two commits, a rename as both

@@ -8,14 +8,14 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// drop is the lead's drop: /drop, an escalation's Stop button. It only
-// writes the request on the bead, in one update; the tick carries it out
-// (dropRequested), in the goroutine that claims, so it never races a claim.
+// drop is the lead's drop: /drop or an escalation's Stop button. It requests
+// the drop, which the tick carries out.
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	tag := notify.Tag(r.Name, id)
 	b, step, err := requestDrop(ctx, r, id, "", func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
@@ -50,17 +50,30 @@ func Drop(ctx context.Context, r *Repo, id, seen string) (string, error) {
 	if !Running() {
 		when = "when factory run starts"
 	}
-	return tag + ": drop requested; the dispatcher drops it " + when + ".", nil
+	return tag + ": drop requested; the dispatcher checks its PR and processes the request " + when + ".", nil
 }
 
 // requestDrop reads bead id and, unless it is closed, writes the lead's drop
 // request on it in one update and logs drop.requested when it was not already
-// requested. When seen is non-empty, a bead whose content (pipeline.Hash)
-// differs, or whose status or assignee changes before the write, is refused
-// with pipeline.ErrStale. live says whether a claim is a live run of the
-// caller. It returns the bead as read and what DropRequest decided.
+// requested. The display hash catches changes before the read and the
+// revision guard catches concurrent edits before the write. live reports
+// whether the caller is running the bead's claim.
 func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads.Bead) bool) (*beads.Bead, pipeline.DropStep, error) {
 	b, err := r.BD.Show(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	// The lookup may accept a shorthand. Both paths must lock the same ID.
+	id = b.ID
+	lock, err := r.tryMergeDrop(id)
+	if errors.Is(err, filelock.ErrLocked) {
+		return nil, 0, errors.New("a merge or another drop is in progress; try Drop again after it finishes")
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("lock the bead to request Drop: %w", err)
+	}
+	defer lock.Close()
+	b, err = r.BD.Show(ctx, id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -76,18 +89,18 @@ func requestDrop(ctx context.Context, r *Repo, id, seen string, live func(*beads
 	if err != nil {
 		return b, 0, fmt.Errorf("%s: %w", id, err)
 	}
-	if seen != "" {
-		// bd's guards need a field to write: the move's status, unchanged.
-		u.IfAssignee, u.IfStatus = beads.Ptr(b.Assignee), b.Status
+	if seen == "" && len(u.Add) == 0 {
+		return b, step, nil
+	}
+	guarded := seen != "" || b.Revision != ""
+	if guarded {
+		u.IfAssignee, u.IfStatus, u.IfRevision = beads.Ptr(b.Assignee), b.Status, b.Revision
 	} else {
-		// Unguarded, a status write could undo a claim made since the read.
+		// With no guard, a status write could undo a concurrent claim.
 		u.Status = ""
-		if len(u.Add) == 0 {
-			return b, step, nil // requested already
-		}
 	}
 	if err := r.BD.Update(ctx, id, "", u); err != nil {
-		if seen != "" && errors.Is(err, beads.ErrGuard) {
+		if guarded && errors.Is(err, beads.ErrGuard) {
 			return b, 0, fmt.Errorf("%s: %w; nothing was dropped, look again", id, pipeline.ErrStale)
 		}
 		return nil, 0, err
@@ -165,7 +178,8 @@ func (d *Dispatcher) dropRequested(ctx context.Context, r *Repo, bs []beads.Bead
 // is open, remove the workspace and branches, take the beads it blocks out of
 // the queue (unreadyDependents), close the bead as dropped for why, and strip
 // its pipeline labels: those the next tick does not need to retry the drop
-// before the close, the rest after (pipeline.DropLabelsSplit). A PR that
+// before the close (pipeline.DropLabelsBeforeClose), the rest after, read
+// from the closed bead. A PR that
 // merged first is closed out as merged instead, and dropped is false; unless
 // stateErr says v.State was not read, as the close-out would file none of its
 // follow-ups: then the bead is left alone, request and all, and the lead told
@@ -206,7 +220,7 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	if err := d.unblock(ctx, r, b); err != nil {
 		return false, nil, err
 	}
-	before, after := pipeline.DropLabelsSplit(b)
+	before := pipeline.DropLabelsBeforeClose(b)
 	if len(before) > 0 {
 		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: before}); err != nil {
 			return false, nil, err
@@ -215,7 +229,13 @@ func (d *Dispatcher) dropBead(ctx context.Context, r *Repo, v pipeline.View, sta
 	if err := r.BD.Close(ctx, b.ID, actorDispatcher, pipeline.DroppedReason(why)); err != nil {
 		return false, nil, err
 	}
-	if len(after) > 0 {
+	// The rest go from the bead as it is now, closed: the lead's drop request
+	// can land after b was listed (a PR closed on GitHub drops the bead
+	// too), and a closed bead takes no new request.
+	closed, err := r.BD.Show(ctx, b.ID)
+	if err != nil {
+		d.logf("%s %s: strip labels: %v", r.Name, b.ID, err)
+	} else if after := pipeline.DropLabels(closed); len(after) > 0 {
 		if err := r.BD.Update(ctx, b.ID, actorDispatcher, beads.Update{Remove: after}); err != nil {
 			d.logf("%s %s: strip labels: %v", r.Name, b.ID, err)
 		}

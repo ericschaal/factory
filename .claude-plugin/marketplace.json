@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "factory",
-      "source": "./",
+      "source": "./plugin",
       "description": "Generic skills that move beads through plan, implement and review."
     }
   ]

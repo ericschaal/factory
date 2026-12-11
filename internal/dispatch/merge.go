@@ -2,12 +2,17 @@ package dispatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/events"
+	"github.com/ericschaal/factory/internal/filelock"
 	"github.com/ericschaal/factory/internal/github"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -122,7 +127,7 @@ func (d *Dispatcher) updateConflicts(ctx context.Context, r *Repo, v pipeline.Vi
 // mergedPRs are the factory's merge records in r, for pipeline.Trace; none
 // when the event log cannot be read, so no bug counts as an escape.
 func (d *Dispatcher) mergedPRs(r *Repo) []pipeline.Merged {
-	evs, err := events.Read(events.Path(r.Path))
+	evs, err := r.Log.Read()
 	if err != nil {
 		d.logf("%s: merge records: %v", r.Name, err)
 	}
@@ -142,10 +147,18 @@ func isConflict(err error) bool {
 // is replaced.
 func (d *Dispatcher) merge(ctx context.Context, r *Repo, v pipeline.View, m pipeline.Merge, pending string) {
 	b := v.Bead
+	lock, err := r.tryMergeDrop(b.ID)
+	if err != nil {
+		if !errors.Is(err, filelock.ErrLocked) {
+			d.logf("%s %s: merge lock: %v", r.Name, b.ID, err)
+		}
+		return
+	}
+	defer lock.Close()
 	if d.dropRequestedNow(ctx, r, b.ID) {
 		return
 	}
-	err := r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
+	err = r.GH.Merge(ctx, v.PR.Number, m.Method, m.Head)
 	switch {
 	case err != nil && github.Transient(err):
 		d.logf("%s %s: merge: no answer from GitHub, trying again next tick: %v", r.Name, b.ID, err)
@@ -196,6 +209,13 @@ func (d *Dispatcher) enqueue(ctx context.Context, r *Repo, v pipeline.View, q pi
 	d.merge(ctx, r, v, pipeline.Merge{Method: method, Head: q.Head}, events.MergeQueued)
 }
 
+// tryMergeDrop serializes the final drop check and merge with drop requests
+// from other processes in this checkout. id is the bead's canonical ID.
+func (r *Repo) tryMergeDrop(id string) (*os.File, error) {
+	name := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(id)))
+	return filelock.TryLock(filepath.Join(runsDir(r), "merge-drop", name))
+}
+
 // dropRequestedNow reads bead id again and says whether it must be left
 // alone: it has a drop request, or cannot be read. factory drop writes its
 // request from another process, maybe after this tick listed the bead, so
@@ -218,7 +238,9 @@ func (d *Dispatcher) postMerge(ctx context.Context, r *Repo, v pipeline.View) {
 		sha = pr.MergeCommit.Oid
 	}
 	ev := events.Event{Bead: b.ID, Title: b.Title, Event: events.PRMerged, Detail: sha, Link: pr.URL}
-	d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL})
+	if !d.noticeOnce(ctx, r, ev, notify.Notice{Kind: notify.Merged, Repo: r.Name, Bead: b.ID, Title: b.Title, Link: pr.URL}) {
+		return // Keep the bead open until the merge evidence can be saved.
+	}
 
 	var filed bool
 	if v.State, filed = d.fileFound(ctx, r, v); !filed {

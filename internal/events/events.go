@@ -1,15 +1,13 @@
 // Package events writes and reads the live event log, .factory/events.jsonl in
-// each repo. Only the dispatcher writes it, one line per transition it sees.
+// each repo.
 package events
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -163,10 +161,11 @@ func Path(repo string) string { return filepath.Join(repo, ".factory", "events.j
 
 // Log appends events to one repo's log.
 type Log struct {
-	mu   sync.Mutex
-	path string
-	repo string
-	now  func() time.Time
+	mu        sync.Mutex
+	path      string
+	repo      string
+	now       func() time.Time
+	oversized sync.Once
 	// Tee, when set, also receives every event (the dispatcher's stdout).
 	Tee io.Writer
 	// seen indexes bead/event/detail for Once, seeded from the file.
@@ -186,7 +185,10 @@ func eventKey(bead, ev string) string { return bead + "\x00" + ev }
 // Open returns the log for a repo.
 func Open(repoPath, repoName string) *Log {
 	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, seenEvent: map[string]bool{}, starts: map[string]map[string]time.Time{}, First: time.Now()}
-	evs, _ := Read(l.path)
+	evs, err := l.Read()
+	if err != nil {
+		slog.Warn("read event journal", "repo", repoName, "error", err)
+	}
 	for i, e := range evs {
 		if i == 0 {
 			l.First = e.Time
@@ -249,17 +251,25 @@ func (l *Log) SeenEvent(bead, event string) bool {
 // reports whether e was added: one-shot notices are deduplicated against the
 // log, so a restart does not repeat them.
 func (l *Log) Once(e Event) (bool, error) {
-	if l.Seen(e.Bead, e.Event, e.Detail) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen[key(e)] {
 		return false, nil
 	}
-	return true, l.Add(e)
+	if err := l.append(e); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// Add appends one event. Errors are returned but callers usually only report
-// them: a lost log line must not stop the factory.
+// Add appends one event and updates the in-memory indexes after the write.
 func (l *Log) Add(e Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.append(e)
+}
+
+func (l *Log) append(e Event) error {
 	if e.Time.IsZero() {
 		e.Time = l.now()
 	}
@@ -267,64 +277,18 @@ func (l *Log) Add(e Event) error {
 	if e.Version == "" {
 		e.Version = Build
 	}
-	l.index(e)
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
+	if err := appendRecord(l.path, b); err != nil {
+		return err
+	}
+	l.index(e)
 	if l.Tee != nil {
 		fmt.Fprintln(l.Tee, Format(e))
 	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write(append(b, '\n'))
-	return err
-}
-
-// Read returns every event in a log file. A missing file is empty.
-func Read(path string) ([]Event, error) {
-	return read(path, func([]byte) bool { return true }, func(Event) bool { return true })
-}
-
-// ReadBead returns bead id's events in a log file, without decoding the
-// lines that do not mention id. A missing file is empty.
-func ReadBead(path, id string) ([]Event, error) {
-	key := []byte(id)
-	return read(path,
-		func(line []byte) bool { return bytes.Contains(line, key) },
-		func(e Event) bool { return e.Bead == id })
-}
-
-// read returns the events in a log file whose line passes scan and whose
-// decoded event passes keep, skipping lines that do not parse.
-func read(path string, scan func([]byte) bool, keep func(Event) bool) ([]Event, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []Event
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		if !scan(sc.Bytes()) {
-			continue
-		}
-		var e Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil && keep(e) {
-			out = append(out, e)
-		}
-	}
-	return out, sc.Err()
+	return nil
 }
 
 // Format renders one event for a terminal:
@@ -370,16 +334,4 @@ func (f Filter) Match(e Event) bool {
 		return false
 	}
 	return true
-}
-
-// Decode parses JSON lines, skipping any that do not parse.
-func Decode(b []byte) []Event {
-	var out []Event
-	for _, ln := range strings.Split(string(b), "\n") {
-		var e Event
-		if strings.TrimSpace(ln) != "" && json.Unmarshal([]byte(ln), &e) == nil {
-			out = append(out, e)
-		}
-	}
-	return out
 }

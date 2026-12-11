@@ -10,9 +10,10 @@ import (
 	"github.com/ericschaal/factory/internal/pipeline"
 )
 
-// planningRun is a planning round (backlog refinement or replan) going: its
-// current agent run, once started.
-type planningRun struct{ run agent.Run }
+type planningRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
 
 // planningCount counts the planning rounds going, in all repos when r is nil
 // or in r.
@@ -28,36 +29,55 @@ func (d *Dispatcher) planningCount(r *Repo) int {
 	return len(d.planning)
 }
 
-// startPlanning registers a planning round for r and runs fn in a goroutine,
-// removing the registration before marking planningWG done.
-func (d *Dispatcher) startPlanning(r *Repo, fn func(context.Context)) {
+func (d *Dispatcher) startPlanning(ctx context.Context, r *Repo, fn func(context.Context)) {
+	ctx, cancel := context.WithCancel(ctx)
+	pr := &planningRun{cancel: cancel, done: make(chan struct{})}
 	d.mu.Lock()
-	d.planning[r.Name] = &planningRun{}
+	d.planning[r.Name] = pr
 	d.mu.Unlock()
-	d.planningWG.Add(1)
 	go func() {
-		defer d.planningWG.Done()
 		defer func() {
+			cancel()
 			d.mu.Lock()
 			delete(d.planning, r.Name)
+			close(pr.done)
 			d.mu.Unlock()
 		}()
-		fn(context.Background())
+		fn(ctx)
 	}()
 }
 
-// stopPlanning stops the planning rounds going and waits for each to end
-// itself in the event log, so a restart does not leave one that blocks the
-// next.
-func (d *Dispatcher) stopPlanning() {
+func (d *Dispatcher) planningRuns() []*planningRun {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	runs := make([]*planningRun, 0, len(d.planning))
 	for _, pr := range d.planning {
-		if pr.run != nil {
-			go pr.run.Kill()
+		runs = append(runs, pr)
+	}
+	return runs
+}
+
+func (d *Dispatcher) stopPlanning(ctx context.Context) error {
+	runs := d.planningRuns()
+	for _, pr := range runs {
+		pr.cancel()
+	}
+	for _, pr := range runs {
+		select {
+		case <-pr.done:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
-	d.mu.Unlock()
-	d.planningWG.Wait()
+	return nil
+}
+
+func (d *Dispatcher) removePlanningWS(ctx context.Context, r *Repo, ws string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := d.Workspace.Remove(ctx, ws); err != nil {
+		d.logf("%s: removing planning workspace %s: %v", r.Name, ws, err)
+	}
 }
 
 // preparePlanningWS fetches origin, syncs r's mirror, and clones a fresh
@@ -96,24 +116,22 @@ const (
 // pipeline.MaxRepairs times. accept checks raw and applies it: it returns
 // done=true once the result passed checks (with any apply error), or
 // done=false with the error to send back on a repair turn.
-func (d *Dispatcher) planningTurns(ctx context.Context, r *Repo, model string, spec agent.Spec,
+func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent.Spec,
 	accept func(raw []byte, session string) (done bool, err error)) (agentrun.Result, planningEnd, error) {
 	for turn := 0; ; turn++ {
-		run, err := d.start(ctx, model, spec)
+		res, err := d.planningTurn(ctx, model, spec)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return res, planningKilled, nil
+		}
 		if err != nil {
-			return agentrun.Result{}, planningStartErr, err
+			return res, planningStartErr, err
 		}
-		d.mu.Lock()
-		if pr := d.planning[r.Name]; pr != nil {
-			pr.run = run
-		}
-		d.mu.Unlock()
-		stop := time.AfterFunc(d.Timeout, run.Kill)
-		res := run.Wait()
-		stop.Stop()
 		var limit *agentrun.LimitError
 		if errors.As(res.Err, &limit) {
 			return res, planningLimit, res.Err
+		}
+		if errors.Is(res.Err, agentrun.ErrLogRead) || errors.Is(res.Err, agentrun.ErrCleanup) {
+			return res, planningRejected, res.Err
 		}
 		err = errNoResult
 		if res.Structured != nil {
@@ -137,4 +155,29 @@ func (d *Dispatcher) planningTurns(ctx context.Context, r *Repo, model string, s
 		}
 		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
 	}
+}
+
+func (d *Dispatcher) planningTurn(ctx context.Context, model string, spec agent.Spec) (agentrun.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.Timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return agentrun.Result{}, err
+	}
+	run, err := d.start(ctx, model, spec)
+	if err != nil {
+		if ctx.Err() != nil {
+			return agentrun.Result{}, ctx.Err()
+		}
+		return agentrun.Result{}, err
+	}
+	killed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		run.Kill()
+		close(killed)
+	})
+	res := run.Wait()
+	if !stop() {
+		<-killed
+	}
+	return res, ctx.Err()
 }

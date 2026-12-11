@@ -136,6 +136,16 @@ func (q Question) check(path string, allow []string, errs *[]string) {
 		}
 		then[o.Then] = true
 	}
+	// A question whose options say the same thing has nothing to decide:
+	// a model that finished the work has been seen to fill one in instead
+	// of returning done.
+	for i, o := range q.Options {
+		for _, p := range q.Options[:i] {
+			if strings.EqualFold(strings.TrimSpace(o.Choice), strings.TrimSpace(p.Choice)) {
+				*errs = append(*errs, fmt.Sprintf("%s/options/%d/choice: %q is another option's choice too; give distinct paths, or, if there is nothing for the lead to decide, do not ask", path, i, o.Choice))
+			}
+		}
+	}
 	if _, ok := q.Choice(q.Pick); len(q.Pick) == 1 && !ok {
 		*errs = append(*errs, fmt.Sprintf("%s/pick: %s is not one of the %d options", path, q.Pick, len(q.Options)))
 	}

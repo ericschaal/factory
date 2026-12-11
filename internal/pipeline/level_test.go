@@ -128,6 +128,12 @@ func TestIdleGoals(t *testing.T) {
 		return b
 	}
 	week := GoalIdleFor
+	// touched is a bead closed closed ago and written again touched ago.
+	touched := func(goal string, closed, touched time.Duration) beadtype.Bead {
+		b := bead(goal, beadtype.StatusClosed, touched)
+		b.ClosedAt = now.Add(-closed)
+		return b
+	}
 	for _, c := range []struct {
 		name   string
 		beads  []beadtype.Bead
@@ -139,6 +145,8 @@ func TestIdleGoals(t *testing.T) {
 		{"deferred counts as open", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusDeferred, 2*week)}, nil, nil},
 		{"closed under 7 days", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusClosed, week-time.Hour)}, nil, nil},
 		{"idle", []beadtype.Bead{bead("export", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusClosed, week)}, nil, []string{"export"}},
+		{"closed long ago, cleaned up today", []beadtype.Bead{touched("export", 2*week, time.Hour)}, nil, []string{"export"}},
+		{"closed under 7 days, by its close date", []beadtype.Bead{touched("export", week-time.Hour, time.Hour)}, nil, nil},
 		{"a goal not in the brief", []beadtype.Bead{bead("gone", beadtype.StatusClosed, 2*week)}, nil, nil},
 		{"in the brief's order", []beadtype.Bead{bead("speed", beadtype.StatusClosed, 2*week), bead("export", beadtype.StatusClosed, 2*week)}, nil, []string{"export", "speed"}},
 		{"not yet under 7 days", []beadtype.Bead{bead("export", beadtype.StatusClosed, 3*week)}, map[string]time.Time{"export": now.Add(-week + time.Hour)}, nil},

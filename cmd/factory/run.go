@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/ericschaal/factory/internal/agent"
 	"github.com/ericschaal/factory/internal/config"
@@ -25,6 +26,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
+	configPath := config.GlobalPath()
+	var configStamp time.Time
+	if st, err := os.Stat(configPath); err == nil {
+		configStamp = st.ModTime()
+	}
 	g, repos, err := load(true)
 	if err != nil {
 		return err
@@ -62,7 +68,7 @@ func run(ctx context.Context) error {
 	}
 	ws.Logf = func(format string, a ...any) { fmt.Printf("factory: "+format+"\n", a...) }
 	d.Workspace = ws
-	d.ConfigFile = config.GlobalPath()
+	d.SetConfigFile(configPath, configStamp)
 	fmt.Printf("factory: %d repo(s), cap %d, auto-merge %v. Ctrl-C stops new work and releases running beads.\n", len(repos), g.Cap, g.AutoMerge)
 	return d.Run(ctx)
 }

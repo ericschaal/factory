@@ -55,6 +55,8 @@ func TestColumn(t *testing.T) {
 		{"a drop failed", beadtype.Bead{Status: "open", Labels: []string{beadtype.StageCI, beadtype.DropRequested}}, State{}, true, ColNeedsYou},
 		{"closed today", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-time.Hour)}, State{}, false, ColDone},
 		{"closed long ago", beadtype.Bead{Status: "closed", UpdatedAt: now.Add(-DoneFor - time.Hour)}, State{}, false, ""},
+		{"closed long ago, updated since", beadtype.Bead{Status: "closed", ClosedAt: now.Add(-DoneFor - time.Hour), UpdatedAt: now}, State{}, false, ""},
+		{"closed today, updated since", beadtype.Bead{Status: "closed", ClosedAt: now.Add(-time.Hour), UpdatedAt: now}, State{}, false, ColDone},
 		{"epic", beadtype.Bead{Status: "open", Type: "epic"}, State{}, false, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

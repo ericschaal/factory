@@ -28,8 +28,8 @@ import (
 
 // readBeads is r's beads on the board, as one board read finds them.
 func readBeads(ctx context.Context, r board.Repo) ([]pipeline.BoardBead, error) {
-	snap := r.Read(ctx)
-	return snap.Beads, snap.BeadsErr
+	b, _ := r.Read(ctx)
+	return b.Beads, b.Err
 }
 
 // The board shows a waiting bead's question with its options, and answers
@@ -137,6 +137,9 @@ esac
 		t.Fatal(err)
 	}
 	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}}
+	if err := events.Open(dir, "app").Add(events.Event{Bead: "b-1", Event: events.BeadFiled, Detail: "journal entry"}); err != nil {
+		t.Fatal(err)
+	}
 	board := BoardRepo(repo)
 
 	got, err := readBeads(t.Context(), board)
@@ -161,6 +164,9 @@ esac
 	}
 	if len(d1.WaitsOn) != 0 || !slices.Equal(d1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
 		t.Errorf("detail b-1 links = waitsOn:%+v unlocks:%+v", d1.WaitsOn, d1.Unlocks)
+	}
+	if len(d1.History) != 1 || d1.History[0].Detail != "journal entry" {
+		t.Errorf("detail b-1 history = %+v; want persisted journal entry", d1.History)
 	}
 	d2, err := board.Bead(t.Context(), "b-2", nil)
 	if err != nil {
@@ -593,21 +599,27 @@ esac
 				t.Errorf("Run: %v", err)
 			}
 		}()
-		req := httptest.NewRequest("GET", "/api/board", nil)
-		req.Host = host
-		req.Header.Set(board.KeyHeader, key)
-		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, req)
+		// The board shows the beads first, and the brief's goals once read.
 		var v board.View
-		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Repos) != 1 || v.Repos[0].Error != "" {
-			t.Fatalf("board(%d ready): %v %s", readyCount, err, w.Body.String())
+		for deadline := time.Now().Add(10 * time.Second); len(v.Repos) == 0 || len(v.Repos[0].Goals) == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("board(%d ready): no goals on %+v", readyCount, v)
+			}
+			req := httptest.NewRequest("GET", "/api/board", nil)
+			req.Host = host
+			req.Header.Set(board.KeyHeader, key)
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+			v = board.View{}
+			if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Repos) != 1 || v.Repos[0].Error != "" {
+				t.Fatalf("board(%d ready): %v %s", readyCount, err, w.Body.String())
+			}
 		}
 		raw, err := os.ReadFile(callsLog)
 		if err != nil {
 			t.Fatal(err)
 		}
 		calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		slices.Sort(calls) // the beads and the brief are read concurrently
 		byID := make(map[string]pipeline.BoardBead, len(v.Repos[0].Beads))
 		for _, b := range v.Repos[0].Beads {
 			byID[b.ID] = b
@@ -616,10 +628,10 @@ esac
 	}
 
 	wantCalls := []string{
+		"list --json -n 0 --status open,in_progress,blocked,deferred",
+		"list --json --brief -n 0 --status closed",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
-		"list --json --brief -n 0 --status closed",
-		"list --json -n 0 --status open,in_progress,blocked,deferred",
 	}
 	var callsOne, callsFive []string
 	t.Run("1 ready bead", func(t *testing.T) {
@@ -1211,8 +1223,9 @@ func embeddedBoard(b *testing.B) (board.Repo, string) {
 func BenchmarkBoardRead(b *testing.B) {
 	r, _ := embeddedBoard(b)
 	for b.Loop() {
-		if snap := r.Read(b.Context()); snap.BeadsErr != nil || snap.BriefErr != nil || snap.IdleErr != nil {
-			b.Fatal(snap.BeadsErr, snap.BriefErr, snap.IdleErr)
+		read, goals := r.Read(b.Context())
+		if g := goals(b.Context()); read.Err != nil || g.BriefErr != nil || g.IdleErr != nil {
+			b.Fatal(read.Err, g.BriefErr, g.IdleErr)
 		}
 	}
 }

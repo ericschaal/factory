@@ -65,6 +65,22 @@ func TestE2EPRClosedOnGitHubDropsBead(t *testing.T) {
 	}
 }
 
+// The lead's drop request can land after the tick listed the bead it then
+// drops for a PR closed on GitHub: the closed bead keeps no request.
+func TestE2EDropStripsRequestLandedAfterList(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Raced")
+	listed := h.show(id)
+	h.request(id)
+	h.gh.mu.Lock()
+	h.gh.find("1").state = "CLOSED"
+	h.gh.mu.Unlock()
+	if _, _, err := h.d.dropBead(h.ctx, h.r, pipeline.View{Bead: listed}, nil, "PR closed"); err != nil {
+		t.Fatal(err)
+	}
+	h.assertDropped(id)
+}
+
 // A bead that waits on the lead at review is closed out all the same when its
 // PR is closed (a drop) or merged on GitHub meanwhile.
 func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
@@ -1008,7 +1024,7 @@ func TestE2EFactoryDrop(t *testing.T) {
 	h := newHarness(t, 1, false)
 	id := h.readyToMerge("Dropped")
 	msg, err := Drop(h.ctx, h.r, id, "")
-	if err != nil || !strings.Contains(msg, "drops it when factory run starts") {
+	if err != nil || !strings.Contains(msg, "processes the request when factory run starts") {
 		t.Fatalf("Drop = %q, %v", msg, err)
 	}
 	if b := h.show(id); b.Status == "closed" || !b.Has(beads.DropRequested) {
@@ -1023,7 +1039,7 @@ func TestE2EFactoryDrop(t *testing.T) {
 	}
 	msg, err = Drop(h.ctx, h.r, id, "")
 	f.Close()
-	if err != nil || !strings.Contains(msg, "drops it on its next tick") {
+	if err != nil || !strings.Contains(msg, "processes the request on its next tick") {
 		t.Fatalf("Drop with the dispatcher running = %q, %v", msg, err)
 	}
 	h.tick()
@@ -1398,6 +1414,71 @@ func TestRequestDropUnguardedWritesNoStatus(t *testing.T) {
 			}
 			if !slices.Equal(flags, tc.want) {
 				t.Errorf("update flags = %v, want %v", flags, tc.want)
+			}
+		})
+	}
+}
+
+type dropDuringMerge struct {
+	GitHub
+	drop func()
+}
+
+func (m dropDuringMerge) Merge(ctx context.Context, number int, method, head string) error {
+	m.drop()
+	return m.GitHub.Merge(ctx, number, method, head)
+}
+
+type mergeDuringDrop struct {
+	beadStore
+	merge func()
+}
+
+func (m mergeDuringDrop) Update(ctx context.Context, id, actor string, u beads.Update) error {
+	if slices.Contains(u.Add, beads.DropRequested) {
+		m.merge()
+	}
+	return m.beadStore.Update(ctx, id, actor, u)
+}
+
+func TestMergeAndDropOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		dropFirst bool
+	}{
+		{"drop wins before the request is written", true},
+		{"merge wins while the GitHub request is in flight", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 1, false)
+			id := h.readyToMerge("Race")
+			v, err := h.r.observe(h.ctx, h.show(id), true)
+			if err != nil || v.PR == nil {
+				t.Fatalf("read ready PR: %v, %v", v.PR, err)
+			}
+			merge := func() {
+				h.d.merge(h.ctx, h.r, v, pipeline.Merge{Method: "merge", Head: v.PR.HeadRefOid}, events.MergePending)
+			}
+			if tc.dropFirst {
+				h.r.BD = mergeDuringDrop{beadStore: h.bd, merge: merge}
+				if _, err := Drop(h.ctx, h.r, id, ""); err != nil {
+					t.Fatal(err)
+				}
+				h.tick()
+				h.assertDropped(id)
+				return
+			}
+			h.r.GH = dropDuringMerge{GitHub: h.gh, drop: func() {
+				if _, err := Drop(h.ctx, h.r, id, ""); err == nil || !strings.Contains(err.Error(), "merge or another drop is in progress") {
+					t.Errorf("Drop during merge = %v, want in progress", err)
+				}
+			}}
+			merge()
+			if got := h.beadEvents(id, events.DropRequested); len(got) != 0 {
+				t.Errorf("Drop during merge wrote a request: %+v", got)
+			}
+			if msg, err := Drop(h.ctx, h.r, id, ""); err != nil || !strings.Contains(msg, "already merged") {
+				t.Errorf("Drop after merge = %q, %v, want already merged", msg, err)
 			}
 		})
 	}

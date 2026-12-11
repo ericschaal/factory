@@ -219,6 +219,9 @@ func (r Implement) Check(in ImplementInput, wt Worktree) error {
 	case OutcomeFlaky:
 		r.checkFlaky(in, wt, &errs)
 	}
+	if r.Outcome.Kind != OutcomeDone && r.Tested != "" {
+		addf(&errs, "/tested: given with outcome %s; tested is for done only, so if the work is finished and tested, return done", r.Outcome.Kind)
+	}
 	seen := map[string]bool{}
 	for i, b := range r.Discovered {
 		k := strings.ToLower(strings.TrimSpace(b.Title))
