@@ -101,7 +101,7 @@ func (d *Dispatcher) refineDue(ctx context.Context, r *Repo, ctrl *config.Contro
 		Fetched:  fetched,
 		Paused:   ctrl.Paused || limited,
 		FreeSlot: d.hasFreeSlot(r),
-		Forced:   slices.Contains(ctrl.Refine, r.Name),
+		Forced:   slices.Contains(ctrl.Refine, controlKey(r)),
 		Last:     last, Now: now, Timeout: d.Timeout,
 	}
 	if d.planningCount(r) > 0 || !n.Possible() {
@@ -164,7 +164,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 	}
 	if due.forced {
 		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
-			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
+			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == controlKey(r) })
 		}); err != nil {
 			d.logf("%s: clear the forced refinement request: %v", r.Name, err)
 		}
@@ -525,8 +525,8 @@ func refineMessage(done map[string]int, ready []string) *notify.Notice {
 // even when the backlog is unchanged or the queue is full.
 func RequestRefine(ctrl config.ControlFile, r *Repo) (string, error) {
 	if _, err := ctrl.Update(func(c *config.Control) {
-		if !slices.Contains(c.Refine, r.Name) {
-			c.Refine = append(c.Refine, r.Name)
+		if !slices.Contains(c.Refine, controlKey(r)) {
+			c.Refine = append(c.Refine, controlKey(r))
 		}
 	}); err != nil {
 		return "", err
