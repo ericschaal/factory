@@ -97,10 +97,10 @@ not repeat them as new changes.
 - **merge**: every criterion is met, every earlier item is fixed, and you
   have no change.
 - **changes**: at least one item is open.
-- **escalate**: the lead must decide something about the goal, the scope or
-  the risk, such as an unclear intent, a change that is hard to undo, or one
-  that reaches outside the bead. A technical choice is never a reason to
-  escalate. Propose the one path you would take. Read
+- **escalate**: the lead must decide something about the goal, scope or
+  risk, or the review has reached an impasse. You can ask before the round
+  limit. Keep answering earlier items by number so the lead can see what
+  remains open. Propose the path you would take and follow
   `../../shared/team-lead.md` for when and how to ask.
 
 **Risks** name every risk the change at the head carries, from the schema's

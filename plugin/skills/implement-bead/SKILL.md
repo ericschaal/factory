@@ -99,7 +99,10 @@ If you cannot reproduce the bug, do not guess a fix: return
 The brief says why the bead is back:
 
 - **Review items**, numbered: fix each, or say why not, and answer every one
-  by its number in `answers`.
+  by its number in `answers`. If you disagree with an item, explain your
+  evidence in the answer so the reviewer can reassess it. If the exchange
+  reaches an impasse, return `escalate` with the item number and the decision
+  needed to proceed. Follow "Review impasse" in `../../shared/team-lead.md`.
 - **CI failed**, with the end of each failed job's log: fix it, unless the
   failure is not yours: it fails the same way on the untouched base branch,
   or it is a timeout or race in code your diff does not touch. Then change
@@ -167,10 +170,9 @@ it and no other kind's.
   The dispatcher closes the bead with it; a later report with new evidence
   becomes a new bead. Do not use it for a bug you reproduced but could not
   fix (use `escalate`).
-- **escalate**: only for a goal, scope or risk decision, including when the
-  bead's approach turns out not to work or the bead tells you to stop and
-  ask the lead; how to build it is yours, recorded in `choices`. If nothing
-  is left to commit and closing the bead is one of the lead's paths, offer
+- **escalate**: for a goal, scope or risk decision, or when work is blocked,
+  including a review impasse. Record your technical choices in `choices`.
+  If nothing is left to commit and closing the bead is one of the lead's paths, offer
   an option with `then: close` (when the base branch already does what the
   bead asks, use `already-done` instead). Read `../../shared/team-lead.md`
   (relative to this skill's base directory) for when and how to ask. Your
