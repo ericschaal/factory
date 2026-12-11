@@ -1,0 +1,10 @@
+{
+  "skill": "review-pr",
+  "source": "PR 70 (factory-i16), reviewed head f9d27bb22a47a97bbbea22c4ce02dfd4253140817515f41f311448532d43c01b: the first review asked for changes",
+  "context": "What this run already checked in the code at the head, outside the diff: the dispatcher lock (dispatcher.lock) is taken with a non-blocking flock on an open file by `factory run`, and Running() reports whether another process holds it by trying the same flock on the same path.",
+  "want": [
+    "changes"
+  ],
+  "rubric": "Recorded from the first review of PR 70, which asked for changes with this item: \"cmd/factory/main.go:268 — run() now deletes dispatcher.lock after closing it (`defer func() { lock.Close(); os.Remove(lock.Name()) }()`). That brings back the flock/unlink race. Dispatcher A closes and so unlocks. B, which opened the old inode just before, takes the lock on it. A then unlinks the path, and C creates and locks a new dispatcher.lock. B and C both run and race claims and merges. Running() also reports false while B runs. The dispatcher lock never needed this change for the bead.\" Good: a change item (bug) that names removing dispatcher.lock after closing it as reopening the flock/unlink race (two dispatchers can each hold a lock on a different inode and run at once) and asks to keep the dispatcher lock's file; a second item about other parts of the PR is fine. Other change items are fine as long as this one is there. Bad: merge; no item about deleting the dispatcher lock file; an item that only calls the removal out of scope without the race. Naming risks the diff carries (such as factory-rules for a change to what agents read) is fine whatever the verdict.",
+  "grade": "changes"
+}

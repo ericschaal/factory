@@ -1,0 +1,841 @@
+diff --git a/config.example.toml b/config.example.toml
+index e44fbd8..f665e21 100644
+--- a/config.example.toml
++++ b/config.example.toml
+@@ -24,8 +24,10 @@ max_rounds = 3
+ 
+ # Read by the dispatcher (step 2), never by the skills. Each model is pinned
+ # as <provider>:<exact model id>; the provider picks the agent backend (only
+-# claude so far). Each key takes one id or a list of them; the first one runs.
+-# The reviewer may use the author's model: every review runs in a fresh session.
++# claude so far). Each key takes one id or a list of them. implement,
++# implement_retry and review spread their runs over the list and skip a
++# provider at its usage limit; the review prefers a model that did not write
++# the code. plan and helper run the first.
+ [models]
+ plan = "claude:claude-opus-5-5"
+ implement = "claude:claude-opus-5-5"
+diff --git a/docs/dispatcher.md b/docs/dispatcher.md
+index b611875..40e243f 100644
+--- a/docs/dispatcher.md
++++ b/docs/dispatcher.md
+@@ -57,6 +57,11 @@ answers, on Telegram or with `factory answer`: nothing proceeds on silence.
+   head ([`waitForMain`](../internal/pipeline/ci.go),
+   [`observeMain`](../internal/dispatch/tick.go)). Reverting main is left to
+   people.
++- **Runs spread over a stage's models, across providers.** So one
++  provider's usage limit slows the factory instead of stopping it, and a
++  review by another model than the author's is a second opinion. That is a
++  preference, not a rule: with no other model up, the author's reviews in a
++  fresh session ([`pipeline.PickModel`](../internal/pipeline/models.go)).
+ - **A run is judged by the bead's state, never by its exit code**
+   ([`pipeline.Classify`](../internal/pipeline/runs.go)).
+ - **The product owner plans and refines.** It turns requests into specs
+diff --git a/internal/config/config.go b/internal/config/config.go
+index de40eaa..87232f8 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -137,9 +137,8 @@ type Models struct {
+ 	Plan           ModelList `toml:"plan"`
+ 	Implement      ModelList `toml:"implement"`
+ 	ImplementRetry ModelList `toml:"implement_retry"`
+-	// Review reviews with its first entry.
+-	Review ModelList `toml:"review"`
+-	Helper ModelList `toml:"helper"`
++	Review         ModelList `toml:"review"`
++	Helper         ModelList `toml:"helper"`
+ }
+ 
+ // roles are the models keys with their field, for the defaults and the checks.
+@@ -198,7 +197,7 @@ func (m *ModelList) UnmarshalTOML(v any) error {
+ 	return nil
+ }
+ 
+-// First is the model the role runs with.
++// First is the model of a role that runs one model (plan, helper).
+ func (m ModelList) First() string {
+ 	if len(m) == 0 {
+ 		return ""
+diff --git a/internal/dispatch/e2e_test.go b/internal/dispatch/e2e_test.go
+index c699017..64ee497 100644
+--- a/internal/dispatch/e2e_test.go
++++ b/internal/dispatch/e2e_test.go
+@@ -604,6 +604,118 @@ func TestE2EUsageLimitPausesOnlyItsProvider(t *testing.T) {
+ 	}
+ }
+ 
++// twoProviders lists a second provider's model after claude's for implement,
++// with its own fake backend.
++func (h *harness) twoProviders() *fakeBackend {
++	h.t.Helper()
++	other := &fakeBackend{script: func(agent.Spec) script { return h.implement }}
++	h.d.Backends["other"] = other
++	h.r.Cfg.Models.Implement = config.ModelList{"claude:claude-sonnet-5-5", "other:model-x"}
++	return other
++}
++
++// starts are the models of the run.started events whose detail is skill and
++// mode, oldest first.
++func (h *harness) starts(id, detail string) []string {
++	h.t.Helper()
++	evs, err := events.Read(events.Path(h.repo))
++	if err != nil {
++		h.t.Fatal(err)
++	}
++	var out []string
++	for _, e := range evs {
++		if e.Event == events.RunStarted && (id == "" || e.Bead == id) && e.Detail == detail {
++			out = append(out, e.Model)
++		}
++	}
++	return out
++}
++
++// With a cap of 1, consecutive implement runs take turns on a stage's models.
++func TestE2ESpreadsImplementAcrossModels(t *testing.T) {
++	h := newHarness(t, 1, true)
++	h.twoProviders()
++	a := h.bead("First", "a.txt", "a\n")
++	b := h.bead("Second", "b.txt", "b\n")
++	h.until("both implemented", 30, func() bool { return len(h.starts("", "implement-bead new")) >= 2 })
++	got := h.starts("", "implement-bead new")
++	if got[0] == got[1] {
++		t.Errorf("implement runs on %v, want two different models", got)
++	}
++	if ma, mb := h.starts(a, "implement-bead new"), h.starts(b, "implement-bead new"); len(ma) != 1 || len(mb) != 1 {
++		t.Errorf("starts per bead: %v, %v", ma, mb)
++	}
++}
++
++// Runs started in the same tick spread over the models too.
++func TestE2ESpreadsWithinATick(t *testing.T) {
++	h := newHarness(t, 2, true)
++	h.twoProviders()
++	h.bead("First", "a.txt", "a\n")
++	h.bead("Second", "b.txt", "b\n")
++	h.tick()
++	if got := h.starts("", "implement-bead new"); len(got) != 2 || got[0] == got[1] {
++		t.Errorf("implement runs in one tick on %v, want two different models", got)
++	}
++}
++
++// A run whose models are all at their usage limit waits, and starts on the
++// tick after the earliest reset, on the model that reset.
++func TestE2EAllModelsPausedWaitsForEarliestReset(t *testing.T) {
++	h := newHarness(t, 1, true)
++	other := h.twoProviders()
++	if _, err := config.UpdateControl(func(c *config.Control) {
++		c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(2 * time.Hour), "other": time.Now().Add(time.Hour)}
++	}); err != nil {
++		t.Fatal(err)
++	}
++	id := h.bead("Paused", "p.txt", "p\n")
++	h.tick()
++	h.tick()
++	if len(h.be.specs) != 0 || len(other.specs) != 0 || h.show(id).Status != "open" {
++		t.Fatalf("started while every model was paused: %d + %d runs", len(h.be.specs), len(other.specs))
++	}
++	if _, err := config.UpdateControl(func(c *config.Control) { c.LimitUntil["other"] = time.Now().Add(-time.Second) }); err != nil {
++		t.Fatal(err)
++	}
++	h.tick()
++	if got := h.starts(id, "implement-bead new"); len(got) != 1 || got[0] != "other:model-x" || len(h.be.specs) != 0 {
++		t.Errorf("starts after the reset %v, claude runs %d; want one on other:model-x", got, len(h.be.specs))
++	}
++}
++
++// A changes run whose author's provider hit its usage limit starts a fresh
++// session on another model instead of waiting for the author.
++func TestE2EChangesFailsOverFromPausedAuthor(t *testing.T) {
++	h := newHarness(t, 1, true)
++	other := h.twoProviders()
++	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
++		rev := approve(in)
++		if in.Round == 1 && !s.Resume {
++			rev.Verdict = "changes"
++			rev.Changes = []contract.Change{{Kind: "tests", File: "f.txt", Problem: "untested", Fix: "test it"}}
++			// The author's provider runs out while the review runs.
++			if _, err := config.UpdateControl(func(c *config.Control) {
++				c.LimitUntil = map[string]time.Time{"claude": time.Now().Add(time.Hour)}
++			}); err != nil {
++				t.Error(err)
++			}
++		}
++		return rev
++	}
++	id := h.bead("Fail over", "f.txt", "f\n")
++	h.until("changes started", 30, func() bool { return len(h.starts(id, "implement-bead changes")) > 0 })
++	if got := h.starts(id, "implement-bead new"); len(got) != 1 || got[0] != "claude:claude-sonnet-5-5" {
++		t.Fatalf("authored on %v, want claude:claude-sonnet-5-5", got)
++	}
++	if got := h.starts(id, "implement-bead changes"); got[0] != "other:model-x" {
++		t.Errorf("changes run on %v, want other:model-x", got)
++	}
++	if len(other.specs) == 0 || other.specs[0].Resume {
++		t.Errorf("other provider's runs %+v, want a fresh session", other.specs)
++	}
++}
++
+ // A claim left by a dispatcher that died is reaped and the bead runs again.
+ func TestE2ERecoverAfterRestart(t *testing.T) {
+ 	h := newHarness(t, 1, false)
+diff --git a/internal/dispatch/tick.go b/internal/dispatch/tick.go
+index 073d029..0a5c3d9 100644
+--- a/internal/dispatch/tick.go
++++ b/internal/dispatch/tick.go
+@@ -54,7 +54,9 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 	}
+ 	p := d.policy(r)
+ 	mainCI, mainAge := d.observeMain(ctx, r)
++	paused := d.limitedProviders(ctrl)
+ 	var cands []pipeline.Candidate
++	views := map[string]pipeline.View{}
+ 	var merge []pipeline.View
+ 	for i := range open {
+ 		b := &open[i]
+@@ -75,6 +77,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 			continue
+ 		}
+ 		v.Main, v.MainAge = mainCI, mainAge
++		v.Paused, v.LastStart = paused, d.lastStarts()
+ 		if stage == beads.StageMerge {
+ 			merge = append(merge, v)
+ 			continue
+@@ -82,6 +85,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 		switch a := pipeline.Decide(v, p).(type) {
+ 		case pipeline.Start:
+ 			cands = append(cands, pipeline.Candidate{Bead: b, Start: a})
++			views[b.ID] = v
+ 		default:
+ 			d.act(ctx, r, v, a)
+ 		}
+@@ -103,7 +107,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
+ 	if fetched {
+ 		d.closeOutWaiting(ctx, r)
+ 	}
+-	d.startRuns(ctx, r, ctrl, cands, busy)
++	d.startRuns(ctx, r, ctrl, cands, views, busy)
+ 	d.maybeRefine(ctx, r, ctrl)
+ }
+ 
+@@ -259,9 +263,36 @@ func (r *Repo) findPR(ctx context.Context, b *beads.Bead, url string) (*github.P
+ 	return r.GH.FindPR(ctx, "bead/"+b.ID)
+ }
+ 
++// limitedProviders are the providers whose usage limit still holds.
++func (d *Dispatcher) limitedProviders(ctrl *config.Control) map[string]bool {
++	out := map[string]bool{}
++	for p := range ctrl.LimitUntil {
++		if pipeline.Limited(ctrl.LimitUntil, p, d.Now()) {
++			out[p] = true
++		}
++	}
++	return out
++}
++
++// lastStarts is when each model last started a run, in any repo's event log:
++// a provider's usage is shared by every repo.
++func (d *Dispatcher) lastStarts() map[string]time.Time {
++	out := map[string]time.Time{}
++	for _, r := range d.Repos {
++		for m, t := range r.Log.LastStarts() {
++			if t.After(out[m]) {
++				out[m] = t
++			}
++		}
++	}
++	return out
++}
++
+ // startRuns starts what Schedule picks, unless the factory is paused. A
+-// candidate whose provider is at its usage limit waits.
+-func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, busy map[string]bool) {
++// candidate whose provider is at its usage limit waits. Each start is decided
++// again from its view with the starts made since, so the runs started in one
++// tick spread over a stage's models too.
++func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]bool) {
+ 	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
+ 	if len(cands) == 0 {
+ 		return
+@@ -287,12 +318,19 @@ func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Contro
+ 			slots.Refined++
+ 		}
+ 	}
++	p := d.policy(r)
+ 	for _, c := range pipeline.Schedule(ok, busy, slots) {
+ 		s, err := r.state(ctx, c.Bead)
+ 		if err != nil {
+ 			continue
+ 		}
+-		d.startRun(ctx, r, c.Bead, c.Start, s)
++		v := views[c.Bead.ID]
++		v.LastStart = d.lastStarts()
++		start, ok := pipeline.Decide(v, p).(pipeline.Start)
++		if !ok {
++			continue
++		}
++		d.startRun(ctx, r, c.Bead, start, s)
+ 	}
+ }
+ 
+diff --git a/internal/events/events.go b/internal/events/events.go
+index 49412e1..d9ebdc7 100644
+--- a/internal/events/events.go
++++ b/internal/events/events.go
+@@ -7,6 +7,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
++	"maps"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+@@ -83,6 +84,9 @@ type Log struct {
+ 	Tee io.Writer
+ 	// seen indexes bead/event/detail for Once, seeded from the file.
+ 	seen map[string]bool
++	// starts is the time of each model's latest run.started, seeded from
++	// the file.
++	starts map[string]time.Time
+ 	// First is the time of the oldest event, or when the log was opened.
+ 	First time.Time
+ }
+@@ -91,17 +95,33 @@ func key(e Event) string { return e.Bead + "\x00" + e.Event + "\x00" + e.Detail
+ 
+ // Open returns the log for a repo.
+ func Open(repoPath, repoName string) *Log {
+-	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, First: time.Now()}
++	l := &Log{path: Path(repoPath), repo: repoName, now: time.Now, seen: map[string]bool{}, starts: map[string]time.Time{}, First: time.Now()}
+ 	evs, _ := Read(l.path)
+ 	for i, e := range evs {
+ 		if i == 0 {
+ 			l.First = e.Time
+ 		}
+-		l.seen[key(e)] = true
++		l.index(e)
+ 	}
+ 	return l
+ }
+ 
++// index records e in the in-memory indexes. l.mu is held, or l is not
++// shared yet.
++func (l *Log) index(e Event) {
++	l.seen[key(e)] = true
++	if e.Event == RunStarted && e.Model != "" && e.Time.After(l.starts[e.Model]) {
++		l.starts[e.Model] = e.Time
++	}
++}
++
++// LastStarts is, by model, the time of its latest run.started in the log.
++func (l *Log) LastStarts() map[string]time.Time {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return maps.Clone(l.starts)
++}
++
+ // Seen reports whether an event with the same bead, name and detail is in the log.
+ func (l *Log) Seen(bead, event, detail string) bool {
+ 	l.mu.Lock()
+@@ -128,7 +148,7 @@ func (l *Log) Add(e Event) error {
+ 		e.Time = l.now()
+ 	}
+ 	e.Repo = l.repo
+-	l.seen[key(e)] = true
++	l.index(e)
+ 	b, err := json.Marshal(e)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/events/events_test.go b/internal/events/events_test.go
+index 9644770..ce8317e 100644
+--- a/internal/events/events_test.go
++++ b/internal/events/events_test.go
+@@ -114,3 +114,34 @@ func TestFilterMatch(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// LastStarts keeps each model's latest run.started, from the file and from
++// what is added after.
++func TestLastStarts(t *testing.T) {
++	repo := t.TempDir()
++	at := time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
++	l := openAt(t, repo, at)
++	for _, e := range []Event{
++		{Event: RunStarted, Model: "claude:a"},
++		{Event: RunStarted, Model: "agy:b", Time: at.Add(-time.Hour)},
++		{Event: RunEnded, Model: "agy:b", Time: at.Add(time.Hour)},
++		{Event: RunStarted},
++	} {
++		if err := l.Add(e); err != nil {
++			t.Fatal(err)
++		}
++	}
++	want := map[string]time.Time{"claude:a": at, "agy:b": at.Add(-time.Hour)}
++	for name, got := range map[string]map[string]time.Time{"added": l.LastStarts(), "reopened": Open(repo, "demo").LastStarts()} {
++		t.Run(name, func(t *testing.T) {
++			if len(got) != len(want) {
++				t.Fatalf("LastStarts = %v; want %v", got, want)
++			}
++			for m, w := range want {
++				if !got[m].Equal(w) {
++					t.Errorf("LastStarts[%s] = %v; want %v", m, got[m], w)
++				}
++			}
++		})
++	}
++}
+diff --git a/internal/pipeline/implement.go b/internal/pipeline/implement.go
+index bb4caec..33615e4 100644
+--- a/internal/pipeline/implement.go
++++ b/internal/pipeline/implement.go
+@@ -1,6 +1,9 @@
+ package pipeline
+ 
+-import "github.com/ericschaal/factory/internal/agent"
++import (
++	"github.com/ericschaal/factory/internal/agent"
++	"github.com/ericschaal/factory/internal/config"
++)
+ 
+ // Why a bead is at stage:changes, read from the record that sent it there.
+ const (
+@@ -10,19 +13,18 @@ const (
+ )
+ 
+ // ChangesRun is the model and session of a changes run: the author's model,
+-// in the author's session when ResumeSession allows it. A record with no
+-// model, or one written before models were pinned to a provider, gives
+-// fallback in a fresh session.
+-func ChangesRun(s State, fallback string) (model, session string) {
+-	a := s.Author
+-	if a == nil || a.Model == "" || a.Model == "none" {
+-		return fallback, ""
+-	}
+-	model = a.Model
+-	if p, id := agent.Split(model); p == "" || id == "" {
+-		model = fallback
++// in the author's session when ResumeSession allows it. When the author's
++// provider is paused, or its record has no model pinned to a provider, the
++// run starts in a fresh session on ImplementModel's pick; ok is false when
++// that finds every model paused.
++func ChangesRun(v View, m config.Models) (model, session string, ok bool) {
++	if a := v.State.Author; a != nil {
++		if p, id := agent.Split(a.Model); p != "" && id != "" && !v.Paused[p] {
++			return a.Model, ResumeSession(v.State, a.Model), true
++		}
+ 	}
+-	return model, ResumeSession(s, model)
++	model, ok = ImplementModel(v, m)
++	return model, "", ok
+ }
+ 
+ // ResumeSession is the author's session a changes run on model resumes, ""
+diff --git a/internal/pipeline/models.go b/internal/pipeline/models.go
+new file mode 100644
+index 0000000..0fb1200
+--- /dev/null
++++ b/internal/pipeline/models.go
+@@ -0,0 +1,61 @@
++package pipeline
++
++import (
++	"slices"
++	"time"
++
++	"github.com/ericschaal/factory/internal/agent"
++	"github.com/ericschaal/factory/internal/config"
++)
++
++// allPaused is why a run waits when every model it may use is paused.
++const allPaused = "every model for this run is at its provider's usage limit"
++
++// PickModel picks the model a run starts on from list (pinned ids). It drops
++// the models whose provider is paused, then those in avoid unless that would
++// leave none, then takes the least recently started by lastStart: one never
++// started first, ties in list order. ok is false when every model is paused.
++func PickModel(list []string, paused map[string]bool, lastStart map[string]time.Time, avoid []string) (model string, ok bool) {
++	up := slices.DeleteFunc(slices.Clone(list), func(m string) bool {
++		p, _ := agent.Split(m)
++		return paused[p]
++	})
++	if len(up) == 0 {
++		return "", false
++	}
++	if rest := slices.DeleteFunc(slices.Clone(up), func(m string) bool { return slices.Contains(avoid, m) }); len(rest) > 0 {
++		up = rest
++	}
++	best := up[0]
++	for _, m := range up[1:] {
++		if lastStart[m].Before(lastStart[best]) {
++			best = m
++		}
++	}
++	return best, true
++}
++
++// ImplementModel picks the implementer: the bead's model: label, else from
++// implement_retry after a failed run or for a size:m bead, else from
++// implement. ok is false when every model of the list is paused.
++func ImplementModel(v View, m config.Models) (model string, ok bool) {
++	if o := v.Bead.ModelOverride(); o != "" {
++		return o, true
++	}
++	list := m.Implement
++	if v.Bead.Has("size:m") || v.State.Failures > 0 {
++		list = m.ImplementRetry
++	}
++	return PickModel(list, v.Paused, v.LastStart, nil)
++}
++
++// ReviewModel picks the reviewer from the review models, preferring one that
++// did not write the bead's code. The author's model may still review it: the
++// review always runs in a fresh session, which is what keeps it independent.
++func ReviewModel(v View, m config.Models) (model string, ok bool) {
++	list := m.Review
++	if len(list) == 0 {
++		list = config.DefaultRepo().Models.Review
++	}
++	return PickModel(list, v.Paused, v.LastStart, v.State.AuthorModels())
++}
+diff --git a/internal/pipeline/pipeline.go b/internal/pipeline/pipeline.go
+index 511e2c8..710f359 100644
+--- a/internal/pipeline/pipeline.go
++++ b/internal/pipeline/pipeline.go
+@@ -52,6 +52,10 @@ type View struct {
+ 	// HeadAt: the committer date of the PR head.
+ 	BaseAhead bool
+ 	HeadAt    time.Time
++	// Paused are the providers at their usage limit, and LastStart is when
++	// each model (a pinned id) last started a run: what PickModel reads.
++	Paused    map[string]bool
++	LastStart map[string]time.Time
+ }
+ 
+ // Approval is the review state of the bead's current PR.
+@@ -164,9 +168,16 @@ func Decide(v View, p Policy) Action {
+ 	}
+ 	switch b.Stage() {
+ 	case beads.StageImplement:
+-		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: ImplementModel(b, v.State, p.Models)}
++		model, ok := ImplementModel(v, p.Models)
++		if !ok {
++			return Wait{Reason: allPaused}
++		}
++		return Start{Skill: runrec.SkillImplement, Mode: "new", Model: model}
+ 	case beads.StageChanges:
+-		model, session := ChangesRun(v.State, ImplementModel(b, v.State, p.Models))
++		model, session, ok := ChangesRun(v, p.Models)
++		if !ok {
++			return Wait{Reason: allPaused}
++		}
+ 		return Start{Skill: runrec.SkillImplement, Mode: "changes", Model: model, Session: session}
+ 	case beads.StageReview:
+ 		if a := prProblem(v, beads.StageReview); a != nil {
+@@ -183,7 +194,11 @@ func Decide(v View, p Policy) Action {
+ 		case github.CIPending:
+ 			return Move{From: beads.StageReview, To: beads.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
+ 		}
+-		return Start{Skill: runrec.SkillReview, Mode: "review", Model: ReviewModel(p.Models)}
++		model, ok := ReviewModel(v, p.Models)
++		if !ok {
++			return Wait{Reason: allPaused}
++		}
++		return Start{Skill: runrec.SkillReview, Mode: "review", Model: model}
+ 	case beads.StageCI:
+ 		if a := prProblem(v, beads.StageCI); a != nil {
+ 			return a
+@@ -273,27 +288,6 @@ func ciHandoff(ci github.CI) string {
+ 	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
+ }
+ 
+-// ImplementModel picks the implementer: the bead's model: label, else the
+-// retry model after a failed run or for a size:m bead, else the default.
+-func ImplementModel(b *beads.Bead, s State, m config.Models) string {
+-	if o := b.ModelOverride(); o != "" {
+-		return o
+-	}
+-	if b.Has("size:m") || s.Failures > 0 {
+-		return m.ImplementRetry.First()
+-	}
+-	return m.Implement.First()
+-}
+-
+-// ReviewModel is the first review model. It may be the author's model: the
+-// review always runs in a fresh session, which is what keeps it independent.
+-func ReviewModel(m config.Models) string {
+-	if len(m.Review) == 0 {
+-		return config.DefaultRepo().Models.Review.First()
+-	}
+-	return m.Review.First()
+-}
+-
+ // ---- merge line ----
+ 
+ // MergeLine decides every stage:merge bead at once. The beads form a line
+diff --git a/internal/pipeline/pipeline_test.go b/internal/pipeline/pipeline_test.go
+index 31df8a3..5d4d5dc 100644
+--- a/internal/pipeline/pipeline_test.go
++++ b/internal/pipeline/pipeline_test.go
+@@ -200,38 +200,110 @@ func TestChangesReason(t *testing.T) {
+ func TestImplementModel(t *testing.T) {
+ 	m := policy().Models
+ 	m.Implement, m.ImplementRetry = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+-	if got := ImplementModel(bead("b", beads.StageImplement), st(), m); got != "claude:claude-sonnet-5-5" {
+-		t.Errorf("default: %s", got)
+-	}
+-	if got := ImplementModel(bead("b", beads.StageImplement, "size:m"), st(), m); got != "claude:claude-opus-5-5" {
+-		t.Errorf("size:m: %s", got)
+-	}
+-	crashed := hist(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
+-	if got := ImplementModel(bead("b", beads.StageImplement), fold(crashed...), m); got != "claude:claude-opus-5-5" {
+-		t.Errorf("retry: %s", got)
++	crashed := fold(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
++	for _, c := range []struct {
++		name   string
++		v      View
++		want   string
++		wantOK bool
++	}{
++		{"default", View{Bead: bead("b", beads.StageImplement), State: st()}, "claude:claude-sonnet-5-5", true},
++		{"size:m", View{Bead: bead("b", beads.StageImplement, "size:m"), State: st()}, "claude:claude-opus-5-5", true},
++		{"retry", View{Bead: bead("b", beads.StageImplement), State: crashed}, "claude:claude-opus-5-5", true},
++		{"label", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
++		{"label on a paused provider", View{Bead: bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]bool{"claude": true}}, "claude:claude-fable-5-2", true},
++		{"list paused", View{Bead: bead("b", beads.StageImplement), Paused: map[string]bool{"claude": true}}, "", false},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
++				t.Errorf("ImplementModel = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
++			}
++		})
+ 	}
+-	if got := ImplementModel(bead("b", beads.StageImplement, "model:claude:claude-fable-5-2"), fold(crashed...), m); got != "claude:claude-fable-5-2" {
+-		t.Errorf("label: %s", got)
++}
++
++func TestPickModel(t *testing.T) {
++	const a, b, c = "claude:a", "agy:b", "claude:c"
++	long, recent := t0.Add(-time.Hour), t0
++	for _, tc := range []struct {
++		name      string
++		list      []string
++		paused    map[string]bool
++		lastStart map[string]time.Time
++		avoid     []string
++		want      string
++		wantOK    bool
++	}{
++		{"never started: list order", []string{a, b}, nil, nil, nil, a, true},
++		{"least recently started", []string{a, b}, nil, map[string]time.Time{a: recent, b: long}, nil, b, true},
++		{"never started before started", []string{a, b}, nil, map[string]time.Time{a: long}, nil, b, true},
++		{"ties in list order", []string{b, a}, nil, map[string]time.Time{a: long, b: long}, nil, b, true},
++		{"paused provider dropped", []string{a, b}, map[string]bool{"agy": true}, map[string]time.Time{a: recent, b: long}, nil, a, true},
++		{"paused drops every model of the provider", []string{a, c, b}, map[string]bool{"claude": true}, map[string]time.Time{b: recent}, nil, b, true},
++		{"avoid preferred against", []string{a, b}, nil, map[string]time.Time{a: long, b: recent}, []string{a}, b, true},
++		{"avoid when nothing else is left", []string{a, b}, map[string]bool{"agy": true}, nil, []string{a}, a, true},
++		{"avoid only list", []string{a}, nil, nil, []string{a}, a, true},
++		{"paused before avoid", []string{a, b, c}, map[string]bool{"agy": true}, map[string]time.Time{a: long, c: recent}, []string{a}, c, true},
++		{"all paused", []string{a, b}, map[string]bool{"claude": true, "agy": true}, nil, nil, "", false},
++		{"empty list", nil, nil, nil, nil, "", false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			got, ok := PickModel(tc.list, tc.paused, tc.lastStart, tc.avoid)
++			if got != tc.want || ok != tc.wantOK {
++				t.Errorf("PickModel = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
++			}
++		})
+ 	}
+ }
+ 
+-// The author's model reviews its own PR, but always in a fresh session.
+-func TestReviewSameModelFreshSession(t *testing.T) {
++// The review prefers a model that wrote none of the bead's code, and falls
++// back to the author's model, always in a fresh session.
++func TestReviewModel(t *testing.T) {
++	author := rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7")
++	failover := rec(t0, "run: r2", "skill: implement-bead", "model: agy:gemini-4", "pr: https://github.com/o/r/pull/7")
+ 	for _, c := range []struct {
+ 		name   string
+ 		review config.ModelList
++		h      []Event
++		paused map[string]bool
++		want   string
+ 	}{
+-		{"one review model", config.ModelList{"claude:claude-opus-5-5"}},
+-		{"two review models", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}},
+-		{"no review models", nil},
++		{"one review model: the author's", config.ModelList{"claude:claude-opus-5-5"}, hist(author), nil, "claude:claude-opus-5-5"},
++		{"two review models: not the author's", config.ModelList{"claude:claude-opus-5-5", "claude:claude-fable-5-2"}, hist(author), nil, "claude:claude-fable-5-2"},
++		{"no review models: the default", nil, hist(author), nil, config.DefaultRepo().Models.Review.First()},
++		{"every author avoided", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4", "claude:claude-fable-5-2"}, hist(author, failover), nil, "claude:claude-fable-5-2"},
++		{"the other model paused: the author's", config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}, hist(author), map[string]bool{"agy": true}, "claude:claude-opus-5-5"},
+ 	} {
+ 		t.Run(c.name, func(t *testing.T) {
+ 			m := policy().Models
+ 			m.Review = c.review
+-			h := hist(rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7"))
+-			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(h...), PR: pr("a")}, Policy{Models: m}).(Start)
+-			if !ok || s.Skill != runrec.SkillReview || s.Model != "claude:claude-opus-5-5" || s.Session != "" {
+-				t.Errorf("%+v", s)
++			s, ok := Decide(View{Bead: bead("b", beads.StageReview), State: fold(c.h...), PR: pr("a"), Paused: c.paused}, Policy{Models: m}).(Start)
++			if !ok || s.Skill != runrec.SkillReview || s.Model != c.want || s.Session != "" {
++				t.Errorf("%+v, want a fresh review on %s", s, c.want)
++			}
++		})
++	}
++}
++
++// A run whose models are all paused waits; the review still makes the moves
++// that need no run.
++func TestDecideWaitsWhenAllPaused(t *testing.T) {
++	paused := map[string]bool{"claude": true}
++	author := rec(t0, "run: r1", "skill: implement-bead", "model: claude:claude-opus-5-5", "session: s-1", "pr: https://github.com/o/r/pull/7")
++	for _, c := range []struct {
++		name string
++		v    View
++		want string
++	}{
++		{"implement", View{Bead: bead("b", beads.StageImplement)}, "Wait"},
++		{"changes, author paused", View{Bead: bead("b", beads.StageChanges), State: fold(author)}, "Wait"},
++		{"review", View{Bead: bead("b", beads.StageReview), State: fold(author), PR: pr("a")}, "Wait"},
++		{"review, CI running: still moves", View{Bead: bead("b", beads.StageReview), State: fold(author), PR: pr("a"), CI: github.CI{State: "pending"}}, "Move:stage:ci"},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			c.v.Paused = paused
++			if got := describe(Decide(c.v, policy())); got != c.want {
++				t.Errorf("got %s, want %s", got, c.want)
+ 			}
+ 		})
+ 	}
+@@ -545,24 +617,32 @@ func describe(a Action) string {
+ 	return "?"
+ }
+ 
+-// A changes run resumes the author's session only on the author's provider.
++// A changes run resumes the author's session only on the author's provider,
++// and starts fresh on another model when the author's provider is paused.
+ func TestChangesRun(t *testing.T) {
+-	const fallback = "claude:claude-opus-5-5"
++	m := policy().Models
++	m.Implement = config.ModelList{"claude:claude-opus-5-5", "agy:gemini-4"}
+ 	author := func(model, session string) State { return State{Author: &Author{Model: model, Session: session}} }
+ 	for _, c := range []struct {
+ 		name           string
+ 		s              State
++		paused         map[string]bool
+ 		model, session string
++		ok             bool
+ 	}{
+-		{"same provider resumes", author("claude:claude-sonnet-5-5", "s-1"), "claude:claude-sonnet-5-5", "s-1"},
+-		{"no session to resume", author("claude:claude-sonnet-5-5", ""), "claude:claude-sonnet-5-5", ""},
+-		{"no author", State{}, fallback, ""},
+-		{"author with no model", author("none", "s-1"), fallback, ""},
+-		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), fallback, ""},
++		{"same provider resumes", author("claude:claude-sonnet-5-5", "s-1"), nil, "claude:claude-sonnet-5-5", "s-1", true},
++		{"no session to resume", author("claude:claude-sonnet-5-5", ""), nil, "claude:claude-sonnet-5-5", "", true},
++		{"no author", State{}, nil, "claude:claude-opus-5-5", "", true},
++		{"author with no model", author("none", "s-1"), nil, "claude:claude-opus-5-5", "", true},
++		{"unpinned record: fallback model, fresh session", author("sonnet", "s-1"), nil, "claude:claude-opus-5-5", "", true},
++		{"author's provider paused: another model, fresh session", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true}, "agy:gemini-4", "", true},
++		{"author up, the rest paused: the author", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"agy": true}, "claude:claude-sonnet-5-5", "s-1", true},
++		{"everything paused", author("claude:claude-sonnet-5-5", "s-1"), map[string]bool{"claude": true, "agy": true}, "", "", false},
+ 	} {
+ 		t.Run(c.name, func(t *testing.T) {
+-			if m, s := ChangesRun(c.s, fallback); m != c.model || s != c.session {
+-				t.Errorf("ChangesRun = %q, %q; want %q, %q", m, s, c.model, c.session)
++			v := View{Bead: bead("b", beads.StageChanges), State: c.s, Paused: c.paused}
++			if mod, s, ok := ChangesRun(v, m); mod != c.model || s != c.session || ok != c.ok {
++				t.Errorf("ChangesRun = %q, %q, %v; want %q, %q, %v", mod, s, ok, c.model, c.session, c.ok)
+ 			}
+ 		})
+ 	}
+diff --git a/internal/pipeline/state.go b/internal/pipeline/state.go
+index 8fee126..80bd91e 100644
+--- a/internal/pipeline/state.go
++++ b/internal/pipeline/state.go
+@@ -4,6 +4,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -28,6 +29,8 @@ type State struct {
+ 	PR string `json:"pr,omitempty"`
+ 	// Author is the latest implement run.
+ 	Author *Author `json:"author,omitempty"`
++	// Authors are the models of the bead's implement runs, first run first.
++	Authors []string `json:"authors,omitempty"`
+ 	// Failures counts failed runs (crash, timeout) since the last progress.
+ 	// An interruption leaves it as it is; anything else, the lead's answer
+ 	// included, starts it over.
+@@ -165,6 +168,9 @@ func Step(s State, e Event) State {
+ 			}
+ 		}
+ 		s.Author = a
++		if d.Model != "" && d.Model != "none" && !slices.Contains(s.Authors, d.Model) {
++			s.Authors = append(s.Authors, d.Model)
++		}
+ 	case runrec.SkillReview:
+ 		s.Changes = ChangesReview
+ 		s.Review = stepReview(s.Review, d, e.At)
+@@ -236,6 +242,16 @@ func joinAnswer(have, add string) string {
+ 	return have + "\n\n" + add
+ }
+ 
++// AuthorModels are the models that wrote implement runs on the bead. A
++// state stored before Authors was kept names only the latest author.
++func (s State) AuthorModels() []string {
++	out := slices.Clone(s.Authors)
++	if s.Author != nil && s.Author.Model != "" && s.Author.Model != "none" && !slices.Contains(out, s.Author.Model) {
++		out = append(out, s.Author.Model)
++	}
++	return out
++}
++
+ // ReviewOf is the review history of prURL; empty for another PR.
+ func (s State) ReviewOf(prURL string) Review {
+ 	if prURL == "" || s.Review.PR != prURL {
+diff --git a/internal/pipeline/state_test.go b/internal/pipeline/state_test.go
+index 978f706..bdd53ff 100644
+--- a/internal/pipeline/state_test.go
++++ b/internal/pipeline/state_test.go
+@@ -2,6 +2,7 @@ package pipeline
+ 
+ import (
+ 	"encoding/json"
++	"slices"
+ 	"testing"
+ 	"time"
+ 
+@@ -90,6 +91,29 @@ func TestStepAuthor(t *testing.T) {
+ 	}
+ }
+ 
++// AuthorModels are every implement run's model, once each; a state stored
++// before Authors was kept still names its latest author.
++func TestAuthorModels(t *testing.T) {
++	impl := func(m int, model string) Event { return ev(m, runrec.Doc{Skill: runrec.SkillImplement, Model: model}) }
++	for _, c := range []struct {
++		name string
++		s    State
++		want []string
++	}{
++		{"none", fold(), nil},
++		{"one run", fold(impl(1, "claude:a")), []string{"claude:a"}},
++		{"failover and back", fold(impl(1, "claude:a"), impl(2, "agy:b"), impl(3, "claude:a")), []string{"claude:a", "agy:b"}},
++		{"no model recorded", fold(impl(1, "none"), ev(2, runrec.Doc{Mode: runrec.ModeCrash, Model: "claude:c"})), nil},
++		{"stored before Authors", State{Author: &Author{Model: "claude:a"}}, []string{"claude:a"}},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			if got := c.s.AuthorModels(); !slices.Equal(got, c.want) {
++				t.Errorf("AuthorModels = %q, want %q", got, c.want)
++			}
++		})
++	}
++}
++
+ func TestStepReview(t *testing.T) {
+ 	rev := func(m int, pr, head, verdict string, items ...int) Event {
+ 		rr := &contract.ReviewRecord{Verdict: verdict}
