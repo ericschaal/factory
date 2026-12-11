@@ -108,12 +108,14 @@ func (b boardRepo) Approve(ctx context.Context, id, seen string) (string, error)
 // link BeadLinks draws. Its bd calls run one after another, like Read's
 // (BenchmarkBoardBead), while the log is read beside them.
 func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead) (pipeline.BeadDetail, error) {
-	var (
-		es    []pipeline.Entry
-		evErr error
-		wg    sync.WaitGroup
-	)
-	wg.Go(func() { es, evErr = b.eventEntries(id) })
+	var es []pipeline.Entry
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		entries, err := b.eventEntries(id)
+		if err == nil {
+			es = entries
+		}
+	})
 	x, s, readErr := b.read(ctx, id)
 	var (
 		open    []beads.Bead
@@ -124,7 +126,7 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	}
 	kids, kidErr := b.BD.Children(ctx, id)
 	wg.Wait()
-	if err := errors.Join(readErr, listErr, kidErr, evErr); err != nil {
+	if err := errors.Join(readErr, listErr, kidErr); err != nil {
 		return pipeline.BeadDetail{}, err
 	}
 	// The panel names a parent and lists children in bd's built-in statuses
