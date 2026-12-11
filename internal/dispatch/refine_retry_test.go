@@ -51,11 +51,11 @@ func TestRefineRetriesAfterIdeaWriteFails(t *testing.T) {
 	d := New(&config.Global{}, []*Repo{r}, map[string]agent.Backend{"claude": ideaBackend{}}, nil, nil)
 	d.Workspace = refinementWorkspace{}
 	brief := contract.Brief{Purpose: "Make the project easier to use."}
-	_, failed, _, applied, w := d.refineRound(t.Context(), r, time.Now, "refine-round", "workspace", "claude:sonnet", brief, nil, 1)
+	_, failed, _, applied, w := d.refineRound(t.Context(), r, time.Now, "refine-round", "workspace", "claude:sonnet", brief, nil, pipeline.QueuePolicy{Slots: 1})
 	if bd.calls != 1 {
 		t.Fatalf("file calls = %d, want 1; round report %q", bd.calls, failed)
 	}
-	fingerprint := pipeline.RoundFingerprint(nil, w.writes, 1, briefPrint(brief))
+	fingerprint := pipeline.RoundFingerprint(nil, w.writes, pipeline.QueuePolicy{Slots: 1}, briefPrint(brief))
 	last := pipeline.LastRefine{Fingerprint: pipeline.EndFingerprint(applied, w.outdated, fingerprint)}
 	if !pipeline.RefineDue(pipeline.RefineNow{Fetched: true, FreeSlot: true, Fingerprint: fingerprint, Last: last, Now: time.Now().Add(24 * time.Hour)}) {
 		t.Errorf("failed write suppressed retry; applied=%v, report=%q", applied, failed)

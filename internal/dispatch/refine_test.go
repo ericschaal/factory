@@ -109,7 +109,7 @@ func TestE2ERefine(t *testing.T) {
 			}
 			turns++
 			spec := &contract.Respec{Title: "Cache the lookup", Description: "it is slow", Criteria: []string{"a test shows one call"},
-				Design: "lookup.go. Out of scope: eviction.", Size: "s", Rating: contract.Rating{Urgent: "yes"}}
+				Design: "lookup.go. Out of scope: eviction.", WritePaths: []string{"lookup.go", "lookup_test.go"}, Size: "s", Rating: contract.Rating{Urgent: "yes"}}
 			switch turns {
 			case 1: // rejected: a bead outside the backlog
 				return refineResult(contract.Refine{Moves: []contract.Move{{ID: "t-nope", Action: "defer", Reason: "x"}}})
@@ -135,6 +135,10 @@ func TestE2ERefine(t *testing.T) {
 	writeFile(t, charterPath(h.repo), "1. Prune dead code.\n") // becomes the brief's purpose
 	h.tick()
 	h.waitRefine()
+	state, _, err := pipeline.LoadState(h.show(cache))
+	if err != nil || !slices.Equal(state.WritePaths, []string{"lookup.go", "lookup_test.go"}) {
+		t.Fatalf("refined paths %v, error %v", state.WritePaths, err)
+	}
 
 	if turns != 2 {
 		t.Errorf("%d turns, want 2 (one repair)", turns)
@@ -168,7 +172,7 @@ func TestE2ERefine(t *testing.T) {
 	}
 	ideas, _ := h.bd.ListFull(h.ctx, "deferred", "")
 	if !slices.ContainsFunc(ideas, func(b beads.Bead) bool {
-		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine
+		return b.Title == "Drop the dead helper" && b.CreatedBy == pipeline.ActorRefine && b.Has(beadtype.SourceLabel(beadtype.Refine))
 	}) {
 		t.Errorf("idea not filed deferred by refinement: %+v", ideas)
 	}
@@ -640,7 +644,7 @@ func TestE2ERefineRetriesABeadChangedMidRound(t *testing.T) {
 func TestE2ERefineChangesRating(t *testing.T) {
 	h := newHarness(t, 1, false)
 	h.setBD(h.bd.Client)
-	id, err := h.r.BD.File(h.ctx, "eric", beads.Spec{
+	id, err := h.r.BD.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Rate me", Type: "task", Labels: []string{pipeline.UrgentNo},
 	})
 	if err != nil {

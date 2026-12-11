@@ -210,7 +210,7 @@ func (a *planApply) ref(s string) string {
 
 // spec is what bd stores for pb, its parent and deps by bead id.
 func (a *planApply) spec(pb contract.PlannedBead) beads.Spec {
-	spec := beads.Spec{Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Body(),
+	spec := beads.Spec{Source: beadtype.Planned, Title: pb.Title, Type: pb.Type, Priority: pb.Priority, Description: pb.Body(),
 		Acceptance: pb.Acceptance(), Design: pb.Design, Labels: pb.Labels(), Parent: a.ref(pb.Parent)}
 	for _, d := range pb.Deps {
 		spec.Deps = append(spec.Deps, a.ref(d))

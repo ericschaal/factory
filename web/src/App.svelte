@@ -703,6 +703,7 @@
       <Panel
         repo={o.repo}
         id={o.id}
+        mark={marks[markKey(o.repo, o.id)]}
         onBoard={repoBeads.get(o.repo)?.get(o.id)}
         beads={repoBeads.get(o.repo)}
         onopen={(id) => open(o.repo, id)}

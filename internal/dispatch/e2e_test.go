@@ -2390,6 +2390,9 @@ func TestE2ETypedReviewRoundTrip(t *testing.T) {
 	id := h.bead("Typed", "t.txt", "t\n")
 	var repairs []string
 	h.verdict = func(in contract.ReviewInput, s agent.Spec) contract.Review {
+		if in.MaxRounds != 6 {
+			t.Errorf("round %d: review budget = %d, want 6", in.Round, in.MaxRounds)
+		}
 		if (in.Round == 1 && in.From == "") || s.Review != in.From {
 			t.Errorf("round %d: built-in review from %q, brief says %q", in.Round, s.Review, in.From)
 		}
@@ -3124,6 +3127,9 @@ func TestE2EDiscoveredRenamedNotFiledTwice(t *testing.T) {
 	var titles []string
 	for _, b := range all {
 		if strings.HasPrefix(b.Title, "Rename the helper") {
+			if !b.Has(beadtype.SourceLabel(beadtype.FollowUp)) {
+				t.Errorf("%s labels %v", b.ID, b.Labels)
+			}
 			titles = append(titles, b.Title)
 		}
 	}

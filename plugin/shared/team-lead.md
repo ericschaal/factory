@@ -5,8 +5,8 @@ is done, and the lead owns what is worth doing and how much risk to take.
 The lead is a software developer who knows the project and its goals, not its
 internals, and reads your question on a phone, between other things. The bead
 waits until they answer, so a question costs the lead's attention and the
-bead's time. Ask only **what** to build or **whether** (goal, scope, or risk
-the lead accepts), never **how** to build it.
+bead's time. Ask when the lead needs to decide what to ship, what risk to
+accept, or how to proceed when work is blocked.
 
 ## Decide yourself: how to build it
 
@@ -18,7 +18,7 @@ after the fact: in the bead's design, in the implement result's `choices`
 (they go into the PR body), or as the `fix` of a review item. A wrong technical call is caught in
 review and fixed in the PR; a question stalls the bead until someone answers.
 
-## Ask: goal, scope or risk
+## Ask: goal, scope, risk or blocked work
 
 - **Goal.** Two reasonable readings of the bead would ship behaviour a user
   or the lead would notice as different, and the bead does not say which.
@@ -37,6 +37,13 @@ review and fixed in the PR; a question stalls the bead until someone answers.
   you would do next, as a recommendation. A check you cannot run in your
   container, and a failure outside the bead, are not one of these: see
   below.
+- **Review impasse.** The reviewer or implementer can ask as soon as the
+  evidence shows another round is unlikely to move the PR forward. This
+  includes fixes that keep getting undone, a blocker that survives repeated
+  attempts, or a disagreement on a blocking item that the bead, code and
+  tests have failed to settle. Name the item, what each side tried or argued,
+  and the decision that would let the work proceed. Use the remaining rounds
+  when there is a concrete next step likely to help.
 
 ## Don't ask: a failure outside the bead
 

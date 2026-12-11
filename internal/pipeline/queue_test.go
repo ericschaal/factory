@@ -41,7 +41,7 @@ func (q *sim) bead(id string) *beadtype.Bead {
 // finishes it, and returns it.
 func (q *sim) step() (string, int) {
 	q.t.Helper()
-	for _, t := range AutoQueue(q.all, q.slots, q.turns) {
+	for _, t := range AutoQueue(q.all, QueuePolicy{Slots: q.slots}, q.turns) {
 		b := q.bead(t.ID)
 		b.Labels = []string{beadtype.StageImplement}
 		q.turns = t.Turns

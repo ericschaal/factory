@@ -24,6 +24,10 @@ export type Step = { act: Act } | { answer: Result } | { failed: string };
 
 export const markKey = (repo: string, id: string) => `${repo}/${id}`;
 
+export function inFlight(mark: Mark | undefined): Act | null {
+  return mark && "act" in mark && mark.version === undefined ? mark.act : null;
+}
+
 function without(marks: Marks, key: string): Marks {
   const { [key]: _, ...rest } = marks;
   return rest;

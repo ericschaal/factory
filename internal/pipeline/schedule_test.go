@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -18,7 +19,7 @@ func TestSchedule(t *testing.T) {
 		return Candidate{Bead: b, Start: Start{Mode: "new"}}
 	}
 	rev := Candidate{Bead: bead("r", beadtype.StageReview, "area:ui"), Start: Start{Mode: "review"}}
-	got := Schedule([]Candidate{impl("i1", "ui", 0), impl("i2", "api", 1), impl("i3", "db", 2), rev}, map[string]string{"db": "d1"}, Slots{Global: 3, Repo: 3})
+	got := Schedule([]Candidate{impl("i1", "ui", 0), impl("i2", "api", 1), impl("i3", "db", 2), rev}, map[string]string{"area:db": "d1"}, Slots{Global: 3, Repo: 3})
 	var ids []string
 	for _, c := range got {
 		ids = append(ids, c.Bead.ID)
@@ -32,7 +33,7 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
-func TestBusyAreas(t *testing.T) {
+func TestBusyWork(t *testing.T) {
 	mk := func(id, stage, status, area string) beadtype.Bead {
 		b := bead(id, stage, "area:"+area)
 		b.Status = status
@@ -51,8 +52,8 @@ func TestBusyAreas(t *testing.T) {
 		mk("unstaged", "", "blocked", "unplanned"),
 		{ID: "no-area", Status: "blocked", Labels: []string{beadtype.StageReview}},
 	}
-	want := map[string]string{"ci": "open-ci", "lead": "blocked-review", "held": "held-merge", "changes": "blocked-changes", "two": "a-two"}
-	got := BusyAreas(bs)
+	want := map[string]string{"area:ci": "open-ci", "area:lead": "blocked-review", "area:held": "held-merge", "area:changes": "blocked-changes", "area:two": "a-two"}
+	got := BusyWork(bs)
 	if !maps.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -66,10 +67,10 @@ func TestBusyAreas(t *testing.T) {
 		{"a working run keeps the lowest holder", beadtype.Bead{ID: "zz-run", Status: "in_progress", Assignee: runrec.RunPrefix + "7", Labels: []string{beadtype.StageImplement, "area:two"}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := AreaHolders(append(slices.Clone(bs), c.b))
+			got := WorkHolders(append(slices.Clone(bs), c.b))
 			w := maps.Clone(want)
 			if c.want != "" {
-				w[c.b.Area()] = c.want
+				w["area:"+c.b.Area()] = c.want
 			}
 			if !maps.Equal(got, w) {
 				t.Errorf("got %v, want %v", got, w)
@@ -78,8 +79,8 @@ func TestBusyAreas(t *testing.T) {
 	}
 }
 
-func TestAreaWait(t *testing.T) {
-	holders := map[string]string{"ui": "f-held"}
+func TestWorkWait(t *testing.T) {
+	holders := map[string]string{"area:ui": "f-held"}
 	for _, c := range []struct {
 		name string
 		b    *beadtype.Bead
@@ -89,10 +90,9 @@ func TestAreaWait(t *testing.T) {
 		{"new work in a free area", bead("f-new", beadtype.StageImplement, "area:api"), ""},
 		{"no area", bead("f-new", beadtype.StageImplement), ""},
 		{"the holder itself", bead("f-held", beadtype.StageImplement, "area:ui"), ""},
-		{"a review keeps its own PR going", bead("f-rev", beadtype.StageReview, "area:ui"), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := AreaWait(c.b, holders); got != c.want {
+			if got := workWait(c.b, holders, false).Holder; got != c.want {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
@@ -139,6 +139,64 @@ func TestStartOrder(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := StartOrder(tt.a, tt.b); got != tt.want {
 				t.Errorf("StartOrder = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSchedulePaths(t *testing.T) {
+	candidate := func(id, stage, area, mode string, paths ...string) Candidate {
+		b := bead(id, stage, "area:"+area)
+		raw, err := json.Marshal(State{V: StateVersion, WritePaths: paths})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Metadata = map[string]json.RawMessage{beadtype.MetaKey: raw}
+		return Candidate{Bead: b, Start: Start{Mode: mode}}
+	}
+	holder := candidate("held", beadtype.StageReview, "web", "review", "shared.go")
+	holder.Bead.Status = beadtype.StatusBlocked
+	same := candidate("same", beadtype.StageImplement, "go", "new", "shared.go")
+	work := candidate("work", beadtype.StageImplement, "board", "new", "board.go")
+	next := candidate("next", beadtype.StageImplement, "other", "new", "board.go")
+	next.Bead.CreatedAt = work.Bead.CreatedAt.Add(time.Second)
+	legacy := candidate("legacy", beadtype.StageImplement, "web", "new")
+	for _, c := range []struct {
+		name      string
+		cands     []Candidate
+		holders   map[string]string
+		pathAware bool
+		want      []string
+		waits     map[string]WorkWait
+	}{
+		{name: "human wait keeps its paths while disjoint work starts", cands: []Candidate{same, work, legacy},
+			holders: BusyWork([]beadtype.Bead{*holder.Bead}), pathAware: true, want: []string{"work"},
+			waits: map[string]WorkWait{"same": {Resource: "path:shared.go", Holder: "held"}}},
+		{name: "shadow leaves area-only scheduling in effect", cands: []Candidate{same, work, legacy},
+			holders: BusyWork([]beadtype.Bead{*holder.Bead}), want: []string{"same", "work"}},
+		{name: "closed work releases the reservation", cands: []Candidate{same, work}, pathAware: true,
+			holders: BusyWork([]beadtype.Bead{{ID: holder.Bead.ID, Status: beadtype.StatusClosed, Labels: holder.Bead.Labels, Metadata: holder.Bead.Metadata}}),
+			want:    []string{"same", "work"}},
+		{name: "picks in the same tick reserve their files", cands: []Candidate{work, next}, pathAware: true, want: []string{"work"},
+			waits: map[string]WorkWait{"next": {Resource: "path:board.go", Holder: "work"}}},
+		{name: "review can make progress on an existing PR", cands: []Candidate{holder, same}, pathAware: true, want: []string{"held"},
+			waits: map[string]WorkWait{"same": {Resource: "path:shared.go", Holder: "held"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			slots := Slots{Global: 3, Repo: 2}
+			var picks []Candidate
+			var waits map[string]WorkWait
+			if c.pathAware {
+				picks, waits = SchedulePaths(c.cands, c.holders, slots)
+			} else {
+				picks = Schedule(c.cands, c.holders, slots)
+			}
+			var ids []string
+			for _, p := range picks {
+				ids = append(ids, p.Bead.ID)
+			}
+			if !slices.Equal(ids, c.want) || !maps.Equal(waits, c.waits) {
+				t.Fatalf("picks %v waits %v, want %v and %v", ids, waits, c.want, c.waits)
 			}
 		})
 	}

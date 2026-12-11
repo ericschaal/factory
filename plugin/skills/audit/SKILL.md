@@ -74,6 +74,5 @@ Each finding has:
 
 ## Result
 
-Return the result with the StructuredOutput tool, matching its schema. If
-the dispatcher sends back errors, fix exactly those and return the whole
-result again.
+Return the complete result matching the supplied schema. If the dispatcher
+sends back errors, fix exactly those and return the whole result again.
