@@ -56,6 +56,8 @@ export type Bead = {
   place?: number;
   // A Building bead's stage.
   stage?: "build" | "ci" | "review" | "merge";
+  // At stage:merge, in the merge line; stage shows merge for an approved bead back in CI or review too.
+  atMerge?: boolean;
   rework?: string;
   rounds?: number;
   items?: number;

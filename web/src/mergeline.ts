@@ -91,9 +91,9 @@ export function staleText(s: LineSnapshot, now: number): string | undefined {
   return age > staleAfterMs ? `last seen ${Math.floor(age / 60000)} min ago` : undefined;
 }
 
-// Whether the repo shows the block: it has beads at the merge stage and a snapshot.
+// Whether the repo shows the block: it has beads at stage:merge and a snapshot.
 export function showLine(s: LineSnapshot | undefined, beads: Bead[]): s is LineSnapshot {
-  return !!s && beads.some((b) => b.column === "building" && b.stage === "merge");
+  return !!s && beads.some((b) => b.atMerge);
 }
 
 // Each bead's place in the line, from 1.

@@ -608,6 +608,10 @@ func TestBoardBuildTracker(t *testing.T) {
 				t.Errorf("tracker = (%q, %q, %d, %d), want (%q, %q, %d, %d)",
 					v.Stage, v.Rework, v.Rounds, v.Items, tt.stage, tt.rework, tt.rounds, tt.items)
 			}
+			// Only a bead at stage:merge is in the merge line, whatever stage it shows.
+			if want := tt.current == beadtype.StageMerge; v.AtMerge != want {
+				t.Errorf("at merge = %v, want %v", v.AtMerge, want)
+			}
 		})
 	}
 	t.Run("unreadable state", func(t *testing.T) {

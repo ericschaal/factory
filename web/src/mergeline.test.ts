@@ -62,10 +62,12 @@ test("a held line says why", () => {
 });
 
 test("the block shows only with beads at the merge stage", () => {
-  const b = (stage: Bead["stage"]): Bead => ({ id: "a", title: "a", type: "task", priority: 2, column: "building", stage, updated: "" });
-  assert.equal(showLine(snap(), [b("merge")]), true);
-  assert.equal(showLine(snap(), [b("review")]), false);
-  assert.equal(showLine(undefined, [b("merge")]), false);
+  const b = (stage: Bead["stage"], atMerge: boolean): Bead => ({ id: "a", title: "a", type: "task", priority: 2, column: "building", stage, atMerge, updated: "" });
+  assert.equal(showLine(snap(), [b("merge", true)]), true);
+  assert.equal(showLine(snap(), [b("review", false)]), false);
+  // Approved and back in CI: shown at merge, but not in the line.
+  assert.equal(showLine(snap(), [b("merge", false)]), false);
+  assert.equal(showLine(undefined, [b("merge", true)]), false);
 });
 
 test("the header says whether auto-merge is on", () => {

@@ -394,7 +394,7 @@
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
-    linePlace={bead.column === "building" && bead.stage === "merge" ? places.get(markKey(r, bead.id)) : undefined}
+    linePlace={bead.atMerge ? places.get(markKey(r, bead.id)) : undefined}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(node) => trackHover(node, { repo: r, id: bead.id })}
     onopen={() => open(r, bead.id)}
