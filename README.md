@@ -20,6 +20,9 @@ the queue and all state.
   the risks.
 - **Models judge, code enforces:** models make the judgement calls; code
   owns the workflow, the states and the rules.
+- **Full power, boxed in:** agents run with full permissions, never
+  crippled; containers keep them from breaking anything outside what the
+  factory's code does.
 
 ## Skills
 
