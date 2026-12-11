@@ -65,6 +65,22 @@ func TestE2EPRClosedOnGitHubDropsBead(t *testing.T) {
 	}
 }
 
+// The lead's drop request can land after the tick listed the bead it then
+// drops for a PR closed on GitHub: the closed bead keeps no request.
+func TestE2EDropStripsRequestLandedAfterList(t *testing.T) {
+	h := newHarness(t, 1, false)
+	id := h.readyToMerge("Raced")
+	listed := h.show(id)
+	h.request(id)
+	h.gh.mu.Lock()
+	h.gh.find("1").state = "CLOSED"
+	h.gh.mu.Unlock()
+	if _, _, err := h.d.dropBead(h.ctx, h.r, pipeline.View{Bead: listed}, nil, "PR closed"); err != nil {
+		t.Fatal(err)
+	}
+	h.assertDropped(id)
+}
+
 // A bead that waits on the lead at review is closed out all the same when its
 // PR is closed (a drop) or merged on GitHub meanwhile.
 func TestE2EWaitingBeadClosedOutWhenPRCloses(t *testing.T) {
