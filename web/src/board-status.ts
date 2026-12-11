@@ -7,10 +7,10 @@ export function connectionLabel(live: boolean, connected: boolean): string {
   return connected ? "Reconnecting…" : "Connecting…";
 }
 
-type Read = { version: number; settled: boolean };
+type Read = { revision: number };
 
 // Whether board v was read before the one shown: responses can arrive out
 // of order, and an older one would put the board back as it was.
 export function outdated(v: Read, shown: Read): boolean {
-  return v.version < shown.version || (v.version === shown.version && shown.settled && !v.settled);
+  return v.revision < shown.revision;
 }
