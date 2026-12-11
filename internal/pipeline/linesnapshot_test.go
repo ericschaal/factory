@@ -197,3 +197,37 @@ func TestSnapshotLineUpdatedHead(t *testing.T) {
 		})
 	}
 }
+
+// Checks that stopped reporting are restarted: by an update from main when
+// it is ahead, which shows as updating, or else by an empty commit.
+func TestSnapshotLineRestart(t *testing.T) {
+	cases := []struct {
+		name   string
+		queue  bool
+		behind bool
+		next   string
+		main   string
+	}{
+		{"behind, under the merge queue", true, true, StepUpdate, MainUpdating},
+		{"up to date", false, false, StepRestart, MainCurrent},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := policy()
+			p.AutoMerge, p.MergeQueue = true, c.queue
+			v := line("a", "a1", "a1", t0, true)
+			v.CI = ghtype.CI{State: "pending"}
+			v.HeadAt, v.BaseAhead = t0, c.behind
+			now := t0.Add(NoChecksAfter + time.Minute)
+			views := []View{v}
+			acts := MergeLine(views, nil, p, now)
+			if _, ok := acts["a"].(RestartChecks); !ok {
+				t.Fatalf("decided %#v, want RestartChecks", acts["a"])
+			}
+			s := SnapshotLine(views, nil, acts, p, now)
+			if len(s.Line) != 1 || s.Line[0].Next != c.next || s.Line[0].Main != c.main {
+				t.Errorf("line = %+v, want next %s, main %s", s.Line, c.next, c.main)
+			}
+		})
+	}
+}

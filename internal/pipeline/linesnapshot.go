@@ -59,7 +59,8 @@ const (
 const (
 	StepMerge   = "merge"   // Merge
 	StepQueue   = "queue"   // Enqueue: handed to GitHub's merge queue
-	StepUpdate  = "update"  // UpdateBranch
+	StepUpdate  = "update"  // UpdateBranch, or RestartChecks by an update
+	StepRestart = "restart" // RestartChecks by an empty commit
 	StepReady   = "ready"   // ReadyToMerge: auto-merge is off
 	StepCI      = "ci"      // Wait on the PR's checks
 	StepWait    = "wait"    // another Wait, in Reason
@@ -144,6 +145,11 @@ func lineNext(v View, i int, a Action, held bool, p Policy) (string, string) {
 		return StepReady, ""
 	case Escalate:
 		return StepLead, ""
+	case RestartChecks:
+		if x.Method == RestartUpdate {
+			return StepUpdate, ""
+		}
+		return StepRestart, ""
 	case Wait:
 		switch {
 		case held:

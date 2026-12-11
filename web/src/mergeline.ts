@@ -34,6 +34,8 @@ function nextText(r: LineRow, head: LineRow | undefined): string {
       return "handed to GitHub's merge queue";
     case "update":
       return "updating from main";
+    case "restart":
+      return "restarting CI";
     case "ready":
       return "ready, merge it yourself";
     case "ci":

@@ -72,3 +72,8 @@ test("the header says whether auto-merge is on", () => {
   assert.match(lineHeader(snap({ autoMerge: false })), /^auto-merge off · as of /);
   assert.match(lineHeader(snap({ mergeQueue: true })), /^auto-merge on · merge queue · as of /);
 });
+
+test("the head whose checks are restarted", () => {
+  const { line } = lineRows(snap({ line: [pr("a", 12, { ci: "running", next: "restart" })] }));
+  assert.deepEqual(texts(line[0]), ["✓ approved", "✓ up to date", "CI running", "restarting CI"]);
+});

@@ -100,7 +100,7 @@ export type LineRow = {
   approved: boolean;
   main: "current" | "behind" | "updating";
   ci: "pass" | "running" | "fail" | "mainRed";
-  next: "merge" | "queue" | "update" | "ready" | "ci" | "wait" | "behind" | "held" | "triage" | "lead" | "outside" | "other";
+  next: "merge" | "queue" | "update" | "restart" | "ready" | "ci" | "wait" | "behind" | "held" | "triage" | "lead" | "outside" | "other";
   reason?: string;
 };
 export type LineSnapshot = {
