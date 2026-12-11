@@ -129,6 +129,9 @@ esac
 		t.Fatal(err)
 	}
 	repo := &Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}}
+	if err := events.Open(dir, "app").Add(events.Event{Bead: "b-1", Event: events.BeadFiled, Detail: "journal entry"}); err != nil {
+		t.Fatal(err)
+	}
 	board := BoardRepo(repo)
 
 	got, err := readBeads(t.Context(), board)
@@ -153,6 +156,9 @@ esac
 	}
 	if len(d1.WaitsOn) != 0 || !slices.Equal(d1.Unlocks, []pipeline.Ref{{ID: "b-2", Title: "Second"}}) {
 		t.Errorf("detail b-1 links = waitsOn:%+v unlocks:%+v", d1.WaitsOn, d1.Unlocks)
+	}
+	if len(d1.History) != 1 || d1.History[0].Detail != "journal entry" {
+		t.Errorf("detail b-1 history = %+v; want persisted journal entry", d1.History)
 	}
 	d2, err := board.Bead(t.Context(), "b-2", nil)
 	if err != nil {
