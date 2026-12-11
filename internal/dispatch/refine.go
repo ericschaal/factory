@@ -377,7 +377,7 @@ func (d *Dispatcher) rate(ctx context.Context, r *Repo, run string, m contract.M
 // the repo's Backlog lock from the read to the write. A move the move table
 // refuses is logged and writes nothing.
 func (d *Dispatcher) move(ctx context.Context, r *Repo, clock func() time.Time, run string, shown contract.BacklogBead, m contract.Move, model, session string) (*beads.Bead, beads.Update, error) {
-	unlock, err := r.lockBacklog()
+	unlock, err := r.lockBacklog(ctx)
 	if err != nil {
 		return nil, beads.Update{}, err
 	}
