@@ -35,18 +35,19 @@ const PriorityPinned = "priority:pinned"
 // Rated reports whether refinement rated b: it carries an urgency.
 func Rated(b *beadtype.Bead) bool { return Urgency(b) != "" }
 
-// Urgency is b's urgency, yes or no, "" when it is not rated.
+// Urgency is b's urgency, yes or no, "" when it is not rated: another
+// urgent: label is not a rating.
 func Urgency(b *beadtype.Bead) string {
 	for _, l := range b.Labels {
-		if s, ok := strings.CutPrefix(l, UrgentPrefix); ok {
-			return s
+		if l == UrgentYes || l == UrgentNo {
+			return strings.TrimPrefix(l, UrgentPrefix)
 		}
 	}
 	return ""
 }
 
 // Urgent reports whether b is rated urgent.
-func Urgent(b *beadtype.Bead) bool { return b.Has(UrgentYes) }
+func Urgent(b *beadtype.Bead) bool { return Urgency(b) == "yes" }
 
 // GoalOf is the id of the goal b serves, "" for none.
 func GoalOf(b *beadtype.Bead) string {

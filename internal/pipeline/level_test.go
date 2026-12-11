@@ -62,6 +62,7 @@ func TestLevels(t *testing.T) {
 		want    map[string]int
 	}{
 		{"unrated keeps its priority, and is left out", []beadtype.Bead{rated("a", 1)}, false, map[string]int{}},
+		{"urgent:maybe is not a rating", []beadtype.Bead{rated("a", 1, UrgentPrefix+"maybe")}, false, map[string]int{}},
 		{"pinned is left out", []beadtype.Bead{rated("a", 0, UrgentNo, PriorityPinned)}, false, map[string]int{}},
 		{"rated", []beadtype.Bead{rated("a", 3, UrgentNo, GoalPrefix+"export")}, false, map[string]int{"a": 2}},
 		{"takes the level of what it blocks", []beadtype.Bead{
@@ -105,6 +106,7 @@ func TestRelevel(t *testing.T) {
 		{ID: "same", Status: "open", Priority: 2, Labels: []string{UrgentNo, GoalPrefix + "export"}},
 		{ID: "moved", Status: "open", Priority: 2, Labels: []string{UrgentNo, GoalPrefix + "docs"}},
 		{ID: "unrated", Status: "open", Priority: 0},
+		{ID: "maybe", Status: "open", Priority: 1, Labels: []string{UrgentPrefix + "maybe"}}, // not a rating: keeps P1
 	}
 	if got := Relevel(all, Goals{"export", "docs"}, false); !maps.Equal(got, map[string]int{"moved": 3}) {
 		t.Errorf("%v", got)
