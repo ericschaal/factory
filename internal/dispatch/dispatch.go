@@ -176,10 +176,8 @@ const (
 
 // Dispatcher runs the loop.
 type Dispatcher struct {
-	global atomic.Pointer[config.Global]
-	// ConfigFile, when set, is read again on a tick after it changes
-	// (reload); "" keeps the config the dispatcher was made with.
-	ConfigFile   string
+	global       atomic.Pointer[config.Global]
+	configFile   string
 	configStamp  time.Time
 	configFailed string // the last reload error, logged once
 	Repos        []*Repo

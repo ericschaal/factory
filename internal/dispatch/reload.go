@@ -4,20 +4,29 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/ericschaal/factory/internal/config"
 )
 
-// reload reads ConfigFile again when it changed since the last read, so an
+// SetConfigFile enables reloads from path using the modification time observed
+// before the startup read. Call it before Run. A zero stamp requests a read on
+// the first tick.
+func (d *Dispatcher) SetConfigFile(path string, stamp time.Time) {
+	d.configFile = path
+	d.configStamp = stamp
+}
+
+// reload reads the config file again when it changed since the last read, so an
 // edit applies without a restart: caps, auto-merge, models and each repo's
 // test command at once. A repo added or removed applies at the next start;
 // it is named in the log. A config that does not load or check leaves the
 // one in force, and its error is logged once.
 func (d *Dispatcher) reload() {
-	if d.ConfigFile == "" {
+	if d.configFile == "" {
 		return
 	}
-	st, err := os.Stat(d.ConfigFile)
+	st, err := os.Stat(d.configFile)
 	if err != nil {
 		d.reloadFailed(err.Error())
 		return
@@ -25,12 +34,8 @@ func (d *Dispatcher) reload() {
 	if st.ModTime().Equal(d.configStamp) {
 		return
 	}
-	first := d.configStamp.IsZero()
 	d.configStamp = st.ModTime()
-	if first {
-		return // the config the dispatcher started with
-	}
-	g, err := config.ReadGlobal(d.ConfigFile)
+	g, err := config.ReadGlobal(d.configFile)
 	if err == nil {
 		err = d.checkModels(g.Models)
 	}
@@ -57,7 +62,7 @@ func (d *Dispatcher) reload() {
 		}
 		r.SetConfig(cfgs[i])
 	}
-	d.logf("config: read %s again", d.ConfigFile)
+	d.logf("config: read %s again", d.configFile)
 	for _, e := range g.Repos {
 		if !slices.ContainsFunc(d.Repos, func(r *Repo) bool { return filepath.Clean(r.Path) == filepath.Clean(e.Path) }) {
 			d.logf("config: %s is new; restart the factory to work on it", e.Path)
