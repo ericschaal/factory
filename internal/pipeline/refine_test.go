@@ -213,6 +213,14 @@ func TestFingerprintFollowsQueueRoom(t *testing.T) {
 	}
 }
 
+func TestFingerprintFollowsApprovalRoom(t *testing.T) {
+	queued := beadtype.Bead{ID: "q", Status: "open", Labels: []string{beadtype.StageImplement}}
+	waiting := beadtype.Bead{ID: "r", Status: "open", Labels: []string{beadtype.Ready, Refined, "risk:security"}}
+	if Fingerprint([]beadtype.Bead{queued}, 1, "") == Fingerprint([]beadtype.Bead{queued, waiting}, 1, "") {
+		t.Error("filling the approval list while the queue was full kept the fingerprint")
+	}
+}
+
 func TestRefineDue(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	ended := LastRefine{Started: now.Add(-2 * time.Hour), Ended: now.Add(-2*time.Hour + time.Minute), Fingerprint: "old"}
