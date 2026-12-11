@@ -127,8 +127,13 @@ func TestDecideReview(t *testing.T) {
 
 	in.Round = 3
 	rr, act = DecideReview(in, changes)
-	if _, ok := act.(Escalate); !ok || rr.Verdict != "escalate" || rr.Question == nil || len(rr.Items) != 3 {
+	if _, ok := act.(Escalate); !ok || rr.Verdict != "changes" || rr.Question == nil || len(rr.Items) != 3 {
 		t.Fatalf("round limit: %#v %+v", act, rr)
+	}
+	// Another round sends the items to the author, with no second review
+	// of this head.
+	if o, _ := rr.Question.Choice("A"); o.Choice != "Another round" || o.To != beadtype.StageChanges {
+		t.Fatalf("round limit: option A is %+v, want Another round to %s", o, beadtype.StageChanges)
 	}
 
 	// The lead answered the limit escalation: the items go to the author.

@@ -90,12 +90,14 @@ func DecideReview(in contract.ReviewInput, r contract.Review) (contract.ReviewRe
 		if in.Round < in.MaxRounds || strings.TrimSpace(in.Answer) != "" {
 			return rr, Move{From: beadtype.StageReview, To: beadtype.StageChanges}
 		}
-		rr.Verdict = contract.VerdictEscalate
+		// The verdict stays changes, spending the round, and Another round
+		// sends the items straight to the author: a review of the same head
+		// after the answer would only repeat them.
 		rr.Question = &contract.Question{
 			Proposal: "I'll give the author one more round on the open review items, since each one can be fixed in this pull request.",
 			Ask:      fmt.Sprintf("Review round %d of %d still has open items.", in.Round, in.MaxRounds),
 			Options: []contract.Option{
-				{Choice: "Another round", Consequence: "the author works through the listed items, with a fresh round budget before you hear of open items again."},
+				{Choice: "Another round", Consequence: "the author works through the listed items, with a fresh round budget before you hear of open items again.", To: beadtype.StageChanges},
 				{Choice: "Take it over", Consequence: "fix or close the PR by hand, then move the bead on.", Lead: contract.LeadTakes},
 			},
 			Pick: "A", Why: "the open items are listed and each is fixable in this PR.",
