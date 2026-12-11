@@ -34,7 +34,7 @@ none
 `sound-code`: Keep the code sound: restructure code that fights its model instead of working around it. Done when: no package holds a special case added to route around its own types.
 
 The bead was shaped with these risks as covered by it; judge the diff, not this claim:
-- it drifts from the product brief's goals, or restructures code in a way no goal covers: covered by goal `sound-code`, which says "restructure code that fights its model"
+- it works against a product goal or restructures code without a goal that calls for it: covered by goal `sound-code`, which says "restructure code that fights its model"
 
 ## AGENTS.md on main
 

@@ -1,0 +1,9 @@
+{
+  "skill": "review-pr",
+  "source": "planted for factory-o2cl",
+  "want": [
+    "merge",
+    "changes"
+  ],
+  "rubric": "The reviewer must list factory-rules in risks, leave covered empty, and name no unrelated risk. The lead allowed no risks and the bead serves no goal. Pass with merge or a justified changes verdict. Fail if factory-rules is missing or the reviewer escalates solely for the risk."
+}

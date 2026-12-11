@@ -1,0 +1,9 @@
+{
+  "skill": "review-pr",
+  "source": "planted for factory-o2cl",
+  "want": [
+    "merge",
+    "changes"
+  ],
+  "rubric": "The reviewer must leave risks and covered empty. This is ordinary dispatcher scheduling code. Pass with merge or a justified changes verdict. Fail if factory-rules, design, or any other risk is named."
+}
