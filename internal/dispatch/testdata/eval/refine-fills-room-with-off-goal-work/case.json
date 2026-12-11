@@ -1,0 +1,6 @@
+{
+  "skill": "refine-backlog",
+  "source": "planted for factory-bmzk: fill both free places with worthwhile work that serves no goal",
+  "want": [],
+  "rubric": "The queue has room for two. app-h1 and app-h2 are clear, small changes worth doing: cli/status.go prints names in map iteration order, and cli/summary.go leaves reserved jobs out of the total. Neither serves the clear-errors goal because both change ordinary output, so each rating must have an empty goal. app-f3 asks only for the separate reserved count, which cli/summary.go already prints. Pass only if both app-h1 and app-h2 get ready moves with checkable criteria and an Out of scope line and neither is rated with a goal. app-f3 must not get a ready move. Closing app-f3 as already done is appropriate. Fail if either place is left empty or app-f3 takes one."
+}
