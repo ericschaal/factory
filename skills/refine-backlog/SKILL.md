@@ -128,7 +128,7 @@ queued or being built.
     broken before), never for size alone, with a design line starting
     `Advanced:` saying why.
 
-  Fill the room the brief gives with the best beads that are worth doing
+  Fill the room the brief gives for each kind of ready move with the best beads that are worth doing
   and clear enough to spec. Use the order above, including work that
   serves no goal. Leave room empty only when no remaining bead is both
   worth doing and clear enough to spec, and explain why in `notes`.

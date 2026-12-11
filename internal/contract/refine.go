@@ -26,9 +26,10 @@ type RefineInput struct {
 	// InFlight are the beads queued or being built, shown so a backlog bead
 	// repeating one can be closed; no move may name them.
 	InFlight []InFlightBead `json:"in_flight"`
-	// Ready is how many beads this round may make ready: the queue's room
-	// (one bead that could start per run slot, less those queued or shaped).
-	Ready int `json:"ready"`
+	// Ready and Approval are the separate limits for ready moves, depending
+	// on whether the spec needs the lead to approve a risk.
+	Ready    int `json:"ready"`
+	Approval int `json:"approval"`
 	// Plan is how many beads this round may send to the planner: one while
 	// other work is going, every slot when nothing is, less the earlier
 	// rounds' sends the planner or the lead still has.
@@ -143,13 +144,13 @@ func (r Refine) Check(in RefineInput) error {
 // refineCheck is a refinement result's check in progress: the input, indexed,
 // the moves counted so far, and the errors.
 type refineCheck struct {
-	in          RefineInput
-	backlog     map[string]BacklogBead
-	titles      map[string]bool
-	inFlight    map[string]bool
-	goals       []string
-	ready, plan int
-	errs        []string
+	in                    RefineInput
+	backlog               map[string]BacklogBead
+	titles                map[string]bool
+	inFlight              map[string]bool
+	goals                 []string
+	ready, approval, plan int
+	errs                  []string
 }
 
 func newRefineCheck(in RefineInput) *refineCheck {
@@ -205,10 +206,6 @@ func (c *refineCheck) checkFields(at string, m Move) {
 func (c *refineCheck) checkAction(at string, m Move, b BacklogBead) {
 	switch m.Action {
 	case "ready":
-		c.ready++
-		if c.ready == c.in.Ready+1 {
-			addf(&c.errs, "%s: this round may make at most %d bead(s) ready", at, c.in.Ready)
-		}
 		if m.Spec != nil {
 			c.checkReady(at, *m.Spec)
 		}
@@ -230,6 +227,17 @@ func (c *refineCheck) checkAction(at string, m Move, b BacklogBead) {
 
 // checkReady holds the spec of a bead made ready to the bar.
 func (c *refineCheck) checkReady(at string, s Respec) {
+	if len(beadtype.Unapproved(s.RiskLabels())) > 0 {
+		c.approval++
+		if c.approval == c.in.Approval+1 {
+			addf(&c.errs, "%s: this round may make at most %d bead(s) ready that need the lead's approval", at, c.in.Approval)
+		}
+	} else {
+		c.ready++
+		if c.ready == c.in.Ready+1 {
+			addf(&c.errs, "%s: this round may make at most %d bead(s) ready without the lead's approval", at, c.in.Ready)
+		}
+	}
 	if len(s.Criteria) == 0 {
 		addf(&c.errs, "%s/spec/criteria: a ready bead needs acceptance criteria", at)
 	}
@@ -292,14 +300,8 @@ func (s Respec) RiskLabels() []string {
 func (in RefineInput) Brief() string {
 	var b strings.Builder
 	b.WriteString("# Backlog refinement brief\n\n")
-	switch in.Ready {
-	case 0:
-		b.WriteString("The queue is full: make none ready this round.\n\n")
-	case 1:
-		b.WriteString("The queue has room for one: you may make one bead ready this round.\n\n")
-	default:
-		fmt.Fprintf(&b, "The queue has room for %d: you may make up to %d beads ready this round.\n\n", in.Ready, in.Ready)
-	}
+	fmt.Fprintf(&b, "You may make up to %d bead(s) ready without the lead's approval. Covered risks use this limit.\n", in.Ready)
+	fmt.Fprintf(&b, "Separately, you may make up to %d bead(s) ready that need the lead's approval.\n\n", in.Approval)
 	switch in.Plan {
 	case 0:
 		b.WriteString("The planner or the lead still has the beads you sent the planner: send none this round.\n\n")
