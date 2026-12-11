@@ -1,9 +1,19 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { foldChain, type Chain, type ChainStep } from "./graph";
 
   let { chain, onopen }: { chain: Chain; onopen: (id: string) => void } = $props();
 
   let open = $state(false);
+  let list = $state<HTMLOListElement>();
+
+  // Expanding removes the fold's button, so focus moves on to the first bead
+  // it held.
+  async function expand(first: ChainStep) {
+    open = true;
+    await tick();
+    Array.from(list?.querySelectorAll("button") ?? []).find((b) => b.dataset.id === first.id)?.focus();
+  }
   const steps = $derived([...chain.up, chain.self, ...chain.down]);
   const shown = $derived(open ? steps.map((step) => ({ step })) : foldChain(steps, chain.self));
 </script>
@@ -14,7 +24,7 @@
       <span class="trunc">{s.title}</span>{#if s.state} <span class="relation-tag">{s.state}</span>{/if}
     </span>
   {:else}
-    <button class="step" type="button" onclick={() => onopen(s.id)} title={s.id}>
+    <button class="step" type="button" data-id={s.id} onclick={() => onopen(s.id)} title={s.id}>
       <span class="trunc">{s.title}</span>{#if s.state} <span class="relation-tag">{s.state}</span>{/if}
     </button>
   {/if}
@@ -22,13 +32,13 @@
 
 <section class="chain" aria-label="Chain">
   <span class="label">Chain</span>
-  <ol>
+  <ol bind:this={list}>
     {#each shown as f, i (i)}
       <li>
         {#if "step" in f}
           {@render item(f.step)}
         {:else}
-          <button class="step more" type="button" onclick={() => (open = true)}>{f.more.length} more</button>
+          <button class="step more" type="button" onclick={() => expand(f.more[0])}>{f.more.length} more</button>
         {/if}
       </li>
     {/each}

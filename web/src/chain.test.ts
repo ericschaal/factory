@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Chain as ChainSteps } from "./graph.ts";
 import "./dom.ts";
 
-const { flushSync, mount, unmount } = await import("svelte");
+const { flushSync, mount, tick, unmount } = await import("svelte");
 const { default: Chain } = await import("./Chain.svelte");
 
 const step = (id: string, state = "") => ({ id, title: id.toUpperCase(), state });
@@ -32,12 +32,16 @@ test("Chain lists what it waits on above the bead and what it unlocks below", (t
   assert.deepEqual(opened, ["d"]);
 });
 
-test("Chain folds a long middle behind N more until clicked", (t) => {
+test("Chain folds a long middle behind N more until clicked, then focuses the first bead it held", async (t) => {
   const up = "abcdefghi".split("").map((id) => step(id));
   const target = mountChain(t, { up, self: step("z"), down: [] });
   assert.deepEqual(rows(target), ["A", "B", "C", "4 more", "H", "I", "Z"]);
-  target.querySelector<HTMLButtonElement>("button.more")!.click();
-  flushSync();
+  const more = target.querySelector<HTMLButtonElement>("button.more")!;
+  more.focus();
+  assert.equal(document.activeElement, more);
+  more.click();
+  await tick();
   assert.equal(rows(target).length, 10);
   assert.equal(target.querySelector("button.more"), null);
+  assert.equal((document.activeElement as HTMLElement | null)?.dataset.id, "d");
 });
