@@ -555,3 +555,31 @@ func TestAfterReview(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeAfterReview(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not installed")
+	}
+	for name, c := range map[string]struct {
+		report  string // "" for none
+		want    string
+		wantErr bool
+	}{
+		"report there": {report: "found\n", want: "resumed"},
+		"no report":    {want: NoReviewToResume, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "review-report")
+			if c.report != "" {
+				if err := os.WriteFile(report, []byte(c.report), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := resumeAfterReview(report, "echo", "resumed")
+			out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+			if (err != nil) != c.wantErr || !strings.Contains(string(out), c.want) {
+				t.Errorf("output %q, error %v; want %q, error %v", out, err, c.want, c.wantErr)
+			}
+		})
+	}
+}

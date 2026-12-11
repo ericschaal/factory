@@ -262,11 +262,13 @@ func CloneArgs(s Step, mirror, branch, baseBranch string) ([]string, error) {
 // .claude/ file) as they are on origin's base branch ($1) in place of the head's, and
 // hides the swap from git, so a PR's own review follows the base's rules and
 // sees a clean clone. A rule the base lacks is removed. A file a rule
-// imports by another name is not covered.
+// imports by another name is not covered. origin/HEAD names the base too,
+// since Claude's built-in review reads the root REVIEW.md from there.
 const PinRulesScript = `set -eu
 g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 base="refs/remotes/origin/$1"
 g rev-parse --verify --quiet "$base^{commit}" >/dev/null
+g symbolic-ref refs/remotes/origin/HEAD "$base"
 rules() { g ls-tree -r --name-only "$1" | grep -E '(^|/)(CLAUDE\.md|CLAUDE\.local\.md|AGENTS\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md)$|(^|/)\.claude(/|$)' || true; }
 { rules HEAD; rules "$base"; } | sort -u | while IFS= read -r p; do
   rm -rf -- "$p"
@@ -744,7 +746,7 @@ const ReviewReport = InputDir + "/review-report"
 
 // AfterReview is cmd, run once review, a provider's built-in code review,
 // has left its report in ReviewReport; review's own output goes to the run's
-// log ahead of cmd's. With last set, review prints JSON lines and its report
+// log as it comes, ahead of cmd's. With last set, review prints JSON lines and its report
 // is the last line holding last; without, review writes ReviewReport
 // itself. A report already there, from an earlier start of the run, is
 // kept. A review that fails, or leaves no report, ends the run.
@@ -765,13 +767,28 @@ func afterReview(report string, review []string, last string, cmd ...string) []s
 if [ ! -s "$f" ]; then
   mkdir -p "${f%/*}" || exit
   out="$f.log"
-  ` + strings.Join(quoted, " ") + ` > "$out"
-  rc=$?
-  cat "$out"
-  if [ "$rc" -ne 0 ]; then rm -f "$f"; exit "$rc"; fi
+  { ` + strings.Join(quoted, " ") + `; echo "$?" > "$f.rc"; } | tee "$out"
+  rc=$(cat "$f.rc" 2>/dev/null || echo 1)
+  rm -f "$f.rc"
+  if [ "$rc" -ne 0 ]; then rm -f "$f" "$out"; exit "$rc"; fi
   ` + extract + `  rm -f "$out"
   if [ ! -s "$f" ]; then echo "factory: the built-in review left no report" >&2; exit 1; fi
 fi
+exec "$@"`
+	return append([]string{"sh", "-c", script, "sh"}, cmd...)
+}
+
+// NoReviewToResume is what a resumed review run prints, and ends on, when
+// the built-in review left no report: the session it would resume is the
+// review's own, not the skill's, so there is nothing to resume.
+const NoReviewToResume = "factory: no report from the built-in review, so no skill session to resume"
+
+// ResumeAfterReview is cmd, the resume of a review run, run only when the
+// run's built-in review left its report.
+func ResumeAfterReview(cmd ...string) []string { return resumeAfterReview(ReviewReport, cmd...) }
+
+func resumeAfterReview(report string, cmd ...string) []string {
+	script := `[ -s ` + shQuote(report) + ` ] || { echo ` + shQuote(NoReviewToResume) + ` >&2; exit 1; }
 exec "$@"`
 	return append([]string{"sh", "-c", script, "sh"}, cmd...)
 }

@@ -75,4 +75,7 @@ func TestPinRulesScript(t *testing.T) {
 	if st := git("status", "--porcelain"); strings.TrimSpace(st) != "" {
 		t.Errorf("git status not clean:\n%s", st)
 	}
+	if h := strings.TrimSpace(git("symbolic-ref", "refs/remotes/origin/HEAD")); h != "refs/remotes/origin/main" {
+		t.Errorf("origin/HEAD is %q, want the base branch", h)
+	}
 }

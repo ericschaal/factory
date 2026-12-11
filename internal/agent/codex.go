@@ -154,12 +154,32 @@ func codexCmd(s Spec, prompt, schemaFile string) []string {
 	}
 	cmd = append(cmd, "--", prompt)
 	if reviews(s) {
-		// An ephemeral thread: a run that stops in the review, and leaves its
-		// id in the log, cannot be resumed there and starts over.
-		review := append(codexExec(s), "review", "--ephemeral", "--base", s.Review, "-o", container.ReviewReport)
-		cmd = container.AfterReview(review, "", cmd...)
+		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
+		cmd = container.AfterReview(codexReviewUsage(review), "", cmd...)
 	}
 	return cmd
+}
+
+// reviewUsageEvent is the line the factory writes in a run's log for each
+// thread of Codex's built-in review, with the thread's total: the review
+// runs in a thread of its own, whose turns the JSON output reports with no
+// usage.
+const reviewUsageEvent = "factory.review_usage"
+
+// codexReviewUsage is review, Codex's built-in review, followed by a
+// reviewUsageEvent line for each thread it wrote in CODEX_HOME, taken from
+// the thread's last token count; it ends as review did.
+func codexReviewUsage(review []string) []string {
+	script := `m=$(mktemp) || exit
+"$@"
+rc=$?
+for f in $(find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' -newer "$m" 2>/dev/null); do
+  u=$(grep '"type":"token_count"' "$f" | tail -n 1 | sed -n 's/.*"total_token_usage":\({[^}]*}\).*/\1/p')
+  [ -n "$u" ] && printf '{"type":"` + reviewUsageEvent + `","thread_id":"%s","usage":%s}\n' "${f##*/}" "$u"
+done
+rm -f "$m"
+exit "$rc"`
+	return append([]string{"sh", "-c", script, "sh"}, review...)
 }
 
 // codexExec is codex exec as a container run starts it, before its
@@ -379,9 +399,9 @@ func (c *Codex) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
 // codexEvent is a line of codex exec --json.
 type codexEvent struct {
 	Type     string      `json:"type"`
-	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent
+	ThreadID string      `json:"thread_id,omitempty"` // thread.started, threadTotalEvent, reviewUsageEvent
 	Message  string      `json:"message,omitempty"`   // error
-	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent
+	Usage    *codexUsage `json:"usage,omitempty"`     // turn.completed, threadTotalEvent, reviewUsageEvent
 	Error    *struct {
 		Message string `json:"message"`
 	} `json:"error"` // turn.failed
@@ -570,6 +590,10 @@ func (l *codexLog) event(e codexEvent, r *agentrun.Result) {
 		l.turned, l.since = true, nil
 		if e.Usage != nil {
 			l.usage[l.thread] = *e.Usage
+		}
+	case reviewUsageEvent:
+		if e.Usage != nil {
+			l.usage[e.ThreadID] = *e.Usage
 		}
 	case threadTotalEvent:
 		if _, ok := l.before[e.ThreadID]; !ok && e.Usage != nil {
