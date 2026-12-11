@@ -10,27 +10,20 @@ import (
 )
 
 // A bead's priority is computed, not chosen. Refinement rates each bead it
-// shapes with two facts, its severity and the product brief's goal it
-// serves, and code turns them into a level (Level), writes it as the bead's
-// priority, and recomputes it whenever the facts around it change: the
-// brief's goals are reordered or removed, main turns red or green, or a bead
-// it blocks moves. A bead nobody rated keeps the priority it was filed with.
+// shapes with two facts, whether it is urgent and the product brief's goal it
+// serves, and code turns them, with whether the bead is a bug, into a level
+// (Level), writes it as the bead's priority, and recomputes it whenever the
+// facts around it change: the brief's goals are reordered or removed, main
+// turns red or green, or a bead it blocks moves. A bead nobody rated keeps
+// the priority it was filed with.
 
-// Severity labels: how bad the problem is. A bead carrying one is rated.
+// Urgency labels: whether something is broken or work is blocked right now,
+// with no way around it. A bead carrying one is rated.
 const (
-	SeverityPrefix = "severity:"
-	// SeverityBroken: main or the factory is broken.
-	SeverityBroken = SeverityPrefix + "broken"
-	// SeverityBlocker: it blocks work people rely on now, with no way around.
-	SeverityBlocker = SeverityPrefix + "blocker"
-	// SeverityWorkaround: it costs something now, with a way around it.
-	SeverityWorkaround = SeverityPrefix + "workaround"
-	// SeverityNone: nothing is broken; it is an improvement.
-	SeverityNone = SeverityPrefix + "none"
+	UrgentPrefix = "urgent:"
+	UrgentYes    = UrgentPrefix + "yes"
+	UrgentNo     = UrgentPrefix + "no"
 )
-
-// Severities are the severity names, worst first.
-var Severities = []string{"broken", "blocker", "workaround", "none"}
 
 // GoalPrefix labels the product brief goal a rated bead serves, by the
 // goal's id; a rated bead with none serves no goal.
@@ -39,18 +32,21 @@ const GoalPrefix = beadtype.GoalPrefix
 // PriorityPinned keeps the priority a person set: code does not compute it.
 const PriorityPinned = "priority:pinned"
 
-// Rated reports whether refinement rated b: it carries a severity.
-func Rated(b *beadtype.Bead) bool { return Severity(b) != "" }
+// Rated reports whether refinement rated b: it carries an urgency.
+func Rated(b *beadtype.Bead) bool { return Urgency(b) != "" }
 
-// Severity is b's severity name, "" when it is not rated.
-func Severity(b *beadtype.Bead) string {
+// Urgency is b's urgency, yes or no, "" when it is not rated.
+func Urgency(b *beadtype.Bead) string {
 	for _, l := range b.Labels {
-		if s, ok := strings.CutPrefix(l, SeverityPrefix); ok {
+		if s, ok := strings.CutPrefix(l, UrgentPrefix); ok {
 			return s
 		}
 	}
 	return ""
 }
+
+// Urgent reports whether b is rated urgent.
+func Urgent(b *beadtype.Bead) bool { return b.Has(UrgentYes) }
 
 // GoalOf is the id of the goal b serves, "" for none.
 func GoalOf(b *beadtype.Bead) string {
@@ -131,14 +127,14 @@ func WithoutGoal(brief contract.Brief, id string) (contract.Brief, bool) {
 }
 
 // RatingLabels is the label change that gives b, rated or not, the rating
-// severity and goal ("" for none).
-func RatingLabels(b *beadtype.Bead, severity, goal string) (add, remove []string) {
-	want := []string{SeverityPrefix + severity}
+// urgency (yes or no) and goal ("" for none).
+func RatingLabels(b *beadtype.Bead, urgency, goal string) (add, remove []string) {
+	want := []string{UrgentPrefix + urgency}
 	if goal != "" {
 		want = append(want, GoalPrefix+goal)
 	}
 	for _, l := range b.Labels {
-		if (strings.HasPrefix(l, SeverityPrefix) || strings.HasPrefix(l, GoalPrefix)) && !slices.Contains(want, l) {
+		if (strings.HasPrefix(l, UrgentPrefix) || strings.HasPrefix(l, GoalPrefix)) && !slices.Contains(want, l) {
 			remove = append(remove, l)
 		}
 	}
@@ -158,8 +154,8 @@ func RatingLabels(b *beadtype.Bead, severity, goal string) (add, remove []string
 // tells the review the lead never allowed the risk (beadtype.LeadAllowed),
 // so it is allowed only if the review quotes the new goal, and goes to the
 // lead otherwise.
-func RerateLabels(b *beadtype.Bead, severity, goal string) (add, remove []string) {
-	add, remove = RatingLabels(b, severity, goal)
+func RerateLabels(b *beadtype.Bead, urgency, goal string) (add, remove []string) {
+	add, remove = RatingLabels(b, urgency, goal)
 	if GoalOf(b) != goal && b.Stage() == "" {
 		for _, r := range beadtype.GoalCovered(b.Labels) {
 			remove = append(remove, beadtype.CoveredLabel(r))
@@ -176,20 +172,19 @@ func Computed(b *beadtype.Bead) bool { return Rated(b) && !b.Has(PriorityPinned)
 // focus first.
 type Goals []string
 
-// Level is the priority severity and goal give a bead, before what it
-// blocks: P0 broken while main is red, P1 broken or a blocker, P2 the focus
-// goal, P3 another goal or a cost with a way around it, P4 the rest. A goal
-// no longer in the brief counts as none. Broken needs a check to confirm it
-// for P0: today that is main's CI being red.
-func Level(severity, goal string, goals Goals, mainRed bool) int {
+// Level is the priority a bead's rating gives it, before what it blocks: P0
+// urgent while main is red, P1 urgent, P2 the focus goal, P3 another goal or
+// a bug, P4 the rest. A goal no longer in the brief counts as none. Urgent
+// needs a check to confirm it for P0: today that is main's CI being red.
+func Level(urgent, bug bool, goal string, goals Goals, mainRed bool) int {
 	switch {
-	case severity == "broken" && mainRed:
+	case urgent && mainRed:
 		return 0
-	case severity == "broken" || severity == "blocker":
+	case urgent:
 		return 1
 	case goal != "" && len(goals) > 0 && goals[0] == goal:
 		return 2
-	case goal != "" && slices.Contains(goals, goal) || severity == "workaround":
+	case goal != "" && slices.Contains(goals, goal) || bug:
 		return 3
 	}
 	return 4
@@ -216,7 +211,7 @@ func Levels(all []beadtype.Bead, goals Goals, mainRed bool) map[string]int {
 		if p, ok := byID[b.Parent]; goal == "" && ok && p.Type == "epic" {
 			goal = GoalOf(p)
 		}
-		level[id] = Level(Severity(b), goal, goals, mainRed)
+		level[id] = Level(Urgent(b), b.Type == "bug", goal, goals, mainRed)
 	}
 	// Each open bead passes its level to the beads it waits on, until
 	// nothing improves: levels only go down, so a cycle ends too.

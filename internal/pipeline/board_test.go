@@ -514,8 +514,8 @@ func TestBoardGoal(t *testing.T) {
 		labels []string
 		want   string
 	}{
-		{"rated with a goal", []string{"severity:cost", GoalPrefix + "faster-builds"}, "faster-builds"},
-		{"rated with no goal", []string{"severity:cost"}, ""},
+		{"rated with a goal", []string{UrgentNo, GoalPrefix + "faster-builds"}, "faster-builds"},
+		{"rated with no goal", []string{UrgentNo}, ""},
 		{"not rated", nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -148,7 +148,7 @@ func TestRefineCheckCovered(t *testing.T) {
 		Product: Brief{Goals: []Goal{{ID: "sound-code", Goal: "Restructure code that fights its model.", Done: "d"}, {ID: "fast-board", Goal: "Make the board fast.", Done: "d"}}}}
 	spec := func(goal string, risks Risks, covered CoveredRisks) *Respec {
 		return &Respec{Title: "t", Description: "d", Criteria: []string{"c"}, Design: "Out of scope: x", Size: "s",
-			Rating: Rating{Severity: "none", Goal: goal}, Risks: risks, Covered: covered}
+			Rating: Rating{Urgent: "no", Goal: goal}, Risks: risks, Covered: covered}
 	}
 	cases := []struct {
 		name string
