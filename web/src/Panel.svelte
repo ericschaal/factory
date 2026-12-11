@@ -234,6 +234,16 @@
 
   // The panel is keyed by its bead, so it mounts again for each one opened.
   let closer = $state<HTMLButtonElement>();
+  let detailRetry = $state<HTMLButtonElement>();
+  const cardProgressId = $props.id();
+
+  function confirmationReturn(what: "drop" | "deny") {
+    const opener = what === "deny" ? denyButton : dropButton;
+    if (opener && !opener.disabled) return opener;
+    if (detailRetry && !detailRetry.disabled) return detailRetry;
+    return closer;
+  }
+
   onMount(() => closer?.focus());
 
   function keydown(e: KeyboardEvent) {
@@ -266,7 +276,7 @@
     error={refused}
     onconfirm={() => act(what, () => drop(repo, bead))}
     oncancel={() => { confirming = null; refused = ""; }}
-    opener={() => what === "deny" ? denyButton : dropButton}
+    opener={() => confirmationReturn(what)}
   />
 {/snippet}
 
@@ -339,13 +349,13 @@
   </div>
 {/snippet}
 
-<p class="sr" role="status">{cardProgress}</p>
+<p id={cardProgressId} class="sr" role="status">{cardProgress}</p>
 <aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
       {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
     </span>
-    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close">✕</Button>
+    <Button variant="quiet" class="close" bind:element={closer} onclick={onclose} aria-label="Close" aria-describedby={cardProgress ? cardProgressId : undefined}>✕</Button>
   </div>
 
   {#if cardPending}
@@ -371,7 +381,7 @@
   {#if failed}
     <div class="read-error bad">
       <span role="alert">Could not read {id}: {failed}</span>
-      <button class="is-secondary" type="button" disabled={busy || reading} onclick={read}>Retry</button>
+      <button class="is-secondary" type="button" bind:this={detailRetry} disabled={busy || reading} onclick={read}>Retry</button>
     </div>
   {/if}
 

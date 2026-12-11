@@ -8,7 +8,7 @@ const { flushSync, mount, unmount } = await import("svelte");
 const { fromStore, writable } = await import("svelte/store");
 const { default: Panel } = await import("./Panel.svelte");
 
-async function openPanel(t: TestContext, fields: Partial<Detail>, initialRead?: Promise<Response>) {
+async function openPanel(t: TestContext, fields: Partial<Detail>, initialRead?: Promise<Response>, initialMark?: Mark) {
   const detail: Detail = {
     id: "b-1", title: "Bead", type: "task", priority: 2,
     column: "needs-you", updated: "", hash: "h1", ...fields,
@@ -23,7 +23,7 @@ async function openPanel(t: TestContext, fields: Partial<Detail>, initialRead?: 
   });
   const target = document.createElement("div");
   document.body.append(target);
-  const mark = writable<Mark | undefined>();
+  const mark = writable(initialMark);
   const current = fromStore(mark);
   const noop = () => {};
   const component = mount(Panel, {
@@ -63,6 +63,18 @@ async function settle() {
   await new Promise<void>((resolve) => setImmediate(resolve));
   flushSync();
 }
+
+test("Close describes a card move already in progress when the panel opens", async (t) => {
+  const panel = await openPanel(t, { ready: true }, undefined, { act: "approve" });
+  const close = panel.button("✕");
+  assert.equal(document.activeElement, close);
+  const status = panel.announcement();
+  assert.ok(status?.id);
+  assert.equal(close.getAttribute("aria-describedby"), status.id);
+  assert.equal(status.textContent, "Approving…");
+  panel.setMark({ refused: "It changed" });
+  assert.equal(close.hasAttribute("aria-describedby"), false);
+});
 
 test("starting and refusing a card move does not restart the initial detail read", async (t) => {
   const initial = Promise.withResolvers<Response>();
@@ -168,5 +180,21 @@ for (const method of ["Keep it", "Escape"]) {
     assert.equal(panel.confirmation(), null);
     assert.equal(panel.button("Drop this bead").disabled, true);
     assert.equal(panel.button("Retry").disabled, false);
+    await settle();
+    assert.equal(document.activeElement === panel.button("Retry"), true);
   });
 }
+
+test("dismissing a drop confirmation during its reread focuses Close", async (t) => {
+  const panel = await openPanel(t, { ready: true });
+  flushSync(() => panel.button("Drop this bead").click());
+  const reread = Promise.withResolvers<Response>();
+  panel.respondWith(() => reread.promise);
+  panel.setMark({ act: "drop" });
+  panel.setMark(undefined);
+  flushSync(() => panel.button("Keep it").click());
+  await settle();
+  assert.equal(document.activeElement === panel.button("✕"), true);
+  reread.resolve(Response.json(panel.detail));
+  await settle();
+});
