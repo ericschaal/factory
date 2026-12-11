@@ -27,8 +27,11 @@ type ImplementInput struct {
 	Failed []CIFailed `json:"failed,omitempty"`
 	Merge  string     `json:"merge,omitempty"` // "", "clean" or "conflicts"
 	Answer string     `json:"answer,omitempty"`
-	Test   string     `json:"test"` // the repo's test command
-	Rules  string     `json:"rules,omitempty"`
+	// Answers are all the lead's answers since the bead was queued, oldest
+	// first.
+	Answers []LeadAnswer `json:"answers,omitempty"`
+	Test    string       `json:"test"` // the repo's test command
+	Rules   string       `json:"rules,omitempty"`
 	// HandUp: the run may hand the bead up to the advanced models.
 	HandUp bool `json:"hand_up,omitempty"`
 	// HandedUp is why the run before handed the bead up to this run's models.
@@ -490,6 +493,7 @@ func (in ImplementInput) briefNotes(b *strings.Builder) {
 	if a := strings.TrimSpace(in.Answer); a != "" {
 		fmt.Fprintf(b, "\n## The lead's answer\n\nIt overrides your own reading of the bead.\n\n%s\n", a)
 	}
+	briefAnswers(b, in.Answers)
 	if r := strings.TrimSpace(in.Rules); r != "" {
 		fmt.Fprintf(b, "\n## AGENTS.md\n\n%s\n", r)
 	}

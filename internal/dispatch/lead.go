@@ -13,6 +13,7 @@ import (
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/config"
+	"github.com/ericschaal/factory/internal/contract"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/notify"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -500,4 +501,18 @@ func renderStatus(w *strings.Builder, st pipeline.RepoStatus, holders map[string
 	if st.Unplanned > 0 {
 		fmt.Fprintf(w, "  %d bead(s) with no stage, waiting for planning\n", st.Unplanned)
 	}
+}
+
+// answers are the lead's answers on bead id since it was last queued,
+// oldest first, from its event log and comments (pipeline.AnswerHistory).
+func (r *Repo) answers(ctx context.Context, id string) ([]contract.LeadAnswer, error) {
+	evs, err := events.ReadBead(events.Path(r.Path), id)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := r.BD.Comments(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return pipeline.AnswerHistory(evs, notes), nil
 }

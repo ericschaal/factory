@@ -102,6 +102,10 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 	if err != nil {
 		return nil, nil, err
 	}
+	answers, err := r.answers(ctx, b.ID)
+	if err != nil {
+		return nil, nil, err
+	}
 	d.mu.Lock()
 	mainRed := slices.Clone(d.mainFailed[r.Name])
 	d.mu.Unlock()
@@ -109,7 +113,7 @@ func (d *Dispatcher) prepareImplement(ctx context.Context, lr *liveRun, s pipeli
 		Bead:     contract.Bead{ID: b.ID, Title: b.Title, Type: b.Type, Description: b.Description, Design: b.Design},
 		Criteria: contract.ParseCriteria(b.AcceptanceCriteria),
 		Mode:     lr.start.Mode, Branch: branch, Base: base, Worktree: d.Workspace.RepoDir(beadWS(r, b.ID)),
-		Answer: s.Answer, Test: r.Config().Test, Rules: rules,
+		Answer: s.Answer, Answers: answers, Test: r.Config().Test, Rules: rules,
 		HandUp: pipeline.CanHandUp(b, r.Config().Models, lr.start.Model), HandedUp: s.HandedUp,
 		StoppedModel: stoppedModel, Start: start, Limit: d.Timeout,
 		MainRed: mainRed, Known: pipeline.KnownBroken(notClosed, b.ID),
