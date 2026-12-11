@@ -86,7 +86,7 @@ test("closing or switching away aborts the panel's read, and the next panel load
   assert.equal(document.querySelector("aside"), null);
 });
 
-test("a newer read aborts the old one, whose late answer changes nothing", async (t) => {
+test("a newer read aborts the old one, whose abort changes nothing", async (t) => {
   const { reads } = fakeFetch(t);
   const { h } = harness(t);
 
@@ -111,10 +111,33 @@ test("a newer read aborts the old one, whose late answer changes nothing", async
   assert.equal(alert(), "");
   assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "true");
 
-  // An answer the old read got anyway is not shown.
-  old.answer(Response.json(detail("a", { description: "Stale words" })));
+  reads()[1].answer(Response.json(detail("a", { hash: "h2", description: "Fresh words" })));
+  await settle();
+  assert.match(text(), /Fresh words/);
+  assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "false");
+});
+
+test("a superseded read whose body arrives anyway changes nothing", async (t) => {
+  const { reads } = fakeFetch(t);
+  const { h } = harness(t);
+
+  h.open("a", entry("a"));
+  flushSync();
+  // The old read has its response and is reading the body when it is superseded.
+  let body!: (d: Detail) => void;
+  const late = new Promise<Detail>((resolve) => (body = resolve));
+  reads()[0].answer({ ok: true, json: () => late } as unknown as Response);
+  await settle();
+
+  h.refresh(entry("a", { updated: "2026-12-08T11:00:00Z", seen: "h2" }));
+  flushSync();
+  assert.equal(reads().length, 2);
+  assert.equal(reads()[0].signal?.aborted, true);
+
+  body(detail("a", { description: "Stale words" }));
   await settle();
   assert.doesNotMatch(text(), /Stale words/);
+  assert.equal(alert(), "");
   assert.equal(document.querySelector("aside")?.getAttribute("aria-busy"), "true");
 
   reads()[1].answer(Response.json(detail("a", { hash: "h2", description: "Fresh words" })));
