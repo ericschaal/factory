@@ -313,7 +313,7 @@ func (p *preparedEval) replay(t *testing.T) string {
 	}
 	tools := []string{"Read", "Grep", "Glob"}
 	spec := agent.Spec{
-		Dir: dir, Model: p.model, Skill: p.c.Skill, Prompt: p.sk.mode + filepath.Join(dir, "brief.md"),
+		Dir: dir, Model: p.model, Effort: agentrun.Effort(p.pinned), Skill: p.c.Skill, Prompt: p.sk.mode + filepath.Join(dir, "brief.md"),
 		JSONSchema: p.sk.schema, MaxTurns: evalMaxTurns, AddDirs: []string{p.pluginDir}, PluginDir: p.pluginDir,
 		Confined: true, Tools: tools, AllowedTools: tools, SystemPrompt: p.sys,
 		LogPath: filepath.Join(t.TempDir(), "run.log"),

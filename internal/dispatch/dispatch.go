@@ -660,7 +660,7 @@ func (d *Dispatcher) start(ctx context.Context, model string, spec agent.Spec) (
 	if err != nil {
 		return nil, err
 	}
-	spec.Model = id
+	spec.Model, spec.Effort = id, agentrun.Effort(model)
 	return b.Start(ctx, spec)
 }
 

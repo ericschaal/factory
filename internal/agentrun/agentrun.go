@@ -10,15 +10,39 @@ import (
 	"time"
 )
 
-// Split reads a pinned model id, <provider>:<model> such as
-// "claude:claude-opus-5-5", into its provider and the provider's own model id.
-// An id with no provider gives provider "".
+// Split reads a pinned model id, <provider>:<model>[@<effort>] such as
+// "claude:claude-opus-5-5" or "codex:gpt-6.2-sol@high", into its provider and
+// the provider's own model id, without the effort (see Effort). An id with no
+// provider gives provider "".
 func Split(id string) (provider, model string) {
+	id, _, _ = strings.Cut(id, "@")
 	provider, model, ok := strings.Cut(id, ":")
 	if !ok {
 		return "", id
 	}
 	return provider, model
+}
+
+// Effort is the reasoning effort a pinned model id asks for after its "@",
+// such as "high" in "codex:gpt-6.2-sol@high"; "" for the provider's default.
+func Effort(id string) string {
+	_, effort, _ := strings.Cut(id, "@")
+	return effort
+}
+
+// Efforts are the effort levels each provider's command line takes. A
+// provider not listed takes none.
+var Efforts = map[string][]string{
+	"claude": {"low", "medium", "high", "xhigh", "max"},
+	"codex":  {"minimal", "low", "medium", "high", "xhigh"},
+}
+
+// SameModel reports whether pinned ids a and b name the same model of the
+// same provider, whatever effort each asks for.
+func SameModel(a, b string) bool {
+	pa, ma := Split(a)
+	pb, mb := Split(b)
+	return pa == pb && ma == mb
 }
 
 // Result is how a run ended.

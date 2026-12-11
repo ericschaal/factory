@@ -111,3 +111,22 @@ func TestLimited(t *testing.T) {
 		})
 	}
 }
+
+// A quota limit holds a model whatever effort either id asks for, and no
+// other model of the provider outside the quota.
+func TestPausedByEffort(t *testing.T) {
+	until := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	paused := map[string]config.Limit{"codex:weekly": {Until: until, Model: "codex:gpt-6.2-sol@high"}}
+	for _, c := range []struct{ model, want string }{
+		{"codex:gpt-6.2-sol@high", "codex:weekly"},
+		{"codex:gpt-6.2-sol", "codex:weekly"},
+		{"codex:gpt-6.2-sol@low", "codex:weekly"},
+		{"codex:gpt-6.2-astra@high", ""},
+	} {
+		t.Run(c.model, func(t *testing.T) {
+			if got := PausedBy(paused, c.model); got != c.want {
+				t.Errorf("PausedBy(%q) = %q, want %q", c.model, got, c.want)
+			}
+		})
+	}
+}

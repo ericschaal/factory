@@ -152,7 +152,9 @@ func ownerCommand(backends map[string]agent.Backend, id string, s func(model str
 	if !ok {
 		return nil, fmt.Errorf("models.plan is %q, and this build has no %q provider", id, provider)
 	}
-	cmd, err := be.Interactive(s(model))
+	spec := s(model)
+	spec.Effort = agentrun.Effort(id)
+	cmd, err := be.Interactive(spec)
 	if errors.Is(err, errors.ErrUnsupported) {
 		return nil, fmt.Errorf("models.plan is %q, and %s has no interactive session for factory plan; set models.plan to a model of a provider that has one", id, provider)
 	}

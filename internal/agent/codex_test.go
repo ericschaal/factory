@@ -44,6 +44,25 @@ func TestCodexArgs(t *testing.T) {
 	}
 }
 
+func TestCodexEffort(t *testing.T) {
+	want := []string{"-c", `model_reasoning_effort="high"`}
+	s := Spec{Dir: "/w/wt", Model: "gpt-6.2-sol", Effort: "high"}
+	for name, args := range map[string][]string{
+		"host":      (&Codex{}).Args(s, "go", ""),
+		"container": codexCmd(s, "go", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := slices.Index(args, want[1])
+			if i < 1 || args[i-1] != want[0] {
+				t.Errorf("want %q in %q", want, args)
+			}
+		})
+	}
+	if args := (&Codex{}).Args(Spec{Model: "gpt-6.2-sol"}, "go", ""); slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "model_reasoning_effort") }) {
+		t.Errorf("no effort asked, but got %q", args)
+	}
+}
+
 // fakeCodex writes a codex that prints its environment's policy on stderr,
 // checks that its stdin is at its end at once, and replays the
 // fixture named by FAKE_CODEX (typed.jsonl by default), exiting 1 for a
