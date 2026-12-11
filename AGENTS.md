@@ -37,6 +37,5 @@ agents run (`skills/`, `shared/`). How it fits together is in
 - Helpers call `t.Helper()`; use `t.TempDir()` and `t.Setenv()` rather than
   creating and cleaning up by hand.
 - Fixtures go in a `testdata/` directory.
-- Compare with the standard library; no third-party assertion packages.
 - A test that needs an external tool (`bd`, `git`) checks for it with
   `exec.LookPath` and calls `t.Skip` when it is missing.
