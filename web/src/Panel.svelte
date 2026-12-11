@@ -10,7 +10,7 @@
   import { inTextField } from "./search";
   import { escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, queueCopy, rereads, shown } from "./panel";
   import type { Act, Step } from "./pending";
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
   let {
@@ -49,39 +49,53 @@
   let commentsState = $state<"loading" | "loaded" | "failed">("loading");
   const history = $derived(mergedHistory ?? d?.history ?? []);
 
-  async function readComments(n: number) {
+  let request: AbortController | undefined;
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+    request?.abort();
+  });
+
+  async function readComments(signal: AbortSignal) {
+    commentsState = "loading";
     try {
-      const entries = await comments(repo, id);
-      if (n !== shownRead) return;
+      const entries = await comments(repo, id, signal);
+      if (signal.aborted) return;
       mergedHistory = entries;
       commentsState = "loaded";
     } catch {
-      if (n === shownRead) commentsState = "failed";
+      if (!signal.aborted) commentsState = "failed";
     }
   }
 
-  let reads = 0;
-  let shownRead = 0;
+  function retryComments() {
+    if (request && !reading && commentsState === "failed") void readComments(request.signal);
+  }
+
   async function read() {
-    const n = ++reads;
+    if (closed) return;
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
     reading = true;
     if (!d) failed = "";
     try {
-      const x = await bead(repo, id);
-      if (n < shownRead) return;
-      shownRead = n;
+      const x = await bead(repo, id, signal);
+      if (signal.aborted) return;
       // The bead changed under the lead's picks: they were for what it was.
       if (d && (x.hash !== d.hash || x.question?.id !== d.question?.id)) reset();
       d = x;
       failed = "";
       mergedHistory = null;
-      commentsState = "loading";
       // Wait for details before issuing another bd read against embedded Dolt.
-      void readComments(n);
+      void readComments(signal);
     } catch (e) {
-      if (n === reads) failed = String(e);
+      if (!signal.aborted) {
+        failed = String(e);
+        if (commentsState === "loading") commentsState = "failed";
+      }
     } finally {
-      if (n === reads) reading = false;
+      if (!signal.aborted) reading = false;
     }
   }
 
@@ -472,6 +486,7 @@
           <p>Loading comments…</p>
         {:else if commentsState === "failed"}
           <p class="bad">Could not load comments.</p>
+          <Button variant="secondary" disabled={reading} onclick={retryComments}>Retry comments</Button>
         {/if}
         <ol class="history">
           {#each history as e, i (i)}

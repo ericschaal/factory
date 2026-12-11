@@ -129,12 +129,12 @@ export async function board(): Promise<View> {
   return r.json();
 }
 
-export const bead = (repo: string, id: string) => readBead<Detail>("/api/bead", repo, id);
-export const comments = (repo: string, id: string) => readBead<Entry[]>("/api/bead/comments", repo, id);
+export const bead = (repo: string, id: string, signal: AbortSignal) => readBead<Detail>("/api/bead", repo, id, signal);
+export const comments = (repo: string, id: string, signal: AbortSignal) => readBead<Entry[]>("/api/bead/comments", repo, id, signal);
 
-async function readBead<T>(path: string, repo: string, id: string): Promise<T> {
+async function readBead<T>(path: string, repo: string, id: string, signal: AbortSignal): Promise<T> {
   const q = new URLSearchParams({ repo, id });
-  const r = await fetch(`${path}?${q}`, { headers: { "X-Factory-Key": key } });
+  const r = await fetch(`${path}?${q}`, { headers: { "X-Factory-Key": key }, signal });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
     try {
