@@ -252,7 +252,7 @@ func TestE2EBoardDeps(t *testing.T) {
 	board := BoardRepo(h.r)
 	file := func(title string, prio int, deps ...string) string {
 		t.Helper()
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 			Title: title, Type: "task", Description: "why", Acceptance: "- [ ] ok",
 			Design: "x.go. Out of scope: y.", Priority: prio, Labels: []string{beads.Ready, "size:s"}, Deps: deps,
 		})
@@ -419,7 +419,7 @@ func TestE2EDropSeen(t *testing.T) {
 	board := BoardRepo(h.r)
 	fileDeferred := func(title string) string {
 		t.Helper()
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 			Title: title, Type: "task", Description: "follow-up", Status: beads.StatusDeferred, Priority: 3,
 		})
 		if err != nil {
@@ -465,7 +465,7 @@ func TestE2EDropSeen(t *testing.T) {
 func TestE2EBoardLaterThenQueue(t *testing.T) {
 	h := newHarness(t, 0, false)
 	board := BoardRepo(h.r)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Risky", Type: "task", Description: "why", Acceptance: "- [ ] ok",
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Risky", Type: "task", Description: "why", Acceptance: "- [ ] ok",
 		Design: "x.go. Out of scope: y.", Priority: 2, Labels: []string{beads.Ready, "size:s", pipeline.Refined, beadtype.RiskLabel("security")}})
 	if err != nil {
 		t.Fatal(err)
@@ -793,7 +793,7 @@ esac
 // every field pipeline.Hash, pipeline.QueueStage and pipeline.LoadState read.
 func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	h := newHarness(t, 0, false)
-	readyID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+	readyID, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Ready task", Type: "task", Description: "full description",
 		Acceptance: "- [ ] works", Design: "board.go. Out of scope: caching.",
 		Priority: 2, Labels: []string{beads.Ready, pipeline.Refined, "size:s"},
@@ -801,14 +801,14 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shortID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+	shortID, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Short bug", Type: "bug", Description: "no repro steps",
 		Design: "board.go", Priority: 1, Labels: []string{beads.Ready, pipeline.Refined},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+	stateID, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Bead with state", Type: "task", Description: "has metadata",
 		Acceptance: "- [ ] ok", Design: "x.go. Out of scope: y.",
 		Priority: 2, Labels: []string{beads.Ready, "size:m"},
@@ -821,7 +821,7 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	parkedID, err := h.bd.File(h.ctx, "eric", beads.Spec{
+	parkedID, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Parked bead", Type: "task", Description: "parked description",
 		Design: "design text", Status: beads.StatusDeferred, Priority: 3,
 	})
@@ -862,7 +862,7 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 	}
 }
 
-func TestBoardBeadFailsWithAnyRead(t *testing.T) {
+func TestBoardBeadReadFailures(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	// Fake bd: the call named in $FAIL exits 1.
@@ -874,7 +874,7 @@ case "$call" in
   list) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   children) echo '[{"id":"b-2","title":"Child","issue_type":"task","status":"closed","parent":"b-1","priority":2,"updated_at":"2026-12-08T08:00:00Z"}]' ;;
   show) echo '[{"id":"b-1","title":"First","issue_type":"task","status":"open","priority":2,"created_at":"2026-12-08T08:00:00Z","updated_at":"2026-12-08T08:00:00Z"}]' ;;
-  comments) exec sleep 60 ;;
+  comments) if [ "$FAIL" = "block comments" ]; then exec sleep 60; fi; echo '[]' ;;
   *) exit 1 ;;
 esac
 `
@@ -885,7 +885,7 @@ esac
 	r := BoardRepo(repo)
 
 	t.Run("panel responds with comments blocked", func(t *testing.T) {
-		t.Setenv("FAIL", "")
+		t.Setenv("FAIL", "block comments")
 		if err := repo.Log.Add(events.Event{Bead: "b-1", Event: events.CIFailed}); err != nil {
 			t.Fatal(err)
 		}
@@ -927,6 +927,28 @@ esac
 			}
 		})
 	}
+	t.Run("panel responds with journal unreadable", func(t *testing.T) {
+		t.Setenv("FAIL", "")
+		journalDir := t.TempDir()
+		if err := os.MkdirAll(events.Path(journalDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		r := BoardRepo(&Repo{Path: journalDir, BD: repo.BD, Log: events.Open(journalDir, "app")})
+		if _, err := r.Comments(t.Context(), "b-1"); err == nil {
+			t.Error("comments succeeded with unreadable journal")
+		}
+		d, err := r.Bead(t.Context(), "b-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Column != pipeline.ColShaping || d.Title != "First" || !d.CanQueue {
+			t.Errorf("detail = %+v", d)
+		}
+		if len(d.History) != 0 || !d.PlannerSince.IsZero() {
+			t.Errorf("history = %v, planner since = %v", d.History, d.PlannerSince)
+		}
+	})
 }
 
 func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
@@ -934,7 +956,7 @@ func TestE2EBoardBeadMatchesFullRead(t *testing.T) {
 	board := BoardRepo(h.r)
 	file := func(title, typ, parent string, deps ...string) string {
 		t.Helper()
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 			Title: title, Type: typ, Description: "why", Acceptance: "- [ ] ok",
 			Design: "x.go. Out of scope: y.", Priority: 2, Parent: parent, Deps: deps,
 		})
@@ -1099,7 +1121,7 @@ func TestE2EBoardBeadChildrenIgnoreListLimit(t *testing.T) {
 	h := newHarness(t, 1, false)
 	file := func(title, typ, parent string) string {
 		t.Helper()
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 			Title: title, Type: typ, Description: "why", Acceptance: "- [ ] ok",
 			Design: "x.go. Out of scope: y.", Priority: 2, Parent: parent,
 		})
@@ -1254,7 +1276,7 @@ func BenchmarkBoardBead(b *testing.B) {
 func TestE2EBoardLaterOnHeldBacklogBead(t *testing.T) {
 	h := newHarness(t, 0, false)
 	board := BoardRepo(h.r)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: "Held in the Backlog", Type: "task", Description: "why", Priority: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

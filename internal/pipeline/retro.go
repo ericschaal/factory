@@ -25,8 +25,6 @@ const (
 	RetroEvery = 24 * time.Hour
 	// RetroWindow is how far back the retro reads: enough to see a pattern.
 	RetroWindow = 7 * 24 * time.Hour
-	// RetroLabel marks the retro's beads.
-	RetroLabel = "retro"
 	// RetroCostly is what a bead must cost in the window to count as friction
 	// on cost alone.
 	RetroCostly = 5.0
@@ -303,8 +301,8 @@ func RetroComments(b beadtype.Bead, now time.Time) bool {
 	return b.Status != beadtype.StatusClosed || now.Sub(b.ClosedAt) < RetroWindow
 }
 
-// RetroBeads reads the retro's beads from the beads labelled RetroLabel and
-// the comments read for them, by bead id: each one's key and newest marker,
+// RetroBeads reads the markers in retro beads and their comments. It returns
+// each bead's key and newest marker,
 // and the newest marker of all, when the last retro ran. Only markers in the
 // description or in comments by ActorRetro count; a bead with none was
 // labelled by hand.
@@ -424,10 +422,6 @@ type RetroAnswer struct {
 // RetroSchema is the JSON Schema the retro's answer must match.
 var RetroSchema = schema.For[RetroAnswer]()
 
-// ActorRetro files the retro's beads and comments, so the next retro finds
-// its own markers and refinement may close the beads as the factory's own.
-const ActorRetro = "factory-retro"
-
 // RetroAction is a finding the dispatcher files: a new bead when Bead is
 // "", else a comment on it. Body ends with the marker. A comment is written
 // by code, not the model: the new items the bead does not name yet, so it
@@ -444,7 +438,7 @@ type RetroAction struct {
 // Spec is the new bead an action files: an unready task in the backlog,
 // for refinement to shape.
 func (a RetroAction) Spec() beadtype.Spec {
-	s := beadtype.Spec{Title: a.Title, Type: "task", Priority: 3, Description: a.Body, Labels: []string{RetroLabel}}
+	s := beadtype.Spec{Source: beadtype.Retro, Title: a.Title, Type: "task", Priority: 3, Description: a.Body}
 	if a.Related != "" {
 		s.Deps = []string{"related:" + a.Related}
 	}

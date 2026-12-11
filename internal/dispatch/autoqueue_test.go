@@ -130,7 +130,7 @@ func TestE2EQueueBeforeShaped(t *testing.T) {
 	board := BoardRepo(h.r)
 	file := func(title string) string {
 		t.Helper()
-		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Title: title, Type: "task", Description: "why", Priority: 2})
+		id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned, Title: title, Type: "task", Description: "why", Priority: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +218,7 @@ func TestE2EQueueBeforeShaped(t *testing.T) {
 // and refinement can shape it again.
 func TestE2EQueueBelowBarLaterBead(t *testing.T) {
 	h := newHarness(t, 0, false)
-	id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{Source: beadtype.Planned,
 		Title: "Short spec", Type: "task", Description: "why", Priority: 2,
 		Acceptance: "- [ ] ok", Design: "x.go.", // missing Out of scope and size:*
 		Labels: []string{beads.Ready, pipeline.Refined, beadtype.RiskLabel("security"), beadtype.ApprovedLabel("security")},

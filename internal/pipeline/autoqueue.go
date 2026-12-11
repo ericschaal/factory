@@ -103,20 +103,39 @@ func notClosed(all []beadtype.Bead) map[string]bool {
 	return open
 }
 
+// QueuePolicy sets the room for automatic admission and refinement.
+type QueuePolicy struct {
+	Slots          int
+	PathScheduling bool
+}
+
+func (q QueuePolicy) holders(all []beadtype.Bead) map[string]string {
+	if !q.PathScheduling {
+		return nil
+	}
+	return WorkHolders(all)
+}
+
+func heldForAdmission(b *beadtype.Bead, holders map[string]string) bool {
+	return len(holders) > 0 && workWait(b, holders, true).Holder != ""
+}
+
 // QueueRoom is how many beads refinement may make ready now: the repo's run
 // slots, less the beads in the queue that could start and the shaped beads
 // with no risk left for the lead to approve. A bead that waits on another
 // does not count. A shaped bead joining the queue leaves it as it was; a
 // start frees one.
-func QueueRoom(all []beadtype.Bead, slots int) int {
+func QueueRoom(all []beadtype.Bead, q QueuePolicy) int {
 	open, n := notClosed(all), 0
+	holders := q.holders(all)
 	for i := range all {
 		b := &all[i]
-		if queued(b, open) || Shaped(b) && len(beadtype.Unapproved(b.Labels)) == 0 && !waitsOnOpen(b, open) {
+		ready := Shaped(b) && len(beadtype.Unapproved(b.Labels)) == 0 && !waitsOnOpen(b, open)
+		if (queued(b, open) || ready) && !heldForAdmission(b, holders) {
 			n++
 		}
 	}
-	return max(0, slots-n)
+	return max(0, q.Slots-n)
 }
 
 // ApprovalRoom is how many more beads refinement may shape to wait for the

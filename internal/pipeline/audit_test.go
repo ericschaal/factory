@@ -87,6 +87,10 @@ func TestAuditDue(t *testing.T) {
 		{"no free slot", with(func(n *AuditNow) { n.FreeSlot = false }), nil, false},
 		{"a planning round holds the repo", with(func(n *AuditNow) { n.Planning = true }), nil, false},
 		{"failed within the hour", with(func(n *AuditNow) { n.Last.OK, n.Last.Started = false, now.Add(-AuditRetry+time.Minute) }), nil, false},
+		{"forced with few merges", with(func(n *AuditNow) { n.Forced, n.Last.Merged = true, many(1, "m") }), nil, true},
+		{"forced while paused", with(func(n *AuditNow) { n.Forced, n.Paused, n.Last.Merged = true, true, nil }), nil, false},
+		{"forced with one of its beads open", with(func(n *AuditNow) { n.Forced, n.Last.Merged = true, nil }), []beadtype.Bead{{ID: "own-1", Status: beadtype.StatusOpen}}, false},
+		{"unforced with few merges", with(func(n *AuditNow) { n.Last.Merged = many(1, "m") }), nil, false},
 		{"failed an hour ago", with(func(n *AuditNow) { n.Last.OK, n.Last.Started = false, now.Add(-AuditRetry) }), nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -123,7 +127,7 @@ func TestPlanAudit(t *testing.T) {
 			var titles []string
 			for _, s := range specs {
 				titles = append(titles, s.Title)
-				if !slices.Equal(s.Labels, []string{AuditLabel}) || s.Status != "" {
+				if s.Source != beadtype.Audit || s.Status != "" {
 					t.Errorf("%q: labels %v status %q, want an unready bead labelled %s", s.Title, s.Labels, s.Status, AuditLabel)
 				}
 				if !strings.Contains(s.Description, "- a.go:3 dead") || !strings.HasSuffix(s.Description, "Audited: old..new") || strings.Contains(s.Description, "@eric") {

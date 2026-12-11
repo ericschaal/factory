@@ -34,6 +34,6 @@
 {#if opened}
   {@const o = opened}
   {#key o.id}
-    <Panel {repo} id={o.id} onBoard={o.onBoard} beads={beads ?? undefined} onopen={open} onclose={close} {onsaid} {onmove} />
+    <Panel {repo} id={o.id} onBoard={o.onBoard} beads={beads ?? undefined} mark={undefined} onopen={open} onclose={close} {onsaid} {onmove} />
   {/key}
 {/if}

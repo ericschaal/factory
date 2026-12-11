@@ -66,16 +66,20 @@ func intakeOrder(a, b *beadtype.Bead) int {
 // not waiting on an open bead), a turn each by Turns, as many as the queue
 // has room for: slots less the beads in it that could start. It returns
 // them in the order taken, each with the turns after it.
-func AutoQueue(all []beadtype.Bead, slots int, t Turns) []Turn {
+func AutoQueue(all []beadtype.Bead, q QueuePolicy, t Turns) []Turn {
 	open, in := notClosed(all), 0
+	holders := q.holders(all)
 	var levels [5][]*beadtype.Bead
 	for i := range all {
 		b := &all[i]
 		if queued(b, open) {
-			in++
+			if !heldForAdmission(b, holders) {
+				in++
+			}
 			continue
 		}
-		if Queueable(b) && !waitsOnOpen(b, open) {
+		ready := Queueable(b) && !waitsOnOpen(b, open)
+		if ready && !heldForAdmission(b, holders) {
 			levels[level(b.Priority)] = append(levels[level(b.Priority)], b)
 		}
 	}
@@ -83,7 +87,7 @@ func AutoQueue(all []beadtype.Bead, slots int, t Turns) []Turn {
 		slices.SortFunc(levels[p], intakeOrder)
 	}
 	var out []Turn
-	for range max(0, slots-in) {
+	for range max(0, q.Slots-in) {
 		var waiting [5]bool
 		for p := range levels {
 			waiting[p] = len(levels[p]) > 0

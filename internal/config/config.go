@@ -44,7 +44,8 @@ type Global struct {
 	RepoCap int `toml:"repo_cap"`
 	// Merge on a merge verdict. Off: the bead waits at stage:merge as
 	// "ready to merge" until the lead merges the PR by hand.
-	AutoMerge bool `toml:"auto_merge"`
+	AutoMerge      bool `toml:"auto_merge"`
+	PathScheduling bool `toml:"path_scheduling"`
 	// Local time for the daily digest, "HH:MM". Empty turns it off.
 	DigestAt string `toml:"digest_at"`
 	// Retro turns the daily retro on: friction in the factory's own work,
@@ -134,7 +135,7 @@ func (g *Global) Repo(path string) (*Repo, error) {
 }
 
 const globalTemplate = `# factory settings. The dispatcher reads this file again when it changes:
-# caps, auto_merge, models and test commands apply at once; repos,
+# caps, auto_merge, path_scheduling, models and test commands apply at once; repos,
 # containers and telegram at its next start.
 
 # Concurrent runs over every repo.
@@ -144,6 +145,8 @@ repo_cap = 1
 # Merge on a merge verdict. Off: the bead waits as "ready to merge" until you
 # merge the PR yourself.
 auto_merge = false
+# Hold new work while its expected write paths overlap in-flight work.
+path_scheduling = false
 # Local time for the daily digest. Empty turns it off.
 digest_at = "18:00"
 # The daily retro reads every repo's event log for friction in the factory's
@@ -455,6 +458,9 @@ type Control struct {
 	// Refine lists the repos `factory refine` asked a refinement round for;
 	// the dispatcher clears a repo when it starts the round.
 	Refine []string `json:"refine,omitempty"`
+	// Audit lists the checkout paths of the repos `factory audit` asked a
+	// code audit for; the dispatcher clears a repo when it starts the audit.
+	Audit []string `json:"audit,omitempty"`
 }
 
 // Limit is a usage limit on one quota scope: a provider ("claude"), or one

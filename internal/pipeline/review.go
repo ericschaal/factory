@@ -17,9 +17,10 @@ const MaxRepairs = 3
 // RepairPrompt is what a rejected run is resumed with.
 func RepairPrompt(err error) string {
 	if err == nil {
-		return "You ended without returning a result. Return the complete result now with the StructuredOutput tool."
+		return "You ended without returning a result. Return the complete result matching the supplied schema."
 	}
-	return "Your result was rejected. Fix every error below and return the complete result again with the StructuredOutput tool. Change only what the errors need.\n\n" + err.Error()
+	return "Your result was rejected. Fix every error below and return the complete result matching the supplied schema. " +
+		"Change only what the errors need.\n\n" + err.Error()
 }
 
 // ReviewHistory is what earlier reviews of a PR tell the next one.
