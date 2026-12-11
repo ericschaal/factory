@@ -87,6 +87,7 @@ type Server struct {
 
 	deadline time.Duration // of one repo's read
 	running  atomic.Bool
+	revision uint64 // publication sequence of the single refresher
 	// trigger wakes the refresher. It holds one token at most, so a burst
 	// of triggers costs one more read, never a queue of them.
 	trigger chan struct{}
@@ -268,9 +269,10 @@ func read(ctx context.Context, r Repo, version uint64, last RepoBeads) RepoBeads
 // View is the whole board. Version orders the boards and ties them to the
 // moves: a move's answer carries the version from which the board shows it.
 type View struct {
-	Version uint64      `json:"version"`
-	Columns []string    `json:"columns"`
-	Repos   []RepoBeads `json:"repos"`
+	Revision uint64      `json:"revision"`
+	Version  uint64      `json:"version"`
+	Columns  []string    `json:"columns"`
+	Repos    []RepoBeads `json:"repos"`
 }
 
 // Run keeps the board's snapshot fresh until ctx ends: it reads every repo at
@@ -367,6 +369,8 @@ func (s *Server) publish(ctx context.Context, v View, complete uint64, last []Re
 	if ctx.Err() != nil {
 		return
 	}
+	s.revision++
+	v.Revision = s.revision
 	next := &snapshot{version: complete, reading: v.Version, repos: slices.Clone(v.Repos)}
 	var err error
 	if next.body, err = json.Marshal(v); err != nil {

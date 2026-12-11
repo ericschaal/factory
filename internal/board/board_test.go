@@ -1093,6 +1093,7 @@ func TestBoardPublishesEachRepoRead(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	ids := eventIDs(ctx, t, resp.Body)
+	var revision uint64
 	for i, gate := range gates {
 		version := uint64(i + 1)
 		if version == 3 {
@@ -1102,6 +1103,10 @@ func TestBoardPublishesEachRepoRead(t *testing.T) {
 			t.Fatalf("partial event %d, want %d", id, version)
 		}
 		v := boardNow(t, s)
+		if v.Revision <= revision {
+			t.Fatalf("partial revision %d after %d", v.Revision, revision)
+		}
+		revision = v.Revision
 		r := v.Repos[0]
 		if v.Version != version || v.Repos[1].Read != version || v.Repos[1].Beads[0].ID != fmt.Sprint(version) {
 			t.Fatalf("partial board %+v", v)
@@ -1124,6 +1129,10 @@ func TestBoardPublishesEachRepoRead(t *testing.T) {
 			t.Fatalf("complete event %d, want %d", id, version)
 		}
 		v = boardNow(t, s)
+		if v.Revision <= revision {
+			t.Fatalf("complete revision %d after %d", v.Revision, revision)
+		}
+		revision = v.Revision
 		if v.Version != version || v.Repos[0].Read != version || v.Repos[1].Read != version {
 			t.Fatalf("complete board %+v", v)
 		}
