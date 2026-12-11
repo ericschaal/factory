@@ -263,7 +263,7 @@ func TestE2EAuditForced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(msg, "waits until the 1 bead(s)") {
+	if !strings.Contains(msg, "waits until the 1 bead(s)") || !strings.Contains(msg, "queued") {
 		t.Errorf("message with an open audit bead: %q", msg)
 	}
 	for range 3 {
@@ -278,6 +278,25 @@ func TestE2EAuditForced(t *testing.T) {
 		if err := h.bd.Close(h.ctx, b.ID, "eric", "fixed"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A control file it cannot write keeps it from starting: the request
+	// stays queued, and starts one audit once writes work again.
+	tmp := string(h.d.Control) + ".tmp"
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		h.tick()
+		h.waitRefine()
+	}
+	if runs != 1 {
+		t.Fatalf("%d audits: one started with its request not cleared", runs)
+	}
+	if c, _ := h.d.Control.Load(); len(c.Audit) != 1 {
+		t.Fatalf("request %v, want it still queued", c.Audit)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
 	}
 	h.until("the waiting forced audit", 5, func() bool { h.waitRefine(); return runs == 2 })
 	if c, _ := h.d.Control.Load(); len(c.Audit) != 0 {

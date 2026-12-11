@@ -63,10 +63,15 @@ func (d *Dispatcher) maybeAudit(ctx context.Context, r *Repo, ctrl *config.Contr
 		return
 	}
 	// The request is used once: the next audit waits for its merges again.
+	// It does not start until the request is cleared, so a control file it
+	// cannot write does not spend a run every tick.
 	if n.Forced {
-		_, _ = d.Control.Update(func(c *config.Control) {
+		if _, err := d.Control.Update(func(c *config.Control) {
 			c.Audit = slices.DeleteFunc(c.Audit, func(s string) bool { return s == r.Name })
-		})
+		}); err != nil {
+			d.logf("%s: audit: clearing the request: %v", r.Name, err)
+			return
+		}
 	}
 	id := newID(runrec.RunPrefix+"audit-", d.Now())
 	_ = r.Log.Add(events.Event{Event: events.AuditStarted, Run: id, Link: logPath(r, id), Model: model, Time: n.Now})
@@ -170,10 +175,14 @@ func auditBrief(r *Repo, last pipeline.LastAudit, head string, own []beads.Bead)
 	return b.String()
 }
 
-// RequestAudit asks the dispatcher for a code audit in r now, without
-// waiting for pipeline.AuditMerges merges. It still waits for the audit's
-// open beads, and the message says how many there are.
+// RequestAudit asks the dispatcher for a code audit in r without waiting
+// for pipeline.AuditMerges merges. It still waits for the audit's open
+// beads, and the message says how many there are.
 func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string, error) {
+	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
+	if err != nil {
+		return "", err
+	}
 	if _, err := ctrl.Update(func(c *config.Control) {
 		if !slices.Contains(c.Audit, r.Name) {
 			c.Audit = append(c.Audit, r.Name)
@@ -181,13 +190,8 @@ func RequestAudit(ctx context.Context, ctrl config.ControlFile, r *Repo) (string
 	}); err != nil {
 		return "", err
 	}
-	msg := "Audit asked for " + r.Name + ": it starts at the dispatcher's next tick with a free run slot, unless paused or at a usage limit."
-	own, err := r.BD.ListFull(ctx, beads.StatusAll, pipeline.AuditLabel)
-	if err != nil {
-		return "", err
-	}
 	if open := pipeline.AuditOpen(own); open > 0 {
-		msg = fmt.Sprintf("Audit asked for %s: it waits until the %d bead(s) the last audit filed are closed or set aside, then starts at the next tick with a free run slot.", r.Name, open)
+		return fmt.Sprintf("Audit queued for %s: it waits until the %d bead(s) the last audit filed are closed or set aside, then starts at the next tick where an audit may run.", r.Name, open), nil
 	}
-	return msg, nil
+	return "Audit queued for " + r.Name + ": it starts at the next tick where an audit may run (a free run slot, no pause or usage limit, an hour after a failed audit).", nil
 }
