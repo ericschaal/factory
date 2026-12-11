@@ -31,7 +31,13 @@ func openRunLog(path string) (*os.File, int64, error) {
 func scanRunLog(in io.Reader, offset int64, line func([]byte), reset func()) error {
 	if offset > 0 {
 		earlier := &io.LimitedReader{R: in, N: offset}
-		if err := scanLog(earlier, line); err != nil {
+		err := scanLog(earlier, line)
+		if errors.Is(err, bufio.ErrTooLong) {
+			// Usage from the earlier log may be incomplete, but its records
+			// cannot invalidate output past the trusted attempt offset.
+			_, err = io.Copy(io.Discard, earlier)
+		}
+		if err != nil {
 			return err
 		}
 		if earlier.N != 0 {

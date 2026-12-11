@@ -116,3 +116,24 @@ func TestRecoverResultRequiresCurrentAttemptExit(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoverResultSkipsOversizedEarlierAttempt(t *testing.T) {
+	for _, tc := range providerCompletionCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "run.jsonl")
+			older := append([]byte(tc.first), bytes.Repeat([]byte{'x'}, (16<<20)+1)...)
+			older = append(older, '\n')
+			if err := os.WriteFile(path, append(older, tc.last...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			attempt := runAttempt{Start: int64(len(older)), Complete: true}
+			if err := attempt.save(path); err != nil {
+				t.Fatal(err)
+			}
+			got := RecoverResult(tc.backend, path, time.Now())
+			if string(got.Structured) != `{"marker":"new"}` || got.Err != nil {
+				t.Fatalf("did not recover the current result: %+v", got)
+			}
+		})
+	}
+}
