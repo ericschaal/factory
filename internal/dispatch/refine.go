@@ -160,7 +160,7 @@ func (d *Dispatcher) maybeRefine(ctx context.Context, r *Repo, due *dueRound, to
 		return
 	}
 	if due.forced {
-		if _, err := d.Control.Update(func(c *config.Control) {
+		if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 			c.Refine = slices.DeleteFunc(c.Refine, func(s string) bool { return s == r.Name })
 		}); err != nil {
 			d.logf("%s: clear the forced refinement request: %v", r.Name, err)

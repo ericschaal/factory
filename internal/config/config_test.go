@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -458,5 +460,19 @@ func TestModelsUses(t *testing.T) {
 				t.Errorf("Uses(codex) = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestControlUpdateContextCancelsWhileLocked(t *testing.T) {
+	ctrl := ControlFile(filepath.Join(t.TempDir(), "state.json"))
+	unlock, err := ctrl.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := ctrl.UpdateContext(ctx, func(*Control) { t.Error("updated while another caller held the lock") }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("UpdateContext = %v, want deadline exceeded", err)
 	}
 }

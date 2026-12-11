@@ -453,7 +453,7 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 		ctrl = &config.Control{Paused: true}
 	}
 	d.probeLimits(ctx, ctrl)
-	d.resumeAfterLimit(ctrl)
+	d.resumeAfterLimit(ctx, ctrl)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
@@ -470,12 +470,12 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 // snapshot c only says whether to look: a run may have set a later limit
 // since, so the limits to clear are chosen again from the state being
 // updated.
-func (d *Dispatcher) resumeAfterLimit(c *config.Control) {
+func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 	if len(pipeline.ExpiredLimits(c.Limits, d.Now())) == 0 {
 		return
 	}
 	var reset []string
-	if _, err := d.Control.Update(func(c *config.Control) {
+	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 		reset = pipeline.ExpiredLimits(c.Limits, d.Now())
 		for _, s := range reset {
 			delete(c.Limits, s)
@@ -568,7 +568,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 		return
 	}
 	lifted := false
-	if _, err := d.Control.Update(func(c *config.Control) {
+	if _, err := d.Control.UpdateContext(ctx, func(c *config.Control) {
 		if ctx.Err() == nil && c.Limits[scope].Until.Equal(probed) {
 			delete(c.Limits, scope)
 			lifted = true
