@@ -190,7 +190,7 @@ func TestSnapshotLineUpdatedHead(t *testing.T) {
 			v := c.ci(line("a", "a2", "a1", t0, true)) // a2: a clean update of a1
 			views := []View{v}
 			s := SnapshotLine(views, nil, MergeLine(views, nil, p, t0), p, t0)
-			rows := append(s.Line, s.Outside...)
+			rows := slices.Concat(s.Line, s.Outside)
 			if len(rows) != 1 || rows[0].Main != c.want {
 				t.Errorf("rows = %+v, want main %s", rows, c.want)
 			}
