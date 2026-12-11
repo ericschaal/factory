@@ -38,18 +38,25 @@ type evalSkill struct {
 	schema, decision, model, mode string
 }
 
+// evalModel is the model every skill's cases run on unless FACTORY_EVAL_MODELS
+// names another. It is pinned here, not borrowed from a role, so changing the
+// factory's models never changes what the evals test. Haiku is the cheapest:
+// a skill whose text holds up on it is taken to hold up on the models the
+// factory pins, and a case runs fast and cheap.
+const evalModel = config.Haiku
+
 // evalSkills is what each skill under eval returns: its schema and the field
 // that holds its decision ("" for none: the grader alone judges it), the
-// pinned model it runs on by default, and the mode its prompt starts with
+// model it runs on by default, and the mode its prompt starts with
 // before the brief's path, as the dispatcher runs it. plan-beads runs
 // unattended only to replan a bead.
 var evalSkills = map[string]evalSkill{
-	"implement-bead": {implementSchema, "outcome", config.DefaultModels().Implement.First(), ""},
-	"review-pr":      {reviewSchema, "verdict", config.DefaultModels().Review.First(), ""},
-	"refine-backlog": {RefineSchema, "", config.DefaultModels().Plan.First(), ""},
-	"plan-beads":     {PlanSchema, "", config.DefaultModels().Plan.First(), "replan "},
-	"retro":          {pipeline.RetroSchema, "", config.DefaultModels().Plan.First(), ""},
-	"audit":          {pipeline.AuditSchema, "", config.DefaultModels().Plan.First(), ""},
+	"implement-bead": {implementSchema, "outcome", evalModel, ""},
+	"review-pr":      {reviewSchema, "verdict", evalModel, ""},
+	"refine-backlog": {RefineSchema, "", evalModel, ""},
+	"plan-beads":     {PlanSchema, "", evalModel, "replan "},
+	"retro":          {pipeline.RetroSchema, "", evalModel, ""},
+	"audit":          {pipeline.AuditSchema, "", evalModel, ""},
 }
 
 // evalModels reads FACTORY_EVAL_MODELS, comma-separated skill=model pairs
@@ -98,8 +105,8 @@ const (
 		"unless these files show otherwise. Return the result you would return in the real run."
 )
 
-// TestEval replays each case on the embedded skills with the model the
-// dispatcher uses for that skill, or the one FACTORY_EVAL_MODELS names,
+// TestEval replays each case on the embedded skills with evalModel, or the
+// model FACTORY_EVAL_MODELS names for that skill,
 // through that model's provider's backend. It checks the decision, and has a
 // fresh Claude model grade the result against the case's rubric, whichever
 // provider answered. A failing case is retried once to absorb one-off LLM
