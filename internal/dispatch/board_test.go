@@ -99,7 +99,15 @@ func TestE2EBoardAnswersAQuestion(t *testing.T) {
 	})
 }
 
+func requireBoardShell(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("/bin/sh"); err != nil {
+		t.Skip("fake bd needs /bin/sh")
+	}
+}
+
 func TestBoardDepsWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	// Fake bd: list returns open and closed beads with list-format deps; show
@@ -181,6 +189,7 @@ esac
 // its epic's title too unless the bead moved to another epic since; it lists
 // no beads.
 func TestBoardBeadFromBoardReadWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	script := `#!/bin/sh
@@ -299,6 +308,7 @@ func TestE2EBoardDeps(t *testing.T) {
 }
 
 func TestBoardStaleLaterWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	updates := filepath.Join(dir, "updates.log")
@@ -513,6 +523,7 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 }
 
 func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	now := time.Now().UTC()
 	recentAt := now.Add(-2 * time.Hour).Format(time.RFC3339)
 	oldAt := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
@@ -723,6 +734,7 @@ esac
 }
 
 func TestBoardRecoversProvenanceFromFailedBatch(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	script := `#!/bin/sh
@@ -778,6 +790,7 @@ esac
 }
 
 func TestBoardProvenanceDoesNotRetryMissingIDs(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	calls := filepath.Join(dir, "calls")
@@ -809,6 +822,7 @@ exit 1
 }
 
 func TestBoardAndDetailUseLaterOriginPR(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	recent := time.Now().UTC().Format(time.RFC3339)
@@ -857,6 +871,7 @@ esac
 }
 
 func TestBoardParityWithShowFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	now := time.Now().UTC()
@@ -1031,6 +1046,7 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 }
 
 func TestBoardBeadReadFailures(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	// Fake bd: the call named in $FAIL exits 1.
