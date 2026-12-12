@@ -3,6 +3,7 @@
   import { cardMeta, prLabel } from "./card";
   import { dependencyText, relationLabels, stageTracker, waitsOnText, type BeadLookup, type Relation } from "./graph";
   import StageTracker from "./StageTracker.svelte";
+  import Icon from "./Icon.svelte";
   import { label, type Mark } from "./pending";
 
   let {
@@ -49,11 +50,11 @@
     [
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
+      repo,
       meta.text,
       meta.urgent ? "Urgent" : "",
       relation && relationLabels[relation],
-      signal,
-      tracker?.label,
+      tracker?.label ?? signal,
       linePlace ? `#${linePlace} in line` : "",
       waiting && unlocks.length ? `Unlocks ${unlocks.length}` : "",
       blocked ? `${waits.lead}${waits.more > 0 ? ` +${waits.more}` : ""}` : "",
@@ -63,45 +64,52 @@
   );
 </script>
 
-<!-- A tile is the title, its priority, kind, urgency and goal, one signal, its build bar or dependency cues: the rest is in the panel. -->
 <div
   class="bead tone-{bead.tone ?? 'quiet'}"
   class:needs={bead.needs}
   class:done
   class:open
   class:moving={marked && marked.state !== "refused"}
-  role="button"
-  tabindex="0"
-  data-key={cardKey}
-  aria-label={ariaLabel}
-  onclick={onopen}
-  onkeydown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onopen())}
   use:onhover
 >
-  {#if repo}<span class="repo">{repo}</span>{/if}
-  <span class="head-row">
+  <button
+    type="button"
+    class="head-row"
+    data-key={cardKey}
+    aria-label={ariaLabel}
+    aria-expanded={open}
+    onclick={onopen}
+  >
     {#if bead.column === "queued" && bead.place}<span class="place">#{bead.place}</span>{/if}
     <span class="title">{bead.title}</span>
-    {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
-  </span>
+    <Icon name="right" />
+  </button>
   <span class="foot">
+    {#if repo}<span class="repo"><Icon name="repo" size={14} />{repo}</span>{/if}
     <span class="meta">{meta.text}</span>
     {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
     {#if linePlace}<span class="place">#{linePlace} in line</span>{/if}
     {#if pr && pullNumber}
-      <a class="meta" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`} onclick={(e) => e.stopPropagation()}>{pullNumber}</a>
+      <a class="pr" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`}><Icon name="pr" size={14} />{pullNumber}</a>
     {/if}
+    {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
     {#if marked}
       <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
-    {:else if bead.signal}<span class="signal">{bead.signal}</span>{/if}
-    {#if tracker && tracker.round !== null}
-      <span class="round-mark" role="img" aria-label={`Round ${tracker.round}`}>↻{tracker.round}</span>
+    {:else if bead.signal || tracker?.round}
+      <span class="signal">
+        {#if bead.needs && bead.tone && bead.tone !== "quiet"}<Icon name={bead.tone} size={14} />{/if}
+        {bead.signal ?? ""}
+        {#if tracker && tracker.round !== null}
+          <span class="round-mark" role="img" aria-label={`Round ${tracker.round}`} title={`Round ${tracker.round}`}><Icon name="repeat" size={13} />{tracker.round}</span>
+        {/if}
+      </span>
     {/if}
     {#if waiting && unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
   </span>
   {#if tracker}<StageTracker {tracker} />{/if}
   {#if blocked}
     <span class="dep waits" title={waitsOn.map((r) => dependencyText(r, beads)).join(", ")}>
+      <Icon name="link" size={14} />
       <span class="trunc">{waits.lead}</span>{#if waits.more > 0}<span class="more-deps">+{waits.more}</span>{/if}
     </span>
   {/if}

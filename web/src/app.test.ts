@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import type { Bead, Detail, RepoBeads } from "./api.ts";
 import { setImmediate } from "node:timers/promises";
 import "./dom.ts";
 
@@ -74,22 +75,70 @@ const pickerRepos = ["alpha", "beta"].map((name) => ({
   ],
 }));
 
-test("stage navigation starts at the top and clearing the filter keeps the current stage", async (t) => {
-  location.hash = "#key=test";
+async function showBoard(t: TestContext, repos: RepoBeads[], detail?: Detail) {
+  t.mock.method(window, "matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query }));
   Object.defineProperty(globalThis, "EventSource", { configurable: true, value: class { close() {} } });
   Object.defineProperty(globalThis, "history", { configurable: true, value: window.history });
   t.after(() => Reflect.deleteProperty(globalThis, "history"));
-  const repo = pickerRepos[0];
-  t.mock.method(globalThis, "fetch", async () => Response.json({
-    version: 1, revision: 1, columns: [], repos: [{ ...repo, beads: [
-      ...repo.beads,
-      { ...repo.beads[0], id: "finished", column: "done", title: "Fixed yesterday" },
-    ] }],
-  }));
-  const app = mount(App, { target: document.body });
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path === "/api/board") return Response.json({ version: 1, revision: 1, columns: [], repos });
+    if (path.startsWith("/api/bead/comments?")) return Response.json([]);
+    assert.ok(path.startsWith("/api/bead?") && detail, path);
+    return Response.json(detail);
+  });
+  const app = mount(App, { target: document.body, intro: false });
   t.after(() => unmount(app));
   flushSync();
   await setImmediate();
+}
+
+test("a building card and its pull request are independent controls", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const bead = { ...repo.beads[0], column: "building", pr: "https://github.com/acme/alpha/pull/42" };
+  await showBoard(t, [{ ...repo, beads: [bead] }], bead);
+  const pr = document.querySelector("main a")!;
+  assert.equal(pr.getAttribute("href"), bead.pr);
+  assert.equal(pr.closest('button, [role="button"]'), null);
+  const opener = document.querySelector<HTMLButtonElement>("main button[data-key]")!;
+  flushSync(() => opener.click());
+  assert.equal(opener.getAttribute("aria-expanded"), "true");
+  assert.match(location.hash, /bead=alpha\/alpha-card/);
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Close");
+});
+
+for (const mode of ["answer", "replan"]) {
+  test(`Something else opens and focuses the custom ${mode} field`, async (t) => {
+    location.hash = "#key=test";
+    const repo = pickerRepos[0];
+    const question = {
+      id: "q", ask: "Which?", pick: "A", proposal: "", why: "",
+      options: [{ letter: "A", choice: "Go ahead", consequence: "It starts." }],
+    };
+    const fields: Partial<Bead> = mode === "answer" ? { waiting: true, question } : { questions: 1, planQuestion: question };
+    const bead = { ...repo.beads[0], ...fields, seen: "h" };
+    await showBoard(t, [{ ...repo, beads: [bead] }], {
+      ...bead, parent: undefined, hash: "h", planning: mode === "replan" ? [question] : undefined,
+    });
+    const write = Array.from(document.querySelectorAll("main button")).find((b) => b.textContent?.includes("Something else"));
+    assert.ok(write);
+    flushSync(() => write.click());
+    await setImmediate();
+    const text = document.querySelector("aside textarea");
+    assert.ok(text);
+    assert.equal(document.activeElement, text);
+    assert.equal(document.querySelector<HTMLButtonElement>("aside .is-primary")?.disabled, true);
+    assert.equal(document.querySelector<HTMLInputElement>("main input[type=radio]")?.checked, true);
+  });
+}
+
+test("stage navigation starts at the top and clearing the filter keeps the current stage", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  await showBoard(t, [{ ...repo, beads: [
+    ...repo.beads,
+    { ...repo.beads[0], id: "finished", column: "done", title: "Fixed yesterday" },
+  ] }]);
 
   const button = (text: string) => Array.from(document.querySelectorAll("nav button")).find((b) => b.textContent?.includes(text))!;
   const board = document.querySelector("main")!;
@@ -118,19 +167,7 @@ test("stage navigation starts at the top and clearing the filter keeps the curre
 for (const count of [1, 2]) {
   test(`the header repo picker with ${count} configured repos`, async (t) => {
     location.hash = count === 2 ? "#key=test&repo=alpha" : "#key=test";
-    class Events {
-      close() {}
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: Events });
-    Object.defineProperty(globalThis, "history", { configurable: true, value: window.history });
-    t.after(() => Reflect.deleteProperty(globalThis, "history"));
-    t.mock.method(globalThis, "fetch", async () => Response.json({
-      version: 1, revision: 1, columns: [], repos: pickerRepos.slice(0, count),
-    }));
-    const app = mount(App, { target: document.body });
-    t.after(() => unmount(app));
-    flushSync();
-    await setImmediate();
+    await showBoard(t, pickerRepos.slice(0, count));
 
     const header = document.querySelector("header")!;
     const picker = header.querySelector("select");

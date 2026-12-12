@@ -2,6 +2,7 @@
   import Button from "./Button.svelte";
   import Choices from "./Choices.svelte";
   import Confirm from "./Confirm.svelte";
+  import Icon from "./Icon.svelte";
   import { answer, approve, drop, later, queue, replan, type Bead, type Result } from "./api";
   import { cardAct } from "./card";
   import { markdown } from "./markdown";
@@ -20,7 +21,7 @@
     moving: boolean;
     // Makes the move and marks the card while it goes.
     onact: (what: Act, call: () => Promise<Result>) => Promise<string>;
-    onopen: () => void;
+    onopen: (compose?: boolean) => void;
   } = $props();
 
   const act = $derived(cardAct(bead));
@@ -48,17 +49,17 @@
 </script>
 
 {#if act.kind !== "none" && (!moving || pending !== null)}
-  <div class="card-act" role="group" aria-label="Act on {bead.title}">
+  <div class="card-act" class:quick={act.kind === "open" || act.kind === "queue"} role="group" aria-label="Act on {bead.title}">
     {#if act.kind === "answer" || act.kind === "replan"}
       {@const q = act.question}
       {@const questionKey = act.kind === "answer" ? `answer:${act.question.id}` : `replan:${seen}:${JSON.stringify(q)}`}
       {@const pick = picked?.key === questionKey ? picked.letter : q.pick}
-      <p class="ask">{@html markdown(q.ask, true)}</p>
-      <Choices options={q.options} pick={q.pick} bind:value={() => pick, (v) => (picked = { key: questionKey, letter: v ?? q.pick })} name="card-{repo}-{bead.id}" own={onopen} compact disabled={pending !== null} />
+      <Choices options={q.options} legend={q.ask} pick={q.pick} bind:value={() => pick, (v) => (picked = { key: questionKey, letter: v ?? q.pick })} name="card-{repo}-{bead.id}" compact disabled={pending !== null} />
       <div class="actions">
         <Button loading={pending === "send"} disabled={pending !== null} onclick={() => move("send", () => act.kind === "answer"
           ? answer(repo, bead.id, act.question.id, pick)
-          : replan(repo, { id: bead.id, hash: seen }, [{ choice: pick, text: "" }], ""))}>Send</Button>
+          : replan(repo, { id: bead.id, hash: seen }, [{ choice: pick, text: "" }], ""))}><Icon name="send" />Send answer</Button>
+        <Button variant="quiet" disabled={pending !== null} onclick={() => onopen(true)}>Something else…</Button>
       </div>
     {:else if act.kind === "approve"}
       {#if denying}
@@ -72,12 +73,12 @@
           opener={() => denyButton}
         />
       {:else}
-        <p>Approving lets it:</p>
+        <p>What you’re approving</p>
         <ul class="risks">
           {#each act.risks as r (r)}<li>{r}</li>{/each}
         </ul>
         <div class="actions">
-          <Button loading={pending === "approve"} disabled={pending !== null} onclick={() => move("approve", () => approve(repo, bead.id, seen))}>Approve</Button>
+          <Button loading={pending === "approve"} disabled={pending !== null} onclick={() => move("approve", () => approve(repo, bead.id, seen))}><Icon name="check" />Approve</Button>
           <Button variant="quiet" bind:element={denyButton} disabled={pending !== null} onclick={() => { denyError = ""; denying = true; }}>Deny</Button>
         </div>
       {/if}
@@ -87,7 +88,7 @@
         {#if act.later}<Button variant="quiet" loading={pending === "later"} disabled={pending !== null} onclick={() => move("later", () => later(repo, bead.id, seen))}>Not now</Button>{/if}
       </div>
     {:else}
-      <div class="actions"><Button variant="secondary" disabled={pending !== null} onclick={onopen}>{act.label}</Button></div>
+      <div class="actions"><Button variant="secondary" disabled={pending !== null} onclick={() => onopen()}>{act.label}<Icon name="right" /></Button></div>
     {/if}
   </div>
 {/if}

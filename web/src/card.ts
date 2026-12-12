@@ -19,7 +19,7 @@ export function cardAct(b: Bead): CardAct {
   if (b.replanning) return { kind: "none" };
   if (b.replanFailed) return { kind: "open", label: "See why" };
   if (b.planQuestion) return { kind: "replan", question: b.planQuestion };
-  if (b.questions) return { kind: "open", label: b.questions === 1 ? "Answer it" : `Answer ${b.questions}` };
+  if (b.questions) return { kind: "open", label: b.questions === 1 ? "Answer question" : `Answer ${b.questions} questions` };
   if (!b.seen) return { kind: "open", label: "Open" };
   if (b.meetsBar && b.toApprove?.length) return { kind: "approve", risks: b.toApprove };
   if (b.canQueue) return { kind: "queue", later: !!b.canLater };

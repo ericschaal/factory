@@ -51,7 +51,7 @@
   let note = $state<{ text: string; bad: boolean } | null>(null);
   let noteTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
-  let opened = $state<{ repo: string; id: string } | null>(initialRoute.bead ?? null);
+  let opened = $state<{ repo: string; id: string; compose?: boolean } | null>(initialRoute.bead ?? null);
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let expanded = $state<string[]>([]);
@@ -119,10 +119,10 @@
     else history.replaceState(history.state, "", hash);
   }
 
-  function open(r: string, id: string) {
+  function open(r: string, id: string, compose = false) {
     const push = !opened;
     if (push) opener = { el: document.activeElement, key: markKey(r, id) };
-    opened = { repo: r, id };
+    opened = { repo: r, id, compose };
     writeRoute(push);
   }
 
@@ -441,7 +441,7 @@
       repo={it.repo}
       moving={!!m && !("refused" in m)}
       onact={(what, call) => act(it.repo, it.bead.id, what, call)}
-      onopen={() => open(it.repo, it.bead.id)}
+      onopen={(compose) => open(it.repo, it.bead.id, compose)}
     />
   </div>
 {/snippet}
@@ -721,6 +721,7 @@
     <Panel
       repo={o.repo}
       id={o.id}
+      bind:compose={o.compose}
       mark={marks[markKey(o.repo, o.id)]}
       onBoard={repoBeads.get(o.repo)?.get(o.id)}
       boardRead={readVersions.get(o.repo) ?? 0}

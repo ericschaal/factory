@@ -10,12 +10,13 @@
   import { inTextField } from "./search";
   import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fly } from "svelte/transition";
 
   let {
     repo,
     id,
+    compose = $bindable(),
     mark,
     onBoard,
     boardRead,
@@ -27,6 +28,7 @@
   }: {
     repo: string;
     id: string;
+    compose?: boolean;
     mark: Mark | undefined;
     // The bead as the board last read it, absent when the board does not
     // show it.
@@ -162,6 +164,17 @@
   let confirm: ReturnType<typeof Confirm> | undefined;
   let dropButton = $state<HTMLButtonElement>();
   let denyButton = $state<HTMLButtonElement>();
+  let panel = $state<HTMLElement>();
+
+  // “Something else” on a card is a one-time request, not a default for later reads.
+  $effect(() => {
+    if (!compose || !d) return;
+    compose = false;
+    if (d.waiting && d.question) chosen = "own";
+    else if (showsPlannerForm(d) && d.planning?.length === 1) picks[0] = "own";
+    else return;
+    void tick().then(() => panel?.querySelector("textarea")?.focus());
+  });
 
   function askToDrop(what: "drop" | "deny") {
     refused = "";
@@ -372,7 +385,7 @@
 {/snippet}
 
 <p id={cardProgressId} class="sr" role="status">{cardProgress}</p>
-<aside class="panel" in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
+<aside class="panel" bind:this={panel} in:slideIn|global aria-label={view.bead?.title ?? id} aria-busy={busy || (reading && !d)}>
   <div class="top">
     <span class="meta">
       {repo} · {id}{#if view.bead} · {headerFacts(view.bead)}{/if}
