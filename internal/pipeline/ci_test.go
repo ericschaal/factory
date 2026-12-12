@@ -24,6 +24,58 @@ func ciView(conclusion string, records ...Event) View {
 		CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{failed(conclusion)}}, Main: ghtype.CI{State: "pass"}}
 }
 
+func TestCIFailureEvidence(t *testing.T) {
+	const prefix = "== " + macos + "\n" + `2026-01-01T10:00:00Z docker: Error response from daemon: Head "https://registry.example/v2/base/manifests/stable": `
+	const exit = "\n2026-01-01T10:00:01Z ##[error]Process completed with exit code 125.\n"
+	const timeout = prefix + `Get "https://auth.example/token": context deadline exceeded (Client.Timeout exceeded while awaiting headers)` + exit
+	for _, tt := range []struct {
+		name, log, want string
+	}{
+		{"pull token timeout", timeout, "Rerun:infra"},
+		{"registry server error", prefix + "received unexpected HTTP status: 500 Internal Server Error" + exit, "Rerun:infra"},
+		{"bad tag", prefix + "manifest unknown" + exit, "Move:stage:changes"},
+		{"access denied", prefix + "received unexpected HTTP status: 403 Forbidden" + exit, "Move:stage:changes"},
+		{"test timeout", "== " + macos + "\ncontext deadline exceeded" + exit, "Move:stage:changes"},
+		{"earlier failure", timeout + "##[error]Process completed with exit code 1.", "Move:stage:changes"},
+		{"another job", strings.Replace(timeout, macos, "build", 1), "Move:stage:changes"},
+		{"multiple jobs", "== " + macos + "\nFAIL\n\n" + timeout, "Move:stage:changes"},
+		{"no log", "", "Move:stage:changes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := ciView("FAILURE")
+			if c, ok := CheckToInspect(v, policy()); !ok || c != v.CI.Failed[0] {
+				t.Fatal("did not request the failed workflow's log")
+			}
+			v.FailedLog = tt.log
+			if got := describe(Decide(v, policy())); got != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+	v := ciView("FAILURE", rerunRec("infra"), rerunRec("infra"))
+	v.FailedLog = timeout
+	if got := describe(Decide(v, policy())); got != "Escalate" {
+		t.Errorf("exhausted infra retries: %s", got)
+	}
+	v.State = Step(v.State, leadRec("Rerun"))
+	v.Bead = bead("b", beadtype.StageChanges)
+	v.State.Changes = ChangesCI
+	if _, ok := CheckToInspect(v, policy()); !ok || describe(Decide(v, policy())) != "Rerun:infra" {
+		t.Fatal("a bead already sent to changes must rerun the job after the lead's answer")
+	}
+	for _, state := range []string{ghtype.CIPending, ghtype.CIPass} {
+		v.CI = ghtype.CI{State: state}
+		if got := describe(Decide(v, policy())); got != "Move:stage:ci" {
+			t.Errorf("CI %s after the answer: %s", state, got)
+		}
+		v.State.Changes = ChangesReview
+		if got := describe(Decide(v, policy())); got != "Start" {
+			t.Errorf("still owes review changes: %s", got)
+		}
+		v.State.Changes = ChangesCI
+	}
+}
+
 // onMain sets the checks named to fail at the default branch's head.
 func onMain(v View, names ...string) View {
 	for _, n := range names {

@@ -33,6 +33,21 @@ func TestFailedChecksFetchesEachWorkflowOnce(t *testing.T) {
 	}
 }
 
+func TestFailedChecksReuseOnlyTheInspectedJob(t *testing.T) {
+	const workflow = "https://example.test/actions/runs/99/job/"
+	f := &failedLogGitHub{log: "new failure"}
+	r := &Repo{GH: f, failedLogs: map[string]string{workflow + "1": "earlier failure"}}
+	pr := &github.PR{Checks: []github.Check{{Name: "test", Status: "COMPLETED", Conclusion: "FAILURE", DetailsURL: workflow + "1"}}}
+	d := new(Dispatcher)
+	if got := d.failedChecks(t.Context(), r, pr); len(f.calls) != 0 || got[0].Log != "earlier failure" {
+		t.Fatalf("reread the job during handoff: %+v, calls %v", got, f.calls)
+	}
+	pr.Checks[0].DetailsURL = workflow + "2"
+	if got := d.failedChecks(t.Context(), r, pr); len(f.calls) != 1 || got[0].Log != f.log {
+		t.Fatalf("did not read the rerun: %+v, calls %v", got, f.calls)
+	}
+}
+
 func TestFailedChecksBoundsAggregateDiagnostics(t *testing.T) {
 	f := &failedLogGitHub{log: strings.Repeat("x", 64<<10)}
 	r := &Repo{GH: f}

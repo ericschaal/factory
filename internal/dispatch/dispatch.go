@@ -112,6 +112,10 @@ type Repo struct {
 	mainMu   sync.Mutex
 	mainHead pipeline.MainHead
 
+	// Only the tick uses these logs. A rerun has a new job URL even
+	// when GitHub reuses the workflow run ID.
+	failedLogs map[string]string
+
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)
 	// onAnswerWritten, when set (tests), runs once an answer has reopened

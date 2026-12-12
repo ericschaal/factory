@@ -118,6 +118,7 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 	paused := pipeline.InForce(ctrl.Limits, d.Now())
 	starts := d.lastStarts()
 	obs := observed{views: map[string]pipeline.View{}}
+	logs := make(map[string]string)
 	unobservedBefore := d.unobservedLast[r.Name]
 	for i := range queued {
 		b := &queued[i]
@@ -147,6 +148,12 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
+		if c, ok := pipeline.CheckToInspect(v, p); ok {
+			v.FailedLog = d.failedLog(ctx, r, c)
+			if strings.Contains(c.Link(), "/job/") && v.FailedLog != "" {
+				logs[c.Link()] = v.FailedLog
+			}
+		}
 		v.Paused, v.LastStart = paused, starts
 		d.waitingApproval(ctx, r, v)
 		if stage == beads.StageMerge {
@@ -165,6 +172,7 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 			d.noChecks(ctx, r, v)
 		}
 	}
+	r.failedLogs = logs
 	d.unobservedLast[r.Name] = obs.unobserved
 	return obs
 }
@@ -527,7 +535,7 @@ func (d *Dispatcher) rerun(ctx context.Context, r *Repo, v pipeline.View, a pipe
 	for _, c := range a.Checks {
 		names = append(names, c.Label())
 	}
-	why := "the jobs were cancelled or timed out, not failed by the code"
+	why := "the jobs stopped before the checks could finish"
 	if a.Kind == pipeline.RerunFlaky {
 		why = "the author judged the failure flaky and unrelated to the change"
 	}

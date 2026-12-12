@@ -31,10 +31,11 @@ import (
 
 // View is everything the dispatcher knows about one bead this tick.
 type View struct {
-	Bead  *beadtype.Bead
-	State State      // what the bead's records say
-	PR    *ghtype.PR // nil: the bead has no PR
-	CI    ghtype.CI  // the PR's checks on its current head
+	Bead      *beadtype.Bead
+	State     State      // what the bead's records say
+	PR        *ghtype.PR // nil: the bead has no PR
+	CI        ghtype.CI  // the PR's checks on its current head
+	FailedLog string     // diagnostics for the failed workflow selected by CheckToInspect
 	// Main is the checks at the default branch's head, read once per repo
 	// per tick: a check that fails there is not the PR's to fix. State ""
 	// means they were not read.
@@ -207,6 +208,9 @@ func Decide(v View, p Policy) Action {
 		}
 		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: model}
 	case beadtype.StageChanges:
+		if a := recheckCI(v, p); a != nil {
+			return a
+		}
 		if a := labelWithoutBackend(v, p.Backends); a != nil {
 			return a
 		}
@@ -319,7 +323,7 @@ func ciHandoff(ci ghtype.CI) string {
 	for _, c := range ci.Failed {
 		parts = append(parts, fmt.Sprintf("%s (%s)", c.Label(), c.Link()))
 	}
-	return "CI failed: " + strings.Join(parts, ", ") + ". Read the failing logs with `gh run view --log-failed`, fix and push."
+	return "CI failed: " + strings.Join(parts, ", ")
 }
 
 // ReviewApproval reads the approval facts that the bead's state keeps for

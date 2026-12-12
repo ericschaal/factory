@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
@@ -166,41 +165,6 @@ func (d *Dispatcher) changesInputs(ctx context.Context, r *Repo, bead string, pr
 		}
 	}
 	return nil
-}
-
-// failedChecks keeps the check names and links even when diagnostics time out.
-func (d *Dispatcher) failedChecks(ctx context.Context, r *Repo, pr *github.PR) []contract.CIFailed {
-	const (
-		diagnosticTime  = 15 * time.Second
-		diagnosticBytes = 128 << 10
-	)
-	ctx, cancel := context.WithTimeout(ctx, diagnosticTime)
-	defer cancel()
-	seen := make(map[int64]bool)
-	remaining := diagnosticBytes
-	var out []contract.CIFailed
-	for _, c := range github.Evaluate(pr.Checks, r.RequiredChecks()).Failed {
-		f := contract.CIFailed{Check: c.Label(), Link: c.Link()}
-		if id := c.RunID(); id != 0 && !seen[id] && remaining > 0 && ctx.Err() == nil {
-			seen[id] = true
-			log, err := r.GH.FailedLog(ctx, id, 150)
-			switch {
-			case err != nil:
-				d.logf("%s: read failed workflow %d: %v", r.Name, id, err)
-			case len(log) <= remaining:
-				f.Log = log
-				remaining -= len(log)
-			default:
-				const omitted = "[additional CI log output omitted]"
-				if remaining >= len(omitted) {
-					f.Log = omitted
-				}
-				remaining = 0
-			}
-		}
-		out = append(out, f)
-	}
-	return out
 }
 
 // mergeBase merges the base branch, at baseAt, into the bead's workspace,

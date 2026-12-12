@@ -2193,6 +2193,37 @@ func TestE2ECITriage(t *testing.T) {
 
 func pipelineMaxInfra() int { return pipeline.MaxInfraReruns }
 
+// A registry outage can end an Actions job with FAILURE before any of the
+// PR's code runs. Only the dispatcher can rerun it on the unchanged head.
+func TestE2ERegistryFailureRerunsWithoutAnAuthor(t *testing.T) {
+	h := newHarness(t, 1, true)
+	h.gh.ci = func(_ string, attempt int) string {
+		if attempt == 0 {
+			return "fail"
+		}
+		return "pass"
+	}
+	gh := &failedLogGitHub{GitHub: h.gh, log: `== test
+docker: Error response from daemon: Head "https://registry.example/v2/base/manifests/stable": Get "https://auth.example/token": context deadline exceeded
+Run 'docker run --help' for more information
+##[error]Process completed with exit code 125.`}
+	h.r.GH = gh
+	id := h.bead("Package smoke test", "pkg.txt", "pkg\n")
+	h.until("triaged", 12, func() bool {
+		return h.show(id).Stage() == beads.StageChanges || count(h.records(id), func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun }) > 0
+	})
+	if h.show(id).Stage() == beads.StageChanges {
+		t.Fatal("sent a registry timeout back to an author who cannot rerun Actions")
+	}
+	h.until("merged", 15, func() bool { return h.show(id).Status == beads.StatusClosed })
+	records := h.records(id)
+	if len(gh.calls) != 1 || count(records, func(r runrec.Doc) bool { return r.Skill == runrec.SkillImplement }) != 1 ||
+		count(records, func(r runrec.Doc) bool { return r.Mode == runrec.ModeRerun && r.Rerun.Kind == pipeline.RerunInfra }) != 1 {
+		t.Errorf("want one implement run and one infra rerun, got %v and logs %v", records, gh.calls)
+	}
+	h.stateIsRecords(id)
+}
+
 // Cancelled jobs in two workflow runs, one of whose reruns GitHub refuses
 // every time: each rerun still counts, so the lead is asked after
 // MaxInfraReruns instead of the other run being rerun forever.

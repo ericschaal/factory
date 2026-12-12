@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -15,8 +16,8 @@ import (
 // CI triage. A red CI at the PR head (judged once nothing is pending) goes
 // one of three ways:
 //
-//   - Infra: every failed job was cancelled, timed out, or never started (a
-//     runner that did not come). Nobody's code failed, so the dispatcher
+//   - Infra: the jobs stopped without testing the change, for instance
+//     when a runner never came or could not pull its image. The dispatcher
 //     reruns the failed jobs, up to MaxInfraReruns times at the same head,
 //     then asks the lead. Only reruns since the lead's latest answer count,
 //     so the lead's answer reruns the jobs instead of asking again.
@@ -44,7 +45,7 @@ const (
 	RerunFlaky = "flaky"
 )
 
-// MaxInfraReruns bounds automatic reruns of cancelled or timed-out jobs at
+// MaxInfraReruns bounds automatic reruns of infrastructure failures at
 // one head before the lead is asked.
 const MaxInfraReruns = 2
 
@@ -223,6 +224,52 @@ func waitsForMain(v View, p Policy) bool {
 	return ok
 }
 
+// CheckToInspect identifies an Actions job whose log can distinguish
+// a check failure from a registry outage. A workflow log covers all its
+// failed jobs, so don't attribute a transport error to a different job.
+func CheckToInspect(v View, p Policy) (ghtype.Check, bool) {
+	if v.PR == nil || v.PR.State != ghtype.PROpen || v.CI.State != ghtype.CIFail || len(v.CI.Failed) != 1 {
+		return ghtype.Check{}, false
+	}
+	if v.Bead.Stage() == beadtype.StageChanges && v.State.Changes != ChangesCI {
+		return ghtype.Check{}, false
+	}
+	c := v.CI.Failed[0]
+	return c, c.Conclusion == "FAILURE" && c.RunID() != 0 && !waitsForMain(v, p) && v.State.FlakyAt(v.PR.HeadRefOid) == nil
+}
+
+var registryError = regexp.MustCompile(`(?m)^(?:\S+Z )?docker: Error response from daemon: (Head|Get) "https?://[^"\n]+/v2/[^"\n]*": .*` +
+	`(context deadline exceeded|i/o timeout|TLS handshake timeout|connection reset by peer|unexpected HTTP status: 5[0-9]{2}\b)`)
+
+func registryOutage(v View) bool {
+	if len(v.CI.Failed) != 1 || v.FailedLog == "" {
+		return false
+	}
+	job := strings.TrimSpace(v.FailedLog)
+	return strings.HasPrefix(job, "== "+v.CI.Failed[0].Label()+"\n") &&
+		!strings.Contains(job, "\n== ") &&
+		strings.HasSuffix(job, "##[error]Process completed with exit code 125.") &&
+		registryError.MatchString(job)
+}
+
+// A rerun may have overtaken the CI handoff, including while the bead
+// waited for a lead's answer. Only start an author if it still needs one.
+func recheckCI(v View, p Policy) Action {
+	if v.State.Changes != ChangesCI || v.PR == nil || v.PR.State != ghtype.PROpen {
+		return nil
+	}
+	switch v.CI.State {
+	case ghtype.CIPass, ghtype.CIPending:
+		return Move{From: beadtype.StageChanges, To: beadtype.StageCI}
+	case ghtype.CIFail:
+		a := TriageCI(v, beadtype.StageChanges, p)
+		if m, ok := a.(Move); !ok || m.To != beadtype.StageChanges {
+			return a
+		}
+	}
+	return nil
+}
+
 // TriageCI decides what a failed CI at the PR head means, for a bead at
 // stage from. It is called only when CI has failed and nothing is pending.
 // When every failed check also fails on main (see waitForMain), it waits: no
@@ -235,16 +282,16 @@ func TriageCI(v View, from string, p Policy) Action {
 		return Wait{Reason: why}
 	}
 	head := v.PR.HeadRefOid
-	infra, rerunnable := true, true
+	rerunnable := true
 	var code []ghtype.Check // failed by a check, not by infrastructure
 	for _, c := range v.CI.Failed {
-		infra = infra && c.Infra()
 		rerunnable = rerunnable && c.RunID() != 0
 		if !c.Infra() {
 			code = append(code, c)
 		}
 	}
-	if v.Main.State == ghtype.CIPass && v.BaseAhead && len(code) > 0 {
+	infra := len(code) == 0 || registryOutage(v)
+	if !infra && v.Main.State == ghtype.CIPass && v.BaseAhead {
 		return UpdateBranch{
 			Head:   head,
 			Reason: fmt.Sprintf("red on a head behind green %s: merged %s into the branch; CI reruns", p.DefaultBranch, p.DefaultBranch),
@@ -260,7 +307,7 @@ func TriageCI(v View, from string, p Policy) Action {
 		return Escalate{Mode: runrec.ModeCI, Handoff: "CI jobs keep stopping without a result: " + names,
 			Question: &contract.Question{
 				Proposal: "I'll rerun the checks once you have looked at why they keep stopping, since the change itself is not the cause.",
-				Ask:      fmt.Sprintf("CI jobs %s were cancelled or timed out again after %d automatic reruns at %s.", names, n, short(head)),
+				Ask:      fmt.Sprintf("CI jobs %s stopped without a result after %d automatic reruns at %s.", names, n, short(head)),
 				Options: []contract.Option{
 					{Choice: "Fix the runners or CI, then OK", Consequence: "the bead goes back to CI and the jobs are rerun."},
 					{Choice: "Make the jobs optional for this repo, then OK", Consequence: "the bead goes back to CI without them required."},
