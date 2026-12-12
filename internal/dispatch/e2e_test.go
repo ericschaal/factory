@@ -693,6 +693,18 @@ func TestE2EWritersHaveTheirOwnGuards(t *testing.T) {
 	}
 }
 
+func (h *harness) crashTwice() string {
+	h.t.Helper()
+	id := h.bead("Crashy", "c.txt", "c\n")
+	// A refinement can take the only slot between attempts. Wait for it
+	// just as tick waits for the fake agent to finish each turn.
+	h.until("escalated", 2*(1+pipeline.MaxRepairs)+2, func() bool {
+		h.waitRefine()
+		return h.show(id).Has(beads.NeedsHuman)
+	})
+	return id
+}
+
 // A run that ends without the outcome contract is retried once; the second
 // failure goes to the lead.
 func TestE2ECrashRetryThenEscalate(t *testing.T) {
@@ -702,8 +714,7 @@ func TestE2ECrashRetryThenEscalate(t *testing.T) {
 			return agentrun.Result{Text: "oops"}
 		}
 	}
-	id := h.bead("Crashy", "c.txt", "c\n")
-	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	id := h.crashTwice()
 	b := h.show(id)
 	if b.Status != "blocked" || b.Stage() != beads.StageImplement || b.Assignee != "" {
 		t.Fatalf("bead %+v", b)
@@ -828,8 +839,7 @@ func TestE2EActFirstWaitsForTheLead(t *testing.T) {
 			return agentrun.Result{Text: "oops"}
 		}
 	}
-	id := h.bead("Crashy", "c.txt", "c\n")
-	h.until("escalated", 10, func() bool { return h.show(id).Has(beads.NeedsHuman) })
+	id := h.crashTwice()
 	chose := "Go with B: Read the run log, then reply with what to change."
 	if got := h.press(id, "B"); !strings.Contains(got, "noted") {
 		t.Errorf("B replied %q", got)
