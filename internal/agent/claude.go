@@ -212,11 +212,12 @@ func claudeArgs(s Spec, dirs, perms, tools []string) []string {
 	if s.Effort != "" {
 		args = append(args, "--effort", s.Effort)
 	}
-	if s.ephemeral {
+	switch {
+	case s.ephemeral:
 		args = append(args, "--no-session-persistence")
-	} else if s.Resume {
+	case s.Resume:
 		args = append(args, "--resume", s.SessionID)
-	} else if s.SessionID != "" {
+	case s.SessionID != "":
 		args = append(args, "--session-id", s.SessionID)
 	}
 	args = append(args, dirs...)

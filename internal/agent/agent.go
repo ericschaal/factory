@@ -35,7 +35,7 @@ type Spec struct {
 	Env             []string // extra KEY=value
 	LogPath         string   // the run's full output
 	PIDPath         string   // where the process id is written while it runs
-	// Confined runs (the judgment evals, agy's helper) run on the host with
+	// Confined runs (judgment evals and helpers) run on the host with
 	// only the built-in tools in Tools and no MCP server, and refuse anything
 	// AllowedTools does not name instead of asking.
 	Confined     bool
