@@ -495,7 +495,7 @@ func (d *Dispatcher) escalated(ctx context.Context, r *Repo, b *beads.Bead, kind
 		Line:    "It needs you, but no question was recorded. Reply with what to do.",
 		Options: []notify.Option{{Label: "Stop", Data: answerData(r.Name, b.ID, s.QuestionID(), "stop")}}}
 	if q != nil {
-		n.Line = q.Proposal + " OK?"
+		n.Line = q.Line()
 		n.Options = []notify.Option{
 			{Label: "OK", Data: answerData(r.Name, b.ID, q.ID, "ok")},
 			{Label: "Stop", Data: answerData(r.Name, b.ID, q.ID, "stop")},

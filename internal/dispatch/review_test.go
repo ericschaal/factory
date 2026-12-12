@@ -84,15 +84,19 @@ func TestE2EReviewCoveredRiskMerges(t *testing.T) {
 func TestE2EReviewSeesTheLeadsAnswers(t *testing.T) {
 	h := newHarness(t, 1, true)
 	id := h.bead("Ask first", "q.txt", "q\n")
-	asked := 0
-	h.tweak = func(_ contract.ImplementInput, s agent.Spec, out *contract.Implement) {
-		if asked < 2 {
-			asked++
-			runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
-			out.Outcome.Kind, out.Tested = "escalate", ""
-			out.Outcome.Question = &contract.Question{Proposal: "I'll drop criterion 1.", Ask: "Drop it?",
-				Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
+	h.tweak = func(in contract.ImplementInput, s agent.Spec, out *contract.Implement) {
+		if len(in.Answers) >= 2 {
+			return
 		}
+		proposal := "I'll drop criterion 1."
+		if s.Resume && strings.Contains(s.Prompt, "already answered") {
+			proposal = "I'll send the change back for another pass."
+		} else {
+			runEnv(t, s.Dir, s.Env, "git", "reset", "-q", "--hard", "HEAD~1") // an escalation commits nothing
+		}
+		out.Outcome.Kind, out.Tested = "escalate", ""
+		out.Outcome.Question = &contract.Question{Proposal: proposal, Ask: "Proceed?",
+			Options: []contract.Option{{Choice: "a", Consequence: "x"}, {Choice: "b", Consequence: "y"}}, Pick: "A", Why: "w"}
 	}
 	var briefs []string
 	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
@@ -110,6 +114,9 @@ func TestE2EReviewSeesTheLeadsAnswers(t *testing.T) {
 		t.Fatal("no review ran")
 	}
 	b := briefs[0]
+	if strings.Count(b, "I'll drop criterion 1. OK?") != 1 || !strings.Contains(b, "I'll send the change back for another pass. OK?") {
+		t.Errorf("the repeated proposal should have been repaired before the lead saw it:\n%s", b)
+	}
 	first, second := strings.Index(b, "Go with A: drop criterion 1."), strings.Index(b, "Send it back.")
 	if first < 0 || second < first {
 		t.Errorf("the review brief lacks the lead's answers in order:\n%s", b)

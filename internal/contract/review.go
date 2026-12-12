@@ -152,7 +152,7 @@ func (r Review) Check(in ReviewInput, exists func(string) bool) error {
 		addf(&errs, "/question: give a question with verdict escalate, and only then")
 	}
 	if r.Question != nil {
-		r.Question.check("/question", nil, &errs)
+		r.Question.checkEscalation("/question", nil, in.Answers, &errs)
 	}
 	r.checkChanges(in, exists, &errs)
 	errs = append(errs, CheckCovered(in.Goal, nil, r.Covered)...)

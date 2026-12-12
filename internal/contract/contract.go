@@ -72,6 +72,11 @@ const (
 	LeadTakes = "takes"
 )
 
+// Line is the proposal shown to the lead and recorded with their answer.
+func (q Question) Line() string {
+	return strings.TrimSuffix(oneLine(q.Proposal), " OK?") + " OK?"
+}
+
 // Text renders the whole question in plain text, for a record or a message
 // with no buttons.
 func (q Question) Text() string {
@@ -116,6 +121,19 @@ var codeWords = regexp.MustCompile("`" + `|\b\w+\.(go|rs|ts|tsx|js|py|md|toml|js
 
 // hexWord is a commit sha when it has a digit.
 var hexWord = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
+
+// Returning an answered proposal for repair never grants permission. If
+// circumstances changed, the lead needs to see what the new decision is.
+func (q Question) checkEscalation(path string, allow []string, answers []LeadAnswer, errs *[]string) {
+	q.check(path, allow, errs)
+	line := q.Line()
+	for i, a := range slices.Backward(answers) {
+		if strings.TrimSpace(a.Text) != "" && strings.EqualFold(oneLine(a.Question), line) {
+			addf(errs, "%s/proposal: the lead already answered this proposal (answer %d). Follow the latest applicable answer. If a new decision is needed, explain what changed.", path, i+1)
+			return
+		}
+	}
+}
 
 // check checks q; allow is the set of Option.Then values the caller permits.
 func (q Question) check(path string, allow []string, errs *[]string) {

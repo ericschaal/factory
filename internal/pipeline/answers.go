@@ -49,7 +49,7 @@ func AnswerHistory(evs []events.Event) []contract.LeadAnswer {
 func RecordLeadAnswer(s State, text string, at time.Time) State {
 	answer := contract.LeadAnswer{At: at, Text: text, QuestionID: s.QuestionID()}
 	if s.Question != nil && (len(s.LeadAnswers) == 0 || s.LeadAnswers[len(s.LeadAnswers)-1].QuestionID != answer.QuestionID) {
-		answer.Question = s.Question.Proposal + " OK?"
+		answer.Question = s.Question.Line()
 	}
 	s.LeadAnswers = append(slices.Clone(s.LeadAnswers), answer)
 	return s
