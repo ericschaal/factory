@@ -9,20 +9,6 @@ import (
 	"github.com/ericschaal/factory/internal/contract"
 )
 
-// MaxRepairs is how many times a run whose result was rejected is resumed,
-// in the same session, with the errors to fix. After that the run counts as
-// failed (retried once, then escalated, like a crash).
-const MaxRepairs = 3
-
-// RepairPrompt is what a rejected run is resumed with.
-func RepairPrompt(err error) string {
-	if err == nil {
-		return "You ended without returning a result. Return the complete result matching the supplied schema."
-	}
-	return "Your result was rejected. Fix every error below and return the complete result matching the supplied schema. " +
-		"Change only what the errors need.\n\n" + err.Error()
-}
-
 // ReviewHistory is what earlier reviews of a PR tell the next one.
 type ReviewHistory struct {
 	// Round is the number of earlier changes verdicts on the PR, plus one.

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -108,16 +109,15 @@ const (
 	planningStartErr                    // d.start failed
 	planningApplyErr                    // accept returned done=true, err!=nil
 	planningKilled                      // killed by timeout or shutdown
-	planningRejected                    // result still invalid or missing after pipeline.MaxRepairs
+	planningRejected                    // no usable result
 )
 
-// planningTurns runs spec on model for r's active planning round, retrying an
-// invalid or missing structured result in the same session up to
-// pipeline.MaxRepairs times. accept checks raw and applies it: it returns
-// done=true once the result passed checks (with any apply error), or
-// done=false with the error to send back on a repair turn.
+// planningTurns can retry from the original brief once while no writes
+// have been attempted. accept returns done as soon as validation passes,
+// even if applying the result failed.
 func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent.Spec,
 	accept func(raw []byte, session string) (done bool, err error)) (agentrun.Result, planningEnd, error) {
+	brief, restarted := spec, false
 	for turn := 0; ; turn++ {
 		res, err := d.planningTurn(ctx, model, spec)
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -133,8 +133,11 @@ func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent
 		if errors.Is(res.Err, agentrun.ErrLogRead) || errors.Is(res.Err, agentrun.ErrCleanup) {
 			return res, planningRejected, res.Err
 		}
-		err = errNoResult
-		if res.Structured != nil {
+		if res.Killed {
+			return res, planningKilled, nil
+		}
+		err = cmp.Or(res.Err, pipeline.ErrNoResult)
+		if res.Structured != nil && !errors.Is(res.Err, agentrun.ErrSessionNotFound) {
 			var done bool
 			done, err = accept(res.Structured, res.SessionID)
 			if done {
@@ -144,16 +147,15 @@ func (d *Dispatcher) planningTurns(ctx context.Context, model string, spec agent
 				return res, planningApplied, nil
 			}
 		}
-		if res.Killed {
-			return res, planningKilled, nil
-		}
-		if turn == pipeline.MaxRepairs {
+		repair := pipeline.NextRepair(res.SessionID, turn, err)
+		switch {
+		case repair.Prompt != "":
+			spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", repair.Prompt
+		case repair.Fresh && !restarted:
+			spec, restarted = brief, true
+		default:
 			return res, planningRejected, err
 		}
-		if errors.Is(err, errNoResult) {
-			err = nil
-		}
-		spec.Resume, spec.SessionID, spec.Skill, spec.Prompt = true, res.SessionID, "", pipeline.RepairPrompt(err)
 	}
 }
 

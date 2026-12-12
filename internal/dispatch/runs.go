@@ -277,12 +277,10 @@ func (d *Dispatcher) launch(ctx context.Context, lr *liveRun, s pipeline.State) 
 	}
 	lr.job = j
 	lr.session = lr.start.Session
-	resume := lr.session != ""
-	spec, err := d.spec(ctx, lr, "", true, resume)
+	spec, err := d.spec(ctx, lr, "")
 	if err != nil {
 		return err
 	}
-	spec.Skill = j.skill()
 	return d.startAgent(ctx, lr, spec)
 }
 

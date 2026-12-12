@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +90,22 @@ func TestClaimLostBeforeEscalation(t *testing.T) {
 				t.Error("lost the run's completion event")
 			}
 		})
+	}
+}
+
+func TestNoRepairWithoutASkillSession(t *testing.T) {
+	t.Parallel()
+	b := &beads.Bead{ID: "b-1", Status: beads.StatusInProgress, Assignee: "factory-test", Labels: []string{beads.StageReview}}
+	r := NewRepo(t.TempDir(), nil)
+	r.BD = completionStore{bead: b}
+	var record runrec.Doc
+	r.onRecord = func(_ string, doc runrec.Doc) { record = doc }
+	d := New(&config.Global{}, []*Repo{r}, nil, nil, nil)
+	lr := &liveRun{id: b.Assignee, repo: r, bead: b, job: &completionJob{job: &reviewJob{}}}
+	cause := errors.New("review stopped before the skill ran")
+	d.finish(t.Context(), lr, pipeline.Exit{Result: agentrun.Result{Err: cause, ExitCode: 1}})
+	if lr.repairs != 0 || record.Mode != runrec.ModeCrash || !strings.Contains(record.Handoff, cause.Error()) {
+		t.Errorf("repairs=%d, mode=%q, handoff=%q", lr.repairs, record.Mode, record.Handoff)
 	}
 }
 

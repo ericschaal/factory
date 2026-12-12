@@ -48,6 +48,32 @@ func NextFailure(s State, timedOut bool) Failure {
 	return Failure{Mode: mode, Count: n, Escalate: n >= 2}
 }
 
+// MaxRepairs bounds the extra turns spent getting a valid result.
+const MaxRepairs = 3
+
+var ErrNoResult = errors.New("the run ended without returning a result")
+
+// A Repair either resumes with Prompt or needs the original brief in a
+// fresh session. The zero value ends the run.
+type Repair struct {
+	Prompt string
+	Fresh  bool
+}
+
+func NextRepair(session string, used int, reason error) Repair {
+	switch {
+	case reason == nil, used >= MaxRepairs:
+		return Repair{}
+	case session == "", errors.Is(reason, agentrun.ErrSessionNotFound):
+		return Repair{Fresh: true}
+	case errors.Is(reason, ErrNoResult):
+		return Repair{Prompt: "You ended without returning a result. Return the complete result matching the supplied schema."}
+	default:
+		return Repair{Prompt: "Your result was rejected. Fix every error below and return the complete result matching the supplied schema. " +
+			"Change only what the errors need.\n\n" + reason.Error()}
+	}
+}
+
 // ErrNetwork marks a launch error from a fetch or another network call: the
 // run never started, and a later tick may start it.
 var ErrNetwork = errors.New("network call failed")

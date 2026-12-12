@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ericschaal/factory/internal/agentrun"
@@ -60,6 +61,32 @@ func TestClassify(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Classify("run-2", tc.after, tc.exit); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNextRepair(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session string
+		used          int
+		reason        error
+		fresh         bool
+		prompt        string
+	}{
+		{"missing output", "s", 0, ErrNoResult, false, "without returning a result"},
+		{"last repair", "s", MaxRepairs - 1, errors.New("wrong head"), false, "wrong head"},
+		{"no skill session", "", 0, ErrNoResult, true, ""},
+		{"lost session", "s", 1, fmt.Errorf("resume: %w", agentrun.ErrSessionNotFound), true, ""},
+		{"exhausted", "s", MaxRepairs, ErrNoResult, false, ""},
+		{"lost at cap", "", MaxRepairs, agentrun.ErrSessionNotFound, false, ""},
+		{"accepted", "s", 0, nil, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NextRepair(tc.session, tc.used, tc.reason)
+			if got.Fresh != tc.fresh || (got.Prompt == "") != (tc.prompt == "") || !strings.Contains(got.Prompt, tc.prompt) {
+				t.Errorf("NextRepair = %+v, want fresh=%v and prompt containing %q", got, tc.fresh, tc.prompt)
 			}
 		})
 	}
