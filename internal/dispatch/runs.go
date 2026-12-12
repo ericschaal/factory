@@ -291,10 +291,7 @@ func (d *Dispatcher) startAgent(ctx context.Context, lr *liveRun, spec agent.Spe
 	done := lr.done
 	go func() {
 		done <- run.Wait()
-		select { // wake Run; a wake already pending covers this one
-		case d.exited <- struct{}{}:
-		default:
-		}
+		d.wake()
 	}()
 	return nil
 }

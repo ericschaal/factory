@@ -290,6 +290,26 @@ func TestPlanningTurns(t *testing.T) {
 	}
 }
 
+func TestPlanningCompletionWakesOnce(t *testing.T) {
+	t.Parallel()
+	r := &Repo{Name: "demo"}
+	d := New(&config.Global{Cap: 1, RepoCap: 1}, []*Repo{r}, nil, nil, nil)
+	for range 2 {
+		finish := make(chan struct{})
+		d.startPlanning(t.Context(), r, func(context.Context) { <-finish })
+		run := d.planningRuns()[0]
+		close(finish)
+		select {
+		case <-run.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("planning blocked while a tick was pending")
+		}
+	}
+	if len(d.tickNow) != 1 || !d.hasFreeSlot(r) {
+		t.Fatal("the planning slot was not available for an immediate tick")
+	}
+}
+
 func TestStartAndStopPlanning(t *testing.T) {
 	r := &Repo{Name: "demo"}
 	started := make(chan struct{})

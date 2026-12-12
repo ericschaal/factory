@@ -116,6 +116,9 @@ func TestE2EStatusNeedsYouAnswer(t *testing.T) {
 	}
 	// The lead picks the other option from Tell me more; the answer spells it out.
 	h.d.HandleReply(h.ctx, notify.Reply{Data: answerData("t", id, rec.Question.ID, "B")})
+	if len(h.d.tickNow) == 0 {
+		t.Error("the answered bead waits for the next tick")
+	}
 	if s, _, _ := pipeline.LoadState(h.show(id)); s.Answer != "Go with B: no." || h.show(id).Status != "open" {
 		t.Errorf("after B: status %s, answer %q", h.show(id).Status, s.Answer)
 	}

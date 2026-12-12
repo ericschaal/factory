@@ -133,7 +133,7 @@ func TestProbeLimits(t *testing.T) {
 			ws := newFakeWorkspace(t.TempDir())
 			d := &Dispatcher{Control: config.ControlFile(filepath.Join(t.TempDir(), "state.json")), Out: io.Discard,
 				Repos:    []*Repo{{Name: "r", Path: repo, Log: events.Open(repo, "r")}},
-				Backends: map[string]agent.Backend{"claude": fb}, Workspace: ws,
+				Backends: map[string]agent.Backend{"claude": fb}, Workspace: ws, tickNow: make(chan struct{}, 1),
 				probedAt: map[string]time.Time{"claude": now.Add(-c.probedAgo)}}
 			d.SetNow(func() time.Time { return now })
 			if c.probe != nil {
@@ -158,6 +158,9 @@ func TestProbeLimits(t *testing.T) {
 			}
 			if !got.Limits["claude"].Until.Equal(c.wantUntil) {
 				t.Errorf("claude limit until %v, want %v", got.Limits["claude"].Until, c.wantUntil)
+			}
+			if (len(d.tickNow) == 1) != c.wantUntil.IsZero() {
+				t.Error("only lifting a pause should wake the dispatcher")
 			}
 			// The tick goes on with its snapshot; the next tick reads the lift.
 			if !snapshot.Limits["claude"].Until.Equal(until) {

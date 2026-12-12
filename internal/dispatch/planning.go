@@ -41,6 +41,7 @@ func (d *Dispatcher) startPlanning(ctx context.Context, r *Repo, fn func(context
 			cancel()
 			d.mu.Lock()
 			delete(d.planning, r.Name)
+			d.wake()
 			close(pr.done)
 			d.mu.Unlock()
 		}()

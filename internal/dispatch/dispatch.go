@@ -207,7 +207,7 @@ type Dispatcher struct {
 
 	mu       sync.Mutex
 	runs     map[string]*liveRun
-	exited   chan struct{} // a run's process ended: tick now, not at the next interval
+	tickNow  chan struct{}
 	lastTick time.Time
 	stopping bool                 // the dispatcher is draining bead results
 	digestAt map[string]time.Time // last digest attempt per repo
@@ -245,7 +245,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	}
 	d := &Dispatcher{Repos: repos, Backends: backends, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
-		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
+		runs: map[string]*liveRun{}, tickNow: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
 		mainRed:        map[string]bool{}, mainFailed: map[string][]string{},
 		planning: map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
@@ -344,11 +344,20 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			d.HandleReply(ctx, rep)
 		case <-t.C:
 			d.Tick(ctx)
-		case <-d.exited:
+		case <-d.tickNow:
 			if ctx.Err() == nil { // stopping: Shutdown applies what ended
 				d.Tick(ctx)
 			}
 		}
+	}
+}
+
+// wake requests a tick as soon as the current one ends. One pending tick
+// covers all the work that becomes ready before then.
+func (d *Dispatcher) wake() {
+	select {
+	case d.tickNow <- struct{}{}:
+	default:
 	}
 }
 
@@ -499,8 +508,7 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 // probeLimits starts a probe of each scope at its usage limit, at most
 // every LimitCheck and one at a time per scope, that asks whether the limit
 // still holds. Probes run in the background, so a slow provider does not
-// hold up the tick; one that lifts a limit changes only the control file,
-// and the next tick reads it.
+// hold up the tick. A probe that lifts a limit wakes the dispatcher.
 func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 	d.mu.Lock()
 	probing := make(map[string]bool, len(d.probes))
@@ -525,9 +533,9 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 		}
 		pctx, cancel := context.WithCancel(ctx)
 		d.probes[s] = cancel
-		d.probeWG.Add(1)
+		until := c.Limits[s].Until
+		d.probeWG.Go(func() { d.probeLimit(pctx, s, model, until) })
 		d.mu.Unlock()
-		go d.probeLimit(pctx, s, model, c.Limits[s].Until)
 	}
 }
 
@@ -540,7 +548,6 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 // file's lock because that stop comes just before pauseForLimit's own
 // update.
 func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed time.Time) {
-	defer d.probeWG.Done()
 	defer func() {
 		d.mu.Lock()
 		d.probes[scope]()
@@ -585,6 +592,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 	for _, r := range d.Repos {
 		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: scope + " usage limit lifted early"})
 	}
+	d.wake()
 }
 
 // stopProbes stops the usage-limit probes going and waits for them to end.

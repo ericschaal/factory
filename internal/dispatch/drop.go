@@ -19,14 +19,17 @@ import (
 func (d *Dispatcher) drop(ctx context.Context, r *Repo, id string) string {
 	tag := notify.Tag(r.Name, id)
 	b, step, err := requestDrop(ctx, r, id, "", func(b *beads.Bead) bool { return d.runOf(r, b) != nil })
-	switch {
-	case err != nil:
+	if err != nil {
 		return tag + ": " + err.Error()
-	case step == pipeline.DropClosed:
+	}
+	if step == pipeline.DropClosed {
 		return tooLateToDrop(tag, b)
-	case step == pipeline.DropStopRun:
+	}
+	d.wake()
+	switch step {
+	case pipeline.DropStopRun:
 		return fmt.Sprintf("%s: drop under way; stopping its run %s.", tag, b.Assignee)
-	case step == pipeline.DropWaitRun:
+	case pipeline.DropWaitRun:
 		return fmt.Sprintf("%s: drop under way; it waits for %s to let go of the bead.", tag, b.Assignee)
 	}
 	return tag + ": drop under way."
