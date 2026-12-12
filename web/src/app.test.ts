@@ -279,3 +279,36 @@ test("the merge view keeps the real head through filtering and opens it from a w
   assert.match(location.hash, /bead=alpha\/one&view=merge/);
   assert.match(document.querySelector(".merge-detail")!.textContent!, /Waiting for CI/);
 });
+
+test("dependency navigation keeps sibling branches, scoped to the matching repository", async (t) => {
+  location.hash = "#key=test&view=dependencies";
+  const repos = pickerRepos.map((r) => {
+    const start = { ...r.beads[0], id: "shared", needs: true, signal: "Answer needed" };
+    const child = (id: string) => ({
+      ...r.beads[0], id, column: "queued", title: `${r.name} ${id}`, waitsOn: [{ id: start.id, title: start.title }],
+    });
+    return { ...r, beads: [start, child("one"), child("two")] };
+  });
+  await showBoard(t, repos, repos[1].beads[0]);
+  const main = document.querySelector("main")!;
+  assert.equal(main.querySelectorAll(".dependencies").length, 2);
+  const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  input.value = "beta one";
+  flushSync(() => input.dispatchEvent(new Event("input")));
+  const mode = (name: string) => Array.from(main.querySelectorAll<HTMLButtonElement>(".switch button")).find((b) => b.textContent?.includes(name))!;
+  flushSync(() => mode("Graph").click());
+  assert.equal(main.querySelectorAll(".dependencies").length, 1);
+  assert.equal(main.querySelectorAll(".node").length, 3);
+  assert.equal(main.querySelectorAll(".diagram g").length, 2);
+  assert.match(main.querySelector(".node.hit")!.textContent!, /beta one/);
+  const parent = main.querySelector<HTMLButtonElement>('[data-key="beta/shared"]')!;
+  assert.match(parent.textContent!, /Unlocks 2, beta one, beta two/);
+  flushSync(() => parent.focus());
+  assert.equal(main.querySelectorAll("g.lit").length, 2);
+  flushSync(() => mode("List").click());
+  assert.equal(main.querySelectorAll(".pair").length, 2);
+  flushSync(() => main.querySelector<HTMLButtonElement>(".before button")!.click());
+  await setImmediate();
+  assert.match(location.hash, /bead=beta\/shared&view=dependencies/);
+  assert.match(document.querySelector(".panel .name")!.textContent!, /Card from beta/);
+});

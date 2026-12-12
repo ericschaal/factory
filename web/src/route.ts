@@ -1,6 +1,6 @@
 const stages = ["shaping", "queued", "building", "done", "later"] as const;
 export type Stage = (typeof stages)[number];
-export type BoardView = "merge";
+export type BoardView = "merge" | "dependencies";
 
 export type Route = {
   key: string;
@@ -20,7 +20,7 @@ export function parse(hash: string): Route {
   }
   const stage = stages.find((stage) => stage === params.get("stage"));
   const view = params.get("view");
-  if (view === "merge") route.view = view;
+  if (view === "merge" || view === "dependencies") route.view = view;
   else if (stage) route.stage = stage;
   const repo = params.get("repo");
   if (repo && repo !== "all") route.repo = repo;

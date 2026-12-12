@@ -117,6 +117,11 @@ h1::before { content: ""; width: 32px; height: 32px; background: url("../factory
 .report-title h2 { font-size: var(--text-title); margin: 0; }
 .report-title p { margin: 0; color: var(--muted); font-size: var(--text-s); }
 .report-title h2 svg { color: var(--accent); }
+.switch { display: flex; padding: var(--space-1); margin-inline-start: auto; gap: var(--space-1); border-radius: var(--radius-m); border: 1px solid var(--line); background: var(--panel); }
+.switch button { padding: var(--space-2) var(--space-5); min-height: 30px; border: 0; background: none; color: var(--muted); font-size: var(--text-s); border-radius: var(--radius-s); }
+.switch button:hover:not(:disabled) { background: var(--raise); color: var(--ink); filter: none; }
+.switch button[aria-pressed=true]:not(:disabled) { background: var(--tint); color: var(--accent); }
+.legend { display: flex; align-items: center; gap: var(--space-4); color: var(--muted); font-size: var(--text-s); margin-top: calc(-1 * var(--space-4)); }
 .merge-summary { background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--panel)); color: var(--accent); font: inherit; border-radius: var(--radius-l); display: flex; gap: var(--space-5); align-items: center; padding: var(--space-5) var(--space-7); cursor: pointer; text-align: start; }
 .merge-summary:hover { background: var(--on-hover); border-color: var(--accent); }
 .merge-summary > span { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-4); font-size: var(--text-s); }
@@ -316,11 +321,11 @@ h2 svg { color: var(--muted); }
 }
 
 /* Size the board against the space left beside the open detail panel. */
-@container (max-width: 1110px) {
+@container (max-width: 1220px) {
   .strip .sub { display: none; }
   .strip { gap: var(--space-6); }
 }
-@container (max-width: 980px) {
+@container (max-width: 1040px) {
   .strip { flex-wrap: wrap; justify-content: space-between; gap: 0; }
   .views { flex-basis: 100%; justify-content: center; gap: var(--space-8); border-top: 1px solid var(--subtle); }
   .stage-btn { min-height: 40px; }
@@ -353,6 +358,9 @@ h2 svg { color: var(--muted); }
   .strip > .stage-btn .count, .num-skel { order: -1; }
   .strip > .stage-btn:first-child svg { height: 20px; }
   .report { padding-top: var(--space-7); gap: var(--space-6); }
+  .report-title:has(.switch) p { order: 2; flex-basis: 100%; }
+  .report-title h2 { font-size: var(--text-xl); }
+  .switch button { padding-inline: var(--space-4); }
   .merge-summary { padding-inline: var(--space-6); }
   .merge-summary .summary { flex-basis: 100%; }
   .stage-btn:focus-visible { outline-offset: -2px; }

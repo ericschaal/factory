@@ -21,6 +21,8 @@
   } from "./graph";
   import { answeredMany, dismiss, markKey, shown as shownMarks, step, type Act, type Marks, type Step } from "./pending";
   import BeadCard from "./BeadCard.svelte";
+  import Dependencies from "./Dependencies.svelte";
+  import { dependencies, matchingGroups } from "./dependencies";
   import MergeLine from "./MergeLine.svelte";
   import { mergeLine } from "./mergeline";
   import CardAct from "./CardAct.svelte";
@@ -63,6 +65,9 @@
   let hovered = $state.raw<{ repo: string; id: string } | null>(null);
   let picked = $state<Stage | null>(initialRoute.stage ?? null);
   let page = $state<BoardView | undefined>(initialRoute.view);
+  let listChoice = $state<boolean>();
+  let viewportWidth = $state(window.innerWidth);
+  const list = $derived(listChoice ?? viewportWidth < 740);
   let now = $state(Date.now());
   let expanded = $state<string[]>([]);
   let search = $state("");
@@ -327,6 +332,13 @@
     if (!res.error) load();
   }
   const merges = $derived(new Map(view?.repos.map((r) => [r.name, mergeLine(r, now)])));
+  const networks = $derived(shown.map((r) => ({ repo: r.name, ...dependencies(r.beads) })));
+  const graphs = $derived(networks.flatMap(({ repo, nodes, groups }) => {
+    const matched = matchingGroups(groups, search);
+    const waiting = matched.reduce((sum, group) => sum + group.waiting, 0);
+    return waiting ? [{ repo, nodes, groups: matched, waiting }] : [];
+  }).sort((a, b) => b.waiting - a.waiting));
+  const waitingCount = $derived(graphs.reduce((sum, g) => sum + g.waiting, 0));
   const lines = $derived(found.flatMap((r) => {
     const line = merges.get(r.name);
     return line && r.beads.some((b) => b.atMerge) ? [line] : [];
@@ -607,7 +619,7 @@
   {/if}
 {/snippet}
 
-<svelte:window onkeydown={windowKey} />
+<svelte:window onkeydown={windowKey} bind:innerWidth={viewportWidth} />
 
 {#snippet heading(col: Stage | "needs-you", title = columnLabels[col])}
   <h2>
@@ -706,6 +718,11 @@
         </Button>
       {/each}
       <div class="views">
+        <Button class="stage-btn" aria-pressed={page === "dependencies"} disabled={!view} onclick={() => setStage(null, "dependencies")}>
+          <Icon name="dependencies" />
+          Dependencies
+          {#if view}<span class="count">{waitingCount}<span class="sr"> waiting</span></span>{/if}
+        </Button>
         <Button class="stage-btn" aria-pressed={page === "merge"} disabled={!view} onclick={() => setStage(null, "merge")}>
           <Icon name="merge" />
           Merge line
@@ -735,7 +752,40 @@
       <p class="sr" role="status">{resultCount} {resultCount === 1 ? "match" : "matches"} across all stages</p>
     {/if}
     <main class="board" class:insights={page} class:filtered={picked} class:clear={clear && !page} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-      {#if page === "merge"}
+      {#if page === "dependencies"}
+        <div class="report">
+          <div class="report-title">
+            <h2><Icon name="dependencies" size={22} />Dependencies</h2>
+            {#if graphs.length}
+              <p role="status">{waitingCount} waiting{searching ? " in matching groups" : ""}</p>
+              <div class="switch" role="group" aria-label="Dependency layout">
+                <Button aria-pressed={!list} onclick={() => listChoice = false}><Icon name="dependencies" />Graph</Button>
+                <Button aria-pressed={list} onclick={() => listChoice = true}><Icon name="list" />List</Button>
+              </div>
+            {/if}
+          </div>
+          {#if graphs.length && !list}
+            <div class="legend">Prerequisite <Icon name="arrow" size={18} /> Waiting work</div>
+          {/if}
+          {#each graphs as graph (graph.repo)}
+            <Dependencies {...graph} {search} {list} merges={merges.get(graph.repo)}
+              opened={opened?.repo === graph.repo ? opened.id : undefined} onopen={(id) => open(graph.repo, id)} />
+          {:else}
+            {#if settled}
+              <div class="blank">
+                <Icon name="dependencies" size={28} />
+                <h2 aria-live="polite">{searching ? "No matching dependencies" : "No open dependencies"}</h2>
+                {#if searching}
+                  <Button variant="secondary" onclick={clearSearch}>Clear search</Button>
+                {:else}
+                  <p>Nothing on the board is waiting on another card.</p>
+                  <Button variant="secondary" onclick={() => setStage(null)}>Back to overview</Button>
+                {/if}
+              </div>
+            {/if}
+          {/each}
+        </div>
+      {:else if page === "merge"}
         <div class="report">
           <div class="report-title">
             <h2><Icon name="merge" size={22} />Merge line</h2>
