@@ -92,47 +92,31 @@ const (
 	ChangesUpdate = "update" // the PR conflicts with the base branch
 )
 
-// ChangesRun is the model and session of a changes run: a stopped run's,
-// when resumable allows it; else the author's model,
-// in the author's session when ResumeSession allows it. When the author's
-// model is paused or its provider has no backend, its record has no model pinned to
-// a provider, or the bead was handed up to the advanced models since it
-// wrote, the run starts in a fresh session on ImplementModel's pick; ok is
-// false when that finds every model paused.
+// ChangesRun prefers the stopped run, then the author, then a fresh pick.
 func ChangesRun(v View, p Policy) (model, session string, ok bool) {
-	if st := resumable(v, p.Backends); st != nil {
+	if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
 		return st.Model, st.Session, true
 	}
-	if a := v.State.Author; a != nil && !outTiered(v, p, a.Model) {
-		if prov, id := agentrun.Split(a.Model); prov != "" && id != "" && PausedBy(v.Paused, a.Model) == "" && p.Backends[prov] {
-			return a.Model, ResumeSession(v.State, a.Model), true
-		}
+	if a := v.State.Author; a != nil && canResume(v, p, a.Model) {
+		return a.Model, ResumeSession(v.State, a.Model), true
 	}
 	model, ok = ImplementModel(v, p.Models)
 	return model, "", ok
 }
 
-// outTiered reports whether model, the author's, is below the bead's tier:
-// the bead is advanced, not pinned, and model is not an advanced one.
-func outTiered(v View, p Policy, model string) bool {
-	return v.Bead.Has(beadtype.TierAdvanced) && v.Bead.ModelOverride() == "" && !slices.Contains(p.Models.ImplementAdvanced, model)
-}
-
-// resumable is the stopped implement run the next one resumes, nil for a
-// fresh run: its model must not be paused, its provider must have a backend, and a model: label
-// the lead set since must not name another model.
-func resumable(v View, backends map[string]bool) *Stopped {
-	st := v.State.Stopped
-	if st == nil {
-		return nil
+// The lead's current pin or advanced tier takes precedence over session reuse.
+func canResume(v View, p Policy, model string) bool {
+	provider, id := agentrun.Split(model)
+	if provider == "" || id == "" {
+		return false
 	}
-	if p, id := agentrun.Split(st.Model); p == "" || id == "" || PausedBy(v.Paused, st.Model) != "" || !backends[p] {
-		return nil
+	if !p.Backends[provider] || PausedBy(v.Paused, model) != "" {
+		return false
 	}
-	if o := v.Bead.ModelOverride(); o != "" && o != st.Model {
-		return nil
+	if pin := v.Bead.ModelOverride(); pin != "" {
+		return pin == model
 	}
-	return st
+	return !v.Bead.Has(beadtype.TierAdvanced) || slices.Contains(p.Models.ImplementAdvanced, model)
 }
 
 // ResumeSession is the author's session a changes run on model resumes, ""

@@ -15,40 +15,32 @@ import (
 // allPaused is why a run waits when every model it may use is paused.
 const allPaused = "every model for this run is at a usage limit"
 
-// PickModel picks the model a run starts on from list (pinned ids). It drops
-// the models a limit in paused stops (see PausedBy), then those in avoid unless that would
-// leave none, then takes the least recently started by lastStart: one never
-// started first, ties in list order. ok is false when every model is paused.
+// PickModel prefers an available model outside avoid, regardless of effort.
+// Among equals the least recently started wins, then list order.
 func PickModel(list []string, paused map[string]config.Limit, lastStart map[string]time.Time, avoid []string) (model string, ok bool) {
-	up := slices.DeleteFunc(slices.Clone(list), func(m string) bool { return PausedBy(paused, m) != "" })
-	if len(up) == 0 {
-		return "", false
-	}
-	if rest := slices.DeleteFunc(slices.Clone(up), func(m string) bool { return slices.Contains(avoid, m) }); len(rest) > 0 {
-		up = rest
-	}
-	best := up[0]
-	for _, m := range up[1:] {
-		if lastStart[m].Before(lastStart[best]) {
-			best = m
+	var bestAvoided bool
+	for _, m := range list {
+		if PausedBy(paused, m) != "" {
+			continue
+		}
+		avoided := slices.ContainsFunc(avoid, func(id string) bool { return agentrun.SameModel(id, m) })
+		better := bestAvoided && !avoided
+		earlier := avoided == bestAvoided && lastStart[m].Before(lastStart[model])
+		if !ok || better || earlier {
+			model, bestAvoided, ok = m, avoided, true
 		}
 	}
-	return best, true
-}
-
-// AllPaused reports whether a limit in paused stops every model of list
-// (see PausedBy); false for an empty list, which has no model to stop.
-func AllPaused(list []string, paused map[string]config.Limit) bool {
-	return len(list) > 0 && !slices.ContainsFunc(list, func(m string) bool { return PausedBy(paused, m) == "" })
+	return model, ok
 }
 
 // ImplementModel picks the implementer: the bead's model: label, else from
 // its tier's list. ok is false when every model of the list is paused.
 func ImplementModel(v View, m config.Models) (model string, ok bool) {
-	if o := v.Bead.ModelOverride(); o != "" {
-		return o, true
+	list := tierModels(v.Bead, m)
+	if pin := v.Bead.ModelOverride(); pin != "" {
+		list = []string{pin}
 	}
-	return PickModel(tierModels(v.Bead, m), v.Paused, v.LastStart, nil)
+	return PickModel(list, v.Paused, v.LastStart, nil)
 }
 
 // tierModels are the implement models of b's tier: implement_advanced for a

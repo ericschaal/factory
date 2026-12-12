@@ -116,6 +116,7 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config.Control, queued []beads.Bead, fetched bool, p pipeline.Policy) observed {
 	mainCI, mainAge := d.observeMain(ctx, r)
 	paused := pipeline.InForce(ctrl.Limits, d.Now())
+	starts := d.lastStarts()
 	obs := observed{views: map[string]pipeline.View{}}
 	unobservedBefore := d.unobservedLast[r.Name]
 	for i := range queued {
@@ -146,7 +147,7 @@ func (d *Dispatcher) observeAndDecide(ctx context.Context, r *Repo, ctrl *config
 			continue
 		}
 		v.Main, v.MainAge = mainCI, mainAge
-		v.Paused, v.LastStart = paused, d.lastStarts()
+		v.Paused, v.LastStart = paused, starts
 		d.waitingApproval(ctx, r, v)
 		if stage == beads.StageMerge {
 			obs.merge = append(obs.merge, v)
@@ -323,8 +324,7 @@ func (d *Dispatcher) lastStartsOf(start string) map[string]time.Time {
 // starts made since, so the runs started in one tick spread over a stage's
 // models too.
 func (d *Dispatcher) startRuns(ctx context.Context, r *Repo, ctrl *config.Control, cands []pipeline.Candidate, views map[string]pipeline.View, busy map[string]string, due *dueRound) pipeline.SlotTurn {
-	cands = slices.DeleteFunc(slices.Clone(cands), func(c pipeline.Candidate) bool { return d.paused(ctrl, c.Start.Model) != "" })
-	if len(cands) == 0 {
+	if ctrl.Paused || len(cands) == 0 {
 		return ""
 	}
 	ready, err := r.BD.Ready(ctx, []string{beads.StageImplement, beads.StageChanges, beads.StageReview})

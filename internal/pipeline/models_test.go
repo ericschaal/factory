@@ -33,6 +33,8 @@ func TestPickModel(t *testing.T) {
 		{"paused provider dropped", []string{a, b}, map[string]config.Limit{"agy": {}}, map[string]time.Time{a: recent, b: long}, nil, a, true},
 		{"paused drops every model of the provider", []string{a, c, b}, map[string]config.Limit{"claude": {}}, map[string]time.Time{b: recent}, nil, b, true},
 		{"avoid preferred against", []string{a, b}, nil, map[string]time.Time{a: long, b: recent}, []string{a}, b, true},
+		{name: "another effort is still the author", list: []string{a + "@high", b}, avoid: []string{a + "@low"}, want: b, wantOK: true},
+		{name: "other provider with the same model id", list: []string{a, "agy:a"}, avoid: []string{a}, want: "agy:a", wantOK: true},
 		{"avoid when nothing else is left", []string{a, b}, map[string]config.Limit{"agy": {}}, nil, []string{a}, a, true},
 		{"avoid only list", []string{a}, nil, nil, []string{a}, a, true},
 		{"paused before avoid", []string{a, b, c}, map[string]config.Limit{"agy": {}}, map[string]time.Time{a: long, c: recent}, []string{a}, c, true},
@@ -48,28 +50,6 @@ func TestPickModel(t *testing.T) {
 			got, ok := PickModel(tc.list, tc.paused, tc.lastStart, tc.avoid)
 			if got != tc.want || ok != tc.wantOK {
 				t.Errorf("PickModel = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
-			}
-		})
-	}
-}
-
-func TestAllPaused(t *testing.T) {
-	const a, b = "claude:a", "agy:b"
-	for _, tc := range []struct {
-		name   string
-		list   []string
-		paused map[string]config.Limit
-		want   bool
-	}{
-		{"none paused", []string{a, b}, nil, false},
-		{"the first paused, another free", []string{a, b}, map[string]config.Limit{"claude": {}}, false},
-		{"every one paused", []string{a, b}, map[string]config.Limit{"claude": {}, "agy": {}}, true},
-		{"one model, paused", []string{a}, map[string]config.Limit{"claude": {}}, true},
-		{"empty list", nil, map[string]config.Limit{"claude": {}}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := AllPaused(tc.list, tc.paused); got != tc.want {
-				t.Errorf("AllPaused = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -92,7 +72,7 @@ func TestImplementModel(t *testing.T) {
 		{"label", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
 		{"label over advanced", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced, "model:claude:claude-fable-5-2"), State: st()}, "claude:claude-fable-5-2", true},
 		{"advanced paused waits", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced), Paused: map[string]config.Limit{"claude": {}}}, "", false},
-		{"label on a paused provider", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "claude:claude-fable-5-2", true},
+		{"label on a paused provider", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 		{"list paused", View{Bead: bead("b", beadtype.StageImplement), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -620,26 +620,8 @@ func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
 // whether every model of list is at a usage limit.
 func (d *Dispatcher) pickModel(c *config.Control, list []string, starts map[string]time.Time) (model string, limited bool) {
 	paused := pipeline.InForce(c.Limits, d.Now())
-	model, _ = pipeline.PickModel(list, paused, starts, nil)
-	return model, pipeline.AllPaused(list, paused)
-}
-
-// paused reports why new runs of model, a pinned id, may not start, "" if
-// they may.
-func (d *Dispatcher) paused(c *config.Control, model string) string {
-	if c.Paused {
-		return "paused"
-	}
-	return d.limited(c, model)
-}
-
-// limited reports the usage limit that holds for model, "" if none does.
-func (d *Dispatcher) limited(c *config.Control, model string) string {
-	s := pipeline.PausedBy(pipeline.InForce(c.Limits, d.Now()), model)
-	if s == "" {
-		return ""
-	}
-	return s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")
+	model, ok := pipeline.PickModel(list, paused, starts, nil)
+	return model, len(list) > 0 && !ok
 }
 
 // backend is the backend of model, a pinned id, and the provider's own id

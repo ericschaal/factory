@@ -198,7 +198,7 @@ func Decide(v View, p Policy) Action {
 		if a := labelWithoutBackend(v, p.Backends); a != nil {
 			return a
 		}
-		if st := resumable(v, p.Backends); st != nil {
+		if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
 			return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: st.Model, Session: st.Session}
 		}
 		model, ok := ImplementModel(v, p.Models)

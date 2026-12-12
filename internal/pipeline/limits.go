@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -85,11 +84,11 @@ func Covers(scope string, l config.Limit, model string) bool {
 // PausedBy is the scope in paused whose limit stops model, a pinned id; ""
 // if none does. When several do, the first in sorted order.
 func PausedBy(paused map[string]config.Limit, model string) string {
-	scopes := slices.Sorted(maps.Keys(paused))
-	for _, s := range scopes {
-		if Covers(s, paused[s], model) {
-			return s
+	var first string
+	for scope, limit := range paused {
+		if (first == "" || scope < first) && Covers(scope, limit, model) {
+			first = scope
 		}
 	}
-	return ""
+	return first
 }
