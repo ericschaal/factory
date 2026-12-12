@@ -35,6 +35,14 @@
   type Item = { repo: string; bead: Bead };
 
   const stages: Stage[] = ["shaping", "queued", "building", "done", "later"];
+  const overview: Stage[] = ["building", "queued", "shaping"];
+  const emptyStage = {
+    building: "No builds in progress",
+    queued: "Nothing queued",
+    shaping: "Nothing filed",
+    done: "Nothing finished in the last 7 days",
+    later: "Nothing set aside",
+  };
 
   const initialRoute = parse(location.hash);
   let view = $state<View | null>(null);
@@ -67,6 +75,11 @@
     search = text;
     resetScroll();
     droppingStale = false;
+  }
+
+  function clearSearch() {
+    setSearch("");
+    searchEl?.focus();
   }
 
   function covered(el: HTMLElement): boolean {
@@ -313,6 +326,18 @@
   const later = $derived(itemsOf("later").sort((a, b) => compareBeads(a.bead, b.bead)));
   const done = $derived(itemsOf("done").sort((a, b) => b.bead.updated.localeCompare(a.bead.updated)));
   const next = $derived(nextToLand(building, queued));
+  const pipeline = $derived({ building, queued, shaping, done, later });
+  const resultCount = $derived(needsYouCount + stages.reduce((sum, stage) => sum + counts[stage], 0));
+  const bands = $derived.by((): Stage[] => {
+    if (picked) return [picked];
+    if (!searching) return overview;
+    const all: Stage[] = [...overview, "done", "later"];
+    return all.filter((stage) => counts[stage]);
+  });
+  const repoErrors = $derived(shown.filter((r) => r.error));
+  const settled = $derived(!!view && !loadingRepos.length && !failed && !repoErrors.length);
+  const clear = $derived(settled && !needsYouCount && !searching);
+
   // Each repo's merge line, shown while it has beads at the merge stage, and
   // each bead's place in it by markKey.
   const lines = $derived(found.flatMap((r) => (showLine(r.line, r.beads) ? [{ repo: r.name, line: r.line }] : [])));
@@ -418,6 +443,7 @@
     {bead}
     beads={repoBeads.get(r)}
     repo={showRepo ? r : ""}
+    showId={searching}
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
@@ -446,15 +472,23 @@
   </div>
 {/snippet}
 
-{#snippet empty(hint: string)}
-  {#if !loadingRepos.length}
-    <p class="empty-state">{searching ? `No card matches “${search.trim()}”` : hint}</p>
+{#snippet empty(stage: Stage)}
+  {#if settled}
+    <div class="empty-state">
+      {#if searching}
+        <p>No matches in {columnLabels[stage]}</p>
+        <Button variant="secondary" onclick={() => setStage(null)}>Show all matches ({resultCount})</Button>
+      {:else}
+        <p>{emptyStage[stage]}</p>
+        {#if stage === "shaping"}<p>Plan work with <code>factory plan</code>.</p>{/if}
+      {/if}
+    </div>
   {/if}
 {/snippet}
 
 {#snippet shapingList(items: Item[])}
   {@const grouped = searching ? { beads: items, groups: [] } : groupShaping(items)}
-  {#each grouped.beads as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+  {#each grouped.beads as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
   {#each grouped.groups as g (g.key)}
     {@const isOpen = expanded.includes(g.key)}
     {@const rel = waitGroupRelation(g, active)}
@@ -480,12 +514,68 @@
       </div>
       {#if isOpen}
         <div class="wait-items">
-          {#each g.items as it (it.repo + it.bead.id)}{@render card(it)}{/each}
+          {#each g.items as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
         </div>
       {/if}
     </div>
   {/each}
-  {#if !items.length}{@render empty("Nothing filed. Plan work with factory plan.")}{/if}
+{/snippet}
+
+{#snippet decisions()}
+  {#if !view}
+    {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+  {:else}
+    {#each needsYou as it (markKey(it.repo, it.bead.id))}{@render youCard(it)}{/each}
+    {#each idleGoals as it (it.repo + "/" + it.goal.id)}
+      {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
+      <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
+        <p class="head-row">
+          {#if showRepo}<span class="repo">{it.repo}</span>{/if}
+          <strong>Is goal {it.goal.id} done?</strong>
+        </p>
+        <p class="title">{it.goal.goal}</p>
+        <p class="why">Its work has all closed, and none was filed for a week.</p>
+        <div class="actions">
+          <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
+          <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
+        </div>
+      </div>
+    {/each}
+  {/if}
+{/snippet}
+
+{#snippet stageCards(stage: Stage)}
+  {#if !view}
+    {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
+  {:else if !counts[stage]}
+    {@render empty(stage)}
+  {:else if stage === "shaping"}
+    {@render shapingList(shaping)}
+  {:else if stage === "later"}
+    {@const ordered = orderLater(later)}
+    {@const n = ordered.stale.length}
+    {#if picked === "later" && n}
+      <div class="stale">
+        {#if droppingStale}
+          <Confirm
+            message={`This drops ${n} ${n === 1 ? "bead" : "beads"} untouched for 2 weeks. Reopen them in bd to bring them back.`}
+            label={`Drop ${n}`}
+            loading={busyStale}
+            error={staleError}
+            onconfirm={() => dropStale(ordered.stale)}
+            oncancel={() => (droppingStale = false)}
+            opener={() => staleButton}
+          />
+        {:else}
+          <Button variant="quiet" bind:element={staleButton} disabled={busyStale} onclick={() => { staleError = ""; droppingStale = true; }}>Drop {n} untouched for 2 weeks</Button>
+        {/if}
+      </div>
+    {/if}
+    {#each ordered.ordered as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
+  {:else}
+    {#if stage === "building"}{@render mergeLines()}{/if}
+    {#each pipeline[stage] as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
+  {/if}
 {/snippet}
 
 <svelte:window onkeydown={windowKey} />
@@ -540,7 +630,7 @@
             onkeydown={searchKey}
           />
           {#if search}
-            <Button variant="quiet" aria-label="Clear filter" onclick={() => { setSearch(""); searchEl?.focus(); }}>
+            <Button variant="quiet" aria-label="Clear filter" onclick={clearSearch}>
               <Icon name="close" />
             </Button>
           {:else}
@@ -553,7 +643,8 @@
   </header>
 
   {#if !key}
-    <main class="empty">
+    <main class="blank">
+      <Icon name="overview" size={28} />
       <h2>Open your board</h2>
       <p>Use the link printed by <code>factory board</code> in your terminal. It includes the board’s key.</p>
     </main>
@@ -587,7 +678,7 @@
       {/each}
     </nav>
 
-    {#if failed || loadingRepos.length || shown.some((r) => r.error)}
+    {#if failed || loadingRepos.length || repoErrors.length}
       <div class="notices">
         {#if failed}
           <div class="banner bad">
@@ -595,7 +686,7 @@
             <Button variant="secondary" disabled={reading} onclick={load}>Retry</Button>
           </div>
         {/if}
-        {#each shown.filter((r) => r.error) as r (r.name)}
+        {#each repoErrors as r (r.name)}
           <p class="banner bad" role="alert">{r.name}: {r.error}</p>
         {/each}
         {#if loadingRepos.length}
@@ -604,106 +695,52 @@
       </div>
     {/if}
 
-    <main class="board" class:filtered={picked} aria-busy={!view} tabindex="-1" bind:this={boardEl}>
-      <section class="col you" aria-label={columnLabels["needs-you"]} bind:this={decisionsEl}>
-        {@render heading("needs-you")}
-        {#if !view}
-          {#each { length: 3 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-        {:else if needsYou.length || idleGoals.length}
-          {#each needsYou as it (it.repo + it.bead.id)}{@render youCard(it)}{/each}
-          {#each idleGoals as it (it.repo + "/" + it.goal.id)}
-            {@const confirming = answeringGoal[it.repo + "/" + it.goal.id]}
-            <div class="goal-ask" role="group" aria-label="Is goal {it.goal.id} done?">
-              <p class="head-row">
-                {#if showRepo}<span class="repo">{it.repo}</span>{/if}
-                <strong>Is goal {it.goal.id} done?</strong>
-              </p>
-              <p class="title">{it.goal.goal}</p>
-              <p class="why">Its work has all closed, and none was filed for a week.</p>
-              <div class="actions">
-                <Button loading={confirming === true} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, true)}>Done</Button>
-                <Button variant="quiet" loading={confirming === false} disabled={confirming !== undefined} onclick={() => goalAnswer(it.repo, it.goal, false)}>Not yet</Button>
-              </div>
-            </div>
-          {/each}
-        {:else if searching && !loadingRepos.length}
-          {@render empty("")}
-        {:else if !loadingRepos.length}
-          <p class="empty-state">
-            Nothing needs you{#if next} — next to {next.kind}: <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>{:else}.{/if}
-          </p>
-        {/if}
-      </section>
-
-      <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"} bind:this={railEl}>
-        {#if !view}
-          <div class="band">
-            {@render heading("building")}
-            {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-          </div>
-          <div class="band">
-            {@render heading("queued", "Up next")}
-            {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-          </div>
-          <div class="band">
-            {@render heading("shaping")}
-            {#each { length: 2 } as _, i (i)}<div class="bead skeleton" aria-hidden="true"></div>{/each}
-          </div>
-        {:else if !picked}
-          <div class="band">
-            {@render heading("building")}
-            {@render mergeLines()}
-            {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-            {#if !building.length}{@render empty("Nothing being built")}{/if}
-          </div>
-          <div class="band">
-            {@render heading("queued", "Up next")}
-            {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-            {#if !queued.length}{@render empty("Nothing queued")}{/if}
-          </div>
-          <div class="band">
-            {@render heading("shaping")}
-            {@render shapingList(shaping)}
-          </div>
-        {:else}
-          {@render heading(picked)}
-          {#if picked === "building"}
-            {@render mergeLines()}
-            {#each building as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-            {#if !building.length}{@render empty("Nothing being built")}{/if}
-          {:else if picked === "queued"}
-            {#each queued as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-            {#if !queued.length}{@render empty("Nothing queued")}{/if}
-          {:else if picked === "shaping"}
-            {@render shapingList(shaping)}
-          {:else if picked === "done"}
-            {#each done as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-            {#if !done.length}{@render empty("Nothing finished in the last 7 days")}{/if}
-          {:else if picked === "later"}
-            {@const ordered = orderLater(later)}
-            {@const n = ordered.stale.length}
-            {#if n}
-              <div class="stale">
-                {#if droppingStale}
-                  <Confirm
-                    message={`This drops ${n} ${n === 1 ? "bead" : "beads"} untouched for 2 weeks. Reopen them in bd to bring them back.`}
-                    label={`Drop ${n}`}
-                    loading={busyStale}
-                    error={staleError}
-                    onconfirm={() => dropStale(ordered.stale)}
-                    oncancel={() => (droppingStale = false)}
-                    opener={() => staleButton}
-                  />
-                {:else}
-                  <Button variant="quiet" bind:element={staleButton} disabled={busyStale} onclick={() => { staleError = ""; droppingStale = true; }}>Drop {n} untouched for 2 weeks</Button>
+    {#if searching && resultCount}
+      <p class="sr" role="status">{resultCount} {resultCount === 1 ? "match" : "matches"} across all stages</p>
+    {/if}
+    <main class="board" class:filtered={picked} class:clear aria-busy={!view} tabindex="-1" bind:this={boardEl}>
+      {#if settled && !resultCount && (searching || !picked)}
+        <div class="blank">
+          {#if searching}
+            <Icon name="search" size={28} />
+            <h2 role="status">No card matches “{search.trim()}”</h2>
+            <Button variant="secondary" onclick={clearSearch}>Clear search</Button>
+          {:else}
+            <Icon name="done" size={28} />
+            <h2>Nothing needs you</h2>
+            <p>Start planning work with <code>factory plan</code> in your terminal.</p>
+          {/if}
+        </div>
+      {:else}
+        {#if !searching || needsYouCount}
+          <section class="col you" aria-label={columnLabels["needs-you"]} bind:this={decisionsEl}>
+            {#if clear}
+              <div class="all-clear">
+                <Icon name="done" size={18} />
+                <strong>Nothing needs you</strong>
+                {#if next}
+                  <span>Next to {next.kind}</span>
+                  <Button class="inline-link" onclick={() => open(next.item.repo, next.item.bead.id)}>{next.item.bead.title}</Button>
                 {/if}
               </div>
+            {:else}
+              {@render heading("needs-you")}
+              {@render decisions()}
             {/if}
-            {#each ordered.ordered as it (it.repo + it.bead.id)}{@render card(it)}{/each}
-            {#if !later.length}{@render empty("Nothing set aside")}{/if}
-          {/if}
+          </section>
         {/if}
-      </section>
+
+        {#if bands.length}
+          <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"} bind:this={railEl}>
+            {#each bands as stage (stage)}
+              <div class="band">
+                {@render heading(stage, !picked && stage === "queued" ? "Up next" : columnLabels[stage])}
+                {@render stageCards(stage)}
+              </div>
+            {/each}
+          </section>
+        {/if}
+      {/if}
     </main>
   {/if}
 </div>

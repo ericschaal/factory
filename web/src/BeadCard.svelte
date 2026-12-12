@@ -10,6 +10,7 @@
     bead,
     beads,
     repo,
+    showId,
     cardKey,
     open,
     relation = "",
@@ -21,6 +22,7 @@
     bead: Bead;
     beads: BeadLookup | undefined;
     repo: string;
+    showId: boolean;
     // Finds the card again when the panel it opened closes.
     cardKey: string;
     open: boolean;
@@ -51,6 +53,7 @@
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
       bead.title,
       repo,
+      showId ? bead.id : "",
       meta.text,
       meta.urgent ? "Urgent" : "",
       relation && relationLabels[relation],
@@ -86,6 +89,7 @@
   </button>
   <span class="foot">
     {#if repo}<span class="repo"><Icon name="repo" size={14} />{repo}</span>{/if}
+    {#if showId}<code>{bead.id}</code>{/if}
     <span class="meta">{meta.text}</span>
     {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
     {#if linePlace}<span class="place">#{linePlace} in line</span>{/if}

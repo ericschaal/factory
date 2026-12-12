@@ -164,6 +164,54 @@ test("stage navigation starts at the top and clearing the filter keeps the curre
   assert.doesNotMatch(board.textContent!, /Fixed yesterday/);
 });
 
+test("overview search includes Done and Later, without offering a bulk drop", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  await showBoard(t, [{ ...repo, beads: [
+    { ...repo.beads[0], id: "job-1", title: "Complete", column: "done" },
+    { ...repo.beads[0], id: "job-2", title: "Deferred", column: "later", staleLater: true },
+  ] }]);
+  const board = document.querySelector("main")!;
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const filter = (text: string) => {
+    input.value = text;
+    flushSync(() => input.dispatchEvent(new Event("input")));
+  };
+  filter("JOB-");
+  assert.match(board.textContent!, /Complete/);
+  assert.match(board.textContent!, /Deferred/);
+  assert.match(board.textContent!, /job-2/);
+  assert.doesNotMatch(board.textContent!, /No card matches|Nothing needs you|Drop/);
+
+  const queued = Array.from(document.querySelectorAll("nav button")).find((b) => b.textContent?.includes("Queued"));
+  flushSync(() => queued!.click());
+  assert.match(board.textContent!, /No matches in Queued/);
+  const showAll = Array.from(board.querySelectorAll("button")).find((b) => b.textContent?.includes("Show all matches"));
+  flushSync(() => showAll!.click());
+  assert.equal(input.value, "JOB-");
+  assert.match(board.textContent!, /Deferred/);
+
+  filter("unmatched");
+  assert.equal(board.textContent?.match(/No card matches/g)?.length, 1);
+  assert.equal(board.querySelector("[role=status]")?.textContent, "No card matches “unmatched”");
+});
+
+test("an idle board links to the build closest to merging", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const review = { ...repo.beads[0], id: "job-1", title: "Reviewing", column: "building", stage: "review" as const };
+  await showBoard(t, [{ ...repo, beads: [
+    { ...review, id: "job-2", title: "Implementing", stage: "build" },
+    review,
+  ] }], review);
+  const decisions = document.querySelector('[aria-label="Needs you"]')!;
+  assert.match(decisions.textContent!, /Nothing needs you/);
+  const link = decisions.querySelector("button")!;
+  assert.equal(link.textContent?.trim(), "Reviewing");
+  flushSync(() => link.click());
+  assert.match(location.hash, /bead=alpha\/job-1/);
+});
+
 for (const count of [1, 2]) {
   test(`the header repo picker with ${count} configured repos`, async (t) => {
     location.hash = count === 2 ? "#key=test&repo=alpha" : "#key=test";
