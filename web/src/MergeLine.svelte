@@ -23,7 +23,7 @@
   {@const current = !!data.byID.get(row.id)?.row}
   {@const bead = current ? beads?.get(row.id) : undefined}
   {@const unlocks = bead?.unlocks?.length}
-  <li class:hit={current && search.trim() && matches(bead ?? row, search)} class:selected={current && row.id === opened}>
+  <li class:hit={current && search.trim() && matches(row, search, bead)} class:selected={current && row.id === opened}>
     {#if row.place}
       <span class="place"><span class="sr">Position </span>{row.place}</span>
     {:else}

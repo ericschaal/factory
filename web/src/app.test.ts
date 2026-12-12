@@ -317,6 +317,23 @@ test("the merge view keeps the real head through filtering and opens it from a w
   assert.match(document.querySelector(".merge-detail .related")!.textContent!, /#2 · Antelope/);
 });
 
+test("the merge filter finds the bead’s source and the PR number reported only in the merge line", async (t) => {
+  location.hash = "#key=test&view=merge";
+  const repo = pickerRepos[0];
+  const bead = { ...repo.beads[0], column: "building", atMerge: true, source: "retro" };
+  const row = { id: bead.id, title: bead.title, pr: 13, url: "https://github.com/acme/alpha/pull/13",
+    approved: true, main: "current", ci: "pass", next: "ready" };
+  const line = { v: 1, time: new Date().toISOString(), autoMerge: false, mergeQueue: false, line: [row], outside: [] };
+  await showBoard(t, [{ ...repo, beads: [bead], line }]);
+  const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  for (const query of ["retro", "#13"]) {
+    input.value = query;
+    flushSync(() => input.dispatchEvent(new Event("input")));
+    assert.equal(document.querySelector(".mergeline .hit .source-tag")?.textContent, "retro", query);
+    assert.match(document.querySelector("nav .attention")?.textContent ?? "", /1 needs your attention/, query);
+  }
+});
+
 test("dependency navigation keeps sibling branches, scoped to the matching repository", async (t) => {
   location.hash = "#key=test&view=dependencies";
   const repos = pickerRepos.map((r) => {

@@ -1,8 +1,13 @@
 import { prLabel } from "./card.ts";
 
-export function matches(card: { id: string; title: string; pr?: string; source?: string }, text: string): boolean {
+type SearchItem = { id: string; title: string; pr?: string; source?: string };
+
+export function matches(item: SearchItem, text: string, related?: SearchItem): boolean {
   const q = text.trim().toLowerCase();
-  if (!q) return true;
+  return !q || includes(item, q) || (!!related && includes(related, q));
+}
+
+function includes(card: SearchItem, q: string): boolean {
   if (card.title.toLowerCase().includes(q) || card.id.toLowerCase().includes(q) || card.source?.toLowerCase().includes(q)) return true;
   const pr = card.pr?.startsWith("#") ? card.pr : prLabel(card.pr ?? "");
   return pr !== undefined && pr.includes(q);
