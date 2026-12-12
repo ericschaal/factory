@@ -231,6 +231,8 @@ func agyHome(c *Container) []container.SubpathMount {
 	return []container.SubpathMount{{Volume: container.Volume(c.RunID), Subpath: container.AgyHome, Target: container.AgyHomeTarget}}
 }
 
+const agyReport = `last(inputs | select(.event == "result")) | .result | select(.status == "SUCCESS") | .response | strings`
+
 // agyCmd is the command a container run starts, sent prompt: agy with every
 // permission, since the container is the boundary.
 func agyCmd(s Spec, prompt string) []string {
@@ -238,7 +240,7 @@ func agyCmd(s Spec, prompt string) []string {
 	if reviews(s) {
 		review := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions",
 			"-p=/review-agent Review the changes from commit " + s.Review + " to HEAD (git diff " + s.Review + "...HEAD). Change nothing."}
-		cmd = container.AfterReview(review, `"event":"result"`, cmd...)
+		cmd = container.AfterReview(review, agyReport, cmd...)
 	}
 	return cmd
 }

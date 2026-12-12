@@ -263,15 +263,14 @@ var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-c
 func claudeCmd(s Spec) []string {
 	cmd := append([]string{"claude"}, claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)...)
 	if reviews(s) {
-		cmd = container.AfterReview(claudeReview(s), `"type":"result"`, cmd...)
+		cmd = container.AfterReview(claudeReview(s), claudeReport, cmd...)
 	}
 	return container.WithClaudeToken(cmd...)
 }
 
-// claudeReview is Claude Code's built-in review of s.Review to HEAD, at its
-// high level: its report is the result line of its stream-json log. Its
-// session is not kept, so a run that stops in it, and leaves its id in the
-// log, cannot be resumed there and starts over.
+const claudeReport = `last(inputs | select(.type == "result")) | select(.is_error == false) | .result | strings`
+
+// claudeReview uses a disposable session for Claude Code's built-in review.
 func claudeReview(s Spec) []string {
 	cmd := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
 		"--no-session-persistence"}

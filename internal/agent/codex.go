@@ -155,8 +155,8 @@ func codexCmd(s Spec, prompt, schemaFile string) []string {
 	}
 	cmd = append(cmd, "--", prompt)
 	if reviews(s) {
-		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewReport)
-		cmd = container.AfterReview(codexReviewUsage(container.ReviewReport, review), "", cmd...)
+		review := append(codexExec(s), "review", "--base", s.Review, "-o", container.ReviewDraft)
+		cmd = container.AfterReview(codexReviewUsage(container.ReviewDraft, review), "", cmd...)
 	}
 	return cmd
 }
@@ -185,7 +185,7 @@ for f in $(rollouts | grep -vxF -f "$before"); do
   [ -n "$u" ] && printf '{"type":"` + reviewUsageEvent + `","thread_id":"%s","usage":%s}\n' "${f##*/}" "$u"
 done
 rm -f "$before"
-if [ "$rc" -eq 0 ] && grep -qF '` + codexReviewInterrupted + `' "$report" 2>/dev/null; then
+if [ "$rc" -eq 0 ] && head -n 1 "$report" 2>/dev/null | grep -q '^` + codexReviewInterrupted + `'; then
   echo "factory: Codex's built-in review was interrupted" >&2
   exit 1
 fi

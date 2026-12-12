@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -23,7 +24,7 @@ func TestReviewFirst(t *testing.T) {
 	}
 	review := map[string]string{
 		"claude": "/code-review high abc123",
-		"codex":  "'review' '--base' 'abc123' '-o' '" + container.ReviewReport + "'",
+		"codex":  "review --base abc123 -o " + container.ReviewDraft,
 		"agy":    "-p=/review-agent Review the changes from commit abc123 to HEAD",
 	}
 	for provider, build := range args {
@@ -42,14 +43,57 @@ func TestReviewFirst(t *testing.T) {
 				if has := strings.Contains(line, review[provider]); has == resume {
 					t.Errorf("review in the command: %v, want %v\n%q", has, !resume, got)
 				}
-				if has := slices.Contains(got, container.ReviewReport) || strings.Contains(line, "f="+"'"+container.ReviewReport+"'"); has == resume {
-					t.Errorf("waits for the report: %v, want %v\n%q", has, !resume, got)
+				if !slices.Contains(got, container.ReviewReport) {
+					t.Errorf("missing report path in %q", got)
 				}
 				if has := strings.Contains(line, container.NoReviewToResume); has != resume {
 					t.Errorf("resumes only after a report: %v, want %v\n%q", has, resume, got)
 				}
 			})
 		}
+	}
+}
+
+func TestReviewReports(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"bash", "jq", "cat"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed", tool)
+		}
+	}
+	const claudeOK = `{"type": "result", "is_error": false, "result": "two findings"}`
+	const agyOK = `{"event": "result", "result": {"status": "SUCCESS", "response": "two findings"}}`
+	for _, tc := range []struct {
+		name, filter, stream string
+		ok                   bool
+	}{
+		{name: "claude", filter: claudeReport, stream: claudeOK, ok: true},
+		{name: "agy", filter: agyReport, stream: agyOK, ok: true},
+		{name: "last result failed", filter: claudeReport, stream: claudeOK + "\n" + `{"type":"result","is_error":true,"result":"failed"}`},
+		{name: "agy error", filter: agyReport, stream: `{"event":"result","result":{"status":"ERROR","response":"failed"}}`},
+		{name: "empty result", filter: claudeReport, stream: `{"type":"result","is_error":false,"result":" "}`},
+		{name: "nested result", filter: agyReport, stream: `{"event":"step_update","step_update":` + agyOK + `}`},
+		{name: "partial stream", filter: claudeReport, stream: claudeOK + "\n" + `{"type":"result"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := container.AfterReview([]string{"cat"}, tc.filter, "echo", "skill started")
+			path := filepath.Join(t.TempDir(), "review-report")
+			args[slices.Index(args, container.ReviewReport)] = path
+			cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
+			cmd.Stdin = strings.NewReader(tc.stream + "\n")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.ok || strings.Contains(string(out), "skill started") != tc.ok {
+				t.Fatalf("skill should start = %v, got %v\n%s", tc.ok, err, out)
+			}
+			report, err := os.ReadFile(path)
+			if tc.ok {
+				if err != nil || string(report) != "two findings\n" {
+					t.Errorf("report = %q, err = %v", report, err)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("unexpected report = %q, err = %v", report, err)
+			}
+		})
 	}
 }
 
@@ -140,8 +184,9 @@ func TestCodexReviewUsage(t *testing.T) {
 		code   int
 		want   string
 	}{
-		"counted":     {review: rollout + `echo reviewed > "$R"; echo reviewed; exit 3`, code: 3, want: "reviewed\n" + usage},
-		"interrupted": {review: rollout + `echo 'Review was interrupted. Please re-run /review.' > "$R"`, code: 1, want: usage},
+		"counted":                      {review: rollout + `echo reviewed > "$R"; echo reviewed; exit 3`, code: 3, want: "reviewed\n" + usage},
+		"interrupted":                  {review: rollout + `echo 'Review was interrupted. Please re-run /review.' > "$R"`, code: 1, want: usage},
+		"finding quoting interruption": {review: rollout + `echo 'Handle "Review was interrupted" in the adapter.' > "$R"`, want: usage},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
