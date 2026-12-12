@@ -312,3 +312,35 @@ test("dependency navigation keeps sibling branches, scoped to the matching repos
   assert.match(location.hash, /bead=beta\/shared&view=dependencies/);
   assert.match(document.querySelector(".panel .name")!.textContent!, /Card from beta/);
 });
+
+test("the queue distinguishes work with a place from waits and links to the blocker", async (t) => {
+  location.hash = "#key=test&stage=queued";
+  const repo = pickerRepos[0];
+  const action = { ...repo.beads[0], needs: true, signal: "Answer needed" };
+  const waiting = { ...action, id: "waiting", title: "Blocked", column: "queued", needs: false, signal: "",
+    waitsOn: [{ id: action.id, title: action.title }, { id: "unlisted", title: "Other blocker" }] };
+  const ready = { ...waiting, id: "ready", title: "Ready", waitsOn: [], place: 1 };
+  await showBoard(t, [{ ...repo, beads: [waiting, action, ready] }], action);
+  const rail = document.querySelector(".rail")!;
+  assert.match(rail.textContent!, /Ready.*Waiting on other work.*Blocked/s);
+  const blocker = rail.querySelector<HTMLButtonElement>(".blocker")!;
+  assert.match(blocker.textContent!, /Card from alpha.*Answer needed/s);
+  assert.equal(blocker.closest(".head-row"), null);
+  flushSync(() => blocker.click());
+  await setImmediate();
+  assert.match(location.hash, /bead=alpha\/alpha-card&stage=queued/);
+  assert.match(document.querySelector(".panel .name")!.textContent!, /Card from alpha/);
+});
+
+test("viewing all blockers from the board focuses the matching node", async (t) => {
+  location.hash = "#key=test";
+  const repo = pickerRepos[0];
+  const waiting = { ...repo.beads[0], id: "waiting", column: "queued",
+    waitsOn: [{ id: "one", title: "First" }, { id: "two", title: "Second" }] };
+  await showBoard(t, [{ ...repo, beads: [waiting] }]);
+  flushSync(() => document.querySelector<HTMLButtonElement>(".more-deps")!.click());
+  await setImmediate();
+  assert.match(location.hash, /view=dependencies/);
+  assert.equal((document.activeElement as HTMLElement)?.dataset.key, "alpha/waiting");
+  assert.equal(document.querySelector(".panel"), null);
+});

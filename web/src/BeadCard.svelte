@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { Bead } from "./api";
   import { cardMeta, prLabel } from "./card";
-  import { dependencyText, relationLabels, stageTracker, waitsOnText, type BeadLookup, type Relation } from "./graph";
+  import { relationLabels, stageTracker, type BeadLookup, type Relation } from "./graph";
+  import { workStatus } from "./dependencies";
   import StageTracker from "./StageTracker.svelte";
-  import { mergeSignal, type MergeInfo } from "./mergeline";
+  import { mergeSignal, type MergeLineData } from "./mergeline";
   import Icon from "./Icon.svelte";
   import { label, type Mark } from "./pending";
 
@@ -16,8 +17,11 @@
     open,
     relation = "",
     mark,
-    merge,
+    merges,
     onopen,
+    onrelated,
+    ondependencies,
+    onmerge,
     onhover,
   }: {
     bead: Bead;
@@ -30,25 +34,26 @@
     relation?: Relation;
     // The lead's move on it, until the board shows it.
     mark?: Mark;
-    merge?: MergeInfo;
+    merges?: MergeLineData;
     onopen: () => void;
+    onrelated: (id: string) => void;
+    ondependencies: () => void;
+    onmerge: () => void;
     onhover: (node: HTMLElement) => { destroy: () => void };
   } = $props();
 
-  // Not queued yet: what it unlocks and waits on matters for what comes next.
   const marked = $derived(mark ? label(mark) : null);
+  const merge = $derived(merges?.byID.get(bead.id));
   const signal = $derived(marked?.text ?? (bead.atMerge ? mergeSignal(merge) : bead.signal));
   const linePlace = $derived(merge?.row?.place);
   const outside = $derived(merge?.row && !linePlace);
-  const waiting = $derived(["needs-you", "shaping", "later", "queued"].includes(bead.column));
   const done = $derived(bead.column === "done");
   const tracker = $derived(bead.column === "building" && !bead.atMerge ? stageTracker(bead) : null);
   const pr = $derived(bead.column === "building" ? bead.pr : undefined);
   const pullNumber = $derived(pr ? prLabel(pr) : undefined);
   const waitsOn = $derived(bead.waitsOn ?? []);
   const unlocks = $derived(bead.unlocks ?? []);
-  const waits = $derived(waitsOnText(waitsOn, beads));
-  const blocked = $derived(waiting && waitsOn.length > 0);
+  const blocker = $derived(waitsOn[0]);
   const meta = $derived(cardMeta(bead));
   const ariaLabel = $derived(
     [
@@ -62,7 +67,7 @@
       tracker?.label ?? signal,
       linePlace ? `#${linePlace} in line` : outside ? "Outside the line" : "",
       unlocks.length ? `Unlocks ${unlocks.length}` : "",
-      blocked ? `${waits.lead}${waits.more > 0 ? ` +${waits.more}` : ""}` : "",
+      blocker ? `Waits on ${waitsOn.length}` : "",
     ]
       .filter(Boolean)
       .join(", "),
@@ -98,6 +103,11 @@
       <a class="pr" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`}><Icon name="pr" size={14} />{pullNumber}</a>
     {/if}
     {#if relation}<span class="relation-tag">{relationLabels[relation]}</span>{/if}
+    {#if unlocks.length}
+      <button class="dep unlocks" onclick={ondependencies} title={unlocks.map((r) => r.title || r.id).join(", ")}>
+        <Icon name="dependencies" size={14} />Unlocks {unlocks.length}<span class="sr"> · View dependencies of {bead.title}</span>
+      </button>
+    {/if}
     {#if marked}
       <span class="signal mark" class:bad={marked.state === "refused"} role="status">{#if marked.state === "going"}<span class="spin" aria-hidden="true"></span>{/if}{marked.text}</span>
     {:else if !bead.atMerge && (signal || tracker?.round)}
@@ -109,20 +119,32 @@
         {/if}
       </span>
     {/if}
-    {#if unlocks.length}<span class="dep unlocks" title={unlocks.map((r) => r.title || r.id).join(", ")}>Unlocks {unlocks.length}</span>{/if}
   </span>
   {#if bead.atMerge && !marked}
-    <span class="merge-state">
+    <button class="merge-state" onclick={onmerge}>
       <Icon name="merge" size={15} />
       {#if linePlace}#{linePlace} in line{:else if outside}Outside the line{:else}Merge{/if}
       <strong class={merge?.stale || merge?.held.length ? "ask" : merge?.row?.tone}>{signal}</strong>
-    </span>
+      <span class="sr">View merge line for {bead.title}</span>
+      <Icon name="right" size={14} />
+    </button>
   {/if}
   {#if tracker}<StageTracker {tracker} />{/if}
-  {#if blocked}
-    <span class="dep waits" title={waitsOn.map((r) => dependencyText(r, beads)).join(", ")}>
-      <Icon name="link" size={14} />
-      <span class="trunc">{waits.lead}</span>{#if waits.more > 0}<span class="more-deps">+{waits.more}</span>{/if}
-    </span>
+  {#if blocker}
+    {@const state = workStatus(beads?.get(blocker.id), merges?.byID.get(blocker.id))}
+    <div class="dep waits">
+      <span>Waits on</span>
+      <button class="blocker" onclick={() => onrelated(blocker.id)} title={blocker.title || blocker.id}>
+        <Icon name="link" size={14} />
+        <span class="trunc">{blocker.title || blocker.id}</span>
+        <span class="state {state.tone}">{state.text}</span>
+      </button>
+      {#if waitsOn.length > 1}
+        <button class="more-deps" onclick={ondependencies}>
+          <span class="short">+{waitsOn.length - 1}</span><span class="all">View all {waitsOn.length}</span>
+          <span class="sr"> dependencies of {bead.title}</span>
+        </button>
+      {/if}
+    </div>
   {/if}
 </div>

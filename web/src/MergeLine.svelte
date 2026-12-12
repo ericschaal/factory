@@ -4,12 +4,15 @@
   import { lineHeader, type MergeLineData, type Row } from "./mergeline";
   import { markKey } from "./pending";
   import { matches } from "./search";
+  import type { BeadLookup } from "./graph";
 
-  let { data, search, opened, onopen }: {
+  let { data, search, opened, beads, onopen, ondependencies }: {
     data: MergeLineData;
     search: string;
     opened?: string;
+    beads?: BeadLookup;
     onopen: (id: string) => void;
+    ondependencies: (id: string) => void;
   } = $props();
 
   const head = $derived(data.line[0]);
@@ -17,6 +20,7 @@
 
 {#snippet item(row: Row)}
   {@const current = !!data.byID.get(row.id)?.row}
+  {@const unlocks = current && beads?.get(row.id)?.unlocks?.length}
   <li class:hit={search.trim() && matches(row, search)} class:selected={row.id === opened}>
     {#if row.place}
       <span class="place"><span class="sr">Position </span>{row.place}</span>
@@ -30,6 +34,11 @@
         <a href={row.url} target="_blank" rel="noreferrer" aria-label="Open pull request {row.pr} on GitHub">
           {row.pr}<Icon name="external" size={13} />
         </a>
+        {#if unlocks}
+          <button type="button" class="related" onclick={() => ondependencies(row.id)}>
+            <Icon name="dependencies" size={14} />Unlocks {unlocks}<span class="sr"> · View dependencies of {row.title}</span>
+          </button>
+        {/if}
       </div>
       <MergeChecks {row} />
     </div>
@@ -119,6 +128,7 @@
   button { font-weight: 600; }
   .held button { text-decoration: underline; }
   .title button { letter-spacing: -0.01em; font-size: var(--text-card); }
+  .title .related { display: inline-flex; gap: var(--space-2); align-items: center; color: var(--accent); font-weight: 500; font-size: var(--text-xs); }
   a, .blocker { display: inline-flex; gap: var(--space-2); align-items: center; font-weight: 550; color: var(--accent); font-size: var(--text-s); text-decoration: none; }
   button:hover, a:hover { color: var(--accent); text-decoration: underline; }
   .next { color: var(--muted); font-weight: 550; }

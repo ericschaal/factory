@@ -6,10 +6,10 @@
   import Icon from "./Icon.svelte";
   import StageTracker from "./StageTracker.svelte";
   import MergeChecks from "./MergeChecks.svelte";
-  import { mergeSignal, type MergeInfo } from "./mergeline";
+  import { mergeSignal, type MergeLineData } from "./mergeline";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
   import { headerFacts, intro, prLabel } from "./card";
-  import { chainOf, depState, stageTracker, waitSentence, type BeadLookup } from "./graph";
+  import { chainOf, stageTracker, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
   import { inTextField } from "./search";
   import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
@@ -25,7 +25,9 @@
     onBoard,
     boardRead,
     beads,
-    merge,
+    merges,
+    ondependencies,
+    onmerge,
     onopen,
     onclose,
     onsaid,
@@ -41,7 +43,9 @@
     // The version of the board's read of the repo that onBoard comes from.
     boardRead: number;
     beads: BeadLookup | undefined;
-    merge?: MergeInfo;
+    merges?: MergeLineData;
+    ondependencies?: () => void;
+    onmerge?: () => void;
     onopen: (id: string) => void;
     onclose: () => void;
     // Says what a move did.
@@ -140,6 +144,7 @@
 
   const view = $derived(shown(d, onBoard));
   const tracker = $derived(view.bead?.column === "building" && !view.bead.atMerge ? stageTracker(view.bead) : null);
+  const merge = $derived(merges?.byID.get(id));
 
   async function copyId() {
     try {
@@ -331,27 +336,20 @@
   />
 {/snippet}
 
-{#snippet refs(label: string, list: Ref[], showState = false)}
+{#snippet refs(label: string, list: Ref[])}
   <div class="refs">
     <span class="label">{label}</span>
     {#each list as r (r.id)}
-      {@const state = showState ? depState(r, beads) : ""}
-      <button class="chip" class:with-state={state} onclick={() => onopen(r.id)} title={r.id}>
-        <span class="trunc">{r.title || r.id}</span>{#if state} <span class="relation-tag">{state}</span>{/if}
-      </button>
+      <button class="chip" onclick={() => onopen(r.id)} title={r.id}>{r.title || r.id}</button>
     {/each}
   </div>
 {/snippet}
 
 {#snippet dependencies(b: Links)}
-  {@const { waitsOn, unlocks } = b}
   {@const chain = chainOf(b, beads)}
-  {#if waitsOn?.length}
-    <p class="lede dependency-summary">{waitSentence(waitsOn, beads)}</p>
-    {@render refs("Waits on", waitsOn, true)}
+  {#if chain}
+    <Chain {chain} waitsOn={b.waitsOn ?? []} {beads} {merges} {onopen} onshow={ondependencies} />
   {/if}
-  {#if unlocks?.length}{@render refs("Unlocks", unlocks, true)}{/if}
-  {#if chain}<Chain {chain} {onopen} />{/if}
 {/snippet}
 
 {#snippet covered(b: Pick<Bead, "covered">)}
@@ -426,19 +424,29 @@
     {#if view.bead.atMerge}
       {@const row = merge?.row}
       <section class="act merge-detail" aria-label="Merge status">
-        <h3>
-          <Icon name="merge" size={18} />
-          {#if row?.place}#{row.place} in line{:else if row}Outside the line{:else}Merge line{/if}
-        </h3>
+        <div class="merge-heading">
+          <h3>
+            <Icon name="merge" size={18} />
+            {#if row?.place}#{row.place} in line{:else if row}Outside the line{:else}Merge line{/if}
+          </h3>
+          {#if onmerge}
+            <Button class="inline-link" onclick={onmerge}>View merge line</Button>
+          {/if}
+        </div>
         <p>{mergeSignal(merge)}</p>
         {#if merge?.stale && row}<p class="why">Last reported step · {row.next}</p>{/if}
         {#if row?.reason}<p class="why">{row.reason}</p>{/if}
         {#if merge?.held.length && (!row || row.place)}
           <p class="why">The dispatcher couldn’t check {merge.held.join(", ")}.</p>
         {/if}
-        {#if row?.waitingFor}{@render refs("Behind", [row.waitingFor])}{/if}
+        {#if row?.waitingFor}
+          {@const first = row.waitingFor}
+          <Button class="inline-link" onclick={() => onopen(first.id)}>{first.title || first.id}</Button>
+        {/if}
         {#if row}<MergeChecks {row} />{/if}
       </section>
+    {:else if view.bead.column === "queued" && view.bead.place}
+      <p class="status">#{view.bead.place} in the queue for {repo}</p>
     {/if}
   {/if}
 

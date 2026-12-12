@@ -76,6 +76,7 @@
   // Set when `/` closes the panel that covers the search box, so the box
   // takes focus once the panel has gone.
   let searchAfterClose = false;
+  let focusAfterClose: string | undefined;
 
   // A new search shows other beads, so an open bulk-drop confirmation closes.
   function setSearch(text: string) {
@@ -183,6 +184,11 @@
     if (searchAfterClose && searchEl) {
       searchAfterClose = false;
       searchEl.focus();
+      return;
+    }
+    if (focusAfterClose) {
+      focusInView(focusAfterClose);
+      focusAfterClose = undefined;
       return;
     }
     const el = back?.el;
@@ -351,6 +357,7 @@
     mergeOrder(a) - mergeOrder(b) || compareBuilding(a.bead, b.bead),
   ));
   const queued = $derived(itemsOf("queued").sort((a, b) => compareQueued(a.bead, b.bead)));
+  const waiting = $derived(queued.filter((it) => it.bead.waitsOn?.length));
   const shaping = $derived(itemsOf("shaping"));
   const later = $derived(itemsOf("later").sort((a, b) => compareBeads(a.bead, b.bead)));
   const done = $derived(itemsOf("done").sort((a, b) => b.bead.updated.localeCompare(a.bead.updated)));
@@ -403,12 +410,24 @@
     writeRoute();
   }
 
-  async function showMergeLine(repo: string) {
-    setStage(null, "merge");
-    await tick();
-    const section = document.getElementById(`line-${repo}`);
-    (section ?? boardEl)?.focus();
-    section?.scrollIntoView?.({ block: "nearest" });
+  function focusInView(selector: string) {
+    const target = boardEl?.querySelector<HTMLElement>(selector) ?? boardEl;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest", inline: "center" });
+  }
+
+  async function showContext(target: BoardView, r: string, id?: string) {
+    if (repo !== "all" && repo !== r) setRepo(r);
+    if (searching && id && !found.some((row) => row.name === r && row.beads.some((b) => b.id === id))) setSearch("");
+    setStage(null, target);
+    const selector = id ? `[data-key="${CSS.escape(markKey(r, id))}"]` : `#${CSS.escape("line-" + r)}`;
+    if (opened) {
+      focusAfterClose = selector;
+      close();
+    } else {
+      await tick();
+      focusInView(selector);
+    }
   }
 
   function setRepo(name: string) {
@@ -478,16 +497,19 @@
     cardKey={markKey(r, bead.id)}
     open={opened?.repo === r && opened?.id === bead.id}
     mark={marks[markKey(r, bead.id)]}
-    merge={merges.get(r)?.byID.get(bead.id)}
+    merges={merges.get(r)}
     relation={relationOf({ repo: r, id: bead.id }, active)}
     onhover={(node) => trackHover(node, { repo: r, id: bead.id })}
     onopen={() => open(r, bead.id)}
+    onrelated={(id) => open(r, id)}
+    ondependencies={() => showContext("dependencies", r, bead.id)}
+    onmerge={() => showContext("merge", r, bead.id)}
   />
 {/snippet}
 
 {#snippet mergeLines()}
   {#each lines as l (l.repo)}
-    <button class="merge-summary" class:warning={l.stale || l.held.length} onclick={() => showMergeLine(l.repo)}>
+    <button class="merge-summary" class:warning={l.stale || l.held.length} onclick={() => showContext("merge", l.repo)}>
       <Icon name="merge" size={18} />
       <span>
         <strong>{showRepo ? `${l.repo} · Merge line` : "Merge line"}</strong>
@@ -592,6 +614,12 @@
     {@render empty(stage)}
   {:else if stage === "shaping"}
     {@render shapingList(shaping)}
+  {:else if stage === "queued" && waiting.length}
+    {#each queued.filter((it) => !it.bead.waitsOn?.length) as it (markKey(it.repo, it.bead.id))}
+      {@render card(it)}
+    {/each}
+    <h3 class="queue-group"><Icon name="dependencies" />Waiting on other work <span>{waiting.length}</span></h3>
+    {#each waiting as it (markKey(it.repo, it.bead.id))}{@render card(it)}{/each}
   {:else if stage === "later"}
     {@const ordered = orderLater(later)}
     {@const n = ordered.stale.length}
@@ -792,7 +820,9 @@
             {#if lines.length && searching}<p role="status">Showing the full line for matching PRs</p>{/if}
           </div>
           {#each lines as data (data.repo)}
-            <MergeLine {data} {search} opened={opened?.repo === data.repo ? opened.id : undefined} onopen={(id) => open(data.repo, id)} />
+            <MergeLine {data} {search} beads={repoBeads.get(data.repo)}
+              opened={opened?.repo === data.repo ? opened.id : undefined} onopen={(id) => open(data.repo, id)}
+              ondependencies={(id) => showContext("dependencies", data.repo, id)} />
           {:else}
             {#if settled}
               <div class="blank">
@@ -845,7 +875,7 @@
           <section class="col rail" aria-label={picked ? columnLabels[picked] : "Pipeline"} bind:this={railEl}>
             {#each bands as stage (stage)}
               <div class="band">
-                {@render heading(stage, !picked && stage === "queued" ? "Up next" : columnLabels[stage])}
+                {@render heading(stage, !picked && stage === "queued" && !waiting.length ? "Up next" : columnLabels[stage])}
                 {@render stageCards(stage)}
               </div>
             {/each}
@@ -874,7 +904,11 @@
       onBoard={repoBeads.get(o.repo)?.get(o.id)}
       boardRead={readVersions.get(o.repo) ?? 0}
       beads={repoBeads.get(o.repo)}
-      merge={merges.get(o.repo)?.byID.get(o.id)}
+      merges={merges.get(o.repo)}
+      ondependencies={page !== "dependencies" && networks.some((g) => g.repo === o.repo && g.nodes.has(o.id))
+        ? () => showContext("dependencies", o.repo, o.id) : undefined}
+      onmerge={page !== "merge" && merges.get(o.repo)?.byID.has(o.id)
+        ? () => showContext("merge", o.repo, o.id) : undefined}
       onopen={(id) => open(o.repo, id)}
       onclose={close}
       onsaid={say}
