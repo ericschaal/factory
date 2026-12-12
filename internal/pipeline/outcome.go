@@ -12,6 +12,8 @@ import (
 // Exit is how a run's process ended, as the supervisor saw it.
 type Exit struct {
 	Result   agentrun.Result
+	HasJob   bool // the dispatcher has the job needed to validate a result
+	Resumed  bool // this turn started with a session from a previous run
 	TimedOut bool // killed at the run timeout
 	Lost     bool // the dispatcher restarted or stopped while it ran
 	// Infra: the container runtime failed to run the agent (InfraExit), the
@@ -19,23 +21,57 @@ type Exit struct {
 	Infra bool
 }
 
-// Outcome kinds.
+// Outcomes of a finished process.
 const (
-	Advanced     = "advanced"      // the run met the contract and moved the bead on
-	Escalated    = "escalated"     // the run met the contract and asked the lead
+	CheckResult  = "check-result"  // check the job contract before moving the bead
+	ClaimLost    = "claim-lost"    // the run no longer owns the bead
 	Failed       = "failed"        // no outcome: crash or timeout
 	Interrupted  = "interrupted"   // no outcome, not the run's fault: limit or restart
 	ResumeFailed = "resume-failed" // the author's session was gone; start fresh
 )
 
-// Outcome is what a finished run means for its bead.
-type Outcome struct {
-	Kind string
-	Mode string // dispatcher record mode for Failed and Interrupted
-	// Failures counts this failure and the ones just before it at this stage.
-	Failures int
-	// Escalate: the second failure in a row; the bead goes to the lead.
+// Failure is the record for a crash, timeout or rejected result.
+type Failure struct {
+	Mode     string
+	Count    int
 	Escalate bool
+}
+
+// NextFailure counts consecutive failures at this stage. An interruption
+// preserves the count, while progress or a lead's answer resets it.
+func NextFailure(s State, timedOut bool) Failure {
+	mode := runrec.ModeCrash
+	if timedOut {
+		mode = runrec.ModeTimeout
+	}
+	n := s.Failures + 1
+	return Failure{Mode: mode, Count: n, Escalate: n >= 2}
+}
+
+// MaxRepairs bounds the extra turns spent getting a valid result.
+const MaxRepairs = 3
+
+var ErrNoResult = errors.New("the run ended without returning a result")
+
+// A Repair either resumes with Prompt or needs the original brief in a
+// fresh session. The zero value ends the run.
+type Repair struct {
+	Prompt string
+	Fresh  bool
+}
+
+func NextRepair(session string, used int, reason error) Repair {
+	switch {
+	case reason == nil, used >= MaxRepairs:
+		return Repair{}
+	case session == "", errors.Is(reason, agentrun.ErrSessionNotFound):
+		return Repair{Fresh: true}
+	case errors.Is(reason, ErrNoResult):
+		return Repair{Prompt: "You ended without returning a result. Return the complete result matching the supplied schema."}
+	default:
+		return Repair{Prompt: "Your result was rejected. Fix every error below and return the complete result matching the supplied schema. " +
+			"Change only what the errors need.\n\n" + reason.Error()}
+	}
 }
 
 // ErrNetwork marks a launch error from a fetch or another network call: the
@@ -61,26 +97,27 @@ func LaunchFailure(err error) string {
 	return Failed
 }
 
-// Classify judges a finished run from the bead's state after it, never from
-// the exit code: the outcome contract is a bd write, so bd is the truth.
-func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
-	if after.Status == beadtype.StatusInProgress && after.Assignee == run {
-		var limit *agentrun.LimitError
-		switch {
-		case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
-			return Outcome{Kind: ResumeFailed}
-		case errors.As(e.Result.Err, &limit) || e.Lost || e.Infra:
-			return Outcome{Kind: Interrupted, Mode: runrec.ModeInterrupted}
-		}
-		mode := runrec.ModeCrash
-		if e.TimedOut {
-			mode = runrec.ModeTimeout
-		}
-		n := s.Failures + 1
-		return Outcome{Kind: Failed, Mode: mode, Failures: n, Escalate: n >= 2}
+// Classify decides whether the run still owns the bead and can deliver a
+// result. Only a lost session inherited from an earlier run gets a free
+// restart. Repeating that fallback on a fresh start would bypass the cap.
+func Classify(run string, after *beadtype.Bead, e Exit) string {
+	if after.Status != beadtype.StatusInProgress || after.Assignee != run {
+		return ClaimLost
 	}
-	if after.Has(beadtype.NeedsHuman) && after.Status == beadtype.StatusBlocked {
-		return Outcome{Kind: Escalated}
+	_, limited := errors.AsType[*agentrun.LimitError](e.Result.Err)
+	switch {
+	case limited, e.Lost, e.Infra, errors.Is(e.Result.Err, agentrun.ErrLogRead):
+		return Interrupted
+	case e.TimedOut:
+		return Failed
+	case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
+		if e.Resumed {
+			return ResumeFailed
+		}
+		return Failed
+	case e.HasJob:
+		return CheckResult
+	default:
+		return Failed
 	}
-	return Outcome{Kind: Advanced}
 }

@@ -79,6 +79,38 @@ func TestParseLogUsageLimit(t *testing.T) {
 	}
 }
 
+func TestClaudeLimitBeforeResult(t *testing.T) {
+	t.Parallel()
+	const rejected = `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796225400}}` + "\n"
+	const allowed = `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796225400}}` + "\n"
+	reset := time.Unix(1796225400, 0)
+	for _, tt := range []struct {
+		name, stream string
+		limited      bool
+		reset        time.Time
+	}{
+		{"interrupted", rejected, true, reset},
+		{"rejected without a reset", `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`, true, time.Time{}},
+		{"generic final error", rejected + `{"type":"result","is_error":true,"result":"unavailable"}`, true, reset},
+		{"allowed", allowed, false, time.Time{}},
+		{"recovered", rejected + allowed, false, time.Time{}},
+		{"resumed", rejected + `{"type":"system","subtype":"init"}`, false, time.Time{}},
+		{"completed", rejected + `{"type":"result","is_error":false,"result":"done"}`, false, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var r agentrun.Result
+			parseClaudeLogFrom(strings.NewReader(tt.stream), 0, &r, time.Now())
+			limit := limitOf(r)
+			if (limit != nil) != tt.limited {
+				t.Fatalf("limit = %v, want limited %t", limit, tt.limited)
+			}
+			if limit != nil && (limit.Line == "" || !limit.Reset.Equal(tt.reset)) {
+				t.Errorf("limit = %v, want a reason and reset %v", limit, tt.reset)
+			}
+		})
+	}
+}
+
 // The run is judged on its last turn: stderr cannot turn a turn that
 // succeeded into a limit, nor an earlier turn's limit outlive a resume.
 func TestParseLogLastTurn(t *testing.T) {
@@ -189,6 +221,13 @@ func TestParseLogUsage(t *testing.T) {
 
 func TestLimitReset(t *testing.T) {
 	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.Local)
+	const message = "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+	if got := limitReset(message, now); !isLimit(message) || !got.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("API usage reset = %v, want the UTC date supplied by Claude", got)
+	}
+	if got := limitReset(strings.Replace(message, "UTC", "PST", 1), now); !got.IsZero() {
+		t.Errorf("guessed a UTC date for a different time zone: %v", got)
+	}
 	if got := limitReset("You've hit your limit · resets 5pm", now); got.Hour() != 17 || got.Day() != 1 {
 		t.Errorf("5pm: %v", got)
 	}
@@ -395,15 +434,22 @@ echo '{"type":"result","subtype":"success","result":"{\"n\":4}","structured_outp
 		t.Fatal(err)
 	}
 	c := &Claude{Bin: bin}
-	got, err := c.Ask(t.Context(), dir, "m", "hi", `{"type":"object"}`)
+	q := Query{Dir: dir, Model: "m", Effort: "low", Prompt: "hi", JSONSchema: `{"type":"object"}`}
+	got, err := c.Ask(t.Context(), q)
 	if err != nil || got != `{"n":4}` {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
-	if args, _ := os.ReadFile(filepath.Join(dir, "args")); !strings.Contains(string(args), `--output-format json --json-schema {"type":"object"} -- hi`) {
-		t.Errorf("args %s", args)
+	args, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--output-format stream-json", "--no-session-persistence", "--strict-mcp-config", "--effort low", `--json-schema {"type":"object"}`, "-- hi"} {
+		if !strings.Contains(string(args), flag) {
+			t.Errorf("args %s missing %s", args, flag)
+		}
 	}
 	t.Setenv("FAKE_EMPTY", "1")
-	if got, err := c.Ask(t.Context(), dir, "m", "hi", `{"type":"object"}`); err == nil {
+	if got, err := c.Ask(t.Context(), q); err == nil {
 		t.Errorf("Ask with no structured output = %q", got)
 	}
 }
@@ -428,10 +474,10 @@ func TestClaudeAskErrors(t *testing.T) {
 			t.Skip("sleep not on PATH")
 		}
 		dir, c := writeFake(t, "echo 'helper stderr' >&2\nsleep 5\n")
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		start := time.Now()
-		_, err := c.Ask(ctx, dir, "m", "hi", "")
+		_, err := c.Ask(ctx, Query{Dir: dir, Model: "m", Prompt: "hi"})
 		if d := time.Since(start); d > 3*time.Second {
 			t.Errorf("Ask returned after %v, want well before the 5s sleep ends", d)
 		}
@@ -470,7 +516,7 @@ func TestClaudeAskErrors(t *testing.T) {
 			cancel()
 		}()
 		start := time.Now()
-		_, err := c.Ask(ctx, dir, "m", "hi", "")
+		_, err := c.Ask(ctx, Query{Dir: dir, Model: "m", Prompt: "hi"})
 		if d := time.Since(start); d > 3*time.Second {
 			t.Errorf("Ask returned after %v, want soon after cancel", d)
 		}
@@ -492,7 +538,7 @@ func TestClaudeAskErrors(t *testing.T) {
 
 	t.Run("non-zero exit", func(t *testing.T) {
 		dir, c := writeFake(t, "echo 'bad flag' >&2\nexit 2\n")
-		_, err := c.Ask(t.Context(), dir, "m", "hi", "")
+		_, err := c.Ask(t.Context(), Query{Dir: dir, Model: "m", Prompt: "hi"})
 		if err == nil {
 			t.Fatal("Ask succeeded, want error")
 		}

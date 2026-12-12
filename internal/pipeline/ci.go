@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,39 +13,15 @@ import (
 	"github.com/ericschaal/factory/internal/runrec"
 )
 
-// CI triage. A red CI at the PR head (judged once nothing is pending) goes
-// one of three ways:
-//
-//   - Infra: every failed job was cancelled, timed out, or never started (a
-//     runner that did not come). Nobody's code failed, so the dispatcher
-//     reruns the failed jobs, up to MaxInfraReruns times at the same head,
-//     then asks the lead. Only reruns since the lead's latest answer count,
-//     so the lead's answer reruns the jobs instead of asking again.
-//   - A check failed: if main is green and ahead of the PR, the branch is
-//     updated from main so CI reruns against green main first. Otherwise it
-//     goes straight to the author, who knows the change. The author fixes it,
-//     or judges it flaky and unrelated to the change and says so in the run
-//     record (`flaky:` with the check names, evidence in the handoff), leaving
-//     the head as it is.
-//   - The author called it flaky at this head: the dispatcher reruns the
-//     failed jobs once. If they fail again, the bead goes back to the author,
-//     since it may not be a flake. If GitHub refused the rerun (the failed
-//     jobs keep their links), it asks again, up to MaxInfraReruns times,
-//     then asks the lead. If CI then passes at that head, the flake
-//     is confirmed: a bead to fix each flaky check, with the author's
-//     evidence, goes into the bead's state (flakyFollowups), and the
-//     dispatcher files it from there.
-//
-// Every rerun leaves a dispatcher record (mode rerun) with the head, the kind
-// and the checks, so counts survive restarts and are per head.
-
-// Rerun kinds.
+// Only the dispatcher can rerun Actions. An infrastructure failure says
+// nothing about the change. A flake is a claim an author must support and
+// a rerun at the unchanged head can confirm.
 const (
 	RerunInfra = "infra"
 	RerunFlaky = "flaky"
 )
 
-// MaxInfraReruns bounds automatic reruns of cancelled or timed-out jobs at
+// MaxInfraReruns bounds automatic reruns of infrastructure failures at
 // one head before the lead is asked.
 const MaxInfraReruns = 2
 
@@ -223,6 +200,72 @@ func waitsForMain(v View, p Policy) bool {
 	return ok
 }
 
+func (v View) triagesFailure() bool {
+	if v.CI.State != ghtype.CIFail {
+		return false
+	}
+	switch v.Bead.Stage() {
+	case beadtype.StageCI, beadtype.StageReview, beadtype.StageMerge:
+		return true
+	case beadtype.StageChanges:
+		return v.State.Changes == ChangesCI
+	default:
+		return false
+	}
+}
+
+// NeedsBase reports when ancestry and commit time can affect the decision.
+func NeedsBase(v View) bool {
+	stage := v.Bead.Stage()
+	return stage == beadtype.StageMerge || stage == beadtype.StageCI && ChecksStalled(v.CI) || v.triagesFailure()
+}
+
+// CheckToInspect identifies an Actions job whose log can distinguish
+// a check failure from a registry outage. A workflow log covers all its
+// failed jobs, so don't attribute a transport error to a different job.
+func CheckToInspect(v View, p Policy) (ghtype.Check, bool) {
+	if v.PR == nil || v.PR.State != ghtype.PROpen || !v.triagesFailure() || len(v.CI.Failed) != 1 {
+		return ghtype.Check{}, false
+	}
+	if awaitingRerun(v) || waitsForMain(v, p) || v.State.FlakyAt(v.PR.HeadRefOid) != nil {
+		return ghtype.Check{}, false
+	}
+	c := v.CI.Failed[0]
+	return c, c.Conclusion == "FAILURE" && c.RunID() != 0
+}
+
+var registryError = regexp.MustCompile(`(?m)^(?:\S+Z )?docker: Error response from daemon: (Head|Get) "https?://[^"\n]+/v2/[^"\n]*": .*` +
+	`(context deadline exceeded|i/o timeout|TLS handshake timeout|connection reset by peer|unexpected HTTP status: 5[0-9]{2}\b)`)
+
+func registryOutage(v View) bool {
+	if len(v.CI.Failed) != 1 || v.FailedLog == "" {
+		return false
+	}
+	job := strings.TrimSpace(v.FailedLog)
+	return strings.HasPrefix(job, "== "+v.CI.Failed[0].Label()+"\n") &&
+		!strings.Contains(job, "\n== ") &&
+		strings.HasSuffix(job, "##[error]Process completed with exit code 125.") &&
+		registryError.MatchString(job)
+}
+
+// A rerun may have overtaken the CI handoff, including while the bead
+// waited for a lead's answer. Only start an author if it still needs one.
+func recheckCI(v View, p Policy) Action {
+	if v.State.Changes != ChangesCI || v.PR == nil || v.PR.State != ghtype.PROpen {
+		return nil
+	}
+	switch v.CI.State {
+	case ghtype.CIPass, ghtype.CIPending:
+		return Move{From: beadtype.StageChanges, To: beadtype.StageCI}
+	case ghtype.CIFail:
+		a := TriageCI(v, beadtype.StageChanges, p)
+		if m, ok := a.(Move); !ok || m.To != beadtype.StageChanges {
+			return a
+		}
+	}
+	return nil
+}
+
 // TriageCI decides what a failed CI at the PR head means, for a bead at
 // stage from. It is called only when CI has failed and nothing is pending.
 // When every failed check also fails on main (see waitForMain), it waits: no
@@ -234,17 +277,20 @@ func TriageCI(v View, from string, p Policy) Action {
 	if why, _, ok := waitForMain(v, p.DefaultBranch); ok {
 		return Wait{Reason: why}
 	}
+	if awaitingRerun(v) {
+		return Wait{Reason: "waiting for GitHub to report the rerun"}
+	}
 	head := v.PR.HeadRefOid
-	infra, rerunnable := true, true
+	rerunnable := true
 	var code []ghtype.Check // failed by a check, not by infrastructure
 	for _, c := range v.CI.Failed {
-		infra = infra && c.Infra()
 		rerunnable = rerunnable && c.RunID() != 0
 		if !c.Infra() {
 			code = append(code, c)
 		}
 	}
-	if v.Main.State == ghtype.CIPass && v.BaseAhead && len(code) > 0 {
+	infra := len(code) == 0 || registryOutage(v)
+	if !infra && v.Main.State == ghtype.CIPass && v.BaseAhead {
 		return UpdateBranch{
 			Head:   head,
 			Reason: fmt.Sprintf("red on a head behind green %s: merged %s into the branch; CI reruns", p.DefaultBranch, p.DefaultBranch),
@@ -260,7 +306,7 @@ func TriageCI(v View, from string, p Policy) Action {
 		return Escalate{Mode: runrec.ModeCI, Handoff: "CI jobs keep stopping without a result: " + names,
 			Question: &contract.Question{
 				Proposal: "I'll rerun the checks once you have looked at why they keep stopping, since the change itself is not the cause.",
-				Ask:      fmt.Sprintf("CI jobs %s were cancelled or timed out again after %d automatic reruns at %s.", names, n, short(head)),
+				Ask:      fmt.Sprintf("CI jobs %s stopped without a result after %d automatic reruns at %s.", names, n, short(head)),
 				Options: []contract.Option{
 					{Choice: "Fix the runners or CI, then OK", Consequence: "the bead goes back to CI and the jobs are rerun."},
 					{Choice: "Make the jobs optional for this repo, then OK", Consequence: "the bead goes back to CI without them required."},
@@ -279,7 +325,7 @@ func TriageCI(v View, from string, p Policy) Action {
 		return toChanges(from, runrec.ModeCI, ciHandoff(v.CI), "")
 	}
 	reruns := v.State.RerunsAt(head)
-	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
+	if reruns.Flaky != nil && !sameJobs(reruns.Flaky.Links, code) {
 		if onBase {
 			return waitOnBase(v.CI.Failed, p)
 		}
@@ -308,22 +354,27 @@ func waitOnBase(failed []ghtype.Check, p Policy) Action {
 	return Wait{Reason: strings.Join(checkNames(failed), ", ") + " fail on " + p.DefaultBranch + " too, as the author showed; waiting for " + p.DefaultBranch + " to move"}
 }
 
-// neverRan reports whether the flaky rerun r did not run: every check failed
-// by code still carries a job link r recorded, and a rerun gives its jobs new
-// links.
-func neverRan(r *runrec.Rerun, code []ghtype.Check) bool {
+// A tick can run before GitHub replaces the failed jobs. Give it a minute
+// to do so without spending another retry. A new job link ends the wait.
+func awaitingRerun(v View) bool {
+	r := v.State.RerunsAt(v.PR.HeadRefOid)
+	age := v.Now.Sub(r.Requested)
+	return !r.Requested.IsZero() && age >= 0 && age < time.Minute && sameJobs(r.Links, v.CI.Failed)
+}
+
+func sameJobs(links []string, checks []ghtype.Check) bool {
 	old := map[string]bool{}
-	for _, l := range r.Links {
+	for _, l := range links {
 		if l != "" {
 			old[l] = true
 		}
 	}
-	for _, c := range code {
+	for _, c := range checks {
 		if !old[c.Link()] {
 			return false
 		}
 	}
-	return len(code) > 0
+	return len(checks) > 0
 }
 
 // flakyFollowups is the beads to file once CI passes at the PR head after a

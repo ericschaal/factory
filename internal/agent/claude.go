@@ -1,15 +1,16 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -212,9 +213,12 @@ func claudeArgs(s Spec, dirs, perms, tools []string) []string {
 	if s.Effort != "" {
 		args = append(args, "--effort", s.Effort)
 	}
-	if s.Resume {
+	switch {
+	case s.ephemeral:
+		args = append(args, "--no-session-persistence")
+	case s.Resume:
 		args = append(args, "--resume", s.SessionID)
-	} else if s.SessionID != "" {
+	case s.SessionID != "":
 		args = append(args, "--session-id", s.SessionID)
 	}
 	args = append(args, dirs...)
@@ -263,22 +267,22 @@ var claudeVars = []string{"CLAUDE_CONFIG_DIR=" + container.WorkDir + "/.claude-c
 func claudeCmd(s Spec) []string {
 	cmd := append([]string{"claude"}, claudeArgs(s, []string{"--plugin-dir", container.PluginDir}, []string{"--permission-mode", "bypassPermissions"}, nil)...)
 	if reviews(s) {
-		cmd = container.AfterReview(claudeReview(s), `"type":"result"`, cmd...)
+		cmd = container.AfterReview(claudeReview(s), claudeReport, cmd...)
 	}
 	return container.WithClaudeToken(cmd...)
 }
 
-// claudeReview is Claude Code's built-in review of s.Review to HEAD, at its
-// high level: its report is the result line of its stream-json log. Its
-// session is not kept, so a run that stops in it, and leaves its id in the
-// log, cannot be resumed there and starts over.
+const claudeReport = `last(inputs | select(.type == "result")) | select(.is_error == false) | .result | strings`
+
+// claudeReview uses a disposable session for Claude Code's built-in review.
 func claudeReview(s Spec) []string {
 	cmd := []string{"claude", "-p", "--model", s.Model, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
 		"--no-session-persistence"}
 	if s.Effort != "" {
 		cmd = append(cmd, "--effort", s.Effort)
 	}
-	return append(cmd, "--", "/code-review high "+s.Review)
+	// A bare SHA asks Claude to review that commit itself.
+	return append(cmd, "--", "/code-review high "+s.Review+"...HEAD")
 }
 
 // claudeAuth mounts c's sign-in volume read-only where claudeCmd reads it.
@@ -320,83 +324,17 @@ func (c *Claude) Parse(logPath string, now time.Time) agentrun.Result {
 	return r
 }
 
-// Ask runs a one-shot prompt with no tools.
-func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+func (c *Claude) Ask(ctx context.Context, q Query) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	args := []string{"-p", "--model", model, "--tools", ""}
-	if schema != "" {
-		args = append(args, "--output-format", "json", "--json-schema", schema)
-	}
-	cmd := sh.Command(ctx, c.bin(), append(args, "--", prompt)...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		msg := ""
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			msg = string(ee.Stderr)
-		}
-		shErr := &sh.Error{Cmd: "claude -p (helper)", Err: err, Stderr: msg + string(out)}
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("claude helper: %w: %w", ctx.Err(), shErr)
-		}
-		return "", shErr
-	}
-	s := strings.TrimSpace(string(out))
-	if isLimit(s) && len(s) < 300 {
-		return "", fmt.Errorf("claude helper: %s", s)
-	}
-	if schema == "" {
-		return s, nil
-	}
-	var res resultLine
-	if err := json.Unmarshal(out, &res); err != nil {
-		return "", fmt.Errorf("claude helper: %w", err)
-	}
-	if res.IsError || len(res.Structured) == 0 || string(res.Structured) == "null" {
-		return "", fmt.Errorf("claude helper: no structured output (%s): %s", res.Subtype, res.Result)
-	}
-	return string(res.Structured), nil
+	cmd := sh.Command(ctx, c.bin(), c.Args(q.spec())...)
+	return q.run(ctx, cmd, "claude -p (helper)", func(in io.Reader, r *agentrun.Result) {
+		parseClaudeLogFrom(in, 0, r, time.Now())
+	})
 }
 
-// Probe sends model a one-word prompt from an empty directory with no tools.
-// A request the usage limit rejects costs nothing; one it accepts is a single
-// short turn. It runs on the host, signed in as the confined runs are:
-// s.Container is not used.
-func (c *Claude) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
-	model := s.Model
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "factory-probe-")
-	if err != nil {
-		return agentrun.Result{}, err
-	}
-	defer os.RemoveAll(dir)
-	logPath := filepath.Join(dir, "probe.log")
-	f, err := os.Create(logPath)
-	if err != nil {
-		return agentrun.Result{}, err
-	}
-	cmd := sh.Command(ctx, c.bin(), "-p", "--model", model, "--tools", "", "--strict-mcp-config",
-		"--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
-	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = f, f
-	runErr := cmd.Run()
-	f.Close()
-	var r agentrun.Result
-	parseLog(logPath, &r, time.Now())
-	var limit *agentrun.LimitError
-	if errors.As(r.Err, &limit) {
-		return r, nil
-	}
-	if runErr != nil || r.IsError {
-		if runErr == nil {
-			runErr = errors.New(r.Text)
-		}
-		b, _ := os.ReadFile(logPath)
-		return r, &sh.Error{Cmd: "claude -p (limit probe)", Err: runErr, Stderr: string(b)}
-	}
-	return r, nil
+func (c *Claude) Probe(ctx context.Context, s Spec) error {
+	return probe(ctx, c, s.Model, time.Minute)
 }
 
 // newSessionID is a random UUID, the form Claude Code takes for a session id.
@@ -431,11 +369,13 @@ type resultLine struct {
 	} `json:"message"`
 	// APIErrorType is "rate_limit_error" when a usage or rate limit ended
 	// the run; the result text is then only a human line whose wording moves.
-	APIErrorType  string `json:"api_error_type"`
-	RateLimitInfo *struct {
-		Status   string `json:"status"`   // "rejected" when the limit was hit
-		ResetsAt int64  `json:"resetsAt"` // unix seconds
-	} `json:"rate_limit_info"`
+	APIErrorType  string       `json:"api_error_type"`
+	RateLimitInfo *claudeLimit `json:"rate_limit_info"`
+}
+
+type claudeLimit struct {
+	Status   string `json:"status"`
+	ResetsAt int64  `json:"resetsAt"` // unix seconds
 }
 
 type modelUsage struct {
@@ -463,8 +403,8 @@ func addTokens(u *agentrun.Usage, input, output, cacheRead, cacheWrite int64) {
 
 // claudeLog is what parseLog has read of a stream-json log so far.
 type claudeLog struct {
-	last          *resultLine
-	rejectedUntil int64 // reset time of the last rejected rate_limit_event
+	last      *resultLine
+	rateLimit *claudeLimit
 	// Non-JSON lines (stderr): the turn that ended in the last result's, and
 	// those since, from the start of a resumed turn when one has started.
 	before, plain []string
@@ -483,6 +423,10 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		return
 	}
 	defer f.Close()
+	parseClaudeLogFrom(f, offset, r, now)
+}
+
+func parseClaudeLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.Time) {
 	l := claudeLog{unreported: map[string]messageUsage{}}
 	flushMessages := func() {
 		for _, m := range l.unreported {
@@ -491,9 +435,10 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 		}
 		clear(l.unreported)
 	}
-	err = scanRunLog(f, offset, func(line []byte) { l.line(line, r) }, func() {
+	err := scanRunLog(in, offset, func(line []byte) { l.line(line, r) }, func() {
 		flushMessages()
-		l.last, l.before, l.plain, l.open, l.rejectedUntil = nil, nil, nil, false, 0
+		r.SessionID = ""
+		l.last, l.before, l.plain, l.open, l.rateLimit = nil, nil, nil, false, nil
 	})
 	flushMessages()
 	// A resumed turn that is still open has no final result of its own.
@@ -505,7 +450,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 	r.Text, r.Structured, r.IsError = "", nil, false
 	if final != nil {
 		r.SessionID, r.Text, r.IsError = final.SessionID, final.Result, final.IsError
-		if len(final.Structured) > 0 && string(final.Structured) != "null" {
+		if !final.IsError && len(final.Structured) > 0 && string(final.Structured) != "null" {
 			r.Structured = final.Structured
 		}
 		resumeFailed = slices.ContainsFunc(final.Errors, noConversation)
@@ -556,8 +501,8 @@ func (l *claudeLog) event(rl *resultLine, r *agentrun.Result) {
 		l.unreported[rl.Message.ID] = rl.Message.Usage
 	case rl.Type == "system" && rl.Subtype == "init":
 		l.init(rl, r)
-	case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil && rl.RateLimitInfo.Status == "rejected":
-		l.rejectedUntil = rl.RateLimitInfo.ResetsAt
+	case rl.Type == "rate_limit_event" && rl.RateLimitInfo != nil:
+		l.rateLimit = rl.RateLimitInfo
 	}
 }
 
@@ -575,7 +520,7 @@ func (l *claudeLog) result(rl *resultLine, r *agentrun.Result) {
 // init starts a turn.
 func (l *claudeLog) init(rl *resultLine, r *agentrun.Result) {
 	// A resumed turn appends to the log: judge it on its own.
-	l.rejectedUntil = 0
+	l.rateLimit = nil
 	// Its stderr starts here: what came after the last result
 	// was the previous turn's.
 	if l.last != nil {
@@ -593,27 +538,29 @@ func (l *claudeLog) init(rl *resultLine, r *agentrun.Result) {
 // limit is the usage or rate limit that ended the last turn, nil if none:
 // final is its result, nil when it has none, and lines are its error lines.
 func (l *claudeLog) limit(final *resultLine, lines []string, now time.Time) *agentrun.LimitError {
-	var limit *agentrun.LimitError
+	// A rejected turn can be interrupted before its final result.
+	rejected := l.rateLimit != nil && l.rateLimit.Status == "rejected"
+	typed := final != nil && final.APIErrorType == "rate_limit_error"
+	var line string
 	for _, c := range lines {
 		if isLimit(c) {
-			limit = &agentrun.LimitError{Line: c, Reset: limitReset(c, now)}
+			line = c
 		}
 	}
-	// The typed fields are the contract; the wording above is a fallback
-	// for stderr and older CLIs.
-	if final == nil || final.APIErrorType != "rate_limit_error" {
-		return limit
+	if !rejected && !typed && line == "" {
+		return nil
 	}
-	reset := time.Time{}
-	if limit != nil {
-		reset = limit.Reset
+	reset := limitReset(line, now)
+	if typed {
+		line = cmp.Or(final.Result, line)
+		if reset.IsZero() {
+			reset = limitReset(line, now)
+		}
 	}
-	if l.rejectedUntil > 0 {
-		reset = time.Unix(l.rejectedUntil, 0)
-	} else if reset.IsZero() {
-		reset = limitReset(final.Result, now)
+	if rejected && l.rateLimit.ResetsAt > 0 {
+		reset = time.Unix(l.rateLimit.ResetsAt, 0)
 	}
-	return &agentrun.LimitError{Line: final.Result, Reset: reset}
+	return &agentrun.LimitError{Line: cmp.Or(line, "Claude rejected the turn at its usage limit"), Reset: reset}
 }
 
 // noConversation reports whether an error line of Claude Code says the
@@ -628,8 +575,9 @@ var limitRE = regexp.MustCompile(`(?i)(usage limit|rate limit|hit your (?:[\w-]+
 func isLimit(s string) bool { return limitRE.MatchString(s) }
 
 var (
-	unixRE  = regexp.MustCompile(`\|(\d{10})\b`)
-	clockRE = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
+	unixRE   = regexp.MustCompile(`\|(\d{10})\b`)
+	accessRE = regexp.MustCompile(`regain access on (\d{4}-\d{2}-\d{2} at \d{2}:\d{2}) UTC\b`)
+	clockRE  = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`)
 )
 
 // limitReset reads the reset time from a limit message of Claude Code, zero
@@ -638,6 +586,11 @@ func limitReset(s string, now time.Time) time.Time {
 	if m := unixRE.FindStringSubmatch(s); m != nil {
 		n, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(n, 0)
+	}
+	if m := accessRE.FindStringSubmatch(s); m != nil {
+		if t, err := time.Parse("2006-01-02 at 15:04", m[1]); err == nil {
+			return t
+		}
 	}
 	m := clockRE.FindStringSubmatch(s)
 	if m == nil {

@@ -85,6 +85,7 @@ func (d *Dispatcher) HandleReply(ctx context.Context, rep notify.Reply) {
 		return
 	case "/resume":
 		reply(Pause(d.Control, d.Repos, false))
+		d.wake()
 		return
 	case "/drop":
 		if name, bead, ok := notify.ParseTag(rep.ReplyTo); ok && d.repo(name) != nil {
@@ -132,6 +133,9 @@ func (d *Dispatcher) choose(ctx context.Context, r *Repo, id, qid, choice string
 	}
 	if step == pipeline.ChoiceNote || step == pipeline.ChoiceNoted {
 		return tag + ": " + msg + " Once you have, reply to this message, and the bead goes back to work with your words."
+	}
+	if step == pipeline.ChoiceAnswer || step == pipeline.ChoiceClose {
+		d.wake()
 	}
 	return msg
 }
@@ -275,6 +279,7 @@ func (d *Dispatcher) answer(ctx context.Context, r *Repo, id, text string) strin
 	if err != nil {
 		return fmt.Sprintf("%s: %v", notify.Tag(r.Name, id), err)
 	}
+	d.wake()
 	return msg
 }
 

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,8 +51,6 @@ type job interface {
 type failRun struct{ why string }
 
 func (f failRun) Error() string { return f.why }
-
-var errNoResult = errors.New("the run ended without returning a result")
 
 func runDir(r *Repo, id string) string    { return filepath.Join(runsDir(r), id) }
 func briefPath(r *Repo, id string) string { return filepath.Join(runDir(r, id), "brief.md") }
@@ -133,17 +132,16 @@ func loadJob(r *Repo, id string) (job, string) {
 	return nil, ""
 }
 
-// spec is the agent run for a job in its workspace, sent prompt, or the
-// brief when brief is set: a new session, or a resumed one. startAgent fills
-// in the model.
-func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, prompt string, brief, resume bool) (agent.Spec, error) {
+// spec starts the job from its brief or sends a repair to its session.
+func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, repair string) (agent.Spec, error) {
 	r, j := lr.repo, lr.job
 	ws := j.workspace(r)
-	if brief {
-		prompt = d.Workspace.InputPath(ws, briefPath(r, lr.id))
+	s := agent.Spec{Dir: j.workdir(), Prompt: repair,
+		SessionID: lr.session, Resume: lr.session != "", JSONSchema: j.schema(), PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
+	if repair == "" {
+		s.Skill = j.skill()
+		s.Prompt = d.Workspace.InputPath(ws, briefPath(r, lr.id))
 	}
-	s := agent.Spec{Dir: j.workdir(), Prompt: prompt,
-		SessionID: lr.session, Resume: resume, JSONSchema: j.schema(), PluginDir: r.PluginDir, LogPath: logPath(r, lr.id), PIDPath: pidPath(r, lr.id)}
 	if rj, ok := j.(interface{ reviewFrom() string }); ok {
 		s.Review = rj.reviewFrom()
 	}
@@ -151,12 +149,11 @@ func (d *Dispatcher) spec(ctx context.Context, lr *liveRun, prompt string, brief
 	return s, err
 }
 
-// finishJob checks a run's result. A valid one is applied; an invalid or
-// missing one goes back to the same session with the errors, up to
-// pipeline.MaxRepairs times, and then the run counts as failed.
+// finishJob applies a checked result. A repair needs the session that
+// received the brief. Fresh attempts go through the normal retry policy.
 func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, s pipeline.State, e pipeline.Exit) {
 	r := lr.repo
-	err := errNoResult
+	err := cmp.Or(e.Result.Err, pipeline.ErrNoResult)
 	if e.Result.Structured != nil {
 		reportProblem(r, lr.event(), e.Result.Structured, &lr.problem)
 		err = lr.job.check(ctx, d, r, e.Result.Structured)
@@ -174,7 +171,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		case err == nil:
 			d.cleanupRun(lr)
 		case errors.As(err, &fail):
-			d.finishFailed(ctx, lr, e, fail.why)
+			d.finishFailed(ctx, lr, s, e, fail.why)
 			d.cleanupRun(lr)
 		default:
 			d.retryApply(lr, e, err)
@@ -186,15 +183,11 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		d.finish(ctx, lr, e)
 		return
 	}
-	if lr.repairs < pipeline.MaxRepairs {
+	if repair := pipeline.NextRepair(lr.session, lr.repairs, err); repair.Prompt != "" {
 		lr.repairs++
-		rerr := err
-		if errors.Is(err, errNoResult) {
-			rerr = nil
-		}
 		d.logf("%s %s: result rejected, repair turn %d: %v", r.Name, lr.bead.ID, lr.repairs, err)
 		lr.done = make(chan agentrun.Result, 1)
-		spec, serr := d.spec(ctx, lr, pipeline.RepairPrompt(rerr), false, true)
+		spec, serr := d.spec(ctx, lr, repair.Prompt)
 		if serr == nil {
 			serr = d.startAgent(ctx, lr, spec)
 		}
@@ -209,8 +202,11 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		}
 		err = serr
 	}
-	why := fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, oneLine(err.Error(), 600))
-	d.finishFailed(ctx, lr, e, why)
+	why := oneLine(err.Error(), 600)
+	if lr.repairs > 0 {
+		why = fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, why)
+	}
+	d.finishFailed(ctx, lr, s, e, why)
 	d.cleanupRun(lr)
 }
 
@@ -256,12 +252,19 @@ func (d *Dispatcher) cleanupRun(lr *liveRun) {
 	}
 }
 
+func (lr *liveRun) claimLost() {
+	ev := lr.event()
+	ev.Event, ev.Detail = events.RunEnded, "the run no longer holds the claim"
+	_ = lr.repo.Log.Add(ev)
+}
+
 // releaseTo commits the delivery update and record while the run owns the bead.
 // It reports whether the write happened.
 func (d *Dispatcher) releaseTo(ctx context.Context, lr *liveRun, s pipeline.State, u beads.Update, w *runrec.Write) (bool, error) {
-	u.IfAssignee, u.Assignee = beads.Ptr(lr.id), beads.Ptr("")
+	u.IfStatus, u.IfAssignee, u.Assignee = beads.StatusInProgress, beads.Ptr(lr.id), beads.Ptr("")
 	err := d.commit(ctx, lr.repo, lr.bead.ID, lr.id, s, w, u)
 	if errors.Is(err, beads.ErrGuard) {
+		lr.claimLost()
 		return false, nil
 	}
 	return err == nil, err

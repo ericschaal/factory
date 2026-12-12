@@ -40,10 +40,10 @@ func TestModels(t *testing.T) {
 				return m
 			}()},
 		{"backend claude", "[models]\nbackend = \"claude\"\n", def},
-		{"an effort", "[models]\nreview = [\"claude:claude-opus-5-5@high\", \"codex:gpt-6.2-sol@xhigh\"]\n",
+		{"an effort", "[models]\nreview = [\"claude:claude-opus-5-5@high\", \"codex:gpt-6.2-sol@xhigh\", \"agy:gemini-4-neon@high\"]\n",
 			func() Models {
 				m := def
-				m.Review = ModelList{"claude:claude-opus-5-5@high", "codex:gpt-6.2-sol@xhigh"}
+				m.Review = ModelList{"claude:claude-opus-5-5@high", "codex:gpt-6.2-sol@xhigh", "agy:gemini-4-neon@high"}
 				return m
 			}()},
 		{"refine, audit and retro left out take plan", "[models]\nplan = [\"claude:claude-sonnet-5-5\", \"codex:gpt-5.5-codex\"]\n",
@@ -86,7 +86,7 @@ func TestModelsRejected(t *testing.T) {
 		{"implement_retry renamed", "[models]\nimplement_retry = \"claude:claude-opus-5-5\"\n", "unknown key models.implement_retry"},
 		{"empty list", "[models]\nimplement = []\n", "models.implement"},
 		{"an effort the provider does not take", "[models]\nreview = \"codex:gpt-6.2-sol@minimal\"\n", "codex takes the efforts"},
-		{"an effort on a provider with none", "[models]\nimplement = \"agy:gemini-4-neon@high\"\n", "agy takes none"},
+		{"an effort agy does not take", "[models]\nimplement = \"agy:gemini-4-neon@extreme\"\n", "agy takes the efforts"},
 		{"an empty effort", "[models]\nplan = \"claude:claude-opus-5-5@\"\n", "claude takes the efforts"},
 		{"another backend", "[models]\nbackend = \"codex\"\n", "models.backend"},
 		{"empty backend", "[models]\nbackend = \"\"\n", "models.backend"},

@@ -148,9 +148,6 @@ func containerEnv(s Spec, vars []string) ([]string, error) {
 // s.LogPath as on the host.
 func startIn(ctx context.Context, s Spec, cmd, vars []string, mounts []container.SubpathMount, prepare func(context.Context) error, parse func(string, *agentrun.Result, time.Time)) (*proc, error) {
 	name := container.AgentName(s.Container.RunID)
-	if resumesReview(s) {
-		parse = noReviewToResume(parse)
-	}
 	args, err := dockerArgs(s, name, cmd, vars, mounts)
 	if err != nil {
 		return nil, err

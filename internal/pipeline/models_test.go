@@ -33,6 +33,8 @@ func TestPickModel(t *testing.T) {
 		{"paused provider dropped", []string{a, b}, map[string]config.Limit{"agy": {}}, map[string]time.Time{a: recent, b: long}, nil, a, true},
 		{"paused drops every model of the provider", []string{a, c, b}, map[string]config.Limit{"claude": {}}, map[string]time.Time{b: recent}, nil, b, true},
 		{"avoid preferred against", []string{a, b}, nil, map[string]time.Time{a: long, b: recent}, []string{a}, b, true},
+		{name: "another effort is still the author", list: []string{a + "@high", b}, avoid: []string{a + "@low"}, want: b, wantOK: true},
+		{name: "other provider with the same model id", list: []string{a, "agy:a"}, avoid: []string{a}, want: "agy:a", wantOK: true},
 		{"avoid when nothing else is left", []string{a, b}, map[string]config.Limit{"agy": {}}, nil, []string{a}, a, true},
 		{"avoid only list", []string{a}, nil, nil, []string{a}, a, true},
 		{"paused before avoid", []string{a, b, c}, map[string]config.Limit{"agy": {}}, map[string]time.Time{a: long, c: recent}, []string{a}, c, true},
@@ -45,7 +47,7 @@ func TestPickModel(t *testing.T) {
 		{"empty list", nil, nil, nil, nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := PickModel(tc.list, tc.paused, tc.lastStart, tc.avoid)
+			got, ok := PickModel(tc.list, tc.paused, ModelHistory{LastStart: tc.lastStart, Authors: tc.avoid})
 			if got != tc.want || ok != tc.wantOK {
 				t.Errorf("PickModel = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
 			}
@@ -53,31 +55,9 @@ func TestPickModel(t *testing.T) {
 	}
 }
 
-func TestAllPaused(t *testing.T) {
-	const a, b = "claude:a", "agy:b"
-	for _, tc := range []struct {
-		name   string
-		list   []string
-		paused map[string]config.Limit
-		want   bool
-	}{
-		{"none paused", []string{a, b}, nil, false},
-		{"the first paused, another free", []string{a, b}, map[string]config.Limit{"claude": {}}, false},
-		{"every one paused", []string{a, b}, map[string]config.Limit{"claude": {}, "agy": {}}, true},
-		{"one model, paused", []string{a}, map[string]config.Limit{"claude": {}}, true},
-		{"empty list", nil, map[string]config.Limit{"claude": {}}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := AllPaused(tc.list, tc.paused); got != tc.want {
-				t.Errorf("AllPaused = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestImplementModel(t *testing.T) {
-	m := policy().Models
-	m.Implement, m.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+	p := policy()
+	p.Models.Implement, p.Models.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
 	crashed := fold(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
 	for _, c := range []struct {
 		name   string
@@ -92,12 +72,16 @@ func TestImplementModel(t *testing.T) {
 		{"label", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), State: crashed}, "claude:claude-fable-5-2", true},
 		{"label over advanced", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced, "model:claude:claude-fable-5-2"), State: st()}, "claude:claude-fable-5-2", true},
 		{"advanced paused waits", View{Bead: bead("b", beadtype.StageImplement, beadtype.TierAdvanced), Paused: map[string]config.Limit{"claude": {}}}, "", false},
-		{"label on a paused provider", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "claude:claude-fable-5-2", true},
+		{"label on a paused provider", View{Bead: bead("b", beadtype.StageImplement, "model:claude:claude-fable-5-2"), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 		{"list paused", View{Bead: bead("b", beadtype.StageImplement), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
-				t.Errorf("ImplementModel = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
+			var want Action = Wait{Reason: allPaused}
+			if c.wantOK {
+				want = Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: c.want}
+			}
+			if got := Decide(c.v, p); got != want {
+				t.Errorf("Decide = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -162,6 +146,65 @@ func TestReviewModel(t *testing.T) {
 	}
 }
 
+func TestDecideAfterModelFailure(t *testing.T) {
+	t.Parallel()
+	const author, reviewer, spare = "claude:a", "agy:r", "claude:b"
+	for _, tc := range []struct {
+		name   string
+		stage  string
+		failed string
+		models config.ModelList
+		pin    string
+		paused map[string]config.Limit
+		want   string
+	}{
+		{
+			name:  "unrelated starts cannot send the retry back to the failed model",
+			stage: beadtype.StageImplement, failed: author, models: config.ModelList{author, spare}, want: spare,
+		},
+		{
+			name:  "changes leave the failed author session",
+			stage: beadtype.StageChanges, failed: author, models: config.ModelList{author, spare}, want: spare,
+		},
+		{
+			name:  "pinned changes retry fresh on the pin",
+			stage: beadtype.StageChanges, failed: author, models: config.ModelList{author, spare}, pin: author, want: author,
+		},
+		{
+			name:  "review prefers another independent model",
+			stage: beadtype.StageReview, failed: reviewer + "@high", models: config.ModelList{author, reviewer, spare}, want: spare,
+		},
+		{
+			name:  "author can review fresh after the independent reviewer failed",
+			stage: beadtype.StageReview, failed: reviewer, models: config.ModelList{author, reviewer}, want: author,
+		},
+		{
+			name:  "failed model is still available when alone",
+			stage: beadtype.StageReview, failed: reviewer, models: config.ModelList{author, reviewer},
+			paused: map[string]config.Limit{"claude": {}}, want: reviewer,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := policy()
+			p.Models.Implement, p.Models.Review = tc.models, tc.models
+			b := bead("b", tc.stage)
+			if tc.pin != "" {
+				b.Labels = append(b.Labels, "model:"+tc.pin)
+			}
+			s := State{Author: &Author{Model: author, Session: "old"}}
+			s = Step(s, ev(1, runrec.Doc{Mode: runrec.ModeCrash, Model: tc.failed}))
+			v := View{Bead: b, State: s, Paused: tc.paused, LastStart: map[string]time.Time{spare: t0}}
+			if tc.stage == beadtype.StageReview {
+				v.PR = pr("a")
+			}
+			got, ok := Decide(v, p).(Start)
+			if !ok || got.Model != tc.want || got.Session != "" {
+				t.Errorf("Decide = %+v, want a fresh start on %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A model: label no backend can run escalates, naming the label, instead of
 // starting a run that cannot launch.
 func TestDecideModelLabel(t *testing.T) {
@@ -175,6 +218,9 @@ func TestDecideModelLabel(t *testing.T) {
 			{"no provider", "model:opus", "", "names no provider"},
 			{"unknown provider", "model:ollama:llama-5", "", `provider "ollama" has no agent backend`},
 			{"empty model id", "model:claude:", "", "names no model id"},
+			{"unsupported effort", "model:claude:opus@none", "", "claude takes the efforts"},
+			{"empty effort", "model:agy:gemini-4@", "", "agy takes the efforts"},
+			{"provider effort", "model:agy:gemini-4@none", "agy:gemini-4@none", ""},
 			{"known provider", "model:claude:claude-fable-5-2", "claude:claude-fable-5-2", ""},
 		} {
 			t.Run(stage+"/"+c.name, func(t *testing.T) {

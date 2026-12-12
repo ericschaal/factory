@@ -92,12 +92,12 @@ type askBackend struct {
 	models  []string
 }
 
-func (a *askBackend) Ask(_ context.Context, _, model, prompt, schema string) (string, error) {
-	if schema != pipeline.RetroSchema {
+func (a *askBackend) Ask(_ context.Context, q agent.Query) (string, error) {
+	if q.JSONSchema != pipeline.RetroSchema {
 		return "", errors.New("the retro asks without its schema")
 	}
-	a.prompts = append(a.prompts, prompt)
-	a.models = append(a.models, model)
+	a.prompts = append(a.prompts, q.Prompt)
+	a.models = append(a.models, q.Model)
 	return a.answer, nil
 }
 

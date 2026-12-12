@@ -30,24 +30,25 @@ func fold(es ...Event) State {
 }
 
 func TestStepFailures(t *testing.T) {
-	crash := ev(1, runrec.Doc{Mode: runrec.ModeCrash})
-	timeout := ev(2, runrec.Doc{Mode: runrec.ModeTimeout})
+	crash := ev(1, runrec.Doc{Mode: runrec.ModeCrash, Model: "claude:a"})
+	timeout := ev(2, runrec.Doc{Mode: runrec.ModeTimeout, Model: "agy:b"})
 	limit := ev(3, runrec.Doc{Mode: runrec.ModeInterrupted})
 	ci := ev(4, runrec.Doc{Mode: runrec.ModeCI})
 	cases := []struct {
-		name string
-		s    State
-		want int
+		name  string
+		s     State
+		want  int
+		model string
 	}{
-		{"crash and timeout count", fold(crash, timeout), 2},
-		{"an interruption is no failure and no progress", fold(crash, limit, timeout), 2},
-		{"any other record is progress", fold(crash, ci, timeout), 1},
-		{"the lead's answer starts over", fold(crash, timeout, answer("Retry.")), 0},
+		{name: "crash and timeout count", s: fold(crash, timeout), want: 2, model: "agy:b"},
+		{name: "an interruption keeps the last failure", s: fold(crash, limit), want: 1, model: "claude:a"},
+		{name: "any other record is progress", s: fold(crash, ci)},
+		{name: "the lead's answer starts over", s: fold(crash, timeout, answer("Retry."))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.s.Failures != c.want {
-				t.Errorf("%d, want %d", c.s.Failures, c.want)
+			if c.s.Failures != c.want || c.s.FailedModel != c.model {
+				t.Errorf("failure count and model = %d, %q, want %d, %q", c.s.Failures, c.s.FailedModel, c.want, c.model)
 			}
 		})
 	}
@@ -162,11 +163,11 @@ func TestStepAuthor(t *testing.T) {
 	flaky := &contract.Flaky{Checks: []string{"test"}, Evidence: "races"}
 	s := fold(ev(1, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Session: "s-1", Head: "h1", PR: "p",
 		Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "flaky", Flaky: flaky}}}))
-	if s.Author.Model != "claude:claude-opus-5-5" || ResumeSession(s, s.Author.Model) != "s-1" || s.PR != "p" || s.FlakyAt("h1") != flaky || s.FlakyAt("h2") != nil {
+	if s.Author.Model != "claude:claude-opus-5-5" || s.Author.Session != "s-1" || s.PR != "p" || s.FlakyAt("h1") != flaky || s.FlakyAt("h2") != nil {
 		t.Fatalf("%+v", s.Author)
 	}
 	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Head: "h2", Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "done"}}}))
-	if ResumeSession(s, s.Author.Model) != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
+	if s.Author.Session != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
 		t.Fatalf("%+v", s.Author)
 	}
 }

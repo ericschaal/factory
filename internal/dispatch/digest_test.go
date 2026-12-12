@@ -25,10 +25,12 @@ type digestAskBackend struct {
 	fakeBackend
 	answer string
 	models []string
+	effort string
 }
 
-func (a *digestAskBackend) Ask(_ context.Context, _, model, _, _ string) (string, error) {
-	a.models = append(a.models, model)
+func (a *digestAskBackend) Ask(_ context.Context, q agent.Query) (string, error) {
+	a.models = append(a.models, q.Model)
+	a.effort = q.Effort
 	return a.answer, nil
 }
 
@@ -142,16 +144,17 @@ func TestWriteDigestHelperModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := defaultRepo()
-	cfg.Models.Helper = config.ModelList{"claude:claude-opus-5-5", "claude:claude-haiku-5-5"}
+	cfg.Models.Helper = config.ModelList{"claude:claude-opus-5-5@low", "claude:claude-haiku-5-5"}
 	opus := config.Limit{Model: "claude:claude-opus-5-5", Until: now.Add(time.Hour)}
 	for _, c := range []struct {
 		name   string
 		limits map[string]config.Limit
 		want   []string
+		effort string
 	}{
-		{"the first free", nil, []string{"claude-opus-5-5"}},
-		{"past one at a limit", map[string]config.Limit{"claude:opus": opus}, []string{"claude-haiku-5-5"}},
-		{"every one at a limit", map[string]config.Limit{"claude": {Until: now.Add(time.Hour)}}, nil},
+		{"the first free", nil, []string{"claude-opus-5-5"}, "low"},
+		{"past one at a limit", map[string]config.Limit{"claude:opus": opus}, []string{"claude-haiku-5-5"}, ""},
+		{"every one at a limit", map[string]config.Limit{"claude": {Until: now.Add(time.Hour)}}, nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := testRepo(&Repo{Name: "demo", Path: repoDir, BD: &beads.Client{Dir: repoDir, Bin: stub}, Log: events.Open(repoDir, "demo")}, cfg)
@@ -164,6 +167,9 @@ func TestWriteDigestHelperModels(t *testing.T) {
 				t.Fatal(err)
 			}
 			dg := d.writeDigest(context.Background(), r, now.Local())
+			if be.effort != c.effort {
+				t.Errorf("helper effort %q, want %q", be.effort, c.effort)
+			}
 			if !slices.Equal(be.models, c.want) || (dg == nil) != (c.want == nil) {
 				t.Errorf("asked %q, digest written: %t; want %q\n%s", be.models, dg != nil, c.want, out.String())
 			}

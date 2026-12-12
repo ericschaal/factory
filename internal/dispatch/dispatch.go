@@ -112,6 +112,10 @@ type Repo struct {
 	mainMu   sync.Mutex
 	mainHead pipeline.MainHead
 
+	// Only the tick uses these logs. A rerun has a new job URL even
+	// when GitHub reuses the workflow run ID.
+	failedLogs map[string]string
+
 	// onRecord, when set (tests), hears every record committed to a bead.
 	onRecord func(id string, d runrec.Doc)
 	// onAnswerWritten, when set (tests), runs once an answer has reopened
@@ -203,7 +207,7 @@ type Dispatcher struct {
 
 	mu       sync.Mutex
 	runs     map[string]*liveRun
-	exited   chan struct{} // a run's process ended: tick now, not at the next interval
+	tickNow  chan struct{}
 	lastTick time.Time
 	stopping bool                 // the dispatcher is draining bead results
 	digestAt map[string]time.Time // last digest attempt per repo
@@ -241,7 +245,7 @@ func New(g *config.Global, repos []*Repo, backends map[string]agent.Backend, n n
 	}
 	d := &Dispatcher{Repos: repos, Backends: backends, Notifier: n, Out: out,
 		Interval: DefaultInterval, Timeout: DefaultTimeout, Control: config.DefaultControl(), reviewRounds: MaxReviewRounds, factorySlug: sourceSlug(),
-		runs: map[string]*liveRun{}, exited: make(chan struct{}, 1), digestAt: map[string]time.Time{},
+		runs: map[string]*liveRun{}, tickNow: make(chan struct{}, 1), digestAt: map[string]time.Time{},
 		unobservedLast: map[string][]string{},
 		mainRed:        map[string]bool{}, mainFailed: map[string][]string{},
 		planning: map[string]*planningRun{}, refineLast: map[string]pipeline.LastRefine{},
@@ -340,11 +344,20 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			d.HandleReply(ctx, rep)
 		case <-t.C:
 			d.Tick(ctx)
-		case <-d.exited:
+		case <-d.tickNow:
 			if ctx.Err() == nil { // stopping: Shutdown applies what ended
 				d.Tick(ctx)
 			}
 		}
+	}
+}
+
+// wake requests a tick as soon as the current one ends. One pending tick
+// covers all the work that becomes ready before then.
+func (d *Dispatcher) wake() {
+	select {
+	case d.tickNow <- struct{}{}:
+	default:
 	}
 }
 
@@ -439,6 +452,15 @@ func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	return p
 }
 
+func (d *Dispatcher) loadControl() config.Control {
+	c, err := d.Control.Load()
+	if err != nil {
+		d.logf("control state: new runs held: %v", err)
+		return config.Control{Paused: true}
+	}
+	return *c
+}
+
 // Tick runs one pass. Every external call can fail (the laptop just woke,
 // the network is down); a failed call skips that piece until the next tick
 // and is never read as a transition.
@@ -447,18 +469,14 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	// in the control state the starts below read.
 	d.superviseRuns(ctx)
 	d.reload()
-	ctrl, err := d.Control.Load()
-	if err != nil {
-		d.logf("control state: new runs held: %v", err)
-		ctrl = &config.Control{Paused: true}
-	}
-	d.probeLimits(ctx, ctrl)
-	d.resumeAfterLimit(ctx, ctrl)
+	ctrl := d.loadControl()
+	d.probeLimits(ctx, &ctrl)
+	d.resumeAfterLimit(ctx, &ctrl)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
 		}
-		d.tickRepo(ctx, r, ctrl)
+		d.tickRepo(ctx, r, &ctrl)
 	}
 	d.maybeDigest(ctx)
 	if !ctrl.Paused {
@@ -495,8 +513,7 @@ func (d *Dispatcher) resumeAfterLimit(ctx context.Context, c *config.Control) {
 // probeLimits starts a probe of each scope at its usage limit, at most
 // every LimitCheck and one at a time per scope, that asks whether the limit
 // still holds. Probes run in the background, so a slow provider does not
-// hold up the tick; one that lifts a limit changes only the control file,
-// and the next tick reads it.
+// hold up the tick. A probe that lifts a limit wakes the dispatcher.
 func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 	d.mu.Lock()
 	probing := make(map[string]bool, len(d.probes))
@@ -521,9 +538,9 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 		}
 		pctx, cancel := context.WithCancel(ctx)
 		d.probes[s] = cancel
-		d.probeWG.Add(1)
+		until := c.Limits[s].Until
+		d.probeWG.Go(func() { d.probeLimit(pctx, s, model, until) })
 		d.mu.Unlock()
-		go d.probeLimit(pctx, s, model, c.Limits[s].Until)
 	}
 }
 
@@ -536,7 +553,6 @@ func (d *Dispatcher) probeLimits(ctx context.Context, c *config.Control) {
 // file's lock because that stop comes just before pauseForLimit's own
 // update.
 func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed time.Time) {
-	defer d.probeWG.Done()
 	defer func() {
 		d.mu.Lock()
 		d.probes[scope]()
@@ -557,14 +573,12 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 			return
 		}
 	}
-	res, err := b.Probe(ctx, spec)
+	err = b.Probe(ctx, spec)
 	remove()
 	if err != nil {
-		d.logf("limit probe %s: %v", scope, err)
-		return
-	}
-	var limit *agentrun.LimitError
-	if errors.As(res.Err, &limit) {
+		if _, limited := errors.AsType[*agentrun.LimitError](err); !limited {
+			d.logf("limit probe %s: %v", scope, err)
+		}
 		return
 	}
 	lifted := false
@@ -583,6 +597,7 @@ func (d *Dispatcher) probeLimit(ctx context.Context, scope, model string, probed
 	for _, r := range d.Repos {
 		_ = r.Log.Add(events.Event{Event: events.FactoryResumed, Detail: scope + " usage limit lifted early"})
 	}
+	d.wake()
 }
 
 // stopProbes stops the usage-limit probes going and waits for them to end.
@@ -620,26 +635,8 @@ func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
 // whether every model of list is at a usage limit.
 func (d *Dispatcher) pickModel(c *config.Control, list []string, starts map[string]time.Time) (model string, limited bool) {
 	paused := pipeline.InForce(c.Limits, d.Now())
-	model, _ = pipeline.PickModel(list, paused, starts, nil)
-	return model, pipeline.AllPaused(list, paused)
-}
-
-// paused reports why new runs of model, a pinned id, may not start, "" if
-// they may.
-func (d *Dispatcher) paused(c *config.Control, model string) string {
-	if c.Paused {
-		return "paused"
-	}
-	return d.limited(c, model)
-}
-
-// limited reports the usage limit that holds for model, "" if none does.
-func (d *Dispatcher) limited(c *config.Control, model string) string {
-	s := pipeline.PausedBy(pipeline.InForce(c.Limits, d.Now()), model)
-	if s == "" {
-		return ""
-	}
-	return s + " usage limit until " + c.Limits[s].Until.Local().Format("15:04")
+	model, ok := pipeline.PickModel(list, paused, pipeline.ModelHistory{LastStart: starts})
+	return model, len(list) > 0 && !ok
 }
 
 // backend is the backend of model, a pinned id, and the provider's own id
@@ -663,6 +660,12 @@ func (d *Dispatcher) providerBackend(provider string) (agent.Backend, error) {
 		return nil, fmt.Errorf("no agent backend for provider %q", provider)
 	}
 	return b, nil
+}
+
+// helper resolves a pinned model for a single question.
+func (d *Dispatcher) helper(model string) (agent.Backend, agent.Query, error) {
+	b, id, err := d.backend(model)
+	return b, agent.Query{Model: id, Effort: agentrun.Effort(model)}, err
 }
 
 // start starts spec on the backend of model, a pinned id.

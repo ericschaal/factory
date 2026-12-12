@@ -24,6 +24,123 @@ func ciView(conclusion string, records ...Event) View {
 		CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{failed(conclusion)}}, Main: ghtype.CI{State: "pass"}}
 }
 
+func TestCIObservations(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		stage, changes, status string
+		base, log              bool
+	}{
+		{beadtype.StageCI, "", ghtype.CIFail, true, true},
+		{beadtype.StageCI, "", ghtype.CIPending, true, false},
+		{beadtype.StageCI, "", ghtype.CIPass, false, false},
+		{beadtype.StageReview, "", ghtype.CIFail, true, true},
+		{beadtype.StageMerge, "", ghtype.CIPass, true, false},
+		{beadtype.StageChanges, ChangesCI, ghtype.CIFail, true, true},
+		{beadtype.StageChanges, ChangesReview, ghtype.CIFail, false, false},
+		{beadtype.StageChanges, ChangesUpdate, ghtype.CIFail, false, false},
+	} {
+		v := ciView("FAILURE")
+		v.Bead, v.State.Changes = bead("b", tt.stage), tt.changes
+		if tt.status != ghtype.CIFail {
+			v.CI = ghtype.CI{State: tt.status}
+		}
+		_, inspect := CheckToInspect(v, policy())
+		if base := NeedsBase(v); base != tt.base || inspect != tt.log {
+			t.Errorf("%s %s %s: read base=%t, log=%t", tt.stage, tt.changes, tt.status, base, inspect)
+		}
+	}
+}
+
+func TestRerunPropagation(t *testing.T) {
+	t.Parallel()
+	request := func(kind, conclusion string) Event {
+		return recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1", Ended: t0,
+			Rerun: RerunFacts(Rerun{Kind: kind, Checks: []ghtype.Check{failed(conclusion)}})})
+	}
+	infra := request(RerunInfra, "CANCELLED")
+	flaky := request(RerunFlaky, "FAILURE")
+	claim := authorRec("h1", "flaky: "+macos)
+	for _, tt := range []struct {
+		name string
+		view View
+		age  time.Duration
+		want string
+	}{
+		{"same job", ciView("CANCELLED", infra), time.Second, "Wait"},
+		{"same job at cap", ciView("CANCELLED", infra, infra), time.Second, "Wait"},
+		{"new job", rerunJobs(ciView("CANCELLED", infra)), time.Second, "Rerun:infra"},
+		{"refused", ciView("CANCELLED", infra), time.Minute, "Rerun:infra"},
+		{"refused at cap", ciView("CANCELLED", infra, infra), time.Minute, "Escalate"},
+		{"lead answered", ciView("CANCELLED", infra, leadRec("try again")), time.Second, "Rerun:infra"},
+		{"flaky", ciView("FAILURE", claim, flaky), time.Second, "Wait"},
+		{"new job after flake", rerunJobs(ciView("FAILURE", claim, flaky)), time.Second, "Move:stage:changes"},
+		{"lost access to old registry log", ciView("FAILURE", request(RerunInfra, "FAILURE")), time.Second, "Wait"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := tt.view
+			v.Now = t0.Add(tt.age)
+			if got := describe(Decide(v, policy())); got != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+			if _, inspect := CheckToInspect(v, policy()); inspect && tt.want == "Wait" {
+				t.Error("downloaded the old job's log again")
+			}
+		})
+	}
+}
+
+func TestCIFailureEvidence(t *testing.T) {
+	const prefix = "== " + macos + "\n" + `2026-01-01T10:00:00Z docker: Error response from daemon: Head "https://registry.example/v2/base/manifests/stable": `
+	const exit = "\n2026-01-01T10:00:01Z ##[error]Process completed with exit code 125.\n"
+	const timeout = prefix + `Get "https://auth.example/token": context deadline exceeded (Client.Timeout exceeded while awaiting headers)` + exit
+	for _, tt := range []struct {
+		name, log, want string
+	}{
+		{"pull token timeout", timeout, "Rerun:infra"},
+		{"registry server error", prefix + "received unexpected HTTP status: 500 Internal Server Error" + exit, "Rerun:infra"},
+		{"bad tag", prefix + "manifest unknown" + exit, "Move:stage:changes"},
+		{"access denied", prefix + "received unexpected HTTP status: 403 Forbidden" + exit, "Move:stage:changes"},
+		{"test timeout", "== " + macos + "\ncontext deadline exceeded" + exit, "Move:stage:changes"},
+		{"earlier failure", timeout + "##[error]Process completed with exit code 1.", "Move:stage:changes"},
+		{"another job", strings.Replace(timeout, macos, "build", 1), "Move:stage:changes"},
+		{"multiple jobs", "== " + macos + "\nFAIL\n\n" + timeout, "Move:stage:changes"},
+		{"no log", "", "Move:stage:changes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := ciView("FAILURE")
+			if c, ok := CheckToInspect(v, policy()); !ok || c != v.CI.Failed[0] {
+				t.Fatal("did not request the failed workflow's log")
+			}
+			v.FailedLog = tt.log
+			if got := describe(Decide(v, policy())); got != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+	v := ciView("FAILURE", rerunRec("infra"), rerunRec("infra"))
+	v.FailedLog = timeout
+	if got := describe(Decide(v, policy())); got != "Escalate" {
+		t.Errorf("exhausted infra retries: %s", got)
+	}
+	v.State = Step(v.State, leadRec("Rerun"))
+	v.Bead = bead("b", beadtype.StageChanges)
+	v.State.Changes = ChangesCI
+	if _, ok := CheckToInspect(v, policy()); !ok || describe(Decide(v, policy())) != "Rerun:infra" {
+		t.Fatal("a bead already sent to changes must rerun the job after the lead's answer")
+	}
+	for _, state := range []string{ghtype.CIPending, ghtype.CIPass} {
+		v.CI = ghtype.CI{State: state}
+		if got := describe(Decide(v, policy())); got != "Move:stage:ci" {
+			t.Errorf("CI %s after the answer: %s", state, got)
+		}
+		v.State.Changes = ChangesReview
+		if got := describe(Decide(v, policy())); got != "Start" {
+			t.Errorf("still owes review changes: %s", got)
+		}
+		v.State.Changes = ChangesCI
+	}
+}
+
 // onMain sets the checks named to fail at the default branch's head.
 func onMain(v View, names ...string) View {
 	for _, n := range names {

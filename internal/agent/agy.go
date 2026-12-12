@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,6 +61,9 @@ func (a *Agy) Args(s Spec, prompt, settings string) []string {
 // between a host and a container run, goes after the model.
 func agyArgs(s Spec, prompt string, where ...string) []string {
 	args := append([]string{"--output-format", "stream-json", "--model", s.Model}, where...)
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
+	}
 	if s.Resume {
 		args = append(args, "--conversation", s.SessionID)
 	}
@@ -231,14 +233,19 @@ func agyHome(c *Container) []container.SubpathMount {
 	return []container.SubpathMount{{Volume: container.Volume(c.RunID), Subpath: container.AgyHome, Target: container.AgyHomeTarget}}
 }
 
+const agyReport = `last(inputs | select(.event == "result")) | .result | select(.status == "SUCCESS") | .response | strings`
+
 // agyCmd is the command a container run starts, sent prompt: agy with every
 // permission, since the container is the boundary.
 func agyCmd(s Spec, prompt string) []string {
-	cmd := append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	command := func(s Spec, prompt string) []string {
+		return append([]string{"agy"}, agyArgs(s, prompt, "--add-dir", container.RepoDir, "--dangerously-skip-permissions")...)
+	}
+	cmd := command(s, prompt)
 	if reviews(s) {
-		review := []string{"agy", "--output-format", "stream-json", "--model", s.Model, "--add-dir", container.RepoDir, "--dangerously-skip-permissions",
-			"-p=/review-agent Review the changes from commit " + s.Review + " to HEAD (git diff " + s.Review + "...HEAD). Change nothing."}
-		cmd = container.AfterReview(review, `"event":"result"`, cmd...)
+		review := command(Spec{Model: s.Model, Effort: s.Effort},
+			"/review-agent Review the changes from commit "+s.Review+" to HEAD (git diff "+s.Review+"...HEAD). Change nothing.")
+		cmd = container.AfterReview(review, agyReport, cmd...)
 	}
 	return cmd
 }
@@ -321,7 +328,7 @@ func (a *Agy) exited(path string, r *agentrun.Result, s Spec) {
 	if err != nil {
 		return
 	}
-	if limit := UsageLimit(out, s.Model); limit != nil {
+	if limit, ok := errors.AsType[*agentrun.LimitError](agyQuota(out, s.Model)); ok {
 		r.Err = errors.Join(r.Err, limit)
 	}
 }
@@ -409,7 +416,10 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = *l.Step.Usage
 			}
 		}
-	}, func() { last = nil })
+	}, func() {
+		last = nil
+		r.SessionID = ""
+	})
 	var u agentrun.Usage
 	for _, s := range steps {
 		u.Input += s.Input
@@ -429,7 +439,7 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 		if r.Text == "" {
 			r.Text = res.Error
 		}
-		if len(res.Structured) > 0 && string(res.Structured) != "null" {
+		if !r.IsError && len(res.Structured) > 0 && string(res.Structured) != "null" {
 			r.Structured = res.Structured
 		}
 		if r.IsError && strings.Contains(res.Error, "conversation") && strings.Contains(res.Error, "not found") {
@@ -442,6 +452,7 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 // agyUsage is agy usage --json: each quota group, the models in it, and
 // its buckets (a weekly and a 5-hour share).
 type agyUsage struct {
+	Status  string `json:"status"`
 	Command struct {
 		Data struct {
 			Groups []struct {
@@ -459,25 +470,29 @@ type agyUsage struct {
 	} `json:"command"`
 }
 
-// UsageLimit reads agy usage --json: the limit on model when a quota of its
-// group is used up, nil otherwise. It resets at the latest reset of the
-// used-up quotas, zero if agy does not say. A model no group names has no
-// limit: a failure it cannot tie to a quota counts as a failure.
-func UsageLimit(raw []byte, model string) *agentrun.LimitError {
+// agyQuota distinguishes a known limit, a positive balance for this
+// model and an inconclusive reading. Only the first explains a failed
+// run, and only the second can lift a pause.
+func agyQuota(raw []byte, model string) error {
 	var u agyUsage
-	if json.Unmarshal(raw, &u) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return fmt.Errorf("agy usage: %w", err)
+	}
+	if u.Status != "" && u.Status != "SUCCESS" {
+		return fmt.Errorf("agy usage: status %q", u.Status)
 	}
 	var (
+		known  bool
 		reset  time.Time
 		quotas []agentrun.Quota
 		lines  []string
 	)
+	normalize := strings.NewReplacer(" ", "-", ".", "-")
 	for _, g := range u.Command.Data.Groups {
 		_, list, _ := strings.Cut(g.Description, ":")
 		var ids []string
 		for _, name := range strings.Split(list, ",") {
-			if id := strings.NewReplacer(" ", "-", ".", "-").Replace(strings.ToLower(strings.TrimSpace(name))); id != "" {
+			if id := normalize.Replace(strings.ToLower(strings.TrimSpace(name))); id != "" {
 				ids = append(ids, id)
 			}
 		}
@@ -486,6 +501,7 @@ func UsageLimit(raw []byte, model string) *agentrun.LimitError {
 		}
 		used := false
 		for _, b := range g.Buckets {
+			known = true
 			if b.Remaining != nil && *b.Remaining > 0 {
 				continue
 			}
@@ -503,40 +519,38 @@ func UsageLimit(raw []byte, model string) *agentrun.LimitError {
 			quotas = append(quotas, agentrun.Quota{Name: g.Name, Models: ids})
 		}
 	}
-	if len(lines) == 0 {
-		return nil
+	if len(lines) > 0 {
+		return &agentrun.LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
 	}
-	return &agentrun.LimitError{Quotas: quotas, Reset: reset, Line: strings.Join(lines, "; ")}
+	if !known {
+		return fmt.Errorf("agy usage: no quota for %q", model)
+	}
+	return nil
 }
 
 // Probe reads agy's quotas for s.Model; it costs no tokens. It asks agy in
 // a container of s.Container's volume, signed in from the sign-in volume as
 // runs are, not as agy on the host.
-func (a *Agy) Probe(ctx context.Context, s Spec) (agentrun.Result, error) {
+func (a *Agy) Probe(ctx context.Context, s Spec) error {
 	if s.Container == nil {
-		return agentrun.Result{}, errors.New("agy's quota is read in a container, and this probe has none")
+		return errors.New("agy's quota is read in a container, and this probe has none")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := s.Container.check(ctx); err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
 	if err := s.Container.seedAgy(ctx); err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
 	out, err := usageIn(ctx, s)
 	if err != nil {
-		return agentrun.Result{}, err
+		return err
 	}
-	var r agentrun.Result
-	if limit := UsageLimit(out, s.Model); limit != nil {
-		r.Err = limit
-	}
-	return r, nil
+	return agyQuota(out, s.Model)
 }
 
-// Ask runs a one-shot prompt under a confined policy with no tools.
-func (a *Agy) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+func (a *Agy) Ask(ctx context.Context, q Query) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	tmp, err := os.MkdirTemp("", "factory-agy-ask-")
@@ -544,38 +558,12 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt, schema string) (strin
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
+	s := q.spec()
 	env, err := a.setup(s, filepath.Join(tmp, "ask.policy.json"))
 	if err != nil {
 		return "", err
 	}
-	cmd := sh.Command(ctx, a.bin(), a.Args(s, prompt, alwaysProceed)...)
-	cmd.Dir = dir
+	cmd := sh.Command(ctx, a.bin(), a.Args(s, q.Prompt, alwaysProceed)...)
 	cmd.Env = append(os.Environ(), env...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	var r agentrun.Result
-	parseAgyLog(bytes.NewReader(out), &r)
-	if err != nil || r.IsError {
-		if err != nil && ctx.Err() != nil {
-			err = fmt.Errorf("%w: %w", ctx.Err(), err)
-		}
-		switch {
-		case err != nil && r.Text != "":
-			err = fmt.Errorf("%w: %s", err, r.Text)
-		case err == nil && r.Text != "":
-			err = errors.New(r.Text)
-		case err == nil:
-			err = errors.New("agy reported an error with no text")
-		}
-		return "", &sh.Error{Cmd: "agy -p (helper)", Err: err, Stderr: stderr.String()}
-	}
-	if schema != "" {
-		if r.Structured == nil {
-			return "", fmt.Errorf("agy helper: no structured output: %s", r.Text)
-		}
-		return string(r.Structured), nil
-	}
-	return strings.TrimSpace(r.Text), nil
+	return q.run(ctx, cmd, "agy -p (helper)", parseAgyLog)
 }

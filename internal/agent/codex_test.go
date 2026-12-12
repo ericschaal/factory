@@ -468,6 +468,35 @@ func TestStrictSchema(t *testing.T) {
 	}
 }
 
+func TestCodexCanChooseEveryOutcomeByKind(t *testing.T) {
+	got, err := StrictSchema(resultSchemas["implement"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Properties struct {
+			Outcome struct {
+				AnyOf []struct {
+					Properties json.RawMessage
+					Required   []string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(got), &doc); err != nil {
+		t.Fatal(err)
+	}
+	variants := doc.Properties.Outcome.AnyOf
+	if len(variants) == 0 {
+		t.Fatal("no outcome variants")
+	}
+	for _, v := range variants {
+		if !strings.HasPrefix(string(v.Properties), `{"kind":`) || len(v.Required) == 0 || v.Required[0] != "kind" {
+			t.Errorf("kind must come first in %v", v.Required)
+		}
+	}
+}
+
 // The rewrite of each result schema the dispatcher sends is a valid, strict
 // JSON Schema, which takes a result with null for every optional field.
 func TestStrictResultSchemas(t *testing.T) {
@@ -536,15 +565,15 @@ func TestCodexTypedResultRejectsDuplicateProperties(t *testing.T) {
 func TestCodexAsk(t *testing.T) {
 	dir := t.TempDir()
 	c := &Codex{Bin: fakeCodex(t)}
-	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", `{"type":"object"}`); err != nil || got != `{"word":"smoke"}` {
+	if got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi", JSONSchema: `{"type":"object"}`}); err != nil || got != `{"word":"smoke"}` {
 		t.Fatalf("Ask with a schema = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_CODEX", "refused.jsonl")
-	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", ""); err != nil || got != "done" {
+	if got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi"}); err != nil || got != "done" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_CODEX", "limit.jsonl")
-	got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", "")
+	got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi"})
 	if _, exited := errors.AsType[*exec.ExitError](err); !exited || !strings.Contains(err.Error(), "usage limit") {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
@@ -559,7 +588,8 @@ func TestCodexAskReadsInTheSandbox(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := (&Codex{Bin: bin}).Ask(t.Context(), dir, "m", "hi", ""); err != nil || got != "ok" {
+	q := Query{Dir: dir, Model: "m", Effort: "low", Prompt: "hi"}
+	if got, err := (&Codex{Bin: bin}).Ask(t.Context(), q); err != nil || got != "ok" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
 	b, err := os.ReadFile(args)
@@ -567,7 +597,7 @@ func TestCodexAskReadsInTheSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if !slices.Equal(got, (&Codex{}).Args(Spec{Dir: dir, Model: "m"}, "hi", "")) {
+	if !slices.Equal(got, (&Codex{}).Args(q.spec(), "hi", "")) || !slices.Contains(got, "--ephemeral") || !slices.Contains(got, `model_reasoning_effort="low"`) {
 		t.Fatalf("Ask's args %q", got)
 	}
 	for _, a := range got {
@@ -579,17 +609,17 @@ func TestCodexAskReadsInTheSandbox(t *testing.T) {
 
 func TestCodexProbe(t *testing.T) {
 	c := &Codex{Bin: fakeCodex(t)}
-	r, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
-	if err != nil || limitOf(r) != nil {
-		t.Fatalf("Probe = %+v, %v", r, err)
+	s := Spec{Model: "gpt-5.5-codex"}
+	if err := c.Probe(t.Context(), s); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("FAKE_CODEX", "limit.jsonl")
-	r, err = c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"})
-	if err != nil || limitOf(r) == nil {
-		t.Fatalf("Probe at the limit = %+v, %v", r, err)
+	err := c.Probe(t.Context(), s)
+	if _, ok := errors.AsType[*agentrun.LimitError](err); !ok {
+		t.Fatalf("Probe at the limit = %v", err)
 	}
 	t.Setenv("FAKE_CODEX", "not-found.jsonl")
-	if _, err := c.Probe(t.Context(), Spec{Model: "gpt-5.5-codex"}); err == nil {
+	if err := c.Probe(t.Context(), s); err == nil {
 		t.Fatal("a failed probe reported no error")
 	}
 	if ProbeContained("codex") {

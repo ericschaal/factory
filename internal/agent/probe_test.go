@@ -1,11 +1,14 @@
 package agent
 
 import (
-	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/ericschaal/factory/internal/agentrun"
 )
 
 // fakeClaude is a claude binary that prints a recorded stream-json log and
@@ -24,6 +27,33 @@ func fakeClaude(t *testing.T, log string, code int) string {
 	return bin
 }
 
+func TestProbeNeedsCompleteTurn(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh binary")
+	}
+	for _, tc := range []struct {
+		name, output string
+	}{
+		{"claude", `{"type":"system","subtype":"init","session_id":"x"}`},
+		{"codex", `{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), tc.name)
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '"+tc.output+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var b Backend = &Claude{Bin: bin}
+			if tc.name == "codex" {
+				b = &Codex{Bin: bin}
+			}
+			if err := b.Probe(t.Context(), Spec{Model: "m"}); err == nil {
+				t.Fatal("incomplete probe lifted the limit")
+			}
+		})
+	}
+}
+
 func TestClaudeProbe(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -38,15 +68,13 @@ func TestClaudeProbe(t *testing.T) {
 		{"probe failed", "allowed.jsonl", 2, false, time.Time{}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := (&Claude{Bin: fakeClaude(t, c.log, c.code)}).Probe(context.Background(), Spec{Model: "claude-opus-5-5"})
-			if (err != nil) != c.wantErr {
-				t.Fatalf("err = %v, want error %v", err, c.wantErr)
+			err := (&Claude{Bin: fakeClaude(t, c.log, c.code)}).Probe(t.Context(), Spec{Model: "claude-opus-5-5"})
+			l, limited := errors.AsType[*agentrun.LimitError](err)
+			if limited != c.wantLimit || (err != nil && !limited) != c.wantErr {
+				t.Fatalf("probe = %v, want limit %v, error %v", err, c.wantLimit, c.wantErr)
 			}
-			if (limitOf(r) != nil) != c.wantLimit || !resetOf(r).Equal(c.wantReset) {
-				t.Errorf("limit %v until %v, want %v until %v", (limitOf(r) != nil), resetOf(r), c.wantLimit, c.wantReset)
-			}
-			if l := limitOf(r); l != nil && (l.Model != "claude-opus-5-5" || len(l.Quotas) != 0) {
-				t.Errorf("limit on model %q, quotas %v; want the model and no quota", l.Model, l.Quotas)
+			if limited && (l.Model != "claude-opus-5-5" || !l.Reset.Equal(c.wantReset) || len(l.Quotas) != 0) {
+				t.Errorf("limit = %+v, want claude-opus-5-5 until %v", l, c.wantReset)
 			}
 		})
 	}

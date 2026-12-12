@@ -15,7 +15,7 @@ import (
 type Spec struct {
 	Dir    string // working directory
 	Model  string // the provider's model id, without the provider prefix
-	Effort string // the reasoning effort, one of agentrun.Efforts for the provider; "" for its default
+	Effort string // reasoning effort accepted by the provider, "" for its default
 	Skill  string // the factory skill to run, e.g. "implement-bead"; "" sends Prompt as it is
 	Prompt string // the skill's arguments, or the whole prompt when Skill is ""
 	// Review is a commit: a container run that is not a resume first runs
@@ -24,6 +24,7 @@ type Spec struct {
 	Review       string
 	SessionID    string   // the session to resume; for a new one the adapter may take it or pick its own
 	Resume       bool     // resume SessionID instead of creating it
+	ephemeral    bool     // disposable helper or quota probe
 	AddDirs      []string // more directories the agent may use
 	AllowedTools []string
 	// DisallowedTools are refused even when allowed, such as "Bash(git push:*)".
@@ -34,7 +35,7 @@ type Spec struct {
 	Env             []string // extra KEY=value
 	LogPath         string   // the run's full output
 	PIDPath         string   // where the process id is written while it runs
-	// Confined runs (the judgment evals, agy's helper) run on the host with
+	// Confined runs (judgment evals and helpers) run on the host with
 	// only the built-in tools in Tools and no MCP server, and refuse anything
 	// AllowedTools does not name instead of asking.
 	Confined     bool
@@ -85,17 +86,12 @@ type Backend interface {
 	// Parse reads how a run ended from its log, for a run this process did
 	// not start (left by a restart).
 	Parse(logPath string, now time.Time) agentrun.Result
-	// Ask runs a short one-shot prompt with no tools and returns the answer
-	// (the digest and other helper jobs). With a JSON Schema, the answer is
-	// the provider's structured output for it, which the provider checks
-	// against the schema; without, the model's text.
-	Ask(ctx context.Context, dir, model, prompt, schema string) (string, error)
-	// Probe checks, as cheaply as the provider allows, whether s.Model is at
-	// its usage limit: errors.As finds a *agentrun.LimitError in Result.Err when it is. An error means the
-	// check itself failed and says nothing about the limit. When
-	// ProbeContained says so, it asks in s.Container, a volume with no
-	// clone; otherwise on the host.
-	Probe(ctx context.Context, s Spec) (agentrun.Result, error)
+	// Ask runs a confined one-shot prompt for the digest and other helpers.
+	Ask(ctx context.Context, q Query) (string, error)
+	// Probe returns nil only when the provider confirms s.Model can run.
+	// A *agentrun.LimitError means the limit holds. Any other error means
+	// the probe was inconclusive.
+	Probe(ctx context.Context, s Spec) error
 	// Interactive builds the command for a session the lead talks to in the
 	// terminal, started in s.Dir with s.Env, its skill and prompt. The caller
 	// connects the terminal and runs it. errors.Is finds

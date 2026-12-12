@@ -145,10 +145,12 @@ func (d *Dispatcher) writeDigest(ctx context.Context, r *Repo, day time.Time) *p
 		d.logf("%s digest: every helper model is at a usage limit", r.Name)
 		return nil
 	}
-	be, model, err := d.backend(model)
+	be, q, err := d.helper(model)
 	var prose string
 	if err == nil {
-		prose, err = be.Ask(ctx, r.Path, model, fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n")), "")
+		q.Dir = r.Path
+		q.Prompt = fmt.Sprintf(digestPrompt, r.Name, day.Format("Mon Jan 2 2006"), strings.Join(lines, "\n"))
+		prose, err = be.Ask(ctx, q)
 	}
 	if err != nil {
 		d.logf("%s digest: %v", r.Name, err)
