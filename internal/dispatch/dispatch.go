@@ -657,6 +657,12 @@ func (d *Dispatcher) providerBackend(provider string) (agent.Backend, error) {
 	return b, nil
 }
 
+// helper resolves a pinned model for a single question.
+func (d *Dispatcher) helper(model string) (agent.Backend, agent.Query, error) {
+	b, id, err := d.backend(model)
+	return b, agent.Query{Model: id, Effort: agentrun.Effort(model)}, err
+}
+
 // start starts spec on the backend of model, a pinned id.
 func (d *Dispatcher) start(ctx context.Context, model string, spec agent.Spec) (agent.Run, error) {
 	b, id, err := d.backend(model)

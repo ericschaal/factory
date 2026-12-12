@@ -347,7 +347,7 @@ func (p *preparedEval) replay(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	verdict, err := p.grader.Ask(context.Background(), dir, evalGraderModel(), gradePrompt(p.c.Rubric, graded), "")
+	verdict, err := p.grader.Ask(t.Context(), agent.Query{Dir: dir, Model: evalGraderModel(), Prompt: gradePrompt(p.c.Rubric, graded)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,8 +576,8 @@ type gradeStub struct {
 	replies []string
 }
 
-func (g *gradeStub) Ask(_ context.Context, _, model, _, _ string) (string, error) {
-	g.models = append(g.models, model)
+func (g *gradeStub) Ask(_ context.Context, q agent.Query) (string, error) {
+	g.models = append(g.models, q.Model)
 	if len(g.replies) == 0 {
 		return "PASS", nil
 	}

@@ -382,14 +382,14 @@ func TestAgyParseRunsNoCommand(t *testing.T) {
 func TestAgyAsk(t *testing.T) {
 	dir := t.TempDir()
 	a := &Agy{Bin: fakeAgy(t), Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
-	if got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi", ""); err != nil || got != "ok" {
+	if got, err := a.Ask(t.Context(), Query{Dir: dir, Model: "gemini-4-neon-low", Prompt: "hi"}); err != nil || got != "ok" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
-	if got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi", `{"type":"object"}`); err != nil || got != `{"a":1}` {
+	if got, err := a.Ask(t.Context(), Query{Dir: dir, Model: "gemini-4-neon-low", Prompt: "hi", JSONSchema: `{"type":"object"}`}); err != nil || got != `{"a":1}` {
 		t.Fatalf("Ask with a schema = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_AGY", "fail")
-	got, err := a.Ask(t.Context(), dir, "gemini-4-neon-low", "hi", "")
+	got, err := a.Ask(t.Context(), Query{Dir: dir, Model: "gemini-4-neon-low", Prompt: "hi"})
 	if _, exited := errors.AsType[*exec.ExitError](err); !exited || !strings.Contains(err.Error(), "the model stopped") {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
@@ -438,7 +438,7 @@ func TestAgyAskError(t *testing.T) {
 			ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			defer cancel()
 			a := &Agy{Bin: bin, Factory: "/bin/factory", HooksFile: filepath.Join(dir, "hooks.json")}
-			_, err := a.Ask(ctx, dir, "gemini-4-neon-low", "hi", "")
+			_, err := a.Ask(ctx, Query{Dir: dir, Model: "gemini-4-neon-low", Prompt: "hi"})
 			c.check(t, err)
 		})
 	}

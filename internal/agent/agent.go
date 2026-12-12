@@ -4,15 +4,11 @@
 package agent
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/ericschaal/factory/internal/agentrun"
-	"github.com/ericschaal/factory/internal/sh"
 )
 
 // Spec is one run to start.
@@ -28,6 +24,7 @@ type Spec struct {
 	Review       string
 	SessionID    string   // the session to resume; for a new one the adapter may take it or pick its own
 	Resume       bool     // resume SessionID instead of creating it
+	ephemeral    bool     // disposable helper or quota probe
 	AddDirs      []string // more directories the agent may use
 	AllowedTools []string
 	// DisallowedTools are refused even when allowed, such as "Bash(git push:*)".
@@ -89,11 +86,8 @@ type Backend interface {
 	// Parse reads how a run ended from its log, for a run this process did
 	// not start (left by a restart).
 	Parse(logPath string, now time.Time) agentrun.Result
-	// Ask runs a short one-shot prompt with no tools and returns the answer
-	// (the digest and other helper jobs). With a JSON Schema, the answer is
-	// the provider's structured output for it, which the provider checks
-	// against the schema; without, the model's text.
-	Ask(ctx context.Context, dir, model, prompt, schema string) (string, error)
+	// Ask runs a confined one-shot prompt for the digest and other helpers.
+	Ask(ctx context.Context, q Query) (string, error)
 	// Probe returns nil only when the provider confirms s.Model can run.
 	// A *agentrun.LimitError means the limit holds. Any other error means
 	// the probe was inconclusive.
@@ -108,24 +102,6 @@ type Backend interface {
 // ProbeContained reports whether provider's Probe asks in a container:
 // agy is signed in only in containers.
 func ProbeContained(provider string) bool { return provider == "agy" }
-
-// A provider can exit successfully without finishing its probe turn.
-func checkProbe(cmd string, r agentrun.Result, out []byte, err error) error {
-	if limit, ok := errors.AsType[*agentrun.LimitError](r.Err); ok {
-		return limit
-	}
-	if err = cmp.Or(err, r.Err); err == nil {
-		switch {
-		case r.IsError:
-			err = errors.New("provider rejected the probe")
-		case strings.TrimSpace(r.Text) == "":
-			err = errors.New("no final response to the probe")
-		default:
-			return nil
-		}
-	}
-	return &sh.Error{Cmd: cmd, Err: err, Stderr: string(out)}
-}
 
 // Backends returns a backend for each provider this build supports, keyed by
 // the provider prefix of a pinned model id (see agentrun.Split). The dispatcher and the

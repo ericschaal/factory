@@ -52,6 +52,9 @@ func (c *Codex) Interactive(Spec) (*exec.Cmd, error) {
 func (c *Codex) Args(s Spec, prompt, schemaFile string) []string {
 	args := []string{"exec", "--json", "-m", s.Model, "--ignore-user-config", "--skip-git-repo-check",
 		"-s", "read-only", "-c", `approval_policy="never"`, "-c", `web_search="disabled"`}
+	if s.ephemeral {
+		args = append(args, "--ephemeral")
+	}
 	args = append(args, codexShell...)
 	args = append(args, codexEffort(s)...)
 	for _, d := range s.AddDirs {
@@ -338,71 +341,30 @@ func parseCodexFile(path string, r *agentrun.Result, now time.Time) {
 	parseCodexLogFrom(f, offset, r, now)
 }
 
-// confinedRun runs a one-shot confined run of s in a temporary directory
-// for its files, and parses its output.
-func (c *Codex) confinedRun(ctx context.Context, s Spec, name string) (agentrun.Result, []byte, error) {
-	tmp, err := os.MkdirTemp("", "factory-codex-"+name+"-")
-	if err != nil {
-		return agentrun.Result{}, nil, err
-	}
-	defer os.RemoveAll(tmp)
-	schema, err := schemaFile(s, filepath.Join(tmp, name+".schema.json"))
-	if err != nil {
-		return agentrun.Result{}, nil, err
-	}
-	cmd := sh.Command(ctx, c.bin(), c.Args(s, s.Prompt, schema)...)
-	cmd.Dir = s.Dir
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	runErr := cmd.Run()
-	var r agentrun.Result
-	parseCodexLog(bytes.NewReader(out.Bytes()), &r, time.Now())
-	if runErr != nil && ctx.Err() != nil {
-		runErr = fmt.Errorf("%w: %w", ctx.Err(), runErr)
-	}
-	return r, out.Bytes(), runErr
-}
-
-// Ask runs a one-shot confined prompt, which may only read.
-func (c *Codex) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+func (c *Codex) Ask(ctx context.Context, q Query) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
-	r, out, err := c.confinedRun(ctx, s, "ask")
-	if err != nil || r.IsError {
-		switch {
-		case err != nil && r.Text != "":
-			err = fmt.Errorf("%w: %s", err, r.Text)
-		case err == nil && r.Text != "":
-			err = errors.New(r.Text)
-		case err == nil:
-			err = errors.New("codex reported an error with no text")
+	s := q.spec()
+	var schema string
+	if q.JSONSchema != "" {
+		tmp, err := os.MkdirTemp("", "factory-codex-ask-")
+		if err != nil {
+			return "", err
 		}
-		return "", &sh.Error{Cmd: "codex exec (helper)", Err: err, Stderr: string(out)}
-	}
-	if schema != "" {
-		if r.Structured == nil {
-			return "", fmt.Errorf("codex helper: no structured output: %s", r.Text)
+		defer os.RemoveAll(tmp)
+		schema, err = schemaFile(s, filepath.Join(tmp, "ask.schema.json"))
+		if err != nil {
+			return "", err
 		}
-		return string(r.Structured), nil
 	}
-	return strings.TrimSpace(r.Text), nil
+	cmd := sh.Command(ctx, c.bin(), c.Args(s, q.Prompt, schema)...)
+	return q.run(ctx, cmd, "codex exec (helper)", func(in io.Reader, r *agentrun.Result) {
+		parseCodexLog(in, r, time.Now())
+	})
 }
 
-// Probe sends s.Model a one-word prompt from an empty directory, in a
-// confined run. A request the usage limit rejects costs nothing; one it
-// accepts is a single short turn. It runs on the host,
-// signed in as the confined runs are.
 func (c *Codex) Probe(ctx context.Context, s Spec) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "factory-probe-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	r, out, err := c.confinedRun(ctx, Spec{Dir: dir, Model: s.Model, Prompt: "Reply with OK.", Confined: true}, "probe")
-	return checkProbe("codex exec (limit probe)", r, out, err)
+	return probe(ctx, c, s.Model, 2*time.Minute)
 }
 
 // codexEvent is a line of codex exec --json.

@@ -565,15 +565,15 @@ func TestCodexTypedResultRejectsDuplicateProperties(t *testing.T) {
 func TestCodexAsk(t *testing.T) {
 	dir := t.TempDir()
 	c := &Codex{Bin: fakeCodex(t)}
-	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", `{"type":"object"}`); err != nil || got != `{"word":"smoke"}` {
+	if got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi", JSONSchema: `{"type":"object"}`}); err != nil || got != `{"word":"smoke"}` {
 		t.Fatalf("Ask with a schema = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_CODEX", "refused.jsonl")
-	if got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", ""); err != nil || got != "done" {
+	if got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi"}); err != nil || got != "done" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
 	t.Setenv("FAKE_CODEX", "limit.jsonl")
-	got, err := c.Ask(t.Context(), dir, "gpt-5.5-codex", "hi", "")
+	got, err := c.Ask(t.Context(), Query{Dir: dir, Model: "gpt-5.5-codex", Prompt: "hi"})
 	if _, exited := errors.AsType[*exec.ExitError](err); !exited || !strings.Contains(err.Error(), "usage limit") {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
@@ -588,7 +588,8 @@ func TestCodexAskReadsInTheSandbox(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := (&Codex{Bin: bin}).Ask(t.Context(), dir, "m", "hi", ""); err != nil || got != "ok" {
+	q := Query{Dir: dir, Model: "m", Effort: "low", Prompt: "hi"}
+	if got, err := (&Codex{Bin: bin}).Ask(t.Context(), q); err != nil || got != "ok" {
 		t.Fatalf("Ask = %q, %v", got, err)
 	}
 	b, err := os.ReadFile(args)
@@ -596,7 +597,7 @@ func TestCodexAskReadsInTheSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if !slices.Equal(got, (&Codex{}).Args(Spec{Dir: dir, Model: "m"}, "hi", "")) {
+	if !slices.Equal(got, (&Codex{}).Args(q.spec(), "hi", "")) || !slices.Contains(got, "--ephemeral") || !slices.Contains(got, `model_reasoning_effort="low"`) {
 		t.Fatalf("Ask's args %q", got)
 	}
 	for _, a := range got {

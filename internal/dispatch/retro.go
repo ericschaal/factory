@@ -251,7 +251,7 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if limited {
 		return time.Time{}, errors.New("every retro model is at a usage limit")
 	}
-	be, id, err := d.backend(model)
+	be, q, err := d.helper(model)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -269,7 +269,8 @@ func (d *Dispatcher) runRetro(ctx context.Context) (time.Time, error) {
 	if err := target.Log.Add(events.Event{Event: events.RetroStarted, Model: model, Time: now}); err != nil {
 		d.logf("retro: logging its start: %v", err)
 	}
-	answer, err := be.Ask(ctx, dir, id, prompt, pipeline.RetroSchema)
+	q.Dir, q.Prompt, q.JSONSchema = dir, prompt, pipeline.RetroSchema
+	answer, err := be.Ask(ctx, q)
 	if err != nil {
 		return time.Time{}, err
 	}

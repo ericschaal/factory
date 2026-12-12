@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -213,7 +212,9 @@ func claudeArgs(s Spec, dirs, perms, tools []string) []string {
 	if s.Effort != "" {
 		args = append(args, "--effort", s.Effort)
 	}
-	if s.Resume {
+	if s.ephemeral {
+		args = append(args, "--no-session-persistence")
+	} else if s.Resume {
 		args = append(args, "--resume", s.SessionID)
 	} else if s.SessionID != "" {
 		args = append(args, "--session-id", s.SessionID)
@@ -321,64 +322,17 @@ func (c *Claude) Parse(logPath string, now time.Time) agentrun.Result {
 	return r
 }
 
-// Ask runs a one-shot prompt with no tools.
-func (c *Claude) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+func (c *Claude) Ask(ctx context.Context, q Query) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	args := []string{"-p", "--model", model, "--tools", ""}
-	if schema != "" {
-		args = append(args, "--output-format", "json", "--json-schema", schema)
-	}
-	cmd := sh.Command(ctx, c.bin(), append(args, "--", prompt)...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		msg := ""
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			msg = string(ee.Stderr)
-		}
-		shErr := &sh.Error{Cmd: "claude -p (helper)", Err: err, Stderr: msg + string(out)}
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("claude helper: %w: %w", ctx.Err(), shErr)
-		}
-		return "", shErr
-	}
-	s := strings.TrimSpace(string(out))
-	if isLimit(s) && len(s) < 300 {
-		return "", fmt.Errorf("claude helper: %s", s)
-	}
-	if schema == "" {
-		return s, nil
-	}
-	var res resultLine
-	if err := json.Unmarshal(out, &res); err != nil {
-		return "", fmt.Errorf("claude helper: %w", err)
-	}
-	if res.IsError || len(res.Structured) == 0 || string(res.Structured) == "null" {
-		return "", fmt.Errorf("claude helper: no structured output (%s): %s", res.Subtype, res.Result)
-	}
-	return string(res.Structured), nil
+	cmd := sh.Command(ctx, c.bin(), c.Args(q.spec())...)
+	return q.run(ctx, cmd, "claude -p (helper)", func(in io.Reader, r *agentrun.Result) {
+		parseClaudeLogFrom(in, 0, r, time.Now())
+	})
 }
 
-// Probe sends model a one-word prompt from an empty directory with no tools.
-// A request the usage limit rejects costs nothing; one it accepts is a single
-// short turn. It runs on the host, signed in as the confined runs are:
-// s.Container is not used.
 func (c *Claude) Probe(ctx context.Context, s Spec) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "factory-probe-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	cmd := sh.Command(ctx, c.bin(), "-p", "--model", s.Model, "--tools", "", "--strict-mcp-config",
-		"--no-session-persistence", "--output-format", "stream-json", "--verbose", "--", "Reply with OK.")
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	var r agentrun.Result
-	parseClaudeLogFrom(bytes.NewReader(out), 0, &r, time.Now())
-	return checkProbe("claude -p (limit probe)", r, out, err)
+	return probe(ctx, c, s.Model, time.Minute)
 }
 
 // newSessionID is a random UUID, the form Claude Code takes for a session id.

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -551,8 +550,7 @@ func (a *Agy) Probe(ctx context.Context, s Spec) error {
 	return agyQuota(out, s.Model)
 }
 
-// Ask runs a one-shot prompt under a confined policy with no tools.
-func (a *Agy) Ask(ctx context.Context, dir, model, prompt, schema string) (string, error) {
+func (a *Agy) Ask(ctx context.Context, q Query) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	tmp, err := os.MkdirTemp("", "factory-agy-ask-")
@@ -560,38 +558,12 @@ func (a *Agy) Ask(ctx context.Context, dir, model, prompt, schema string) (strin
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	s := Spec{Dir: dir, Model: model, Prompt: prompt, Confined: true, JSONSchema: schema}
+	s := q.spec()
 	env, err := a.setup(s, filepath.Join(tmp, "ask.policy.json"))
 	if err != nil {
 		return "", err
 	}
-	cmd := sh.Command(ctx, a.bin(), a.Args(s, prompt, alwaysProceed)...)
-	cmd.Dir = dir
+	cmd := sh.Command(ctx, a.bin(), a.Args(s, q.Prompt, alwaysProceed)...)
 	cmd.Env = append(os.Environ(), env...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	var r agentrun.Result
-	parseAgyLog(bytes.NewReader(out), &r)
-	if err != nil || r.IsError {
-		if err != nil && ctx.Err() != nil {
-			err = fmt.Errorf("%w: %w", ctx.Err(), err)
-		}
-		switch {
-		case err != nil && r.Text != "":
-			err = fmt.Errorf("%w: %s", err, r.Text)
-		case err == nil && r.Text != "":
-			err = errors.New(r.Text)
-		case err == nil:
-			err = errors.New("agy reported an error with no text")
-		}
-		return "", &sh.Error{Cmd: "agy -p (helper)", Err: err, Stderr: stderr.String()}
-	}
-	if schema != "" {
-		if r.Structured == nil {
-			return "", fmt.Errorf("agy helper: no structured output: %s", r.Text)
-		}
-		return string(r.Structured), nil
-	}
-	return strings.TrimSpace(r.Text), nil
+	return q.run(ctx, cmd, "agy -p (helper)", parseAgyLog)
 }
