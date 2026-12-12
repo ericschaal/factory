@@ -2027,6 +2027,22 @@ func TestE2EAreaWaitsForBlockedOrHeldBead(t *testing.T) {
 	}
 }
 
+func TestE2EFreshSessionNotFoundIsBounded(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.be.script = func(agent.Spec) script {
+		return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+			return agentrun.Result{Err: agentrun.ErrSessionNotFound, IsError: true}
+		}
+	}
+	id := h.bead("Unavailable sessions", "s.txt", "s\n")
+	h.until("bounded failure", 8, func() bool {
+		return h.show(id).Has(beads.NeedsHuman) || len(h.be.specs) > 2
+	})
+	if len(h.be.specs) != 2 || count(h.records(id), failed) != 2 || !h.show(id).Has(beads.NeedsHuman) {
+		t.Errorf("missing session on a fresh start: %d attempts, %d failures", len(h.be.specs), count(h.records(id), failed))
+	}
+}
+
 // Changes mode resumes the author's session; when it is gone, the run starts
 // again with a fresh session, still holding the claim.
 func TestE2EResumeFailedStartsFresh(t *testing.T) {

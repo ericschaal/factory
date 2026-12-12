@@ -174,7 +174,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		case err == nil:
 			d.cleanupRun(lr)
 		case errors.As(err, &fail):
-			d.finishFailed(ctx, lr, e, fail.why)
+			d.finishFailed(ctx, lr, s, e, fail.why)
 			d.cleanupRun(lr)
 		default:
 			d.retryApply(lr, e, err)
@@ -210,7 +210,7 @@ func (d *Dispatcher) finishJob(ctx context.Context, lr *liveRun, b *beads.Bead, 
 		err = serr
 	}
 	why := fmt.Sprintf("the %s result was rejected after %d repair turns: %s", lr.job.skill(), lr.repairs, oneLine(err.Error(), 600))
-	d.finishFailed(ctx, lr, e, why)
+	d.finishFailed(ctx, lr, s, e, why)
 	d.cleanupRun(lr)
 }
 

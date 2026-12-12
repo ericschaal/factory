@@ -260,7 +260,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r *Repo, b *beads.Bead, s pip
 	ev.Event, ev.Detail = events.RunStarted, fmt.Sprintf("%s %s", s.Skill, s.Mode)
 	_ = r.Log.Add(ev)
 	if err := d.launch(ctx, lr, st); err != nil {
-		d.launchFailed(ctx, lr, st, pipeline.Exit{}, "the dispatcher could not start the run", err)
+		d.launchFailed(ctx, lr, st, "the dispatcher could not start the run", err)
 		return
 	}
 	d.mu.Lock()
@@ -339,22 +339,16 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		d.finishDropped(ctx, lr)
 		return
 	}
-	var limit *agentrun.LimitError
-	isLimit := errors.As(e.Result.Err, &limit)
-	if errors.Is(e.Result.Err, agentrun.ErrLogRead) {
-		e.Lost = true
-	}
-	e.Infra = e.Infra || lr.job != nil && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
-	if lr.job != nil && after.Status == beads.StatusInProgress && after.Assignee == lr.id &&
-		!e.TimedOut && !e.Lost && !e.Infra && !isLimit && !errors.Is(e.Result.Err, agentrun.ErrSessionNotFound) {
-		d.finishJob(ctx, lr, after, s, e)
-		return
-	}
-	o := pipeline.Classify(lr.id, after, s, e)
+	e.HasJob = lr.job != nil
+	e.Resumed = lr.start.Session != "" && lr.repairs == 0
+	e.Infra = e.Infra || e.HasJob && pipeline.InfraExit(e.Result.ExitCode, e.Result.Structured != nil)
 	dur := d.Now().Sub(lr.started).Round(time.Second)
 	ev := lr.event()
 	ev.Title = after.Title
-	switch o.Kind {
+	switch pipeline.Classify(lr.id, after, e) {
+	case pipeline.CheckResult:
+		d.finishJob(ctx, lr, after, s, e)
+		return
 	case pipeline.ResumeFailed:
 		if d.stopping {
 			return // recovery can settle the claim without starting a new process now
@@ -364,11 +358,11 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		// Keep the failed attempt's log apart, so the fresh run's log is
 		// judged on its own.
 		_ = os.Rename(logPath(r, lr.id), strings.TrimSuffix(logPath(r, lr.id), ".log")+".resume-failed.log")
-		lr.start.Session = ""
+		lr.start.Session, lr.session = "", ""
 		lr.done = make(chan agentrun.Result, 1)
 		lr.started, lr.active, lr.timedOut = d.Now(), 0, false
 		if err := d.launch(ctx, lr, s); err != nil {
-			d.launchFailed(ctx, lr, s, e, "could not restart after the session was not found", err)
+			d.launchFailed(ctx, lr, s, "could not restart after the session was not found", err)
 			return
 		}
 		d.mu.Lock()
@@ -378,6 +372,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 		_ = r.Log.Add(ev)
 		return // the new process owns the pid file
 	case pipeline.Interrupted:
+		limit, isLimit := errors.AsType[*agentrun.LimitError](e.Result.Err)
 		// The record's session is what the next run resumes: only an
 		// implement run's, whose work is in the bead's workspace.
 		if lr.start.Skill != runrec.SkillImplement {
@@ -400,7 +395,7 @@ func (d *Dispatcher) finish(ctx context.Context, lr *liveRun, e pipeline.Exit) {
 			d.pauseForLimit(lr.start.Model, limit)
 		}
 	case pipeline.Failed:
-		d.finishFailed(ctx, lr, e, "")
+		d.finishFailed(ctx, lr, s, e, "")
 	case pipeline.Escalated:
 		ev.Event, ev.Detail = events.RunEnded, fmt.Sprintf("needs-human after %s", dur)
 		_ = r.Log.Add(ev)
@@ -446,14 +441,13 @@ func (d *Dispatcher) unclaim(ctx context.Context, lr *liveRun) error {
 	return lr.repo.BD.Update(ctx, lr.bead.ID, lr.id, u)
 }
 
-// launchFailed ends a run whose launch failed with err, after a run that
-// ended with e, on a bead with state s. When pipeline.LaunchFailure finds it
+// launchFailed handles a process that never started. When LaunchFailure finds it
 // no fault of the run, the claim is freed with no record, so the state
 // (failures, the session to resume) stays as it was and a later tick starts
 // the bead again; a claim bd could not free is left for recover. A failure
 // of the container runtime is recorded, so infraInterrupted can count it.
 // Otherwise the run failed: why says what the dispatcher was doing.
-func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit, why string, err error) {
+func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.State, why string, err error) {
 	r := lr.repo
 	d.logf("%s %s: could not start: %v", r.Name, lr.bead.ID, err)
 	if errors.Is(err, agentrun.ErrCleanup) {
@@ -461,7 +455,7 @@ func (d *Dispatcher) launchFailed(ctx context.Context, lr *liveRun, s pipeline.S
 	}
 	defer d.cleanupRun(lr)
 	if pipeline.LaunchFailure(err) != pipeline.Interrupted {
-		d.finishFailed(ctx, lr, e, why+": "+err.Error())
+		d.finishFailed(ctx, lr, s, pipeline.Exit{}, why+": "+err.Error())
 		return
 	}
 	if errors.Is(err, pipeline.ErrInfra) {
@@ -502,18 +496,11 @@ func (d *Dispatcher) infraInterrupted(ctx context.Context, lr *liveRun, s pipeli
 	_ = r.Log.Add(ev)
 }
 
-// finishFailed records a crash or timeout and retries once; the second
-// failure in a row goes to the lead. When bd cannot be read, the claim is
-// left for recover to finish on a later tick.
-func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.Exit, why string) {
+// finishFailed records a crash or timeout against the state the run holds.
+func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, s pipeline.State, e pipeline.Exit, why string) {
 	r := lr.repo
-	_, s, err := r.read(ctx, lr.bead.ID)
-	if err != nil {
-		d.logf("%s %s: cannot read the bead to record the failed run %s; recover retries: %v", r.Name, lr.bead.ID, lr.id, err)
-		return
-	}
 	after := lr.bead
-	o := pipeline.Classify(lr.id, &beads.Bead{ID: after.ID, Status: beads.StatusInProgress, Assignee: lr.id}, s, e)
+	o := pipeline.NextFailure(s, e.TimedOut)
 	cause := why // for the lead, without the run's last message
 	if why == "" {
 		why, cause = "the run ended without the outcome contract", "it stopped without reporting a result"
@@ -537,13 +524,13 @@ func (d *Dispatcher) finishFailed(ctx context.Context, lr *liveRun, e pipeline.E
 			Pick: "A", Why: "the cause is not known without the log, and a fresh run costs only time.",
 		}
 		q = d.releaseRun(ctx, lr, s, beads.StatusBlocked, o.Mode, why, q, false)
-		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Failures)
+		ev.Event, ev.Detail = events.RunCrashed, fmt.Sprintf("%s, failure %d → needs-human", o.Mode, o.Count)
 		_ = r.Log.Add(ev)
 		d.escalated(ctx, r, after, notify.Failed, q, s.PR)
 		return
 	}
 	d.releaseRun(ctx, lr, s, beads.StatusOpen, o.Mode, why+" Retrying once in a fresh run.", nil, false)
-	ev.Event, ev.Detail = events.RunRetried, fmt.Sprintf("%s, failure %d → retry", o.Mode, o.Failures)
+	ev.Event, ev.Detail = events.RunRetried, fmt.Sprintf("%s, failure %d → retry", o.Mode, o.Count)
 	_ = r.Log.Add(ev)
 }
 

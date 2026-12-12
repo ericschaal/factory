@@ -34,37 +34,55 @@ func TestLaunchFailure(t *testing.T) {
 }
 
 func TestClassify(t *testing.T) {
-	held := &beadtype.Bead{ID: "b", Status: "in_progress", Assignee: "run-2"}
-	crashOnce := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"))
-	if o := Classify("run-2", held, st(), Exit{}); o.Kind != Failed || o.Escalate {
-		t.Errorf("first crash: %+v", o)
+	held := &beadtype.Bead{ID: "b", Status: beadtype.StatusInProgress, Assignee: "run-2"}
+	blocked := &beadtype.Bead{ID: "b", Status: beadtype.StatusBlocked, Labels: []string{beadtype.NeedsHuman, beadtype.StageImplement}}
+	moved := &beadtype.Bead{ID: "b", Status: beadtype.StatusOpen, Labels: []string{beadtype.StageCI}}
+	missing := agentrun.Result{Err: agentrun.ErrSessionNotFound}
+	limited := agentrun.Result{Err: errors.Join(agentrun.ErrSessionNotFound, &agentrun.LimitError{})}
+	for _, tc := range []struct {
+		name  string
+		after *beadtype.Bead
+		exit  Exit
+		want  string
+	}{
+		{"crash", held, Exit{}, Failed},
+		{"validate even on nonzero exit", held, Exit{HasJob: true, Result: agentrun.Result{ExitCode: 1}}, CheckResult},
+		{"missing author session", held, Exit{HasJob: true, Resumed: true, Result: missing}, ResumeFailed},
+		{"missing session on a fresh start", held, Exit{HasJob: true, Result: missing}, Failed},
+		{"quota wins over missing session", held, Exit{HasJob: true, Resumed: true, Result: limited}, Interrupted},
+		{"interrupted resume", held, Exit{Resumed: true, Lost: true, Result: missing}, Interrupted},
+		{"timed out resume", held, Exit{Resumed: true, TimedOut: true, Result: missing}, Failed},
+		{"unreadable log", held, Exit{HasJob: true, Result: agentrun.Result{Err: agentrun.ErrLogRead}}, Interrupted},
+		{"docker failed to run the agent", held, Exit{HasJob: true, Infra: true}, Interrupted},
+		{"already escalated", blocked, Exit{HasJob: true}, Escalated},
+		{"already moved", moved, Exit{HasJob: true, Resumed: true, Result: missing}, Advanced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify("run-2", tc.after, tc.exit); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
 	}
-	if o := Classify("run-2", held, fold(crashOnce...), Exit{TimedOut: true}); o.Kind != Failed || o.Mode != runrec.ModeTimeout || !o.Escalate {
-		t.Errorf("second failure: %+v", o)
-	}
-	if o := Classify("run-2", held, fold(crashOnce...), Exit{Result: agentrun.Result{Err: &agentrun.LimitError{}}}); o.Kind != Interrupted {
-		t.Errorf("limit: %+v", o)
-	}
-	if o := Classify("run-2", held, fold(crashOnce...), Exit{Infra: true}); o.Kind != Interrupted {
-		t.Errorf("docker failed to run the agent: %+v", o)
-	}
-	limitBetween := hist(rec(t0, "run: run-1", "skill: dispatcher", "mode: crash"), rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted"))
-	if o := Classify("run-2", held, fold(limitBetween...), Exit{}); !o.Escalate {
-		t.Errorf("an interruption does not reset the failure count: %+v", o)
-	}
-	answered := hist(crashOnce[0], answer("Try again, the flaky test is fixed."))
-	if o := Classify("run-2", held, fold(answered...), Exit{}); o.Escalate {
-		t.Errorf("the lead's answer starts a fresh count: %+v", o)
-	}
-	if o := Classify("run-2", held, st(), Exit{Result: agentrun.Result{Err: agentrun.ErrSessionNotFound}}); o.Kind != ResumeFailed {
-		t.Errorf("resume: %+v", o)
-	}
-	blocked := &beadtype.Bead{ID: "b", Status: "blocked", Labels: []string{beadtype.NeedsHuman, beadtype.StageImplement}}
-	if o := Classify("run-2", blocked, st(), Exit{}); o.Kind != Escalated {
-		t.Errorf("escalated: %+v", o)
-	}
-	moved := &beadtype.Bead{ID: "b", Status: "open", Labels: []string{beadtype.StageCI}}
-	if o := Classify("run-2", moved, st(), Exit{}); o.Kind != Advanced {
-		t.Errorf("advanced: %+v", o)
+}
+
+func TestNextFailure(t *testing.T) {
+	crash := rec(t0, "run: run-1", "skill: dispatcher", "mode: crash")
+	interruption := rec(t0, "run: run-x", "skill: dispatcher", "mode: interrupted")
+	for _, tc := range []struct {
+		name    string
+		state   State
+		timeout bool
+		want    Failure
+	}{
+		{"first crash", State{}, false, Failure{Mode: runrec.ModeCrash, Count: 1}},
+		{"second failure", fold(crash), true, Failure{Mode: runrec.ModeTimeout, Count: 2, Escalate: true}},
+		{"interrupted in between", fold(crash, interruption), false, Failure{Mode: runrec.ModeCrash, Count: 2, Escalate: true}},
+		{"lead answered", fold(crash, answer("Try again.")), false, Failure{Mode: runrec.ModeCrash, Count: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NextFailure(tc.state, tc.timeout); got != tc.want {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

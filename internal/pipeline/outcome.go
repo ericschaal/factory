@@ -12,6 +12,8 @@ import (
 // Exit is how a run's process ended, as the supervisor saw it.
 type Exit struct {
 	Result   agentrun.Result
+	HasJob   bool // the dispatcher has the job needed to validate a result
+	Resumed  bool // this turn started with a session from a previous run
 	TimedOut bool // killed at the run timeout
 	Lost     bool // the dispatcher restarted or stopped while it ran
 	// Infra: the container runtime failed to run the agent (InfraExit), the
@@ -19,8 +21,9 @@ type Exit struct {
 	Infra bool
 }
 
-// Outcome kinds.
+// Outcomes of a finished process.
 const (
+	CheckResult  = "check-result"  // check the job contract before moving the bead
 	Advanced     = "advanced"      // the run met the contract and moved the bead on
 	Escalated    = "escalated"     // the run met the contract and asked the lead
 	Failed       = "failed"        // no outcome: crash or timeout
@@ -28,14 +31,22 @@ const (
 	ResumeFailed = "resume-failed" // the author's session was gone; start fresh
 )
 
-// Outcome is what a finished run means for its bead.
-type Outcome struct {
-	Kind string
-	Mode string // dispatcher record mode for Failed and Interrupted
-	// Failures counts this failure and the ones just before it at this stage.
-	Failures int
-	// Escalate: the second failure in a row; the bead goes to the lead.
+// Failure is the record for a crash, timeout or rejected result.
+type Failure struct {
+	Mode     string
+	Count    int
 	Escalate bool
+}
+
+// NextFailure counts consecutive failures at this stage. An interruption
+// preserves the count, while progress or a lead's answer resets it.
+func NextFailure(s State, timedOut bool) Failure {
+	mode := runrec.ModeCrash
+	if timedOut {
+		mode = runrec.ModeTimeout
+	}
+	n := s.Failures + 1
+	return Failure{Mode: mode, Count: n, Escalate: n >= 2}
 }
 
 // ErrNetwork marks a launch error from a fetch or another network call: the
@@ -61,26 +72,30 @@ func LaunchFailure(err error) string {
 	return Failed
 }
 
-// Classify judges a finished run from the bead's state after it, never from
-// the exit code: the outcome contract is a bd write, so bd is the truth.
-func Classify(run string, after *beadtype.Bead, s State, e Exit) Outcome {
-	if after.Status == beadtype.StatusInProgress && after.Assignee == run {
-		var limit *agentrun.LimitError
-		switch {
-		case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
-			return Outcome{Kind: ResumeFailed}
-		case errors.As(e.Result.Err, &limit) || e.Lost || e.Infra:
-			return Outcome{Kind: Interrupted, Mode: runrec.ModeInterrupted}
+// Classify decides whether the run still owns the bead and can deliver a
+// result. Only a lost session inherited from an earlier run gets a free
+// restart. Repeating that fallback on a fresh start would bypass the cap.
+func Classify(run string, after *beadtype.Bead, e Exit) string {
+	if after.Status != beadtype.StatusInProgress || after.Assignee != run {
+		if after.Has(beadtype.NeedsHuman) && after.Status == beadtype.StatusBlocked {
+			return Escalated
 		}
-		mode := runrec.ModeCrash
-		if e.TimedOut {
-			mode = runrec.ModeTimeout
+		return Advanced
+	}
+	_, limited := errors.AsType[*agentrun.LimitError](e.Result.Err)
+	switch {
+	case limited, e.Lost, e.Infra, errors.Is(e.Result.Err, agentrun.ErrLogRead):
+		return Interrupted
+	case e.TimedOut:
+		return Failed
+	case errors.Is(e.Result.Err, agentrun.ErrSessionNotFound):
+		if e.Resumed {
+			return ResumeFailed
 		}
-		n := s.Failures + 1
-		return Outcome{Kind: Failed, Mode: mode, Failures: n, Escalate: n >= 2}
+		return Failed
+	case e.HasJob:
+		return CheckResult
+	default:
+		return Failed
 	}
-	if after.Has(beadtype.NeedsHuman) && after.Status == beadtype.StatusBlocked {
-		return Outcome{Kind: Escalated}
-	}
-	return Outcome{Kind: Advanced}
 }
