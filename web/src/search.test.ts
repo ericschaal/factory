@@ -26,3 +26,10 @@ test("matches the PR number on both cards and line rows", () => {
     assert.equal(matches({ ...card, pr }, "acme"), false);
   }
 });
+
+test("matches the displayed source without a client-side list of tags", () => {
+  const card = { id: "x", title: "Test", source: "New source" };
+  assert.ok(matches(card, "  NEW SOURCE "));
+  assert.ok(matches(card, "sour"));
+  assert.equal(matches({ ...card, source: undefined }, "source"), false);
+});

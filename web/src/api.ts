@@ -46,6 +46,14 @@ export type Bead = {
   needs?: boolean;
   // Whose turn a Backlog bead is.
   owner?: "later" | "planner" | "lead" | "ready";
+  source?: string;
+  sourceMeans?: string;
+  from?: Ref;
+  fromPR?: string;
+  fromPRNumber?: string;
+  fromPRSource?: "description" | "origin";
+  fromDescriptionUnread?: boolean;
+  fromOriginRead?: boolean;
   waitsOn?: Ref[];
   unlocks?: Ref[];
   updated: string;

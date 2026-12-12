@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericschaal/factory/internal/beads"
+	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/board"
 	"github.com/ericschaal/factory/internal/events"
 	"github.com/ericschaal/factory/internal/pipeline"
@@ -30,7 +32,7 @@ func (b boardRepo) Name() string { return b.Repo.Name }
 // once contend and take longer together (BenchmarkBoardRead). Non-closed
 // beads are read in full so the board checks the whole bar and hashes the
 // same content Queue, Approve and guarded Drop compare; closed beads are
-// read in brief for recent Done, epic titles, links and idle goals.
+// read for recent Done, source links, epic titles and idle goals.
 func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context) board.Goals) {
 	open, openErr := b.BD.ListFull(ctx, "open,in_progress,blocked,deferred", "")
 	closed, closedErr := b.BD.List(ctx, beads.StatusClosed, "")
@@ -46,7 +48,7 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 				all = append(all, x)
 			}
 		}
-		read.Beads = b.boardBeads(all, now)
+		read.Beads = b.boardBeads(ctx, all, now)
 	}
 	return read, func(ctx context.Context) board.Goals {
 		var g board.Goals
@@ -61,12 +63,19 @@ func (b boardRepo) Read(ctx context.Context) (board.Beads, func(context.Context)
 }
 
 // boardBeads are the beads of all on the board at now.
-func (b boardRepo) boardBeads(all []beads.Bead, now time.Time) []pipeline.BoardBead {
-	titles := map[string]string{}
+func (b boardRepo) boardBeads(ctx context.Context, all []beads.Bead, now time.Time) []pipeline.BoardBead {
+	titles := make(map[string]string, len(all))
 	for _, x := range all {
 		titles[x.ID] = x.Title
 	}
-	out := []pipeline.BoardBead{}
+	type visibleBead struct {
+		index            int
+		column           string
+		dropFailed       bool
+		needsDescription bool
+	}
+	var visible []visibleBead
+	lookup := map[string]struct{}{}
 	for i := range all {
 		x := &all[i]
 		s, _, _ := pipeline.LoadState(x) // an unreadable state shows no questions
@@ -75,15 +84,56 @@ func (b boardRepo) boardBeads(all []beads.Bead, now time.Time) []pipeline.BoardB
 		if col == "" {
 			continue
 		}
-		v := pipeline.Board(x, col, now)
-		if dropFailed {
+		needsDescription := x.Status == beads.StatusClosed && pipeline.SourceOf(x) == beadtype.FollowUp && x.Description == ""
+		visible = append(visible, visibleBead{i, col, dropFailed, needsDescription})
+		if needsDescription {
+			lookup[x.ID] = struct{}{}
+		}
+		if id := pipeline.OriginID(x); id != "" {
+			if _, listed := titles[id]; !listed {
+				lookup[id] = struct{}{}
+			}
+		}
+	}
+
+	extras := b.readProvenance(ctx, slices.Sorted(maps.Keys(lookup)))
+	byID := make(map[string]*beads.Bead, len(extras))
+	for i := range extras {
+		byID[extras[i].ID] = &extras[i]
+	}
+	out := make([]pipeline.BoardBead, 0, len(visible))
+	for _, row := range visible {
+		x := all[row.index]
+		full := byID[x.ID]
+		var v pipeline.BoardBead
+		if row.needsDescription && full == nil {
+			v = pipeline.BoardFromBrief(&x, row.column, now)
+		} else {
+			if row.needsDescription {
+				x.Description = full.Description
+			}
+			v = pipeline.Board(&x, row.column, now)
+		}
+		if row.dropFailed {
 			v.DropFailed = true
-			v.Signal, v.Tone, v.Needs = pipeline.Signal(x, v)
+			v.Signal, v.Tone, v.Needs = pipeline.Signal(&x, v)
 		}
 		v.Epic = titles[x.Parent]
 		out = append(out, v)
 	}
-	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all), all)
+	return pipeline.BoardPlaces(pipeline.BoardDeps(out, all, extras), all)
+}
+
+func (b boardRepo) readProvenance(ctx context.Context, ids []string) []beads.Bead {
+	if len(ids) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	found, err := b.BD.ListByIDs(ctx, ids...)
+	if err == nil || len(ids) == 1 {
+		return found
+	}
+	mid := len(ids) / 2
+	return append(b.readProvenance(ctx, ids[:mid]), b.readProvenance(ctx, ids[mid:])...)
 }
 
 func (b boardRepo) AnswerGoal(ctx context.Context, id string, done bool) (string, error) {
@@ -168,6 +218,7 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 	} else {
 		d.WaitsOn, d.Unlocks = pipeline.BeadLinks(id, open)
 	}
+	b.readOrigin(ctx, &d.BoardBead, seen, open)
 	d.Children = children
 	if dropFailed {
 		d.DropFailed = true
@@ -178,6 +229,24 @@ func (b boardRepo) Bead(ctx context.Context, id string, seen *pipeline.BoardBead
 		d.PlannerSince = pipeline.PlannerSince(es)
 	}
 	return d, nil
+}
+
+func (b boardRepo) readOrigin(ctx context.Context, card, seen *pipeline.BoardBead, open []beads.Bead) {
+	if card.From == nil {
+		return
+	}
+	id := card.From.ID
+	switch {
+	case seen != nil && seen.From != nil && seen.From.ID == id && seen.From.Title != "":
+		card.SetOriginFromBoard(*seen)
+	default:
+		i := slices.IndexFunc(open, func(o beads.Bead) bool { return o.ID == id })
+		if i >= 0 {
+			card.SetOrigin(&open[i])
+		} else if origin, err := b.BD.Show(ctx, id); err == nil {
+			card.SetOrigin(origin)
+		}
+	}
 }
 
 func (b boardRepo) Comments(ctx context.Context, id string) ([]pipeline.Entry, error) {

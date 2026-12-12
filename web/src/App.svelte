@@ -297,11 +297,12 @@
 
   const shown = $derived(view ? view.repos.filter((r) => repo === "all" || r.name === repo) : []);
   const loadingRepos = $derived(shown.filter((r) => r.read === 0 && !r.error));
+  const merges = $derived(new Map(view?.repos.map((r) => [r.name, mergeLine(r, now)])));
   const found = $derived(
     searching
       ? shown.map((r) => ({
           ...r,
-          beads: r.beads.filter((b) => matches(b, search)),
+          beads: r.beads.filter((b) => matches(b, search, merges.get(r.name)?.byID.get(b.id)?.row)),
           goals: r.goals.filter((g) => matches({ id: g.id, title: g.goal }, search)),
         }))
       : shown,
@@ -319,11 +320,10 @@
   const idleGoalsOf = (repos: typeof shown) =>
     repos.flatMap((r) => r.goals.filter((g) => r.idle?.includes(g.id)).map((goal) => ({ repo: r.name, goal })));
   const idleGoals = $derived(idleGoalsOf(found));
-  const merges = $derived(new Map(view?.repos.map((r) => [r.name, mergeLine(r, now)])));
   const allMergeActions = $derived(shown.flatMap((r) =>
     merges.get(r.name)?.attention.map((row) => ({ repo: r.name, row })) ?? [],
   ));
-  const mergeActions = $derived(allMergeActions.filter(({ row }) => matches(row, search)));
+  const mergeActions = $derived(allMergeActions.filter(({ repo, row }) => matches(row, search, repoBeads.get(repo)?.get(row.id))));
   const needsYouCount = $derived(needsYou.length + idleGoals.length);
   // The tab counts everything that needs the lead, whatever the search hides.
   const allNeedsYouCount = $derived(
@@ -736,8 +736,8 @@
             name="filter"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Filter by title, ID or PR…"
-            aria-label="Filter cards by title, ID or pull request"
+            placeholder="Title, ID, PR or source…"
+            aria-label="Filter cards by title, ID, pull request or source"
             aria-keyshortcuts="/"
             bind:value={() => search, setSearch}
             bind:this={searchEl}

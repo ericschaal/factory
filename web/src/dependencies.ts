@@ -77,7 +77,7 @@ export function matchingGroups(groups: Group[], search: string) {
 }
 
 export const nodeWidth = 224;
-export const nodeHeight = 116;
+export const nodeHeight = 120;
 const columnGap = 76;
 const rowGap = 20;
 

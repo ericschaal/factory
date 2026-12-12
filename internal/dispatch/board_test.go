@@ -99,7 +99,15 @@ func TestE2EBoardAnswersAQuestion(t *testing.T) {
 	})
 }
 
+func requireBoardShell(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("/bin/sh"); err != nil {
+		t.Skip("fake bd needs /bin/sh")
+	}
+}
+
 func TestBoardDepsWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	// Fake bd: list returns open and closed beads with list-format deps; show
@@ -181,6 +189,7 @@ esac
 // its epic's title too unless the bead moved to another epic since; it lists
 // no beads.
 func TestBoardBeadFromBoardReadWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	script := `#!/bin/sh
@@ -190,7 +199,7 @@ case " $* " in *" --parent "*) call=children ;; esac
 case "$call" in
   show)
     case "$2" in
-      b-2) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
+      b-2) echo '[{"id":"b-2","title":"Second","issue_type":"task","status":"open","parent":"b-epic","dependencies":[{"id":"b-source","dependency_type":"discovered-from"}],"priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
       b-epic) echo '[{"id":"b-epic","title":"New epic","issue_type":"epic","status":"open","priority":1,"created_at":"2026-12-08T09:00:00Z","updated_at":"2026-12-08T09:00:00Z"}]' ;;
       *) exit 1 ;;
     esac
@@ -216,8 +225,12 @@ esac
 			t.Setenv("CALLS", calls)
 			seen := &pipeline.BoardBead{
 				ID: "b-2", Parent: c.parent, Epic: c.epic,
-				WaitsOn: []pipeline.Ref{{ID: "b-1", Title: "First"}},
-				Unlocks: []pipeline.Ref{{ID: "b-3", Title: "Third"}},
+				From:           &pipeline.Ref{ID: "b-source", Title: "Source bead"},
+				FromPR:         "https://github.com/acme/project/pull/349",
+				FromPRSource:   "origin",
+				FromOriginRead: true,
+				WaitsOn:        []pipeline.Ref{{ID: "b-1", Title: "First"}},
+				Unlocks:        []pipeline.Ref{{ID: "b-3", Title: "Third"}},
 			}
 			d, err := board.Bead(t.Context(), "b-2", seen)
 			if err != nil {
@@ -225,6 +238,9 @@ esac
 			}
 			if !slices.Equal(d.WaitsOn, seen.WaitsOn) || !slices.Equal(d.Unlocks, seen.Unlocks) {
 				t.Errorf("links = waitsOn:%+v unlocks:%+v; want the board's", d.WaitsOn, d.Unlocks)
+			}
+			if d.Source != "follow-up" || d.From == nil || *d.From != *seen.From || d.FromPR != seen.FromPR {
+				t.Errorf("source = (%q, %+v, %q); want follow-up with the board's origin", d.Source, d.From, d.FromPR)
 			}
 			if d.Parent == nil || *d.Parent != (pipeline.Ref{ID: "b-epic", Title: c.wantTitle}) {
 				t.Errorf("parent = %+v; want b-epic titled %q", d.Parent, c.wantTitle)
@@ -292,6 +308,7 @@ func TestE2EBoardDeps(t *testing.T) {
 }
 
 func TestBoardStaleLaterWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	updates := filepath.Join(dir, "updates.log")
@@ -506,6 +523,7 @@ func TestE2EBoardLaterThenQueue(t *testing.T) {
 }
 
 func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	now := time.Now().UTC()
 	recentAt := now.Add(-2 * time.Hour).Format(time.RFC3339)
 	oldAt := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
@@ -513,13 +531,14 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 
 	// The board read: every bead and the brief, each repo once, and what the
 	// idle goals are read from.
-	runRead := func(t *testing.T, readyCount int) ([]string, map[string]pipeline.BoardBead, board.RepoBeads) {
+	runRead := func(t *testing.T, readyCount, closedCount int) ([]string, map[string]pipeline.BoardBead, board.RepoBeads) {
 		t.Helper()
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "bd")
 		callsLog := filepath.Join(dir, "calls.log")
 		openJSON := filepath.Join(dir, "open.json")
 		closedJSON := filepath.Join(dir, "closed.json")
+		extraJSON := filepath.Join(dir, "extra.json")
 
 		var openItems []string
 		for i := 1; i <= readyCount; i++ {
@@ -540,12 +559,28 @@ func TestBoardBeadsCallCountWithFakeBD(t *testing.T) {
 		if err := os.WriteFile(openJSON, []byte("[\n"+strings.Join(openItems, ",\n")+"\n]\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		closed := fmt.Sprintf(`[
-  {"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"},
-  {"id":"b-done","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","updated_at":"%s"},
-  {"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal"],"updated_at":"%s"}
-]`, oldAt, recentAt, oldAt)
-		if err := os.WriteFile(closedJSON, []byte(closed), 0o644); err != nil {
+		closed := []string{
+			fmt.Sprintf(`{"id":"b-epic","title":"Closed epic","issue_type":"epic","status":"closed","priority":2,"updated_at":"%s"}`, oldAt),
+			fmt.Sprintf(`{"id":"b-ancient","title":"Old done","issue_type":"task","status":"closed","priority":2,"labels":["goal:old-goal","source:follow-up"],"updated_at":"%s"}`, oldAt),
+		}
+		extras := []string{
+			`{"id":"b-origin","title":"Custom-status origin","status":"custom","metadata":{"factory":{"v":1,"pr":"https://github.com/acme/project/pull/42"}}}`,
+		}
+		for i := 1; i <= closedCount; i++ {
+			closed = append(closed, fmt.Sprintf(
+				`{"id":"b-done-%d","title":"Recent done","issue_type":"task","status":"closed","priority":2,"parent":"b-epic","dependencies":[{"id":"b-origin","dependency_type":"discovered-from"}],"updated_at":"%s"}`,
+				i, recentAt,
+			))
+			description := ""
+			if i == 1 {
+				description = "Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."
+			}
+			extras = append(extras, fmt.Sprintf(`{"id":"b-done-%d","description":%q}`, i, description))
+		}
+		if err := os.WriteFile(closedJSON, []byte("["+strings.Join(closed, ",")+"]"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(extraJSON, []byte("["+strings.Join(extras, ",")+"]"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -561,6 +596,9 @@ case "$1" in
         echo "unexpected --brief for non-closed list: $*" >&2
         exit 1
         ;;
+      *" --id "*)
+        cat %q
+        ;;
       *)
         cat %q
         ;;
@@ -575,7 +613,7 @@ case "$1" in
     exit 1
     ;;
 esac
-`, callsLog, closedJSON, openJSON)
+`, callsLog, closedJSON, extraJSON, openJSON)
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -630,6 +668,7 @@ esac
 	wantCalls := []string{
 		"list --json -n 0 --status open,in_progress,blocked,deferred",
 		"list --json --brief -n 0 --status closed",
+		"list --json -n 0 --all --id b-done-1,b-origin",
 		"kv get factory.brief --json",
 		"kv get factory.goal-notyet --json",
 	}
@@ -637,7 +676,7 @@ esac
 	t.Run("1 ready bead", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
 		var rb board.RepoBeads
-		callsOne, byID, rb = runRead(t, 1)
+		callsOne, byID, rb = runRead(t, 1, 1)
 		if !slices.Equal(callsOne, wantCalls) {
 			t.Errorf("1-ready calls = %q, want %q", callsOne, wantCalls)
 		}
@@ -647,7 +686,7 @@ esac
 		if b := byID["b-stale"]; !b.StaleLater || b.Seen == "" {
 			t.Errorf("b-stale = %+v, want StaleLater with Seen", b)
 		}
-		if b, ok := byID["b-done"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" {
+		if b, ok := byID["b-done-1"]; !ok || b.Column != pipeline.ColDone || b.Epic != "Closed epic" || b.FromPR != "https://github.com/acme/project/pull/17" {
 			t.Errorf("b-done = %+v (present=%v), want recent Done with closed epic title", b, ok)
 		}
 		if _, ok := byID["b-ancient"]; ok {
@@ -672,9 +711,15 @@ esac
 	})
 	t.Run("5 ready beads", func(t *testing.T) {
 		var byID map[string]pipeline.BoardBead
-		callsFive, byID, _ = runRead(t, 5)
-		if !slices.Equal(callsFive, wantCalls) {
-			t.Errorf("5-ready calls = %q, want %q", callsFive, wantCalls)
+		callsFive, byID, _ = runRead(t, 5, 5)
+		wantFive := slices.Clone(wantCalls)
+		wantFive[2] = "list --json -n 0 --all --id b-done-1,b-done-2,b-done-3,b-done-4,b-done-5,b-origin"
+		if !slices.Equal(callsFive, wantFive) {
+			t.Errorf("5-ready calls = %q, want %q", callsFive, wantFive)
+		}
+		if card := byID["b-done-2"]; card.From == nil || card.From.Title != "Custom-status origin" ||
+			card.FromPR != "https://github.com/acme/project/pull/42" {
+			t.Errorf("origin = (%+v, %q), want custom-status origin and PR #42", card.From, card.FromPR)
 		}
 		for i := 1; i <= 5; i++ {
 			id := fmt.Sprintf("b-ready-%d", i)
@@ -683,12 +728,203 @@ esac
 			}
 		}
 	})
-	if len(callsOne) > 0 && len(callsFive) > 0 && !slices.Equal(callsFive, callsOne) {
+	if len(callsOne) > 0 && len(callsFive) > 0 && len(callsFive) != len(callsOne) {
 		t.Errorf("5-ready calls = %q, want same as 1-ready (%q)", callsFive, callsOne)
 	}
 }
 
+func TestBoardRecoversProvenanceFromFailedBatch(t *testing.T) {
+	requireBoardShell(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	script := `#!/bin/sh
+case "$*" in
+  "list --json -n 0 --all --id broken,good,origin")
+    echo 'database is locked' >&2
+    exit 1
+    ;;
+  "list --json -n 0 --all --id broken")
+    echo '[]'
+    ;;
+  "list --json -n 0 --all --id good,origin")
+    echo '[{"id":"good","description":"Escaped from https://github.com/acme/project/pull/17, merged as abcdef0."},{"id":"origin","title":"Origin"}]'
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := boardRepo{&Repo{BD: &beads.Client{Dir: dir, Bin: bin}}}
+	now := time.Now()
+	all := []beads.Bead{
+		{
+			ID: "broken", Status: beads.StatusClosed, UpdatedAt: now,
+			Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "origin"}},
+		},
+		{
+			ID: "good", Status: beads.StatusClosed, UpdatedAt: now,
+			Dependencies: []beads.Dep{{Type: "discovered-from", DependsOn: "origin"}},
+		},
+	}
+	cards := b.boardBeads(t.Context(), all, now)
+	if len(cards) != 2 || cards[1].FromPR != "https://github.com/acme/project/pull/17" ||
+		cards[1].From == nil || cards[1].From.Title != "Origin" {
+		t.Fatalf("cards = %+v, want the good card's recorded PR and origin", cards)
+	}
+
+	if broken := cards[0]; broken.From == nil || broken.From.Title != "Origin" || !broken.FromOriginRead || !broken.FromDescriptionUnread {
+		t.Errorf("broken card = %+v, want resolved origin and incomplete PR provenance", broken)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := (boardRepo{}).readProvenance(ctx, []string{"good", "origin"}); len(got) != 0 {
+		t.Fatalf("canceled read = %+v", got)
+	}
+}
+
+func TestBoardProvenanceDoesNotRetryMissingIDs(t *testing.T) {
+	requireBoardShell(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	calls := filepath.Join(dir, "calls")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> calls
+echo '[]'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := boardRepo{&Repo{BD: &beads.Client{Dir: dir, Bin: bin}}}
+	if found := b.readProvenance(t.Context(), []string{"missing-1", "missing-2", "missing-3"}); len(found) != 0 {
+		t.Fatalf("found = %+v, want no beads", found)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "list --json -n 0 --all --id missing-1,missing-2,missing-3\n"; string(got) != want {
+		t.Errorf("calls = %q, want %q", got, want)
+	}
+}
+
+func TestBoardAndDetailUseLaterOriginPR(t *testing.T) {
+	requireBoardShell(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bd")
+	recent := time.Now().UTC().Format(time.RFC3339)
+	const pr = "https://github.com/acme/project/pull/349"
+	const followUp = `[{"id":"follow-up","status":"open","description":"Follow-up from the review of PR #349.","dependencies":[{"id":"origin","dependency_type":"discovered-from"}]}]`
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "list --json -n 0 --status open,in_progress,blocked,deferred"|"show follow-up --json")
+    echo '%s'
+    ;;
+  "list --json --brief -n 0 --status closed")
+    echo '[{"id":"origin","title":"Original work","status":"closed","labels":["source:follow-up"],"updated_at":"%s"}]'
+    ;;
+  "list --json -n 0 --all --id origin")
+    echo '[{"id":"origin","title":"Original work","status":"closed","metadata":{"factory":{"v":1,"pr":"%s"}}}]'
+    ;;
+  "list --parent follow-up --status all --json --brief -n 0")
+    echo '[]'
+    ;;
+  *) echo "unexpected bd call: $*" >&2; exit 1 ;;
+esac
+`, followUp, recent, pr)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := BoardRepo(&Repo{Name: "app", Path: dir, BD: &beads.Client{Dir: dir, Bin: bin}})
+	cards, err := readBeads(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(cards, func(card pipeline.BoardBead) bool { return card.ID == "follow-up" })
+	if i < 0 {
+		t.Fatal("follow-up missing from board")
+	}
+	card := &cards[i]
+	if card.From == nil || card.From.Title != "Original work" || card.FromPR != pr {
+		t.Fatalf("board origin = (%+v, %q), want Original work with matching PR", card.From, card.FromPR)
+	}
+	detail, err := r.Bead(t.Context(), card.ID, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.From == nil || *detail.From != *card.From || detail.FromPR != pr {
+		t.Errorf("detail origin = (%+v, %q), want the board's origin and PR", detail.From, detail.FromPR)
+	}
+}
+
+func TestE2EBoardFollowUpSource(t *testing.T) {
+	h := newHarness(t, 0, false)
+	h.setBD(h.bd.Client)
+	board := BoardRepo(h.r)
+	origin := h.bead("Original work", "original.txt", "done")
+	id, err := h.bd.File(h.ctx, "eric", beads.Spec{
+		Source:      beadtype.FollowUp,
+		Title:       "A finding",
+		Type:        "bug",
+		Deps:        []string{beadtype.DiscoveredFrom(origin)},
+		Description: "Follow-up from the review of PR #42.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPR := func(url string) {
+		t.Helper()
+		state := pipeline.State{V: pipeline.StateVersion, PR: url}
+		if err := h.bd.Update(h.ctx, origin, "eric", beads.Update{State: state}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSource := func(wantPR string) {
+		t.Helper()
+		cards, err := readBeads(h.ctx, board)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(cards, func(b pipeline.BoardBead) bool { return b.ID == id })
+		if i < 0 {
+			t.Fatal("follow-up missing from board")
+		}
+		detail, err := board.Bead(h.ctx, id, &cards[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := pipeline.Ref{ID: origin, Title: "Original work"}
+		for _, b := range []pipeline.BoardBead{cards[i], detail.BoardBead} {
+			if b.From == nil || *b.From != want {
+				t.Errorf("origin = %+v, want %+v", b.From, want)
+			}
+			if b.FromPR != wantPR || b.FromPRNumber != "#42" {
+				t.Errorf("origin PR = %q (%q), want %q (#42)", b.FromPR, b.FromPRNumber, wantPR)
+			}
+			if b.Source != "follow-up" || len(b.WaitsOn) != 0 {
+				t.Errorf("source = %q, waits on %v, want a follow-up without blockers", b.Source, b.WaitsOn)
+			}
+		}
+	}
+
+	const pr = "https://github.com/acme/project/pull/42"
+	setPR(pr)
+	checkSource(pr)
+	run(t, h.repo, "bd", "config", "set", "status.custom", "in_review")
+	run(t, h.repo, "bd", "update", origin, "--status", "in_review")
+	checkSource(pr)
+	setPR("https://github.com/acme/project/pull/43")
+	for _, b := range []string{origin, id} {
+		if err := h.bd.Close(h.ctx, b, "eric", "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSource("#42")
+}
+
 func TestBoardParityWithShowFakeBD(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	now := time.Now().UTC()
@@ -863,6 +1099,7 @@ func TestE2EBoardListFullMatchesShow(t *testing.T) {
 }
 
 func TestBoardBeadReadFailures(t *testing.T) {
+	requireBoardShell(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bd")
 	// Fake bd: the call named in $FAIL exits 1.
@@ -1324,7 +1561,7 @@ func TestBoardBeadsKeepsIllegalClosed(t *testing.T) {
 		{ID: "a-1", Status: beads.StatusClosed, UpdatedAt: old, Labels: []string{beads.SetAside}},
 		{ID: "a-2", Status: beads.StatusClosed, UpdatedAt: old, Labels: []string{beads.StageMerge, pipeline.Refined}},
 	}
-	got := b.boardBeads(all, now)
+	got := b.boardBeads(t.Context(), all, now)
 	if len(got) != 1 || got[0].ID != "a-1" || got[0].Column != pipeline.ColNeedsYou || !strings.Contains(got[0].Signal, "set-aside") {
 		t.Errorf("board = %+v, want only a-1 in Needs you with why", got)
 	}

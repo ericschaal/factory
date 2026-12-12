@@ -140,6 +140,17 @@ func (c *Client) ListFull(ctx context.Context, status, label string) ([]Bead, er
 	return decode[[]Bead](c.bd(ctx, args...))
 }
 
+// ListByIDs reads the matching beads in full, including closed ones. A list
+// leaves the last-touched bead alone even on proxied servers, where bd
+// rejects show --readonly.
+func (c *Client) ListByIDs(ctx context.Context, ids ...string) ([]Bead, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := []string{"list", "--json", "-n", "0", "--all", "--id", strings.Join(ids, ",")}
+	return decode[[]Bead](c.bd(ctx, args...))
+}
+
 // Ready returns unblocked open beads carrying any of the labels, by priority.
 func (c *Client) Ready(ctx context.Context, anyLabel []string) ([]Bead, error) {
 	args := []string{"ready", "--json", "--brief", "-n", "0"}

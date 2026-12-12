@@ -8,11 +8,12 @@
   import MergeDetails from "./MergeDetails.svelte";
   import type { MergeLineData } from "./mergeline";
   import { answer, approve, bead, comments, drop, later, queue, replan, takeBack, type Bead, type Detail, type Entry, type LeadAnswer, type Question, type Ref, type Result } from "./api";
-  import { headerFacts, intro, prLabel } from "./card";
+  import { beadSource, headerFacts, intro, prLabel } from "./card";
   import { chainOf, stageTracker, type BeadLookup } from "./graph";
   import { markdown } from "./markdown";
+  import { format, parse } from "./route";
   import { inTextField } from "./search";
-  import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
+  import { dropFailed, escapeKey, plannerForm as showsPlannerForm, queueBesidePlanner, links, provenance, queueCopy, readDeadline, rereads, revision, shown, type Links } from "./panel";
   import { inFlight, label, type Act, type Mark, type Step } from "./pending";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fly } from "svelte/transition";
@@ -80,6 +81,7 @@
   let active: AbortController | undefined;
   let activeFor = "";
   let linksRead = $state(0);
+  const boardNewer = $derived(boardRead > linksRead);
   let commentsRead: AbortController | undefined;
   let closed = false;
   onDestroy(() => {
@@ -344,6 +346,24 @@
   </div>
 {/snippet}
 
+{#snippet sourceLine(b: Parameters<typeof beadSource>[0])}
+  {@const source = beadSource(b)}
+  {#if source}
+    <p class="meta">{#each source.parts as part}
+      {#if part.bead}
+        {@const origin = part.bead}
+        <a href={format({ ...parse(location.hash), bead: { repo, id: origin } })} title={part.title} onclick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          onopen(origin);
+        }}>{part.text}</a>
+      {:else if part.href}
+        <a href={part.href} target="_blank" rel="noreferrer">{part.text}</a>
+      {:else}{part.text}{/if}
+    {/each}</p>
+  {/if}
+{/snippet}
+
 {#snippet dependencies(b: Links)}
   {@const chain = chainOf(b, beads)}
   {#if chain}
@@ -423,6 +443,7 @@
           <span class="changed">Card updated <time datetime={view.bead.updated}>{when(view.bead.updated)}</time></span>
         {/if}
       </p>
+      {@render sourceLine(d ? provenance(d, onBoard, boardNewer) : view.bead)}
     </hgroup>
     {#if tracker}<StageTracker {tracker} />{/if}
     {#if view.bead.atMerge}
@@ -579,7 +600,7 @@
       </a>
     {/if}
     {#if d.parent}{@render refs("Epic", [d.parent])}{/if}
-    {@render dependencies(links(d, onBoard, boardRead > linksRead))}
+    {@render dependencies(links(d, onBoard, boardNewer))}
     {#if d.children?.length}{@render refs("Beads", d.children)}{/if}
 
     {#if summary || d.acceptance || d.design}

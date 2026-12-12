@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, test, vi } from "vitest";
 import { mount, tick, unmount } from "svelte";
+import BeadCard from "./BeadCard.svelte";
 import Panel from "./Panel.svelte";
+import PanelHarness from "./PanelHarness.svelte";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -255,3 +257,148 @@ for (const initial of [merged, []]) {
     assert.match(history.textContent!, /Could not load comments/);
   });
 }
+
+for (const supplier of [undefined, "origin", "description"] as const) {
+  const resolvedInDetail = supplier !== undefined;
+  const name = resolvedInDetail
+    ? `the open panel tracks PR provenance from the ${supplier}`
+    : "a newer read adds the origin PR to the card and the open panel";
+  test(name, async ({ onTestFinished }) => {
+    const fromPR = "https://github.com/acme/project/pull/349";
+    const followUp = {
+      ...detail,
+      source: "follow-up",
+      sourceMeans: "Filed off another bead’s work.",
+      from: { id: "b-origin", title: "Original work" },
+    };
+    const complete = { ...followUp, fromPR, fromPRSource: supplier ?? "origin" as const, fromOriginRead: true };
+    const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
+      ...(resolvedInDetail ? complete : followUp), read: 1,
+    } : [])));
+    vi.stubGlobal("fetch", fetch);
+
+    const media = window.matchMedia.bind(window);
+    const motion = vi.spyOn(window, "matchMedia").mockImplementation((query) => media(query.includes("reduce") ? "all" : query));
+    const target = document.createElement("div");
+    document.body.append(target);
+    const panel = mount(PanelHarness, { target, props: { repo: "app", onsaid() {}, onmove() {} } });
+    onTestFinished(async () => {
+      await unmount(panel);
+      target.remove();
+      motion.mockRestore();
+    });
+    const originLinks = () => [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")];
+
+    panel.open(detail.id, resolvedInDetail ? complete : followUp);
+    await setImmediate();
+    await tick();
+    assert.deepEqual(originLinks().map((a) => a.textContent), resolvedInDetail ? ["#349", "b-origin"] : ["b-origin"]);
+
+    panel.refresh(resolvedInDetail ? {
+      ...followUp,
+      from: { id: "b-origin", title: "" },
+      fromPR: supplier === "origin" ? "#349" : undefined,
+      fromPRNumber: supplier === "origin" ? "#349" : undefined,
+      fromDescriptionUnread: supplier === "description",
+    } : complete);
+    await tick();
+    const links = originLinks();
+    assert.deepEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [
+      ["#349", fromPR],
+      ["b-origin", "#key=&bead=app/b-origin"],
+    ]);
+    assert.equal(links[1].title, "Original work");
+    const line = links[0].parentElement?.textContent?.trim();
+    assert.equal(line, "Filed off another bead’s work. From #349 (b-origin).");
+    assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+
+    if (supplier === "description") {
+      panel.refresh(complete);
+      await tick();
+      assert.equal(originLinks()[0].href, fromPR);
+
+      const descriptionUnread = { ...followUp, fromDescriptionUnread: true, fromOriginRead: true };
+      panel.refresh(descriptionUnread);
+      await tick();
+      assert.deepEqual(originLinks().map((a) => [a.textContent, a.getAttribute("href")]), [
+        ["#349", fromPR],
+        ["b-origin", "#key=&bead=app/b-origin"],
+      ]);
+      assert.equal(originLinks()[1].title, "Original work");
+    }
+    const mountCard = (bead: typeof followUp) => mount(BeadCard, {
+      target,
+      props: {
+        bead, beads: undefined, repo: "app", showId: false, cardKey: "app/b-1", open: true,
+        mark: undefined, onopen() {}, onrelated() {}, ondependencies() {}, onmerge() {},
+        onhover: () => ({ destroy() {} }),
+      },
+    });
+    panel.refresh(complete);
+    let card = mountCard(complete);
+    onTestFinished(() => unmount(card));
+    await tick();
+    assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), line);
+
+    if (supplier === "origin") {
+      for (const fromDescriptionUnread of [false, true]) {
+        const removed = { ...followUp, fromOriginRead: true, fromDescriptionUnread };
+        panel.refresh(removed);
+        await unmount(card);
+        card = mountCard(removed);
+        await tick();
+        const remaining = originLinks();
+        assert.deepEqual(remaining.map((a) => [a.textContent, a.getAttribute("href")]), [
+          ["b-origin", "#key=&bead=app/b-origin"],
+        ]);
+        const updatedLine = remaining[0].parentElement?.textContent?.trim();
+        assert.equal(updatedLine, "Filed off another bead’s work. From b-origin.");
+        assert.equal(target.querySelector(".source-tag")?.getAttribute("title"), updatedLine);
+        assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+      }
+    }
+  });
+}
+
+test("the open panel keeps the recorded PR number through partial origin refreshes", async ({ onTestFinished }) => {
+  const fromPR = "https://github.com/acme/project/pull/349";
+  const followUp = {
+    ...detail,
+    source: "follow-up",
+    sourceMeans: "Filed off another bead’s work.",
+    from: { id: "b-origin", title: "Original work" },
+  };
+  const described = { ...followUp, fromPR: "#349", fromPRNumber: "#349", fromPRSource: "description" as const };
+  const fetch = vi.fn((path: string) => Promise.resolve(Response.json(path === detailPath ? {
+    ...described, read: 1,
+  } : [])));
+  vi.stubGlobal("fetch", fetch);
+
+  const media = window.matchMedia.bind(window);
+  const motion = vi.spyOn(window, "matchMedia").mockImplementation((query) => media(query.includes("reduce") ? "all" : query));
+  const target = document.createElement("div");
+  document.body.append(target);
+  const panel = mount(PanelHarness, { target, props: { repo: "app", onsaid() {}, onmove() {} } });
+  onTestFinished(async () => {
+    await unmount(panel);
+    target.remove();
+    motion.mockRestore();
+  });
+  const prLink = () => [...target.querySelectorAll<HTMLAnchorElement>("p.meta a")].find((a) => a.textContent === "#349");
+  const sourceLine = () => [...target.querySelectorAll("p.meta")].find((p) => p.textContent?.includes("Filed off"))?.textContent?.trim();
+
+  panel.open(detail.id, described);
+  await setImmediate();
+  await tick();
+  assert.equal(prLink(), undefined);
+  assert.equal(sourceLine(), "Filed off another bead’s work. From #349 (b-origin).");
+
+  const partial = { ...followUp, fromDescriptionUnread: true, fromOriginRead: true };
+  for (const url of [fromPR, undefined, "https://github.com/acme/project/pull/350"]) {
+    panel.refresh({ ...partial, fromPR: url, fromPRSource: url ? "origin" : undefined });
+    await tick();
+    assert.equal(prLink()?.href, url === fromPR ? fromPR : undefined);
+    assert.equal(sourceLine(), "Filed off another bead’s work. From #349 (b-origin).");
+  }
+  assert.equal(fetch.mock.calls.filter(([path]) => path === detailPath).length, 1);
+});

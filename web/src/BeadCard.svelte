@@ -4,6 +4,7 @@
   import { relationLabels, stageTracker, type BeadLookup, type Relation } from "./graph";
   import { workStatus } from "./dependencies";
   import StageTracker from "./StageTracker.svelte";
+  import SourceTag from "./SourceTag.svelte";
   import { mergeSignal, type MergeLineData } from "./mergeline";
   import Icon from "./Icon.svelte";
   import { label, type Mark } from "./pending";
@@ -42,6 +43,7 @@
     onhover: (node: HTMLElement) => { destroy: () => void };
   } = $props();
 
+  const headId = $props.id();
   const marked = $derived(mark ? label(mark) : null);
   const merge = $derived(merges?.byID.get(bead.id));
   const signal = $derived(marked?.text ?? (bead.atMerge ? mergeSignal(merge) : bead.signal));
@@ -62,6 +64,7 @@
       repo,
       showId ? bead.id : "",
       meta.text,
+      bead.source,
       meta.urgent ? "Urgent" : "",
       relation && relationLabels[relation],
       tracker?.label ?? signal,
@@ -84,9 +87,11 @@
 >
   <button
     type="button"
+    id={headId}
     class="head-row"
     data-key={cardKey}
     aria-label={ariaLabel}
+    aria-describedby={bead.source ? headId + "-source" : undefined}
     aria-expanded={open}
     onclick={onopen}
   >
@@ -98,6 +103,7 @@
     {#if repo}<span class="repo"><Icon name="repo" size={14} />{repo}</span>{/if}
     {#if showId}<code>{bead.id}</code>{/if}
     <span class="meta">{meta.text}</span>
+    <SourceTag {bead} control={headId} />
     {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
     {#if pr && pullNumber}
       <a class="pr" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`}><Icon name="pr" size={14} />{pullNumber}</a>

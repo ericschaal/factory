@@ -107,6 +107,35 @@ test("a building card and its pull request are independent controls", async (t) 
   assert.equal(document.activeElement?.getAttribute("aria-label"), "Close");
 });
 
+test("cards show the source from the board and link its origins in the panel", async (t) => {
+  location.hash = "#key=test&stage=queued&repo=alpha";
+  const repo = pickerRepos[0];
+  const from = { id: "original", title: "Original work" };
+  const fromPR = "https://github.com/acme/alpha/pull/42";
+  const bead = { ...repo.beads[0], column: "queued", source: "follow-up", sourceMeans: "Filed off another bead’s work.",
+    from, fromPR, fromPRSource: "origin" as const, fromOriginRead: true };
+  const old = { ...repo.beads[0], column: "queued", id: "old" };
+  await showBoard(t, [{ ...repo, beads: [bead, old] }], { ...bead, read: repo.read });
+  const tags = document.querySelectorAll<HTMLLabelElement>(".bead .source-tag");
+  assert.equal(tags.length, 1);
+  assert.equal(tags[0].textContent, "follow-up");
+  assert.equal(tags[0].title, "Filed off another bead’s work. From #42 (original).");
+  const control = document.getElementById(tags[0].htmlFor)!;
+  assert.equal(control.dataset.key, "alpha/alpha-card");
+  assert.match(control.getAttribute("aria-label")!, /follow-up/);
+  assert.equal(document.getElementById(control.getAttribute("aria-describedby")!)?.textContent, tags[0].title);
+  flushSync(() => control.click());
+  assert.equal(document.querySelector(".panel hgroup p.meta a")?.parentElement?.textContent?.trim(), tags[0].title);
+  await setImmediate();
+  const links = document.querySelectorAll<HTMLAnchorElement>(".panel hgroup a");
+  assert.equal(links.length, 2);
+  assert.equal(links[0].href, fromPR);
+  assert.equal(links[1].title, from.title);
+  assert.equal(links[1].getAttribute("href"), "#key=test&bead=alpha/original&stage=queued&repo=alpha");
+  flushSync(() => links[1].click());
+  assert.match(location.hash, /bead=alpha\/original&stage=queued&repo=alpha/);
+});
+
 for (const mode of ["answer", "replan"]) {
   test(`Something else opens and focuses the custom ${mode} field`, async (t) => {
     location.hash = "#key=test";
@@ -255,6 +284,7 @@ test("the merge view keeps the real head through filtering and opens it from a w
   ].map((row) => ({ ...row, url: `https://github.com/acme/alpha/pull/${row.pr}`, main: "current", approved: true }));
   const beads = rows.map((r) => ({
     ...repo.beads[0], id: r.id, title: r.title, pr: r.url,
+    source: r.id === "two" ? "audit" : undefined, sourceMeans: r.id === "two" ? "The code audit’s proposals." : undefined,
     column: "building", atMerge: true, stage: "merge" as const, signal: "Merging",
   }));
   const line = { v: 1, time: new Date().toISOString(), autoMerge: true, mergeQueue: false, line: rows, outside: [] };
@@ -274,6 +304,11 @@ test("the merge view keeps the real head through filtering and opens it from a w
   assert.match(list[0].textContent!, /Zebra/);
   assert.equal(list[1].classList.contains("hit"), true);
   assert.match(list[1].textContent!, /Waiting for #1/);
+  search.value = "audit";
+  flushSync(() => search.dispatchEvent(new Event("input")));
+  assert.equal(main.querySelectorAll("ol li").length, 2);
+  assert.equal(main.querySelectorAll(".hit").length, 1);
+  assert.equal(main.querySelector(".hit .source-tag")?.textContent, "audit");
   flushSync(() => list[1].querySelector<HTMLButtonElement>(".blocker")!.click());
   await setImmediate();
   assert.match(location.hash, /bead=alpha\/one&view=merge/);
@@ -282,12 +317,30 @@ test("the merge view keeps the real head through filtering and opens it from a w
   assert.match(document.querySelector(".merge-detail .related")!.textContent!, /#2 · Antelope/);
 });
 
+test("the merge filter finds the bead’s source and the PR number reported only in the merge line", async (t) => {
+  location.hash = "#key=test&view=merge";
+  const repo = pickerRepos[0];
+  const bead = { ...repo.beads[0], column: "building", atMerge: true, source: "retro" };
+  const row = { id: bead.id, title: bead.title, pr: 13, url: "https://github.com/acme/alpha/pull/13",
+    approved: true, main: "current", ci: "pass", next: "ready" };
+  const line = { v: 1, time: new Date().toISOString(), autoMerge: false, mergeQueue: false, line: [row], outside: [] };
+  await showBoard(t, [{ ...repo, beads: [bead], line }]);
+  const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  for (const query of ["retro", "#13"]) {
+    input.value = query;
+    flushSync(() => input.dispatchEvent(new Event("input")));
+    assert.equal(document.querySelector(".mergeline .hit .source-tag")?.textContent, "retro", query);
+    assert.match(document.querySelector("nav .attention")?.textContent ?? "", /1 needs your attention/, query);
+  }
+});
+
 test("dependency navigation keeps sibling branches, scoped to the matching repository", async (t) => {
   location.hash = "#key=test&view=dependencies";
   const repos = pickerRepos.map((r) => {
     const start = { ...r.beads[0], id: "shared", needs: true, signal: "Answer needed" };
     const child = (id: string) => ({
       ...r.beads[0], id, column: "queued", title: `${r.name} ${id}`, waitsOn: [{ id: start.id, title: start.title }],
+      source: r.name === "beta" && id === "one" ? "refine" : undefined,
     });
     return { ...r, beads: [start, child("one"), child("two")] };
   });
@@ -303,12 +356,17 @@ test("dependency navigation keeps sibling branches, scoped to the matching repos
   assert.equal(main.querySelectorAll(".node").length, 3);
   assert.equal(main.querySelectorAll(".diagram g").length, 2);
   assert.match(main.querySelector(".node.hit")!.textContent!, /beta one/);
+  input.value = "refine";
+  flushSync(() => input.dispatchEvent(new Event("input")));
+  assert.equal(main.querySelectorAll(".node").length, 3);
+  assert.equal(main.querySelector(".node.hit .source-tag")?.textContent, "refine");
   const parent = main.querySelector<HTMLButtonElement>('[data-key="beta/shared"]')!;
   assert.match(parent.textContent!, /Unlocks 2, beta one, beta two/);
   flushSync(() => parent.focus());
   assert.equal(main.querySelectorAll("g.lit").length, 2);
   flushSync(() => mode("List").click());
   assert.equal(main.querySelectorAll(".pair").length, 2);
+  assert.equal(main.querySelector(".link.hit .source-tag")?.textContent, "refine");
   flushSync(() => main.querySelector<HTMLButtonElement>(".before button")!.click());
   await setImmediate();
   assert.match(location.hash, /bead=beta\/shared&view=dependencies/);

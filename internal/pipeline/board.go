@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -108,13 +109,23 @@ type BoardCovered struct {
 
 // BoardBead is a bead as the board shows it.
 type BoardBead struct {
-	ID       string   `json:"id"`
-	Title    string   `json:"title"`
-	Type     string   `json:"type"`
-	Priority int      `json:"priority"`
-	Size     string   `json:"size,omitempty"`
-	Column   string   `json:"column"`
-	Risks    []string `json:"risks,omitempty"` // the lead's words for the risks it names
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Type        string   `json:"type"`
+	Priority    int      `json:"priority"`
+	Source      string   `json:"source,omitempty"`
+	SourceMeans string   `json:"sourceMeans,omitempty"`
+	From        *Ref     `json:"from,omitempty"`
+	FromPR      string   `json:"fromPR,omitempty"`
+	Size        string   `json:"size,omitempty"`
+	Column      string   `json:"column"`
+	Risks       []string `json:"risks,omitempty"` // the lead's words for the risks it names
+
+	FromPRNumber          string `json:"fromPRNumber,omitempty"`
+	FromPRSource          string `json:"fromPRSource,omitempty"`
+	FromDescriptionUnread bool   `json:"fromDescriptionUnread,omitempty"`
+	FromOriginRead        bool   `json:"fromOriginRead,omitempty"`
+
 	// ToApprove are the lead's words for the risks it names that they have
 	// not approved yet.
 	ToApprove []string `json:"toApprove,omitempty"`
@@ -320,12 +331,20 @@ func Board(b *beadtype.Bead, col string, now time.Time) BoardBead {
 	return boardWith(b, col, s, err == nil, now)
 }
 
+// BoardFromBrief builds a card whose follow-up description has not been read.
+func BoardFromBrief(b *beadtype.Bead, col string, now time.Time) BoardBead {
+	v := Board(b, col, now)
+	v.FromDescriptionUnread = SourceOf(b) == beadtype.FollowUp
+	return v
+}
+
 // boardWith is Board with b's state s; readable says s could be read.
 func boardWith(b *beadtype.Bead, col string, s State, readable bool, now time.Time) BoardBead {
 	v := BoardBead{ID: b.ID, Title: b.Title, Type: b.Type, Priority: b.Priority, Column: col, Risks: beadtype.RiskWords(b.Labels),
 		Waiting: b.Has(beadtype.NeedsHuman), Dropping: b.Has(beadtype.DropRequested), Holder: b.Assignee,
 		Ready: b.Has(beadtype.Ready), Shaped: Shaped(b), SetAside: b.Has(beadtype.SetAside), Parent: b.Parent, Created: b.CreatedAt, Updated: b.UpdatedAt,
 		Goal: GoalOf(b), Urgent: Urgent(b), Illegal: illegal(b, s)}
+	v.setSource(b)
 	if s.PlanEdit != nil {
 		v.planEditConflict = s.PlanEdit.Conflict
 	}
@@ -390,6 +409,89 @@ func unstaged(b *beadtype.Bead, col string) bool {
 	return b.Stage() == "" && col != ColDone && col != ""
 }
 
+const pullRequestURL = `https?://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`
+
+var (
+	flakyOriginPR     = regexp.MustCompile(`^CI check "(?:[^"\\]|\\.)*" failed on (` + pullRequestURL + `) at `)
+	originPR          = regexp.MustCompile(`^` + pullRequestURL + `$`)
+	describedOriginPR = regexp.MustCompile(`(?m)^(?:Escaped from |Follow-up from (?:the review of )?)(` + pullRequestURL + `|(?:PR )?#[0-9]+)(?:[ :.,)]|$)`)
+)
+
+const (
+	prFromDescription = "description"
+	prFromOrigin      = "origin"
+)
+
+func (v *BoardBead) setSource(b *beadtype.Bead) {
+	source := SourceOf(b)
+	for _, entry := range beadtype.Sources {
+		if entry.Name == string(source) {
+			v.Source, v.SourceMeans = entry.Tag, entry.Means
+			break
+		}
+	}
+	if id := OriginID(b); id != "" {
+		v.From = &Ref{ID: id}
+	}
+	if source == beadtype.FollowUp {
+		if match := describedOriginPR.FindStringSubmatch(b.Description); match != nil {
+			v.FromPR = strings.TrimPrefix(match[1], "PR ")
+		} else if match := flakyOriginPR.FindStringSubmatch(b.Description); match != nil {
+			v.FromPR = match[1]
+		}
+		if v.FromPR != "" {
+			v.FromPRSource = prFromDescription
+			if strings.HasPrefix(v.FromPR, "#") {
+				v.FromPRNumber = v.FromPR
+			}
+		}
+	}
+}
+
+// OriginID returns the bead from which b was discovered.
+func OriginID(b *beadtype.Bead) string {
+	for _, dep := range b.Dependencies {
+		if dep.Type == "discovered-from" && dep.DependsOn != "" {
+			return dep.DependsOn
+		}
+	}
+	return ""
+}
+
+func (v *BoardBead) SetOrigin(b *beadtype.Bead) {
+	s, _, err := LoadState(b)
+	v.setOrigin(&Ref{ID: b.ID, Title: b.Title}, s.PR, err == nil)
+}
+
+func (v *BoardBead) SetOriginFromBoard(seen BoardBead) {
+	pr := ""
+	if seen.FromPRSource == prFromOrigin {
+		pr = seen.FromPR
+	}
+	v.setOrigin(seen.From, pr, seen.FromOriginRead)
+}
+
+func (v *BoardBead) setOrigin(origin *Ref, pr string, read bool) {
+	if v.From == nil || origin == nil || v.From.ID != origin.ID {
+		return
+	}
+	v.From = origin
+	v.FromOriginRead = read
+	if v.FromPRSource == prFromDescription && v.FromPRNumber == "" {
+		return
+	}
+	v.FromPR = v.FromPRNumber
+	v.FromPRSource = ""
+	if v.FromPRNumber != "" {
+		v.FromPRSource = prFromDescription
+	}
+	if read && originPR.MatchString(pr) &&
+		(v.FromPRNumber == "" || strings.HasSuffix(pr, "/"+v.FromPRNumber[1:])) {
+		v.FromPR = pr
+		v.FromPRSource = prFromOrigin
+	}
+}
+
 // boardLinks builds the open-bead blocks graph from all: for each open
 // (non-closed, non-epic) bead, the open beads it waits on and the open beads
 // that wait on it.
@@ -446,12 +548,24 @@ func BeadLinks(id string, all []beadtype.Bead) (waitsOn, unlocks []Ref) {
 	return w[id], u[id]
 }
 
-// BoardDeps fills each open bead's WaitsOn and Unlocks from the blocks links
-// among open beads in all.
-func BoardDeps(board []BoardBead, all []beadtype.Bead) []BoardBead {
+// BoardDeps fills the dependency links and resolves origins, preferring the
+// later provenance reads over the listing.
+func BoardDeps(board []BoardBead, all, provenance []beadtype.Bead) []BoardBead {
 	res := slices.Clone(board)
 	open, waitsOn, unlocks := boardLinks(all)
+	byID := make(map[string]*beadtype.Bead, len(all)+len(provenance))
+	for i := range all {
+		byID[all[i].ID] = &all[i]
+	}
+	for i := range provenance {
+		byID[provenance[i].ID] = &provenance[i]
+	}
 	for i := range res {
+		if from := res[i].From; from != nil {
+			if origin := byID[from.ID]; origin != nil {
+				res[i].SetOrigin(origin)
+			}
+		}
 		res[i].WaitsOn = waitsOn[res[i].ID]
 		res[i].Unlocks = unlocks[res[i].ID]
 		if res[i].Created.IsZero() {

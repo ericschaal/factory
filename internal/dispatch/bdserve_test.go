@@ -152,6 +152,14 @@ func (s *httpBeads) Show(ctx context.Context, id string) (*beads.Bead, error) {
 	return &bead, nil
 }
 
+func (s *httpBeads) ListByIDs(ctx context.Context, ids ...string) ([]beads.Bead, error) {
+	var result struct {
+		Issues []beads.Bead `json:"issues"`
+	}
+	err := s.request(ctx, http.MethodPost, "/v0/beads/issues:batchGet", map[string][]string{"ids": ids}, &result)
+	return result.Issues, err
+}
+
 func (s *httpBeads) List(ctx context.Context, status, label string) ([]beads.Bead, error) {
 	return s.list(ctx, status, label, true)
 }
