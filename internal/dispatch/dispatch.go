@@ -452,6 +452,15 @@ func (r *Repo) policy(autoMerge bool) pipeline.Policy {
 	return p
 }
 
+func (d *Dispatcher) loadControl() config.Control {
+	c, err := d.Control.Load()
+	if err != nil {
+		d.logf("control state: new runs held: %v", err)
+		return config.Control{Paused: true}
+	}
+	return *c
+}
+
 // Tick runs one pass. Every external call can fail (the laptop just woke,
 // the network is down); a failed call skips that piece until the next tick
 // and is never read as a transition.
@@ -460,18 +469,14 @@ func (d *Dispatcher) Tick(ctx context.Context) {
 	// in the control state the starts below read.
 	d.superviseRuns(ctx)
 	d.reload()
-	ctrl, err := d.Control.Load()
-	if err != nil {
-		d.logf("control state: new runs held: %v", err)
-		ctrl = &config.Control{Paused: true}
-	}
-	d.probeLimits(ctx, ctrl)
-	d.resumeAfterLimit(ctx, ctrl)
+	ctrl := d.loadControl()
+	d.probeLimits(ctx, &ctrl)
+	d.resumeAfterLimit(ctx, &ctrl)
 	for _, r := range d.Repos {
 		if ctx.Err() != nil {
 			return
 		}
-		d.tickRepo(ctx, r, ctrl)
+		d.tickRepo(ctx, r, &ctrl)
 	}
 	d.maybeDigest(ctx)
 	if !ctrl.Paused {

@@ -1303,6 +1303,22 @@ func TestE2ERecoverAfterRestart(t *testing.T) {
 	}
 }
 
+func TestE2ERecoveryAppliesLimitBeforeScheduling(t *testing.T) {
+	h := newHarness(t, 1, false)
+	h.twoProviders()
+	id := h.bead("Limited before restart", "limit.txt", "ok\n")
+	const run = "factory-20261201T000000Z-dead00"
+	if err := h.bd.Claim(h.ctx, id, run); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, jobPath(h.r, run), `{"model":"claude:claude-sonnet-5-5","implement":{}}`)
+	writeFile(t, logPath(h.r, run), `{"type":"result","is_error":true,"api_error_type":"rate_limit_error","result":"limited"}`)
+	h.tick()
+	if got := h.starts(id, "implement-bead new"); !slices.Equal(got, []string{"other:model-x"}) {
+		t.Fatalf("first tick after recovery started %v, want the available provider", got)
+	}
+}
+
 // A run left by a restart is read back through the backend of the provider
 // its job was saved with; no backend guesses at a job with no pinned model.
 func TestE2ERecoverReadsTheRunsProvider(t *testing.T) {

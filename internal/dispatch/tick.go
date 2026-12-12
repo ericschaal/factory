@@ -41,6 +41,8 @@ func (d *Dispatcher) tickRepo(ctx context.Context, r *Repo, ctrl *config.Control
 	inProgress := pipeline.WithStatus(notClosed, beads.StatusInProgress)
 	d.heartbeat(ctx, r)
 	if d.recover(ctx, r, inProgress) {
+		// A recovered limit applies to this repo and every repo left in the tick.
+		*ctrl = d.loadControl()
 		// A bead whose lost run was reaped may be droppable now.
 		if fresh, err := r.BD.List(ctx, "", ""); err == nil {
 			notClosed = fresh
