@@ -49,6 +49,9 @@ const view: View = {
         bead("factory-k29", "Handle intermittent CI failures", "needs-you", {
           type: "bug", priority: 1, goal: "reliability", needs: true, waiting: true,
           question, signal: "Answer needed", tone: "alarm",
+          source: "follow-up", sourceMeans: "Filed off another bead’s work.",
+          from: { id: "factory-n21", title: "Handle interrupted reviews" },
+          fromPR: "https://github.com/example/factory/pull/97", fromPRSource: "origin", fromOriginRead: true,
         }),
         bead("factory-5mf", "Clean up worktrees after merge", "needs-you", {
           ready: true, needs: true, meetsBar: true, toApprove: ["Remove local worktrees after their branches merge"],
@@ -56,10 +59,13 @@ const view: View = {
         }),
         bead("factory-dd6", "Show the last successful run for each repo", "building", {
           type: "feature", goal: "observability", signal: "In review", stage: "review", rounds: 1,
+          source: "planned", sourceMeans: "Planned with the lead through the planner.",
           pr: "https://github.com/example/factory/pull/102",
         }),
         bead("factory-b24", "Keep the build cache between runs", "building", { signal: "Implementing", stage: "build" }),
-        bead("factory-mr4", "Stop duplicate build notifications", "queued", { type: "bug", priority: 1, place: 1 }),
+        bead("factory-mr4", "Stop duplicate build notifications", "queued", {
+          type: "bug", priority: 1, place: 1, source: "by hand", sourceMeans: "Made directly with bd by a person.",
+        }),
         bead("factory-x17", "Include run duration in the digest", "queued", { goal: "observability" }),
         bead("factory-98p", "Report cache hits in the run log", "shaping", { canQueue: true, shapeFirst: true }),
         bead("factory-1dc", "Group related changes in the changelog", "later", { staleLater: true, signal: "Not now · 2+ weeks" }),
@@ -71,6 +77,7 @@ const view: View = {
       beads: [
         bead("console-4ew", "Filter the activity feed by repository", "needs-you", {
           type: "feature", needs: true, signal: "2 questions", tone: "ask", questions: planning.length,
+          source: "planned", sourceMeans: "Planned with the lead through the planner.",
         }),
         bead("console-c25", "Restore the selected tab on reload", "building", {
           type: "bug", signal: "In CI", stage: "ci", pr: "https://github.com/example/console/pull/58",
@@ -85,8 +92,12 @@ const view: View = {
       beads: [
         ...[first, second, outside].map((row) => bead(row.id, row.title, "building", {
           pr: row.url, stage: "merge", atMerge: true, signal: "Merging",
+          source: "planned", sourceMeans: "Planned with the lead through the planner.",
         })),
-        bead("atlas-181", "Add recents to quick search", "queued"),
+        bead("atlas-181", "Add recents to quick search", "queued", {
+          source: "follow-up", sourceMeans: "Filed off another bead’s work.",
+          from: { id: first.id, title: first.title }, fromPR: first.url, fromPRSource: "origin", fromOriginRead: true,
+        }),
         bead("atlas-189", "Rank projects by last visit", "queued"),
         bead("atlas-195", "Show a personalized start page", "shaping"),
       ],

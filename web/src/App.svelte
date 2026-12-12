@@ -323,7 +323,7 @@
   const allMergeActions = $derived(shown.flatMap((r) =>
     merges.get(r.name)?.attention.map((row) => ({ repo: r.name, row })) ?? [],
   ));
-  const mergeActions = $derived(allMergeActions.filter(({ row }) => matches(row, search)));
+  const mergeActions = $derived(allMergeActions.filter(({ repo, row }) => matches(repoBeads.get(repo)?.get(row.id) ?? row, search)));
   const needsYouCount = $derived(needsYou.length + idleGoals.length);
   // The tab counts everything that needs the lead, whatever the search hides.
   const allNeedsYouCount = $derived(
@@ -736,8 +736,8 @@
             name="filter"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Filter by title, ID or PR…"
-            aria-label="Filter cards by title, ID or pull request"
+            placeholder="Title, ID, PR or source…"
+            aria-label="Filter cards by title, ID, pull request or source"
             aria-keyshortcuts="/"
             bind:value={() => search, setSearch}
             bind:this={searchEl}

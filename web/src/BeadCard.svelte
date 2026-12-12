@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { Bead } from "./api";
-  import { beadSource, cardMeta, prLabel } from "./card";
+  import { cardMeta, prLabel } from "./card";
   import { relationLabels, stageTracker, type BeadLookup, type Relation } from "./graph";
   import { workStatus } from "./dependencies";
   import StageTracker from "./StageTracker.svelte";
+  import SourceTag from "./SourceTag.svelte";
   import { mergeSignal, type MergeLineData } from "./mergeline";
   import Icon from "./Icon.svelte";
   import { label, type Mark } from "./pending";
@@ -56,7 +57,6 @@
   const unlocks = $derived(bead.unlocks ?? []);
   const blocker = $derived(waitsOn[0]);
   const meta = $derived(cardMeta(bead));
-  const source = $derived(beadSource(bead));
   const ariaLabel = $derived(
     [
       bead.column === "queued" && bead.place ? `#${bead.place}` : "",
@@ -64,7 +64,7 @@
       repo,
       showId ? bead.id : "",
       meta.text,
-      source?.line,
+      bead.source,
       meta.urgent ? "Urgent" : "",
       relation && relationLabels[relation],
       tracker?.label ?? signal,
@@ -91,6 +91,7 @@
     class="head-row"
     data-key={cardKey}
     aria-label={ariaLabel}
+    aria-describedby={bead.source ? headId + "-source" : undefined}
     aria-expanded={open}
     onclick={onopen}
   >
@@ -102,7 +103,7 @@
     {#if repo}<span class="repo"><Icon name="repo" size={14} />{repo}</span>{/if}
     {#if showId}<code>{bead.id}</code>{/if}
     <span class="meta">{meta.text}</span>
-    {#if source}<label for={headId} class="source-tag" title={source.line}>{source.tag}</label>{/if}
+    <SourceTag {bead} control={headId} />
     {#if meta.urgent}<span class="meta urgent">Urgent</span>{/if}
     {#if pr && pullNumber}
       <a class="pr" href={pr} target="_blank" rel="noreferrer" aria-label={`Pull request ${pullNumber}`}><Icon name="pr" size={14} />{pullNumber}</a>

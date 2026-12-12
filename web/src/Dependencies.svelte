@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import GraphViewport from "./GraphViewport.svelte";
+  import SourceTag from "./SourceTag.svelte";
   import { prLabel } from "./card";
   import { diagram, nodeHeight, nodeWidth, workStatus, type Dependency, type Group } from "./dependencies";
   import type { MergeLineData } from "./mergeline";
@@ -56,7 +57,7 @@
   <button type="button" class="link" class:hit={hit(n)} data-key={markKey(repo, n.id)}
     aria-expanded={opened === n.id} onclick={() => onopen(n.id)}>
     <span class="link-title">{n.title}{#if pull(n)}<span class="pr">{pull(n)}</span>{/if}</span>
-    {@render state(n)}
+    <span class="link-meta">{@render state(n)}<SourceTag bead={n.bead} /></span>
     <Icon name="right" />
   </button>
 {/snippet}
@@ -103,8 +104,11 @@
             </span>
             <span class="title">{node.title}</span>
             <span class="bottom">
-              {#if node.waits.size}<span>Waits on {node.waits.size}<span class="sr">, {names(node.waits)}</span></span>{/if}
-              {#if node.unlocks.size}<span>Unlocks {node.unlocks.size}<span class="sr">, {names(node.unlocks)}</span></span>{/if}
+              <span class="counts">
+                {#if node.waits.size}<span>Waits on {node.waits.size}<span class="sr">, {names(node.waits)}</span></span>{/if}
+                {#if node.unlocks.size}<span>Unlocks {node.unlocks.size}<span class="sr">, {names(node.unlocks)}</span></span>{/if}
+              </span>
+              <SourceTag bead={node.bead} />
               {#if pull(node)}<span class="sr">{node.id}</span>{/if}
               <Icon name="right" size={14} />
             </span>
@@ -140,15 +144,16 @@
   g { stroke-width: 1.5; }
   g.lit { color: var(--accent); stroke-width: 2.5; }
   button { font: inherit; color: var(--ink); text-align: start; cursor: pointer; background: var(--panel); }
-  .node { position: absolute; border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: var(--shadow-card); display: flex; flex-direction: column; padding: var(--space-6) var(--space-7); gap: var(--space-4); }
+  .node { position: absolute; border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: var(--shadow-card); display: flex; flex-direction: column; padding: var(--space-5) var(--space-6); gap: var(--space-2); }
   .node.lit { border-color: var(--accent); }
   .node.hit, .link.hit { background: var(--tint); }
   .node:hover, .node:focus, .node[aria-expanded=true] { border-color: var(--accent); background: var(--tint); }
   .node[aria-expanded=true] { outline: 1px solid var(--accent); }
   .top, .bottom { display: flex; align-items: center; gap: var(--space-4); font-size: var(--text-xs); color: var(--muted); }
-  .bottom { margin-top: auto; gap: var(--space-6); }
+  .bottom { margin-top: auto; }
+  .counts { display: flex; flex-wrap: wrap; column-gap: var(--space-5); line-height: 1.35; margin-inline-end: auto; }
+  .bottom :global(.source-tag) { flex: none; max-width: 42%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
   .top { justify-content: space-between; }
-  .bottom :global(svg) { margin-inline-start: auto; }
   .pr { display: inline-flex; gap: var(--space-2); align-items: center; font-size: var(--text-xs); font-weight: 550; color: var(--soft); }
   .decision { display: flex; align-items: center; gap: var(--space-2); color: var(--alarm); font-size: var(--text-s); font-weight: 550; border: 0; border-radius: var(--radius-m); padding: var(--space-2) var(--space-4); margin-inline-start: auto; background: color-mix(in srgb, currentColor 7%, var(--panel)); }
   .decision:hover { background: color-mix(in srgb, currentColor 12%, var(--panel)); }
@@ -165,6 +170,7 @@
   .link { width: 100%; padding: var(--space-4) var(--space-5); border: none; border-radius: var(--radius-m); display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-6); font-weight: 550; overflow-wrap: anywhere; }
   .link :global(> svg) { grid-row: 1 / 3; grid-column: 2; color: var(--muted); }
   .link-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+  .link-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
   .link:hover, .link:focus, .link[aria-expanded=true] { background: var(--tint); color: var(--accent); }
   .cycle { display: flex; gap: var(--space-4); align-items: center; margin: 0; padding: var(--space-6) var(--space-8); color: var(--alarm); border-top: 1px solid var(--line); }
   @container (max-width: 650px) {

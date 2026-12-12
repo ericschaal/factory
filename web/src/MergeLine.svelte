@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import MergeChecks from "./MergeChecks.svelte";
+  import SourceTag from "./SourceTag.svelte";
   import { lineHeader, type MergeLineData, type Row } from "./mergeline";
   import { markKey } from "./pending";
   import { matches } from "./search";
@@ -20,8 +21,9 @@
 
 {#snippet item(row: Row)}
   {@const current = !!data.byID.get(row.id)?.row}
-  {@const unlocks = current && beads?.get(row.id)?.unlocks?.length}
-  <li class:hit={current && search.trim() && matches(row, search)} class:selected={current && row.id === opened}>
+  {@const bead = current ? beads?.get(row.id) : undefined}
+  {@const unlocks = bead?.unlocks?.length}
+  <li class:hit={current && search.trim() && matches(bead ?? row, search)} class:selected={current && row.id === opened}>
     {#if row.place}
       <span class="place"><span class="sr">Position </span>{row.place}</span>
     {:else}
@@ -35,14 +37,17 @@
         {:else}
           <span>{row.title || row.id}</span>
         {/if}
-        <a href={row.url} target="_blank" rel="noreferrer" aria-label="Open pull request {row.pr} on GitHub">
-          {row.pr}<Icon name="external" size={13} />
-        </a>
-        {#if unlocks}
-          <button type="button" class="related" onclick={() => ondependencies(row.id)}>
-            <Icon name="dependencies" size={14} />Unlocks {unlocks}<span class="sr"> · View dependencies of {row.title}</span>
-          </button>
-        {/if}
+        <span class="metadata">
+          <a href={row.url} target="_blank" rel="noreferrer" aria-label="Open pull request {row.pr} on GitHub">
+            {row.pr}<Icon name="external" size={13} />
+          </a>
+          <SourceTag {bead} />
+          {#if unlocks}
+            <button type="button" class="related" onclick={() => ondependencies(row.id)}>
+              <Icon name="dependencies" size={14} />Unlocks {unlocks}<span class="sr"> · View dependencies of {row.title}</span>
+            </button>
+          {/if}
+        </span>
       </div>
       <MergeChecks {row} />
     </div>
@@ -103,6 +108,7 @@
           <div class="title">
             <button type="button" data-key={markKey(data.repo, bead.id)} aria-expanded={opened === bead.id}
               onclick={() => onopen(bead.id)}>{bead.title || bead.id}</button>
+            <SourceTag {bead} />
           </div>
         </li>
       {/each}
@@ -132,7 +138,7 @@
   .place { background: var(--subtle); }
   ol:not(.paused) li:first-child .place { background: var(--accent); color: var(--on-solid); }
   .work, .next { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
-  .title { display: flex; align-items: baseline; gap: var(--space-2) var(--space-5); flex-wrap: wrap; }
+  .title, .metadata { display: flex; align-items: center; gap: var(--space-2) var(--space-5); flex-wrap: wrap; }
   button, a { cursor: pointer; font: inherit; color: inherit; text-align: start; border: 0; padding: 0; background: none; overflow-wrap: anywhere; text-underline-offset: 3px; }
   button { font-weight: 600; }
   .held button { text-decoration: underline; }
