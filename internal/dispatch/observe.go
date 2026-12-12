@@ -78,6 +78,7 @@ func (r *Repo) mainChecks(ctx context.Context, now time.Time) (github.CI, *githu
 // whether the latest approval still holds for the current head.
 func (d *Dispatcher) observe(ctx context.Context, r *Repo, b *beads.Bead, withPR bool) (pipeline.View, error) {
 	v, err := r.observe(ctx, b, withPR)
+	v.Now = d.Now()
 	if v.PR != nil {
 		d.noticePR(r, b, v.PR)
 	}

@@ -128,7 +128,7 @@ func (g *fakeGitHub) view(p *fakePR) (*github.PR, error) {
 		state = g.ci(head, g.attempt[head])
 	}
 	c := github.Check{Typename: "CheckRun", Name: "test", Status: "COMPLETED", Conclusion: "SUCCESS",
-		DetailsURL: fmt.Sprintf("https://github.com/o/r/actions/runs/%d/job/1", 1000+p.number)}
+		DetailsURL: fmt.Sprintf("https://github.com/o/r/actions/runs/%d/job/%d", 1000+p.number, g.attempt[head]+1)}
 	switch state {
 	case "fail":
 		c.Conclusion = "FAILURE"

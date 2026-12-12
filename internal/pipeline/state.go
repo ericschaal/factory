@@ -141,6 +141,9 @@ type Review struct {
 // Reruns are the CI reruns at one head.
 type Reruns struct {
 	Head string `json:"head,omitempty"`
+	// GitHub can still show the old jobs just after a rerun request.
+	Requested time.Time `json:"requested,omitzero"`
+	Links     []string  `json:"links,omitempty"`
 	// Infra counts infra reruns since the lead's latest answer: the answer
 	// reruns the jobs instead of asking again.
 	Infra int `json:"infra,omitempty"`
@@ -249,6 +252,7 @@ func stepAnswer(s State, e Event) State {
 		s.ReplanFailed = ""
 	}
 	s.Failures, s.FailedModel = 0, ""
+	s.Reruns.Requested, s.Reruns.Links = time.Time{}, nil
 	s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = false, "", 0, 0, 0
 	s.Review.Answered = s.Review.Changes
 	s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
@@ -404,6 +408,7 @@ func stepRerun(r Reruns, d *runrec.Doc) Reruns {
 	if r.Head != d.Head {
 		r = Reruns{Head: d.Head}
 	}
+	r.Requested, r.Links = d.Ended, d.Rerun.Links
 	switch d.Rerun.Kind {
 	case RerunInfra:
 		r.Infra++

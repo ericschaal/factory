@@ -24,6 +24,44 @@ func ciView(conclusion string, records ...Event) View {
 		CI: ghtype.CI{State: "fail", Failed: []ghtype.Check{failed(conclusion)}}, Main: ghtype.CI{State: "pass"}}
 }
 
+func TestRerunPropagation(t *testing.T) {
+	t.Parallel()
+	request := func(kind, conclusion string) Event {
+		return recW(t0, runrec.Write{Run: "d", Mode: runrec.ModeRerun, Head: "h1", Ended: t0,
+			Rerun: RerunFacts(Rerun{Kind: kind, Checks: []ghtype.Check{failed(conclusion)}})})
+	}
+	infra := request(RerunInfra, "CANCELLED")
+	flaky := request(RerunFlaky, "FAILURE")
+	claim := authorRec("h1", "flaky: "+macos)
+	for _, tt := range []struct {
+		name string
+		view View
+		age  time.Duration
+		want string
+	}{
+		{"same job", ciView("CANCELLED", infra), time.Second, "Wait"},
+		{"same job at cap", ciView("CANCELLED", infra, infra), time.Second, "Wait"},
+		{"new job", rerunJobs(ciView("CANCELLED", infra)), time.Second, "Rerun:infra"},
+		{"refused", ciView("CANCELLED", infra), time.Minute, "Rerun:infra"},
+		{"refused at cap", ciView("CANCELLED", infra, infra), time.Minute, "Escalate"},
+		{"lead answered", ciView("CANCELLED", infra, leadRec("try again")), time.Second, "Rerun:infra"},
+		{"flaky", ciView("FAILURE", claim, flaky), time.Second, "Wait"},
+		{"new job after flake", rerunJobs(ciView("FAILURE", claim, flaky)), time.Second, "Move:stage:changes"},
+		{"lost access to old registry log", ciView("FAILURE", request(RerunInfra, "FAILURE")), time.Second, "Wait"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := tt.view
+			v.Now = t0.Add(tt.age)
+			if got := describe(Decide(v, policy())); got != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+			if _, inspect := CheckToInspect(v, policy()); inspect && tt.want == "Wait" {
+				t.Error("downloaded the old job's log again")
+			}
+		})
+	}
+}
+
 func TestCIFailureEvidence(t *testing.T) {
 	const prefix = "== " + macos + "\n" + `2026-01-01T10:00:00Z docker: Error response from daemon: Head "https://registry.example/v2/base/manifests/stable": `
 	const exit = "\n2026-01-01T10:00:01Z ##[error]Process completed with exit code 125.\n"

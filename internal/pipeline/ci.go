@@ -235,7 +235,7 @@ func CheckToInspect(v View, p Policy) (ghtype.Check, bool) {
 		return ghtype.Check{}, false
 	}
 	c := v.CI.Failed[0]
-	return c, c.Conclusion == "FAILURE" && c.RunID() != 0 && !waitsForMain(v, p) && v.State.FlakyAt(v.PR.HeadRefOid) == nil
+	return c, c.Conclusion == "FAILURE" && c.RunID() != 0 && !awaitingRerun(v) && !waitsForMain(v, p) && v.State.FlakyAt(v.PR.HeadRefOid) == nil
 }
 
 var registryError = regexp.MustCompile(`(?m)^(?:\S+Z )?docker: Error response from daemon: (Head|Get) "https?://[^"\n]+/v2/[^"\n]*": .*` +
@@ -280,6 +280,9 @@ func recheckCI(v View, p Policy) Action {
 func TriageCI(v View, from string, p Policy) Action {
 	if why, _, ok := waitForMain(v, p.DefaultBranch); ok {
 		return Wait{Reason: why}
+	}
+	if awaitingRerun(v) {
+		return Wait{Reason: "waiting for GitHub to report the rerun"}
 	}
 	head := v.PR.HeadRefOid
 	rerunnable := true
@@ -326,7 +329,7 @@ func TriageCI(v View, from string, p Policy) Action {
 		return toChanges(from, runrec.ModeCI, ciHandoff(v.CI), "")
 	}
 	reruns := v.State.RerunsAt(head)
-	if reruns.Flaky != nil && !neverRan(reruns.Flaky, code) {
+	if reruns.Flaky != nil && !sameJobs(reruns.Flaky.Links, code) {
 		if onBase {
 			return waitOnBase(v.CI.Failed, p)
 		}
@@ -355,22 +358,27 @@ func waitOnBase(failed []ghtype.Check, p Policy) Action {
 	return Wait{Reason: strings.Join(checkNames(failed), ", ") + " fail on " + p.DefaultBranch + " too, as the author showed; waiting for " + p.DefaultBranch + " to move"}
 }
 
-// neverRan reports whether the flaky rerun r did not run: every check failed
-// by code still carries a job link r recorded, and a rerun gives its jobs new
-// links.
-func neverRan(r *runrec.Rerun, code []ghtype.Check) bool {
+// A tick can run before GitHub replaces the failed jobs. Give it a minute
+// to do so without spending another retry. A new job link ends the wait.
+func awaitingRerun(v View) bool {
+	r := v.State.RerunsAt(v.PR.HeadRefOid)
+	age := v.Now.Sub(r.Requested)
+	return !r.Requested.IsZero() && age >= 0 && age < time.Minute && sameJobs(r.Links, v.CI.Failed)
+}
+
+func sameJobs(links []string, checks []ghtype.Check) bool {
 	old := map[string]bool{}
-	for _, l := range r.Links {
+	for _, l := range links {
 		if l != "" {
 			old[l] = true
 		}
 	}
-	for _, c := range code {
+	for _, c := range checks {
 		if !old[c.Link()] {
 			return false
 		}
 	}
-	return len(code) > 0
+	return len(checks) > 0
 }
 
 // flakyFollowups is the beads to file once CI passes at the PR head after a

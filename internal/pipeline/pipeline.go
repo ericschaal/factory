@@ -31,6 +31,7 @@ import (
 
 // View is everything the dispatcher knows about one bead this tick.
 type View struct {
+	Now       time.Time
 	Bead      *beadtype.Bead
 	State     State      // what the bead's records say
 	PR        *ghtype.PR // nil: the bead has no PR
