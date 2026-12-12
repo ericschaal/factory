@@ -2,10 +2,8 @@ package pipeline
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
-	"github.com/ericschaal/factory/internal/agentrun"
 	"github.com/ericschaal/factory/internal/beads/beadtype"
 	"github.com/ericschaal/factory/internal/contract"
 )
@@ -91,42 +89,3 @@ const (
 	ChangesCI     = "ci"     // a check failed at the PR head
 	ChangesUpdate = "update" // the PR conflicts with the base branch
 )
-
-// ChangesRun prefers the stopped run, then the author, then a fresh pick.
-func ChangesRun(v View, p Policy) (model, session string, ok bool) {
-	if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
-		return st.Model, st.Session, true
-	}
-	if a := v.State.Author; a != nil && v.State.Failures == 0 && canResume(v, p, a.Model) {
-		return a.Model, ResumeSession(v.State, a.Model), true
-	}
-	model, ok = ImplementModel(v, p.Models)
-	return model, "", ok
-}
-
-// The lead's current pin or advanced tier takes precedence over session reuse.
-func canResume(v View, p Policy, model string) bool {
-	if modelProblem(model, p.Backends) != "" || PausedBy(v.Paused, model) != "" {
-		return false
-	}
-	if pin := v.Bead.ModelOverride(); pin != "" {
-		return pin == model
-	}
-	return !v.Bead.Has(beadtype.TierAdvanced) || slices.Contains(p.Models.ImplementAdvanced, model)
-}
-
-// ResumeSession is the author's session a changes run on model resumes, ""
-// for a fresh one. A session belongs to its provider, so it is resumed only
-// when the author's recorded model has model's provider. And only a session
-// the dispatcher briefed (a typed record) is resumed: an older one was told
-// to push, open PRs and write bd itself.
-func ResumeSession(s State, model string) string {
-	if s.Author == nil {
-		return ""
-	}
-	recorded, _ := agentrun.Split(s.Author.Model)
-	if p, _ := agentrun.Split(model); recorded == "" || recorded != p {
-		return ""
-	}
-	return s.Author.Session
-}

@@ -56,8 +56,8 @@ func TestPickModel(t *testing.T) {
 }
 
 func TestImplementModel(t *testing.T) {
-	m := policy().Models
-	m.Implement, m.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
+	p := policy()
+	p.Models.Implement, p.Models.ImplementAdvanced = config.ModelList{"claude:claude-sonnet-5-5"}, config.ModelList{"claude:claude-opus-5-5"}
 	crashed := fold(rec(t0, "run: r1", "skill: dispatcher", "mode: crash"))
 	for _, c := range []struct {
 		name   string
@@ -76,8 +76,12 @@ func TestImplementModel(t *testing.T) {
 		{"list paused", View{Bead: bead("b", beadtype.StageImplement), Paused: map[string]config.Limit{"claude": {}}}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got, ok := ImplementModel(c.v, m); got != c.want || ok != c.wantOK {
-				t.Errorf("ImplementModel = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
+			var want Action = Wait{Reason: allPaused}
+			if c.wantOK {
+				want = Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: c.want}
+			}
+			if got := Decide(c.v, p); got != want {
+				t.Errorf("Decide = %+v, want %+v", got, want)
 			}
 		})
 	}

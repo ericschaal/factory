@@ -51,14 +51,42 @@ func PickModel(list []string, paused map[string]config.Limit, history ModelHisto
 	return model, ok
 }
 
-// ImplementModel picks the implementer: the bead's model: label, else from
-// its tier's list. ok is false when every model of the list is paused.
-func ImplementModel(v View, m config.Models) (model string, ok bool) {
-	list := tierModels(v.Bead, m)
+// A stopped run can continue in either mode. Only a changes run may
+// return to the author, and a failure calls for a fresh session.
+func startImplement(v View, p Policy, mode string) Action {
+	if a := invalidModelLabel(v, p.Backends); a != nil {
+		return a
+	}
+	start := Start{Skill: runrec.SkillImplement, Mode: mode}
+	if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
+		start.Model, start.Session = st.Model, st.Session
+		return start
+	}
+	if a := v.State.Author; mode == contract.ModeChanges && a != nil && v.State.Failures == 0 && canResume(v, p, a.Model) {
+		start.Model, start.Session = a.Model, a.Session
+		return start
+	}
+	list := tierModels(v.Bead, p.Models)
 	if pin := v.Bead.ModelOverride(); pin != "" {
 		list = []string{pin}
 	}
-	return PickModel(list, v.Paused, ModelHistory{LastStart: v.LastStart, Failed: v.State.FailedModel})
+	model, ok := PickModel(list, v.Paused, ModelHistory{LastStart: v.LastStart, Failed: v.State.FailedModel})
+	if !ok {
+		return Wait{Reason: allPaused}
+	}
+	start.Model = model
+	return start
+}
+
+// The lead's current pin or advanced tier takes precedence over session reuse.
+func canResume(v View, p Policy, model string) bool {
+	if modelProblem(model, p.Backends) != "" || PausedBy(v.Paused, model) != "" {
+		return false
+	}
+	if pin := v.Bead.ModelOverride(); pin != "" {
+		return pin == model
+	}
+	return !v.Bead.Has(beadtype.TierAdvanced) || slices.Contains(p.Models.ImplementAdvanced, model)
 }
 
 // tierModels are the implement models of b's tier: implement_advanced for a
@@ -78,10 +106,10 @@ func CanHandUp(b *beadtype.Bead, m config.Models, model string) bool {
 	return !b.Has(beadtype.TierAdvanced) && b.ModelOverride() == "" && !slices.Contains(m.ImplementAdvanced, model)
 }
 
-// ReviewModel picks the reviewer from the review models, preferring one that
+// reviewModel picks the reviewer from the review models, preferring one that
 // did not write the bead's code. The author's model may still review it: the
 // review always runs in a fresh session, which is what keeps it independent.
-func ReviewModel(v View, m config.Models) (model string, ok bool) {
+func reviewModel(v View, m config.Models) (model string, ok bool) {
 	list := m.Review
 	if len(list) == 0 {
 		list = config.DefaultModels().Review

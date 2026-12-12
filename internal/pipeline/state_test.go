@@ -163,11 +163,11 @@ func TestStepAuthor(t *testing.T) {
 	flaky := &contract.Flaky{Checks: []string{"test"}, Evidence: "races"}
 	s := fold(ev(1, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Session: "s-1", Head: "h1", PR: "p",
 		Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "flaky", Flaky: flaky}}}))
-	if s.Author.Model != "claude:claude-opus-5-5" || ResumeSession(s, s.Author.Model) != "s-1" || s.PR != "p" || s.FlakyAt("h1") != flaky || s.FlakyAt("h2") != nil {
+	if s.Author.Model != "claude:claude-opus-5-5" || s.Author.Session != "s-1" || s.PR != "p" || s.FlakyAt("h1") != flaky || s.FlakyAt("h2") != nil {
 		t.Fatalf("%+v", s.Author)
 	}
 	s = Step(s, ev(2, runrec.Doc{Skill: runrec.SkillImplement, Model: "claude:claude-opus-5-5", Head: "h2", Implement: &contract.Implement{Outcome: contract.Outcome{Kind: "done"}}}))
-	if ResumeSession(s, s.Author.Model) != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
+	if s.Author.Session != "" || s.FlakyAt("h2") != nil || s.PR != "p" {
 		t.Fatalf("%+v", s.Author)
 	}
 }

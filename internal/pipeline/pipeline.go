@@ -196,29 +196,12 @@ func Decide(v View, p Policy) Action {
 	}
 	switch b.Stage() {
 	case beadtype.StageImplement:
-		if a := invalidModelLabel(v, p.Backends); a != nil {
-			return a
-		}
-		if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
-			return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: st.Model, Session: st.Session}
-		}
-		model, ok := ImplementModel(v, p.Models)
-		if !ok {
-			return Wait{Reason: allPaused}
-		}
-		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeNew, Model: model}
+		return startImplement(v, p, contract.ModeNew)
 	case beadtype.StageChanges:
 		if a := recheckCI(v, p); a != nil {
 			return a
 		}
-		if a := invalidModelLabel(v, p.Backends); a != nil {
-			return a
-		}
-		model, session, ok := ChangesRun(v, p)
-		if !ok {
-			return Wait{Reason: allPaused}
-		}
-		return Start{Skill: runrec.SkillImplement, Mode: contract.ModeChanges, Model: model, Session: session}
+		return startImplement(v, p, contract.ModeChanges)
 	case beadtype.StageReview:
 		if a := prPrelude(v, beadtype.StageReview, p); a != nil {
 			return a
@@ -231,7 +214,7 @@ func Decide(v View, p Policy) Action {
 		case ghtype.CIPending:
 			return Move{From: beadtype.StageReview, To: beadtype.StageCI, Event: events.CIPending, Detail: "CI running at the head → ci"}
 		}
-		model, ok := ReviewModel(v, p.Models)
+		model, ok := reviewModel(v, p.Models)
 		if !ok {
 			return Wait{Reason: allPaused}
 		}
