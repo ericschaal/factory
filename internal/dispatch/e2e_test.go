@@ -1236,6 +1236,39 @@ func TestE2EChangesFailsOverFromPausedAuthor(t *testing.T) {
 	}
 }
 
+func TestE2EChangesRetriesOnAnotherModel(t *testing.T) {
+	h := newHarness(t, 1, true)
+	other := h.twoProviders()
+	h.verdict = func(in contract.ReviewInput, _ agent.Spec) contract.Review {
+		rev := approve(in)
+		if in.Round == 1 {
+			rev.Verdict = contract.VerdictChanges
+			rev.Changes = []contract.Change{{Kind: "tests", File: "f.txt", Problem: "untested", Fix: "test it"}}
+		}
+		return rev
+	}
+	h.be.script = func(s agent.Spec) script {
+		if s.JSONSchema == reviewSchema {
+			return h.review
+		}
+		if h.job(s).Implement.In.Mode == contract.ModeChanges {
+			return func(context.Context, agent.Spec, <-chan struct{}) agentrun.Result {
+				return agentrun.Result{Text: "provider unavailable"}
+			}
+		}
+		return h.implement
+	}
+	id := h.bead("Retry changes", "f.txt", "f\n")
+	h.until("merged", 30, h.closed(id))
+	want := []string{"claude:claude-sonnet-5-5", "other:model-x"}
+	if got := h.starts(id, "implement-bead changes"); !slices.Equal(got, want) {
+		t.Errorf("changes ran on %v, want %v", got, want)
+	}
+	if len(other.specs) != 1 || other.specs[0].Resume || other.specs[0].SessionID != "" {
+		t.Errorf("expected a fresh session on the second provider, got %+v", other.specs)
+	}
+}
+
 // A claim left by a dispatcher that died is reaped and the bead runs again.
 func TestE2ERecoverAfterRestart(t *testing.T) {
 	h := newHarness(t, 1, false)

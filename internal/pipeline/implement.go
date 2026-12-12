@@ -97,7 +97,7 @@ func ChangesRun(v View, p Policy) (model, session string, ok bool) {
 	if st := v.State.Stopped; st != nil && canResume(v, p, st.Model) {
 		return st.Model, st.Session, true
 	}
-	if a := v.State.Author; a != nil && canResume(v, p, a.Model) {
+	if a := v.State.Author; a != nil && v.State.Failures == 0 && canResume(v, p, a.Model) {
 		return a.Model, ResumeSession(v.State, a.Model), true
 	}
 	model, ok = ImplementModel(v, p.Models)

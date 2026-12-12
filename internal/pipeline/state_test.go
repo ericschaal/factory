@@ -30,24 +30,25 @@ func fold(es ...Event) State {
 }
 
 func TestStepFailures(t *testing.T) {
-	crash := ev(1, runrec.Doc{Mode: runrec.ModeCrash})
-	timeout := ev(2, runrec.Doc{Mode: runrec.ModeTimeout})
+	crash := ev(1, runrec.Doc{Mode: runrec.ModeCrash, Model: "claude:a"})
+	timeout := ev(2, runrec.Doc{Mode: runrec.ModeTimeout, Model: "agy:b"})
 	limit := ev(3, runrec.Doc{Mode: runrec.ModeInterrupted})
 	ci := ev(4, runrec.Doc{Mode: runrec.ModeCI})
 	cases := []struct {
-		name string
-		s    State
-		want int
+		name  string
+		s     State
+		want  int
+		model string
 	}{
-		{"crash and timeout count", fold(crash, timeout), 2},
-		{"an interruption is no failure and no progress", fold(crash, limit, timeout), 2},
-		{"any other record is progress", fold(crash, ci, timeout), 1},
-		{"the lead's answer starts over", fold(crash, timeout, answer("Retry.")), 0},
+		{name: "crash and timeout count", s: fold(crash, timeout), want: 2, model: "agy:b"},
+		{name: "an interruption keeps the last failure", s: fold(crash, limit), want: 1, model: "claude:a"},
+		{name: "any other record is progress", s: fold(crash, ci)},
+		{name: "the lead's answer starts over", s: fold(crash, timeout, answer("Retry."))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.s.Failures != c.want {
-				t.Errorf("%d, want %d", c.s.Failures, c.want)
+			if c.s.Failures != c.want || c.s.FailedModel != c.model {
+				t.Errorf("failure count and model = %d, %q, want %d, %q", c.s.Failures, c.s.FailedModel, c.want, c.model)
 			}
 		})
 	}

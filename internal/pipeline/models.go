@@ -15,19 +15,37 @@ import (
 // allPaused is why a run waits when every model it may use is paused.
 const allPaused = "every model for this run is at a usage limit"
 
-// PickModel prefers an available model outside avoid, regardless of effort.
-// Among equals the least recently started wins, then list order.
-func PickModel(list []string, paused map[string]config.Limit, lastStart map[string]time.Time, avoid []string) (model string, ok bool) {
-	var bestAvoided bool
+// ModelHistory describes prior runs relevant to a model pick. Only reviews
+// need the authors and only retries need the failed model.
+type ModelHistory struct {
+	LastStart map[string]time.Time
+	Authors   []string
+	Failed    string
+}
+
+func (h ModelHistory) rank(model string) int {
+	switch {
+	case h.Failed != "" && agentrun.SameModel(h.Failed, model):
+		return 2
+	case slices.ContainsFunc(h.Authors, func(a string) bool { return agentrun.SameModel(a, model) }):
+		return 1
+	default:
+		return 0
+	}
+}
+
+// PickModel prefers a model that hasn't just failed, then an independent
+// reviewer. Ties go to the least recently started, then list order.
+func PickModel(list []string, paused map[string]config.Limit, history ModelHistory) (model string, ok bool) {
+	var best int
 	for _, m := range list {
 		if PausedBy(paused, m) != "" {
 			continue
 		}
-		avoided := slices.ContainsFunc(avoid, func(id string) bool { return agentrun.SameModel(id, m) })
-		better := bestAvoided && !avoided
-		earlier := avoided == bestAvoided && lastStart[m].Before(lastStart[model])
-		if !ok || better || earlier {
-			model, bestAvoided, ok = m, avoided, true
+		rank := history.rank(m)
+		earlier := rank == best && history.LastStart[m].Before(history.LastStart[model])
+		if !ok || rank < best || earlier {
+			model, best, ok = m, rank, true
 		}
 	}
 	return model, ok
@@ -40,7 +58,7 @@ func ImplementModel(v View, m config.Models) (model string, ok bool) {
 	if pin := v.Bead.ModelOverride(); pin != "" {
 		list = []string{pin}
 	}
-	return PickModel(list, v.Paused, v.LastStart, nil)
+	return PickModel(list, v.Paused, ModelHistory{LastStart: v.LastStart, Failed: v.State.FailedModel})
 }
 
 // tierModels are the implement models of b's tier: implement_advanced for a
@@ -68,7 +86,9 @@ func ReviewModel(v View, m config.Models) (model string, ok bool) {
 	if len(list) == 0 {
 		list = config.DefaultModels().Review
 	}
-	return PickModel(list, v.Paused, v.LastStart, v.State.AuthorModels())
+	return PickModel(list, v.Paused, ModelHistory{
+		LastStart: v.LastStart, Failed: v.State.FailedModel, Authors: v.State.AuthorModels(),
+	})
 }
 
 // labelWithoutBackend asks the lead about a bead whose model: label no run

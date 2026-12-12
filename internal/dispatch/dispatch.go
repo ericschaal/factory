@@ -620,7 +620,7 @@ func (d *Dispatcher) probeModel(scope string, l config.Limit) string {
 // whether every model of list is at a usage limit.
 func (d *Dispatcher) pickModel(c *config.Control, list []string, starts map[string]time.Time) (model string, limited bool) {
 	paused := pipeline.InForce(c.Limits, d.Now())
-	model, ok := pipeline.PickModel(list, paused, starts, nil)
+	model, ok := pipeline.PickModel(list, paused, pipeline.ModelHistory{LastStart: starts})
 	return model, len(list) > 0 && !ok
 }
 

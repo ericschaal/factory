@@ -40,7 +40,8 @@ type State struct {
 	// Failures counts failed runs (crash, timeout) since the last progress.
 	// An interruption leaves it as it is; anything else, the lead's answer
 	// included, starts it over.
-	Failures int `json:"failures,omitempty"`
+	Failures    int    `json:"failures,omitempty"`
+	FailedModel string `json:"failed_model,omitempty"`
 	// Infra counts the runs in a row the container runtime failed
 	// (InfraQuestion); any other record or an answer starts it over.
 	Infra int `json:"infra,omitempty"`
@@ -247,7 +248,8 @@ func stepAnswer(s State, e Event) State {
 		}
 		s.ReplanFailed = ""
 	}
-	s.Failures, s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = 0, false, "", 0, 0, 0
+	s.Failures, s.FailedModel = 0, ""
+	s.NoPR, s.Reshaped, s.Reruns.Infra, s.Reruns.Flakies, s.Infra = false, "", 0, 0, 0
 	s.Review.Answered = s.Review.Changes
 	s.Merges = Merges{Head: s.Merges.Head, Since: e.At}
 	return s
@@ -302,9 +304,10 @@ func stepAttempt(s State, d *runrec.Doc) State {
 	switch {
 	case dispatcher && (d.Mode == runrec.ModeCrash || d.Mode == runrec.ModeTimeout):
 		s.Failures++
+		s.FailedModel = d.Model
 	case interrupted:
 	default:
-		s.Failures = 0
+		s.Failures, s.FailedModel = 0, ""
 	}
 	// A hand-up hands nothing on either: the next run still owes the
 	// lead's answer.

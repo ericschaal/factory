@@ -1092,7 +1092,7 @@ func TestPlanningStartsApartFromBuilds(t *testing.T) {
 		if err := r.Log.Add(e); err != nil {
 			t.Fatal(err)
 		}
-		build, _ := pipeline.PickModel(cfg.Models.Implement, nil, d.lastStarts(), nil)
+		build, _ := pipeline.PickModel(cfg.Models.Implement, nil, pipeline.ModelHistory{LastStart: d.lastStarts()})
 		refine, _ := d.pickModel(&config.Control{}, cfg.Models.Refine, d.lastStartsOf(events.RefineStarted))
 		wantBuild, wantRefine := []string{b, b, a, a}[i], []string{a, a, a, b}[i]
 		if build != wantBuild || refine != wantRefine {

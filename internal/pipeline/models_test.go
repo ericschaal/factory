@@ -47,7 +47,7 @@ func TestPickModel(t *testing.T) {
 		{"empty list", nil, nil, nil, nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := PickModel(tc.list, tc.paused, tc.lastStart, tc.avoid)
+			got, ok := PickModel(tc.list, tc.paused, ModelHistory{LastStart: tc.lastStart, Authors: tc.avoid})
 			if got != tc.want || ok != tc.wantOK {
 				t.Errorf("PickModel = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
 			}
@@ -137,6 +137,65 @@ func TestReviewModel(t *testing.T) {
 			s, ok := Decide(View{Bead: bead("b", beadtype.StageReview), State: fold(c.h...), PR: pr("a"), Paused: c.paused}, Policy{Models: m}).(Start)
 			if !ok || s.Skill != runrec.SkillReview || s.Model != c.want || s.Session != "" {
 				t.Errorf("%+v, want a fresh review on %s", s, c.want)
+			}
+		})
+	}
+}
+
+func TestDecideAfterModelFailure(t *testing.T) {
+	t.Parallel()
+	const author, reviewer, spare = "claude:a", "agy:r", "claude:b"
+	for _, tc := range []struct {
+		name   string
+		stage  string
+		failed string
+		models config.ModelList
+		pin    string
+		paused map[string]config.Limit
+		want   string
+	}{
+		{
+			name:  "unrelated starts cannot send the retry back to the failed model",
+			stage: beadtype.StageImplement, failed: author, models: config.ModelList{author, spare}, want: spare,
+		},
+		{
+			name:  "changes leave the failed author session",
+			stage: beadtype.StageChanges, failed: author, models: config.ModelList{author, spare}, want: spare,
+		},
+		{
+			name:  "pinned changes retry fresh on the pin",
+			stage: beadtype.StageChanges, failed: author, models: config.ModelList{author, spare}, pin: author, want: author,
+		},
+		{
+			name:  "review prefers another independent model",
+			stage: beadtype.StageReview, failed: reviewer + "@high", models: config.ModelList{author, reviewer, spare}, want: spare,
+		},
+		{
+			name:  "author can review fresh after the independent reviewer failed",
+			stage: beadtype.StageReview, failed: reviewer, models: config.ModelList{author, reviewer}, want: author,
+		},
+		{
+			name:  "failed model is still available when alone",
+			stage: beadtype.StageReview, failed: reviewer, models: config.ModelList{author, reviewer},
+			paused: map[string]config.Limit{"claude": {}}, want: reviewer,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := policy()
+			p.Models.Implement, p.Models.Review = tc.models, tc.models
+			b := bead("b", tc.stage)
+			if tc.pin != "" {
+				b.Labels = append(b.Labels, "model:"+tc.pin)
+			}
+			s := State{Author: &Author{Model: author, Session: "old"}}
+			s = Step(s, ev(1, runrec.Doc{Mode: runrec.ModeCrash, Model: tc.failed}))
+			v := View{Bead: b, State: s, Paused: tc.paused, LastStart: map[string]time.Time{spare: t0}}
+			if tc.stage == beadtype.StageReview {
+				v.PR = pr("a")
+			}
+			got, ok := Decide(v, p).(Start)
+			if !ok || got.Model != tc.want || got.Session != "" {
+				t.Errorf("Decide = %+v, want a fresh start on %q", got, tc.want)
 			}
 		})
 	}
