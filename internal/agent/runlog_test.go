@@ -27,6 +27,24 @@ func TestClaudeOpenAttemptDoesNotReturnPreviousResult(t *testing.T) {
 	}
 }
 
+func TestFailedTurnCannotSupplyResult(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		provider Backend
+		log      string
+	}{
+		{&Claude{}, `{"type":"result","is_error":true,"structured_output":{"verdict":"merge"}}`},
+		{&Agy{}, `{"event":"result","result":{"status":"ERROR","structured_output":{"verdict":"merge"}}}`},
+		{&Codex{}, codexAuditResult("old") + `{"type":"turn.failed"}`},
+	} {
+		path := filepath.Join(t.TempDir(), "run.log")
+		writeFile(t, path, tc.log)
+		if got := tc.provider.Parse(path, time.Now()); !got.IsError || got.Structured != nil {
+			t.Errorf("%T returned %s for a failed turn (isError %t)", tc.provider, got.Structured, got.IsError)
+		}
+	}
+}
+
 func providerCompletionCases() []struct {
 	name, first, last string
 	backend           Backend

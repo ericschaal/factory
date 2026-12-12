@@ -520,7 +520,7 @@ func TestAfterReview(t *testing.T) {
 		wantErr bool
 		report  string // the report after the run
 	}{
-		{name: "writes its own report", review: `echo progress; echo found > "$F"`, want: "progress\nmain sees: found", report: "found\n"},
+		{name: "writes its own report", review: `printf progress; echo found > "$F"`, want: "progress\n" + ReviewReady + "\nmain sees: found", report: "found\n"},
 		{name: "last JSON result", review: `echo '{"type":"init"}'; echo '{"type": "result","r":"x"}'; echo '{"type":"other"}'`,
 			filter: `last(inputs | select(.type == "result")) | .r`, want: "main sees: x", report: "x\n"},
 		{name: "kept from an earlier start", before: "earlier\n", review: `echo ran; exit 9`, want: "main sees: earlier", report: "earlier\n"},
@@ -553,6 +553,9 @@ func TestAfterReview(t *testing.T) {
 			}
 			if !strings.Contains(out, c.want) {
 				t.Errorf("output %q, want it to hold %q", out, c.want)
+			}
+			if !strings.HasPrefix(out, ReviewStarted+"\n") || strings.Contains(out, "\n"+ReviewReady+"\n") == c.wantErr {
+				t.Errorf("wrong review boundaries in %q", out)
 			}
 			b, _ := os.ReadFile(report)
 			if string(b) != c.report {

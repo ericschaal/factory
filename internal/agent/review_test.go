@@ -102,8 +102,9 @@ func TestReviewReports(t *testing.T) {
 func TestParseReviewThenSkill(t *testing.T) {
 	t.Run("claude", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "run.log")
-		writeFile(t, p, `{"type":"system","subtype":"init","session_id":"review","model":"m"}
+		writeFile(t, p, container.ReviewStarted+"\n"+`{"type":"system","subtype":"init","session_id":"review","model":"m"}
 {"type":"result","is_error":false,"result":"2 findings","session_id":"review","model_usage_since_last_result":{"m":{"costUSD":1.5}}}
+`+container.ReviewReady+`
 {"type":"system","subtype":"init","session_id":"skill","model":"m"}
 {"type":"result","is_error":false,"result":"done","session_id":"skill","structured_output":{"verdict":"merge"},"model_usage_since_last_result":{"m":{"costUSD":0.5}}}
 `)
@@ -115,21 +116,22 @@ func TestParseReviewThenSkill(t *testing.T) {
 	})
 	t.Run("claude stopped in the review", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "run.log")
-		writeFile(t, p, `{"type":"system","subtype":"init","session_id":"review","model":"m"}
+		writeFile(t, p, container.ReviewStarted+"\n"+`{"type":"system","subtype":"init","session_id":"review","model":"m"}
 {"type":"result","is_error":true,"result":"Claude AI usage limit reached|1796200000","session_id":"review"}
 `)
 		var r agentrun.Result
 		parseLog(p, &r, time.Now())
-		if limitOf(r) == nil || r.Structured != nil {
+		if limitOf(r) == nil || r.Structured != nil || r.SessionID != "" || !errors.Is(r.Err, errReviewStopped) {
 			t.Fatalf("%+v", r)
 		}
 	})
 	t.Run("codex", func(t *testing.T) {
-		log := `{"type":"thread.started","thread_id":"review"}
+		log := container.ReviewStarted + "\n" + `{"type":"thread.started","thread_id":"review"}
 {"type":"turn.started"}
 {"type":"item.completed","item":{"type":"agent_message","text":"- [P1] a bug"}}
 {"type":"turn.completed","usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}}
 {"type":"factory.review_usage","thread_id":"rollout-x.jsonl","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}
+` + container.ReviewReady + `
 {"type":"thread.started","thread_id":"skill"}
 {"type":"turn.started"}
 {"type":"item.completed","item":{"type":"agent_message","text":"{\"verdict\":\"changes\"}"}}
@@ -143,6 +145,33 @@ func TestParseReviewThenSkill(t *testing.T) {
 	})
 }
 
+func TestReviewCannotSupplySkillOutput(t *testing.T) {
+	t.Parallel()
+	start := map[string]string{
+		"Claude": `{"type":"system","subtype":"init","session_id":"review"}`,
+		"Codex":  `{"type":"thread.started","thread_id":"review"}`,
+		"agy":    `{"event":"init","conversation_id":"review"}`,
+	}
+	for _, tc := range providerCompletionCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "run.log")
+			review := container.ReviewStarted + "\n" + start[tc.name] + "\n" + tc.first
+			skill := review + container.ReviewReady + "\n"
+			for _, log := range []string{review, skill} {
+				writeFile(t, path, log)
+				got := RecoverResult(tc.backend, path, time.Now())
+				if got.Structured != nil || got.SessionID != "" || got.Text != "" {
+					t.Errorf("built-in supplied skill output %s or session %q", got.Structured, got.SessionID)
+				}
+			}
+			writeFile(t, path, skill+tc.last)
+			if got := RecoverResult(tc.backend, path, time.Now()); string(got.Structured) != `{"marker":"new"}` {
+				t.Fatalf("skill output = %s, error = %v", got.Structured, got.Err)
+			}
+		})
+	}
+}
+
 // A resumed review run that found no report from the built-in review is a
 // session not found, so it starts over; any other failure stays as it is.
 func TestNoReviewToResume(t *testing.T) {
@@ -153,18 +182,32 @@ func TestNoReviewToResume(t *testing.T) {
 	}{
 		"no report": {log: container.NoReviewToResume + "\n", code: 1, want: true},
 		"other":     {log: "boom\n", code: 1},
+		"quoted":    {log: "previous error: " + container.NoReviewToResume + "\n", code: 1},
 		"succeeded": {log: container.NoReviewToResume + "\n", code: 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "run.log")
 			writeFile(t, p, c.log)
 			r := agentrun.Result{ExitCode: c.code}
-			noReviewToResume(func(string, *agentrun.Result, time.Time) {})(p, &r, time.Now())
+			parseLog(p, &r, time.Now())
 			if got := errors.Is(r.Err, agentrun.ErrSessionNotFound); got != c.want {
 				t.Errorf("session not found: %v, want %v", got, c.want)
 			}
 		})
 	}
+	t.Run("past attempt", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "run.log")
+		earlier := container.NoReviewToResume + "\n"
+		writeFile(t, path, earlier+"another error\n")
+		if err := (runAttempt{Start: int64(len(earlier))}).save(path); err != nil {
+			t.Fatal(err)
+		}
+		r := agentrun.Result{ExitCode: 1}
+		parseLog(path, &r, time.Now())
+		if errors.Is(r.Err, agentrun.ErrSessionNotFound) {
+			t.Fatal("an earlier attempt invalidated this session")
+		}
+	})
 }
 
 // Codex's built-in review reports its usage only in its thread's rollout:

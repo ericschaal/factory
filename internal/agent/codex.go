@@ -550,7 +550,10 @@ func parseCodexLogFrom(in io.Reader, offset int64, r *agentrun.Result, now time.
 			return
 		}
 		l.event(e, r)
-	}, func() { l.text, l.failed, l.turned, l.since = "", "", false, nil })
+	}, func() {
+		l.text, l.failed, l.turned, l.since = "", "", false, nil
+		r.SessionID = ""
+	})
 
 	r.Usage = l.used()
 	r.IsError = l.failed != ""

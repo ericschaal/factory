@@ -150,7 +150,7 @@ func (p *proc) wait() {
 	if !p.groupStopped || !p.removed {
 		res.Err = errors.Join(res.Err, agentrun.ErrCleanup)
 	}
-	if res.SessionID == "" {
+	if res.SessionID == "" && !reviews(p.spec) {
 		res.SessionID = p.spec.SessionID
 	}
 	p.mu.Lock()

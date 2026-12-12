@@ -745,6 +745,10 @@ func AgentArgs(a Agent) ([]string, error) {
 const (
 	ReviewReport = InputDir + "/review-report"
 	ReviewDraft  = ReviewReport + ".part"
+	// ReviewStarted and ReviewReady delimit the built-in's events in the
+	// shared run log. Only the skill can supply a verdict or repair session.
+	ReviewStarted = "factory: starting built-in review"
+	ReviewReady   = "factory: starting review-pr"
 )
 
 // AfterReview runs cmd after the built-in review. For a streaming provider
@@ -758,6 +762,7 @@ func afterReview(report string, review []string, filter string, cmd ...string) [
 	const script = `set -eo pipefail
 f=$1 filter=$2 n=$3
 shift 3
+echo "` + ReviewStarted + `"
 if ! grep -qs '[^[:space:]]' "$f"; then
   (
     mkdir -p "${f%/*}"
@@ -777,6 +782,7 @@ if ! grep -qs '[^[:space:]]' "$f"; then
   )
 fi
 shift "$n"
+printf '\n%s\n' "` + ReviewReady + `"
 exec "$@"`
 	return slices.Concat([]string{"bash", "-c", script, "bash", report, filter, strconv.Itoa(len(review))}, review, cmd)
 }

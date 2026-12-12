@@ -492,6 +492,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 	}
 	err = scanRunLog(f, offset, func(line []byte) { l.line(line, r) }, func() {
 		flushMessages()
+		r.SessionID = ""
 		l.last, l.before, l.plain, l.open, l.rejectedUntil = nil, nil, nil, false, 0
 	})
 	flushMessages()
@@ -504,7 +505,7 @@ func parseLog(path string, r *agentrun.Result, now time.Time) {
 	r.Text, r.Structured, r.IsError = "", nil, false
 	if final != nil {
 		r.SessionID, r.Text, r.IsError = final.SessionID, final.Result, final.IsError
-		if len(final.Structured) > 0 && string(final.Structured) != "null" {
+		if !final.IsError && len(final.Structured) > 0 && string(final.Structured) != "null" {
 			r.Structured = final.Structured
 		}
 		resumeFailed = slices.ContainsFunc(final.Errors, noConversation)

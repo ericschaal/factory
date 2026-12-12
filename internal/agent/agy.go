@@ -411,7 +411,10 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 				steps[agyStep{l.Step.ConversationID, l.Step.Index}] = *l.Step.Usage
 			}
 		}
-	}, func() { last = nil })
+	}, func() {
+		last = nil
+		r.SessionID = ""
+	})
 	var u agentrun.Usage
 	for _, s := range steps {
 		u.Input += s.Input
@@ -431,7 +434,7 @@ func parseAgyLogFrom(in io.Reader, offset int64, r *agentrun.Result) {
 		if r.Text == "" {
 			r.Text = res.Error
 		}
-		if len(res.Structured) > 0 && string(res.Structured) != "null" {
+		if !r.IsError && len(res.Structured) > 0 && string(res.Structured) != "null" {
 			r.Structured = res.Structured
 		}
 		if r.IsError && strings.Contains(res.Error, "conversation") && strings.Contains(res.Error, "not found") {
